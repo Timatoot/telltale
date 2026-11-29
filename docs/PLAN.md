@@ -713,9 +713,9 @@ Every security invariant, residual risk, and row of the Required Edge-Case Test 
   - `[CREATE]` `testdata/corpus/<5 pinned permissively licensed Python MCP server repos>/`
   - `[CREATE]` `cmd/telltale/corpus_test.go`
 - **Tasks:**
-  1. [ ] Propose and confirm a curated shortlist of 5 permissively licensed (MIT / Apache-2.0 / BSD) real-world Python MCP servers, then vendor them at pinned upstream commit SHAs under `testdata/corpus/` (preserving each repo's `LICENSE` file; stripping `.git`). Record repo URL, license, and exact commit SHA in `testdata/corpus/MANIFEST.md`.
-  2. [ ] Run `telltale audit` offline against all 5 repos, triage every finding by repository, rule and fingerprint with an independent disposition and rationale, and commit `testdata/corpus/expectations.json`.
-  3. [ ] Write `TestHeldOutCorpus` in `cmd/telltale/corpus_test.go` (build tag `staticacceptance`, offline) verifying all five repos are scanned, every finding has its reviewed disposition, stale expectations fail, and zero findings classified as false positives have `static_status: proven`.
+  1. [x] Propose and confirm a curated shortlist of 5 permissively licensed (MIT / Apache-2.0 / BSD) real-world Python MCP servers, then vendor them at pinned upstream commit SHAs under `testdata/corpus/` (preserving each repo's `LICENSE` file; stripping `.git`). Record repo URL, license, and exact commit SHA in `testdata/corpus/MANIFEST.md`.
+  2. [x] Run `telltale audit` offline against all 5 repos, triage every finding by repository, rule and fingerprint with an independent disposition and rationale, and commit `testdata/corpus/expectations.json`.
+  3. [x] Write `TestHeldOutCorpus` in `cmd/telltale/corpus_test.go` (build tag `staticacceptance`, offline) verifying all five repos are scanned, every finding has its reviewed disposition, stale expectations fail, and zero findings classified as false positives have `static_status: proven`.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus && golangci-lint run ./...

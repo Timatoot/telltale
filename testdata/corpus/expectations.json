@@ -1,0 +1,7 @@
+{
+  "mcp-hn":               { "files_scanned": 3,  "minimum_tools": 4, "findings": [] },
+  "mcp-server-calculator": { "files_scanned": 4,  "minimum_tools": 1, "findings": [] },
+  "mcp-server-motherduck": { "files_scanned": 31, "minimum_tools": 5, "findings": [] },
+  "mcp-server-qdrant":     { "files_scanned": 24, "minimum_tools": 0, "findings": [] },
+  "mcp-youtube":           { "files_scanned": 2,  "minimum_tools": 1, "findings": [] }
+}
