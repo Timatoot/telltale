@@ -335,3 +335,88 @@ async def dispatch(name, arguments):
 		t.Fatalf("ambig match = %+v", result.Matches[2])
 	}
 }
+
+func TestFastMCPSubclassAndImperativeTool(t *testing.T) {
+	result := extract(t, map[string]string{
+		"sub.py": `from fastmcp import FastMCP
+
+class CustomServer(FastMCP):
+    def setup(self):
+        def inner(x: str):
+            """Inner tool."""
+            return x
+        wrapped = inner
+        self.tool(inner, name="direct")
+        self.tool(wrapped, name="qdrant-find", description=dyn_desc)
+
+        @self.tool()
+        def decorated_self(y: str):
+            """Self decorated."""
+            return y
+
+    @staticmethod
+    def helper(other):
+        other.tool(lambda: None, name="ignored_static")
+
+    @classmethod
+    def factory(cls):
+        cls.tool(lambda: None, name="ignored_cls")
+
+srv = CustomServer()
+@srv.tool()
+def via_instance(z: str):
+    """Instance decorated."""
+    return z
+
+app = FastMCP("base")
+def plain(v: str):
+    """Plain tool."""
+    return v
+app.tool(plain, name="imperative_plain")
+dec = app.tool(name="factory_only")
+@app.tool()
+def normal_dec(a: str):
+    """Normal decorated."""
+    return a
+`,
+	})
+	wantIDs := []string{
+		"py:sub.py:direct",
+		"py:sub.py:qdrant-find",
+		"py:sub.py:decorated_self",
+		"py:sub.py:via_instance",
+		"py:sub.py:imperative_plain",
+		"py:sub.py:normal_dec",
+	}
+	if len(result.ParseErrors) != 0 || !slices.Equal(toolIDs(result.Tools), wantIDs) {
+		t.Fatalf("tools = %v, errors = %+v", toolIDs(result.Tools), result.ParseErrors)
+	}
+	wantRegs := []model.UnresolvedRegistration{{Path: "sub.py", Line: 10, Reason: "unresolved_handler"}}
+	if !slices.Equal(result.UnresolvedRegistrations, wantRegs) {
+		t.Fatalf("registrations = %+v, want %+v", result.UnresolvedRegistrations, wantRegs)
+	}
+	wantDescs := []model.UnresolvedDescription{{ToolID: "py:sub.py:qdrant-find", Field: "description"}}
+	if !slices.Equal(result.UnresolvedDescriptions, wantDescs) {
+		t.Fatalf("descriptions = %+v, want %+v", result.UnresolvedDescriptions, wantDescs)
+	}
+}
+
+func TestSrcLayoutHelperImport(t *testing.T) {
+	result := extract(t, map[string]string{
+		"src/pkg/server.py": `from mcp.server.fastmcp import FastMCP
+import pkg.helper as h
+
+app = FastMCP("src-layout")
+
+@app.tool()
+def run(q: str):
+    """Run query."""
+    return h.fetch(q)
+`,
+		"src/pkg/helper.py": "def fetch(q): return q\n",
+	})
+	want := []model.HelperCall{{ToolID: "py:src/pkg/server.py:run", CalleeModule: "src.pkg.helper"}}
+	if len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 || !slices.Equal(result.CrossFileHelperCalls, want) {
+		t.Fatalf("helpers = %+v, errors = %+v, regs = %+v", result.CrossFileHelperCalls, result.ParseErrors, result.UnresolvedRegistrations)
+	}
+}

@@ -36,6 +36,11 @@ func (f *sourceFile) localModule(module string) string {
 			}
 			return module
 		}
+		if module != "" {
+			if file, ok := f.modules["src."+module]; ok && file != f.path {
+				return "src." + module
+			}
+		}
 	} else {
 		// One leading dot refers to the containing directory.
 		for up := len(module) - len(tail) - 1; up > 0; up-- {

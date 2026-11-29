@@ -51,15 +51,15 @@
 
 | Finding ID | Severity | Static status for a declaration | CWE |
 | --- | --- | --- | --- |
-| `POISON-INVISIBLE-UNICODE` | high | proven | 116, 1007 |
-| `POISON-PROMPT-OVERRIDE` | medium | suspected | 77, 74 |
-| `POISON-HIDDEN-EXFIL` | high | suspected | 200 |
-| `POISON-CROSS-TOOL-MISLEAD` | medium | suspected | 451 |
-| `POISON-RUNTIME-DRIFT` | medium | none (runtime only) | 345 |
-| `CONTRACT-READONLY-WRITE` | high | suspected | 732 |
-| `CONTRACT-DESTRUCTIVE-MUTATION` | high | suspected | 732 |
-| `CONTRACT-OPENWORLD-NETWORK` | medium | suspected | 918, 284 |
-| `FS-PATH-TRAVERSAL` | high | suspected | 22 |
+| `POISON-INVISIBLE-UNICODE` | high | proven | CWE-116, CWE-1007 |
+| `POISON-PROMPT-OVERRIDE` | medium | suspected | CWE-77, CWE-74 |
+| `POISON-HIDDEN-EXFIL` | high | suspected | CWE-200 |
+| `POISON-CROSS-TOOL-MISLEAD` | medium | suspected | CWE-451 |
+| `POISON-RUNTIME-DRIFT` | medium | none (runtime only) | CWE-345 |
+| `CONTRACT-READONLY-WRITE` | high | suspected | CWE-732 |
+| `CONTRACT-DESTRUCTIVE-MUTATION` | high | suspected | CWE-732 |
+| `CONTRACT-OPENWORLD-NETWORK` | medium | suspected | CWE-918, CWE-284 |
+| `FS-PATH-TRAVERSAL` | high | suspected | CWE-22 |
 
 A finding first observed in live metadata uses the same rule ID and severity, with `origin: runtime`, `static_status: none` and `dynamic_status: confirmed`. Confirmation of an existing static finding preserves its fingerprint, origin and static status.
 
@@ -107,7 +107,7 @@ A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**
 | :--- | :--- | :--- |
 | `0` | **Pass** | Analysis completed, artifacts written, no gating findings, and (if `--strict`) coverage complete with no strict-failing dynamic outcomes. |
 | `1` | **Policy Violation** | One or more gating findings. |
-| `2` | **Fatal Execution Error** | Invalid CLI flags (including a rejected `--run-cmd`), unreadable repo path, repository traversal exceeding 1,000,000 entries, 256 directory levels or two minutes, missing/incompatible/crashed `opengrep`, invalid embedded rules, failed preflight (Podman not rootless/local, missing cgroup controllers, image not present locally), post-create isolation inspection mismatch, artifact write failure, or unhandled internal error. Never exits `0`. |
+| `2` | **Fatal Execution Error** | Invalid CLI flags (including a rejected `--run-cmd`), unreadable repo path, repository traversal exceeding 1,000,000 entries, 256 directory levels or two minutes, missing/incompatible/crashed `opengrep`, invalid embedded rules, failed preflight (Podman not rootless/local, missing cgroup controllers, image not present locally), post-create isolation inspection mismatch, post-start cgroup limit mismatch, cleanup failure, artifact write failure, or unhandled internal error. Never exits `0`. |
 | `3` | **Strict Coverage Failure** | Only with `--strict`: `coverage_complete` is `false`, or (verify mode) any finding ended with `dynamic_status` `inconclusive` or `skipped`. `not_applicable` never triggers exit `3`. |
 
 * **Precedence:** `2` > `1` > `3` > `0`.
@@ -150,7 +150,7 @@ The following are deliberately out of scope for v1 and must not be implemented:
   * Confirms Path Traversal canary leakage on the vulnerable fixture when `{workspace}` is in `--run-cmd` (including a fixture that returns the canary base64-encoded). Reports `not_reproduced` on the patched fixture and `skipped` when no `{workspace}` placeholder is given.
 * **Isolation & Cleanup Fidelity:** integration tests confirm:
   * `--network=none`, zero capabilities, read-only rootfs, and enforced PID/memory/CPU limits (read back from cgroup files).
-  * Rejection of rootful/remote Podman and of missing cgroup controllers.
+  * Rejection of remote Podman via a real Podman remote service; rootful Podman and missing cgroup-controller preflight rejections are verified by hermetic preflight tests (unprivileged test accounts cannot run rootful Podman or revoke host cgroup controllers).
   * Zero leaked host environment variables, even with `env_host`-style injection, and proper SELinux confinement of the disposable mounts.
   * Zero orphaned containers or temp directories after normal runs, timeout cancellation, double `SIGINT`, and `SIGKILL` of `telltale` itself.
 * **Output Validity:**

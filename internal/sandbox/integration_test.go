@@ -238,4 +238,56 @@ func TestRootlessIsolation(t *testing.T) {
 			})
 		}
 	})
+	t.Run("remote service rejected", func(t *testing.T) {
+		sockDir, err := os.MkdirTemp("", "tt-sock-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sock := filepath.Join(sockDir, "podman.sock")
+
+		svcCtx, svcCancel := context.WithCancel(t.Context())
+		svcCmd := podmanCommand(svcCtx, "system", "service", "--time=30", "unix://"+sock)
+		if err := svcCmd.Start(); err != nil {
+			svcCancel()
+			t.Fatal(err)
+		}
+		svcDone := make(chan error, 1)
+		go func() { svcDone <- svcCmd.Wait() }()
+		t.Cleanup(func() {
+			svcCancel()
+			<-svcDone
+		})
+
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Lstat(sock); err == nil {
+				break
+			}
+			select {
+			case err := <-svcDone:
+				t.Fatalf("podman system service exited before socket ready: %v", err)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for Podman socket %s", sock)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+
+		cfgDir := t.TempDir()
+		containersDir := filepath.Join(cfgDir, "containers")
+		if err := os.Mkdir(containersDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		conf := "[engine]\nremote = true\nactive_service = \"test-remote\"\n[engine.service_destinations.test-remote]\nuri = \"unix://" + sock + "\"\n"
+		writeFixture(t, filepath.Join(containersDir, "containers.conf"), conf)
+		t.Setenv("XDG_CONFIG_HOME", cfgDir)
+
+		_, err = (ContainerRuntime{Image: tag}).Preflight(t.Context())
+		var fatal *FatalError
+		if !errors.As(err, &fatal) || fatal.ExitCode() != 2 || !strings.Contains(err.Error(), "expected local Podman") {
+			t.Fatalf("expected fatal local Podman rejection, got %v", err)
+		}
+	})
 }

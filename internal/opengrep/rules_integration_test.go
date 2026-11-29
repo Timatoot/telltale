@@ -108,4 +108,44 @@ func TestOpengrepIntegration(t *testing.T) {
 			t.Fatalf("matched rules under symlinked RunDir: %v, want %v", symIDs, ids)
 		}
 	})
+
+	t.Run("target gitignore ignored", func(t *testing.T) {
+		repo := t.TempDir()
+		if err := os.CopyFS(repo, os.DirFS("../../testdata/fixtures/opengrep")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.py\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ga := analyzer(t)
+		if _, err := ga.Preflight(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, ga.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := snap.Root().Lstat(".gitignore"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("target .gitignore leaked into snapshot: %v", err)
+		}
+		res, err := ga.Analyze(t.Context(), snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("incomplete scan with .gitignore: errors %v, skipped %v", res.ParseErrors, res.FilesSkipped)
+		}
+		var gitIDs []string
+		for _, m := range res.Matches {
+			gitIDs = append(gitIDs, m.RuleID)
+		}
+		if !slices.Equal(gitIDs, ids) {
+			t.Fatalf("matched rules with .gitignore: %v, want %v", gitIDs, ids)
+		}
+	})
 }

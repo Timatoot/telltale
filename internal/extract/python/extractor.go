@@ -108,6 +108,7 @@ type sourceFile struct {
 	handlers              []handlerUse
 	lowHandlers           map[uintptr]lowHandler
 	listings              []listedTool
+	serverClasses         map[uintptr]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -157,6 +158,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	defer cursor.Close()
 	f.bodyModules = make(map[uintptr]map[string]struct{})
 	f.lowHandlers = make(map[uintptr]lowHandler)
+	f.serverClasses = make(map[uintptr]bool)
 	if reason := f.walk(ctx, cursor, 0, &scope{names: make(map[string]binding)}, walkState{}); reason != "" {
 		return reason
 	}
@@ -196,9 +198,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			var b binding
 			right := n.ChildByFieldName("right")
 			if right != nil && right.Kind() == "call" {
-				constructor := env.resolve(f.text(right.ChildByFieldName("function")))
+				fnNode := right.ChildByFieldName("function")
+				constructor := env.resolve(f.text(fnNode))
 				switch {
 				case isConstructor(constructor):
+					b.qualified = serverInstance
+				case fnNode != nil && fnNode.Kind() == "identifier" && env.lookup(f.text(fnNode)).subclass:
 					b.qualified = serverInstance
 				case constructor == "mcp.server.Server" || constructor == "mcp.server.lowlevel.Server" || constructor == "mcp.server.lowlevel.server.Server":
 					b.low = &lowServer{branches: make(map[string]*sitter.Node)}
@@ -233,7 +238,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "class_definition", "function_definition":
 		state = walkState{}
 		var b binding
-		if n.Kind() == "function_definition" {
+		switch n.Kind() {
+		case "class_definition":
+			b.subclass = f.isServerSubclass(n, env)
+			if b.subclass {
+				f.serverClasses[n.Id()] = true
+			}
+		case "function_definition":
 			b.fn = f.function(n, env)
 		}
 		env.names[f.text(n.ChildByFieldName("name"))] = b
@@ -242,6 +253,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			for param := range children(params) {
 				if name := parameterName(param); name != nil {
 					env.names[f.text(name)] = binding{}
+				}
+			}
+			if n.Kind() == "function_definition" && f.isServerMethod(n) {
+				if first := firstChild(params); first != nil &&
+					first.Kind() != "list_splat_pattern" && first.Kind() != "dictionary_splat_pattern" {
+					if ident := parameterName(first); ident != nil {
+						env.names[f.text(ident)] = binding{qualified: serverInstance}
+					}
 				}
 			}
 		}
@@ -277,6 +296,7 @@ type binding struct {
 	fn        *functionDef
 	low       *lowServer
 	dispatch  *lowServer
+	subclass  bool
 }
 
 func (s *scope) lookup(name string) binding {
@@ -301,6 +321,44 @@ func isConstructor(name string) bool {
 	last := name[strings.LastIndex(name, ".")+1:]
 	return (last == "FastMCP" || last == "MCPServer") &&
 		(strings.HasPrefix(name, "mcp.") || strings.HasPrefix(name, "fastmcp."))
+}
+
+func (f *sourceFile) isServerSubclass(n *sitter.Node, env *scope) bool {
+	for base := range children(n.ChildByFieldName("superclasses")) {
+		switch base.Kind() {
+		case "identifier":
+			name := f.text(base)
+			if isConstructor(env.resolve(name)) || env.lookup(name).subclass {
+				return true
+			}
+		case "attribute":
+			if isConstructor(env.resolve(f.text(base))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) isServerMethod(fn *sitter.Node) bool {
+	parent := fn.Parent()
+	if parent != nil && parent.Kind() == "decorated_definition" {
+		for child := range children(parent) {
+			if child.Kind() != "decorator" {
+				continue
+			}
+			expr := firstChild(child)
+			if expr != nil && (f.text(expr) == "staticmethod" || f.text(expr) == "classmethod") {
+				return false
+			}
+		}
+		parent = parent.Parent()
+	}
+	if parent == nil || parent.Kind() != "block" {
+		return false
+	}
+	classDef := parent.Parent()
+	return classDef != nil && classDef.Kind() == "class_definition" && f.serverClasses[classDef.Id()]
 }
 
 func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {

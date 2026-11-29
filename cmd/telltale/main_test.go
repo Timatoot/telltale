@@ -803,3 +803,67 @@ func TestVerifyFailedInventoryReportsCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticPerFileParseErrorAndEngineSkip(t *testing.T) {
+	repo := t.TempDir()
+	for name, body := range map[string]string{
+		"keep.py":    "x = 1\n",
+		"broken.py":  "def broken(:\n",
+		"skipped.py": "y = 2\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := fixtureAnalyzer{result: opengrep.Result{
+		ParseErrors:  []model.ParseError{{Path: "broken.py", Engine: "opengrep", Reason: "PartialParsing"}},
+		FilesSkipped: []model.SkippedFile{{Path: "skipped.py", Reason: model.EngineSkipped}},
+	}}
+	out := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code := runAudit([]string{
+		"audit", repo, "--strict", "--no-color",
+		"--json", filepath.Join(out, "r.json"),
+		"--sarif", filepath.Join(out, "r.sarif"),
+		"--html", filepath.Join(out, "r.html"),
+	}, &stdout, &stderr, engine, fixtureRuntime{})
+	if code != 3 || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, &stderr)
+	}
+	root, err := os.OpenRoot(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	rawJSON, err := root.ReadFile("r.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scan model.ScanReport
+	if err := json.Unmarshal(rawJSON, &scan); err != nil {
+		t.Fatal(err)
+	}
+	wantErrors := []model.ParseError{
+		{Path: "broken.py", Engine: "opengrep", Reason: "PartialParsing"},
+		{Path: "broken.py", Engine: "tree-sitter", Reason: "syntax_error"},
+	}
+	wantSkipped := []model.SkippedFile{{Path: "skipped.py", Reason: model.EngineSkipped}}
+	if scan.Summary.CoverageComplete || scan.Summary.AnalysisExitCode != 3 ||
+		scan.Coverage.FilesScanned != 2 ||
+		!slices.Equal(scan.Coverage.ParseErrors, wantErrors) ||
+		!slices.Equal(scan.Coverage.FilesSkipped, wantSkipped) {
+		t.Fatalf("unexpected coverage: %s", rawJSON)
+	}
+	rawHTML, err := root.ReadFile("r.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Skipped skipped.py (engine_skipped)", "opengrep broken.py: PartialParsing", "tree-sitter broken.py: syntax_error"} {
+		if !strings.Contains(stdout.String(), want) || !strings.Contains(string(rawHTML), want) {
+			t.Fatalf("missing %q in terminal or HTML output", want)
+		}
+	}
+	if _, err := root.Stat("r.sarif"); err != nil {
+		t.Fatal(err)
+	}
+}

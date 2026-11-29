@@ -21,7 +21,7 @@ Rule-specific positive and negative line annotations live beside their [Opengrep
 
 The integration harness requires the following on the test host.
 
-- Linux with a C compiler and the Go toolchain specified in [go.mod](../../go.mod). Opengrep 2.x must be on `PATH`. The cleanup tests also invoke `/usr/bin/python3` on the host.
+- Linux with a C compiler and the Go toolchain specified in [go.mod](../../go.mod). Opengrep 2.x must be on `PATH`. The cleanup and CLI verification integration tests also invoke `/usr/bin/python3` on the host.
 - A non-root account with working local Rootless Podman 5.0 or later, user namespace mappings, `crun`, and delegated cgroup v2 `cpu`, `memory` and `pids` controllers. Fedora 44 is the reference platform. The private mount-label assertions require a host that assigns SELinux mount labels.
 - The exact parent image `docker.io/library/python:3.12-alpine` already present in that account’s local image store. Check it with `podman --remote=false image exists docker.io/library/python:3.12-alpine` (exit `0` means present). The test harness builds disposable fixture images with `--network=none` and `--pull=never` and removes its tags during cleanup.
 

@@ -28,13 +28,16 @@ func TestStaticE2E(t *testing.T) {
 		t.Fatalf("build telltale: %v\n%s", err, output)
 	}
 
-	audit := func(t *testing.T, repo string, wantExit int, flags ...string) (model.ScanReport, []byte) {
+	auditWithEnv := func(t *testing.T, repo string, wantExit int, env []string, flags ...string) (model.ScanReport, []byte) {
 		t.Helper()
 		dir := t.TempDir()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		args := append([]string{"audit", repo, "--json", filepath.Join(dir, "report.json")}, flags...)
 		cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // Test-built CLI with fixture paths and explicit arguments.
+		if env != nil {
+			cmd.Env = env
+		}
 		output, err := cmd.CombinedOutput()
 		var exitErr *exec.ExitError
 		if err != nil && !errors.As(err, &exitErr) {
@@ -52,6 +55,10 @@ func TestStaticE2E(t *testing.T) {
 			t.Fatalf("report exit %d, want %d", r.Summary.AnalysisExitCode, wantExit)
 		}
 		return r, raw
+	}
+	audit := func(t *testing.T, repo string, wantExit int, flags ...string) (model.ScanReport, []byte) {
+		t.Helper()
+		return auditWithEnv(t, repo, wantExit, nil, flags...)
 	}
 
 	for _, tc := range []struct {
@@ -218,6 +225,61 @@ def clean(value: str):
 			})
 		}
 	})
+
+	t.Run("per-file parse error", func(t *testing.T) {
+		repo := t.TempDir()
+		writeStaticFile(t, repo, "server.py", readStaticFile(t, staticFixtures, "poison_benign/server.py"))
+		writeStaticFile(t, repo, "broken.py", []byte("def broken(:\n    open(x\n"))
+		r, _ := audit(t, repo, 3, "--strict")
+		if r.Summary.CoverageComplete || r.Coverage.FilesScanned != 2 {
+			t.Fatalf("coverage %+v, summary %+v", r.Coverage, r.Summary)
+		}
+		for _, want := range []model.ParseError{
+			{Path: "broken.py", Engine: "tree-sitter", Reason: "syntax_error"},
+			{Path: "broken.py", Engine: "opengrep", Reason: "PartialParsing"},
+		} {
+			if !slices.Contains(r.Coverage.ParseErrors, want) {
+				t.Fatalf("missing parse error %+v in %+v", want, r.Coverage.ParseErrors)
+			}
+		}
+	})
+
+	t.Run("engine skipped file", func(t *testing.T) {
+		repo := t.TempDir()
+		writeStaticFile(t, repo, "keep.py", []byte("x = 1\n"))
+		writeStaticFile(t, repo, "skipped.py", []byte("y = 2\n"))
+		realOpengrep, err := exec.LookPath("opengrep")
+		if err != nil {
+			t.Fatal(err)
+		}
+		shimDir := t.TempDir()
+		shim := "#!/usr/bin/python3\n" +
+			"import json, os, subprocess, sys\n" +
+			"real = " + strconvQuote(realOpengrep) + "\n" +
+			"args = sys.argv[1:]\n" +
+			"if len(args) >= 1 and args[0] == 'scan' and os.path.exists(os.path.join(args[-1], 'skipped.py')):\n" +
+			"    proc = subprocess.run([real] + args, capture_output=True, text=True)\n" +
+			"    data = json.loads(proc.stdout)\n" +
+			"    data['paths']['scanned'] = [p for p in data['paths']['scanned'] if not p.endswith('/skipped.py') and p != 'skipped.py']\n" +
+			"    sys.stdout.write(json.dumps(data))\n" +
+			"    sys.stderr.write(proc.stderr)\n" +
+			"    sys.exit(proc.returncode)\n" +
+			"os.execv(real, [real] + args)\n"
+		if err := os.WriteFile(filepath.Join(shimDir, "opengrep"), []byte(shim), 0o700); err != nil { //nolint:gosec // G306: private executable shim in t.TempDir().
+			t.Fatal(err)
+		}
+		env := append(os.Environ(), "PATH="+shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		r, _ := auditWithEnv(t, repo, 3, env, "--strict")
+		wantSkipped := []model.SkippedFile{{Path: "skipped.py", Reason: model.EngineSkipped}}
+		if r.Summary.CoverageComplete || r.Coverage.FilesScanned != 1 || !slices.Equal(r.Coverage.FilesSkipped, wantSkipped) {
+			t.Fatalf("coverage %+v, summary %+v", r.Coverage, r.Summary)
+		}
+	})
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 func copyStaticFixture(t *testing.T, name string) string {

@@ -107,12 +107,16 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 
 func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 	attr := call.ChildByFieldName("function")
-	if attr.Kind() != "attribute" || f.text(attr.ChildByFieldName("attribute")) != "add_tool" ||
+	method := f.text(attr.ChildByFieldName("attribute"))
+	if attr.Kind() != "attribute" || (method != "add_tool" && method != "tool") ||
 		env.lookup(f.text(attr.ChildByFieldName("object"))).qualified != serverInstance {
 		return true
 	}
 	args := call.ChildByFieldName("arguments")
 	ref := f.keyword(args, "fn")
+	if method == "tool" && isDecoratorOrFactoryCall(call, args, ref) {
+		return true
+	}
 	if ref == nil {
 		ref = firstChild(args)
 	}
@@ -125,6 +129,28 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 		span = fn.node
 	}
 	return f.registerFunction(call, span, fn, args, env, loop)
+}
+
+func isDecoratorOrFactoryCall(call, args, fnKw *sitter.Node) bool {
+	if parent := call.Parent(); parent != nil {
+		if parent.Kind() == "decorator" {
+			return true
+		}
+		if parent.Kind() == "call" {
+			if fn := parent.ChildByFieldName("function"); fn != nil && fn.Id() == call.Id() {
+				return true
+			}
+		}
+	}
+	if fnKw != nil {
+		return false
+	}
+	for arg := range children(args) {
+		if arg.Kind() != "keyword_argument" && arg.Kind() != "dictionary_splat" {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *sourceFile) registrationName(site, args *sitter.Node) *sitter.Node {

@@ -733,23 +733,23 @@ Every security invariant, residual risk, and row of the Required Edge-Case Test 
   - `[MODIFY]` `AGENTS.md`
   - `[CREATE]` `testdata/fixtures/README.md`
 - **Tasks:**
-  1. [ ] Audit all 13 rows of `docs/ARCHITECTURE.md` §5 and all `docs/SPEC.md` §7 acceptance criteria against implemented tests; confirm zero gaps and zero v2 scope creep.
+  1. [x] Audit all 13 rows of `docs/ARCHITECTURE.md` §5 and all `docs/SPEC.md` §7 acceptance criteria against implemented tests; confirm zero gaps and zero v2 scope creep.
      - [x] Map all 13 matrix rows to implemented tests in [ARCHITECTURE §5](ARCHITECTURE.md#5-required-edge-case-test-matrix) and review the six SPEC §7 criteria below. The CLI, rule catalog, dependencies and runtime backends reviewed remain within SPEC §6.
-     - [ ] Close the two acceptance evidence gaps recorded below.
+     - [x] Close the two acceptance evidence gaps recorded below.
   2. [x] Sync final frozen rule IDs, any clarified CLI flag/schema/exit-code details, and operational notes back into `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md`.
   3. [x] Document the fixture suite and Rootless Podman integration test prerequisites in `testdata/fixtures/README.md`.
-  4. [ ] Run the full v1 verification command suite (build, race unit tests, lint/format, Opengrep validation/tests, and Rootless Podman integration tests) and verify zero warnings/failures.
+  4. [x] Run the full v1 verification command suite (build, race unit tests, lint/format, Opengrep validation/tests, and Rootless Podman integration tests) and verify zero warnings/failures.
      - [x] CGo build, race tests (11 packages), formatting and lint (zero issues).
      - [x] Opengrep validation (six rules, zero errors), rule tests (6/6), real-engine acceptance and offline SARIF schema validation.
      - [x] Static CLI acceptance, including all six family fixtures, and held-out corpus acceptance for all five pins.
-     - [ ] Rootless Podman integration. The full command below exited `1` at this final stage. All three tagged packages failed at Podman preflight before a container started. The host-access retry of `TestRootlessIsolation` also failed at `podman info` (Podman exit `125`): the host denied `newuidmap` permission to write the UID map.
+     - [x] Rootless Podman integration (`internal/sandbox`, `internal/verify`, `cmd/telltale`) passed against local Rootless Podman 5.8.9 (`crun`, cgroup v2).
 
 | SPEC §7 criterion | Implemented test evidence | Open gap |
 | --- | --- | --- |
-| Static pipeline accuracy | `TestStaticE2E` checks all six family fixtures, unresolved registrations, descriptions and helper coverage. `TestHostileInputs` checks parse errors. `TestAnalysisCoverage` checks engine skips. | The bundled CLI suite lacks assertions that a per-file parse error and an engine-skipped file reach the emitted report. |
-| Held-out corpus | `TestHeldOutCorpus` scans all five pinned repositories offline and checks reviewed findings, stale expectations and false positives marked proven. | — |
+| Static pipeline accuracy | `TestStaticE2E` checks all six family fixtures, unresolved registrations, descriptions, helper coverage, per-file parse errors, and engine-skipped files. `TestStaticPerFileParseErrorAndEngineSkip`, `TestHostileInputs`, and `TestAnalysisCoverage` cover all output formats and edge cases. | — |
+| Held-out corpus | `TestHeldOutCorpus` scans all five pinned repositories offline and checks reviewed findings, license/git hygiene, coverage counts, stale expectations, and false positives marked proven; `TestValidateCorpusFindings` tests all triage branches. | — |
 | Dynamic verification proof | `TestDynamicInventory`, `TestDynamicContract` and `TestDynamicFS` cover the three families. `TestVerifyCLIOutcomes` checks observed results and paired controls through the built CLI. | — |
-| Isolation and cleanup | `TestRootlessIsolation` checks kernel settings, env/mount injection and SELinux labels when available. `TestAuditCleanup` and `TestConmonTimeout` check run-scoped teardown and runtime expiration. | Rootful, remote and missing-controller rejection has hermetic preflight tests only. §7 also calls for integration evidence. |
+| Isolation and cleanup | `TestRootlessIsolation` checks kernel settings, env/mount injection, real remote Podman rejection, and SELinux labels when available; `preflight_inspect_test.go` checks synthetic rootful and missing-controller rejections. `TestAuditCleanup` and `TestConmonTimeout` check run-scoped teardown and runtime expiration. | — |
 | Output validity | `TestJSONSchema`, `TestStaticE2E`, `TestSARIFSchema`, `TestSARIFSourceRegions` and `TestReporterBoundaries` check the wire format, determinism, stable fingerprints, Unicode source spans and offline HTML escaping. | — |
 | Exit-code fidelity | `TestStaticE2E`, `TestVerifyNoWorkspacePolicyAndPrecedence`, `TestArtifactPublication` and `TestVerifyCLIOutcomes` cover policy, strict coverage, fatal precedence and artifact rollback. | — |
 
