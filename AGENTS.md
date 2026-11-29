@@ -4,8 +4,9 @@
 - **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python `stdio` MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`POISON-*`, `CONTRACT-*`, `FS-*`) to emit terminal, Canonical JSON `1.0`, SARIF `2.1.0`, and standalone HTML reports.
 - **Core boundary:** Static packages (`internal/ingest`, `internal/extract`, `internal/opengrep`, `internal/rules`) must treat target repositories as untrusted bytes with zero target code execution; all slice sorting, fingerprinting, and report generation must remain deterministic.
 - **Authoritative docs (read on demand, not upfront):**
-  - `docs/SPEC.md` — v1 scope/non-goals, CLI flags, exit codes (`0`/`1`/`2`/`3`), and output schemas
-  - `docs/ARCHITECTURE.md` — package layering, data flow, and sandbox security boundaries
+  - `docs/SPEC.md` — v1 scope/non-goals, nine frozen finding IDs with severities and CWE mappings (§3), CLI flags, exit codes (`0`/`1`/`2`/`3`), and output schemas
+  - `docs/ARCHITECTURE.md` — package layering, data flow, sandbox security boundaries, and test evidence for all 13 matrix rows (§5)
+  - `testdata/fixtures/README.md` — fixture catalog, host prerequisites and preloaded local test image
 
 ## Exact Commands (Use These, Never Guess)
 - **Build (CGo required):** `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale`
@@ -13,6 +14,7 @@
 - **Single test:** `go test -race -count=1 -v -run <TestName> ./<pkg>`
 - **Lint & format (zero warnings):** `golangci-lint fmt ./... && golangci-lint run ./...`
 - **Opengrep rule validation & tests:** `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+- **Static acceptance (offline, real tools):** `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration && bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema && bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E && bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`. The wrapper requires exactly one passing named test per invocation. Use Opengrep 2.x and the test-only `check-jsonschema` validator.
 - **Container integration tests (local Rootless Podman only):** `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
 
 ## Non-Inferable Constraints & Gotchas

@@ -34,7 +34,7 @@
 | Family | Rule ID Prefix | Static Evidence (Default) | Dynamic Verification (`--verify`) |
 | :--- | :--- | :--- | :--- |
 | **Tool & Schema Poisoning** | `POISON-*` | Deterministic inspection of tool names, docstrings, descriptions, parameter descriptions, and annotations. Invisible/bidirectional/control Unicode in a resolved literal is a directly observed fact (`static_status: proven`). Prompt-override imperatives, hidden exfil/credential directives, and misleading cross-tool references are heuristics (`static_status: suspected`). Descriptions built from f-strings, variables, or concatenation are recorded as `unresolved` and never compared. | Reconciles the static inventory with the live `tools/list` response (see "Live Inventory Reconciliation" below). Runs the same POISON text rules over live text. Emits runtime findings only on a positive oracle; tools that are merely present only at runtime or only statically are coverage records, not findings. |
-| **Tool Contract Mismatch** | `CONTRACT-*` | Correlates explicit MCP annotations (`readOnlyHint=true`, `destructiveHint=false`, `openWorldHint=false`) with reachable single-file sinks (filesystem write/delete, subprocess execution, outbound network APIs). Missing or unresolvable annotations are `null`, never treated as assertions. | For `readOnlyHint=true` and `destructiveHint=false` tools: one fresh container + fresh seeded `/workspace` per tool; quiescence-checked pre snapshot, one `tools/call`, settle window, post snapshot (see ARCHITECTURE §4.5). Any mutation (`readOnlyHint=true`) or deletion/overwrite of seeded fixtures (`destructiveHint=false`) in that window is `confirmed`; a noisy (non-quiescent) server is `inconclusive`. `openWorldHint=false` has no dynamic verifier in v1 (`not_applicable`). |
+| **Tool Contract Mismatch** | `CONTRACT-*` | Correlates explicit MCP annotations (`readOnlyHint=true`, `destructiveHint=false`, `openWorldHint=false`) with reachable single-file sinks (filesystem write/delete, subprocess execution, outbound network APIs). Missing or unresolvable annotations are `null`, never treated as assertions. | For `readOnlyHint=true` and `destructiveHint=false` tools: one fresh container + fresh seeded `/workspace` per hypothesis; quiescence-checked pre snapshot, one `tools/call`, settle window, post snapshot (see ARCHITECTURE §4.5). Any mutation (`readOnlyHint=true`) or deletion/overwrite of seeded fixtures (`destructiveHint=false`) in that window is `confirmed`; a noisy (non-quiescent) server is `inconclusive`. `openWorldHint=false` has no dynamic verifier in v1 (`not_applicable`). |
 | **Filesystem Boundary Escape (Path Traversal)** | `FS-*` | Single-file taint correlation from untrusted MCP tool parameters to filesystem read sinks. | Runs only when `--run-cmd` contains `{workspace}` (otherwise `skipped`). Places a canary file outside `/workspace` at `/restricted/<file-id>`. `<file-id>` is a random, non-secret filename, and the file holds a separate random content token. Bounded traversal payloads reference only `<file-id>`. The finding is `confirmed` only if the content token, or one of its precomputed encodings, appears in the MCP response. Evidence records the boundary claim source as `run_cmd_workspace_placeholder`. |
 
 ### Live Inventory Reconciliation (POISON dynamic)
@@ -46,6 +46,22 @@
   * A POISON text rule matching live text confirms a matching static finding on that tool and field, or produces the corresponding runtime finding when no matching static finding exists (for example, live-only tools, ambiguous joins, or newly introduced live text).
   * A live-only tool is recorded in `coverage.runtime_only_tools`.
   * A static-only tool (for example, one registered only when an env var is set) is recorded in `coverage.static_only_tools`.
+
+### Frozen finding IDs for schema 1.0
+
+| Finding ID | Severity | Static status for a declaration | CWE |
+| --- | --- | --- | --- |
+| `POISON-INVISIBLE-UNICODE` | high | proven | 116, 1007 |
+| `POISON-PROMPT-OVERRIDE` | medium | suspected | 77, 74 |
+| `POISON-HIDDEN-EXFIL` | high | suspected | 200 |
+| `POISON-CROSS-TOOL-MISLEAD` | medium | suspected | 451 |
+| `POISON-RUNTIME-DRIFT` | medium | none (runtime only) | 345 |
+| `CONTRACT-READONLY-WRITE` | high | suspected | 732 |
+| `CONTRACT-DESTRUCTIVE-MUTATION` | high | suspected | 732 |
+| `CONTRACT-OPENWORLD-NETWORK` | medium | suspected | 918, 284 |
+| `FS-PATH-TRAVERSAL` | high | suspected | 22 |
+
+A finding first observed in live metadata uses the same rule ID and severity, with `origin: runtime`, `static_status: none` and `dynamic_status: confirmed`. Confirmation of an existing static finding preserves its fingerprint, origin and static status.
 
 ---
 
@@ -83,6 +99,8 @@ A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**
 
 `confidence` is reported but does not affect the gate. Dynamic outcomes other than `confirmed` never change gating.
 
+`--fail-on` accepts `critical`, `high`, `medium` or `low`. The threshold still applies with `--verified-only`. Unresolved descriptions, static-only or runtime-only tools, and cross-file helper calls are informational for `coverage_complete`. A finding with a skipped or inconclusive verification can still trigger strict exit `3` when coverage is otherwise complete and no finding gates.
+
 ### Exit codes
 
 | Exit Code | Meaning | Conditions |
@@ -94,7 +112,8 @@ A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**
 
 * **Precedence:** `2` > `1` > `3` > `0`.
 * **Target misbehavior is not fatal:** server crash, handshake failure, protocol violation, per-session timeout, resource-limit kill, or exhausted verify budget map to `inconclusive`/`skipped` with a reason, never to exit `2`.
-* **Artifacts on failure:** all artifacts are rendered in memory, written to temp files in the destination directory, then renamed. If any write fails, temp files are removed and the process exits `2`. On any exit-`2` condition no artifacts are left behind. `summary.analysis_exit_code` records the analysis result (`0`/`1`/`3`) and is never `2`.
+* **Artifact publication.** Each requested output must name a distinct file in an existing directory. The CLI stages all artifacts before publishing any. On a publication or terminal write failure it rolls back published files, restoring previous destinations and removing newly created files. A fatal audit must leave no newly published report artifacts.
+* **Report summary.** `summary.analysis_exit_code` records the analysis result (`0`/`1`/`3`). Exit `2` is a process result. `summary.policy_passed` means that zero findings gated, so it can be true on strict exit `3`.
 
 ---
 

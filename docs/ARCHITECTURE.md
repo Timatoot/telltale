@@ -2,9 +2,9 @@
 
 ## 1. Architectural Overview
 
-`telltale` (`github.com/Timatoot/telltale`) is a stateless, pure-Go CLI engine executing a deterministic pipeline:
+`telltale` (`github.com/Timatoot/telltale`) is a stateless Go CLI with a CGo-backed Python parser. Its pipeline has the following stages.
 
-0. **Preflight** — Validates CLI flags (including `--run-cmd` tokenization), Opengrep version/capability, and, with `--verify`, Rootless Podman capability and local image presence. Every fatal condition is detected here, before analysis begins, and exits `2`.
+0. **Preflight** — Validates CLI flags (including `--run-cmd` tokenization), Opengrep version/capability, and, with `--verify`, Rootless Podman capability and local image presence. A failed prerequisite exits `2` before analysis. Ingestion, analysis, isolation, cleanup and publication can also fail with exit `2`.
 1. **Target Ingestion & Snapshot** — Walks the repository via `os.Root` without following symlinks. Enforces file type/size/count budgets and copies in-budget regular `.py` files into a private per-run snapshot directory. All later static stages read only this snapshot, so Tree-sitter and Opengrep see the identical file set and bytes.
 2. **Static Sink & Taint Analysis (`opengrep`)** — Runs embedded single-file rules on the snapshot and returns match spans and tainted parameter bindings.
 3. **Static Metadata Extraction (`go-tree-sitter`)** — Parses each snapshot file once. It extracts MCP registrations and their metadata, joins match spans to calls inside tool handlers, and records coverage gaps and cross-file helper calls.
@@ -28,7 +28,7 @@
 
 ---
 
-## 3. Proposed Package Layout
+## 3. Package Layout
 
 * `cmd/telltale/` — CLI entrypoint, flag parsing, signal handling, atomic artifact writing, and exit-code mapping.
 * `internal/config/` — Validated runtime configuration derived strictly from CLI flags, including the `--run-cmd` tokenizer and `{workspace}` substitution.
@@ -75,7 +75,7 @@ Top-level object fields:
   * `annotations` (`read_only_hint`, `destructive_hint`, `open_world_hint`, each tri-state `true` | `false` | `null`; unresolvable expressions are `null`)
   * `inferred_sinks` (sink category, rule ID, span, normalized callee)
 * **`findings`** (`array` of `Finding`):
-  * `id` (stable rule ID: `POISON-*`, `CONTRACT-*`, `FS-*`)
+  * `id` is one of the nine frozen finding IDs in the [SPEC §3 catalog](SPEC.md#frozen-finding-ids-for-schema-10). The lower-case Opengrep rule IDs under `inferred_sinks` identify input evidence.
   * `fingerprint` (§4.6)
   * `origin` (`"static"` | `"runtime"`)
   * `family` (`"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"`)
@@ -91,9 +91,11 @@ Top-level object fields:
   * `mappings` (`object`): `cwe` (array of strings)
 * **`summary`** (`object`): `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete` (`bool`), `policy_passed` (`bool`), `analysis_exit_code` (`0` | `1` | `3`; never `2`).
 
+An empty collection is encoded as `[]` for arrays and `{}` for count maps. Static reports omit the three verify-only coverage arrays. Source locations use one-based lines and byte columns with an exclusive end. SARIF converts the columns to Unicode code points using the snapshot.
+
 ### 4.2 CLI Surface Contract (CLI Flags Only in v1)
 
-* **Primary command:** `telltale audit <repo-path> [flags]`
+* **Primary command:** `telltale audit <repo-path> [flags]`. Flags may precede or follow the single repository argument. Artifact destinations must be distinct, including after resolving parent directory symlinks.
 * **Output flags:**
   * `--json <path>`
   * `--sarif <path>`
@@ -107,7 +109,7 @@ Top-level object fields:
   * `--verify` (opt into hardened container verification; requires `--image`)
   * `--image <local-oci-ref>` (pre-existing image in local Rootless Podman storage; never pulled or built)
   * `--run-cmd <command>` (replaces image `ENTRYPOINT`/`CMD`; `{workspace}` placeholder is the FS boundary claim)
-  * `--timeout <duration>` (per verification session, default `30s`)
+  * `--timeout <duration>` (per verification session, default `30s`). Both duration flags require a positive Go duration.
   * `--verify-budget <duration>` (total dynamic verification wall-clock budget, default `10m`; remaining hypotheses become `skipped`/`budget_exhausted`)
 
 **`--run-cmd` tokenization (no shell, ever):**
@@ -185,7 +187,7 @@ Top-level object fields:
 
 #### MCP stdio Wire Boundary
 * Line-delimited JSON-RPC 2.0 over container stdin/stdout; stderr captured in a bounded 64 KiB ring buffer and redacted before any use as evidence.
-* **Handshake:** `initialize` with `capabilities: {}` (no `roots`, `sampling`, or `elicitation`). An unsupported server `protocolVersion` gives `handshake_failed`.
+* **Handshake:** `initialize` with `protocolVersion: "2025-11-25"` and `capabilities: {}` (no `roots`, `sampling`, or `elicitation`). An unsupported server `protocolVersion` gives `handshake_failed`.
 * **Server-to-client traffic:**
   * Server-to-client requests are answered with JSON-RPC error `-32601`.
   * `notifications/tools/list_changed` is recorded as `observed` evidence. Other notifications are ignored.
@@ -270,20 +272,20 @@ Top-level object fields:
 
 ## 5. Required Edge-Case Test Matrix
 
-Each row needs explicit unit tests (hermetic) or `integration`-tagged tests (container).
+Each row needs explicit hermetic or container integration tests. Static acceptance tests also exercise the real CLI and Opengrep. The table names the tests that exercise each boundary. The [Slice 20 checklist](PLAN.md#slice-20-documentation-sync-final-edge-case-matrix-audit--v1-release-gate) tracks acceptance gaps and release execution separately.
 
-| Area | Required cases |
-| :--- | :--- |
-| Ingest/snapshot | symlink loops, symlink to `/etc/passwd`, FIFO/socket/device files, count/size/total caps, NUL bytes, non-UTF-8, BOM, CRLF, a 1 MiB single-line file, a 10k-deep nested expression (`depth_exceeded`), target-supplied `.semgrepignore`/`.gitignore`/`# nosemgrep` with no effect |
-| Extraction | `ToolAnnotations` via variable, dict literal, `**kwargs`, imported constant (all `null` + coverage); aliased `FastMCP` import; `add_tool(fn)`; low-level `list_tools`/`call_tool`; f-string/variable descriptions (`unresolved`); duplicate tool names in one file and across files; cross-file helper detection |
-| Opengrep | parse errors reported in `errors[]` with exit `0`; engine-skipped file; unsupported version; missing binary; stdout cap; rejected flag (self-test fails → `2`) |
-| MCP client | server→client `roots/list`/`sampling/createMessage` requests; stray `print()` lines; 2 MiB frame without newline; repeated pagination cursor; > 1,000 tools; mismatched/duplicate IDs; server exits mid-call; stderr flood; `tools/list_changed` after a call |
-| Reconciliation | docstring reformatted by FastMCP (no finding); env-conditional tool (static-only, no finding); live-only tool (coverage only); live-only tool with bidi text (runtime finding); ambiguous duplicate name |
-| FS oracle | canary in text, base64 `data`, `resource.blob`, `structuredContent`, split across content items, in an error response; truncated response (`inconclusive`); `isError` without canary (`inconclusive`); no `{workspace}` (`skipped`) |
-| Mutation oracle | atime/mtime-only change (no finding); chmod; new symlink/hardlink/FIFO; symlink pointing outside; file replaced by directory; background writer (`noisy_workspace`); disk-fill and 100k-file creation (watchdog `resource_limit`) |
-| Argument synthesis | required/enum/nested/no schema; `oneOf`/`$ref` (`unsupported_schema`) |
-| Image hazards | image `VOLUME` (ignored), image `USER root` (overridden), missing HOME/cache on read-only rootfs (crash → `inconclusive`), image absent (`2`), pids-limit hit |
-| Isolation | rootful Podman, remote service, missing cgroup controller (all `2`); `containers.conf` `env_host=true` and extra default volume (inspection → `2`); cgroup limits read back after start |
-| Cleanup | normal exit, per-session timeout, `--verify-budget` exhaustion, `SIGINT`, double `SIGINT`, `SIGKILL` of `telltale` (container self-removes via `--timeout`), concurrent runs don't remove each other's containers |
-| Reporting | bidi/zero-width/ANSI in descriptions escaped in terminal, HTML, SARIF; `<script>` in descriptions neutralized in HTML; SARIF has no `message.markdown`; canary token absent from all artifacts; byte-identical JSON across two checkout paths; fingerprints stable across line-shifting edits |
-| Policy/exit | `not_reproduced`/`inconclusive` high finding still gates; `--verified-only` gates on `proven`; `--strict --verify` without `{workspace}` exits `3` when FS hypotheses exist; precedence `2` > `1` > `3` > `0`; artifact write failure exits `2` with no partial files |
+| Area | Required cases | Test evidence |
+| :--- | :--- | :--- |
+| Ingest/snapshot | symlink loops, symlink to `/etc/passwd`, FIFO/socket/device files, count/size/total caps, NUL bytes, non-UTF-8, BOM, CRLF, a 1 MiB single-line file, a 10k-deep nested expression (`depth_exceeded`), target-supplied `.semgrepignore`/`.gitignore`/`# nosemgrep` with no effect | [Snapshot tests](../internal/ingest/snapshot_test.go), `TestHostileInputs`, `TestOpengrepIntegration` |
+| Extraction | `ToolAnnotations` via variable, dict literal, `**kwargs`, imported constant (all `null` + coverage); aliased `FastMCP` import; `add_tool(fn)`; low-level `list_tools`/`call_tool`; f-string/variable descriptions (`unresolved`); duplicate tool names in one file and across files; cross-file helper detection | `TestAnnotations`, `TestDynamicDescriptions`, `TestDecoratorsAndSourceLocations`, [registration and helper tests](../internal/extract/python/patterns_test.go) |
+| Opengrep | parse errors reported in `errors[]` with exit `0`; engine-skipped file; unsupported version; missing binary; stdout cap; rejected flag (self-test fails → `2`) | [Runner tests](../internal/opengrep/runner_test.go) for preflight, analysis coverage and failures |
+| MCP client | server→client `roots/list`/`sampling/createMessage` requests; stray `print()` lines; 2 MiB frame without newline; repeated pagination cursor; > 1,000 tools; mismatched/duplicate IDs; server exits mid-call; stderr flood; `tools/list_changed` after a call | [Wire tests](../internal/mcpclient/client_test.go) for peer traffic, frame budgets, IDs, pagination, EOF and stderr |
+| Reconciliation | docstring reformatted by FastMCP (no finding); env-conditional tool (static-only, no finding); live-only tool (coverage only); live-only tool with bidi text (runtime finding); ambiguous duplicate name | [Reconciliation tests](../internal/verify/reconcile_test.go) and `TestDynamicInventory` |
+| FS oracle | canary in text, base64 `data`, `resource.blob`, `structuredContent`, split across content items, in an error response; truncated response (`inconclusive`); `isError` without canary (`inconclusive`); no `{workspace}` (`skipped`) | `TestFSVerifierResponses`, `TestFSVerifierSkipsWithoutWorkspace`, `TestDynamicFS` |
+| Mutation oracle | atime/mtime-only change (no finding); chmod; new symlink/hardlink/FIFO; symlink pointing outside; file replaced by directory; background writer (`noisy_workspace`); disk-fill and 100k-file creation (watchdog `resource_limit`) | `TestSnapshotChanges`, `TestSnapshotHashLimits`, `TestContractVerifier`, `TestDynamicContract` |
+| Argument synthesis | required/enum/nested/no schema; `oneOf`/`$ref` (`unsupported_schema`) | [Schema tests](../internal/verify/argsynth_test.go) for required fields, defaults, depth and unsupported shapes |
+| Image hazards | image `VOLUME` (ignored), image `USER root` (overridden), missing HOME/cache on read-only rootfs (crash → `inconclusive`), image absent (`2`), pids-limit hit | `TestRootlessIsolation` and `TestAuditCleanup` (absent image and cache failure) |
+| Isolation | rootful Podman, remote service, missing cgroup controller (all `2`); `containers.conf` `env_host=true` and extra default volume (inspection → `2`); cgroup limits read back after start | [Preflight rejection tests](../internal/sandbox/preflight_inspect_test.go) with synthetic host metadata, `TestRootlessIsolation` with a supported host |
+| Cleanup | normal exit, per-session timeout, `--verify-budget` exhaustion, `SIGINT`, double `SIGINT`, `SIGKILL` of `telltale` (container self-removes via `--timeout`), concurrent runs don't remove each other's containers | [Container cleanup tests](../internal/sandbox/cleanup_integration_test.go) and [guard tests](../cmd/telltale/cleanup_guard_test.go) |
+| Reporting | bidi/zero-width/ANSI in descriptions escaped in terminal, HTML, SARIF; `<script>` in descriptions neutralized in HTML; SARIF has no `message.markdown`; canary token absent from all artifacts; byte-identical JSON across two checkout paths; fingerprints stable across line-shifting edits | `TestReporterBoundaries`, `TestSARIFSourceRegions`, `TestSARIFSchema`, `TestStaticE2E`, `TestVerifyCanaryRedactionInAllReports` |
+| Policy/exit | `not_reproduced`/`inconclusive` high finding still gates; `--verified-only` gates on `proven`; `--strict --verify` without `{workspace}` exits `3` when FS hypotheses exist; precedence `2` > `1` > `3` > `0`; artifact write failure exits `2` with no partial files | `TestPolicyEvidenceAndPrecedence`, `TestVerifyNoWorkspacePolicyAndPrecedence`, `TestArtifactPublication`, `TestVerifyCLIOutcomes` |
