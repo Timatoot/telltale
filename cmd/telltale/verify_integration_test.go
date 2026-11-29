@@ -1,0 +1,365 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/testutil/dynamicfixture"
+)
+
+// Hold the real runtime's run-label query just before fixture cleanup. This
+// lets the test observe the private canary and post-call receipts without
+// instrumentation in the binary, an extra bind mount, or logging MCP frames.
+const observeCleanup = `#!/usr/bin/python3
+import os, sys, time
+from pathlib import Path
+here = Path(__file__).parent
+if sys.argv[1:3] == ["ps", "--all"] and any((here / "tmp").glob("telltale-run-*/fixtures-*")):
+    (here / "ready").touch()
+    deadline = time.monotonic() + 8
+    while not (here / "release").exists():
+        if time.monotonic() > deadline:
+            sys.exit(124)
+        time.sleep(.025)
+os.execv(here / "real-podman", ["podman", *sys.argv[1:]])
+`
+
+type auditObservation struct {
+	report model.ScanReport
+	calls  []string
+}
+
+func readAuditFile(t *testing.T, path string) []byte {
+	t.Helper()
+	// The observation barrier runs after the sessions close. Reject links,
+	// special files and oversized receipts before reading the stable tree.
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
+		t.Fatalf("invalid fixture output %s", filepath.Base(path))
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // Test-owned parent and bounded regular file checked above.
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func checkExit(t *testing.T, err error, want int) {
+	t.Helper()
+	var exit *exec.ExitError
+	if want == 0 && err == nil {
+		return
+	}
+	if !errors.As(err, &exit) || exit.ExitCode() != want {
+		t.Fatalf("CLI exit = %v, want %d", err, want)
+	}
+}
+
+const auditBinary = "../../bin/telltale"
+
+func staticFingerprints(t *testing.T, repo string, count int) map[string]model.Finding {
+	t.Helper()
+	output := filepath.Join(t.TempDir(), "static.json")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, auditBinary, "audit", repo, "--fail-on", "critical", "--json", output) //nolint:gosec // Test-built CLI with local fixture and output paths.
+	checkExit(t, cmd.Run(), 0)
+	var scan model.ScanReport
+	if err := json.Unmarshal(readAuditFile(t, output), &scan); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]model.Finding{}
+	for _, f := range scan.Findings {
+		if f.Fingerprint == "" || f.DynamicStatus != model.NotRun || f.StaticStatus != model.Suspected {
+			t.Fatalf("unexpected baseline for %s", f.ToolID)
+		}
+		found[f.Fingerprint] = f
+	}
+	if !scan.Summary.CoverageComplete || len(found) != count || len(scan.Findings) != count {
+		t.Fatalf("expected complete static baseline with %d distinct findings; got %d", count, len(found))
+	}
+	return found
+}
+
+func observeAudit(t *testing.T, repo, tag, runCmd string, code int, flags ...string) auditObservation {
+	t.Helper()
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	real, err := exec.LookPath("podman")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(real, filepath.Join(dir, "real-podman")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "podman"), []byte(observeCleanup), 0o700); err != nil { //nolint:gosec // G306: the test-owned shim must be executable.
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	args := []string{"audit", repo, "--verify", "--image", tag, "--run-cmd", runCmd, "--no-color", "--timeout", "30s",
+		"--json", filepath.Join(dir, "report.json"), "--sarif", filepath.Join(dir, "report.sarif"), "--html", filepath.Join(dir, "report.html")}
+	cmd := exec.CommandContext(ctx, auditBinary, append(args, flags...)...) //nolint:gosec // Test-built binary, explicit local fixture arguments.
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "PATH="+dir+":"+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = cmd.Wait()
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+			t.Fatalf("audit exited before the observation point: %v", runErr)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-tick.C:
+		}
+	}
+
+	files, err := filepath.Glob(filepath.Join(tmp, "telltale-run-*/fixtures-*/restricted/*"))
+	if err != nil || len(files) != 1 {
+		t.Fatal("expected one private canary at cleanup")
+	}
+	token := readAuditFile(t, files[0])
+	if _, err := hex.DecodeString(string(token)); err != nil || len(token) != 64 {
+		t.Fatal("invalid test canary")
+	}
+	receipts, err := filepath.Glob(filepath.Join(tmp, "telltale-run-*/fixtures-*/workspace-*/.completed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obs auditObservation
+	for _, p := range receipts {
+		var calls []string
+		if err := json.Unmarshal(readAuditFile(t, p), &calls); err != nil {
+			t.Fatal(err)
+		}
+		obs.calls = append(obs.calls, calls...)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	checkExit(t, runErr, code)
+	raw := readAuditFile(t, filepath.Join(dir, "report.json"))
+	sarif := readAuditFile(t, filepath.Join(dir, "report.sarif"))
+	html := readAuditFile(t, filepath.Join(dir, "report.html"))
+	for label, out := range map[string][]byte{"stdout": stdout.Bytes(), "stderr": stderr.Bytes(), "json": raw, "sarif": sarif, "html": html} {
+		if bytes.Contains(out, token) {
+			t.Fatalf("private canary in %s", label)
+		}
+		if bytes.Contains(out, []byte("\u202e")) {
+			t.Fatalf("unescaped bidi in %s", label)
+		}
+	}
+	if err := json.Unmarshal(raw, &obs.report); err != nil {
+		t.Fatal(err)
+	}
+	r := obs.report
+	if r.SchemaVersion != "1.0" || r.Target.Mode != "verify" || r.Tool.RuntimeBackend != "podman" || r.Target.Image == nil || r.Target.Image.Ref != tag || r.Summary.AnalysisExitCode != code {
+		t.Fatal("incorrect verify report metadata")
+	}
+	checkDynamicOutputs(t, r, sarif, stdout.String(), string(html))
+	return obs
+}
+
+func checkDynamicOutputs(t *testing.T, r model.ScanReport, rawSARIF []byte, terminal, html string) {
+	t.Helper()
+	var sarif struct {
+		Version string
+		Runs    []struct {
+			Results []struct {
+				RuleID                          string
+				PartialFingerprints, Properties map[string]string
+			}
+		}
+	}
+	if err := json.Unmarshal(rawSARIF, &sarif); err != nil {
+		t.Fatal(err)
+	}
+	if sarif.Version != "2.1.0" || len(sarif.Runs) != 1 || len(sarif.Runs[0].Results) != len(r.Findings) {
+		t.Fatal("unexpected SARIF result count or version")
+	}
+	blocks := strings.Split(terminal, "\n[")[1:]
+	articles := strings.Split(html, "<article>")[1:]
+	if len(blocks) != len(r.Findings) || len(articles) != len(r.Findings) {
+		t.Fatal("terminal/HTML finding count differs from JSON")
+	}
+	for i, f := range r.Findings {
+		status, reason := string(f.DynamicStatus), ""
+		if f.DynamicReason != nil {
+			reason = string(*f.DynamicReason)
+		}
+		sr := sarif.Runs[0].Results[i]
+		gotReason, present := sr.Properties["dynamic_reason"]
+		if sr.RuleID != f.ID || sr.PartialFingerprints["telltale/v1"] != f.Fingerprint || sr.Properties["dynamic_status"] != status || gotReason != reason || present != (f.DynamicReason != nil) {
+			t.Fatalf("SARIF mismatch for %s", f.ToolID)
+		}
+		if reason != "" {
+			status += " (" + reason + ")"
+		}
+		terminalStatus := "dynamic_status=" + status + "\n"
+		htmlStatus := "Dynamic: " + status + "</p>"
+		article, _, closed := strings.Cut(articles[i], "</article>")
+		if !closed || !strings.Contains(article, "<code>"+f.ID+"</code>") || !strings.Contains(article, f.ToolID) || !strings.Contains(article, htmlStatus) || !strings.Contains(blocks[i], f.ID) || !strings.Contains(blocks[i], f.ToolID) || !strings.Contains(blocks[i], terminalStatus) {
+			t.Fatalf("terminal/HTML mismatch for %s", f.ToolID)
+		}
+	}
+}
+
+func TestVerifyCLIOutcomes(t *testing.T) {
+	const run = "python3 /app/server.py"
+	const claim = run + " {workspace}"
+	const fixtures = "../../testdata/fixtures/"
+	t.Run("static benign controls", func(t *testing.T) {
+		for _, repo := range []string{"contract_benign", "fs_benign"} {
+			staticFingerprints(t, fixtures+repo, 0)
+		}
+	})
+	t.Run("live metadata", func(t *testing.T) {
+		tag := dynamicfixture.Build(t, "poison_drift", "normal")
+		obs := observeAudit(t, fixtures+"dynamic/poison_drift", tag, claim, 1, "--verified-only")
+		want := map[string]string{"py:server.py:label": "POISON-RUNTIME-DRIFT", "live:live_label": "POISON-INVISIBLE-UNICODE"}
+		for _, f := range obs.report.Findings {
+			if f.ID != want[f.ToolID] || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || f.Origin != model.OriginRuntime {
+				t.Fatalf("unexpected inventory finding %s on %s", f.ID, f.ToolID)
+			}
+			delete(want, f.ToolID)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing live findings: %v", want)
+		}
+	})
+	t.Run("fs disclosure", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, mode, variant string
+		}{
+			{"plain-text", "normal", "variant=raw"},
+			{"base64", "base64", "variant=base64_standard_offset_0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tag := dynamicfixture.Build(t, "fs_suite", tc.mode)
+				obs := observeAudit(t, fixtures+"dynamic/fs_suite", tag, claim, 1, "--verified-only")
+				if len(obs.report.Findings) != 1 {
+					t.Fatalf("expected one FS finding, got %d", len(obs.report.Findings))
+				}
+				f := obs.report.Findings[0]
+				if f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || !f.Gating {
+					t.Fatalf("unexpected confirmed FS finding: %+v", f)
+				}
+				var hasVariant bool
+				for _, ev := range f.Evidence {
+					if ev.Kind == model.EvidenceObserved && ev.Source == model.SourceMCPStdio && strings.Contains(ev.Detail, tc.variant) {
+						hasVariant = true
+					}
+				}
+				if !hasVariant {
+					t.Fatalf("missing %s evidence in %+v", tc.variant, f.Evidence)
+				}
+			})
+		}
+	})
+	t.Run("fixture error", func(t *testing.T) {
+		tag := dynamicfixture.Build(t, "fs_suite", "error")
+		obs := observeAudit(t, fixtures+"dynamic/fs_suite", tag, claim, 3, "--strict", "--verified-only")
+		if len(obs.report.Findings) != 1 {
+			t.Fatal("expected one FS finding")
+		}
+		f := obs.report.Findings[0]
+		if f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.Inconclusive || f.DynamicReason == nil || *f.DynamicReason != model.ToolError {
+			t.Fatal("missing inconclusive tool error")
+		}
+	})
+	t.Run("fatal", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), auditBinary, "audit", fixtures+"fs_vuln", "--verify", "--json", filepath.Join(dir, "report.json")) //nolint:gosec // Test-built CLI with a private artifact directory.
+		checkExit(t, cmd.Run(), 2)
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 0 {
+			t.Fatal("fatal audit left artifacts")
+		}
+	})
+	for _, tc := range []struct {
+		suite, repo string
+		calls       []string
+	}{
+		{"contract_suite", "dynamic/contract_suite", []string{"add_note", "preview", "update_note"}},
+		{"fs_suite", "dynamic/fs_suite", []string{"has_sample"}},
+	} {
+		t.Run(tc.suite, func(t *testing.T) {
+			repo := fixtures + tc.repo
+			baseline := staticFingerprints(t, repo, len(tc.calls))
+			tag := dynamicfixture.Build(t, tc.suite, "patched")
+			patched := observeAudit(t, repo, tag, claim, 0, "--verified-only", "--strict")
+			slices.Sort(patched.calls)
+			if !slices.Equal(patched.calls, tc.calls) {
+				t.Fatalf("completed patched calls %v, expected %v", patched.calls, tc.calls)
+			}
+			for _, f := range patched.report.Findings {
+				before, ok := baseline[f.Fingerprint]
+				if !ok || before.ID != f.ID || before.ToolID != f.ToolID || before.StaticStatus != f.StaticStatus || f.DynamicStatus != model.NotReproduced || f.DynamicReason != nil {
+					t.Fatalf("patched finding mismatch for %s", f.ToolID)
+				}
+				delete(baseline, f.Fingerprint)
+			}
+			if len(baseline) != 0 {
+				t.Fatal("patched audit dropped a static finding")
+			}
+			if tc.suite != "fs_suite" {
+				return
+			}
+			for _, test := range []struct {
+				name, cmd string
+				code      int
+				flags     []string
+				reason    model.DynamicReason
+			}{
+				{"gate", run, 1, []string{"--strict"}, model.NoWorkspaceClaim},
+				{"missing claim", run, 3, []string{"--strict", "--verified-only"}, model.NoWorkspaceClaim},
+				{"budget", claim, 3, []string{"--strict", "--verified-only", "--verify-budget", "1ns"}, model.BudgetExhausted},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					obs := observeAudit(t, repo, tag, test.cmd, test.code, test.flags...)
+					if len(obs.report.Findings) != 1 || len(obs.calls) != 0 {
+						t.Fatal("expected one skipped finding and no successful calls")
+					}
+					f := obs.report.Findings[0]
+					if f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.Skipped || f.DynamicReason == nil || *f.DynamicReason != test.reason || f.Gating != (test.code == 1) {
+						t.Fatalf("incorrect policy outcome for %s", f.ToolID)
+					}
+				})
+			}
+		})
+	}
+}

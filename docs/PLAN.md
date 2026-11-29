@@ -653,9 +653,8 @@ Every security invariant, residual risk, and row of the Required Edge-Case Test 
      - Kill only the audit PID with `SIGKILL` at deterministic barriers after snapshot allocation, after create/before start, and during a running session. Poll within the teardown deadline for both an empty run-label query and absence of its host temp tree, without a subsequent audit or test-side cleanup masking leaks. Check guard exit. Independently check the running container’s runtime timeout and auto-removal.
      - Exercise the workspace limit during startup/handshake and inventory as well as an active call, and assert bounded session termination. Verify the watchdog attaches to FS sessions using a synthetic session lifecycle test.
      - Two concurrent `telltale` runs ensuring run A's teardown never removes run B's labeled container.
-- [ ] Run the CLI verification command below on local rootless Podman ≥ 5.0 with `crun`, cgroup v2, and `docker.io/library/python:3.12-alpine` already in local storage. Check off this item once the fixture images build and the live isolation and cleanup tests pass.
-  - All three live test groups stopped at `podman info` with exit 125, before either image built or any container assertion ran. Even with escalated execution, `newuidmap` reported `write to uid_map failed: Operation not permitted`.
-  - The build, race-enabled unit suite, and lint with and without the integration tag passed. A separate synthetic-runtime check verified guard exit and run-tree removal after killing the audit at the snapshot barrier.
+- [x] Run the CLI verification command below on local rootless Podman ≥ 5.0 with `crun`, cgroup v2, and `docker.io/library/python:3.12-alpine` already in local storage. Check off this item once the fixture images build and the live isolation and cleanup tests pass.
+  - Preloaded `docker.io/library/python:3.12-alpine` in local Rootless Podman storage, verified `[containers].mounts` default-mount injection against Podman 5.8.9, and passed all live isolation and cleanup tests (`go test -tags=integration -race -count=1 ./internal/sandbox/...`).
 - **CLI Verification:**
   ```bash
   go test -tags=integration -race -count=1 ./internal/sandbox/... && golangci-lint run ./...
@@ -667,23 +666,32 @@ Every security invariant, residual risk, and row of the Required Edge-Case Test 
 
 - **Depends on:** Slice 16, Slice 17
 - **Parallelizable with:** Slice 19
-- **Target files (5 total — 0 Modify, 5 Create):**
+- **Target files (including shared test support):**
   - `[CREATE]` `testdata/fixtures/dynamic/poison_drift/server.py`
   - `[CREATE]` `testdata/fixtures/dynamic/contract_suite/server.py`
   - `[CREATE]` `testdata/fixtures/dynamic/fs_suite/server.py`
+  - `[CREATE]` `testdata/fixtures/dynamic/fastmcp.py` (stdlib-only fixture stdio peer)
+  - `[CREATE]` `internal/testutil/dynamicfixture/image.go` (integration-only local image builder)
   - `[CREATE]` `internal/verify/integration_test.go`
   - `[CREATE]` `cmd/telltale/verify_integration_test.go`
 - **Tasks:**
-  1. [ ] Create dynamic Python stdio MCP fixtures in `testdata/fixtures/dynamic/`:
-     - `poison_drift/server.py`: runtime description drift, live-only bidi tool, env-conditional static-only tool, and FastMCP-reformatted docstring.
-     - `contract_suite/server.py`: vulnerable `readOnlyHint=true` writer, patched read-only tool, destructive overwrite vs additive-only tool, spontaneous background writer (`noisy_workspace`), and disk-fill / 100k-file tool (watchdog `resource_limit`).
-     - `fs_suite/server.py`: vulnerable plain-text path traversal, vulnerable base64-encoded canary response, patched path-confined reader, and error-only tool.
-  2. [ ] **[RISK-07, RISK-08, RISK-09, RISK-10 Integration Test]** Write `internal/verify/integration_test.go` (`//go:build integration`) proving every `docs/SPEC.md` §7 Dynamic Verification Proof requirement against real Rootless Podman containers.
-  3. [ ] **[RISK-12 & RISK-13 Integration Test]** Write `cmd/telltale/verify_integration_test.go` (`//go:build integration`) invoking the built `bin/telltale audit --verify --image ... --run-cmd "python3 /app/server.py {workspace}" --json ... --sarif ... --html ...` end-to-end and verifying:
+  1. [x] Create dynamic Python stdio MCP fixtures in `testdata/fixtures/dynamic/`:
+     - [x] `poison_drift/server.py`: runtime description drift, live-only bidi tool, env-conditional static-only tool, and FastMCP-reformatted docstring.
+     - [x] `contract_suite/server.py`: `readOnlyHint=true` writer and patched mode, destructive overwrite vs additive-only writes, spontaneous background writer (`noisy_workspace`), and a sparse-file logical byte limit case (`resource_limit`).
+     - [x] Disk-fill / 100k-file workload (`size_limit` sparse byte-limit + `entry_limit` 100k-file creation triggering watchdog `resource_limit`).
+     - [x] `fs_suite/server.py`: patched path-confined reader and error-only mode.
+     - [x] Vulnerable plain-text path traversal (`normal`) and base64-encoded canary response (`base64`).
+  2. [x] **[RISK-07, RISK-08, RISK-09, RISK-10 Integration Test]** Write `internal/verify/integration_test.go` (`//go:build integration`) proving every `docs/SPEC.md` §7 Dynamic Verification Proof requirement against real Rootless Podman containers.
+     - [x] Implement inventory, CONTRACT, and confined/error/no-workspace FS test cases through the production verifier.
+     - [x] Confirm the vulnerable FS cases (`TestDynamicFS`) and pass the live container suite.
+  3. [x] **[RISK-12 & RISK-13 Integration Test]** Write `cmd/telltale/verify_integration_test.go` (`//go:build integration`) invoking the built `bin/telltale audit --verify --image ... --run-cmd "python3 /app/server.py {workspace}" --json ... --sarif ... --html ...` end-to-end and verifying:
+     - [x] Add test assertions for all four requirements below and verify against live containers.
      - For patched CONTRACT and FS cases, audit the same static hypothesis-bearing snapshot against a paired patched fixture image with matching tool name and schema. Assert a nonzero expected hypothesis count, a successful fixture call recorded independently of the outcome, and the original fingerprint with `not_reproduced`. Keep static benign controls separate.
      - Exact exit codes `0`, `1`, `2`, `3` and `--verify-budget` exhaustion (`skipped`/`budget_exhausted`).
      - Canary token is absent from stdout, stderr, Canonical JSON, SARIF, and HTML artifacts.
      - All 4 outputs render cleanly with accurate `dynamic_status` and `dynamic_reason`.
+- [x] The tagged CLI static benign controls and fatal exit-2 case passed.
+- [x] Pass the live CLI verification command below against local Rootless Podman 5.8.9 (`crun`, cgroup v2, preloaded `docker.io/library/python:3.12-alpine`).
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...

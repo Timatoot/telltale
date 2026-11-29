@@ -223,7 +223,7 @@ func TestRootlessIsolation(t *testing.T) {
 		}
 		for _, tc := range []struct{ name, setting, want string }{
 			{"env_host", "env_host=true", "container environment mismatch"},
-			{"default mount", "volumes=[" + strconv.Quote(t.TempDir()+":/injected:ro") + "]", "container mounts mismatch"},
+			{"default mount", "mounts=[" + strconv.Quote("type=bind,source="+t.TempDir()+",destination=/injected,ro") + "]", "container mounts mismatch"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				writeFixture(t, filepath.Join(dir, "containers.conf"), "[containers]\n"+tc.setting+"\n")
