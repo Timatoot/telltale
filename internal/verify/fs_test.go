@@ -268,13 +268,13 @@ func TestCanaryBase64Alignments(t *testing.T) {
 			for _, trailing := range []string{"", "\xff", "\xff\xfe"} {
 				t.Run(fmt.Sprintf("%s/%d/%d", enc.name, offset, len(trailing)), func(t *testing.T) {
 					encoded := enc.encoding.EncodeToString([]byte(strings.Repeat("\xfe", offset) + token + trailing))
-					variant, path, err := matcher.scan(fsText(t, encoded))
+					variant, path, err := matcher.scan(fsText(t, encoded), nil)
 					if err != nil || variant == "" || path != "content[0].text" {
 						t.Fatalf("encoded token missed: %s %s %v", variant, path, err)
 					}
 					if enc.name == "standard" {
 						response := mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]string{"data": encoded})}}
-						variant, path, err = matcher.scan(response)
+						variant, path, err = matcher.scan(response, nil)
 						if err != nil || variant != "raw" || path != "content[0].data" {
 							t.Fatalf("decoded token missed: %s %s %v", variant, path, err)
 						}
@@ -300,7 +300,7 @@ func TestCanaryOracleBounds(t *testing.T) {
 		{"bad content", mcpclient.CallResult{Content: []json.RawMessage{json.RawMessage(`{"text":[]}`)}}, mcpclient.ErrProtocolViolation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			variant, _, err := matcher.scan(tc.response)
+			variant, _, err := matcher.scan(tc.response, nil)
 			if variant != "" || !errors.Is(err, tc.want) {
 				t.Fatalf("variant=%s err=%v", variant, err)
 			}
@@ -326,8 +326,51 @@ func TestCanaryDecodedLimit(t *testing.T) {
 	}
 }
 
+func TestCanaryURLSafeAndUnpaddedBase64(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		enc  *base64.Encoding
+	}{
+		{"raw std", base64.RawStdEncoding},
+		{"padded url", base64.URLEncoding},
+		{"raw url", base64.RawURLEncoding},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixtures, token := fsFixtures(t)
+			// Include bytes producing '-' and '_' in URL-safe base64.
+			benignPayload := tc.enc.EncodeToString([]byte{0xfb, 0xff, 0xbf, 0x01})
+			canaryPayload := tc.enc.EncodeToString([]byte("\xfb\xff" + token))
+			for _, positive := range []bool{false, true} {
+				payload := benignPayload
+				wantStatus := model.NotReproduced
+				if positive {
+					payload = canaryPayload
+					wantStatus = model.Confirmed
+				}
+				for _, field := range []string{"data", "resource.blob"} {
+					peer := contractPeer{
+						ctx:  t.Context(),
+						init: func() error { return nil },
+						call: func(string, map[string]any) (mcpclient.CallResult, error) {
+							if field == "data" {
+								return mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]string{"data": payload})}}, nil
+							}
+							return mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]any{"resource": map[string]string{"blob": payload}})}}, nil
+						},
+					}
+					res, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(fsSchema)}, "path")
+					assertFSOutcome(t, res, err, wantStatus, "")
+					if positive && !strings.Contains(res.Evidence[0].Detail, "content_path=content[0]."+field) {
+						t.Fatalf("unexpected evidence: %+v", res.Evidence)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestFSVerifierMCPClient(t *testing.T) {
-	for _, kind := range []string{"escaped text", "rpc error", "truncated"} {
+	for _, kind := range []string{"escaped text", "rpc error", "escaped rpc error", "list_changed", "truncated"} {
 		t.Run(kind, func(t *testing.T) {
 			fixtures, token := fsFixtures(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -370,6 +413,25 @@ func TestFSVerifierMCPClient(t *testing.T) {
 							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}]}}\n", request.ID, escaped.String())
 						case "rpc error":
 							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-1,\"message\":\"%s\"}}\n", request.ID, token)
+						case "escaped rpc error":
+							var escaped strings.Builder
+							for _, r := range token {
+								fmt.Fprintf(&escaped, `\u%04x`, r)
+							}
+							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-1,\"message\":\"%s\"}}\n", request.ID, escaped.String())
+						case "list_changed":
+							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[]}}\n", request.ID)
+							if err != nil {
+								done <- err
+								return
+							}
+							// Continue reading remaining payload calls until client closes stdin.
+							for decoder.Decode(&request) == nil {
+								if _, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[]}}\n", request.ID); err != nil {
+									done <- err
+									return
+								}
+							}
 						case "truncated":
 							_, err = responses.Write(bytes.Repeat([]byte("x"), oracleByteLimit))
 						}
@@ -378,15 +440,33 @@ func TestFSVerifierMCPClient(t *testing.T) {
 					}
 				}
 			}()
-			peer := contractPeer{ctx: ctx, init: func() error { return client.Initialize(ctx) }, call: func(name string, args map[string]any) (mcpclient.CallResult, error) {
-				return client.CallTool(ctx, name, args)
-			}}
+			peer := contractPeer{
+				ctx:  ctx,
+				init: func() error { return client.Initialize(ctx) },
+				call: func(name string, args map[string]any) (mcpclient.CallResult, error) {
+					return client.CallTool(ctx, name, args)
+				},
+				evidence: client.Evidence,
+			}
 			result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(fsSchema)}, "path")
 			status, reason := model.Confirmed, model.DynamicReason("")
-			if kind == "truncated" {
+			switch kind {
+			case "truncated":
 				status, reason = model.Inconclusive, model.ResponseTruncated
+			case "list_changed":
+				status = model.NotReproduced
 			}
 			assertFSOutcome(t, result, err, status, reason)
+			if kind == "escaped rpc error" && !strings.Contains(result.Evidence[0].Detail, "content_path=error.message") {
+				t.Fatalf("expected error.message match, got %+v", result.Evidence)
+			}
+			if kind == "list_changed" {
+				wantEv := model.EvidenceItem{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: "notifications/tools/list_changed"}
+				if len(result.Evidence) != 1 || result.Evidence[0] != wantEv {
+					t.Fatalf("missing list_changed evidence: %+v", result.Evidence)
+				}
+			}
+			_ = client.Close()
 			if serverErr := <-done; serverErr != nil {
 				t.Fatal(serverErr)
 			}

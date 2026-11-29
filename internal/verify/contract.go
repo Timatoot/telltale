@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/Timatoot/telltale/internal/mcpclient"
@@ -16,6 +17,19 @@ type verifierSession interface {
 	Context() context.Context
 	Initialize(context.Context) error
 	CallTool(context.Context, string, map[string]any) (mcpclient.CallResult, error)
+	Evidence() []model.EvidenceItem
+}
+
+func attachSessionEvidence(res VerificationResult, s verifierSession) VerificationResult {
+	if s == nil {
+		return res
+	}
+	ev := s.Evidence()
+	if len(ev) == 0 {
+		return res
+	}
+	res.Evidence = append(slices.Clone(res.Evidence), ev...)
+	return res
 }
 
 var _ verifierSession = (*sandbox.StdioSession)(nil)
@@ -67,7 +81,7 @@ func waitWindow(ctx context.Context, d time.Duration) error {
 // Verify evaluates the rule selected by the static hypothesis. seeded is the
 // snapshot of the fresh fixture before the server starts, so files created
 // during the handshake do not become protected seeds.
-func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.SessionFixtures, seeded sandbox.WorkspaceSnapshot, ruleID string, tool mcpclient.LiveTool) VerificationResult {
+func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.SessionFixtures, seeded sandbox.WorkspaceSnapshot, ruleID string, tool mcpclient.LiveTool) (res VerificationResult) {
 	const readOnly = "CONTRACT-READONLY-WRITE"
 	if ruleID != readOnly && ruleID != "CONTRACT-DESTRUCTIVE-MUTATION" {
 		return VerificationResult{Status: model.NotApplicable}
@@ -75,6 +89,7 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 	if ruleID != readOnly && len(seeded) == 0 {
 		return inconclusive(model.NoisyWorkspace)
 	}
+	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
 	wait := v.wait
 	if wait == nil {

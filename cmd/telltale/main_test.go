@@ -634,7 +634,8 @@ func (s inventoryFixtureSession) ListTools(context.Context) ([]mcpclient.LiveToo
 func (inventoryFixtureSession) CallTool(context.Context, string, map[string]any) (mcpclient.CallResult, error) {
 	return mcpclient.CallResult{}, errors.New("no workspace claim must prevent calls")
 }
-func (inventoryFixtureSession) Close() error { return nil }
+func (inventoryFixtureSession) Evidence() []model.EvidenceItem { return nil }
+func (inventoryFixtureSession) Close() error                   { return nil }
 
 func TestVerifyNoWorkspacePolicyAndPrecedence(t *testing.T) {
 	repo := t.TempDir()

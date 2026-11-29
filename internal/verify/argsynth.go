@@ -35,10 +35,7 @@ func SynthesizeArgs(raw json.RawMessage, taintedParameter, payload string) (map[
 	if err := dec.Decode(&root); err != nil || root == nil {
 		return nil, ErrUnsupportedSchema
 	}
-	if err := checkSchema(root, 0, 0); err != nil {
-		return nil, err
-	}
-	value, err := synthesize(root, "", true, taintedParameter, payload)
+	value, err := synthesize(root, "", true, 0, 0, taintedParameter, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -49,63 +46,18 @@ func SynthesizeArgs(raw json.RawMessage, taintedParameter, payload string) (map[
 	return args, nil
 }
 
-// Check schema positions independently of which values will be supplied.
-// Property names and literal data in enum, default, and examples are not keywords.
-func checkSchema(raw any, objectDepth, schemaDepth int) error {
+func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, taintedParameter, payload string) (any, error) {
 	if schemaDepth > maxSchemaDepth {
-		return ErrUnsupportedSchema
+		return nil, ErrUnsupportedSchema
 	}
-	if _, ok := raw.(bool); ok {
-		return nil
-	}
-	schema, ok := raw.(map[string]any)
-	if !ok {
-		return ErrUnsupportedSchema
-	}
-	if objectDepth > maxObjectDepth && (schema["type"] == "object" || schema["properties"] != nil) {
-		return ErrUnsupportedSchema
-	}
-	for key, value := range schema {
-		switch key {
-		case "oneOf", "anyOf", "allOf", "$ref":
-			return ErrUnsupportedSchema
-		case "properties", "patternProperties", "dependentSchemas", "$defs", "definitions":
-			children, ok := value.(map[string]any)
-			if !ok {
-				return ErrUnsupportedSchema
-			}
-			childDepth := objectDepth
-			if key == "properties" || key == "patternProperties" {
-				childDepth++
-			}
-			for _, child := range children {
-				if err := checkSchema(child, childDepth, schemaDepth+1); err != nil {
-					return err
-				}
-			}
-		case "prefixItems":
-			children, ok := value.([]any)
-			if !ok {
-				return ErrUnsupportedSchema
-			}
-			for _, child := range children {
-				if err := checkSchema(child, objectDepth, schemaDepth+1); err != nil {
-					return err
-				}
-			}
-		case "items", "contains", "not", "if", "then", "else", "propertyNames", "additionalProperties", "unevaluatedProperties", "unevaluatedItems", "contentSchema":
-			if err := checkSchema(value, objectDepth, schemaDepth+1); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func synthesize(raw any, name string, root bool, taintedParameter, payload string) (any, error) {
 	schema, ok := raw.(map[string]any)
 	if !ok {
 		return nil, ErrUnsupportedSchema
+	}
+	for _, key := range []string{"oneOf", "anyOf", "allOf", "$ref"} {
+		if _, exists := schema[key]; exists {
+			return nil, ErrUnsupportedSchema
+		}
 	}
 	if values, ok := schema["enum"]; ok {
 		items, ok := values.([]any)
@@ -120,6 +72,9 @@ func synthesize(raw any, name string, root bool, taintedParameter, payload strin
 	}
 	switch typ {
 	case "object":
+		if objectDepth > maxObjectDepth {
+			return nil, ErrUnsupportedSchema
+		}
 		args := map[string]any{}
 		rawNames, ok := schema["required"]
 		if !ok {
@@ -143,7 +98,7 @@ func synthesize(raw any, name string, root bool, taintedParameter, payload strin
 			if _, duplicate := args[key]; duplicate {
 				return nil, ErrUnsupportedSchema
 			}
-			v, err := synthesize(properties[key], key, false, taintedParameter, payload)
+			v, err := synthesize(properties[key], key, false, objectDepth+1, schemaDepth+1, taintedParameter, payload)
 			if err != nil {
 				return nil, err
 			}

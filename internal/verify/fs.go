@@ -38,7 +38,8 @@ func (FSVerifier) Verify(session verifierSession, cfg config.Config, fixtures *s
 	return verifyFS(session, tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token)), nil
 }
 
-func verifyFS(session verifierSession, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) VerificationResult {
+func verifyFS(session verifierSession, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) (res VerificationResult) {
+	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
@@ -62,15 +63,16 @@ func verifyFS(session verifierSession, tool mcpclient.LiveTool, taintedParameter
 			return inconclusive(model.UnsupportedSchema)
 		}
 		response, callErr := session.CallTool(ctx, tool.Name, args)
-		variant, path, scanErr := variants.scan(response)
+		var rpcErr *mcpclient.RPCError
+		_ = errors.As(callErr, &rpcErr)
+		variant, path, scanErr := variants.scan(response, rpcErr)
 		if variant != "" {
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
 				Detail: fmt.Sprintf("boundary_claim=run_cmd_workspace_placeholder payload=%s variant=%s content_path=%s", payload, variant, path),
 			}}}
 		}
-		var rpcErr *mcpclient.RPCError
-		if scanErr != nil || ctx.Err() != nil || (callErr != nil && !errors.As(callErr, &rpcErr)) {
+		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 			return verificationFailure(ctx, errors.Join(callErr, scanErr))
 		}
 		toolError = toolError || response.IsError || callErr != nil
@@ -131,7 +133,7 @@ func (v canaryMatcher) match(data []byte) string {
 	return ""
 }
 
-func (v canaryMatcher) scan(response mcpclient.CallResult) (variant, path string, err error) {
+func (v canaryMatcher) scan(response mcpclient.CallResult, rpcErr *mcpclient.RPCError) (variant, path string, err error) {
 	// Production frames are capped by mcpclient. Keep the oracle bounded even
 	// for independently constructed CallResults, including aggregate text.
 	raw := response.RawFrame
@@ -141,6 +143,14 @@ func (v canaryMatcher) scan(response mcpclient.CallResult) (variant, path string
 	}
 	if variant := v.match(raw); variant != "" {
 		return variant, "raw_frame", nil
+	}
+	if rpcErr != nil {
+		if variant := v.match([]byte(rpcErr.Message)); variant != "" {
+			return variant, "error.message", nil
+		}
+		if variant := v.match(rpcErr.Data); variant != "" {
+			return variant, "error.data", nil
+		}
 	}
 	remaining := oracleByteLimit
 	var texts strings.Builder
@@ -189,12 +199,26 @@ func (v canaryMatcher) scan(response mcpclient.CallResult) (variant, path string
 }
 
 func decodeCanaryData(data string) ([]byte, error) {
+	if data == "" {
+		return nil, nil
+	}
+	enc := base64.StdEncoding
+	urlSafe := strings.ContainsAny(data, "-_")
+	padded := strings.ContainsRune(data, '=')
+	switch {
+	case urlSafe && padded:
+		enc = base64.URLEncoding
+	case urlSafe && !padded:
+		enc = base64.RawURLEncoding
+	case !urlSafe && !padded:
+		enc = base64.RawStdEncoding
+	}
 	// Bound both the encoded input and decoded output. A streaming decoder
 	// accepts padding at the exact decoded limit without overallocating.
-	if len(data) > base64.StdEncoding.EncodedLen(oracleByteLimit) {
+	if len(data) > enc.EncodedLen(oracleByteLimit) {
 		return nil, mcpclient.ErrResponseTruncated
 	}
-	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))
+	decoder := base64.NewDecoder(enc, strings.NewReader(data))
 	decoded, err := io.ReadAll(io.LimitReader(decoder, oracleByteLimit+1))
 	if len(decoded) > oracleByteLimit {
 		return decoded[:oracleByteLimit], mcpclient.ErrResponseTruncated

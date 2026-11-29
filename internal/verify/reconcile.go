@@ -24,9 +24,12 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 	next.Findings = slices.Clone(scan.Findings)
 	next.Coverage.RuntimeCoverage = &model.RuntimeCoverage{}
 	registrations := make(map[string][]int)
+	var unresolvedTools []int
 	for i, t := range scan.Inventory {
 		if t.Name != "" {
 			registrations[t.Name] = append(registrations[t.Name], i)
+		} else if t.SourceLocation != nil {
+			unresolvedTools = append(unresolvedTools, i)
 		}
 	}
 	// The source span disambiguates static IDs containing a literal '#' or ':'.
@@ -41,10 +44,11 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 			findings[key] = append(findings[key], i)
 		}
 	}
-	recordOutcome := func(tool model.ToolFact, observed *liveMetadata, reason model.DynamicReason) {
+	recordOutcome := func(tool model.ToolFact, observed *liveMetadata, reason model.DynamicReason) map[poisonKey]bool {
 		if tool.SourceLocation == nil {
-			return
+			return nil
 		}
+		var confirmed map[poisonKey]bool
 		for _, i := range findings[registration{tool.ToolID, *tool.SourceLocation}] {
 			f := &next.Findings[i]
 			switch reason {
@@ -53,9 +57,15 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 			case model.AmbiguousJoin:
 				f.DynamicStatus, f.DynamicReason = model.Inconclusive, new(reason)
 			default:
-				observed.updateStatic(f)
+				if key, ok := observed.updateStatic(f); ok {
+					if confirmed == nil {
+						confirmed = make(map[poisonKey]bool)
+					}
+					confirmed[key] = true
+				}
 			}
 		}
+		return confirmed
 	}
 	seen := make(map[string]bool)
 	for _, peer := range live {
@@ -70,12 +80,17 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 		if err != nil {
 			return err
 		}
+		if err := m.scanText(ctx); err != nil {
+			return err
+		}
 		indices := registrations[peer.Name]
+		var confirmed map[poisonKey]bool
 		if len(indices) == 1 {
 			tool := &next.Inventory[indices[0]]
 			tool.LiveDescription = peer.Description
 			m.fact.ToolID = tool.ToolID
 			next.Findings = append(next.Findings, m.drift(*tool)...)
+			confirmed = recordOutcome(next.Inventory[indices[0]], m, "")
 		} else {
 			// An ambiguous live observation has no unique static identity.
 			next.Inventory = append(next.Inventory, m.fact)
@@ -83,14 +98,7 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 				next.Coverage.RuntimeOnlyTools = append(next.Coverage.RuntimeOnlyTools, peer.Name)
 			}
 		}
-		textFindings, err := m.evalText(ctx)
-		if err != nil {
-			return err
-		}
-		next.Findings = append(next.Findings, textFindings...)
-		if len(indices) == 1 {
-			recordOutcome(next.Inventory[indices[0]], m, "")
-		}
+		next.Findings = append(next.Findings, m.runtimeTextFindings(confirmed)...)
 	}
 	for name, indices := range registrations {
 		if !seen[name] {
@@ -109,6 +117,9 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 		for _, i := range indices {
 			recordOutcome(next.Inventory[i], nil, reason)
 		}
+	}
+	for _, i := range unresolvedTools {
+		recordOutcome(next.Inventory[i], nil, model.ToolNotLive)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -173,33 +184,42 @@ func readLiveMetadata(peer mcpclient.LiveTool) (*liveMetadata, error) {
 	return m, nil
 }
 
+type poisonKey struct{ field, ruleID, content string }
+
 func (m *liveMetadata) runtimeFinding(id, field, normalized, excerpt string) model.Finding {
 	f, _ := rules.FindingMetadata(id) // Only EvalPoisonText IDs and RuntimeDrift reach this path.
 	f.Origin, f.StaticStatus, f.DynamicStatus = model.OriginRuntime, model.None, model.Confirmed
 	f.ToolID, f.Confidence = m.fact.ToolID, model.ConfidenceHigh
 	f.Fingerprint = model.LivePoisonFingerprint(id, m.fact.Name, field, normalized)
 	f.Evidence = []model.EvidenceItem{{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: field,
-		RedactedExcerpt: report.Sanitize(excerpt, "", 512)}}
+		RedactedExcerpt: excerpt}}
 	return f
 }
 
-func (m *liveMetadata) evalText(ctx context.Context) ([]model.Finding, error) {
-	var found []model.Finding
+func (m *liveMetadata) scanText(ctx context.Context) error {
 	for field, raw := range m.fields {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
-		matches := rules.EvalPoisonText(field, raw)
-		if len(matches) == 0 {
-			continue
+		if matches := rules.EvalPoisonText(field, raw); len(matches) > 0 {
+			m.matches[field] = matches
 		}
-		m.matches[field] = matches
-		normalized := report.NormalizeDocstring(raw)
+	}
+	return nil
+}
+
+func (m *liveMetadata) runtimeTextFindings(confirmed map[poisonKey]bool) []model.Finding {
+	var found []model.Finding
+	for field, matches := range m.matches {
+		normalized := report.NormalizeDocstring(m.fields[field])
 		for _, match := range matches {
+			if confirmed[poisonKey{field, match.RuleID, match.MatchedContent}] {
+				continue
+			}
 			found = append(found, m.runtimeFinding(match.RuleID, field, normalized, match.MatchedContent))
 		}
 	}
-	return found, nil
+	return found
 }
 
 func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
@@ -209,11 +229,12 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 			m.unresolved[field] = true
 			return
 		}
-		if declaration == nil {
-			return
+		declared := ""
+		if declaration != nil {
+			declared = report.NormalizeDocstring(*declaration)
 		}
 		normalized := report.NormalizeDocstring(m.fields[field])
-		if report.NormalizeDocstring(*declaration) != normalized {
+		if declared != normalized {
 			found = append(found, m.runtimeFinding(rules.RuntimeDrift, field, normalized, normalized))
 		}
 	}
@@ -241,7 +262,7 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 	return found
 }
 
-func (m *liveMetadata) updateStatic(f *model.Finding) {
+func (m *liveMetadata) updateStatic(f *model.Finding) (poisonKey, bool) {
 	for _, item := range f.Evidence {
 		if item.Kind != model.EvidenceDeclared || item.Source != model.SourceTreeSitter || m.unresolved[item.Detail] {
 			continue
@@ -252,11 +273,12 @@ func (m *liveMetadata) updateStatic(f *model.Finding) {
 				observed := item
 				observed.Kind, observed.Source = model.EvidenceObserved, model.SourceMCPStdio
 				f.Evidence = slices.Concat(f.Evidence, []model.EvidenceItem{observed})
-				return
+				return poisonKey{item.Detail, match.RuleID, match.MatchedContent}, true
 			}
 		}
 		f.DynamicStatus, f.DynamicReason = model.NotReproduced, nil
-		return
+		return poisonKey{}, false
 	}
 	f.DynamicStatus, f.DynamicReason = model.Inconclusive, new(model.DescriptionUnresolved)
+	return poisonKey{}, false
 }

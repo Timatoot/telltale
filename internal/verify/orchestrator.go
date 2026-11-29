@@ -99,7 +99,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	if err != nil {
 		return "", err
 	}
-	live, inventoryErr := o.inventory(ctx, cfg, fixtures)
+	live, invEvidence, inventoryErr := o.inventory(ctx, cfg, fixtures)
 	if inventoryErr == nil {
 		inventoryErr = (InventoryReconciler{}).Reconcile(ctx, scan, live)
 	}
@@ -120,16 +120,30 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		scan.Coverage.ParseErrors = append(scan.Coverage.ParseErrors, model.ParseError{Engine: "mcp", Reason: string(*outcome.Reason)})
 		return token, nil
 	}
+	if len(invEvidence) > 0 {
+		for i := range scan.Findings {
+			if scan.Findings[i].Family == model.FamilyPoisoning && scan.Findings[i].DynamicStatus != model.NotRun {
+				for _, ev := range invEvidence {
+					if !slices.Contains(scan.Findings[i].Evidence, ev) {
+						scan.Findings[i].Evidence = append(scan.Findings[i].Evidence, ev)
+					}
+				}
+			}
+		}
+		scan.Sort()
+	}
 	byName := make(map[string]mcpclient.LiveTool, len(live))
-	names := make(map[string]string, len(scan.Inventory))
+	byToolID := make(map[string][]model.ToolFact, len(scan.Inventory))
 	counts := make(map[string]int)
 	for _, t := range live {
 		byName[t.Name] = t
 	}
 	for _, t := range scan.Inventory {
 		if t.SourceLocation != nil {
-			names[t.ToolID] = t.Name
-			counts[t.Name]++
+			byToolID[t.ToolID] = append(byToolID[t.ToolID], t)
+			if t.Name != "" {
+				counts[t.Name]++
+			}
 		}
 	}
 	type key struct{ rule, tool, fingerprint string }
@@ -140,20 +154,26 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	for _, h := range hypotheses {
 		indices := findings[key{h.RuleID, h.ToolID, h.Fingerprint}]
 		pending := false
+		var loc *model.Location
 		for _, i := range indices {
+			if loc == nil && scan.Findings[i].Location != nil {
+				loc = scan.Findings[i].Location
+			}
 			pending = pending || scan.Findings[i].DynamicStatus == model.NotRun
 		}
 		if !pending {
 			continue
 		}
 		var outcome VerificationResult
-		name := names[h.ToolID]
+		name := resolveToolName(byToolID, h.ToolID, loc)
 		tool, found := byName[name]
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			outcome = skipped(model.BudgetExhausted)
 		case ctx.Err() != nil:
 			outcome = verificationFailure(ctx, ctx.Err())
+		case name == "":
+			outcome = skipped(model.ToolNotLive)
 		case counts[name] > 1:
 			outcome = inconclusive(model.AmbiguousJoin)
 		case !found:
@@ -173,6 +193,35 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	return token, nil
 }
 
+func resolveToolName(byToolID map[string][]model.ToolFact, toolID string, loc *model.Location) string {
+	tools := byToolID[toolID]
+	if len(tools) == 0 {
+		return ""
+	}
+	if len(tools) == 1 || loc == nil {
+		return tools[0].Name
+	}
+	for _, t := range tools {
+		if t.SourceLocation != nil && locationContains(*t.SourceLocation, *loc) {
+			return t.Name
+		}
+	}
+	return tools[0].Name
+}
+
+func locationContains(outer, inner model.Location) bool {
+	if outer.Path != inner.Path {
+		return false
+	}
+	if inner.StartLine < outer.StartLine || (inner.StartLine == outer.StartLine && inner.StartColumn < outer.StartColumn) {
+		return false
+	}
+	if inner.EndLine > outer.EndLine || (inner.EndLine == outer.EndLine && inner.EndColumn > outer.EndColumn) {
+		return false
+	}
+	return true
+}
+
 func (o Orchestrator) closeSession(s Session) error {
 	done := make(chan error, 1)
 	go func() { done <- s.Close() }()
@@ -186,25 +235,34 @@ func (o Orchestrator) closeSession(s Session) error {
 
 type fixtureError struct{ error }
 
-func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager) (live []mcpclient.LiveTool, err error) {
+func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager) (live []mcpclient.LiveTool, evidence []model.EvidenceItem, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	workspace, err := fixtures.NewWorkspace()
 	if err != nil {
-		return nil, &fixtureError{err}
+		return nil, nil, &fixtureError{err}
 	}
 	s, err := o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer func() { err = errors.Join(err, o.closeSession(s)) }()
+	defer func() {
+		closeErr := o.closeSession(s)
+		var fatal *sandbox.FatalError
+		if errors.As(closeErr, &fatal) || errors.Is(closeErr, context.Canceled) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	if err = s.Initialize(ctx); err == nil {
 		live, err = s.ListTools(ctx)
+		if err == nil {
+			evidence = s.Evidence()
+		}
 	}
-	return live, err
+	return live, evidence, err
 }
 
 func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis, tool mcpclient.LiveTool) (result VerificationResult, err error) {

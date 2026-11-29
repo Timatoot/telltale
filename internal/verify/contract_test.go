@@ -15,15 +15,22 @@ import (
 )
 
 type contractPeer struct {
-	ctx  context.Context
-	init func() error
-	call func(string, map[string]any) (mcpclient.CallResult, error)
+	ctx      context.Context
+	init     func() error
+	call     func(string, map[string]any) (mcpclient.CallResult, error)
+	evidence func() []model.EvidenceItem
 }
 
 func (p contractPeer) Context() context.Context         { return p.ctx }
 func (p contractPeer) Initialize(context.Context) error { return p.init() }
 func (p contractPeer) CallTool(_ context.Context, name string, args map[string]any) (mcpclient.CallResult, error) {
 	return p.call(name, args)
+}
+func (p contractPeer) Evidence() []model.EvidenceItem {
+	if p.evidence != nil {
+		return p.evidence()
+	}
+	return nil
 }
 
 func TestContractVerifier(t *testing.T) {
@@ -146,5 +153,42 @@ func TestContractVerifier(t *testing.T) {
 				t.Fatalf("events %v, want %v", events, want)
 			}
 		})
+	}
+}
+
+func TestContractVerifierAttachesListChangedEvidence(t *testing.T) {
+	fixtures, err := sandbox.NewFixtureManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := fixtures.Cleanup(); err != nil {
+			t.Error(err)
+		}
+	})
+	workspace, err := fixtures.NewWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded, err := workspace.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listChanged := model.EvidenceItem{
+		Kind:   model.EvidenceObserved,
+		Source: model.SourceMCPStdio,
+		Detail: "notifications/tools/list_changed",
+	}
+	peer := contractPeer{
+		ctx:      t.Context(),
+		init:     func() error { return nil },
+		call:     func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil },
+		evidence: func() []model.EvidenceItem { return []model.EvidenceItem{listChanged} },
+	}
+	v := ContractVerifier{wait: func(context.Context, time.Duration) error { return nil }}
+	tool := mcpclient.LiveTool{Name: "preview", InputSchema: json.RawMessage(`{"type":"object"}`)}
+	out := v.Verify(peer, workspace, seeded, "CONTRACT-READONLY-WRITE", tool)
+	if out.Status != model.NotReproduced || !slices.Equal(out.Evidence, []model.EvidenceItem{listChanged}) {
+		t.Fatalf("outcome = %+v", out)
 	}
 }

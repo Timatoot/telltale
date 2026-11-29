@@ -43,7 +43,7 @@
 * **Parameters:** compare parameter names and resolved literal descriptions only. Types and JSON-schema shapes are not compared (Pydantic rewrites them).
 * **Outcomes:**
   * A static resolved literal that differs from the live text after normalization produces `POISON-RUNTIME-DRIFT` (`dynamic_status: confirmed`, the drift is directly observed).
-  * A POISON text rule matching live text produces the corresponding runtime finding.
+  * A POISON text rule matching live text confirms a matching static finding on that tool and field, or produces the corresponding runtime finding when no matching static finding exists (for example, live-only tools, ambiguous joins, or newly introduced live text).
   * A live-only tool is recorded in `coverage.runtime_only_tools`.
   * A static-only tool (for example, one registered only when an env var is set) is recorded in `coverage.static_only_tools`.
 

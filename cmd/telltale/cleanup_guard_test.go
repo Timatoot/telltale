@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Timatoot/telltale/internal/mcpclient"
+	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/verify"
 )
@@ -302,6 +303,7 @@ func (signalFixtureSession) ListTools(context.Context) ([]mcpclient.LiveTool, er
 func (signalFixtureSession) CallTool(context.Context, string, map[string]any) (mcpclient.CallResult, error) {
 	return mcpclient.CallResult{}, nil
 }
+func (signalFixtureSession) Evidence() []model.EvidenceItem { return nil }
 func (s signalFixtureSession) Close() error {
 	_, _ = os.Stdout.WriteString("closing\n")
 	<-s.release

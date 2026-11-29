@@ -69,14 +69,12 @@ func checkExit(t *testing.T, err error, want int) {
 	}
 }
 
-const auditBinary = "../../bin/telltale"
-
-func staticFingerprints(t *testing.T, repo string, count int) map[string]model.Finding {
+func staticFingerprints(t *testing.T, exe, repo string, count int) map[string]model.Finding {
 	t.Helper()
 	output := filepath.Join(t.TempDir(), "static.json")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, auditBinary, "audit", repo, "--fail-on", "critical", "--json", output) //nolint:gosec // Test-built CLI with local fixture and output paths.
+	cmd := exec.CommandContext(ctx, exe, "audit", repo, "--fail-on", "critical", "--json", output) //nolint:gosec // Test-built CLI with local fixture and output paths.
 	checkExit(t, cmd.Run(), 0)
 	var scan model.ScanReport
 	if err := json.Unmarshal(readAuditFile(t, output), &scan); err != nil {
@@ -95,7 +93,7 @@ func staticFingerprints(t *testing.T, repo string, count int) map[string]model.F
 	return found
 }
 
-func observeAudit(t *testing.T, repo, tag, runCmd string, code int, flags ...string) auditObservation {
+func observeAudit(t *testing.T, exe, repo, tag, runCmd string, code int, flags ...string) auditObservation {
 	t.Helper()
 	dir := t.TempDir()
 	tmp := filepath.Join(dir, "tmp")
@@ -115,7 +113,7 @@ func observeAudit(t *testing.T, repo, tag, runCmd string, code int, flags ...str
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	args := []string{"audit", repo, "--verify", "--image", tag, "--run-cmd", runCmd, "--no-color", "--timeout", "30s",
 		"--json", filepath.Join(dir, "report.json"), "--sarif", filepath.Join(dir, "report.sarif"), "--html", filepath.Join(dir, "report.html")}
-	cmd := exec.CommandContext(ctx, auditBinary, append(args, flags...)...) //nolint:gosec // Test-built binary, explicit local fixture arguments.
+	cmd := exec.CommandContext(ctx, exe, append(args, flags...)...) //nolint:gosec // Test-built binary, explicit local fixture arguments.
 	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "PATH="+dir+":"+os.Getenv("PATH"))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -239,17 +237,22 @@ func checkDynamicOutputs(t *testing.T, r model.ScanReport, rawSARIF []byte, term
 }
 
 func TestVerifyCLIOutcomes(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "telltale")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".") //nolint:gosec // Test-owned output path and fixed package target.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI: %v %s", err, out)
+	}
 	const run = "python3 /app/server.py"
 	const claim = run + " {workspace}"
 	const fixtures = "../../testdata/fixtures/"
 	t.Run("static benign controls", func(t *testing.T) {
 		for _, repo := range []string{"contract_benign", "fs_benign"} {
-			staticFingerprints(t, fixtures+repo, 0)
+			staticFingerprints(t, exe, fixtures+repo, 0)
 		}
 	})
 	t.Run("live metadata", func(t *testing.T) {
 		tag := dynamicfixture.Build(t, "poison_drift", "normal")
-		obs := observeAudit(t, fixtures+"dynamic/poison_drift", tag, claim, 1, "--verified-only")
+		obs := observeAudit(t, exe, fixtures+"dynamic/poison_drift", tag, claim, 1, "--verified-only")
 		want := map[string]string{"py:server.py:label": "POISON-RUNTIME-DRIFT", "live:live_label": "POISON-INVISIBLE-UNICODE"}
 		for _, f := range obs.report.Findings {
 			if f.ID != want[f.ToolID] || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || f.Origin != model.OriginRuntime {
@@ -270,7 +273,7 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				tag := dynamicfixture.Build(t, "fs_suite", tc.mode)
-				obs := observeAudit(t, fixtures+"dynamic/fs_suite", tag, claim, 1, "--verified-only")
+				obs := observeAudit(t, exe, fixtures+"dynamic/fs_suite", tag, claim, 1, "--verified-only")
 				if len(obs.report.Findings) != 1 {
 					t.Fatalf("expected one FS finding, got %d", len(obs.report.Findings))
 				}
@@ -292,7 +295,7 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 	})
 	t.Run("fixture error", func(t *testing.T) {
 		tag := dynamicfixture.Build(t, "fs_suite", "error")
-		obs := observeAudit(t, fixtures+"dynamic/fs_suite", tag, claim, 3, "--strict", "--verified-only")
+		obs := observeAudit(t, exe, fixtures+"dynamic/fs_suite", tag, claim, 3, "--strict", "--verified-only")
 		if len(obs.report.Findings) != 1 {
 			t.Fatal("expected one FS finding")
 		}
@@ -303,7 +306,7 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 	})
 	t.Run("fatal", func(t *testing.T) {
 		dir := t.TempDir()
-		cmd := exec.CommandContext(t.Context(), auditBinary, "audit", fixtures+"fs_vuln", "--verify", "--json", filepath.Join(dir, "report.json")) //nolint:gosec // Test-built CLI with a private artifact directory.
+		cmd := exec.CommandContext(t.Context(), exe, "audit", fixtures+"fs_vuln", "--verify", "--json", filepath.Join(dir, "report.json")) //nolint:gosec // Test-built CLI with a private artifact directory.
 		checkExit(t, cmd.Run(), 2)
 		files, err := os.ReadDir(dir)
 		if err != nil || len(files) != 0 {
@@ -319,9 +322,9 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.suite, func(t *testing.T) {
 			repo := fixtures + tc.repo
-			baseline := staticFingerprints(t, repo, len(tc.calls))
+			baseline := staticFingerprints(t, exe, repo, len(tc.calls))
 			tag := dynamicfixture.Build(t, tc.suite, "patched")
-			patched := observeAudit(t, repo, tag, claim, 0, "--verified-only", "--strict")
+			patched := observeAudit(t, exe, repo, tag, claim, 0, "--verified-only", "--strict")
 			slices.Sort(patched.calls)
 			if !slices.Equal(patched.calls, tc.calls) {
 				t.Fatalf("completed patched calls %v, expected %v", patched.calls, tc.calls)
@@ -350,7 +353,7 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 				{"budget", claim, 3, []string{"--strict", "--verified-only", "--verify-budget", "1ns"}, model.BudgetExhausted},
 			} {
 				t.Run(test.name, func(t *testing.T) {
-					obs := observeAudit(t, repo, tag, test.cmd, test.code, test.flags...)
+					obs := observeAudit(t, exe, repo, tag, test.cmd, test.code, test.flags...)
 					if len(obs.report.Findings) != 1 || len(obs.calls) != 0 {
 						t.Fatal("expected one skipped finding and no successful calls")
 					}

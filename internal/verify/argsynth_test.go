@@ -18,6 +18,9 @@ func TestSynthesizeArgs(t *testing.T) {
 		{"enum precedes default and preserves precision", `{"properties":{"file":{"type":"string","enum":["first","second"]},"n":{"enum":[9007199254740993,0]}},"required":["file","n"]}`, `{"file":"first","n":9007199254740993}`},
 		{"three nested objects", nestedSchema(3), `{"child":{"child":{"child":{}}}}`},
 		{"array at deepest object", strings.Replace(nestedSchema(3), `{"type":"object"}`, `{"required":["list"],"properties":{"list":{"type":"array","items":{"type":"string"}}}}`, 1), `{"child":{"child":{"child":{"list":[]}}}}`},
+		{"optional nullable anyOf ignored", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"encoding":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null}}}`, `{"path":"/workspace/seed/notes.txt"}`},
+		{"optional $ref and $defs ignored", `{"$defs":{"node":{"$ref":"#/$defs/node"}},"type":"object","required":["path"],"properties":{"path":{"type":"string"},"opt":{"$ref":"#/$defs/node"}}}`, `{"path":"/workspace/seed/notes.txt"}`},
+		{"optional oneOf allOf additionalProperties ignored", `{"type":"object","required":["path"],"additionalProperties":{"$ref":"#"},"properties":{"path":{"type":"string"},"a":{"oneOf":[{"type":"string"}]},"b":{"allOf":[{"type":"string"}]}}}`, `{"path":"/workspace/seed/notes.txt"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args, err := SynthesizeArgs(json.RawMessage(tc.schema), "", "")
@@ -39,14 +42,13 @@ func nestedSchema(depth int) string {
 
 func TestSynthesizeArgsUnsupported(t *testing.T) {
 	for name, raw := range map[string]string{
-		"oneOf": `{"oneOf":[]}`, "anyOf": `{"properties":{"x":{"anyOf":[]}}}`,
-		"allOf":                     `{"properties":{"x":{"type":"array","items":{"allOf":[]}}}}`,
-		"unresolved reference":      `{"properties":{"x":{"$ref":"#/$defs/missing"}},"required":["x"]}`,
-		"existing local reference":  `{"$defs":{"label":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/label"}},"required":["x"]}`,
-		"reference below enum":      `{"properties":{"x":{"enum":[{}],"properties":{"child":{"$ref":"#"}}}}}`,
-		"optional schema reference": `{"additionalProperties":{"$ref":"#"}}`,
-		"array nesting cap":         `{"properties":{"x":` + strings.Repeat(`{"type":"array","items":`, maxSchemaDepth+1) + `{}` + strings.Repeat("}", maxSchemaDepth+1) + `}}`,
-		"too deep":                  nestedSchema(4), "oversize": strings.Repeat(" ", maxSchemaBytes+1),
+		"oneOf":                    `{"oneOf":[]}`,
+		"required anyOf":           `{"required":["x"],"properties":{"x":{"anyOf":[{"type":"string"},{"type":"null"}]}}}`,
+		"required allOf":           `{"required":["x"],"properties":{"x":{"allOf":[]}}}`,
+		"unresolved reference":     `{"properties":{"x":{"$ref":"#/$defs/missing"}},"required":["x"]}`,
+		"existing local reference": `{"$defs":{"label":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/label"}},"required":["x"]}`,
+		"reference alongside enum": `{"properties":{"x":{"enum":[{}],"$ref":"#"}},"required":["x"]}`,
+		"too deep":                 nestedSchema(4), "oversize": strings.Repeat(" ", maxSchemaBytes+1),
 		"malformed": "{", "null": "null", "non-object root": `{"type":"string"}`,
 		"missing required property": `{"required":["x"]}`,
 		"unknown required type":     `{"properties":{"x":{}},"required":["x"]}`,
