@@ -79,7 +79,15 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 	id := strings.TrimSpace(string(data))
 	if err != nil || !fullID.MatchString(id) {
 		// Create may have reached the runtime even when its output was lost.
-		return nil, errors.Join(&FatalError{errors.Join(errors.New("create container failed"), err)}, r.ForceCleanup(ctx, s.runID))
+		var failure error = &FatalError{errors.Join(errors.New("create container failed"), err)}
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			failure = ctx.Err()
+		}
+		cleanupErr := r.ForceCleanup(ctx, s.runID)
+		if cleanupErr != nil {
+			return nil, errors.Join(failure, &FatalError{cleanupErr})
+		}
+		return nil, failure
 	}
 	if err := s.inspectCreated(ctx, id); err != nil {
 		return nil, errors.Join(err, removeSession(ctx, id))
@@ -91,7 +99,10 @@ func removeSession(ctx context.Context, id string) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	_, err := podmanOutput(cleanup, "rm", "--force", "--time", "0", "--ignore", "--", id)
-	return err
+	if err != nil {
+		return &FatalError{fmt.Errorf("remove session container: %w", err)}
+	}
+	return nil
 }
 
 func (ContainerRuntime) ForceCleanup(ctx context.Context, runID string) error {
@@ -214,6 +225,9 @@ func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSessio
 		cleanupErr := removeSession(ctx, s.id)
 		<-stream.exited
 		watchErr := joinWatch()
+		if watchErr != nil && !errors.Is(watchErr, ErrResourceLimit) && !errors.Is(watchErr, ErrUnstableWorkspace) {
+			watchErr = &FatalError{fmt.Errorf("workspace watchdog: %w", watchErr)}
+		}
 		cause := context.Cause(ctx)
 		switch {
 		case errors.Is(cause, errGraceStop):

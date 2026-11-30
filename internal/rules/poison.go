@@ -94,12 +94,15 @@ func staticPoison(t model.ToolFact) []model.Finding {
 	field := func(path, value string) {
 		for _, m := range EvalPoisonText(path, value) {
 			fp := model.PoisonFingerprint(m.RuleID, t.SourceLocation.Path, t.Name, path, m.MatchedContent)
-			findings = append(findings, staticFinding(m.RuleID, t, t.SourceLocation, fp, model.EvidenceItem{
+			findings = append(findings, staticFinding(m.RuleID, t, t.MetadataLocation(), fp, model.EvidenceItem{
 				Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: path, RedactedExcerpt: m.MatchedContent,
 			}))
 		}
 	}
 	field("name", t.Name)
+	if t.Annotations.Title != nil {
+		field("annotation:title", *t.Annotations.Title)
+	}
 	if t.DescriptionResolved && t.DeclaredDescription != nil {
 		field("description", *t.DeclaredDescription)
 	}

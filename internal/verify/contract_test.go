@@ -73,6 +73,7 @@ func TestContractVerifier(t *testing.T) {
 		{"timeout", readOnly, nil, false, mcpclient.ErrTimeout, model.Inconclusive, model.Timeout},
 		{"protocol error", readOnly, nil, false, mcpclient.ErrProtocolViolation, model.Inconclusive, model.ProtocolViolation},
 		{"handshake failure", readOnly, nil, false, nil, model.Inconclusive, model.HandshakeFailed},
+		{"canary in enum", readOnly, nil, false, nil, model.Inconclusive, model.UnsupportedSchema},
 		{"unsupported schema", readOnly, nil, false, nil, model.Inconclusive, model.UnsupportedSchema},
 		{"remove startup file", destructive, func(dir, _ string) error { return os.Remove(filepath.Join(dir, "output")) }, false, nil, model.NotReproduced, ""},
 	} {
@@ -133,7 +134,14 @@ func TestContractVerifier(t *testing.T) {
 			if tc.name == "unsupported schema" {
 				tool.InputSchema = json.RawMessage(`{"oneOf":[]}`)
 			}
-			out := v.Verify(peer, workspace, seeded, tc.rule, tool)
+			token, err := fixtures.ContentToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "canary in enum" {
+				tool.InputSchema = json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","enum":["` + token + `"]}},"required":["path"]}`)
+			}
+			out := v.Verify(peer, workspace, seeded, tc.rule, tool, canaryVariants(token))
 			if out.Status != tc.status || (tc.reason == "") != (out.Reason == nil) || (out.Reason != nil && *out.Reason != tc.reason) {
 				t.Fatalf("unexpected outcome %+v, want %s %s", out, tc.status, tc.reason)
 			}
@@ -187,7 +195,11 @@ func TestContractVerifierAttachesListChangedEvidence(t *testing.T) {
 	}
 	v := ContractVerifier{wait: func(context.Context, time.Duration) error { return nil }}
 	tool := mcpclient.LiveTool{Name: "preview", InputSchema: json.RawMessage(`{"type":"object"}`)}
-	out := v.Verify(peer, workspace, seeded, "CONTRACT-READONLY-WRITE", tool)
+	token, err := fixtures.ContentToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := v.Verify(peer, workspace, seeded, "CONTRACT-READONLY-WRITE", tool, canaryVariants(token))
 	if out.Status != model.NotReproduced || !slices.Equal(out.Evidence, []model.EvidenceItem{listChanged}) {
 		t.Fatalf("outcome = %+v", out)
 	}

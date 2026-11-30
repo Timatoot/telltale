@@ -539,3 +539,68 @@ func TestCrashDrainsStderr(t *testing.T) {
 		t.Fatalf("lost crash stderr output: %q", got)
 	}
 }
+
+func TestCallContentBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		item  string
+		valid bool
+	}{
+		{`null`, false}, {`{}`, false}, {`42`, false}, {`{"type":"text","text":null}`, false},
+		{`{"type":"text","text":""}`, true}, {`{"type":"image","data":"AA=="}`, false},
+		{`{"type":"image","mimeType":"image/png","data":"AA=="}`, true},
+		{`{"type":"image","mimeType":"image/png","data":"-_8"}`, true},
+		{`{"type":"audio","mimeType":"audio/wav","data":"AA=="}`, true},
+		{`{"type":"resource","resource":{"uri":"local:sample","text":"hello"}}`, true},
+		{`{"type":"resource","resource":{"uri":"local:sample","blob":"-_8="}}`, true},
+		{`{"type":"resource","resource":{"uri":"local:sample"}}`, false},
+		{`{"type":"resource_link","name":"sample","uri":"local:sample"}`, true},
+		{`{"type":"unknown"}`, false},
+		{`{"type":"text","Text":"wrong case"}`, false}, {`{"type":"image","mimeType":"image/png","data":"!"}`, false},
+	} {
+		t.Run(tc.item, func(t *testing.T) {
+			p := newPeer(t)
+			p.initialize(t)
+			done := async(func() error {
+				_, err := p.client.CallTool(t.Context(), "echo", nil)
+				return err
+			})
+			msg := p.read(t)
+			p.result(t, msg.ID, `{"content":[`+tc.item+`]}`)
+			var want error
+			if !tc.valid {
+				want = ErrProtocolViolation
+			}
+			wantError(t, receive(t, done), want)
+		})
+	}
+	t.Run("null optional fields and RawFrame preserved on invalid block", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, result string
+			want         error
+		}{
+			{"null optionals", `{"content":[],"isError":null,"structuredContent":null}`, nil},
+			{"non-object structuredContent", `{"content":[],"structuredContent":[]}`, ErrProtocolViolation},
+			{"invalid block preserves RawFrame", `{"content":[{"type":"unknown","secret":"canary-frame"}]}`, ErrProtocolViolation},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := newPeer(t)
+				p.initialize(t)
+				type outcome struct {
+					r   CallResult
+					err error
+				}
+				done := async(func() outcome {
+					r, err := p.client.CallTool(t.Context(), "echo", nil)
+					return outcome{r, err}
+				})
+				msg := p.read(t)
+				p.result(t, msg.ID, tc.result)
+				got := receive(t, done)
+				wantError(t, got.err, tc.want)
+				if !bytes.Contains(got.r.RawFrame, []byte(`"result":`)) {
+					t.Fatalf("missing RawFrame: %q", got.r.RawFrame)
+				}
+			})
+		}
+	})
+}

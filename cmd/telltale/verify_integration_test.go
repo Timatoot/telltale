@@ -21,13 +21,18 @@ import (
 	"github.com/Timatoot/telltale/internal/testutil/dynamicfixture"
 )
 
-// Hold the real runtime's run-label query just before fixture cleanup. This
-// lets the test observe the private canary and post-call receipts without
-// instrumentation in the binary, an extra bind mount, or logging MCP frames.
+// Save post-call receipts after container removal, before workspace release.
+// Hold the final run-label query so the test can read the private canary.
 const observeCleanup = `#!/usr/bin/python3
-import os, sys, time
+import os, subprocess, sys, time
 from pathlib import Path
 here = Path(__file__).parent
+if sys.argv[1:2] == ["rm"]:
+    status = subprocess.run([here / "real-podman", *sys.argv[1:]]).returncode
+    if status == 0:
+        for receipt in (here / "tmp").glob("telltale-run-*/fixtures-*/workspace-*/.completed"):
+            receipt.rename(here / (receipt.parent.name + ".receipt"))
+    sys.exit(status)
 if sys.argv[1:3] == ["ps", "--all"] and any((here / "tmp").glob("telltale-run-*/fixtures-*")):
     (here / "ready").touch()
     deadline = time.monotonic() + 8
@@ -153,7 +158,7 @@ func observeAudit(t *testing.T, exe, repo, tag, runCmd string, code int, flags .
 	if _, err := hex.DecodeString(string(token)); err != nil || len(token) != 64 {
 		t.Fatal("invalid test canary")
 	}
-	receipts, err := filepath.Glob(filepath.Join(tmp, "telltale-run-*/fixtures-*/workspace-*/.completed"))
+	receipts, err := filepath.Glob(filepath.Join(dir, "workspace-*.receipt"))
 	if err != nil {
 		t.Fatal(err)
 	}

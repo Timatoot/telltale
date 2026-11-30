@@ -49,7 +49,7 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 			return nil
 		}
 		var confirmed map[poisonKey]bool
-		for _, i := range findings[registration{tool.ToolID, *tool.SourceLocation}] {
+		for _, i := range findings[registration{tool.ToolID, *tool.MetadataLocation()}] {
 			f := &next.Findings[i]
 			switch reason {
 			case model.ToolNotLive:
@@ -144,8 +144,16 @@ func paramField(name string) string { return "param:" + name + ".description" }
 func readLiveMetadata(peer mcpclient.LiveTool) (*liveMetadata, error) {
 	m := &liveMetadata{
 		fact: model.ToolFact{ToolID: model.LiveToolID(peer.Name), Name: peer.Name, LiveDescription: peer.Description,
-			Annotations: model.Annotations(peer.Annotations)},
+			Annotations: model.Annotations{
+				Title:           peer.Annotations.Title,
+				ReadOnlyHint:    peer.Annotations.ReadOnlyHint,
+				DestructiveHint: peer.Annotations.DestructiveHint,
+				OpenWorldHint:   peer.Annotations.OpenWorldHint,
+			}},
 		fields: map[string]string{"name": peer.Name}, matches: make(map[string][]rules.TextMatch), unresolved: make(map[string]bool),
+	}
+	if peer.Annotations.Title != nil {
+		m.fields["annotation:title"] = *peer.Annotations.Title
 	}
 	if peer.Description != nil {
 		m.fields["description"] = *peer.Description
@@ -239,6 +247,7 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 		}
 	}
 	compare("description", t.DescriptionResolved, t.DeclaredDescription)
+	compare("annotation:title", !t.TitleOpaque, t.Annotations.Title)
 	liveNames := make(map[string]bool, len(m.fact.Parameters))
 	for _, p := range m.fact.Parameters {
 		liveNames[p.Name] = true
@@ -252,7 +261,7 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 			m.unresolved[paramField(p.Name)] = true
 		}
 	}
-	if !maps.Equal(staticNames, liveNames) {
+	if !t.ParametersIncomplete && !maps.Equal(staticNames, liveNames) {
 		// JSON delimits names unambiguously, even for commas and control bytes.
 		sortedNames := slices.AppendSeq(make([]string, 0, len(liveNames)), maps.Keys(liveNames))
 		slices.Sort(sortedNames)

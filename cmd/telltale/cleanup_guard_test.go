@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/verify"
 )
@@ -60,6 +62,8 @@ func TestMain(m *testing.M) {
 				cleanup: func(ctx context.Context, _ string) error { close(release); return ctx.Err() },
 			}
 			os.Exit(runAudit([]string{"audit", ".", "--verify", "--image", "fixture", "--strict"}, io.Discard, os.Stderr, fixtureAnalyzer{}, runtime))
+		case "__test_static_signal":
+			os.Exit(runAudit([]string{"audit", "."}, io.Discard, os.Stderr, signalAnalyzer{}, fixtureRuntime{}))
 		case "__test_preflight_signal":
 			preflight := func(ctx context.Context) (sandbox.RuntimeInfo, error) {
 				_, _ = os.Stdout.WriteString("preflight\n")
@@ -244,7 +248,30 @@ func TestGuardOwnerGoneBeforeReadiness(t *testing.T) {
 	}
 }
 
+type signalAnalyzer struct{ fixtureAnalyzer }
+
+func (signalAnalyzer) Analyze(ctx context.Context, snap *ingest.Snapshot) (opengrep.Result, error) {
+	if _, err := snap.Root().ReadFile("server.py"); err != nil {
+		return opengrep.Result{}, err
+	}
+	_, _ = os.Stdout.WriteString("snapshot\n")
+	<-ctx.Done()
+	return opengrep.Result{}, ctx.Err()
+}
+
+func TestSignalDuringStaticAnalysis(t *testing.T) {
+	testAuditSignals(t, "__test_static_signal", "snapshot\n")
+}
+
 func TestSignalDuringVerifyPreflight(t *testing.T) {
+	testAuditSignals(t, "__test_preflight_signal", "preflight\n")
+}
+func testAuditSignals(t *testing.T, helper, ready string) {
+	t.Helper()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "server.py"), []byte("example = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("TMPDIR", t.TempDir())
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -254,7 +281,8 @@ func TestSignalDuringVerifyPreflight(t *testing.T) {
 	}
 	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
-			cmd := exec.CommandContext(ctx, exe, "__test_preflight_signal") //nolint:gosec // Same test binary with constant helper argument.
+			cmd := exec.CommandContext(ctx, exe, helper) //nolint:gosec // Same test binary with a fixed helper mode.
+			cmd.Dir = repo
 			var diag bytes.Buffer
 			cmd.Stderr = &diag
 			out, err := cmd.StdoutPipe()
@@ -270,7 +298,7 @@ func TestSignalDuringVerifyPreflight(t *testing.T) {
 					_ = cmd.Wait()
 				}
 			})
-			if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "preflight\n" {
+			if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != ready {
 				t.Fatalf("preflight barrier: %q %v", line, err)
 			}
 			if err := cmd.Process.Signal(sig); err != nil {
@@ -346,7 +374,7 @@ func TestDoubleSignalAbortsSessionWait(t *testing.T) {
 		}
 	}
 	var exit *exec.ExitError
-	if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != 3 {
+	if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != exitFatalError || !strings.Contains(diag.String(), "context canceled") {
 		t.Fatalf("exit: %v %s", err, &diag)
 	}
 	entries, err := os.ReadDir(scratch)

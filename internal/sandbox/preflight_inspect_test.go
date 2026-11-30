@@ -178,7 +178,7 @@ const inspectJSON = `[{
 	"Config":{"User":"1000:1001","Env":["HOME=/tmp","PYTHONDONTWRITEBYTECODE=1","PATH=/app"],
 	          "Timeout":41,"OpenStdin":true,"Labels":{"telltale.run":"run-1"}},
 	"HostConfig":{"ReadonlyRootfs":true,"Privileged":false,"AutoRemove":true,"LogConfig":{"Type":"none"},
-	              "SecurityOpt":["no-new-privileges"],"NetworkMode":"none","UsernsMode":"private",
+	              "SecurityOpt":["no-new-privileges"],"NetworkMode":"none","UsernsMode":"private","PidMode":"private","IpcMode":"private",
 	              "IDMappings":{"UidMap":["0:1:1000","1000:0:1"],"GidMap":["0:1:1001","1001:0:1"]},
 	              "PidsLimit":64,"Memory":536870912,"MemorySwap":536870912,"CpuPeriod":100000,"CpuQuota":100000,
 	              "Devices":[],"Tmpfs":{"/tmp":"rw,noexec,nosuid,nodev,size=64m,rprivate,tmpcopyup"}}
@@ -198,7 +198,7 @@ func fixtureSpec(t *testing.T) createSpec {
 func TestCreateArgs(t *testing.T) {
 	s := fixtureSpec(t)
 	args, err := s.args()
-	want := []string{"create", "--interactive", "--rm", "--pull=never", "--log-driver=none", "--network=none",
+	want := []string{"create", "--interactive", "--rm", "--pull=never", "--log-driver=none", "--network=none", "--pid=private", "--ipc=private",
 		"--no-hosts", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--image-volume=ignore",
 		"--pids-limit=64", "--memory=512m", "--memory-swap=512m", "--cpus=1", "--userns=keep-id", "--user=1000:1001",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m", "--volume", "/run-fixture/work:/workspace:rw,Z",
@@ -268,6 +268,10 @@ func TestInspection(t *testing.T) {
 		{"argv mismatch", "/app/server.py", "/app/other.py"}, {"executable", "python3", "other"},
 		{"injected device", `"Devices":[]`, `"Devices":[{"PathOnHost":"/dev/mock"}]`},
 		{"missing devices", `"Devices":[],`, ""},
+		{"host PID", `"PidMode":"private"`, `"PidMode":"host"`},
+		{"missing PID", `"PidMode":"private",`, ""},
+		{"host IPC", `"IpcMode":"private"`, `"IpcMode":"host"`},
+		{"missing IPC", `"IpcMode":"private",`, ""},
 		{"network", `"NetworkMode":"none"`, `"NetworkMode":"bridge"`},
 		{"memory", `"Memory":536870912`, `"Memory":0`}, {"swap", `"MemorySwap":536870912`, `"MemorySwap":-1`},
 		{"pids", `"PidsLimit":64`, `"PidsLimit":0`}, {"cpu quota", "CpuQuota\":100000", "CpuQuota\":-1"},

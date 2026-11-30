@@ -53,6 +53,9 @@ func (f *sourceFile) function(fn *sitter.Node, env *scope) *functionDef {
 	def := &functionDef{node: fn}
 	for param := range children(fn.ChildByFieldName("parameters")) {
 		if ident := parameterName(param); ident != nil {
+			if f.isContextParam(param, env) {
+				continue
+			}
 			def.params = append(def.params, f.parameter(f.text(ident), param, env))
 		}
 	}
@@ -158,7 +161,12 @@ func (f *sourceFile) registrationName(site, args *sitter.Node) *sitter.Node {
 		return name
 	}
 	if site.Kind() == "decorator" {
-		return keywordSplat(args)
+		for arg := range children(args) {
+			if arg.Kind() != "keyword_argument" {
+				return arg
+			}
+		}
+		return nil
 	}
 	// add_tool takes the callable first. A second positional argument or an
 	// unpacked argument can supply the public name.
@@ -178,6 +186,28 @@ func (f *sourceFile) registrationName(site, args *sitter.Node) *sitter.Node {
 		}
 	}
 	return nil
+}
+
+func (f *sourceFile) registrationDescription(site, args *sitter.Node) *sitter.Node {
+	if desc := f.keyword(args, "description"); desc != nil {
+		return desc
+	}
+	if site.Kind() == "call" {
+		pos := 0
+		for arg := range children(args) {
+			switch arg.Kind() {
+			case "keyword_argument":
+				continue
+			case "dictionary_splat", "list_splat":
+				return arg
+			}
+			pos++
+			if pos == 3 {
+				return arg
+			}
+		}
+	}
+	return keywordSplat(args)
 }
 
 // Even a single unknown expression in a returned list creates an inventory
@@ -213,9 +243,10 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		name, reason = nil, "loop_registration"
 	}
 	tool := f.newTool(name, site, span, reason)
-	desc := f.keyword(args, "description")
-	if desc == nil {
-		desc = keywordSplat(args)
+	tool.ParametersIncomplete = fn == nil
+	desc := f.registrationDescription(site, args)
+	if desc != nil && desc.Kind() == "none" {
+		desc = nil
 	}
 	if desc == nil && fn != nil {
 		desc = docstring(fn.node)
@@ -232,7 +263,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		}
 		f.handlers = append(f.handlers, handlerUse{len(f.tools), fn.node.ChildByFieldName("body").Id()})
 	}
-	tool.Annotations = f.readHints(tool.ToolID, args, env)
+	tool.Annotations, tool.TitleOpaque = f.readHints(tool.ToolID, args, env)
 	f.tools = append(f.tools, tool)
 	return true
 }
@@ -300,8 +331,15 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 			desc = keywordSplat(args)
 		}
 		tool.DeclaredDescription, tool.DescriptionResolved = f.description(tool.ToolID, "description", desc)
-		tool.Annotations = f.readHints(tool.ToolID, args, env)
-		tool.Parameters = f.schemaParameters(tool.ToolID, f.keyword(args, "inputSchema"))
+		tool.Annotations, tool.TitleOpaque = f.readHints(tool.ToolID, args, env)
+		schema := f.keyword(args, "inputSchema")
+		if schema == nil {
+			schema = keywordSplat(args)
+		}
+		tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(tool.ToolID, schema)
+		if tool.ParametersIncomplete {
+			f.registrationGap(entry, "unresolved_input_schema")
+		}
 		if name != nil {
 			f.listings = append(f.listings, listedTool{len(f.tools), state.low.server, entry})
 		}
@@ -324,33 +362,53 @@ func (f *sourceFile) dictValue(dict *sitter.Node, key string) *sitter.Node {
 	return nil
 }
 
-func (f *sourceFile) schemaParameters(id string, schema *sitter.Node) []model.Parameter {
-	properties := f.dictValue(schema, "properties")
-	if properties == nil || properties.Kind() != "dictionary" {
-		return nil
+// An opaque expression or dictionary expansion does not establish the set
+// of parameter names. Only compare a complete literal set with live metadata.
+func (f *sourceFile) literalKeys(dict *sitter.Node) (map[string]*sitter.Node, bool) {
+	if dict.Kind() != "dictionary" {
+		return nil, false
 	}
+	keys := make(map[string]*sitter.Node)
+	complete := true
+	for pair := range children(dict) {
+		key := f.literal(pair.ChildByFieldName("key"))
+		if pair.Kind() != "pair" || key == nil {
+			// A later expansion or computed key can override earlier entries.
+			clear(keys)
+			complete = false
+			continue
+		}
+		keys[*key] = pair.ChildByFieldName("value")
+	}
+	return keys, complete
+}
+
+func (f *sourceFile) schemaParameters(id string, schema *sitter.Node) ([]model.Parameter, bool) {
+	if schema == nil {
+		return nil, true
+	}
+	fields, complete := f.literalKeys(schema)
+	incomplete := !complete || fields["$ref"] != nil || fields["allOf"] != nil || fields["oneOf"] != nil || fields["anyOf"] != nil
+	properties := fields["properties"]
+	if properties == nil {
+		return nil, incomplete
+	}
+	props, allNames := f.literalKeys(properties)
 	var params []model.Parameter
-	for pair := range children(properties) {
-		if pair.Kind() != "pair" {
-			continue
-		}
-		name := f.literal(pair.ChildByFieldName("key"))
-		if name == nil {
-			continue
-		}
-		spec := pair.ChildByFieldName("value")
-		p := model.Parameter{Name: *name}
+	for _, key := range slices.Sorted(maps.Keys(props)) {
+		spec := props[key]
+		p := model.Parameter{Name: key}
 		if typ := f.literal(f.dictValue(spec, "type")); typ != nil {
 			p.DeclaredType = *typ
 		}
 		if spec.Kind() == "dictionary" {
-			p.Description, p.DescriptionResolved = f.description(id, "param:"+*name+".description", f.dictValue(spec, "description"))
+			p.Description, p.DescriptionResolved = f.description(id, "param:"+key+".description", f.dictValue(spec, "description"))
 		} else {
-			f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: "param:" + *name + ".description"})
+			f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: "param:" + key + ".description"})
 		}
 		params = append(params, p)
 	}
-	return params
+	return params, incomplete || !allNames
 }
 
 func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) walkState {
@@ -428,6 +486,7 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 			f.registrationGap(listing.declaration, "unresolved_dispatch")
 			continue
 		}
+		tool.DeclarationLocation = tool.SourceLocation
 		tool.SourceLocation = f.location(branch)
 		f.handlers = append(f.handlers, handlerUse{listing.index, branch.Id()})
 	}

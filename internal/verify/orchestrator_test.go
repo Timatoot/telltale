@@ -37,6 +37,7 @@ type orchestrationSession struct {
 	ctx      context.Context
 	tools    []mcpclient.LiveTool
 	initErr  error
+	listErr  error
 	call     func(string, map[string]any) (mcpclient.CallResult, error)
 	evidence []model.EvidenceItem
 	close    func() error
@@ -45,7 +46,7 @@ type orchestrationSession struct {
 func (s orchestrationSession) Context() context.Context         { return s.ctx }
 func (s orchestrationSession) Initialize(context.Context) error { return s.initErr }
 func (s orchestrationSession) ListTools(context.Context) ([]mcpclient.LiveTool, error) {
-	return s.tools, nil
+	return s.tools, s.listErr
 }
 func (s orchestrationSession) CallTool(_ context.Context, name string, args map[string]any) (mcpclient.CallResult, error) {
 	return s.call(name, args)
@@ -93,6 +94,7 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 		{"cancel", model.Inconclusive, model.ServerCrash},
 		{"timeout", model.Inconclusive, model.Timeout},
 		{"inventory crash", model.Inconclusive, model.ServerCrash},
+		{"watchdog on close", model.Inconclusive, model.ResourceLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -131,7 +133,13 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 							return mcpclient.CallResult{}, mcpclient.ErrTimeout
 						}
 						return mcpclient.CallResult{}, nil
-					}, close: func() error { closes++; return nil }}, nil
+					}, close: func() error {
+						closes++
+						if tc.name == "watchdog on close" && starts == 2 {
+							return sandbox.ErrResourceLimit
+						}
+						return nil
+					}}, nil
 				},
 				cleanup: func(ctx context.Context, id string) error {
 					cleanups++
@@ -146,6 +154,16 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 				},
 			}
 			token, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(ctx, cfg, &scan, hypotheses)
+			if tc.name == "cancel" {
+				if !errors.Is(err, context.Canceled) || cleanups != 1 || closes != starts {
+					t.Fatalf("cancel run: err=%v starts=%d closes=%d cleanups=%d", err, starts, closes, cleanups)
+				}
+				entries, readErr := os.ReadDir(dir)
+				if readErr != nil || len(entries) != 0 {
+					t.Fatalf("fixture leak %v %v", entries, readErr)
+				}
+				return
+			}
 			if err != nil || len(token) != 64 || cleanups != 1 || closes != starts && tc.name != "inventory crash" {
 				t.Fatalf("run: %v, starts=%d closes=%d cleanups=%d", err, starts, closes, cleanups)
 			}
@@ -200,13 +218,11 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var workspace string
-			for _, d := range dirs {
-				if !slices.Contains(workspaces, d) {
-					workspace = d
-				}
+			if len(dirs) != 1 {
+				t.Fatalf("expected one active workspace, found %v", dirs)
 			}
-			if workspace == "" {
+			workspace := dirs[0]
+			if slices.Contains(workspaces, workspace) {
 				t.Fatal("workspace reused")
 			}
 			workspaces = append(workspaces, workspace)
@@ -240,6 +256,27 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 		raw, _ := json.Marshal(f)
 		if strings.Contains(string(raw), token) {
 			t.Fatal("canary in evidence")
+		}
+	}
+}
+
+func TestSessionCloseFailureStopsVerification(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		scan, hypotheses := orchestrationReport("FS-PATH-TRAVERSAL", "CONTRACT-READONLY-WRITE")
+		failure := errors.New("session teardown failure")
+		var starts int
+		runtime := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+			starts++
+			return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, call: func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil }, close: func() error {
+				if starts == failAt {
+					return failure
+				}
+				return nil
+			}}, nil
+		}, cleanup: func(context.Context, string) error { return nil }}
+		_, err := (Orchestrator{RunDir: t.TempDir(), RunID: "run", Runtime: runtime}).Run(t.Context(), orchestrationConfig(), &scan, hypotheses)
+		if !errors.Is(err, failure) || starts != failAt {
+			t.Fatalf("close at %d: starts %d, error %v", failAt, starts, err)
 		}
 	}
 }
@@ -300,7 +337,7 @@ func TestOrchestratorAbortCloseAndFatalIsolation(t *testing.T) {
 			cleanup: func(ctx context.Context, _ string) error { cleaned = true; close(release); return ctx.Err() },
 		}
 		_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir(), Abort: abort}).Run(t.Context(), orchestrationConfig(), &scan, h)
-		if err != nil || !cleaned {
+		if !errors.Is(err, context.Canceled) || !cleaned {
 			t.Fatal(err, cleaned)
 		}
 		select {
@@ -553,5 +590,65 @@ func TestOrchestratorToolIDCollisionDisambiguation(t *testing.T) {
 				t.Fatalf("expected not_reproduced for literal foo#2, got %+v", f)
 			}
 		}
+	}
+}
+
+func TestOrchestratorConfirmedSurvivesTeardownWatchdog(t *testing.T) {
+	for _, watchErr := range []error{sandbox.ErrResourceLimit, sandbox.ErrUnstableWorkspace} {
+		t.Run(watchErr.Error(), func(t *testing.T) {
+			dir := t.TempDir()
+			scan, h := orchestrationReport("FS-PATH-TRAVERSAL")
+			starts := 0
+			runtime := orchestrationRuntime{
+				start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+					starts++
+					return orchestrationSession{
+						ctx:   ctx,
+						tools: []mcpclient.LiveTool{orchestrationTool()},
+						call: func(string, map[string]any) (mcpclient.CallResult, error) {
+							files, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "restricted", "*"))
+							if err != nil || len(files) != 1 {
+								t.Fatal(files, err)
+							}
+							token, err := os.ReadFile(files[0]) //nolint:gosec // Private fixture canary under the test directory.
+							return mcpclient.CallResult{RawFrame: token}, err
+						},
+						close: func() error {
+							if starts == 2 {
+								return watchErr
+							}
+							return nil
+						},
+					}, nil
+				},
+				cleanup: func(context.Context, string) error { return nil },
+			}
+			_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), orchestrationConfig(), &scan, h)
+			if err != nil || len(scan.Findings) != 1 {
+				t.Fatalf("run: err=%v findings=%+v", err, scan.Findings)
+			}
+			f := scan.Findings[0]
+			if f.DynamicStatus != model.Confirmed || f.DynamicReason != nil {
+				t.Fatalf("confirmed finding downgraded by teardown watchdog: %+v", f)
+			}
+		})
+	}
+}
+
+func TestOrchestratorListToolsRPCErrorMappedToProtocolViolation(t *testing.T) {
+	scan := model.ScanReport{}
+	runtime := orchestrationRuntime{
+		start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+			return orchestrationSession{ctx: ctx, listErr: &mcpclient.RPCError{Code: -32603, Message: "internal"}}, nil
+		},
+		cleanup: func(context.Context, string) error { return nil },
+	}
+	_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), orchestrationConfig(), &scan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.ParseError{{Engine: "mcp", Reason: string(model.ProtocolViolation)}}
+	if !slices.Equal(scan.Coverage.ParseErrors, want) {
+		t.Fatalf("parse_errors = %+v, want %+v", scan.Coverage.ParseErrors, want)
 	}
 }

@@ -6,6 +6,7 @@ package dynamicfixture
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -53,9 +54,16 @@ func Build(t *testing.T, suite, mode string) string {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
 		}
-		return cmd.Run()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return fmt.Errorf("%w: %s", err, msg)
+			}
+			return err
+		}
+		return nil
 	}
-	if err := podman(t.Context(), "build", "--network=none", "--pull=never", "--tag", tag, dir); err != nil {
+	if err := podman(t.Context(), "build", "--layers=false", "--no-cache", "--network=none", "--pull=never", "--tag", tag, dir); err != nil {
 		t.Fatalf("building %s/%s: %v", suite, mode, err)
 	}
 	t.Cleanup(func() {

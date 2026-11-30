@@ -196,18 +196,22 @@ func TestSubstitutionAfterLstat(t *testing.T) {
 
 			w := walker{snap: &Snapshot{root: tempRoot(t)}}
 			type result struct {
+				child  *os.Root
 				reason model.SkipReason
 				err    error
 			}
 			done := make(chan result, 1)
 			go func() {
-				reason, err := w.visit(t.Context(), dir, name, name, 0, before)
-				done <- result{reason, err}
+				child, reason, err := w.openOrCopy(dir, name, name, before)
+				done <- result{child, reason, err}
 			}()
 			select {
 			case got := <-done:
-				if got.reason != want || (got.err != nil) != (kind == "different regular file") {
-					t.Fatalf("substituted entry: %q, %v", got.reason, got.err)
+				if got.child != nil {
+					_ = got.child.Close()
+				}
+				if got.child != nil || got.reason != want || (got.err != nil) != (kind == "different regular file") {
+					t.Fatalf("substituted entry: child=%v reason=%q err=%v", got.child, got.reason, got.err)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("opening the replacement blocked")
@@ -325,9 +329,12 @@ func TestRenamedParentUsesPinnedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := walker{snap: &Snapshot{root: tempRoot(t)}}
-	reason, err := w.visit(t.Context(), dir, "source.py", "pkg/source.py", 1, before)
-	if reason != "" || err != nil {
-		t.Fatalf("pinned directory read: %q, %v", reason, err)
+	child, reason, err := w.openOrCopy(dir, "source.py", "pkg/source.py", before)
+	if child != nil {
+		_ = child.Close()
+	}
+	if child != nil || reason != "" || err != nil {
+		t.Fatalf("pinned directory read: child=%v %q, %v", child, reason, err)
 	}
 	got, err := w.snap.Root().ReadFile("pkg/source.py")
 	if err != nil || string(got) != "original" {

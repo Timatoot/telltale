@@ -9,6 +9,7 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `poison_vuln` / `poison_benign` | Four metadata findings on the positive fixture and zero on the benign control. |
 | `contract_vuln` / `contract_benign` | Three explicit annotation mismatches on the positive fixture and zero on the benign control. |
 | `fs_vuln` / `fs_benign` | One static filesystem finding and zero on the confined reader. Each directory also has a synthetic JSON response for hermetic verifier tests. |
+| `registration_forms` | Direct and decorator registrations, low-level annotation titles, opaque input schemas and a synthetic credential in a declared type. |
 | `coverage` | A loop registration, unresolved description, duplicate tool name and cross-file helpers. The registration gap gives strict exit `3`. |
 | `opengrep` | The real-engine acceptance test checks sink spans and coverage despite target-authored ignore settings. |
 | `rules` | Handler source shared by the hermetic rule-engine tests. |

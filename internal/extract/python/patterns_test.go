@@ -84,7 +84,7 @@ async def inventory():
         return [T(name="nested")]
     return [T(name="first", description="One", inputSchema={"properties": {
                 "text": {"type": "string", "description": "Input"}}}),
-            T(name="second", description=message), T(name="opaque"), T(name=key)]
+            T(name="second", description=message, inputSchema={}), T(name="opaque", inputSchema={}), T(name=key, inputSchema={})]
 `, "helper.py": "def run(): pass",
 	})
 	ids := []string{"py:tools.py:first", "py:tools.py:second", "py:tools.py:opaque", "py:tools.py:?1"}
@@ -112,12 +112,23 @@ async def inventory():
 	}
 }
 
+func TestMissingInputSchema(t *testing.T) {
+	result := extract(t, map[string]string{"server.py": lowServerImports + `
+@srv.list_tools()
+def listing(): return [T(name="missing"), T(name="empty", inputSchema={})]
+`})
+	if len(result.Tools) != 2 || !result.Tools[0].ParametersIncomplete || result.Tools[1].ParametersIncomplete ||
+		!slices.Contains(result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: "server.py", Line: 6, Reason: "unresolved_input_schema"}) {
+		t.Fatalf("tools %+v, coverage %+v", result.Tools, result.UnresolvedRegistrations)
+	}
+}
+
 func TestOpaqueListingsAndIndependentServers(t *testing.T) {
 	result := extract(t, map[string]string{"s.py": lowServerImports + `
 other = S("other")
 @srv.list_tools()
 def known():
-    return [T(name="listed")]
+    return [T(name="listed", inputSchema={})]
 @other.call_tool()
 def dispatch(name, args):
     if name == "listed": return []
@@ -201,7 +212,7 @@ func TestLiteralMatchDispatch(t *testing.T) {
 	result := extract(t, map[string]string{"server.py": lowServerImports + `
 @srv.list_tools()
 def listing():
-    return [T(name="text"), T(name="guarded")]
+    return [T(name="text", inputSchema={}), T(name="guarded", inputSchema={})]
 @srv.call_tool()
 def dispatch(key, arguments):
     match key:
@@ -418,5 +429,62 @@ def run(q: str):
 	want := []model.HelperCall{{ToolID: "py:src/pkg/server.py:run", CalleeModule: "src.pkg.helper"}}
 	if len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 || !slices.Equal(result.CrossFileHelperCalls, want) {
 		t.Fatalf("helpers = %+v, errors = %+v, regs = %+v", result.CrossFileHelperCalls, result.ParseErrors, result.UnresolvedRegistrations)
+	}
+}
+
+func TestContextExclusionDescriptionNonePositionalAndRelativeInitHelpers(t *testing.T) {
+	result := extract(t, map[string]string{
+		"pkg/__init__.py": "def run_init(): return 1\n",
+		"pkg/sub/server.py": `from typing import Annotated, Optional, Union
+from mcp.server.fastmcp import FastMCP, Context
+from .. import run_init
+from . import sibling_init
+
+app = FastMCP("ctx")
+
+@app.tool(description=None)
+def with_ctx(
+    ctx: Context,
+    opt_ctx: Optional[Context],
+    ann_ctx: Annotated[Context, "meta"],
+    pipe_ctx: Context | None,
+    union_ctx: Union[None, Context],
+    query: str,
+):
+    """Docstring fallback."""
+    sibling_init()
+    return run_init()
+
+def helper_fn(x: str):
+    """Ignored docstring."""
+    return x
+
+app.add_tool(helper_fn, "aliased", "Positional description.")
+`,
+		"pkg/sub/__init__.py": "def sibling_init(): return 2\n",
+	})
+	if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+		t.Fatalf("unexpected gaps: errors=%+v regs=%+v descs=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+	}
+	if len(result.Tools) != 2 {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	withCtx := result.Tools[0]
+	if withCtx.DeclaredDescription == nil || *withCtx.DeclaredDescription != "Docstring fallback." || !withCtx.DescriptionResolved {
+		t.Fatalf("description=None fallback failed: %+v", withCtx)
+	}
+	if len(withCtx.Parameters) != 1 || withCtx.Parameters[0].Name != "query" {
+		t.Fatalf("Context parameters were not excluded: %+v", withCtx.Parameters)
+	}
+	aliased := result.Tools[1]
+	if aliased.Name != "aliased" || aliased.DeclaredDescription == nil || *aliased.DeclaredDescription != "Positional description." {
+		t.Fatalf("positional add_tool failed: %+v", aliased)
+	}
+	wantHelpers := []model.HelperCall{
+		{ToolID: "py:pkg/sub/server.py:with_ctx", CalleeModule: "pkg"},
+		{ToolID: "py:pkg/sub/server.py:with_ctx", CalleeModule: "pkg.sub"},
+	}
+	if !slices.Equal(result.CrossFileHelperCalls, wantHelpers) {
+		t.Fatalf("helpers = %+v, want %+v", result.CrossFileHelperCalls, wantHelpers)
 	}
 }

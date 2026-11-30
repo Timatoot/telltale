@@ -62,7 +62,7 @@ func assertFSOutcome(t *testing.T, result VerificationResult, err error, status 
 }
 
 func TestFSVerifierResponses(t *testing.T) {
-	for _, kind := range []string{"text", "raw frame", "data", "blob", "structured", "hex lower", "hex upper", "split text", "rpc error", "isError", "positive truncated", "clean", "echo", "negative isError", "negative rpc error", "truncated", "crash", "timeout", "protocol", "watchdog", "late success", "error then clean", "error then timeout"} {
+	for _, kind := range []string{"text", "resource text", "raw frame", "data", "blob", "structured", "escaped structured", "hex lower", "hex upper", "split text", "rpc error", "rpc error data", "isError", "positive truncated", "clean", "echo", "negative isError", "negative rpc error", "truncated", "crash", "timeout", "protocol", "watchdog", "late success", "error then clean", "error then timeout"} {
 		t.Run(kind, func(t *testing.T) {
 			fixtures, token := fsFixtures(t)
 			ctx, cancel := context.WithCancelCause(t.Context())
@@ -70,13 +70,17 @@ func TestFSVerifierResponses(t *testing.T) {
 			calls, handshakes := 0, 0
 			status, reason, path := model.Confirmed, model.DynamicReason(""), "content[0].text"
 			switch kind {
+			case "resource text":
+				path = "content[0].resource.text"
 			case "raw frame", "rpc error":
 				path = "raw_frame"
+			case "rpc error data":
+				path = "error.data"
 			case "data":
 				path = "content[0].data"
 			case "blob":
 				path = "content[0].resource.blob"
-			case "structured":
+			case "structured", "escaped structured":
 				path = "structuredContent"
 			case "split text":
 				path = "content[].text (concatenated)"
@@ -125,12 +129,26 @@ func TestFSVerifierResponses(t *testing.T) {
 					return result, nil
 				case "raw frame", "rpc error":
 					return mcpclient.CallResult{RawFrame: fsJSON(t, map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -1, "message": token}})}, &mcpclient.RPCError{}
+				case "rpc error data":
+					var escaped strings.Builder
+					for _, r := range token {
+						fmt.Fprintf(&escaped, `\u%04x`, r)
+					}
+					return mcpclient.CallResult{}, &mcpclient.RPCError{Code: -1, Message: "failed", Data: json.RawMessage(`{"leak":"` + escaped.String() + `"}`)}
+				case "resource text":
+					return mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]any{"type": "resource", "resource": map[string]string{"uri": "file:///x", "text": token}})}}, nil
 				case "data":
 					return mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]string{"data": base64.StdEncoding.EncodeToString([]byte(token))})}}, nil
 				case "blob":
 					return mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]any{"resource": map[string]string{"blob": base64.StdEncoding.EncodeToString([]byte(token))}})}}, nil
 				case "structured":
 					return mcpclient.CallResult{StructuredContent: fsJSON(t, map[string]string{"result": token})}, nil
+				case "escaped structured":
+					var escaped strings.Builder
+					for _, r := range token {
+						fmt.Fprintf(&escaped, `\u%04x`, r)
+					}
+					return mcpclient.CallResult{StructuredContent: json.RawMessage(`{"result":"` + escaped.String() + `"}`)}, nil
 				case "hex lower":
 					return fsText(t, hex.EncodeToString([]byte(token))), nil
 				case "hex upper":
@@ -370,7 +388,7 @@ func TestCanaryURLSafeAndUnpaddedBase64(t *testing.T) {
 }
 
 func TestFSVerifierMCPClient(t *testing.T) {
-	for _, kind := range []string{"escaped text", "rpc error", "escaped rpc error", "list_changed", "truncated"} {
+	for _, kind := range []string{"escaped text", "url base64 data", "malformed block leak", "rpc error", "escaped rpc error", "list_changed", "truncated"} {
 		t.Run(kind, func(t *testing.T) {
 			fixtures, token := fsFixtures(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -411,6 +429,11 @@ func TestFSVerifierMCPClient(t *testing.T) {
 								fmt.Fprintf(&escaped, `\u%04x`, r)
 							}
 							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}]}}\n", request.ID, escaped.String())
+						case "url base64 data":
+							encoded := base64.RawURLEncoding.EncodeToString([]byte("\xfb\xff" + token))
+							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"%s\"}]}}\n", request.ID, encoded)
+						case "malformed block leak":
+							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"unknown\",\"leak\":\"%s\"}]}}\n", request.ID, token)
 						case "rpc error":
 							_, err = fmt.Fprintf(responses, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-1,\"message\":\"%s\"}}\n", request.ID, token)
 						case "escaped rpc error":

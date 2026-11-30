@@ -55,11 +55,7 @@ func verifyFS(session verifierSession, tool mcpclient.LiveTool, taintedParameter
 		if err != nil || args[taintedParameter] != payload {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		request, err := json.Marshal(struct {
-			Name      string
-			Arguments map[string]any
-		}{tool.Name, args})
-		if err != nil || variants.match(request) != "" {
+		if !variants.safeArguments(tool.Name, args) {
 			return inconclusive(model.UnsupportedSchema)
 		}
 		response, callErr := session.CallTool(ctx, tool.Name, args)
@@ -124,6 +120,14 @@ func canaryVariants(token string) canaryMatcher {
 	return append(variants, canaryVariant{"hex_lower", []byte(encodedHex)}, canaryVariant{"hex_upper", []byte(strings.ToUpper(encodedHex))})
 }
 
+func (v canaryMatcher) safeArguments(name string, args map[string]any) bool {
+	request, err := json.Marshal(struct {
+		Name      string
+		Arguments map[string]any
+	}{name, args})
+	return len(v) > 0 && err == nil && v.match(request) == ""
+}
+
 func (v canaryMatcher) match(data []byte) string {
 	for _, variant := range v {
 		if len(variant.value) > 0 && bytes.Contains(data, variant.value) {
@@ -148,7 +152,7 @@ func (v canaryMatcher) scan(response mcpclient.CallResult, rpcErr *mcpclient.RPC
 		if variant := v.match([]byte(rpcErr.Message)); variant != "" {
 			return variant, "error.message", nil
 		}
-		if variant := v.match(rpcErr.Data); variant != "" {
+		if variant := v.matchJSONStrings(rpcErr.Data); variant != "" {
 			return variant, "error.data", nil
 		}
 	}
@@ -163,6 +167,7 @@ func (v canaryMatcher) scan(response mcpclient.CallResult, rpcErr *mcpclient.RPC
 			Text     string `json:"text"`
 			Data     string `json:"data"`
 			Resource struct {
+				Text string `json:"text"`
 				Blob string `json:"blob"`
 			} `json:"resource"`
 		}
@@ -176,6 +181,10 @@ func (v canaryMatcher) scan(response mcpclient.CallResult, rpcErr *mcpclient.RPC
 			return variant, fmt.Sprintf("content[%d].text", i), nil
 		}
 		texts.WriteString(item.Text)
+		if variant := v.match([]byte(item.Resource.Text)); variant != "" {
+			return variant, fmt.Sprintf("content[%d].resource.text", i), nil
+		}
+		texts.WriteString(item.Resource.Text)
 		for _, field := range []struct{ name, value string }{{"data", item.Data}, {"resource.blob", item.Resource.Blob}} {
 			decoded, decodeErr := decodeCanaryData(field.value)
 			if variant := v.match(decoded); variant != "" {
@@ -192,10 +201,35 @@ func (v canaryMatcher) scan(response mcpclient.CallResult, rpcErr *mcpclient.RPC
 	if len(response.StructuredContent) > remaining {
 		return "", "", mcpclient.ErrResponseTruncated
 	}
-	if variant := v.match(response.StructuredContent); variant != "" {
+	if variant := v.matchJSONStrings(response.StructuredContent); variant != "" {
 		return variant, "structuredContent", nil
 	}
 	return "", "", err
+}
+
+func (v canaryMatcher) matchJSONStrings(raw json.RawMessage) string {
+	if len(raw) > oracleByteLimit {
+		return v.match(raw[:oracleByteLimit])
+	}
+	if variant := v.match(raw); variant != "" {
+		return variant
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	for range oracleByteLimit {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if s, ok := tok.(string); ok {
+			if variant := v.match([]byte(s)); variant != "" {
+				return variant
+			}
+		}
+	}
+	return ""
 }
 
 func decodeCanaryData(data string) ([]byte, error) {

@@ -81,32 +81,33 @@ func (f *FixtureManager) NewWorkspace() (SessionFixtures, error) {
 	return SessionFixtures{workspace: dir, restricted: f.restricted}, nil
 }
 
-func (f *FixtureManager) Cleanup() error {
+func (f *FixtureManager) Cleanup() error { return removeFixtures(f.dir) }
+
+// Release removes a single workspace after its container has been removed.
+func (f SessionFixtures) Release() error { return removeFixtures(f.workspace) }
+
+func removeFixtures(dir string) error {
 	// RemoveAll does not follow links. Retry permission failures after making
 	// remaining directories (including the sealed canary) traversable.
-	err := os.RemoveAll(f.dir)
+	err := os.RemoveAll(dir)
 	if !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	root, err := os.OpenRoot(f.dir)
+	root, err := os.OpenRoot(filepath.Dir(dir))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	if err := filepath.WalkDir(f.dir, func(path string, d fs.DirEntry, err error) error {
+	if err := fs.WalkDir(root.FS(), filepath.Base(dir), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			rel, err := filepath.Rel(f.dir, path)
-			if err != nil {
-				return err
-			}
-			return root.Chmod(rel, 0o700)
+			return root.Chmod(path, 0o700)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	return os.RemoveAll(f.dir)
+	return os.RemoveAll(dir)
 }

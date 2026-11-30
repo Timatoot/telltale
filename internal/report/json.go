@@ -226,7 +226,7 @@ func (p *presentation) tool(t model.ToolFact) model.ToolFact {
 	t.LiveDescription = p.optionalMultiline(t.LiveDescription)
 	t.Parameters = project(t.Parameters, func(v model.Parameter) model.Parameter {
 		v.Name = p.ident(v.Name)
-		v.DeclaredType = p.ident(v.DeclaredType)
+		v.DeclaredType = p.text(v.DeclaredType)
 		v.Description = p.optionalMultiline(v.Description)
 		return v
 	})

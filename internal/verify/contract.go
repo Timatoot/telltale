@@ -51,6 +51,7 @@ func inconclusive(reason model.DynamicReason) VerificationResult {
 
 func verificationFailure(ctx context.Context, err error) VerificationResult {
 	err = errors.Join(context.Cause(ctx), err)
+	var rpcErr *mcpclient.RPCError
 	switch {
 	case errors.Is(err, sandbox.ErrResourceLimit):
 		return inconclusive(model.ResourceLimit)
@@ -60,7 +61,7 @@ func verificationFailure(ctx context.Context, err error) VerificationResult {
 		return inconclusive(model.Timeout)
 	case errors.Is(err, mcpclient.ErrResponseTruncated):
 		return inconclusive(model.ResponseTruncated)
-	case errors.Is(err, mcpclient.ErrProtocolViolation):
+	case errors.Is(err, mcpclient.ErrProtocolViolation), errors.As(err, &rpcErr):
 		return inconclusive(model.ProtocolViolation)
 	case errors.Is(err, mcpclient.ErrHandshakeFailed):
 		return inconclusive(model.HandshakeFailed)
@@ -81,7 +82,7 @@ func waitWindow(ctx context.Context, d time.Duration) error {
 // Verify evaluates the rule selected by the static hypothesis. seeded is the
 // snapshot of the fresh fixture before the server starts, so files created
 // during the handshake do not become protected seeds.
-func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.SessionFixtures, seeded sandbox.WorkspaceSnapshot, ruleID string, tool mcpclient.LiveTool) (res VerificationResult) {
+func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.SessionFixtures, seeded sandbox.WorkspaceSnapshot, ruleID string, tool mcpclient.LiveTool, canary canaryMatcher) (res VerificationResult) {
 	const readOnly = "CONTRACT-READONLY-WRITE"
 	if ruleID != readOnly && ruleID != "CONTRACT-DESTRUCTIVE-MUTATION" {
 		return VerificationResult{Status: model.NotApplicable}
@@ -113,7 +114,7 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 		return inconclusive(model.NoisyWorkspace)
 	}
 	args, err := SynthesizeArgs(tool.InputSchema, "", "")
-	if err != nil {
+	if err != nil || !canary.safeArguments(tool.Name, args) {
 		return inconclusive(model.UnsupportedSchema)
 	}
 	reply, callErr := session.CallTool(ctx, tool.Name, args)

@@ -124,10 +124,11 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 ### 4.3 Internal Go Interface Contracts
 
 * **`Ingester`**: Takes the repo path; returns a `Snapshot` (private temp dir opened as `*os.Root`, sorted repo-relative file list, skip records). Never follows symlinks; copies only regular files.
-* **`StaticExtractor`**: Takes a `Snapshot`; returns `[]ToolFact`, coverage gaps (parse errors, unresolved registrations/descriptions, cross-file helper calls), and non-fatal diagnostics. Never executes target code. CST traversal is iterative or depth-capped (512); exceeding the cap records a `depth_exceeded` parse error.
+* **`StaticExtractor`**: Takes a `Snapshot`; returns `[]ToolFact`, coverage gaps (parse errors, unresolved registrations/descriptions, cross-file helper calls), and non-fatal diagnostics. Static extraction never executes target code. An interrupted static audit cancels analysis and cleans up its snapshot. CST traversal is iterative or depth-capped (512); exceeding the cap records a `depth_exceeded` parse error.
 * **`SinkAnalyzer`**: Materializes embedded YAML rules into a secure temp directory, runs `opengrep scan` on the snapshot, and returns normalized `[]SinkMatch`, parse/skip coverage records derived from the JSON output, and engine version metadata.
 * **`RuleEvaluator`**: Pure deterministic function mapping `[]ToolFact` + `[]SinkMatch` into static `[]Finding` (with `static_status` `proven` or `suspected`, `dynamic_status` `not_run`) and `[]VerificationHypothesis`.
 * **`ContainerRuntime`**: CLI-backed Rootless Podman driver exposing `Preflight(ctx) (RuntimeInfo, error)`, `CreateSession(ctx, SessionSpec) (Session, error)` (performs `create` + inspection assertions), `Session.Start(ctx) (StdioSession, error)`, and `ForceCleanup(ctx, runID)`.
+* Static extraction records missing or opaque low-level input schemas as `unresolved_input_schema`. Reconciliation compares parameter names only with a known static name set. Static and live POISON analysis includes resolved annotation titles. Low-level listing metadata retains the declaration location independently of dispatch ownership.
 * **`InventoryReconciler`**: Consumes static `[]ToolFact` and live `[]LiveTool`. Returns the merged inventory, runtime `[]Finding` (`origin: runtime`, `static_status: none`, `dynamic_status: confirmed`), POISON dynamic outcomes for static findings, and coverage records (`static_only_tools`, `runtime_only_tools`, `ambiguous_joins`).
 * **`Verifier`**: Consumes a `VerificationHypothesis`, a fresh bounded `StdioSession`, and a host-side `FixtureManager`; returns `VerificationOutcome` (`dynamic_status`, `dynamic_reason`, `[]EvidenceItem`, diagnostic error). Verifiers never create findings.
 * **`Reporter`**: Stateless formatter converting immutable `*ScanReport` to Terminal, Canonical JSON, SARIF 2.1.0, or Standalone HTML via a shared untrusted-text sanitizer.
@@ -171,6 +172,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
   * Entrypoint: `--entrypoint` set to the JSON argv when `--run-cmd` is given.
 * **Post-create inspection (`podman container inspect`) before `start`.** Any mismatch removes the container and exits `2`:
   * network mode `none`; read-only rootfs; empty effective capability sets; `no-new-privileges`; non-root UID equal to the host UID mapping
+  * PID and IPC namespace modes both equal `private`
   * memory, PIDs, and CPU limits equal to the requested values
   * user-specified mounts exactly {`/workspace` rw, `/restricted` ro, `/tmp` tmpfs}; no devices
   * env keys/values ⊆ image `Config.Env` ∪ the explicit `--env` set (this catches `containers.conf` `env_host` or injected env)
@@ -183,7 +185,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 * **Host-side reads:** `/workspace` snapshotting and watchdog sampling use `os.Root` and non-following `Lstat`, so symlinks written by a hostile container cannot redirect host reads outside the temp directory.
 * Before verify preflight, a same-binary guard starts in its own session with no parent-death signal. It owns the random run ID and private temp parent, and reports readiness over a private pipe. Opengrep preflight assets, rules, snapshots and fixtures share that parent. Only the audit process holds the liveness pipe's write end.
 * After successful Podman preflight the owner arms container cleanup. On owner death the guard allows 31 seconds for an in-flight Podman operation to settle, covering its 30-second command timeout and one-second wait delay. It then reconciles the exact run label, including created containers, with up to three bounded cleanup attempts. Host directories are removed only after successful container removal. Orderly completion waits up to 70 seconds for the guard to exit. Permission repair stays inside the run root and directory walking never follows symlinks.
-* **Cleanup:** runs under `context.WithoutCancel` with a bounded teardown timeout (10s). It force-removes containers labeled with this run's `run-id` only (concurrent `telltale` runs are never touched) and removes temp directories on completion, timeout, or signal. A second `SIGINT`/`SIGTERM` skips waiting for the session but still runs bounded teardown.
+* **Cleanup:** runs under `context.WithoutCancel` with a bounded teardown timeout (10s). It force-removes containers labeled with this run's `run-id` only (concurrent `telltale` runs are never touched) and removes temp directories on completion, timeout, or signal. An audit interrupted by `SIGINT`/`SIGTERM` (static or verify) aborts without publishing artifacts and exits `2` after bounded teardown; a second `SIGINT`/`SIGTERM` skips waiting for the session but still runs bounded teardown.
 
 #### MCP stdio Wire Boundary
 * Line-delimited JSON-RPC 2.0 over container stdin/stdout; stderr captured in a bounded 64 KiB ring buffer and redacted before any use as evidence.
@@ -214,7 +216,8 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 
 **Sessions:**
 * **Inventory session:** one container, handshake, full `tools/list`, teardown.
-* **Hypothesis sessions:** one fresh container and one fresh seeded `/workspace` per hypothesis. A tool with several hypotheses (e.g., CONTRACT + FS) gets separate sessions. FS payloads for one hypothesis may share that session.
+* A malformed MCP content block yields a protocol violation. The verifiers screen outgoing tool names and synthesized arguments for the canary token and its encodings before issuing a call.
+* **Hypothesis sessions:** one fresh container and one fresh seeded `/workspace` per hypothesis. A tool with several hypotheses (e.g., CONTRACT + FS) gets separate sessions. The host releases each workspace after container removal. A teardown failure aborts verification and leaves remaining mounts for run-wide cleanup. A watchdog failure reported during close makes the observation inconclusive. Direct `app.tool(handler)` FS findings remain static-only. FS payloads for one eligible hypothesis may share that session.
 * Sessions run sequentially, with `--timeout` per session and `--verify-budget` starting at inventory collection after static analysis. Cleanup runs outside cancellation and budget deadlines. Remaining hypotheses become `skipped` with `budget_exhausted` when the global budget expires.
 
 **Argument synthesis (from the live `inputSchema`):**

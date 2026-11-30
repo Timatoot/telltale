@@ -31,6 +31,8 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == guardArg {
 		os.Exit(cleanupGuardMain())
 	}
+	// Let stdout report EPIPE so publication can restore prior artifacts.
+	signal.Ignore(syscall.SIGPIPE)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -57,7 +59,10 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer sinkAnalyzer, ru
 		}
 		output, err = prepareVerify(cfg, analyzer, runtime, cfg.NoColor || !terminalOutput(stdout))
 	} else {
-		output, err = prepareAudit(context.Background(), cfg, analyzer, cfg.NoColor || !terminalOutput(stdout), nil)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		output, err = prepareAudit(ctx, cfg, analyzer, cfg.NoColor || !terminalOutput(stdout), nil)
+		err = errors.Join(err, ctx.Err())
 	}
 	if err == nil {
 		err = publish(output.artifacts, func() error {

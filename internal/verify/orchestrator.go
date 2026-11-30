@@ -32,14 +32,13 @@ type Podman struct{ sandbox.ContainerRuntime }
 func (p Podman) StartSession(ctx context.Context, spec sandbox.SessionSpec) (Session, error) {
 	s, err := p.CreateSession(ctx, spec)
 	if err != nil {
-		// CreateSession wraps command cancellation in FatalError. The outer
-		// session deadline or user cancellation is an ordinary run outcome.
-		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-			return nil, ctx.Err()
-		}
 		return nil, err
 	}
-	return s.Start(ctx)
+	stream, err := s.Start(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return stream, nil
 }
 
 type Orchestrator struct {
@@ -63,14 +62,20 @@ func skipped(reason model.DynamicReason) VerificationResult {
 	return VerificationResult{Status: model.Skipped, Reason: &reason}
 }
 
+var errSessionAborted = errors.New("verification aborted")
+
 // Run returns the canary only for the reporting redaction guard. Fixtures
 // are released after container removal, and pending findings receive one outcome.
 func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.ScanReport, hypotheses []rules.VerificationHypothesis) (token string, err error) {
+	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, cfg.VerifyBudget)
 	defer cancel()
 	scan.Coverage.RuntimeCoverage = &model.RuntimeCoverage{}
 	var fixtures *sandbox.FixtureManager
 	defer func() {
+		if errors.Is(parentCtx.Err(), context.Canceled) && !errors.Is(err, parentCtx.Err()) {
+			err = errors.Join(err, parentCtx.Err())
+		}
 		fallback := verificationFailure(ctx, err)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			fallback = skipped(model.BudgetExhausted)
@@ -106,8 +111,9 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	if inventoryErr != nil {
 		var fatal *sandbox.FatalError
 		var local *fixtureError
-		if errors.As(inventoryErr, &fatal) || errors.As(inventoryErr, &local) {
-			return token, inventoryErr
+		if errors.As(inventoryErr, &fatal) || errors.As(inventoryErr, &local) ||
+			errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(inventoryErr, errSessionAborted) {
+			return token, errors.Join(inventoryErr, parentCtx.Err())
 		}
 		outcome := verificationFailure(ctx, inventoryErr)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -151,6 +157,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	for i, f := range scan.Findings {
 		findings[key{f.ID, f.ToolID, f.Fingerprint}] = append(findings[key{f.ID, f.ToolID, f.Fingerprint}], i)
 	}
+	canary := canaryVariants(token)
 	for _, h := range hypotheses {
 		indices := findings[key{h.RuleID, h.ToolID, h.Fingerprint}]
 		pending := false
@@ -168,6 +175,8 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		name := resolveToolName(byToolID, h.ToolID, loc)
 		tool, found := byName[name]
 		switch {
+		case errors.Is(parentCtx.Err(), context.Canceled):
+			return token, parentCtx.Err()
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			outcome = skipped(model.BudgetExhausted)
 		case ctx.Err() != nil:
@@ -181,9 +190,12 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		case h.RuleID == "FS-PATH-TRAVERSAL" && !cfg.HasWorkspaceClaim:
 			outcome = skipped(model.NoWorkspaceClaim)
 		default:
-			outcome, err = o.hypothesis(ctx, cfg, fixtures, h, tool)
+			outcome, err = o.hypothesis(ctx, cfg, fixtures, h, tool, canary)
 			if err != nil {
 				return token, err
+			}
+			if errors.Is(parentCtx.Err(), context.Canceled) {
+				return token, parentCtx.Err()
 			}
 		}
 		for _, i := range indices {
@@ -222,18 +234,58 @@ func locationContains(outer, inner model.Location) bool {
 	return true
 }
 
-func (o Orchestrator) closeSession(s Session) error {
-	done := make(chan error, 1)
-	go func() { done <- s.Close() }()
-	select {
-	case err := <-done:
-		return err
-	case <-o.Abort:
-		return context.Canceled
+// A failed start may already own a container. Leave its workspace to the
+// run-wide reconciler whenever removal cannot be established.
+func (o Orchestrator) finishSession(s Session, workspace sandbox.SessionFixtures, prior error) error {
+	var fatal *sandbox.FatalError
+	if s == nil && errors.As(prior, &fatal) {
+		return nil
 	}
+	var err error
+	if s != nil {
+		done := make(chan error, 1)
+		go func() { done <- s.Close() }()
+		select {
+		case err = <-done:
+		case <-o.Abort:
+			return errors.Join(errSessionAborted, context.Canceled)
+		}
+		if err != nil && !targetCloseError(err) {
+			return &fixtureError{err}
+		}
+	}
+	if cleanupErr := workspace.Release(); cleanupErr != nil {
+		return errors.Join(err, &fixtureError{cleanupErr})
+	}
+	return err
+}
+
+func targetCloseError(err error) bool {
+	var fatal *sandbox.FatalError
+	var local *fixtureError
+	if errors.As(err, &fatal) || errors.As(err, &local) || errors.Is(err, errSessionAborted) {
+		return false
+	}
+	return errors.Is(err, mcpclient.ErrServerCrash) || errors.Is(err, mcpclient.ErrTimeout) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, sandbox.ErrResourceLimit) || errors.Is(err, sandbox.ErrUnstableWorkspace)
+}
+
+func invalidatesInventory(err error) bool {
+	if err == nil {
+		return false
+	}
+	// A completed list remains usable if the peer exits or times out while
+	// closing. Cancellation, watchdog and teardown failures still take precedence.
+	if !targetCloseError(err) {
+		return true
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, sandbox.ErrResourceLimit) || errors.Is(err, sandbox.ErrUnstableWorkspace)
 }
 
 type fixtureError struct{ error }
+
+func (e *fixtureError) Unwrap() error { return e.error }
 
 func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager) (live []mcpclient.LiveTool, evidence []model.EvidenceItem, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -246,16 +298,14 @@ func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures
 		return nil, nil, &fixtureError{err}
 	}
 	s, err := o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv))
-	if err != nil {
-		return nil, nil, err
-	}
 	defer func() {
-		closeErr := o.closeSession(s)
-		var fatal *sandbox.FatalError
-		if errors.As(closeErr, &fatal) || errors.Is(closeErr, context.Canceled) {
+		if closeErr := o.finishSession(s, workspace, err); invalidatesInventory(closeErr) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
+	if err != nil {
+		return nil, nil, err
+	}
 	if err = s.Initialize(ctx); err == nil {
 		live, err = s.ListTools(ctx)
 		if err == nil {
@@ -265,18 +315,30 @@ func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures
 	return live, evidence, err
 }
 
-func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis, tool mcpclient.LiveTool) (result VerificationResult, err error) {
+func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis, tool mcpclient.LiveTool, canary canaryMatcher) (result VerificationResult, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	workspace, err := fixtures.NewWorkspace()
 	if err != nil {
 		return result, err
 	}
+	var s Session
+	defer func() {
+		closeErr := o.finishSession(s, workspace, err)
+		if closeErr == nil {
+			return
+		}
+		if !targetCloseError(closeErr) {
+			err = errors.Join(err, closeErr)
+		} else if result.Status != model.Confirmed && (result.Status == model.NotReproduced || errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace)) {
+			result = attachSessionEvidence(verificationFailure(ctx, closeErr), s)
+		}
+	}()
 	seeded, err := workspace.Snapshot(ctx)
 	if err != nil {
 		return verificationFailure(ctx, err), nil
 	}
-	s, err := o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv))
+	s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv))
 	if err != nil {
 		var fatal *sandbox.FatalError
 		if errors.As(err, &fatal) {
@@ -284,17 +346,10 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 		}
 		return verificationFailure(ctx, err), nil
 	}
-	defer func() {
-		closeErr := o.closeSession(s)
-		var fatal *sandbox.FatalError
-		if errors.As(closeErr, &fatal) {
-			err = errors.Join(err, closeErr)
-		}
-	}()
 	switch h.RuleID {
 	case "FS-PATH-TRAVERSAL":
 		return (FSVerifier{}).Verify(s, cfg, fixtures, tool, h.TaintedParameter)
 	default:
-		return (ContractVerifier{}).Verify(s, workspace, seeded, h.RuleID, tool), nil
+		return (ContractVerifier{}).Verify(s, workspace, seeded, h.RuleID, tool, canary), nil
 	}
 }

@@ -252,8 +252,9 @@ func TestRootlessIsolation(t *testing.T) {
 			svcCancel()
 			t.Fatal(err)
 		}
-		svcDone := make(chan error, 1)
-		go func() { svcDone <- svcCmd.Wait() }()
+		svcDone := make(chan struct{})
+		var serviceErr error
+		go func() { serviceErr = svcCmd.Wait(); close(svcDone) }()
 		t.Cleanup(func() {
 			svcCancel()
 			<-svcDone
@@ -265,8 +266,8 @@ func TestRootlessIsolation(t *testing.T) {
 				break
 			}
 			select {
-			case err := <-svcDone:
-				t.Fatalf("podman system service exited before socket ready: %v", err)
+			case <-svcDone:
+				t.Fatalf("podman system service exited before socket ready: %v", serviceErr)
 			default:
 			}
 			if time.Now().After(deadline) {

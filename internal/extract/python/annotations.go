@@ -11,8 +11,9 @@ import (
 var hintKeys = [...]string{"readOnlyHint", "destructiveHint", "openWorldHint"}
 
 // A missing hint stays nil. An unevaluable hint also gets a coverage record.
-func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) model.Annotations {
+func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (model.Annotations, bool) {
 	var hints model.Annotations
+	var titleOpaque bool
 	values := [...]**bool{&hints.ReadOnlyHint, &hints.DestructiveHint, &hints.OpenWorldHint}
 	annotation := f.keyword(args, "annotations")
 	var nested *sitter.Node
@@ -22,7 +23,35 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) mod
 			nested = annotation.ChildByFieldName("arguments")
 		}
 	}
-	opaque := keywordSplat(args) != nil || keywordSplat(nested) != nil || (annotation != nil && annotation.Kind() != "none" && nested == nil)
+	hasSplat := keywordSplat(args) != nil || keywordSplat(nested) != nil
+	var dictTitle *sitter.Node
+	dictComplete := true
+	if annotation != nil && annotation.Kind() == "dictionary" {
+		fields, complete := f.literalKeys(annotation)
+		dictTitle = fields["title"]
+		dictComplete = complete
+	}
+	opaque := hasSplat || (annotation != nil && annotation.Kind() != "none" && nested == nil)
+	switch {
+	case hasSplat || (annotation != nil && annotation.Kind() != "none" && nested == nil && annotation.Kind() != "dictionary"):
+		titleOpaque = true
+	case dictTitle != nil && dictTitle.Kind() != "none":
+		var ok bool
+		hints.Title, ok = f.description(toolID, "annotation:title", dictTitle)
+		titleOpaque = !ok
+	case !dictComplete:
+		titleOpaque = true
+	default:
+		title := f.keyword(args, "title")
+		if title == nil {
+			title = f.keyword(nested, "title")
+		}
+		if title != nil && title.Kind() != "none" {
+			var ok bool
+			hints.Title, ok = f.description(toolID, "annotation:title", title)
+			titleOpaque = !ok
+		}
+	}
 	for i, key := range hintKeys {
 		value := f.keyword(args, key)
 		if value == nil {
@@ -41,7 +70,7 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) mod
 		}
 		f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: toolID, Field: "annotation:" + key})
 	}
-	return hints
+	return hints, titleOpaque
 }
 
 func keywordSplat(args *sitter.Node) *sitter.Node {

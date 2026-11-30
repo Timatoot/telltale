@@ -309,3 +309,56 @@ func TestRepeatedDeclarationBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestAnnotatedMetadataAndTitleVariants(t *testing.T) {
+	result := extract(t, map[string]string{
+		"a.py": server + `from typing import Annotated
+from pydantic import Field
+from mcp.types import ToolAnnotations
+
+class MyMarker:
+    pass
+
+@app.tool(title="Direct title")
+def multi_meta(
+    a: Annotated[str, MyMarker, Field(description="From field")],
+    b: Annotated[str, 10, "From string"],
+    c: Annotated[str, Field(**opts)],
+):
+    return a + b + c
+
+@app.tool(annotations=ToolAnnotations(title="Safe", **extra))
+def splat_title():
+    pass
+`,
+	})
+	if len(result.ParseErrors) != 0 || len(result.Tools) != 2 {
+		t.Fatalf("extract = %+v", result)
+	}
+	multi := result.Tools[0]
+	if multi.Annotations.Title == nil || *multi.Annotations.Title != "Direct title" || multi.TitleOpaque {
+		t.Fatalf("direct title = %+v, titleOpaque=%v", multi.Annotations, multi.TitleOpaque)
+	}
+	if len(multi.Parameters) != 3 ||
+		multi.Parameters[0].Description == nil || *multi.Parameters[0].Description != "From field" || !multi.Parameters[0].DescriptionResolved ||
+		multi.Parameters[1].Description == nil || *multi.Parameters[1].Description != "From string" || !multi.Parameters[1].DescriptionResolved ||
+		multi.Parameters[2].Description != nil || multi.Parameters[2].DescriptionResolved {
+		t.Fatalf("params = %+v", multi.Parameters)
+	}
+	if !slicesContainsGap(result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: "py:a.py:multi_meta", Field: "param:c.description"}) {
+		t.Fatalf("missing unresolved Field(**opts) gap: %+v", result.UnresolvedDescriptions)
+	}
+	splat := result.Tools[1]
+	if splat.Annotations.Title != nil || !splat.TitleOpaque {
+		t.Fatalf("splat title should be opaque and nil: %+v, titleOpaque=%v", splat.Annotations, splat.TitleOpaque)
+	}
+}
+
+func slicesContainsGap(gaps []model.UnresolvedDescription, want model.UnresolvedDescription) bool {
+	for _, g := range gaps {
+		if g == want {
+			return true
+		}
+	}
+	return false
+}

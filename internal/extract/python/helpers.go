@@ -54,7 +54,12 @@ func (f *sourceFile) localModule(module string) string {
 		}
 	}
 	if dir != "" {
-		tail = strings.ReplaceAll(dir, "/", ".") + "." + tail
+		pkg := strings.ReplaceAll(dir, "/", ".")
+		if tail == "" {
+			tail = pkg
+		} else {
+			tail = pkg + "." + tail
+		}
 	}
 	if file, ok := f.modules[tail]; ok && file != f.path {
 		return tail
@@ -114,13 +119,20 @@ func (f *sourceFile) recordHelper(ref helperReference, bound string) bool {
 		return false
 	}
 	qualified := bound + ref.suffix
-	for dot := strings.LastIndexByte(qualified, '.'); dot > 0; dot = strings.LastIndexByte(qualified[:dot], '.') {
-		if module := f.localModule(qualified[:dot]); module != "" {
+	for dot := strings.LastIndexByte(qualified, '.'); dot >= 0; dot = strings.LastIndexByte(qualified[:dot], '.') {
+		prefix := qualified[:dot]
+		if strings.TrimLeft(prefix, ".") == "" {
+			prefix = qualified[:dot+1]
+		}
+		if module := f.localModule(prefix); module != "" {
 			if f.bodyModules[ref.body] == nil {
 				f.bodyModules[ref.body] = make(map[string]struct{})
 			}
 			f.bodyModules[ref.body][module] = struct{}{}
 			return true
+		}
+		if dot == 0 || strings.TrimLeft(qualified[:dot], ".") == "" {
+			break
 		}
 	}
 	return true

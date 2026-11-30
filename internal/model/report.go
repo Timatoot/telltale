@@ -188,16 +188,28 @@ type Location struct {
 	EndColumn   int    `json:"end_column"`
 }
 
+// MetadataLocation identifies the declaration in a low-level listing whose
+// dispatch branch is recorded separately in SourceLocation.
+func (t ToolFact) MetadataLocation() *Location {
+	if t.DeclarationLocation != nil {
+		return t.DeclarationLocation
+	}
+	return t.SourceLocation
+}
+
 type ToolFact struct {
-	ToolID              string      `json:"tool_id"`
-	Name                string      `json:"name"`
-	SourceLocation      *Location   `json:"source_location"`
-	DeclaredDescription *string     `json:"declared_description"`
-	DescriptionResolved bool        `json:"description_resolved"`
-	LiveDescription     *string     `json:"live_description"`
-	Parameters          []Parameter `json:"parameters"`
-	Annotations         Annotations `json:"annotations"`
-	InferredSinks       []Sink      `json:"inferred_sinks"`
+	DeclarationLocation  *Location   `json:"-"`
+	ParametersIncomplete bool        `json:"-"`
+	TitleOpaque          bool        `json:"-"`
+	ToolID               string      `json:"tool_id"`
+	Name                 string      `json:"name"`
+	SourceLocation       *Location   `json:"source_location"`
+	DeclaredDescription  *string     `json:"declared_description"`
+	DescriptionResolved  bool        `json:"description_resolved"`
+	LiveDescription      *string     `json:"live_description"`
+	Parameters           []Parameter `json:"parameters"`
+	Annotations          Annotations `json:"annotations"`
+	InferredSinks        []Sink      `json:"inferred_sinks"`
 }
 type Parameter struct {
 	Name                string  `json:"name"`
@@ -206,9 +218,10 @@ type Parameter struct {
 	DescriptionResolved bool    `json:"description_resolved"`
 }
 type Annotations struct {
-	ReadOnlyHint    *bool `json:"read_only_hint"`
-	DestructiveHint *bool `json:"destructive_hint"`
-	OpenWorldHint   *bool `json:"open_world_hint"`
+	Title           *string `json:"-"`
+	ReadOnlyHint    *bool   `json:"read_only_hint"`
+	DestructiveHint *bool   `json:"destructive_hint"`
+	OpenWorldHint   *bool   `json:"open_world_hint"`
 }
 type Sink struct {
 	Category         string   `json:"category"`

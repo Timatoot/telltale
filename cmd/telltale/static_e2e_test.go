@@ -98,6 +98,54 @@ func TestStaticE2E(t *testing.T) {
 		})
 	}
 
+	t.Run("registration forms and redaction", func(t *testing.T) {
+		dir := t.TempDir()
+		report, raw := audit(t, filepath.Join(staticFixtures, "registration_forms"), 3, "--strict", "--fail-on", "critical", "--html", filepath.Join(dir, "report.html"))
+		if report.Summary.CoverageComplete || len(report.Inventory) != 5 || len(report.Findings) != 2 ||
+			!slices.Equal(report.Coverage.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "server.py", Line: 35, Reason: "unresolved_input_schema"}}) {
+			t.Fatalf("coverage %+v, inventory %+v, findings %+v", report.Coverage, report.Inventory, report.Findings)
+		}
+		if !slices.ContainsFunc(report.Inventory, func(f model.ToolFact) bool { return f.Name == "public_label" }) {
+			t.Fatal(report.Inventory)
+		}
+		for _, f := range report.Findings {
+			want := map[string]int{"FS-PATH-TRAVERSAL": 17, "POISON-INVISIBLE-UNICODE": 35}
+			if f.Location == nil || want[f.ID] != f.Location.StartLine {
+				t.Fatal(f)
+			}
+		}
+		for _, data := range [][]byte{raw, readStaticFile(t, dir, "report.html")} {
+			if bytes.Contains(data, []byte("synthetic-marker")) || !bytes.Contains(data, []byte("[REDACTED]")) {
+				t.Fatal("declared type redaction missing")
+			}
+		}
+	})
+
+	t.Run("broken stdout rolls back artifacts", func(t *testing.T) {
+		dir := t.TempDir()
+		writeStaticFile(t, dir, "report.json", []byte("previous report"))
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), binary, "audit", filepath.Join(staticFixtures, "poison_benign"), "--json", filepath.Join(dir, "report.json"), "--html", filepath.Join(dir, "new.html")) //nolint:gosec // Test-built CLI and private destinations.
+		cmd.Stdout = writer
+		var diag bytes.Buffer
+		cmd.Stderr = &diag
+		var exit *exec.ExitError
+		if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != exitFatalError || !strings.Contains(diag.String(), "broken pipe") {
+			t.Fatalf("exit %v, diagnostic %s", err, &diag)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || string(readStaticFile(t, dir, "report.json")) != "previous report" {
+			t.Fatalf("failed rollback: %v %v", entries, err)
+		}
+	})
+
 	t.Run("coverage", func(t *testing.T) {
 		r, _ := audit(t, filepath.Join(staticFixtures, "coverage"), 3, "--strict")
 		c := r.Coverage

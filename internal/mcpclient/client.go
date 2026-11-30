@@ -435,7 +435,8 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 		if r.err != nil {
 			return r.err
 		}
-		if json.Unmarshal(r.result, &result) != nil || result.Content == nil {
+		if !result.decode(r.result) {
+			result = CallResult{RawFrame: r.frame}
 			c.stop(ErrProtocolViolation)
 			return ErrProtocolViolation
 		}

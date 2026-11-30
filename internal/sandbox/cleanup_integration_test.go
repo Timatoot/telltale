@@ -214,17 +214,47 @@ func (a *auditProcess) running(t *testing.T) string {
 
 func (a *auditProcess) finish(t *testing.T, killed bool) model.ScanReport {
 	t.Helper()
+	a.waitExit(t, killed, false)
+	var report model.ScanReport
+	if !killed {
+		data, err := os.ReadFile(a.report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(data, &report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return report
+}
+
+func (a *auditProcess) finishInterrupted(t *testing.T) {
+	t.Helper()
+	a.waitExit(t, false, true)
+	if _, err := os.Lstat(a.report); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("interrupted audit published report: %v", err)
+	}
+}
+
+func (a *auditProcess) waitExit(t *testing.T, killed, interrupted bool) {
+	t.Helper()
 	select {
 	case <-a.done:
 	case <-time.After(70 * time.Second):
 		t.Fatal("audit failed to terminate")
 	}
-	if killed {
+	switch {
+	case killed:
 		var exit *exec.ExitError
 		if !errors.As(a.err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 			t.Fatalf("audit exit: %v", a.err)
 		}
-	} else if a.err != nil {
+	case interrupted:
+		var exit *exec.ExitError
+		if !errors.As(a.err, &exit) || exit.ExitCode() != 2 {
+			t.Fatalf("interrupted audit exit: %v %s", a.err, a.stderr.String())
+		}
+	case a.err != nil:
 		t.Fatalf("audit exit: %v %s", a.err, a.stderr.String())
 	}
 	until(t, "guard exit, run tree and labeled containers removed", 70*time.Second, func() bool {
@@ -239,17 +269,6 @@ func (a *auditProcess) finish(t *testing.T, killed bool) model.ScanReport {
 	if selinuxLabel(t, a.repoFile) != a.repoLabel {
 		t.Fatal("audit changed the repository SELinux label")
 	}
-	var report model.ScanReport
-	if !killed {
-		data, err := os.ReadFile(a.report)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = json.Unmarshal(data, &report); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return report
 }
 
 func TestAuditCleanup(t *testing.T) {
@@ -316,6 +335,8 @@ func TestAuditCleanup(t *testing.T) {
 					a.signal(t, os.Interrupt)
 					a.release(t, "removing")
 				}
+				a.finishInterrupted(t)
+				return
 			case "concurrent":
 				b := startAudit(t, exe, base, "hold", timeout)
 				b.release(t, "snapshot")

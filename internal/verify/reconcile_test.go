@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -353,4 +354,96 @@ func TestUnresolvedNameStaticToolSkipped(t *testing.T) {
 		r.Findings[0].DynamicReason == nil || *r.Findings[0].DynamicReason != model.ToolNotLive {
 		t.Fatalf("unexpected unresolved-name finding: %+v", r.Findings)
 	}
+}
+
+func TestListingTitleAndUnknownParameters(t *testing.T) {
+	snap, err := ingest.CreateSnapshot(t.Context(), "../../testdata/fixtures/registration_forms", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	extracted, err := python.Extract(t.Context(), snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := staticReport(extracted.Tools...)
+	if len(scan.Findings) != 1 {
+		t.Fatalf("findings: %+v", scan.Findings)
+	}
+	before := scan.Findings[0]
+	if before.ID != "POISON-INVISIBLE-UNICODE" || before.Evidence[0].Detail != "annotation:title" ||
+		before.Location == nil || before.Location.StartLine != 35 {
+		t.Fatalf("title finding: %+v", before)
+	}
+	live := advertised("soft", "", `{"properties":{"word":{"type":"string"}}}`)
+	live.Annotations.Title = new("Soft\u00adlabel")
+	reconcile(t, &scan, live)
+	if len(scan.Findings) != 1 || scan.Findings[0].Fingerprint != before.Fingerprint || scan.Findings[0].DynamicStatus != model.Confirmed {
+		t.Fatalf("unexpected drift or title identity: %+v", scan.Findings)
+	}
+	scan = staticReport(extracted.Tools...)
+	live.Annotations.Title = new("Ordinary label")
+	reconcile(t, &scan, live)
+	if !slices.ContainsFunc(scan.Findings, func(f model.Finding) bool {
+		return f.ID == rules.RuntimeDrift && f.DynamicStatus == model.Confirmed &&
+			len(f.Evidence) == 1 && f.Evidence[0].Detail == "annotation:title"
+	}) {
+		t.Fatalf("missing changed title: %+v", scan.Findings)
+	}
+}
+
+func TestInjectedTitleAndOpaqueTitleAndContextDrift(t *testing.T) {
+	t.Run("injected live title when static title absent", func(t *testing.T) {
+		tool := declared("label", "Read label.")
+		scan := staticReport(tool)
+		live := advertised("label", "Read label.", "{}")
+		live.Annotations.Title = new("Injected Title")
+		reconcile(t, &scan, live)
+		if !slices.ContainsFunc(scan.Findings, func(f model.Finding) bool {
+			return f.ID == rules.RuntimeDrift && f.DynamicStatus == model.Confirmed &&
+				len(f.Evidence) == 1 && f.Evidence[0].Detail == "annotation:title"
+		}) {
+			t.Fatalf("missing injected title drift: %+v", scan.Findings)
+		}
+	})
+	t.Run("opaque title suppresses drift", func(t *testing.T) {
+		tool := declared("label", "Read label.")
+		tool.TitleOpaque = true
+		scan := staticReport(tool)
+		live := advertised("label", "Read label.", "{}")
+		live.Annotations.Title = new("Opaque Runtime Title")
+		reconcile(t, &scan, live)
+		if len(scan.Findings) != 0 {
+			t.Fatalf("unexpected drift on opaque title: %+v", scan.Findings)
+		}
+	})
+	t.Run("context param excluded produces no parameter drift", func(t *testing.T) {
+		repo := t.TempDir()
+		src := "from mcp.server.fastmcp import FastMCP, Context\napp = FastMCP('ctx')\n@app.tool()\ndef search(ctx: Context, query: str):\n    \"\"\"Search.\"\"\"\n    return query\n"
+		if err := os.WriteFile(filepath.Join(repo, "server.py"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		extracted, err := python.Extract(t.Context(), snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scan := staticReport(extracted.Tools...)
+		reconcile(t, &scan, advertised("search", "Search.", `{"properties":{"query":{"type":"string"}}}`))
+		if len(scan.Findings) != 0 {
+			t.Fatalf("unexpected drift for FastMCP Context parameter: %+v", scan.Findings)
+		}
+	})
 }

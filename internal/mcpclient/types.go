@@ -2,8 +2,11 @@
 package mcpclient
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"strings"
 )
 
 var (
@@ -50,9 +53,10 @@ type listResult struct {
 
 // ToolAnnotations mirrors optional MCP tool annotation hints from tools/list.
 type ToolAnnotations struct {
-	ReadOnlyHint    *bool `json:"readOnlyHint"`
-	DestructiveHint *bool `json:"destructiveHint"`
-	OpenWorldHint   *bool `json:"openWorldHint"`
+	Title           *string `json:"title,omitempty"`
+	ReadOnlyHint    *bool   `json:"readOnlyHint"`
+	DestructiveHint *bool   `json:"destructiveHint"`
+	OpenWorldHint   *bool   `json:"openWorldHint"`
 }
 
 // LiveTool keeps the peer's schema intact for the inventory consumer.
@@ -76,6 +80,78 @@ type CallResult struct {
 	Content           []json.RawMessage `json:"content"`
 	StructuredContent json.RawMessage   `json:"structuredContent"`
 	IsError           bool              `json:"isError"`
+}
+
+// Validate the required fields of the negotiated MCP content variants before
+// a verifier interprets an otherwise successful response.
+func (r *CallResult) decode(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["content"], &r.Content) != nil || r.Content == nil {
+		return false
+	}
+	if flag := fields["isError"]; flag != nil && string(flag) != "null" {
+		switch string(flag) {
+		case "true":
+			r.IsError = true
+		case "false":
+		default:
+			return false
+		}
+	}
+	if sc := fields["structuredContent"]; len(sc) > 0 && string(sc) != "null" {
+		if sc[0] != '{' {
+			return false
+		}
+		r.StructuredContent = sc
+	}
+	for _, block := range r.Content {
+		if !validBlock(block) {
+			return false
+		}
+	}
+	return true
+}
+
+func validBlock(raw json.RawMessage) bool {
+	var block map[string]json.RawMessage
+	var kind string
+	if json.Unmarshal(raw, &block) != nil || json.Unmarshal(block["type"], &kind) != nil {
+		return false
+	}
+	isString := func(value json.RawMessage) bool { return len(value) != 0 && value[0] == '"' }
+	isBase64 := func(value json.RawMessage) bool {
+		var s string
+		if !isString(value) || json.Unmarshal(value, &s) != nil {
+			return false
+		}
+		enc := base64.StdEncoding
+		urlSafe := strings.ContainsAny(s, "-_")
+		padded := strings.ContainsRune(s, '=')
+		switch {
+		case urlSafe && padded:
+			enc = base64.URLEncoding
+		case urlSafe && !padded:
+			enc = base64.RawURLEncoding
+		case !urlSafe && !padded:
+			enc = base64.RawStdEncoding
+		}
+		_, err := io.Copy(io.Discard, base64.NewDecoder(enc, strings.NewReader(s)))
+		return err == nil
+	}
+	switch kind {
+	case "text":
+		return isString(block["text"])
+	case "image", "audio":
+		return isString(block["mimeType"]) && isBase64(block["data"])
+	case "resource_link":
+		return isString(block["uri"]) && isString(block["name"])
+	case "resource":
+		var resource map[string]json.RawMessage
+		return json.Unmarshal(block["resource"], &resource) == nil && isString(resource["uri"]) &&
+			(isString(resource["text"]) || isBase64(resource["blob"]))
+	default:
+		return false
+	}
 }
 
 // RPCError identifies a valid error response. Error() excludes peer text.

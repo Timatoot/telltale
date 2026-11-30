@@ -242,15 +242,6 @@ func typeReason(mode fs.FileMode) model.SkipReason {
 	}
 }
 
-func (w *walker) visit(ctx context.Context, dir *os.File, name, rel string, depth int, info fs.FileInfo) (model.SkipReason, error) {
-	child, reason, err := w.openOrCopy(dir, name, rel, info)
-	if err != nil || child == nil {
-		return reason, err
-	}
-	defer func() { _ = child.Close() }()
-	return "", w.walk(ctx, child, rel, depth+1)
-}
-
 func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*os.Root, model.SkipReason, error) {
 	if reason := typeReason(info.Mode()); reason != "" {
 		return nil, reason, nil

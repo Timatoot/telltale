@@ -511,6 +511,7 @@ func (f *sourceFile) parameter(name string, n *sitter.Node, env *scope) model.Pa
 		return param
 	}
 	first := true
+	sawUnresolved := false
 	for item := range items {
 		if item.StartByte() == head.StartByte() {
 			continue
@@ -524,20 +525,114 @@ func (f *sourceFile) parameter(name string, n *sitter.Node, env *scope) model.Pa
 		if expr.Kind() == "type" {
 			expr = firstChild(expr)
 		}
+		if expr == nil {
+			continue
+		}
 		if expr.Kind() == "call" {
 			if env.resolve(f.text(expr.ChildByFieldName("function"))) != "pydantic.Field" {
 				continue
 			}
-			expr = f.keyword(expr.ChildByFieldName("arguments"), "description")
-			if expr == nil {
+			fargs := expr.ChildByFieldName("arguments")
+			desc := f.keyword(fargs, "description")
+			if desc == nil {
+				if keywordSplat(fargs) != nil {
+					sawUnresolved = true
+				}
 				continue
 			}
+			if desc.Kind() == "none" {
+				continue
+			}
+			if s := f.literal(desc); s != nil {
+				param.Description = s
+				param.DescriptionResolved = true
+				return param
+			}
+			sawUnresolved = true
+			continue
 		}
-		param.Description = f.literal(expr)
-		param.DescriptionResolved = param.Description != nil
-		break
+		if s := f.literal(expr); s != nil {
+			param.Description = s
+			param.DescriptionResolved = true
+			return param
+		}
+		switch expr.Kind() {
+		case "string", "concatenated_string", "parenthesized_expression", "binary_operator", "identifier", "attribute", "subscript":
+			sawUnresolved = true
+		}
+	}
+	if sawUnresolved {
+		param.DescriptionResolved = false
 	}
 	return param
+}
+
+func (f *sourceFile) isContextParam(n *sitter.Node, env *scope) bool {
+	return f.isContextType(n.ChildByFieldName("type"), env, 0)
+}
+
+func isNoneType(n *sitter.Node) bool {
+	for depth := 0; n != nil && (n.Kind() == "type" || n.Kind() == "parenthesized_expression"); depth++ {
+		if depth >= maxDepth {
+			return false
+		}
+		n = firstChild(n)
+	}
+	return n != nil && n.Kind() == "none"
+}
+
+func (f *sourceFile) isContextType(n *sitter.Node, env *scope, depth int) bool {
+	if n == nil || depth > maxDepth {
+		return false
+	}
+	switch n.Kind() {
+	case "type", "parenthesized_expression":
+		return f.isContextType(firstChild(n), env, depth+1)
+	case "identifier", "attribute":
+		sym := env.resolve(f.text(n))
+		return strings.HasSuffix(sym, ".Context") && (strings.HasPrefix(sym, "mcp.") || strings.HasPrefix(sym, "fastmcp."))
+	case "generic_type", "subscript":
+		var head *sitter.Node
+		var items iter.Seq[*sitter.Node]
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+			items = children(n.NamedChild(1))
+		} else {
+			head = n.ChildByFieldName("value")
+			items = children(n)
+		}
+		sym := env.resolve(f.text(head))
+		if strings.HasSuffix(sym, ".Context") && (strings.HasPrefix(sym, "mcp.") || strings.HasPrefix(sym, "fastmcp.")) {
+			return true
+		}
+		switch sym {
+		case "typing.Annotated", "typing_extensions.Annotated", "typing.Optional", "typing_extensions.Optional":
+			for item := range items {
+				if head != nil && item.StartByte() == head.StartByte() {
+					continue
+				}
+				return f.isContextType(item, env, depth+1)
+			}
+		case "typing.Union", "typing_extensions.Union":
+			var args []*sitter.Node
+			for item := range items {
+				if head != nil && item.StartByte() == head.StartByte() {
+					continue
+				}
+				args = append(args, item)
+			}
+			return len(args) == 2 && ((isNoneType(args[0]) && f.isContextType(args[1], env, depth+1)) ||
+				(isNoneType(args[1]) && f.isContextType(args[0], env, depth+1)))
+		}
+	case "binary_operator":
+		if op := n.ChildByFieldName("operator"); op == nil || f.text(op) != "|" {
+			return false
+		}
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		return (isNoneType(left) && f.isContextType(right, env, depth+1)) ||
+			(isNoneType(right) && f.isContextType(left, env, depth+1))
+	}
+	return false
 }
 
 // literal accepts one Unicode string. Dynamic expressions and unsupported

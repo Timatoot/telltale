@@ -60,7 +60,7 @@ func (s createSpec) args() ([]string, error) {
 	}
 
 	args := []string{"create", "--interactive", "--rm", "--pull=never", "--log-driver=none",
-		"--network=none", "--no-hosts", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+		"--network=none", "--pid=private", "--ipc=private", "--no-hosts", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--image-volume=ignore", "--pids-limit=64", "--memory=512m", "--memory-swap=512m",
 		"--cpus=1", "--userns=keep-id", "--user=" + s.user(),
 		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
@@ -90,6 +90,9 @@ func (s createSpec) inspectCreated(ctx context.Context, id string) error {
 	}
 	data, err := podmanOutput(ctx, "container", "inspect", "--", id)
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return ctx.Err()
+		}
 		return &FatalError{fmt.Errorf("inspect created container: %w", err)}
 	}
 	return s.checkInspection(id, data)
@@ -114,7 +117,7 @@ type containerInspection struct {
 		OpenStdin            bool
 	}
 	HostConfig struct {
-		NetworkMode, UsernsMode                            string
+		NetworkMode, UsernsMode, PidMode, IpcMode          string
 		ReadonlyRootfs, AutoRemove                         bool
 		Privileged                                         *bool
 		LogConfig                                          struct{ Type string }
@@ -137,6 +140,8 @@ func (s createSpec) checkInspection(id string, data []byte) error {
 		return &FatalError{errors.New("unexpected container, image or runtime")}
 	case !h.AutoRemove || !c.Config.OpenStdin || h.LogConfig.Type != "none" || c.Config.Timeout != s.lifetimeSeconds() || c.Config.Labels["telltale.run"] != s.runID:
 		return &FatalError{errors.New("container lifecycle settings mismatch")}
+	case h.PidMode != "private" || h.IpcMode != "private":
+		return &FatalError{errors.New("container PID or IPC namespace is not private")}
 	case h.NetworkMode != "none" || !h.ReadonlyRootfs || h.Privileged == nil || *h.Privileged || c.UseImageHosts == nil || !*c.UseImageHosts:
 		return &FatalError{errors.New("container isolation settings mismatch")}
 	case !emptyCaps(c.EffectiveCaps) || !emptyCaps(c.BoundingCaps) || !securityOptAllowed(h.SecurityOpt):
