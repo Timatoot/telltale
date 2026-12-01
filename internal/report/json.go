@@ -42,7 +42,7 @@ func marshalReport(r any, canary string) ([]byte, error) {
 // report returns an owned, sanitized and deterministically sorted presentation.
 func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error) {
 	if input == nil || input.SchemaVersion != model.SchemaVersion {
-		return nil, errors.New("expected a schema 1.0 report")
+		return nil, errors.New("expected a schema " + model.SchemaVersion + " report")
 	}
 	if code := input.Summary.AnalysisExitCode; code != 0 && code != 1 && code != 3 {
 		return nil, errors.New("invalid analysis exit code")
@@ -61,6 +61,15 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 		return nil, errors.New("expected a repository basename")
 	}
 	r.Target.RepoName = p.ident(r.Target.RepoName)
+	r.Target.Languages = make([]string, 0, len(input.Target.Languages))
+	for _, lang := range input.Target.Languages {
+		switch lang {
+		case model.LangPython, model.LangTypeScript, model.LangJavaScript:
+			r.Target.Languages = append(r.Target.Languages, lang)
+		default:
+			return nil, errors.New("expected a canonical target language")
+		}
+	}
 	if r.Target.Image != nil {
 		img := *r.Target.Image
 		img.Ref = p.ident(img.Ref)
@@ -157,7 +166,9 @@ func (p *presentation) path(s string) string {
 func (p *presentation) id(id string) string {
 	// The ID format permits colons in both names and POSIX filenames. Its
 	// source path is validated separately via the location or coverage record.
-	if body, static := strings.CutPrefix(id, "py:"); static {
+	prefix, body, _ := strings.Cut(id, ":")
+	switch prefix {
+	case "py", "ts", "js":
 		if strings.HasPrefix(body, "/") || strings.HasPrefix(body, "../") || windowsAbsolute(body) {
 			p.err = errors.New("expected a repository-relative path in tool ID")
 			return ""

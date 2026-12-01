@@ -193,6 +193,10 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 			AnalysisLimits:          model.AnalysisLimits{CrossFileHelperCalls: result.CrossFileHelperCalls},
 		},
 	}
+	// The current snapshot contains only Python source files.
+	if len(snap.Files) > 0 {
+		scan.Target.Languages = []string{model.LangPython}
+	}
 	token := ""
 	if orchestrator != nil {
 		scan.Target.Mode = "verify"

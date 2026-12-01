@@ -5,8 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
 )
 
 const (
@@ -24,6 +27,8 @@ const (
 // Config holds the validated runtime configuration parsed strictly from CLI flags.
 type Config struct {
 	RepoPath          string
+	Languages         []string
+	IncludeBuild      bool
 	JSONPath          string
 	SARIFPath         string
 	HTMLPath          string
@@ -53,7 +58,9 @@ func Parse(args []string) (Config, error) {
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON 1.0 report to path")
+	lang := fs.String("lang", "all", "Source languages to scan (all or a comma-separated list of python/py, typescript/ts, javascript/js)")
+	fs.BoolVar(&cfg.IncludeBuild, "include-build", false, "Include compiled build directories even when sibling source exists")
+	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
 	fs.StringVar(&cfg.SARIFPath, "sarif", "", "Write SARIF 2.1.0 report to path")
 	fs.StringVar(&cfg.HTMLPath, "html", "", "Write standalone HTML report to path")
 	fs.BoolVar(&cfg.NoColor, "no-color", false, "Disable ANSI color in terminal output")
@@ -85,6 +92,12 @@ func Parse(args []string) (Config, error) {
 	}
 	cfg.RepoPath = positionals[0]
 
+	languages, err := parseLanguages(*lang)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Languages = languages
+
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
 		seen[f.Name] = true
@@ -95,6 +108,38 @@ func Parse(args []string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func parseLanguages(raw string) ([]string, error) {
+	var languages []string
+	var all bool
+	for token := range strings.SplitSeq(raw, ",") {
+		var lang string
+		switch strings.ToLower(strings.TrimSpace(token)) {
+		case "all":
+			all = true
+			continue
+		case "py", model.LangPython:
+			lang = model.LangPython
+		case "ts", model.LangTypeScript:
+			lang = model.LangTypeScript
+		case "js", model.LangJavaScript:
+			lang = model.LangJavaScript
+		default:
+			return nil, fmt.Errorf("invalid --lang token %q", token)
+		}
+		if !slices.Contains(languages, lang) {
+			languages = append(languages, lang)
+		}
+	}
+	if all {
+		if len(languages) > 0 {
+			return nil, errors.New("--lang all cannot be combined with specific languages")
+		}
+		return []string{model.LangJavaScript, model.LangPython, model.LangTypeScript}, nil
+	}
+	slices.Sort(languages)
+	return languages, nil
 }
 
 func validateConfig(cfg *Config, seen map[string]bool) error {

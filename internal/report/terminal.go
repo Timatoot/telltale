@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Timatoot/telltale/internal/model"
 )
@@ -76,6 +77,11 @@ func RenderTerminal(input *model.ScanReport, canary string, noColor bool) ([]byt
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "telltale audit: repo=%s mode=%s findings=%d status=%s\n",
 		r.Target.RepoName, r.Target.Mode, len(r.Findings), status)
+	languages := strings.Join(r.Target.Languages, ", ")
+	if languages == "" {
+		languages = "none"
+	}
+	fmt.Fprintln(&out, "Languages:", languages)
 	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Gating findings: %d  Coverage complete: %t\n",
 		r.Coverage.FilesScanned, r.Coverage.ToolsDiscovered, r.Summary.GatingCount, r.Summary.CoverageComplete)
 	for _, f := range r.Findings {

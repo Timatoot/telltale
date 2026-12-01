@@ -17,6 +17,7 @@ const testCanary = "fixture-canary-content"
 func reporterFixture() (model.ScanReport, fstest.MapFS) {
 	r := emptyReport()
 	r.Target.Mode = "verify"
+	r.Target.Languages = []string{"typescript", "javascript", "python"}
 	const file = "pkg/a #.py"
 	const line = "label = 'é🦊'; read('猫')"
 	source := fstest.MapFS{file: &fstest.MapFile{Data: []byte("# fixture\r\n" + line + "\r\n")}}
@@ -82,12 +83,12 @@ func TestReporterBoundaries(t *testing.T) {
 			t.Fatalf("unexpected markup %q", forbidden)
 		}
 	}
-	for _, want := range []string{"&lt;script&gt;alert(1)&lt;/script&gt;", "&lt;img onerror=alert(1)&gt;", "javascript:alert(1)"} {
+	for _, want := range []string{"Languages: javascript, python, typescript", "&lt;script&gt;alert(1)&lt;/script&gt;", "&lt;img onerror=alert(1)&gt;", "javascript:alert(1)"} {
 		if !strings.Contains(string(htmlReport), want) {
 			t.Errorf("HTML omitted %q", want)
 		}
 	}
-	for _, want := range []string{"findings=2", "static_status=suspected dynamic_status=not_run", "scan-wide warning", "analysis_limits: live:read calls into helpers"} {
+	for _, want := range []string{"Languages: javascript, python, typescript", "findings=2", "static_status=suspected dynamic_status=not_run", "scan-wide warning", "analysis_limits: live:read calls into helpers"} {
 		if !strings.Contains(string(terminal), want) {
 			t.Errorf("terminal omitted %q", want)
 		}

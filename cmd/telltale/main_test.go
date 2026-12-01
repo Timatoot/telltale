@@ -31,7 +31,7 @@ func TestRunEmptyTempDirPassAndJSONArtifact(t *testing.T) {
 	jsonPath := filepath.Join(outDir, "report.json")
 
 	var stdout, stderr bytes.Buffer
-	code := runFixture([]string{"audit", repoDir, "--json", jsonPath}, &stdout, &stderr)
+	code := runFixture([]string{"audit", repoDir, "--lang", "py,TS", "--include-build", "--json", jsonPath}, &stdout, &stderr)
 	if code != exitPass {
 		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitPass, stderr.String())
 	}
@@ -58,7 +58,7 @@ func TestRunEmptyTempDirPassAndJSONArtifact(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal written JSON artifact: %v", err)
 	}
-	if got.SchemaVersion != model.SchemaVersion || got.Tool.Name != "telltale" || got.Target.Mode != "static" ||
+	if got.SchemaVersion != "1.1" || got.Target.Languages == nil || len(got.Target.Languages) != 0 || got.Tool.Name != "telltale" || got.Target.Mode != "static" ||
 		got.Inventory == nil || got.Findings == nil || !got.Summary.PolicyPassed || !got.Summary.CoverageComplete || got.Summary.AnalysisExitCode != exitPass {
 		t.Fatalf("unexpected canonical report: %s", raw)
 	}
@@ -100,6 +100,10 @@ func TestRunFatalErrorsExit2(t *testing.T) {
 			name: "invalid fail-on",
 			args: []string{"audit", repoDir, "--fail-on", "bogus"},
 		},
+		{name: "empty language", args: []string{"audit", repoDir, "--lang", ""}},
+		{name: "unknown language", args: []string{"audit", repoDir, "--lang", "go"}},
+		{name: "trailing language separator", args: []string{"audit", repoDir, "--lang", "python,"}},
+		{name: "all mixed with a language", args: []string{"audit", repoDir, "--lang", "all,ts"}},
 		{
 			name: "missing repo path",
 			args: []string{"audit", filepath.Join(repoDir, "does-not-exist")},
@@ -303,6 +307,9 @@ func TestRunIngestCoverageAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	skips := got.Coverage.FilesSkipped
+	if !slices.Equal(got.Target.Languages, []string{"python"}) {
+		t.Fatalf("unexpected snapshot languages: %q", got.Target.Languages)
+	}
 	if got.Coverage.FilesScanned != 2 || len(skips) != 1 || skips[0] != (model.SkippedFile{Path: "alias.py", Reason: model.Symlink}) || got.Summary.CoverageComplete {
 		t.Fatalf("unexpected coverage: %s", raw)
 	}
@@ -528,7 +535,7 @@ func TestArtifactPublication(t *testing.T) {
 					if code != 1 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "static_status=suspected") || strings.ContainsRune(stdout.String(), '\x1b') {
 						t.Fatalf("exit %d stdout=%q stderr=%q", code, &stdout, &stderr)
 					}
-					for name, want := range map[string]string{"result.json": `"schema_version": "1.0"`, "result.html": "<!doctype html>", "result.sarif": `"columnKind": "unicodeCodePoints"`} {
+					for name, want := range map[string]string{"result.json": `"schema_version": "1.1"`, "result.html": "<!doctype html>", "result.sarif": `"columnKind": "unicodeCodePoints"`} {
 						data, err := out.ReadFile(name)
 						if err != nil || !bytes.Contains(data, []byte(want)) || !bytes.Contains(data, []byte("POISON-PROMPT-OVERRIDE")) {
 							t.Fatalf("%s: %v: %s", name, err, data)

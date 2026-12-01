@@ -17,6 +17,7 @@ code,small { font-size:.9em } summary { cursor:pointer } blockquote { margin:.6r
 </head>
 <body><header><span>telltale / {{.Target.Mode}} audit</span><h1>{{.Target.RepoName}}</h1>
 <div class="metrics"><strong>{{status .Summary.AnalysisExitCode}}</strong><span>Gating findings: {{.Summary.GatingCount}}</span>
+<span>Languages: {{range $i, $lang := .Target.Languages}}{{if $i}}, {{end}}{{$lang}}{{else}}none{{end}}</span>
 <span>Files scanned: {{.Coverage.FilesScanned}}</span><span>Tools discovered: {{.Coverage.ToolsDiscovered}}</span></div></header>
 <main><section><h2>Findings ({{len .Findings}})</h2>
 {{range .Findings}}<article><small>{{.Severity}} · <code>{{.ID}}</code>{{if .Gating}} · gates policy{{end}}</small>

@@ -23,8 +23,8 @@ func TestJSONSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `{
-	"schema_version":"1.0","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null},
-	"target":{"repo_name":"repo","mode":"static","image":null},
+	"schema_version":"1.1","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null},
+	"target":{"repo_name":"repo","mode":"static","languages":[],"image":null},
 	"coverage":{"files_scanned":0,"files_skipped":[],"parse_errors":[],"tools_discovered":0,"unresolved_registrations":[],"unresolved_descriptions":[],"analysis_limits":{"cross_file_helper_calls":[]}},
 	"inventory":[],"findings":[],
 	"summary":{"counts_by_severity":{},"counts_by_static_status":{},"counts_by_dynamic_status":{},"gating_count":0,"coverage_complete":true,"policy_passed":true,"analysis_exit_code":0}
@@ -67,6 +67,7 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 		t.Helper()
 		r := emptyReport()
 		r.Target.RepoName = filepath.Base(root)
+		r.Target.Languages = []string{"typescript", "javascript", "python"}
 		path, err := filepath.Rel(root, filepath.Join(root, "pkg", "server.py"))
 		if err != nil {
 			t.Fatal(err)
@@ -81,6 +82,7 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 		}
 		r.Coverage.UnresolvedRegistrations = []model.UnresolvedRegistration{{Path: "z.py", Line: 2, Reason: "unknown"}, {Path: path, Line: 8}, {Path: path, Line: 4}}
 		if reverse {
+			slices.Reverse(r.Target.Languages)
 			slices.Reverse(r.Inventory[0].Parameters)
 			slices.Reverse(r.Findings[1].Evidence)
 			slices.Reverse(r.Findings[1].Mappings.CWE)
@@ -111,6 +113,9 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 			t.Fatal(err)
 		}
 		var fps []string
+		if !slices.Equal(got.Target.Languages, []string{"javascript", "python", "typescript"}) {
+			t.Fatalf("unexpected target languages: %q", got.Target.Languages)
+		}
 		for _, f := range got.Findings {
 			fps = append(fps, f.Fingerprint)
 		}
@@ -177,6 +182,39 @@ func TestJSONRejectsInvalidPathsAndFatalExit(t *testing.T) {
 	r.Target.Mode = "other"
 	if data, err := RenderJSON(&r, ""); err == nil || data != nil {
 		t.Fatal("rendered invalid target mode")
+	}
+}
+
+func TestJSONRejectsInvalidSchemaAndLanguages(t *testing.T) {
+	r := emptyReport()
+	r.SchemaVersion = "1.0"
+	if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+		t.Fatal("rendered a schema 1.0 report")
+	}
+	r.SchemaVersion = model.SchemaVersion
+	for _, lang := range []string{"", "all", "js", "go"} {
+		r.Target.Languages = []string{lang}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered noncanonical language %q", lang)
+		}
+	}
+}
+
+func TestJSONStaticToolIDPaths(t *testing.T) {
+	for _, id := range []string{"py:/etc/passwd:foo", "ts:/etc/passwd:foo", "js:../escape:bar", `ts:C:\checkout\server.ts:foo`} {
+		r := emptyReport()
+		r.Inventory = []model.ToolFact{{ToolID: id}}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe tool ID %q", id)
+		}
+	}
+	for _, id := range []string{"ts:src/a:b.ts:foo:bar", "js:dist/app.js:?2", "live:../name"} {
+		r := emptyReport()
+		r.Inventory = []model.ToolFact{{ToolID: id}}
+		data, err := RenderJSON(&r, "")
+		if err != nil || !bytes.Contains(data, []byte(id)) {
+			t.Errorf("expected tool ID %q in report: %v", id, err)
+		}
 	}
 }
 

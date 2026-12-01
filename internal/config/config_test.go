@@ -32,7 +32,10 @@ func TestParseValidCombinations(t *testing.T) {
 				if cfg.VerifyBudget != DefaultVerifyBudget {
 					t.Fatalf("VerifyBudget = %s, want %s", cfg.VerifyBudget, DefaultVerifyBudget)
 				}
-				if cfg.Verify || cfg.Strict || cfg.VerifiedOnly || cfg.NoColor || cfg.HasWorkspaceClaim {
+				if !slices.Equal(cfg.Languages, []string{"javascript", "python", "typescript"}) {
+					t.Fatalf("unexpected default languages: %q", cfg.Languages)
+				}
+				if cfg.Verify || cfg.Strict || cfg.VerifiedOnly || cfg.NoColor || cfg.HasWorkspaceClaim || cfg.IncludeBuild {
 					t.Fatalf("unexpected boolean defaults: %+v", cfg)
 				}
 			},
@@ -48,6 +51,7 @@ func TestParseValidCombinations(t *testing.T) {
 				"--fail-on", "medium",
 				"--verified-only",
 				"--strict",
+				"--include-build",
 			},
 			check: func(t *testing.T, cfg Config) {
 				t.Helper()
@@ -57,7 +61,7 @@ func TestParseValidCombinations(t *testing.T) {
 				if cfg.JSONPath != "out.json" || cfg.SARIFPath != "out.sarif" || cfg.HTMLPath != "out.html" {
 					t.Fatalf("unexpected report paths: %+v", cfg)
 				}
-				if !cfg.NoColor || !cfg.VerifiedOnly || !cfg.Strict {
+				if !cfg.NoColor || !cfg.VerifiedOnly || !cfg.Strict || !cfg.IncludeBuild {
 					t.Fatalf("expected boolean flags true: %+v", cfg)
 				}
 				if cfg.FailOn != "medium" {
@@ -121,6 +125,28 @@ func TestParseValidCombinations(t *testing.T) {
 			}
 			tc.check(t, cfg)
 		})
+	}
+}
+
+func TestParseLanguages(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{"ALL", []string{"javascript", "python", "typescript"}},
+		{"py,ts,js", []string{"javascript", "python", "typescript"}},
+		{"TypeScript, PY,ts,python", []string{"python", "typescript"}},
+		{"JavaScript", []string{"javascript"}},
+	} {
+		cfg, err := Parse([]string{"audit", "--lang", tc.raw, "./repo"})
+		if err != nil || !slices.Equal(cfg.Languages, tc.want) {
+			t.Errorf("--lang %q: got %q, %v; want %q", tc.raw, cfg.Languages, err, tc.want)
+		}
+	}
+	for _, raw := range []string{"", "go", "python,", ",ts", "py,,js", "all,ts", "js,ALL"} {
+		if _, err := Parse([]string{"audit", "./repo", "--lang=" + raw}); err == nil || !strings.Contains(err.Error(), "--lang") {
+			t.Errorf("--lang %q: expected a language error, got %v", raw, err)
+		}
 	}
 }
 

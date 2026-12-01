@@ -25,6 +25,33 @@ func TestToolIDs(t *testing.T) {
 	}
 }
 
+func TestToolIDForLanguage(t *testing.T) {
+	name := "lookup"
+	for _, tc := range []struct{ lang, path, prefix string }{
+		{LangPython, "pkg/a.py", "py:"},
+		{LangTypeScript, "pkg/a.tsx", "ts:"},
+		{LangJavaScript, "pkg/a.jsx", "js:"},
+	} {
+		for _, reg := range []struct {
+			name    *string
+			ordinal int
+			suffix  string
+		}{{&name, 1, "lookup"}, {&name, 2, "lookup#2"}, {nil, 3, "?3"}} {
+			want := tc.prefix + tc.path + ":" + reg.suffix
+			if got := ToolIDForLanguage(tc.lang, tc.path, reg.name, reg.ordinal); got != want {
+				t.Errorf("tool ID = %q, want %q", got, want)
+			}
+		}
+	}
+}
+
+func TestPythonV1Fingerprint(t *testing.T) {
+	const want = "78ee92818330db3dbf4190f879aca39e76a8779f0973db03cc4428863167d4ae"
+	if got := FSFingerprint("FS-PATH-TRAVERSAL", "server.py", "read", "path", "open", 1); got != want {
+		t.Fatalf("Python fingerprint = %q, want %q", got, want)
+	}
+}
+
 func TestFingerprintWireFormat(t *testing.T) {
 	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 	for _, tc := range []struct{ got, preimage string }{

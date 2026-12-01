@@ -1,4 +1,4 @@
-// Package model defines telltale's canonical 1.0 report and finding identities.
+// Package model defines telltale's canonical report and finding identities.
 package model
 
 import (
@@ -8,7 +8,13 @@ import (
 	"slices"
 )
 
-const SchemaVersion = "1.0"
+const SchemaVersion = "1.1"
+
+const (
+	LangPython     = "python"
+	LangTypeScript = "typescript"
+	LangJavaScript = "javascript"
+)
 
 type Severity string
 
@@ -130,9 +136,10 @@ type Tool struct {
 }
 
 type Target struct {
-	RepoName string `json:"repo_name"`
-	Mode     string `json:"mode"`
-	Image    *Image `json:"image"`
+	RepoName  string   `json:"repo_name"`
+	Mode      string   `json:"mode"`
+	Languages []string `json:"languages"`
+	Image     *Image   `json:"image"`
 }
 type Image struct {
 	Ref     string `json:"ref"`
@@ -273,6 +280,8 @@ type Summary struct {
 // Sort orders an owned report in place. Break ties on the complete record so
 // worker completion order cannot change the artifact, even for duplicate keys.
 func (r *ScanReport) Sort() {
+	slices.Sort(r.Target.Languages)
+	r.Target.Languages = slices.Compact(r.Target.Languages)
 	c := &r.Coverage
 	slices.SortFunc(c.FilesSkipped, func(a, b SkippedFile) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))

@@ -42,9 +42,25 @@ func ToolIDs(registrations []Registration) []string {
 	return ids
 }
 
-// ToolID formats a static registration with a one-based ordinal.
+// ToolID formats a Python registration with a one-based ordinal.
 func ToolID(path string, name *string, ordinal int) string {
-	prefix := "py:" + path + ":"
+	return ToolIDForLanguage(LangPython, path, name, ordinal)
+}
+
+// ToolIDForLanguage formats a static registration, or returns "" for an unknown language.
+func ToolIDForLanguage(lang, path string, name *string, ordinal int) string {
+	var prefix string
+	switch lang {
+	case LangPython, "py":
+		prefix = "py:"
+	case LangTypeScript, "ts":
+		prefix = "ts:"
+	case LangJavaScript, "js":
+		prefix = "js:"
+	default:
+		return ""
+	}
+	prefix += path + ":"
 	if name == nil {
 		return prefix + "?" + strconv.Itoa(ordinal)
 	}
