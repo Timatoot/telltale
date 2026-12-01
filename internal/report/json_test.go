@@ -201,14 +201,18 @@ func TestJSONRejectsInvalidSchemaAndLanguages(t *testing.T) {
 }
 
 func TestJSONStaticToolIDPaths(t *testing.T) {
-	for _, id := range []string{"py:/etc/passwd:foo", "ts:/etc/passwd:foo", "js:../escape:bar", `ts:C:\checkout\server.ts:foo`} {
+	for _, id := range []string{
+		"py:/etc/passwd:foo", "ts:/etc/passwd:foo", "js:../escape:bar",
+		`js:..\escape:bar`, `ts:\etc\passwd:foo`, "ts:..:foo", "ts:..",
+		`ts:C:\checkout\server.ts:foo`,
+	} {
 		r := emptyReport()
 		r.Inventory = []model.ToolFact{{ToolID: id}}
 		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
 			t.Errorf("rendered unsafe tool ID %q", id)
 		}
 	}
-	for _, id := range []string{"ts:src/a:b.ts:foo:bar", "js:dist/app.js:?2", "live:../name"} {
+	for _, id := range []string{"ts:src/a:b.ts:foo:bar", "js:dist/app.js:?2", "ts:..valid.ts:foo", "live:../name"} {
 		r := emptyReport()
 		r.Inventory = []model.ToolFact{{ToolID: id}}
 		data, err := RenderJSON(&r, "")

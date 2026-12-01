@@ -101,6 +101,16 @@ func TestReporterBoundaries(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("renderer mutated report", err)
 	}
+
+	empty := emptyReport()
+	emptyTerm, err := RenderTerminal(&empty, "", true)
+	if err != nil || !strings.Contains(string(emptyTerm), "Languages: none\n") {
+		t.Fatalf("empty terminal languages = %q, err=%v", emptyTerm, err)
+	}
+	emptyHTML, err := RenderHTML(&empty, "")
+	if err != nil || !strings.Contains(string(emptyHTML), "<span>Languages: none</span>") {
+		t.Fatalf("empty HTML languages = %q, err=%v", emptyHTML, err)
+	}
 }
 
 func TestSARIFSourceRegions(t *testing.T) {

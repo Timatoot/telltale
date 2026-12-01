@@ -13,8 +13,8 @@ import (
 func snapshotModules(files []string) map[string]string {
 	modules := make(map[string]string, len(files))
 	for _, file := range files {
-		stem := strings.TrimSuffix(file, ".py")
-		if strings.Contains(stem, ".") {
+		stem, ok := strings.CutSuffix(file, ".py")
+		if !ok || strings.Contains(stem, ".") {
 			continue
 		}
 		stem = strings.TrimSuffix(stem, "/__init__")

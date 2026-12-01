@@ -346,6 +346,7 @@ func TestRunMultiLanguageIngest(t *testing.T) {
 	}{
 		{"default", nil, []string{"javascript", "python", "typescript"}, 3},
 		{"include build", []string{"--include-build"}, []string{"javascript", "python", "typescript"}, 4},
+		{"Python only", []string{"--lang", "py"}, []string{"python"}, 1},
 		{"TypeScript only", []string{"--lang", "ts"}, []string{"typescript"}, 1},
 		{"JavaScript only", []string{"--lang", "js"}, []string{"javascript"}, 1},
 	} {

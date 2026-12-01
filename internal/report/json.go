@@ -166,12 +166,15 @@ func (p *presentation) path(s string) string {
 func (p *presentation) id(id string) string {
 	// The ID format permits colons in both names and POSIX filenames. Its
 	// source path is validated separately via the location or coverage record.
-	prefix, body, _ := strings.Cut(id, ":")
-	switch prefix {
-	case "py", "ts", "js":
-		if strings.HasPrefix(body, "/") || strings.HasPrefix(body, "../") || windowsAbsolute(body) {
-			p.err = errors.New("expected a repository-relative path in tool ID")
-			return ""
+	if prefix, body, ok := strings.Cut(id, ":"); ok {
+		switch prefix {
+		case "py", "ts", "js":
+			if strings.HasPrefix(body, "/") || strings.HasPrefix(body, `\`) ||
+				strings.HasPrefix(body, "../") || strings.HasPrefix(body, `..\`) ||
+				strings.HasPrefix(body, "..:") || body == ".." || windowsAbsolute(body) {
+				p.err = errors.New("expected a repository-relative path in tool ID")
+				return ""
+			}
 		}
 	}
 	return p.ident(id)

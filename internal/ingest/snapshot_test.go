@@ -172,6 +172,81 @@ func TestDeferredBuildAfterOversizedSource(t *testing.T) {
 	}
 }
 
+func TestCompiledOnlyNestedBuildDirs(t *testing.T) {
+	repo := tempRoot(t)
+	want := []string{
+		"dist/build/plugin.js",
+		"dist/index.js",
+		"dist/out/formatter.js",
+		"dist/sub/out/deep.js",
+	}
+	for _, path := range want {
+		write(t, repo, path, []byte(path))
+	}
+	write(t, repo, "dist/node_modules/pkg/ignored.js", []byte("ignored"))
+	s := snapshotWithOptions(t, repo, Options{})
+	if !slices.Equal(s.Files, want) || len(s.FilesSkipped) != 0 {
+		t.Fatalf("files %v, want %v; skips %v", s.Files, want, s.FilesSkipped)
+	}
+}
+
+func TestSnapshotRejectsUnsupportedLanguages(t *testing.T) {
+	repo := tempRoot(t)
+	write(t, repo, "server.py", []byte("x = 1\n"))
+	for _, lang := range []string{"ts", "go", "", "all"} {
+		parent := t.TempDir()
+		s, err := CreateSnapshotWithOptions(t.Context(), repo.Name(), Options{
+			Languages:  []string{lang},
+			TempParent: parent,
+		})
+		if err == nil || s != nil || !strings.Contains(err.Error(), "unsupported language") {
+			if s != nil {
+				_ = s.Close()
+			}
+			t.Fatalf("Options{Languages: %q} got (%v, %v), want unsupported language error", lang, s, err)
+		}
+		entries, err := os.ReadDir(parent)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("tempParent %q not empty after error: %v, %v", parent, entries, err)
+		}
+	}
+}
+
+func TestIgnoreDirectoriesWalkedAndFilesSkipped(t *testing.T) {
+	repo := tempRoot(t)
+	write(t, repo, ".gitignore/hidden.py", []byte("py"))
+	write(t, repo, "pkg/.semgrepignore/hidden.ts", []byte("ts"))
+	write(t, repo, "other/.gitignore", []byte("*"))
+	write(t, repo, "other/.semgrepignore", []byte("*"))
+	if err := repo.Mkdir("sub", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Symlink("../other/.gitignore", "sub/.gitignore"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Symlink("../other/.semgrepignore", "sub/.semgrepignore"); err != nil {
+		t.Fatal(err)
+	}
+
+	s := snapshotWithOptions(t, repo, Options{})
+	want := []string{".gitignore/hidden.py", "pkg/.semgrepignore/hidden.ts"}
+	if !slices.Equal(s.Files, want) || len(s.FilesSkipped) != 0 {
+		t.Fatalf("files %v, want %v; skips %v", s.Files, want, s.FilesSkipped)
+	}
+
+	rootIgnoreRepo := tempRoot(t)
+	write(t, rootIgnoreRepo, ".semgrepignore/hidden.py", []byte("py"))
+	parent := t.TempDir()
+	if bad, err := CreateSnapshotWithOptions(t.Context(), rootIgnoreRepo.Name(), Options{TempParent: parent}); err == nil {
+		_ = bad.Close()
+		t.Fatal("expected root .semgrepignore directory to fail closed")
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("tempParent %q not cleaned up after root .semgrepignore dir failure: %v, %v", parent, entries, err)
+	}
+}
+
 func TestSnapshotContentsAndClose(t *testing.T) {
 	repo := tempRoot(t)
 	files := map[string][]byte{
@@ -400,10 +475,10 @@ func TestTraversalGuards(t *testing.T) {
 	repo := tempRoot(t)
 	write(t, repo, "plain.txt", nil)
 	w := walker{entries: maxEntries - 1}
-	if err := w.walk(t.Context(), repo, "", 0); err != nil {
+	if err := w.walk(t.Context(), repo, "", 0, false); err != nil {
 		t.Fatalf("exact entry cap: %v", err)
 	}
-	if err := w.walk(t.Context(), repo, "", 0); err == nil || !strings.Contains(err.Error(), "entry limit") {
+	if err := w.walk(t.Context(), repo, "", 0, false); err == nil || !strings.Contains(err.Error(), "entry limit") {
 		t.Fatalf("missing entry limit: %v", err)
 	}
 

@@ -106,6 +106,14 @@ func CreateSnapshot(ctx context.Context, repoPath, tempParent string) (*Snapshot
 
 // CreateSnapshotWithOptions copies selected sources under opts.TempParent (default: system temp).
 func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Options) (_ *Snapshot, err error) {
+	for _, lang := range opts.Languages {
+		switch lang {
+		case model.LangPython, model.LangTypeScript, model.LangJavaScript:
+		default:
+			return nil, fmt.Errorf("unsupported language %q", lang)
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, walkTimeout)
 	defer cancel()
 
@@ -167,7 +175,7 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	}
 	s := &Snapshot{root: root}
 	w := walker{snap: s, ownDir: ownDir, opts: opts}
-	if err := w.walk(ctx, repo, "", 0); err != nil {
+	if err := w.walk(ctx, repo, "", 0, false); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
 	}
 	slices.Sort(s.Files)
@@ -192,7 +200,7 @@ type walker struct {
 // until the operation completes. No repository-supplied link is resolved.
 func fdPath(f *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", f.Fd()) }
 
-func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth int) error {
+func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth int, inBuild bool) error {
 	if depth > maxDepth {
 		return fmt.Errorf("repository exceeds directory depth limit at %q", prefix)
 	}
@@ -225,7 +233,7 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		}
 	}
 	slices.Sort(names)
-	visit := func(info fs.FileInfo) error {
+	visit := func(info fs.FileInfo, childInBuild bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -246,7 +254,7 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 			// holds only the pinned *os.Root descriptor across recursion.
 			_ = dir.Close()
 			dir = nil
-			err = w.walk(ctx, child, rel, depth+1)
+			err = w.walk(ctx, child, rel, depth+1, childInBuild)
 			_ = child.Close()
 			return err
 		}
@@ -262,31 +270,34 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if name == ".git" || name == ".gitignore" || name == ".semgrepignore" {
+		if name == ".git" {
 			continue
 		}
 		info, err := root.Lstat(name)
 		if err != nil {
 			return fmt.Errorf("classify %q: %w", filepath.Join(prefix, name), err)
 		}
+		if !info.IsDir() && (name == ".gitignore" || name == ".semgrepignore") {
+			continue
+		}
 		if info.IsDir() {
 			switch name {
 			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache":
 				continue
 			case "dist", "build", "out":
-				if !w.opts.IncludeBuild {
+				if !w.opts.IncludeBuild && !inBuild {
 					builds = append(builds, info)
 					continue
 				}
 			}
 		}
-		if err := visit(info); err != nil {
+		if err := visit(info, inBuild); err != nil {
 			return err
 		}
 	}
 	if w.copiedSources == start {
 		for _, info := range builds {
-			if err := visit(info); err != nil {
+			if err := visit(info, true); err != nil {
 				return err
 			}
 		}

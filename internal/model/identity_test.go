@@ -29,8 +29,11 @@ func TestToolIDForLanguage(t *testing.T) {
 	name := "lookup"
 	for _, tc := range []struct{ lang, path, prefix string }{
 		{LangPython, "pkg/a.py", "py:"},
+		{"py", "pkg/a.py", "py:"},
 		{LangTypeScript, "pkg/a.tsx", "ts:"},
+		{"ts", "pkg/a.tsx", "ts:"},
 		{LangJavaScript, "pkg/a.jsx", "js:"},
+		{"js", "pkg/a.jsx", "js:"},
 	} {
 		for _, reg := range []struct {
 			name    *string
@@ -41,6 +44,11 @@ func TestToolIDForLanguage(t *testing.T) {
 			if got := ToolIDForLanguage(tc.lang, tc.path, reg.name, reg.ordinal); got != want {
 				t.Errorf("tool ID = %q, want %q", got, want)
 			}
+		}
+	}
+	for _, unknown := range []string{"", "go"} {
+		if got := ToolIDForLanguage(unknown, "pkg/a.go", &name, 1); got != "" {
+			t.Errorf("ToolIDForLanguage(%q) = %q, want empty", unknown, got)
 		}
 	}
 }

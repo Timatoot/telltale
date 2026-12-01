@@ -102,6 +102,16 @@ func TestParseValidCombinations(t *testing.T) {
 			},
 		},
 		{
+			name: "include-build before repo path",
+			args: []string{"audit", "--include-build", "./repo"},
+			check: func(t *testing.T, cfg Config) {
+				t.Helper()
+				if cfg.RepoPath != "./repo" || !cfg.IncludeBuild {
+					t.Fatalf("unexpected config: %+v", cfg)
+				}
+			},
+		},
+		{
 			name: "repo path starting with dash after double dash",
 			args: []string{"audit", "--fail-on", "low", "--", "-weird-repo"},
 			check: func(t *testing.T, cfg Config) {
@@ -143,7 +153,7 @@ func TestParseLanguages(t *testing.T) {
 			t.Errorf("--lang %q: got %q, %v; want %q", tc.raw, cfg.Languages, err, tc.want)
 		}
 	}
-	for _, raw := range []string{"", "go", "python,", ",ts", "py,,js", "all,ts", "js,ALL"} {
+	for _, raw := range []string{"", "   ", "go", "python,", ",ts", "py,,js", "all,ts", "js,ALL"} {
 		if _, err := Parse([]string{"audit", "./repo", "--lang=" + raw}); err == nil || !strings.Contains(err.Error(), "--lang") {
 			t.Errorf("--lang %q: expected a language error, got %v", raw, err)
 		}
