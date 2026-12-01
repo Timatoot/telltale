@@ -488,3 +488,83 @@ app.add_tool(helper_fn, "aliased", "Positional description.")
 		t.Fatalf("helpers = %+v, want %+v", result.CrossFileHelperCalls, wantHelpers)
 	}
 }
+
+func TestLowLevelSchemaSplatAndNoneDescriptions(t *testing.T) {
+	result := extract(t, map[string]string{
+		"low.py": lowServerImports + `
+@srv.list_tools()
+async def listing():
+    return [
+        T(
+            name="props",
+            description=None,
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "splat_trailing": {"type": "string", **common},
+                    "splat_overridden": {**common, "description": "Explicit"},
+                    "dup_key": {"description": "old", "description": "new"},
+                    "none_desc": {"type": "string", "description": None},
+                },
+            },
+        ),
+        T(name="splat_tool", **extra, inputSchema={}),
+    ]
+
+@srv.call_tool()
+async def dispatch(name, arguments):
+    if name == "props":
+        return []
+    if name == "splat_tool":
+        return []
+`,
+	})
+	if len(result.ParseErrors) != 0 || len(result.UnresolvedRegistrations) != 0 || len(result.Tools) != 2 {
+		t.Fatalf("unexpected extraction gaps or count: %+v", result)
+	}
+	props := result.Tools[0]
+	if props.DeclaredDescription != nil || !props.DescriptionResolved {
+		t.Fatalf("description=None tool: desc=%v resolved=%v", props.DeclaredDescription, props.DescriptionResolved)
+	}
+	if len(props.Parameters) != 4 {
+		t.Fatalf("params = %+v", props.Parameters)
+	}
+	byName := make(map[string]model.Parameter, len(props.Parameters))
+	for _, p := range props.Parameters {
+		byName[p.Name] = p
+	}
+	if p := byName["splat_trailing"]; p.Description != nil || p.DescriptionResolved {
+		t.Fatalf("splat_trailing = %+v", p)
+	}
+	if p := byName["splat_overridden"]; p.Description == nil || *p.Description != "Explicit" || !p.DescriptionResolved {
+		t.Fatalf("splat_overridden = %+v", p)
+	}
+	if p := byName["dup_key"]; p.Description == nil || *p.Description != "new" || !p.DescriptionResolved {
+		t.Fatalf("dup_key = %+v", p)
+	}
+	if p := byName["none_desc"]; p.Description != nil || !p.DescriptionResolved {
+		t.Fatalf("none_desc = %+v", p)
+	}
+	splatTool := result.Tools[1]
+	if splatTool.DeclaredDescription != nil || splatTool.DescriptionResolved {
+		t.Fatalf("splat_tool = desc:%v resolved:%v", splatTool.DeclaredDescription, splatTool.DescriptionResolved)
+	}
+	for _, want := range []model.UnresolvedDescription{
+		{ToolID: "py:low.py:props", Field: "param:splat_trailing.description"},
+		{ToolID: "py:low.py:splat_tool", Field: "description"},
+	} {
+		if !slices.Contains(result.UnresolvedDescriptions, want) {
+			t.Fatalf("missing unresolved description %+v in %+v", want, result.UnresolvedDescriptions)
+		}
+	}
+	for _, unexpected := range []model.UnresolvedDescription{
+		{ToolID: "py:low.py:props", Field: "description"},
+		{ToolID: "py:low.py:props", Field: "param:splat_overridden.description"},
+		{ToolID: "py:low.py:props", Field: "param:dup_key.description"},
+		{ToolID: "py:low.py:props", Field: "param:none_desc.description"},
+	} {
+		if slices.Contains(result.UnresolvedDescriptions, unexpected) {
+			t.Fatalf("unexpected unresolved description %+v in %+v", unexpected, result.UnresolvedDescriptions)
+		}
+	}
+}

@@ -198,18 +198,20 @@ func (t ToolFact) MetadataLocation() *Location {
 }
 
 type ToolFact struct {
-	DeclarationLocation  *Location   `json:"-"`
-	ParametersIncomplete bool        `json:"-"`
-	TitleOpaque          bool        `json:"-"`
-	ToolID               string      `json:"tool_id"`
-	Name                 string      `json:"name"`
-	SourceLocation       *Location   `json:"source_location"`
-	DeclaredDescription  *string     `json:"declared_description"`
-	DescriptionResolved  bool        `json:"description_resolved"`
-	LiveDescription      *string     `json:"live_description"`
-	Parameters           []Parameter `json:"parameters"`
-	Annotations          Annotations `json:"annotations"`
-	InferredSinks        []Sink      `json:"inferred_sinks"`
+	DeclarationLocation   *Location   `json:"-"`
+	ParametersIncomplete  bool        `json:"-"`
+	DeclaredTitle         *string     `json:"-"`
+	TitleOpaque           bool        `json:"-"`
+	AnnotationTitleOpaque bool        `json:"-"`
+	ToolID                string      `json:"tool_id"`
+	Name                  string      `json:"name"`
+	SourceLocation        *Location   `json:"source_location"`
+	DeclaredDescription   *string     `json:"declared_description"`
+	DescriptionResolved   bool        `json:"description_resolved"`
+	LiveDescription       *string     `json:"live_description"`
+	Parameters            []Parameter `json:"parameters"`
+	Annotations           Annotations `json:"annotations"`
+	InferredSinks         []Sink      `json:"inferred_sinks"`
 }
 type Parameter struct {
 	Name                string  `json:"name"`

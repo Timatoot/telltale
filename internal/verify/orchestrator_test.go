@@ -461,7 +461,9 @@ func TestOrchestratorInventoryPreservedOnCloseCrashOrTimeout(t *testing.T) {
 				},
 				cleanup: func(context.Context, string) error { return nil },
 			}
-			_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), orchestrationConfig(), &scan, h)
+			cfg := orchestrationConfig()
+			cfg.Timeout = 3 * time.Second
+			_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), cfg, &scan, h)
 			if err != nil || starts != 2 || len(scan.Coverage.ParseErrors) != 0 {
 				t.Fatalf("unexpected inventory failure: err=%v starts=%d parse_errors=%+v", err, starts, scan.Coverage.ParseErrors)
 			}
@@ -650,5 +652,58 @@ func TestOrchestratorListToolsRPCErrorMappedToProtocolViolation(t *testing.T) {
 	want := []model.ParseError{{Engine: "mcp", Reason: string(model.ProtocolViolation)}}
 	if !slices.Equal(scan.Coverage.ParseErrors, want) {
 		t.Fatalf("parse_errors = %+v, want %+v", scan.Coverage.ParseErrors, want)
+	}
+}
+
+func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ruleID     string
+		closeErr   error
+		wantStatus model.DynamicStatus
+		wantReason model.DynamicReason
+	}{
+		{name: "FS close crash preserves not_reproduced", ruleID: "FS-PATH-TRAVERSAL", closeErr: mcpclient.ErrServerCrash, wantStatus: model.NotReproduced},
+		{name: "FS close timeout preserves not_reproduced", ruleID: "FS-PATH-TRAVERSAL", closeErr: mcpclient.ErrTimeout, wantStatus: model.NotReproduced},
+		{name: "CONTRACT close crash preserves not_reproduced", ruleID: "CONTRACT-READONLY-WRITE", closeErr: mcpclient.ErrServerCrash, wantStatus: model.NotReproduced},
+		{name: "CONTRACT close timeout preserves not_reproduced", ruleID: "CONTRACT-READONLY-WRITE", closeErr: mcpclient.ErrTimeout, wantStatus: model.NotReproduced},
+		{name: "FS close watchdog resource limit", ruleID: "FS-PATH-TRAVERSAL", closeErr: sandbox.ErrResourceLimit, wantStatus: model.Inconclusive, wantReason: model.ResourceLimit},
+		{name: "CONTRACT close watchdog noisy workspace", ruleID: "CONTRACT-READONLY-WRITE", closeErr: sandbox.ErrUnstableWorkspace, wantStatus: model.Inconclusive, wantReason: model.NoisyWorkspace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scan, h := orchestrationReport(tc.ruleID)
+			starts := 0
+			runtime := orchestrationRuntime{
+				start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+					starts++
+					return orchestrationSession{
+						ctx:   ctx,
+						tools: []mcpclient.LiveTool{orchestrationTool()},
+						call: func(string, map[string]any) (mcpclient.CallResult, error) {
+							return mcpclient.CallResult{}, nil
+						},
+						close: func() error {
+							if starts == 2 {
+								return tc.closeErr
+							}
+							return nil
+						},
+					}, nil
+				},
+				cleanup: func(context.Context, string) error { return nil },
+			}
+			cfg := orchestrationConfig()
+			cfg.Timeout = 3 * time.Second
+			_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), cfg, &scan, h)
+			if err != nil || len(scan.Findings) != 1 || starts != 2 {
+				t.Fatalf("run: err=%v starts=%d findings=%+v", err, starts, scan.Findings)
+			}
+			f := scan.Findings[0]
+			if f.DynamicStatus != tc.wantStatus ||
+				(tc.wantReason == "" && f.DynamicReason != nil) ||
+				(tc.wantReason != "" && (f.DynamicReason == nil || *f.DynamicReason != tc.wantReason)) {
+				t.Fatalf("got status=%s reason=%v, want %s (%s)", f.DynamicStatus, f.DynamicReason, tc.wantStatus, tc.wantReason)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -24,6 +25,25 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "__test_post_verify_signal" {
+		gotSig := make(chan os.Signal, 1)
+		signal.Notify(gotSig, os.Interrupt, syscall.SIGTERM)
+		runtime := fixtureRuntime{
+			start: func(ctx context.Context, _ sandbox.SessionSpec) (verify.Session, error) {
+				return postVerifyInventorySession{ctx: ctx}, nil
+			},
+			cleanup: func(context.Context, string) error {
+				_, _ = os.Stdout.WriteString("cleanup\n")
+				select {
+				case <-gotSig:
+				case <-time.After(5 * time.Second):
+					return errors.New("timed out waiting for signal")
+				}
+				return nil
+			},
+		}
+		os.Exit(runAudit([]string{"audit", ".", "--verify", "--image", "fixture", "--json", os.Args[2]}, io.Discard, os.Stderr, fixtureAnalyzer{}, runtime))
+	}
 	if len(os.Args) == 3 && os.Args[1] == "__test_delayed_create" {
 		time.Sleep(50 * time.Millisecond)
 		root, err := os.OpenRoot(os.TempDir())
@@ -265,6 +285,76 @@ func TestSignalDuringStaticAnalysis(t *testing.T) {
 
 func TestSignalDuringVerifyPreflight(t *testing.T) {
 	testAuditSignals(t, "__test_preflight_signal", "preflight\n")
+}
+
+type postVerifyInventorySession struct{ ctx context.Context }
+
+func (s postVerifyInventorySession) Context() context.Context { return s.ctx }
+func (postVerifyInventorySession) Initialize(context.Context) error {
+	return nil
+}
+func (postVerifyInventorySession) ListTools(context.Context) ([]mcpclient.LiveTool, error) {
+	return nil, nil
+}
+func (postVerifyInventorySession) CallTool(context.Context, string, map[string]any) (mcpclient.CallResult, error) {
+	return mcpclient.CallResult{}, nil
+}
+func (postVerifyInventorySession) Evidence() []model.EvidenceItem { return nil }
+func (postVerifyInventorySession) Close() error                   { return nil }
+
+func TestSignalAfterVerifyOrchestrator(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "server.py"), []byte("example = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outRoot := t.TempDir()
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			dest := filepath.Join(outRoot, sig.String()+".json")
+			cmd := exec.CommandContext(ctx, exe, "__test_post_verify_signal", dest) //nolint:gosec // Same test binary with a fixed helper mode.
+			cmd.Dir = repo
+			var diag bytes.Buffer
+			cmd.Stderr = &diag
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				}
+			})
+			if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "cleanup\n" {
+				t.Fatalf("cleanup barrier: %q %v %s", line, err, &diag)
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			var exit *exec.ExitError
+			if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != exitFatalError || !strings.Contains(diag.String(), "context canceled") {
+				t.Fatalf("exit: %v, stderr: %s", err, &diag)
+			}
+			if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("interrupted post-verify audit published artifact: %v", err)
+			}
+			entries, err := os.ReadDir(scratch)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("cleanup: %v %v", entries, err)
+			}
+		})
+	}
 }
 func testAuditSignals(t *testing.T, helper, ready string) {
 	t.Helper()

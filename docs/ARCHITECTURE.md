@@ -128,7 +128,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 * **`SinkAnalyzer`**: Materializes embedded YAML rules into a secure temp directory, runs `opengrep scan` on the snapshot, and returns normalized `[]SinkMatch`, parse/skip coverage records derived from the JSON output, and engine version metadata.
 * **`RuleEvaluator`**: Pure deterministic function mapping `[]ToolFact` + `[]SinkMatch` into static `[]Finding` (with `static_status` `proven` or `suspected`, `dynamic_status` `not_run`) and `[]VerificationHypothesis`.
 * **`ContainerRuntime`**: CLI-backed Rootless Podman driver exposing `Preflight(ctx) (RuntimeInfo, error)`, `CreateSession(ctx, SessionSpec) (Session, error)` (performs `create` + inspection assertions), `Session.Start(ctx) (StdioSession, error)`, and `ForceCleanup(ctx, runID)`.
-* Static extraction records missing or opaque low-level input schemas as `unresolved_input_schema`. Reconciliation compares parameter names only with a known static name set. Static and live POISON analysis includes resolved annotation titles. Low-level listing metadata retains the declaration location independently of dispatch ownership.
+* Static extraction records missing or opaque low-level input schemas as `unresolved_input_schema`. Reconciliation compares parameter names only with a known static name set. Static and live POISON analysis includes resolved tool titles and annotation titles. Low-level listing metadata retains the declaration location independently of dispatch ownership.
 * **`InventoryReconciler`**: Consumes static `[]ToolFact` and live `[]LiveTool`. Returns the merged inventory, runtime `[]Finding` (`origin: runtime`, `static_status: none`, `dynamic_status: confirmed`), POISON dynamic outcomes for static findings, and coverage records (`static_only_tools`, `runtime_only_tools`, `ambiguous_joins`).
 * **`Verifier`**: Consumes a `VerificationHypothesis`, a fresh bounded `StdioSession`, and a host-side `FixtureManager`; returns `VerificationOutcome` (`dynamic_status`, `dynamic_reason`, `[]EvidenceItem`, diagnostic error). Verifiers never create findings.
 * **`Reporter`**: Stateless formatter converting immutable `*ScanReport` to Terminal, Canonical JSON, SARIF 2.1.0, or Standalone HTML via a shared untrusted-text sanitizer.
@@ -217,7 +217,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 **Sessions:**
 * **Inventory session:** one container, handshake, full `tools/list`, teardown.
 * A malformed MCP content block yields a protocol violation. The verifiers screen outgoing tool names and synthesized arguments for the canary token and its encodings before issuing a call.
-* **Hypothesis sessions:** one fresh container and one fresh seeded `/workspace` per hypothesis. A tool with several hypotheses (e.g., CONTRACT + FS) gets separate sessions. The host releases each workspace after container removal. A teardown failure aborts verification and leaves remaining mounts for run-wide cleanup. A watchdog failure reported during close makes the observation inconclusive. Direct `app.tool(handler)` FS findings remain static-only. FS payloads for one eligible hypothesis may share that session.
+* **Hypothesis sessions:** one fresh container and one fresh seeded `/workspace` per hypothesis. A tool with several hypotheses (e.g., CONTRACT + FS) gets separate sessions. The host releases each workspace after container removal. A teardown failure aborts verification and leaves remaining mounts for run-wide cleanup. A watchdog failure reported during close makes the observation inconclusive. FS payloads for one eligible hypothesis may share that session.
 * Sessions run sequentially, with `--timeout` per session and `--verify-budget` starting at inventory collection after static analysis. Cleanup runs outside cancellation and budget deadlines. Remaining hypotheses become `skipped` with `budget_exhausted` when the global budget expires.
 
 **Argument synthesis (from the live `inputSchema`):**
@@ -265,7 +265,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
   * Registrations whose name cannot be resolved get `py:<path>:?<n>`, ordered among the unresolved registrations in that file.
   * Runtime-only tools get `live:<name>`.
 * **`fingerprint`:** SHA-256 over `rule_id \x00 repo-relative path \x00 tool name \x00 anchor` (NUL-separated). Runtime findings use the literal path `<runtime>`. Anchors are content-based and never include line or column numbers:
-  * `POISON` static: field path (`name` | `description` | `param:<p>.description` | `annotation:<k>`) + the rule's matched content (codepoint list or normalized matched phrase).
+  * `POISON` static: field path (`name` | `title` | `description` | `param:<p>.description` | `annotation:<k>`) + the rule's matched content (codepoint list or normalized matched phrase).
   * `POISON` runtime: `live:` + field path + SHA-256 of the normalized live field text.
   * `CONTRACT`: annotation key + sink category + normalized callee (e.g., `os.remove`) + ordinal among identical callees in the handler.
   * `FS`: tainted parameter name + normalized callee + ordinal.

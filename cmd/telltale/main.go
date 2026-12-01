@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/Timatoot/telltale/internal/config"
@@ -79,16 +80,17 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer sinkAnalyzer, ru
 
 func prepareVerify(cfg config.Config, analyzer sinkAnalyzer, runtime verify.Runtime, noColor bool) (_ auditOutput, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signals)
 	abort := make(chan struct{})
 	done := make(chan struct{})
-	defer close(done)
+	sigDone := make(chan struct{})
+	var interrupted atomic.Bool
 	go func() {
+		defer close(sigDone)
 		select {
 		case <-signals:
+			interrupted.Store(true)
 			cancel()
 		case <-done:
 			return
@@ -98,6 +100,23 @@ func prepareVerify(cfg config.Config, analyzer sinkAnalyzer, runtime verify.Runt
 			close(abort)
 		case <-done:
 		}
+	}()
+	defer func() {
+		signal.Stop(signals)
+		close(done)
+		<-sigDone
+		wasInterrupted := interrupted.Load()
+		if !wasInterrupted {
+			select {
+			case <-signals:
+				wasInterrupted = true
+			default:
+			}
+		}
+		if wasInterrupted && !errors.Is(err, context.Canceled) {
+			err = errors.Join(err, context.Canceled)
+		}
+		cancel()
 	}()
 	guard, err := startCleanupGuard(ctx)
 	if err != nil {

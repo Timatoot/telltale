@@ -314,7 +314,8 @@ func TestAnnotatedMetadataAndTitleVariants(t *testing.T) {
 	result := extract(t, map[string]string{
 		"a.py": server + `from typing import Annotated
 from pydantic import Field
-from mcp.types import ToolAnnotations
+from mcp.server import Server
+from mcp.types import Tool, ToolAnnotations
 
 class MyMarker:
     pass
@@ -330,14 +331,33 @@ def multi_meta(
 @app.tool(annotations=ToolAnnotations(title="Safe", **extra))
 def splat_title():
     pass
+
+@app.tool(title="Literal title", annotations=opaque_var)
+def opaque_ann_title():
+    pass
+
+@app.tool(title="Literal with splat", **opts)
+def literal_splat_title():
+    pass
+
+@app.tool(**opts)
+def all_splat_title():
+    pass
+
+low = Server("low")
+@low.list_tools()
+async def listing():
+    return [Tool(name="both", title="Top", annotations=ToolAnnotations(title="Ann"), inputSchema={})]
 `,
 	})
-	if len(result.ParseErrors) != 0 || len(result.Tools) != 2 {
+	if len(result.ParseErrors) != 0 || len(result.Tools) != 6 {
 		t.Fatalf("extract = %+v", result)
 	}
 	multi := result.Tools[0]
-	if multi.Annotations.Title == nil || *multi.Annotations.Title != "Direct title" || multi.TitleOpaque {
-		t.Fatalf("direct title = %+v, titleOpaque=%v", multi.Annotations, multi.TitleOpaque)
+	if multi.DeclaredTitle == nil || *multi.DeclaredTitle != "Direct title" || multi.TitleOpaque ||
+		multi.Annotations.Title != nil || multi.AnnotationTitleOpaque {
+		t.Fatalf("direct title = %q (opaque=%v), ann = %+v (opaque=%v)",
+			derefStr(multi.DeclaredTitle), multi.TitleOpaque, multi.Annotations, multi.AnnotationTitleOpaque)
 	}
 	if len(multi.Parameters) != 3 ||
 		multi.Parameters[0].Description == nil || *multi.Parameters[0].Description != "From field" || !multi.Parameters[0].DescriptionResolved ||
@@ -349,9 +369,37 @@ def splat_title():
 		t.Fatalf("missing unresolved Field(**opts) gap: %+v", result.UnresolvedDescriptions)
 	}
 	splat := result.Tools[1]
-	if splat.Annotations.Title != nil || !splat.TitleOpaque {
-		t.Fatalf("splat title should be opaque and nil: %+v, titleOpaque=%v", splat.Annotations, splat.TitleOpaque)
+	if splat.Annotations.Title != nil || !splat.AnnotationTitleOpaque || splat.TitleOpaque {
+		t.Fatalf("splat title should be annotation-opaque: %+v, titleOpaque=%v annOpaque=%v",
+			splat.Annotations, splat.TitleOpaque, splat.AnnotationTitleOpaque)
 	}
+	opaqueAnn := result.Tools[2]
+	if opaqueAnn.DeclaredTitle == nil || *opaqueAnn.DeclaredTitle != "Literal title" || opaqueAnn.TitleOpaque || !opaqueAnn.AnnotationTitleOpaque {
+		t.Fatalf("opaque_ann_title = %q (titleOpaque=%v annOpaque=%v)",
+			derefStr(opaqueAnn.DeclaredTitle), opaqueAnn.TitleOpaque, opaqueAnn.AnnotationTitleOpaque)
+	}
+	litSplat := result.Tools[3]
+	if litSplat.DeclaredTitle == nil || *litSplat.DeclaredTitle != "Literal with splat" || litSplat.TitleOpaque || !litSplat.AnnotationTitleOpaque {
+		t.Fatalf("literal_splat_title = %q (titleOpaque=%v annOpaque=%v)",
+			derefStr(litSplat.DeclaredTitle), litSplat.TitleOpaque, litSplat.AnnotationTitleOpaque)
+	}
+	allSplat := result.Tools[4]
+	if allSplat.DeclaredTitle != nil || !allSplat.TitleOpaque || !allSplat.AnnotationTitleOpaque {
+		t.Fatalf("all_splat_title = %+v (titleOpaque=%v annOpaque=%v)",
+			allSplat.DeclaredTitle, allSplat.TitleOpaque, allSplat.AnnotationTitleOpaque)
+	}
+	both := result.Tools[5]
+	if both.DeclaredTitle == nil || *both.DeclaredTitle != "Top" || both.TitleOpaque ||
+		both.Annotations.Title == nil || *both.Annotations.Title != "Ann" || both.AnnotationTitleOpaque {
+		t.Fatalf("both = %q/%v, ann=%v/%v", derefStr(both.DeclaredTitle), both.TitleOpaque, both.Annotations.Title, both.AnnotationTitleOpaque)
+	}
+}
+
+func derefStr(s *string) string {
+	if s == nil {
+		return "<nil>"
+	}
+	return *s
 }
 
 func slicesContainsGap(gaps []model.UnresolvedDescription, want model.UnresolvedDescription) bool {

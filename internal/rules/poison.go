@@ -100,6 +100,9 @@ func staticPoison(t model.ToolFact) []model.Finding {
 		}
 	}
 	field("name", t.Name)
+	if t.DeclaredTitle != nil {
+		field("title", *t.DeclaredTitle)
+	}
 	if t.Annotations.Title != nil {
 		field("annotation:title", *t.Annotations.Title)
 	}

@@ -604,3 +604,26 @@ func TestCallContentBlocks(t *testing.T) {
 		}
 	})
 }
+
+func TestListToolsDecodesTopLevelAndAnnotationTitle(t *testing.T) {
+	p := newPeer(t)
+	p.initialize(t)
+	type outcome struct {
+		tools []LiveTool
+		err   error
+	}
+	done := async(func() outcome {
+		tools, err := p.client.ListTools(t.Context())
+		return outcome{tools, err}
+	})
+	msg := p.read(t)
+	p.result(t, msg.ID, `{"tools":[{"name":"both","title":"Top Title","description":"Desc","inputSchema":{"type":"object"},"annotations":{"title":"Ann Title","readOnlyHint":true}}]}`)
+	got := receive(t, done)
+	if got.err != nil || len(got.tools) != 1 {
+		t.Fatalf("ListTools: %v %+v", got.err, got.tools)
+	}
+	tool := got.tools[0]
+	if tool.Title == nil || *tool.Title != "Top Title" || tool.Annotations.Title == nil || *tool.Annotations.Title != "Ann Title" {
+		t.Fatalf("decoded titles = top:%v ann:%v", tool.Title, tool.Annotations.Title)
+	}
+}

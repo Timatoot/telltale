@@ -152,6 +152,9 @@ func readLiveMetadata(peer mcpclient.LiveTool) (*liveMetadata, error) {
 			}},
 		fields: map[string]string{"name": peer.Name}, matches: make(map[string][]rules.TextMatch), unresolved: make(map[string]bool),
 	}
+	if peer.Title != nil {
+		m.fields["title"] = *peer.Title
+	}
 	if peer.Annotations.Title != nil {
 		m.fields["annotation:title"] = *peer.Annotations.Title
 	}
@@ -247,7 +250,8 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 		}
 	}
 	compare("description", t.DescriptionResolved, t.DeclaredDescription)
-	compare("annotation:title", !t.TitleOpaque, t.Annotations.Title)
+	compare("title", !t.TitleOpaque, t.DeclaredTitle)
+	compare("annotation:title", !t.AnnotationTitleOpaque, t.Annotations.Title)
 	liveNames := make(map[string]bool, len(m.fact.Parameters))
 	for _, p := range m.fact.Parameters {
 		liveNames[p.Name] = true

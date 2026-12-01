@@ -263,7 +263,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		}
 		f.handlers = append(f.handlers, handlerUse{len(f.tools), fn.node.ChildByFieldName("body").Id()})
 	}
-	tool.Annotations, tool.TitleOpaque = f.readHints(tool.ToolID, args, env)
+	tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(tool.ToolID, args, env)
 	f.tools = append(f.tools, tool)
 	return true
 }
@@ -329,9 +329,11 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 		desc := f.keyword(args, "description")
 		if desc == nil {
 			desc = keywordSplat(args)
+		} else if desc.Kind() == "none" {
+			desc = nil
 		}
 		tool.DeclaredDescription, tool.DescriptionResolved = f.description(tool.ToolID, "description", desc)
-		tool.Annotations, tool.TitleOpaque = f.readHints(tool.ToolID, args, env)
+		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(tool.ToolID, args, env)
 		schema := f.keyword(args, "inputSchema")
 		if schema == nil {
 			schema = keywordSplat(args)
@@ -346,20 +348,6 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 		f.tools = append(f.tools, tool)
 	}
 	return true
-}
-
-func (f *sourceFile) dictValue(dict *sitter.Node, key string) *sitter.Node {
-	if dict == nil || dict.Kind() != "dictionary" {
-		return nil
-	}
-	for pair := range children(dict) {
-		if pair.Kind() == "pair" {
-			if k := f.literal(pair.ChildByFieldName("key")); k != nil && *k == key {
-				return pair.ChildByFieldName("value")
-			}
-		}
-	}
-	return nil
 }
 
 // An opaque expression or dictionary expansion does not establish the set
@@ -398,11 +386,22 @@ func (f *sourceFile) schemaParameters(id string, schema *sitter.Node) ([]model.P
 	for _, key := range slices.Sorted(maps.Keys(props)) {
 		spec := props[key]
 		p := model.Parameter{Name: key}
-		if typ := f.literal(f.dictValue(spec, "type")); typ != nil {
-			p.DeclaredType = *typ
-		}
 		if spec.Kind() == "dictionary" {
-			p.Description, p.DescriptionResolved = f.description(id, "param:"+key+".description", f.dictValue(spec, "description"))
+			specFields, specComplete := f.literalKeys(spec)
+			if typ := f.literal(specFields["type"]); typ != nil {
+				p.DeclaredType = *typ
+			}
+			desc := specFields["description"]
+			switch {
+			case desc != nil && desc.Kind() == "none":
+				p.DescriptionResolved = true
+			case desc != nil:
+				p.Description, p.DescriptionResolved = f.description(id, "param:"+key+".description", desc)
+			case !specComplete:
+				f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: "param:" + key + ".description"})
+			default:
+				p.DescriptionResolved = true
+			}
 		} else {
 			f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: "param:" + key + ".description"})
 		}

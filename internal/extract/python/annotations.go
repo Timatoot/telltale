@@ -11,9 +11,7 @@ import (
 var hintKeys = [...]string{"readOnlyHint", "destructiveHint", "openWorldHint"}
 
 // A missing hint stays nil. An unevaluable hint also gets a coverage record.
-func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (model.Annotations, bool) {
-	var hints model.Annotations
-	var titleOpaque bool
+func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
 	values := [...]**bool{&hints.ReadOnlyHint, &hints.DestructiveHint, &hints.OpenWorldHint}
 	annotation := f.keyword(args, "annotations")
 	var nested *sitter.Node
@@ -23,7 +21,19 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (mo
 			nested = annotation.ChildByFieldName("arguments")
 		}
 	}
-	hasSplat := keywordSplat(args) != nil || keywordSplat(nested) != nil
+	outerSplat := keywordSplat(args) != nil
+	hasSplat := outerSplat || keywordSplat(nested) != nil
+
+	if outerTitle := f.keyword(args, "title"); outerTitle != nil {
+		if outerTitle.Kind() != "none" {
+			var ok bool
+			declaredTitle, ok = f.description(toolID, "title", outerTitle)
+			titleOpaque = !ok
+		}
+	} else if outerSplat {
+		titleOpaque = true
+	}
+
 	var dictTitle *sitter.Node
 	dictComplete := true
 	if annotation != nil && annotation.Kind() == "dictionary" {
@@ -31,27 +41,23 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (mo
 		dictTitle = fields["title"]
 		dictComplete = complete
 	}
-	opaque := hasSplat || (annotation != nil && annotation.Kind() != "none" && nested == nil)
 	switch {
 	case hasSplat || (annotation != nil && annotation.Kind() != "none" && nested == nil && annotation.Kind() != "dictionary"):
-		titleOpaque = true
+		annotationTitleOpaque = true
 	case dictTitle != nil && dictTitle.Kind() != "none":
 		var ok bool
 		hints.Title, ok = f.description(toolID, "annotation:title", dictTitle)
-		titleOpaque = !ok
+		annotationTitleOpaque = !ok
 	case !dictComplete:
-		titleOpaque = true
-	default:
-		title := f.keyword(args, "title")
-		if title == nil {
-			title = f.keyword(nested, "title")
-		}
-		if title != nil && title.Kind() != "none" {
+		annotationTitleOpaque = true
+	case nested != nil:
+		if title := f.keyword(nested, "title"); title != nil && title.Kind() != "none" {
 			var ok bool
 			hints.Title, ok = f.description(toolID, "annotation:title", title)
-			titleOpaque = !ok
+			annotationTitleOpaque = !ok
 		}
 	}
+	opaque := hasSplat || (annotation != nil && annotation.Kind() != "none" && nested == nil)
 	for i, key := range hintKeys {
 		value := f.keyword(args, key)
 		if value == nil {
@@ -70,7 +76,7 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (mo
 		}
 		f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: toolID, Field: "annotation:" + key})
 	}
-	return hints, titleOpaque
+	return hints, declaredTitle, titleOpaque, annotationTitleOpaque
 }
 
 func keywordSplat(args *sitter.Node) *sitter.Node {

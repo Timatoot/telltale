@@ -330,7 +330,7 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 		}
 		if !targetCloseError(closeErr) {
 			err = errors.Join(err, closeErr)
-		} else if result.Status != model.Confirmed && (result.Status == model.NotReproduced || errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace)) {
+		} else if result.Status != model.Confirmed && (errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace)) {
 			result = attachSessionEvidence(verificationFailure(ctx, closeErr), s)
 		}
 	}()

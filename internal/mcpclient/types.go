@@ -62,6 +62,7 @@ type ToolAnnotations struct {
 // LiveTool keeps the peer's schema intact for the inventory consumer.
 type LiveTool struct {
 	Name        string          `json:"name"`
+	Title       *string         `json:"title,omitempty"`
 	Description *string         `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
 	Annotations ToolAnnotations `json:"annotations"`
