@@ -63,8 +63,27 @@ def shared_prefix(name):
 
 
 def local_helper(path):
-    # ok: fs-read
+    # Registration may be in another module; handler attribution happens later.
+    # ruleid: fs-read
     return open(path)
+
+
+def local_notes_by_encoding(encoding):
+    # ok: fs-read
+    return open("notes.txt", encoding=encoding)
+
+
+def factory():
+    def nested(path):
+        # ok: fs-read
+        return open(path)
+    return nested
+
+
+class Reader:
+    def read(self, path):
+        # ok: fs-read
+        return open(path)
 
 
 def registered(path):

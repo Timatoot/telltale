@@ -1,0 +1,20 @@
+rules:
+  - id: fs-read
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Function input reaches a filesystem read.
+    metadata:
+      category: fs_read
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-inside: |
+              function $HANDLER(..., $PARAM, ...) { ... }
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import * as $FS from "node:fs";
+              ...
+          - pattern: $FS.readFileSync($PATH, ...)
+          - focus-metavariable: $PATH

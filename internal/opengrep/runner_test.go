@@ -2,6 +2,7 @@ package opengrep
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,8 +29,12 @@ fi
 [ "$1" = scan ]
 [ "$2" = --config ]
 [ "$3" = "$PWD/rules" ]
-[ -f "$3/fs_read.yaml" ]
-[ ! -e "$3/fs_read.py" ]
+[ -f "$3/python/fs_read.yaml" ]
+[ -f "$3/python/contract_exec_net.yaml" ]
+[ -f "$3/python/contract_fs_write.yaml" ]
+[ -f "$3/typescript/fs_read.yaml" ]
+[ ! -e "$3/python/fs_read.py" ]
+[ ! -e "$3/typescript/fs_read.ts" ]
 [ "${PWD%/*}" = "$RUN_DIR" ]
 [ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 30" ]
 [ "${11}" = "--project-root" ]
@@ -78,9 +83,12 @@ func fatal(t *testing.T, err error) {
 	}
 }
 
+const cleanScan = `[ -s "$target/selftest_fixture.py" ]
+[ -s "$target/selftest_fixture.ts" ]
+[ -s "$target/selftest_fixture.js" ]
+printf '{"results":[],"errors":[],"paths":{"scanned":["%s/selftest_fixture.js","selftest_fixture.py","%s/selftest_fixture.ts"]}}' "$target" "$target"`
+
 func TestPreflight(t *testing.T) {
-	const cleanScan = `[ -f "$target/selftest_fixture.py" ]
-printf '{"results":[],"errors":[],"paths":{"scanned":["%s/selftest_fixture.py"]}}' "$target"`
 	for _, tc := range []struct {
 		name, version, body string
 		success             bool
@@ -91,8 +99,13 @@ printf '{"results":[],"errors":[],"paths":{"scanned":["%s/selftest_fixture.py"]}
 		{"prerelease below minimum", "2.0.0-beta.1", cleanScan, false},
 		{"invalid semver", "2.00.1", cleanScan, false},
 		{"rejected flag", "2.0.0", "exit 2", false},
-		{"fixture skipped", "2.0.0", `echo '{"results":[],"errors":[],"paths":{"scanned":[]}}'`, false},
-		{"fixture diagnostic", "2.0.0", `echo '{"results":[],"errors":[{"type":"Timeout"}],"paths":{"scanned":["selftest_fixture.py"]}}'`, false},
+		{"all fixtures skipped", "2.0.0", `echo '{"results":[],"errors":[],"paths":{"scanned":[]}}'`, false},
+		{"python skipped", "2.0.0", `echo '{"results":[],"errors":[],"paths":{"scanned":["selftest_fixture.ts","selftest_fixture.js"]}}'`, false},
+		{"typescript skipped", "2.0.0", `echo '{"results":[],"errors":[],"paths":{"scanned":["selftest_fixture.py","selftest_fixture.js"]}}'`, false},
+		{"javascript skipped", "2.0.0", `echo '{"results":[],"errors":[],"paths":{"scanned":["selftest_fixture.py","selftest_fixture.ts"]}}'`, false},
+		{"fixture diagnostic", "2.0.0", strings.Replace(cleanScan, `"errors":[]`, `"errors":[{"type":"Timeout"}]`, 1), false},
+		{"reported path skip", "2.0.0", strings.Replace(cleanScan, `"scanned":`, `"skipped":[{"path":"selftest_fixture.ts"}],"scanned":`, 1), false},
+		{"reported rule skip", "2.0.0", strings.Replace(cleanScan, `"results":[]`, `"results":[],"skipped_rules":[{"rule_id":"rules.typescript.fs-read"}]`, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := analyzer(t)
@@ -149,6 +162,7 @@ func TestAnalysisFailures(t *testing.T) {
 		{"missing coverage", `echo '{"results":[],"errors":[]}'`, "paths.scanned"},
 		{"foreign path", `echo '{"results":[],"errors":[],"paths":{"scanned":["../read.py"]}}'`, "manifest"},
 		{"unexpected check_id", `echo '{"results":[{"check_id":"tmp.real.rules.fs-read","path":"read.py","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["read.py"]},"errors":[]}'`, "unexpected rule ID"},
+		{"unknown sink", `echo '{"results":[{"check_id":"rules.python.unknown","path":"read.py","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["read.py"]},"errors":[]}'`, "unexpected rule ID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := analyzer(t)
@@ -160,6 +174,27 @@ func TestAnalysisFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestCheckIDNormalization(t *testing.T) {
+	for _, prefix := range []string{"", "rules.", "rules.python.", "rules.typescript."} {
+		for _, id := range []string{"fs-write", "fs-delete", "fs-overwrite", "exec", "network", "fs-read"} {
+			checkID := prefix + id
+			t.Run(checkID, func(t *testing.T) {
+				const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
+				out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := out.result([]string{"source"}, func(path string) (string, bool) {
+					return path, path == "source"
+				})
+				if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != id {
+					t.Fatalf("parse %q: matches %+v, err %v", checkID, result.Matches, err)
+				}
+			})
+		}
 	}
 }
 
@@ -210,7 +245,7 @@ func TestSymlinkedRunDir(t *testing.T) {
 		}
 	})
 	fake(t, `if [ "$target" = "$PWD/fixture" ]; then
-    printf '{"results":[],"errors":[],"paths":{"scanned":["%s/selftest_fixture.py"]}}' "$target"
+    `+cleanScan+`
     exit 0
 fi
 printf '{"results":[{"check_id":"rules.fs-read","path":"%s/read.py","start":{"line":14,"col":10},"end":{"line":14,"col":14}}],"paths":{"scanned":["read.py","benign.py"]},"errors":[]}' "$target"`)

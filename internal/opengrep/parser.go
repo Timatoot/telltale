@@ -89,7 +89,11 @@ type scanOutput struct {
 		Path string
 		Type json.RawMessage
 	}]
-	Paths struct{ Scanned records[string] }
+	Paths struct {
+		Scanned records[string]
+		Skipped records[struct{}]
+	}
+	SkippedRules records[struct{}] `json:"skipped_rules"`
 }
 
 // errorKind extracts the diagnostic class. Opengrep encodes it either as a
@@ -118,14 +122,18 @@ var knownRuleIDs = map[string]bool{
 	"fs-read":      true,
 }
 
-func parseScan(data []byte, files []string, repoRel func(string) (string, bool)) (Result, error) {
+func decodeScan(data []byte) (scanOutput, error) {
 	var out scanOutput
 	if err := json.Unmarshal(data, &out); err != nil {
-		return Result{}, fmt.Errorf("decode scan output: %w", err)
+		return scanOutput{}, fmt.Errorf("decode scan output: %w", err)
 	}
 	if out.Results == nil || out.Errors == nil || out.Paths.Scanned == nil {
-		return Result{}, errors.New("missing results, errors or paths.scanned array")
+		return scanOutput{}, errors.New("missing results, errors or paths.scanned array")
 	}
+	return out, nil
+}
+
+func (out *scanOutput) result(files []string, repoRel func(string) (string, bool)) (Result, error) {
 	var result Result
 	seen := make(map[string]bool, len(files))
 	for _, path := range out.Paths.Scanned {
@@ -150,7 +158,13 @@ func parseScan(data []byte, files []string, repoRel func(string) (string, bool))
 		if !ok {
 			return Result{}, errors.New("match outside target manifest")
 		}
-		id := strings.TrimPrefix(hit.CheckID, "rules.")
+		id := hit.CheckID
+		for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
+			if suffix, ok := strings.CutPrefix(id, prefix); ok {
+				id = suffix
+				break
+			}
+		}
 		if !knownRuleIDs[id] {
 			return Result{}, fmt.Errorf("unexpected rule ID %q", hit.CheckID)
 		}

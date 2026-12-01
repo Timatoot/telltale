@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -17,8 +18,6 @@ import (
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/report"
 )
-
-const fixture = "selftest_fixture.py"
 
 // SinkAnalyzer stages its assets under RunDir. Verify callers supply the
 // same private run directory used for ingest. An empty RunDir uses TMPDIR.
@@ -59,25 +58,35 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 	if err := os.Mkdir(target, 0o700); err != nil {
 		return "", err
 	}
-	contents, err := assets.ReadFile(fixture)
+	fixtures := []string{"selftest_fixture.py", "selftest_fixture.ts", "selftest_fixture.js"}
+	for _, name := range fixtures {
+		contents, err := assets.ReadFile(name)
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(target, name), contents, 0o600); err != nil {
+			return "", err
+		}
+	}
+	out, err := scan(ctx, stage, target, false)
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(target, fixture), contents, 0o600); err != nil {
-		return "", err
+	if len(out.Paths.Skipped) != 0 || len(out.SkippedRules) != 0 {
+		return "", errors.New("preflight scan reported skipped paths or rules")
 	}
-	data, err = scan(ctx, stage, target, false)
-	if err != nil {
-		return "", err
-	}
-	result, err := parseScan(data, []string{fixture}, func(path string) (string, bool) {
-		return fixture, path == fixture || path == filepath.Join(target, fixture)
+	result, err := out.result(fixtures, func(path string) (string, bool) {
+		name := strings.TrimPrefix(path, target+string(filepath.Separator))
+		return name, slices.Contains(fixtures, name)
 	})
 	if err != nil {
 		return "", err
 	}
-	if len(result.FilesSkipped) != 0 || len(result.ParseErrors) != 0 {
-		return "", errors.New("preflight fixture scan incomplete")
+	if len(result.FilesSkipped) != 0 {
+		return "", fmt.Errorf("preflight skipped %s", result.FilesSkipped[0].Path)
+	}
+	if len(result.ParseErrors) != 0 {
+		return "", errors.New("preflight fixture scan reported an engine error")
 	}
 	return version, nil
 }
@@ -88,11 +97,11 @@ func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_
 		return Result{}, &FatalError{err}
 	}
 	defer finishStage(stage, &err)
-	data, err := scan(ctx, stage, snapshot.Dir(), true)
+	out, err := scan(ctx, stage, snapshot.Dir(), true)
 	if err != nil {
 		return Result{}, err
 	}
-	return parseScan(data, snapshot.Files, snapshot.RepoRelPath)
+	return out.result(snapshot.Files, snapshot.RepoRelPath)
 }
 
 func finishStage(stage string, err *error) {
@@ -128,10 +137,14 @@ func (a SinkAnalyzer) stage() (string, error) {
 	return stage, nil
 }
 
-func scan(ctx context.Context, stage, target string, partial bool) ([]byte, error) {
-	return command(ctx, stage, 64<<20, partial, "scan", "--config", filepath.Join(stage, "rules"),
+func scan(ctx context.Context, stage, target string, partial bool) (scanOutput, error) {
+	data, err := command(ctx, stage, 64<<20, partial, "scan", "--config", filepath.Join(stage, "rules"),
 		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "30",
 		"--project-root", target, target)
+	if err != nil {
+		return scanOutput{}, err
+	}
+	return decodeScan(data)
 }
 
 func command(ctx context.Context, stage string, limit int, partial bool, args ...string) ([]byte, error) {

@@ -7,6 +7,21 @@ rules:
       category: fs_read
     mode: taint
     pattern-sources:
+      # Module-level handlers can be registered by an importing module.
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - pattern-not-inside: |
+              def $OUTER(...):
+                  ...
+                  def $HANDLER(...):
+                      ...
+                  ...
+          - pattern-not-inside: |
+              class $CLASS(...):
+                  ...
+          - focus-metavariable: $PARAM
       - patterns:
           - pattern-either:
               - pattern-inside: |
