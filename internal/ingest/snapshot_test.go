@@ -52,6 +52,126 @@ func snapshot(t *testing.T, repo *os.Root) *Snapshot {
 	return s
 }
 
+func snapshotWithOptions(t *testing.T, repo *os.Root, opts Options) *Snapshot {
+	t.Helper()
+	opts.TempParent = t.TempDir()
+	s, err := CreateSnapshotWithOptions(t.Context(), repo.Name(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return s
+}
+
+func TestSnapshotCandidateLanguages(t *testing.T) {
+	repo := tempRoot(t)
+	byLanguage := map[string][]string{
+		model.LangPython:     {"pkg/server.py"},
+		model.LangTypeScript: {"pkg/a.cts", "pkg/a.mts", "pkg/a.ts", "pkg/a.tsx"},
+		model.LangJavaScript: {"pkg/a.cjs", "pkg/a.jsx", "pkg/a.mjs", "pkg/server.min.js"},
+	}
+	var want []string
+	for lang, paths := range byLanguage {
+		for _, path := range paths {
+			if got, ok := LanguageForPath(path); !ok || got != lang {
+				t.Fatalf("LanguageForPath(%q) = %q, %v; want %q", path, got, ok, lang)
+			}
+			write(t, repo, path, []byte(path))
+			want = append(want, path)
+		}
+	}
+	for _, path := range []string{"a.d.ts", "pkg/a.d.mts", "a.d.cts", "pkg/.gitignore", ".semgrepignore", "tsconfig.json", "package.json"} {
+		if lang, ok := LanguageForPath(path); ok || lang != "" {
+			t.Fatalf("unexpected candidate %q (%q)", path, lang)
+		}
+		write(t, repo, path, []byte("*"))
+	}
+	for _, dir := range []string{".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache"} {
+		write(t, repo, "pkg/"+dir+"/ignored.ts", nil)
+		if err := repo.Symlink("ignored.ts", "pkg/"+dir+"/link"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(want)
+	s := snapshotWithOptions(t, repo, Options{})
+	if !slices.Equal(s.Files, want) || !slices.Equal(s.Languages, []string{"javascript", "python", "typescript"}) || len(s.FilesSkipped) != 0 {
+		t.Fatalf("languages %v, files %v, skips %v", s.Languages, s.Files, s.FilesSkipped)
+	}
+	for _, path := range want {
+		got, err := s.Root().ReadFile(path)
+		if err != nil || string(got) != path {
+			t.Fatalf("snapshot copy %q = %q, %v", path, got, err)
+		}
+	}
+}
+
+func TestDeferredBuildDirectories(t *testing.T) {
+	repo := tempRoot(t)
+	files := []string{
+		"dist/root.js", "packages/a/build/a.cjs", "packages/a/dist/a.js", "packages/a/out/a.mjs", "packages/a/src/a.ts",
+		"packages/b/dist/b.js", "packages/c/dist/c.js", "packages/c/nested/out/c.js",
+	}
+	for _, path := range files {
+		write(t, repo, path, nil)
+	}
+	for _, tc := range []struct {
+		name string
+		opts Options
+		want []string
+	}{
+		{"default", Options{}, []string{"packages/a/src/a.ts", "packages/b/dist/b.js", "packages/c/dist/c.js", "packages/c/nested/out/c.js"}},
+		{"include build", Options{IncludeBuild: true}, files},
+		{"selected source", Options{Languages: []string{model.LangTypeScript}}, []string{"packages/a/src/a.ts"}},
+		{"compiled only", Options{Languages: []string{model.LangJavaScript}}, []string{
+			"dist/root.js", "packages/a/build/a.cjs", "packages/a/dist/a.js", "packages/a/out/a.mjs",
+			"packages/b/dist/b.js", "packages/c/dist/c.js", "packages/c/nested/out/c.js",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := snapshotWithOptions(t, repo, tc.opts)
+			if !slices.Equal(s.Files, tc.want) || len(s.FilesSkipped) != 0 {
+				t.Fatalf("files %v, want %v; skips %v", s.Files, tc.want, s.FilesSkipped)
+			}
+		})
+	}
+}
+
+func TestBuildDirectorySpecialEntries(t *testing.T) {
+	repo := tempRoot(t)
+	write(t, repo, "src/index.ts", nil)
+	if err := repo.Symlink("src", "dist"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(repo.Name(), "out"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []model.SkippedFile{{Path: "dist", Reason: model.Symlink}, {Path: "out", Reason: model.NonRegular}}
+	for _, include := range []bool{false, true} {
+		s := snapshotWithOptions(t, repo, Options{IncludeBuild: include})
+		if !slices.Equal(s.FilesSkipped, want) || !slices.Equal(s.Files, []string{"src/index.ts"}) {
+			t.Fatalf("include build %v: files %v, skips %v", include, s.Files, s.FilesSkipped)
+		}
+	}
+}
+
+func TestDeferredBuildAfterOversizedSource(t *testing.T) {
+	repo := tempRoot(t)
+	write(t, repo, "src/index.ts", make([]byte, maxFileBytes+1))
+	write(t, repo, "dist/index.js", nil)
+	if err := repo.Link("src/index.ts", "dist/large.js"); err != nil {
+		t.Fatal(err)
+	}
+	s := snapshotWithOptions(t, repo, Options{})
+	want := []model.SkippedFile{{Path: "dist/large.js", Reason: model.SizeCap}, {Path: "src/index.ts", Reason: model.SizeCap}}
+	if !slices.Equal(s.Files, []string{"dist/index.js"}) || !slices.Equal(s.Languages, []string{"javascript"}) || !slices.Equal(s.FilesSkipped, want) {
+		t.Fatalf("languages %v, files %v, skips %v", s.Languages, s.Files, s.FilesSkipped)
+	}
+}
+
 func TestSnapshotContentsAndClose(t *testing.T) {
 	repo := tempRoot(t)
 	files := map[string][]byte{

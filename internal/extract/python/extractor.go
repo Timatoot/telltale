@@ -58,6 +58,9 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
+		if lang, _ := ingest.LanguageForPath(path); lang != model.LangPython {
+			continue
+		}
 		data, err := snap.Root().ReadFile(path)
 		if err != nil {
 			return Result{}, fmt.Errorf("read snapshot %q: %w", path, err)

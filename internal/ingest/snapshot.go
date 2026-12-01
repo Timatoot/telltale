@@ -1,4 +1,4 @@
-// Package ingest copies untrusted Python source into a private per-run directory.
+// Package ingest copies untrusted source files into a private per-run directory.
 package ingest
 
 import (
@@ -31,9 +31,35 @@ const (
 	oPath = 0x200000
 )
 
+type Options struct {
+	Languages    []string // canonical language names; an empty selection includes all languages
+	IncludeBuild bool
+	TempParent   string
+}
+
+// LanguageForPath classifies candidate source files by their repo-relative path.
+func LanguageForPath(rel string) (string, bool) {
+	switch ext := filepath.Ext(rel); ext {
+	case ".py":
+		return model.LangPython, true
+	case ".ts", ".mts", ".cts":
+		if strings.HasSuffix(rel, ".d"+ext) {
+			return "", false
+		}
+		return model.LangTypeScript, true
+	case ".tsx":
+		return model.LangTypeScript, true
+	case ".js", ".jsx", ".mjs", ".cjs":
+		return model.LangJavaScript, true
+	default:
+		return "", false
+	}
+}
+
 type Snapshot struct {
 	root         *os.Root
 	Files        []string // sorted repo-relative POSIX paths
+	Languages    []string // sorted canonical languages of copied files
 	FilesSkipped []model.SkippedFile
 	closeOnce    sync.Once
 	closeErr     error
@@ -72,9 +98,14 @@ func (s *Snapshot) Close() error {
 	return s.closeErr
 }
 
-// CreateSnapshot uses the system temp directory if tempParent is empty.
+// CreateSnapshot includes all supported languages and uses the system temp directory if tempParent is empty.
 // Otherwise the caller owns tempParent, and Close removes only its fresh child.
-func CreateSnapshot(ctx context.Context, repoPath, tempParent string) (_ *Snapshot, err error) {
+func CreateSnapshot(ctx context.Context, repoPath, tempParent string) (*Snapshot, error) {
+	return CreateSnapshotWithOptions(ctx, repoPath, Options{TempParent: tempParent})
+}
+
+// CreateSnapshotWithOptions copies selected sources under opts.TempParent (default: system temp).
+func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Options) (_ *Snapshot, err error) {
 	ctx, cancel := context.WithTimeout(ctx, walkTimeout)
 	defer cancel()
 
@@ -97,6 +128,7 @@ func CreateSnapshot(ctx context.Context, repoPath, tempParent string) (_ *Snapsh
 	}
 	defer func() { _ = repo.Close() }()
 
+	tempParent := opts.TempParent
 	if tempParent == "" {
 		tempParent = os.TempDir()
 	}
@@ -134,11 +166,12 @@ func CreateSnapshot(ctx context.Context, repoPath, tempParent string) (_ *Snapsh
 		return nil, fmt.Errorf("identify snapshot directory: %w", err)
 	}
 	s := &Snapshot{root: root}
-	w := walker{snap: s, ownDir: ownDir}
+	w := walker{snap: s, ownDir: ownDir, opts: opts}
 	if err := w.walk(ctx, repo, "", 0); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
 	}
 	slices.Sort(s.Files)
+	slices.Sort(s.Languages)
 	slices.SortFunc(s.FilesSkipped, func(a, b model.SkippedFile) int { return cmp.Compare(a.Path, b.Path) })
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
@@ -149,7 +182,9 @@ func CreateSnapshot(ctx context.Context, repoPath, tempParent string) (_ *Snapsh
 type walker struct {
 	snap                *Snapshot
 	ownDir              fs.FileInfo
+	opts                Options
 	entries, candidates int
+	copiedSources       int // excludes completed deferred build subtrees
 	total               int64
 }
 
@@ -190,17 +225,11 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		}
 	}
 	slices.Sort(names)
-	for _, name := range names {
+	visit := func(info fs.FileInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if name == ".git" || name == ".gitignore" || name == ".semgrepignore" {
-			continue
-		}
-		info, err := root.Lstat(name)
-		if err != nil {
-			return fmt.Errorf("classify %q: %w", filepath.Join(prefix, name), err)
-		}
+		name := info.Name()
 		if dir == nil {
 			dir, err = root.Open(".")
 			if err != nil {
@@ -219,14 +248,51 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 			dir = nil
 			err = w.walk(ctx, child, rel, depth+1)
 			_ = child.Close()
-			if err != nil {
-				return err
-			}
-			continue
+			return err
 		}
 		if reason != "" {
 			w.snap.FilesSkipped = append(w.snap.FilesSkipped, model.SkippedFile{Path: rel, Reason: reason})
 		}
+		return nil
+	}
+
+	start := w.copiedSources
+	var builds []fs.FileInfo
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if name == ".git" || name == ".gitignore" || name == ".semgrepignore" {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			return fmt.Errorf("classify %q: %w", filepath.Join(prefix, name), err)
+		}
+		if info.IsDir() {
+			switch name {
+			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache":
+				continue
+			case "dist", "build", "out":
+				if !w.opts.IncludeBuild {
+					builds = append(builds, info)
+					continue
+				}
+			}
+		}
+		if err := visit(info); err != nil {
+			return err
+		}
+	}
+	if w.copiedSources == start {
+		for _, info := range builds {
+			if err := visit(info); err != nil {
+				return err
+			}
+		}
+		// A compiled-only child must not shadow an ancestor's build output.
+		// File, byte and traversal budgets still include everything visited.
+		w.copiedSources = start
 	}
 	return nil
 }
@@ -251,7 +317,8 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 			return nil, "", nil // TMPDIR or the caller's temp parent can be under the repository.
 		}
 	} else {
-		if !strings.HasSuffix(name, ".py") {
+		lang, ok := LanguageForPath(name)
+		if !ok || (len(w.opts.Languages) > 0 && !slices.Contains(w.opts.Languages, lang)) {
 			return nil, "", nil
 		}
 		w.candidates++
@@ -334,5 +401,9 @@ func (w *walker) copyFile(file io.Reader, rel string) (model.SkipReason, error) 
 		return "", fmt.Errorf("write snapshot file: %w", err)
 	}
 	w.snap.Files = append(w.snap.Files, rel)
+	w.copiedSources++
+	if lang, ok := LanguageForPath(rel); ok && !slices.Contains(w.snap.Languages, lang) {
+		w.snap.Languages = append(w.snap.Languages, lang)
+	}
 	return "", nil
 }

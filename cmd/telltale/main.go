@@ -166,7 +166,9 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 	if orchestrator != nil {
 		parent = orchestrator.RunDir
 	}
-	snap, err := ingest.CreateSnapshot(ctx, cfg.RepoPath, parent)
+	snap, err := ingest.CreateSnapshotWithOptions(ctx, cfg.RepoPath, ingest.Options{
+		Languages: cfg.Languages, IncludeBuild: cfg.IncludeBuild, TempParent: parent,
+	})
 	if err != nil {
 		return auditOutput{}, err
 	}
@@ -181,7 +183,7 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 	}
 	eval := rules.Evaluate(result.Tools, result.Matches, cfg.Verify)
 	scan := model.ScanReport{
-		Target:        model.Target{RepoName: repoName, Mode: "static"},
+		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
 		SchemaVersion: model.SchemaVersion,
 		Tool:          model.Tool{Name: "telltale", Version: "dev", RuntimeBackend: "none", OpengrepVersion: version},
 		Inventory:     eval.Inventory, Findings: eval.Findings,
@@ -192,10 +194,6 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 			UnresolvedRegistrations: result.UnresolvedRegistrations,
 			AnalysisLimits:          model.AnalysisLimits{CrossFileHelperCalls: result.CrossFileHelperCalls},
 		},
-	}
-	// The current snapshot contains only Python source files.
-	if len(snap.Files) > 0 {
-		scan.Target.Languages = []string{model.LangPython}
 	}
 	token := ""
 	if orchestrator != nil {

@@ -319,6 +319,63 @@ func TestRunIngestCoverageAndCleanup(t *testing.T) {
 	}
 }
 
+func TestRunMultiLanguageIngest(t *testing.T) {
+	repo := t.TempDir()
+	for path, source := range map[string]string{
+		"src/index.ts":              "export const answer: number = 42;",
+		"dist/index.js":             "export const answer = 42;",
+		"server.min.js":             "const answer=42;",
+		"helper.py":                 "answer = 42",
+		"src/api.d.ts":              "export declare const answer: number;",
+		"node_modules/pkg/index.js": "ignored",
+		".venv/lib/helper.py":       "ignored",
+		"__pycache__/other.py":      "ignored",
+	} {
+		path = filepath.Join(repo, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name             string
+		flags, languages []string
+		files            int
+	}{
+		{"default", nil, []string{"javascript", "python", "typescript"}, 3},
+		{"include build", []string{"--include-build"}, []string{"javascript", "python", "typescript"}, 4},
+		{"TypeScript only", []string{"--lang", "ts"}, []string{"typescript"}, 1},
+		{"JavaScript only", []string{"--lang", "js"}, []string{"javascript"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = out.Close() }()
+			args := append([]string{"audit", repo, "--strict", "--json", filepath.Join(out.Name(), "report.json")}, tc.flags...)
+			var stdout, stderr bytes.Buffer
+			if code := runFixture(args, &stdout, &stderr); code != exitPass {
+				t.Fatalf("exit %d, stdout %s, stderr %s", code, &stdout, &stderr)
+			}
+			raw, err := out.ReadFile("report.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var scan model.ScanReport
+			if err := json.Unmarshal(raw, &scan); err != nil {
+				t.Fatal(err)
+			}
+			if !scan.Summary.CoverageComplete || len(scan.Coverage.FilesSkipped) != 0 || scan.Coverage.FilesScanned != tc.files ||
+				!slices.Equal(scan.Target.Languages, tc.languages) {
+				t.Fatalf("unexpected ingest coverage: %s", raw)
+			}
+		})
+	}
+}
+
 func TestRunTraversalLimitExitsTwoBeforeReport(t *testing.T) {
 	repo, scratch, out := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("TMPDIR", scratch)
