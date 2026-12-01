@@ -1,0 +1,112 @@
+rules:
+  - id: exec
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Operation may execute code or start a process.
+    metadata:
+      category: exec
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $NS = require("$MOD");
+                          ...
+                  - pattern: $NS.$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { $METHOD as $FN } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { $METHOD: $FN } = require("$MOD");
+                          ...
+                  - pattern: $FN(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { $METHOD } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { $METHOD } = require("$MOD");
+                          ...
+                  - pattern: $METHOD(...)
+              - pattern: require("$MOD").$METHOD(...)
+          - metavariable-comparison:
+              metavariable: $METHOD
+              comparison: >-
+                (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:(?:exec|execFile|spawn)(?:Sync)?|fork)$", str($METHOD)))
+                or (re.match("^(?:node:)?vm$", str($MOD)) and re.match("^runIn(?:ThisContext|NewContext|Context)$", str($METHOD)))
+  - id: network
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Operation may initiate a network connection.
+    metadata:
+      category: network
+    pattern-either:
+      - pattern: fetch(...)
+      - pattern: new WebSocket(...)
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $NS = require("$MOD");
+                          ...
+                  - pattern: $NS.$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { $METHOD as $FN } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { $METHOD: $FN } = require("$MOD");
+                          ...
+                  - pattern: $FN(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { $METHOD } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { $METHOD } = require("$MOD");
+                          ...
+                  - pattern: $METHOD(...)
+              - pattern: require("$MOD").$METHOD(...)
+          - metavariable-comparison:
+              metavariable: $METHOD
+              comparison: >-
+                (re.match("^(?:node:)?https?$", str($MOD)) and re.match("^(?:request|get)$", str($METHOD)))
+                or (re.match("^(?:node:)?(?:net|tls)$", str($MOD)) and re.match("^(?:connect|createConnection)$", str($METHOD)))
+                or (re.match("^undici$", str($MOD)) and re.match("^(?:fetch|request|stream|pipeline|connect|upgrade)$", str($METHOD)))
+                or (re.match("^(?:axios|got)$", str($MOD)) and re.match("^(?:request|get|post|put|patch|head|delete)$", str($METHOD)))
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import $CLIENT from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $CLIENT = require("$MOD");
+                          ...
+                  - pattern: $CLIENT(...)
+              - pattern: require("$MOD")(...)
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:axios|got|node-fetch)$

@@ -35,11 +35,11 @@ func TestOpengrepIntegration(t *testing.T) {
 	// Keep the hostile ignore file in the original fixture. If it disappears
 	// this test would stop exercising the snapshot boundary.
 	ignore, err := os.ReadFile("../../testdata/fixtures/opengrep/.semgrepignore")
-	if err != nil || string(ignore) != "read.py\n" {
+	if err != nil || string(ignore) != "read.py\nts_nosem.ts\n" {
 		t.Fatalf("fixture ignore file: %q, %v", ignore, err)
 	}
 	s := snapshot(t, a)
-	if !slices.Equal(s.Files, []string{"benign.py", "read.py"}) {
+	if !slices.Equal(s.Files, []string{"benign.py", "read.py", "ts_nosem.ts"}) {
 		t.Fatalf("unexpected snapshot manifest: %v", s.Files)
 	}
 	snapshotIgnore, err := s.Root().ReadFile(".semgrepignore")
@@ -50,6 +50,10 @@ func TestOpengrepIntegration(t *testing.T) {
 	if err != nil || !bytes.Contains(source, []byte("open(path) as source:  # nosemgrep")) {
 		t.Fatalf("missing inline suppression on fixture read: %v", err)
 	}
+	tsSource, err := s.Root().ReadFile("ts_nosem.ts")
+	if err != nil || !bytes.Contains(tsSource, []byte("disk.readFileSync(args.path); // nosemgrep")) {
+		t.Fatalf("missing inline suppression on TypeScript read: %v", err)
+	}
 	result, err := a.Analyze(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
@@ -57,15 +61,27 @@ func TestOpengrepIntegration(t *testing.T) {
 	if len(result.ParseErrors) != 0 || len(result.FilesSkipped) != 0 {
 		t.Fatalf("incomplete scan: errors %v, skipped %v", result.ParseErrors, result.FilesSkipped)
 	}
-	var ids []string
+	sources := map[string][]byte{"read.py": source, "ts_nosem.ts": tsSource}
+	ids := make(map[string][]string)
 	for _, match := range result.Matches {
-		if match.Span.Path != "read.py" {
+		src, ok := sources[match.Span.Path]
+		if !ok {
 			t.Fatalf("unexpected match in benign fixture: %+v", match)
 		}
-		ids = append(ids, match.RuleID)
+		if match.RuleID == "fs-read" {
+			lines := bytes.Split(src, []byte("\n"))
+			line := match.Span.StartLine
+			if line < 1 || line > len(lines) || !bytes.Contains(lines[line-1], []byte("nosemgrep")) {
+				t.Fatalf("fs-read did not point to the inline suppression: %+v", match)
+			}
+		}
+		ids[match.Span.Path] = append(ids[match.Span.Path], match.RuleID)
 	}
-	if want := []string{"fs-read", "fs-write", "fs-overwrite", "fs-delete", "exec", "network"}; !slices.Equal(ids, want) {
-		t.Fatalf("matched rules in source order: %v, want %v", ids, want)
+	want := []string{"fs-read", "fs-write", "fs-overwrite", "fs-delete", "exec", "network"}
+	for _, path := range []string{"read.py", "ts_nosem.ts"} {
+		if !slices.Equal(ids[path], want) {
+			t.Fatalf("%s matched rules in source order: %v, want %v", path, ids[path], want)
+		}
 	}
 
 	t.Run("symlinked RunDir", func(t *testing.T) {
@@ -100,12 +116,8 @@ func TestOpengrepIntegration(t *testing.T) {
 		if len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
 			t.Fatalf("incomplete scan: errors %v, skipped %v", res.ParseErrors, res.FilesSkipped)
 		}
-		var symIDs []string
-		for _, m := range res.Matches {
-			symIDs = append(symIDs, m.RuleID)
-		}
-		if !slices.Equal(symIDs, ids) {
-			t.Fatalf("matched rules under symlinked RunDir: %v, want %v", symIDs, ids)
+		if !slices.Equal(res.Matches, result.Matches) {
+			t.Fatalf("matches under symlinked RunDir: %+v, want %+v", res.Matches, result.Matches)
 		}
 	})
 
@@ -114,7 +126,7 @@ func TestOpengrepIntegration(t *testing.T) {
 		if err := os.CopyFS(repo, os.DirFS("../../testdata/fixtures/opengrep")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.py\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.py\n*.ts\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		ga := analyzer(t)
@@ -140,12 +152,8 @@ func TestOpengrepIntegration(t *testing.T) {
 		if len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
 			t.Fatalf("incomplete scan with .gitignore: errors %v, skipped %v", res.ParseErrors, res.FilesSkipped)
 		}
-		var gitIDs []string
-		for _, m := range res.Matches {
-			gitIDs = append(gitIDs, m.RuleID)
-		}
-		if !slices.Equal(gitIDs, ids) {
-			t.Fatalf("matched rules with .gitignore: %v, want %v", gitIDs, ids)
+		if !slices.Equal(res.Matches, result.Matches) {
+			t.Fatalf("matches with .gitignore: %+v, want %+v", res.Matches, result.Matches)
 		}
 	})
 }

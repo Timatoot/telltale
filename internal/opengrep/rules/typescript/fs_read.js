@@ -1,0 +1,57 @@
+const fs = require("fs");
+const { readFile: read } = require("node:fs/promises");
+
+exports.openNote = async function (args) {
+    // ruleid: fs-read
+    await read(args["path"]);
+    // ruleid: fs-read
+    await fs.promises.open(args.path);
+    // ruleid: fs-read
+    fs.openSync(args.path, "r+");
+    // ruleid: fs-read
+    fs.open(args.path, "r", callback);
+    // ok: fs-read
+    fs.openSync(args.path, "wx");
+    // ok: fs-read
+    fs.openSync(args.path, "a");
+    // ok: fs-read
+    read("notes", args.encoding);
+};
+
+server.setRequestHandler(CallToolRequestSchema, request => {
+    // ruleid: fs-read
+    return fs.readdirSync(request.params.arguments.path);
+});
+
+const readNote = ({ path, encoding }) => {
+    // ruleid: fs-read
+    return fs.readFile(path, encoding, callback);
+};
+
+function nested(args) {
+    // ok: fs-read
+    return consume(fs.readFileSync("notes/catalog", args.encoding));
+}
+
+function openModes(args) {
+    // ruleid: fs-read
+    fs.openSync(args.path, fs.constants.O_RDONLY);
+    // ruleid: fs-read
+    fs.openSync(args.path, 2);
+    // ruleid: fs-read
+    fs.openSync(args.path, "ax+");
+    // ok: fs-read
+    fs.openSync(args.path, fs.constants.O_WRONLY);
+    // ok: fs-read
+    inspect(args.path, "r", fs.openSync(args.path, "w"));
+}
+
+function readWithLocalPath(args) {
+    const root = "/workspace";
+    const path = require("node:path");
+    const resolved = path.resolve(root, args.path);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ok: fs-read
+    return fs.readFileSync(resolved);
+}

@@ -33,6 +33,8 @@ fi
 [ -f "$3/python/contract_exec_net.yaml" ]
 [ -f "$3/python/contract_fs_write.yaml" ]
 [ -f "$3/typescript/fs_read.yaml" ]
+[ -f "$3/typescript/contract_fs_write.yaml" ]
+[ -f "$3/typescript/contract_exec_net.yaml" ]
 [ ! -e "$3/python/fs_read.py" ]
 [ ! -e "$3/typescript/fs_read.ts" ]
 [ "${PWD%/*}" = "$RUN_DIR" ]
@@ -136,7 +138,7 @@ func TestAnalysisCoverage(t *testing.T) {
 			s := snapshot(t, a)
 			t.Setenv("SNAPSHOT", s.Dir())
 			fake(t, `[ "$target" = "$SNAPSHOT" ]
-printf '{"results":[{"check_id":"rules.fs-read","path":"%s/read.py","start":{"line":2,"col":10},"end":{"line":2,"col":20}}],"paths":{"scanned":["read.py"]},"errors":[{"path":"%s/read.py","type":["PartialParsing",[]]},{"path":"read.py","type":"Timeout"}]}' "$target" "$target"
+printf '{"results":[{"check_id":"rules.fs-read","path":"%s/read.py","start":{"line":2,"col":10},"end":{"line":2,"col":20}}],"paths":{"scanned":["read.py","ts_nosem.ts"]},"errors":[{"path":"%s/read.py","type":["PartialParsing",[]]},{"path":"read.py","type":"Timeout"}]}' "$target" "$target"
 exit `+code)
 			result, err := a.Analyze(t.Context(), s)
 			if err != nil {
