@@ -55,3 +55,17 @@ function readWithLocalPath(args) {
     // ok: fs-read
     return fs.readFileSync(resolved);
 }
+
+let letFS = require("node:fs");
+var varFS = require("fs");
+
+function cjsVariants(args, callback) {
+    // ruleid: fs-read
+    letFS.readFileSync(args.path);
+    // ruleid: fs-read
+    varFS.readFileSync(args.path);
+    // ruleid: fs-read
+    letFS.open(args.path, callback);
+    // ok: fs-read
+    letFS.openSync(args.path, callback);
+}

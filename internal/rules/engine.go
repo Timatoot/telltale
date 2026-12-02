@@ -103,7 +103,7 @@ func Evaluate(tools []model.ToolFact, matches []opengrep.SinkMatch, verify bool)
 		fsOrdinals := make(map[string]int)
 		contractOrdinals := make(map[string]int)
 		var lastFSCall, lastContractCall model.Location
-		for _, m := range slices.Compact(hits) {
+		for _, m := range slices.CompactFunc(hits, sameEvaluatedMatch) {
 			sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
 			if len(t.InferredSinks) == 0 || t.InferredSinks[len(t.InferredSinks)-1] != sink {
 				t.InferredSinks = append(t.InferredSinks, sink)
@@ -131,9 +131,20 @@ func Evaluate(tools []model.ToolFact, matches []opengrep.SinkMatch, verify bool)
 	return r
 }
 
+func sameEvaluatedMatch(a, b opengrep.SinkMatch) bool {
+	return a.RuleID == b.RuleID &&
+		a.Span == b.Span &&
+		a.CallSpan == b.CallSpan &&
+		a.TaintedParameter == b.TaintedParameter &&
+		a.NormalizedCallee == b.NormalizedCallee &&
+		a.ToolID == b.ToolID &&
+		a.HandlerSpan == b.HandlerSpan
+}
+
 func compareMatch(a, b opengrep.SinkMatch) int {
 	return cmp.Or(cmp.Compare(a.CallSpan.StartLine, b.CallSpan.StartLine), cmp.Compare(a.CallSpan.StartColumn, b.CallSpan.StartColumn),
 		cmp.Compare(a.CallSpan.EndLine, b.CallSpan.EndLine), cmp.Compare(a.CallSpan.EndColumn, b.CallSpan.EndColumn),
 		cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
-		cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.TaintedParameter, b.TaintedParameter))
+		cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.TaintedParameter, b.TaintedParameter),
+		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee))
 }

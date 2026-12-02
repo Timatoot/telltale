@@ -17,9 +17,10 @@ type SinkMatch struct {
 	RuleID           string
 	Span             model.Location
 	TaintedParameter string
-	PathValueSpan    model.Location // Optional propagated value of the focused path.
+	PathValueSpan    model.Location   // Optional propagated value of the focused path.
+	TaintTrace       []model.Location // Ordered source/through spans in the matched file.
 
-	// Filled from the Python CST after joining this span to a tool handler.
+	// Filled from the language CST after joining this span to a tool handler.
 	ToolID           string
 	HandlerSpan      model.Location
 	NormalizedCallee string
@@ -66,6 +67,52 @@ func (r *records[T]) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+const (
+	maxTraceDepth = 32
+	maxTraceSpans = 64
+)
+
+type traceNode struct {
+	Kind     string `json:"kind"`
+	Location struct {
+		Path  string   `json:"path"`
+		Start position `json:"start"`
+		End   position `json:"end"`
+	} `json:"location"`
+	Children traceNodes `json:"children"`
+}
+
+type traceNodes []traceNode
+
+func (t *traceNodes) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		*t = nil
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := d.Token()
+	if err != nil {
+		return err
+	}
+	if tok != json.Delim('[') {
+		return errors.New("expected a trace node array")
+	}
+	items := make(traceNodes, 0)
+	for d.More() {
+		if len(items) >= maxTraceSpans {
+			return errors.New("trace node limit exceeded")
+		}
+		var item traceNode
+		if err := d.Decode(&item); err != nil {
+			return err
+		}
+		items = append(items, item)
+	}
+	*t = items
+	return nil
+}
+
 type scanOutput struct {
 	Results records[struct {
 		CheckID    string `json:"check_id"`
@@ -83,6 +130,7 @@ type scanOutput struct {
 					} `json:"propagated_value"`
 				} `json:"$PATH"`
 			}
+			DataflowTrace traceNodes `json:"dataflow_trace"`
 		}
 	}]
 	Errors records[struct {
@@ -120,6 +168,56 @@ var knownRuleIDs = map[string]bool{
 	"exec":         true,
 	"network":      true,
 	"fs-read":      true,
+}
+
+func validSpan(start, end position) bool {
+	return start.Line >= 1 && start.Col >= 1 && end.Col >= 1 &&
+		(end.Line > start.Line || (end.Line == start.Line && end.Col >= start.Col))
+}
+
+func collectTrace(nodes []traceNode, wantRel string, repoRel func(string) (string, bool), depth int, out *[]model.Location) {
+	if depth > maxTraceDepth || len(*out) >= maxTraceSpans {
+		return
+	}
+	for _, node := range nodes {
+		if len(*out) >= maxTraceSpans {
+			return
+		}
+		if node.Kind == "source" || node.Kind == "through" {
+			if rel, ok := repoRel(node.Location.Path); ok && rel == wantRel && validSpan(node.Location.Start, node.Location.End) {
+				loc := model.Location{
+					Path:        rel,
+					StartLine:   node.Location.Start.Line,
+					StartColumn: node.Location.Start.Col,
+					EndLine:     node.Location.End.Line,
+					EndColumn:   node.Location.End.Col,
+				}
+				if len(*out) == 0 || (*out)[len(*out)-1] != loc {
+					*out = append(*out, loc)
+				}
+			}
+		}
+		collectTrace(node.Children, wantRel, repoRel, depth+1, out)
+	}
+}
+
+func compareLocation(a, b model.Location) int {
+	return cmp.Or(
+		cmp.Compare(a.Path, b.Path),
+		cmp.Compare(a.StartLine, b.StartLine),
+		cmp.Compare(a.StartColumn, b.StartColumn),
+		cmp.Compare(a.EndLine, b.EndLine),
+		cmp.Compare(a.EndColumn, b.EndColumn),
+	)
+}
+
+func compareLocations(a, b []model.Location) int {
+	for i := range min(len(a), len(b)) {
+		if d := compareLocation(a[i], b[i]); d != 0 {
+			return d
+		}
+	}
+	return cmp.Compare(len(a), len(b))
 }
 
 func decodeScan(data []byte) (scanOutput, error) {
@@ -168,19 +266,29 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		if !knownRuleIDs[id] {
 			return Result{}, fmt.Errorf("unexpected rule ID %q", hit.CheckID)
 		}
-		if hit.Start.Line < 1 || hit.Start.Col < 1 || hit.End.Col < 1 || hit.End.Line < hit.Start.Line || hit.End.Line == hit.Start.Line && hit.End.Col < hit.Start.Col {
+		if !validSpan(hit.Start, hit.End) {
 			return Result{}, errors.New("invalid match ID or span")
 		}
 		m := SinkMatch{RuleID: id, Span: model.Location{Path: rel, StartLine: hit.Start.Line, StartColumn: hit.Start.Col, EndLine: hit.End.Line, EndColumn: hit.End.Col},
 			TaintedParameter: hit.Extra.Metavars.Parameter.Content}
 		v := hit.Extra.Metavars.Path.Value
-		if v.Start.Line > 0 && v.Start.Col > 0 && v.End.Line >= v.Start.Line && v.End.Col > 0 {
+		if validSpan(v.Start, v.End) {
 			m.PathValueSpan = model.Location{Path: rel, StartLine: v.Start.Line, StartColumn: v.Start.Col, EndLine: v.End.Line, EndColumn: v.End.Col}
+		}
+		var trace []model.Location
+		collectTrace(hit.Extra.DataflowTrace, rel, repoRel, 0, &trace)
+		if len(trace) > 0 {
+			m.TaintTrace = trace
 		}
 		result.Matches = append(result.Matches, m)
 	}
 	slices.SortFunc(result.Matches, func(a, b SinkMatch) int {
-		return cmp.Or(cmp.Compare(a.Span.Path, b.Span.Path), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn), cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.RuleID, b.RuleID))
+		return cmp.Or(
+			compareLocation(a.Span, b.Span),
+			cmp.Compare(a.RuleID, b.RuleID),
+			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
+			compareLocations(a.TaintTrace, b.TaintTrace),
+		)
 	})
 	slices.SortFunc(result.ParseErrors, func(a, b model.ParseError) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))

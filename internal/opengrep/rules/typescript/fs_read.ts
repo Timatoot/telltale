@@ -152,3 +152,113 @@ function shadowedResult(args: { path: string, other: string }) {
         return fs.readFileSync(resolved);
     }
 }
+
+function letShadowLookalike(args: { path: string }) {
+    let path = customPath;
+    const resolved = path.resolve(root, args.path);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(resolved);
+}
+
+function varShadowLookalike(args: { path: string }) {
+    var path = customPath;
+    const resolved = path.resolve(root, args.path);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(resolved);
+}
+
+const destructShadow = ({ path, file }: { path: any, file: string }) => {
+    const resolved = path.resolve(root, file);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(resolved);
+};
+
+const destructAliasShadow = ({ p: path, file }: { p: any, file: string }) => {
+    const resolved = path.resolve(root, file);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(resolved);
+};
+
+const destructNonShadow = ({ path: filePath }: { path: string }) => {
+    const resolved = path.resolve(root, filePath);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ok: fs-read
+    return fs.readFileSync(resolved);
+};
+
+function emptyRootLiteral(args: { path: string }) {
+    const base = "";
+    const resolved = path.resolve(base, args.path);
+    if (resolved === base || resolved.startsWith(base + path.sep)) {
+        // ruleid: fs-read
+        return fs.readFileSync(resolved);
+    }
+}
+
+function slashRootLiteral(args: { path: string }) {
+    const base = "/";
+    const resolved = path.resolve(base, args.path);
+    if (resolved === base || resolved.startsWith(base + path.sep)) {
+        // ruleid: fs-read
+        return fs.readFileSync(resolved);
+    }
+}
+
+function benignInlineReturnObj(args: { path: string }) {
+    const resolved = path.resolve(root, args.path);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ok: fs-read
+    return { content: [{ type: "text", text: fs.readFileSync(resolved, "utf8") }] };
+}
+
+function benignMultiStmtPositive(args: { path: string }) {
+    const resolved = path.resolve(root, args.path);
+    if (resolved === root || resolved.startsWith(root + path.sep)) {
+        // ok: fs-read
+        const data = fs.readFileSync(resolved, "utf8");
+        return { content: [{ type: "text", text: data }] };
+    }
+}
+
+import { resolve, relative, isAbsolute } from "node:path";
+function benignNamedPathImport(args: { path: string }) {
+    const resolved = resolve(root, args.path);
+    const rel = relative(root, resolved);
+    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error();
+    // ok: fs-read
+    return fs.readFileSync(resolved);
+}
+
+import { promises } from "node:fs";
+import { openSync, constants } from "node:fs";
+import fspDefault from "node:fs/promises";
+const fspLocal = fs.promises;
+
+async function additionalReadSinks(args: { path: string }, callback: any) {
+    // ruleid: fs-read
+    await promises.readFile(args.path);
+    // ruleid: fs-read
+    await fspLocal.readFile(args.path);
+    // ruleid: fs-read
+    fs.open(args.path, (err, fd) => {});
+    // ruleid: fs-read
+    fs.open(args.path, callback);
+    // ruleid: fs-read
+    fs.openSync(args.path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    // ruleid: fs-read
+    openSync(args.path, constants.O_RDONLY);
+    // ruleid: fs-read
+    await fspDefault.open(args.path, fs.constants.O_RDONLY);
+    // ok: fs-read
+    fs.openSync(args.path, fs.constants.O_WRONLY | fs.constants.O_CREAT);
+}

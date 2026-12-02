@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -74,6 +75,9 @@ func TestOpengrepIntegration(t *testing.T) {
 			if line < 1 || line > len(lines) || !bytes.Contains(lines[line-1], []byte("nosemgrep")) {
 				t.Fatalf("fs-read did not point to the inline suppression: %+v", match)
 			}
+			if match.Span.Path == "ts_nosem.ts" && (match.TaintedParameter != "args" || len(match.TaintTrace) == 0) {
+				t.Fatalf("ts_nosem.ts fs-read missing taint binding/trace: %+v", match)
+			}
 		}
 		ids[match.Span.Path] = append(ids[match.Span.Path], match.RuleID)
 	}
@@ -116,7 +120,7 @@ func TestOpengrepIntegration(t *testing.T) {
 		if len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
 			t.Fatalf("incomplete scan: errors %v, skipped %v", res.ParseErrors, res.FilesSkipped)
 		}
-		if !slices.Equal(res.Matches, result.Matches) {
+		if !reflect.DeepEqual(res.Matches, result.Matches) {
 			t.Fatalf("matches under symlinked RunDir: %+v, want %+v", res.Matches, result.Matches)
 		}
 	})
@@ -152,7 +156,7 @@ func TestOpengrepIntegration(t *testing.T) {
 		if len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
 			t.Fatalf("incomplete scan with .gitignore: errors %v, skipped %v", res.ParseErrors, res.FilesSkipped)
 		}
-		if !slices.Equal(res.Matches, result.Matches) {
+		if !reflect.DeepEqual(res.Matches, result.Matches) {
 			t.Fatalf("matches with .gitignore: %+v, want %+v", res.Matches, result.Matches)
 		}
 	})

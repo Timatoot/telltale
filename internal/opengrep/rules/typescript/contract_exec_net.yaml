@@ -8,6 +8,7 @@ rules:
     pattern-either:
       - pattern: eval(...)
       - pattern: new Function(...)
+      - pattern: Function(...)
       - patterns:
           - pattern-either:
               - patterns:
@@ -21,6 +22,12 @@ rules:
                       - pattern-inside: |
                           const $NS = require("$MOD");
                           ...
+                      - pattern-inside: |
+                          let $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $NS = require("$MOD");
+                          ...
                   - pattern: $NS.$METHOD(...)
               - patterns:
                   - pattern-either:
@@ -29,6 +36,12 @@ rules:
                           ...
                       - pattern-inside: |
                           const { $METHOD: $FN } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { $METHOD: $FN } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { $METHOD: $FN } = require("$MOD");
                           ...
                   - pattern: $FN(...)
               - patterns:
@@ -39,6 +52,12 @@ rules:
                       - pattern-inside: |
                           const { $METHOD } = require("$MOD");
                           ...
+                      - pattern-inside: |
+                          let { $METHOD } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { $METHOD } = require("$MOD");
+                          ...
                   - pattern: $METHOD(...)
               - pattern: require("$MOD").$METHOD(...)
           - metavariable-comparison:
@@ -46,6 +65,102 @@ rules:
               comparison: >-
                 (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:(?:exec|execFile|spawn)(?:Sync)?|fork)$", str($METHOD)))
                 or (re.match("^(?:node:)?vm$", str($MOD)) and re.match("^runIn(?:ThisContext|NewContext|Context)$", str($METHOD)))
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $NS = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - pattern: new $NS.Script(...).$METHOD(...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const $SCRIPT = new $NS.Script(...);
+                                  ...
+                              - pattern-inside: |
+                                  let $SCRIPT = new $NS.Script(...);
+                                  ...
+                              - pattern-inside: |
+                                  var $SCRIPT = new $NS.Script(...);
+                                  ...
+                          - pattern: $SCRIPT.$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { Script as $SC } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { Script: $SC } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { Script: $SC } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { Script: $SC } = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - pattern: new $SC(...).$METHOD(...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const $SCRIPT = new $SC(...);
+                                  ...
+                              - pattern-inside: |
+                                  let $SCRIPT = new $SC(...);
+                                  ...
+                              - pattern-inside: |
+                                  var $SCRIPT = new $SC(...);
+                                  ...
+                          - pattern: $SCRIPT.$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { Script } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { Script } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { Script } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { Script } = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - pattern: new Script(...).$METHOD(...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const $SCRIPT = new Script(...);
+                                  ...
+                              - pattern-inside: |
+                                  let $SCRIPT = new Script(...);
+                                  ...
+                              - pattern-inside: |
+                                  var $SCRIPT = new Script(...);
+                                  ...
+                          - pattern: $SCRIPT.$METHOD(...)
+              - pattern: new (require("$MOD").Script)(...).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?vm$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^runIn(?:ThisContext|NewContext|Context)$
   - id: network
     languages: [typescript, javascript]
     severity: INFO
@@ -57,6 +172,33 @@ rules:
       - pattern: new WebSocket(...)
       - patterns:
           - pattern-either:
+              - pattern-inside: |
+                  import $WS from "ws";
+                  ...
+              - pattern-inside: |
+                  import { WebSocket as $WS } from "ws";
+                  ...
+              - pattern-inside: |
+                  const $WS = require("ws");
+                  ...
+              - pattern-inside: |
+                  let $WS = require("ws");
+                  ...
+              - pattern-inside: |
+                  var $WS = require("ws");
+                  ...
+              - pattern-inside: |
+                  const { WebSocket: $WS } = require("ws");
+                  ...
+              - pattern-inside: |
+                  let { WebSocket: $WS } = require("ws");
+                  ...
+              - pattern-inside: |
+                  var { WebSocket: $WS } = require("ws");
+                  ...
+          - pattern: new $WS(...)
+      - patterns:
+          - pattern-either:
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
@@ -68,6 +210,12 @@ rules:
                       - pattern-inside: |
                           const $NS = require("$MOD");
                           ...
+                      - pattern-inside: |
+                          let $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $NS = require("$MOD");
+                          ...
                   - pattern: $NS.$METHOD(...)
               - patterns:
                   - pattern-either:
@@ -76,6 +224,12 @@ rules:
                           ...
                       - pattern-inside: |
                           const { $METHOD: $FN } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { $METHOD: $FN } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { $METHOD: $FN } = require("$MOD");
                           ...
                   - pattern: $FN(...)
               - patterns:
@@ -86,6 +240,12 @@ rules:
                       - pattern-inside: |
                           const { $METHOD } = require("$MOD");
                           ...
+                      - pattern-inside: |
+                          let { $METHOD } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { $METHOD } = require("$MOD");
+                          ...
                   - pattern: $METHOD(...)
               - pattern: require("$MOD").$METHOD(...)
           - metavariable-comparison:
@@ -94,7 +254,93 @@ rules:
                 (re.match("^(?:node:)?https?$", str($MOD)) and re.match("^(?:request|get)$", str($METHOD)))
                 or (re.match("^(?:node:)?(?:net|tls)$", str($MOD)) and re.match("^(?:connect|createConnection)$", str($METHOD)))
                 or (re.match("^undici$", str($MOD)) and re.match("^(?:fetch|request|stream|pipeline|connect|upgrade)$", str($METHOD)))
-                or (re.match("^(?:axios|got)$", str($MOD)) and re.match("^(?:request|get|post|put|patch|head|delete)$", str($METHOD)))
+                or (re.match("^(?:axios|got)$", str($MOD)) and re.match("^(?:request|get|post|put|patch|head|delete|options)$", str($METHOD)))
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import { got } from "got";
+                  ...
+              - pattern-inside: |
+                  const { got } = require("got");
+                  ...
+              - pattern-inside: |
+                  let { got } = require("got");
+                  ...
+              - pattern-inside: |
+                  var { got } = require("got");
+                  ...
+          - pattern-either:
+              - pattern: got(...)
+              - patterns:
+                  - pattern: got.$METHOD(...)
+                  - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(?:request|get|post|put|patch|head|delete|options)$
+              - pattern: got.extend(...).$METHOD(...)
+              - pattern: got.extend(...)(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $INST = got.extend(...);
+                          ...
+                      - pattern-inside: |
+                          let $INST = got.extend(...);
+                          ...
+                      - pattern-inside: |
+                          var $INST = got.extend(...);
+                          ...
+                  - pattern-either:
+                      - pattern: $INST(...)
+                      - patterns:
+                          - pattern: $INST.$METHOD(...)
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:request|get|post|put|patch|head|delete|options)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import { got as $CLIENT } from "got";
+                  ...
+              - pattern-inside: |
+                  const { got: $CLIENT } = require("got");
+                  ...
+              - pattern-inside: |
+                  let { got: $CLIENT } = require("got");
+                  ...
+              - pattern-inside: |
+                  var { got: $CLIENT } = require("got");
+                  ...
+          - pattern-either:
+              - pattern: $CLIENT(...)
+              - patterns:
+                  - pattern: $CLIENT.$METHOD(...)
+                  - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(?:request|get|post|put|patch|head|delete|options)$
+              - patterns:
+                  - pattern: $CLIENT.extend(...).$METHOD(...)
+                  - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(?:request|get|post|put|patch|head|delete|options)$
+              - pattern: $CLIENT.extend(...)(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $INST = $CLIENT.extend(...);
+                          ...
+                      - pattern-inside: |
+                          let $INST = $CLIENT.extend(...);
+                          ...
+                      - pattern-inside: |
+                          var $INST = $CLIENT.extend(...);
+                          ...
+                  - pattern-either:
+                      - pattern: $INST(...)
+                      - patterns:
+                          - pattern: $INST.$METHOD(...)
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:request|get|post|put|patch|head|delete|options)$
       - patterns:
           - pattern-either:
               - patterns:
@@ -105,8 +351,58 @@ rules:
                       - pattern-inside: |
                           const $CLIENT = require("$MOD");
                           ...
+                      - pattern-inside: |
+                          let $CLIENT = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $CLIENT = require("$MOD");
+                          ...
                   - pattern: $CLIENT(...)
               - pattern: require("$MOD")(...)
           - metavariable-regex:
               metavariable: $MOD
               regex: ^(?:axios|got|node-fetch)$
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import $CLIENT from "$MOD";
+                  ...
+              - pattern-inside: |
+                  const $CLIENT = require("$MOD");
+                  ...
+              - pattern-inside: |
+                  let $CLIENT = require("$MOD");
+                  ...
+              - pattern-inside: |
+                  var $CLIENT = require("$MOD");
+                  ...
+          - pattern-either:
+              - patterns:
+                  - pattern: $CLIENT.$FACTORY(...).$METHOD(...)
+                  - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(?:request|get|post|put|patch|head|delete|options)$
+              - pattern: $CLIENT.$FACTORY(...)(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $INST = $CLIENT.$FACTORY(...);
+                          ...
+                      - pattern-inside: |
+                          let $INST = $CLIENT.$FACTORY(...);
+                          ...
+                      - pattern-inside: |
+                          var $INST = $CLIENT.$FACTORY(...);
+                          ...
+                  - pattern-either:
+                      - pattern: $INST(...)
+                      - patterns:
+                          - pattern: $INST.$METHOD(...)
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:request|get|post|put|patch|head|delete|options)$
+          - metavariable-comparison:
+              metavariable: $FACTORY
+              comparison: >-
+                (str($MOD) == "axios" and str($FACTORY) == "create")
+                or (str($MOD) == "got" and str($FACTORY) == "extend")

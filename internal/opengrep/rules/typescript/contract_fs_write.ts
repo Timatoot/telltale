@@ -48,3 +48,45 @@ catalog.rm("notes");
 catalog.mkdirSync("notes");
 // ok: fs-overwrite
 record("notes", "w", files.openSync("notes/log", "r"));
+
+import { promises } from "node:fs";
+let letDisk = require("node:fs");
+var varDisk = require("fs");
+const fspLocal = disk.promises;
+
+// ruleid: fs-write
+promises.mkdir("notes");
+// ruleid: fs-delete
+promises.unlink("old");
+// ruleid: fs-overwrite
+promises.writeFile("notes/log", "note");
+// ruleid: fs-write
+promises.open("notes/log", "a");
+// ruleid: fs-overwrite
+promises.open("notes/log", "w");
+
+// ruleid: fs-write
+letDisk.mkdirSync("notes");
+// ruleid: fs-overwrite
+varDisk.writeFileSync("notes/log", "note");
+// ruleid: fs-overwrite
+fspLocal.writeFile("notes/log", "note");
+// ruleid: fs-delete
+fspLocal.unlink("old");
+// ruleid: fs-write
+fspLocal.mkdir("notes");
+
+// ruleid: fs-overwrite
+disk.openSync("notes/log", disk.constants.O_WRONLY | disk.constants.O_CREAT);
+// ruleid: fs-write
+disk.openSync("notes/log", disk.constants.O_WRONLY | disk.constants.O_CREAT | disk.constants.O_EXCL);
+// ruleid: fs-write
+disk.openSync("notes/log", disk.constants.O_CREAT | disk.constants.O_APPEND);
+// ok: fs-write, fs-overwrite
+disk.openSync("notes/log", disk.constants.O_RDONLY);
+// ok: fs-write, fs-overwrite
+disk.openSync("notes/log", 0);
+// ruleid: fs-overwrite
+disk.openSync("notes/log", 2);
+// ruleid: fs-overwrite
+disk.openSync("notes/log", disk.constants.O_CREAT | disk.constants.O_TRUNC);

@@ -216,11 +216,55 @@ func TestDiagnosticTail(t *testing.T) {
 func TestParseTaintSource(t *testing.T) {
 	a := analyzer(t)
 	s := snapshot(t, a)
-	fake(t, `echo '{"results":[{"check_id":"rules.fs-read","path":"read.py","start":{"line":14,"col":15},"end":{"line":14,"col":19},"extra":{"metavars":{"$PARAM":{"abstract_content":"source_name"},"$PATH":{"abstract_content":"alias"}}}}],"paths":{"scanned":["read.py","benign.py"]},"errors":[]}'`)
+	fake(t, `echo '{"results":[{"check_id":"rules.fs-read","path":"read.py","start":{"line":14,"col":15},"end":{"line":14,"col":19},"extra":{"metavars":{"$PARAM":{"abstract_content":"source_name"},"$PATH":{"abstract_content":"alias"}},"dataflow_trace":[{"kind":"source","location":{"path":"read.py","start":{"line":13,"col":15},"end":{"line":13,"col":19}},"children":[{"kind":"through","location":{"path":"read.py","start":{"line":13,"col":15},"end":{"line":13,"col":19}}},{"kind":"through","location":{"path":"other.py","start":{"line":1,"col":1},"end":{"line":1,"col":5}}},{"kind":"through","location":{"path":"read.py","start":{"line":13,"col":21},"end":{"line":13,"col":28}}}]},{"kind":"sink","location":{"path":"read.py","start":{"line":14,"col":15},"end":{"line":14,"col":19}}}]}}],"paths":{"scanned":["read.py","benign.py","ts_nosem.ts"]},"errors":[]}'`)
 	result, err := a.Analyze(t.Context(), s)
-	if err != nil || len(result.Matches) != 1 || result.Matches[0].TaintedParameter != "source_name" {
+	wantTrace := []model.Location{
+		{Path: "read.py", StartLine: 13, StartColumn: 15, EndLine: 13, EndColumn: 19},
+		{Path: "read.py", StartLine: 13, StartColumn: 21, EndLine: 13, EndColumn: 28},
+	}
+	if err != nil || len(result.Matches) != 1 || result.Matches[0].TaintedParameter != "source_name" || !reflect.DeepEqual(result.Matches[0].TaintTrace, wantTrace) {
 		t.Fatalf("taint binding: %+v, %v", result, err)
 	}
+
+	t.Run("null trace and node cap", func(t *testing.T) {
+		const nullScan = `{"results":[{"check_id":"rules.typescript.fs-read","path":"source","start":{"line":2,"col":10},"end":{"line":2,"col":14},"extra":{"metavars":{"$PARAM":{"abstract_content":"args"}},"dataflow_trace":null}}],"paths":{"scanned":["source"]},"errors":[]}`
+		out, err := decodeScan([]byte(nullScan))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := out.result([]string{"source"}, func(path string) (string, bool) { return path, path == "source" })
+		if err != nil || len(res.Matches) != 1 || res.Matches[0].TaintTrace != nil {
+			t.Fatalf("null trace: %+v, %v", res, err)
+		}
+
+		// Exceeding maxTraceSpans (64) at a single trace level must fail decoding.
+		nodes := strings.Repeat(`{"kind":"through"},`, maxTraceSpans) + `{"kind":"through"}`
+		overCap := fmt.Sprintf(`{"results":[{"check_id":"rules.typescript.fs-read","path":"source","start":{"line":2,"col":10},"end":{"line":2,"col":14},"extra":{"dataflow_trace":[%s]}}],"paths":{"scanned":["source"]},"errors":[]}`, nodes)
+		if _, err := decodeScan([]byte(overCap)); err == nil || !strings.Contains(err.Error(), "trace node limit exceeded") {
+			t.Fatalf("expected trace node limit error, got %v", err)
+		}
+	})
+
+	t.Run("deterministic sort tie-breaking", func(t *testing.T) {
+		const tiedScan = `{"results":[
+			{"check_id":"rules.typescript.fs-read","path":"source","start":{"line":4,"col":10},"end":{"line":4,"col":14},"extra":{"metavars":{"$PARAM":{"abstract_content":"z_param"}},"dataflow_trace":[{"kind":"source","location":{"path":"source","start":{"line":2,"col":1},"end":{"line":2,"col":5}}}]}},
+			{"check_id":"rules.typescript.fs-read","path":"source","start":{"line":4,"col":10},"end":{"line":4,"col":14},"extra":{"metavars":{"$PARAM":{"abstract_content":"a_param"}},"dataflow_trace":[{"kind":"source","location":{"path":"source","start":{"line":3,"col":1},"end":{"line":3,"col":5}}}]}},
+			{"check_id":"rules.typescript.fs-read","path":"source","start":{"line":4,"col":10},"end":{"line":4,"col":14},"extra":{"metavars":{"$PARAM":{"abstract_content":"a_param"}},"dataflow_trace":[{"kind":"source","location":{"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":5}}}]}}
+		],"paths":{"scanned":["source"]},"errors":[]}`
+		out, err := decodeScan([]byte(tiedScan))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := out.result([]string{"source"}, func(path string) (string, bool) { return path, path == "source" })
+		if err != nil || len(res.Matches) != 3 {
+			t.Fatalf("tied scan: %+v, %v", res, err)
+		}
+		if res.Matches[0].TaintedParameter != "a_param" || res.Matches[0].TaintTrace[0].StartLine != 1 ||
+			res.Matches[1].TaintedParameter != "a_param" || res.Matches[1].TaintTrace[0].StartLine != 3 ||
+			res.Matches[2].TaintedParameter != "z_param" {
+			t.Fatalf("unexpected sort order: %+v", res.Matches)
+		}
+	})
 }
 
 func TestSymlinkedRunDir(t *testing.T) {
@@ -250,7 +294,7 @@ func TestSymlinkedRunDir(t *testing.T) {
     `+cleanScan+`
     exit 0
 fi
-printf '{"results":[{"check_id":"rules.fs-read","path":"%s/read.py","start":{"line":14,"col":10},"end":{"line":14,"col":14}}],"paths":{"scanned":["read.py","benign.py"]},"errors":[]}' "$target"`)
+printf '{"results":[{"check_id":"rules.fs-read","path":"%s/read.py","start":{"line":14,"col":10},"end":{"line":14,"col":14}}],"paths":{"scanned":["read.py","benign.py","ts_nosem.ts"]},"errors":[]}' "$target"`)
 	version, err := a.Preflight(t.Context())
 	if err != nil || version != "2.0.0" {
 		t.Fatalf("preflight = %q, %v", version, err)

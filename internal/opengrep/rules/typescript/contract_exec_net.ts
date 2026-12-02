@@ -28,6 +28,22 @@ evaluate("1 + 2");
 vm.runInThisContext("1 + 2");
 // ok: exec
 /notes/.exec("fixture");
+// ruleid: exec
+Function("return 1")();
+let letProc = require("node:child_process");
+var varProc = require("child_process");
+// ruleid: exec
+letProc.execSync("fixture");
+// ruleid: exec
+varProc.spawn("fixture", []);
+// ruleid: exec
+new vm.Script("1 + 2").runInNewContext();
+const compiled = new vm.Script("1 + 2");
+// ruleid: exec
+compiled.runInThisContext();
+import { Script as VmScript } from "node:vm";
+// ruleid: exec
+new VmScript("1 + 2").runInContext({});
 
 import * as http from "node:http";
 import { get as readURL } from "https";
@@ -74,3 +90,24 @@ new Map().get("key");
 client.create({ timeout: 1000 });
 // ok: network
 http.createServer(handler);
+
+import { got } from "got";
+import WS from "ws";
+let letHttp = require("node:http");
+// ruleid: network
+got(url);
+// ruleid: network
+got.get(url);
+// ruleid: network
+client.options(url);
+const api = client.create({ timeout: 1000 });
+// ruleid: network
+api.get(url);
+// ruleid: network
+client.create({ timeout: 1000 }).post(url, data);
+// ruleid: network
+got.extend({ prefixUrl: url }).get("status");
+// ruleid: network
+new WS(url);
+// ruleid: network
+letHttp.get(url);
