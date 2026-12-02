@@ -6,6 +6,9 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"maps"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +17,7 @@ import (
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	grammar "github.com/tree-sitter/tree-sitter-python/bindings/go"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
@@ -24,14 +28,7 @@ const (
 	fileTimeout = 5 * time.Second
 )
 
-type Result struct {
-	Matches                 []opengrep.SinkMatch
-	Tools                   []model.ToolFact
-	ParseErrors             []model.ParseError
-	UnresolvedDescriptions  []model.UnresolvedDescription
-	UnresolvedRegistrations []model.UnresolvedRegistration
-	CrossFileHelperCalls    []model.HelperCall
-}
+type Result = facts.Result
 
 // Extract reads only the bounded, private snapshot. A file that cannot be
 // parsed contributes a coverage record and never publishes partial facts.
@@ -41,6 +38,17 @@ func Extract(ctx context.Context, snap *ingest.Snapshot) (Result, error) {
 
 // ExtractWithMatches joins engine spans while each snapshot file's CST is open.
 func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []opengrep.SinkMatch) (Result, error) {
+	var files []string
+	for _, path := range snap.Files {
+		if lang, _ := ingest.LanguageForPath(path); lang == model.LangPython {
+			files = append(files, path)
+		}
+	}
+	return ExtractFiles(ctx, snap.Root(), files, matches)
+}
+
+// ExtractFiles processes the Python partition of a snapshot manifest.
+func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch) (Result, error) {
 	byFile := make(map[string][]opengrep.SinkMatch)
 	for _, m := range matches {
 		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
@@ -52,66 +60,66 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 	if err := p.SetLanguage(sitter.NewLanguage(grammar.Language())); err != nil {
 		return Result{}, fmt.Errorf("initialize Python grammar: %w", err)
 	}
-	modules := snapshotModules(snap.Files)
-	var result Result
-	for _, path := range snap.Files {
+	modules := snapshotModules(files)
+	summaries := make(map[string]*moduleSummary, len(files))
+	parseErrors := make(map[string]string)
+	for _, path := range files {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
-		if lang, _ := ingest.LanguageForPath(path); lang != model.LangPython {
-			continue
-		}
-		data, err := snap.Root().ReadFile(path)
+		data, err := root.ReadFile(path)
 		if err != nil {
 			return Result{}, fmt.Errorf("read snapshot %q: %w", path, err)
 		}
-		f := sourceFile{data: data, path: path, modules: modules, rawSinks: byFile[path]}
-		reason := f.parse(ctx, p)
+		summary := &moduleSummary{path: path, remaining: max(64<<10, 8*len(data))}
+		f := sourceFile{moduleSummary: summary, data: data, modules: modules, rawSinks: byFile[path]}
+		if reason := f.parse(ctx, p); reason != "" {
+			parseErrors[path] = reason
+			continue
+		}
+		summaries[path] = summary
+	}
+	var result Result
+	taintPaths := make(map[string]bool)
+	for _, path := range files {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
-		if reason != "" {
-			result.ParseErrors = append(result.ParseErrors, model.ParseError{
-				Path: path, Engine: string(model.SourceTreeSitter), Reason: reason,
-			})
-			continue
+		reason := parseErrors[path]
+		if reason == "" {
+			part, ok := summaries[path].link(ctx, summaries)
+			if ok {
+				result.Merge(part)
+				maps.Copy(taintPaths, summaries[path].taintPaths)
+				continue
+			}
+			reason = "resource_limit"
 		}
-		result.UnresolvedRegistrations = append(result.UnresolvedRegistrations, f.registrations...)
-		result.CrossFileHelperCalls = append(result.CrossFileHelperCalls, f.helperCalls...)
-		result.Tools = append(result.Tools, f.tools...)
-		result.Matches = append(result.Matches, f.matches...)
-		if f.sinkSpanGap {
-			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: path, Engine: "opengrep", Reason: "unresolved_sink_span"})
-		}
-		if f.taintGap {
-			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: path, Engine: "opengrep", Reason: "unresolved_taint_parameter"})
-		}
-		result.UnresolvedDescriptions = append(result.UnresolvedDescriptions, f.gaps...)
+		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: path, Engine: string(model.SourceTreeSitter), Reason: reason})
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	for _, path := range slices.Sorted(maps.Keys(taintPaths)) {
+		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: path, Engine: "opengrep", Reason: "unresolved_taint_parameter"})
 	}
 	return result, nil
 }
 
 type sourceFile struct {
-	rawSinks, matches     []opengrep.SinkMatch
-	callSinks             map[uintptr][]indexedSink
-	bodySinks             map[uintptr][]opengrep.SinkMatch
-	taintGap, sinkSpanGap bool
-	data                  []byte
-	path                  string
-	tools                 []model.ToolFact
-	gaps                  []model.UnresolvedDescription
-	ordinals              map[string]int
-	expanded              int
-	unknown               int
-	registrations         []model.UnresolvedRegistration
-	modules               map[string]string
-	helperCalls           []model.HelperCall
-	helperRefs            []helperReference
-	bodyModules           map[uintptr]map[string]struct{}
-	handlers              []handlerUse
-	lowHandlers           map[uintptr]lowHandler
-	listings              []listedTool
-	serverClasses         map[uintptr]bool
+	*moduleSummary
+	rawSinks      []opengrep.SinkMatch
+	callSinks     map[uintptr][]indexedSink
+	bodySinks     map[uintptr][]opengrep.SinkMatch
+	bodies        map[uintptr]bodySummary
+	data          []byte
+	modules       map[string]string
+	helperRefs    []helperReference
+	bodyModules   map[uintptr]map[string]struct{}
+	handlers      []handlerUse
+	lowHandlers   map[uintptr]lowHandler
+	listings      []listedTool
+	serverClasses map[uintptr]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -156,29 +164,22 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.indexSinks(ctx, root); reason != "" {
 		return reason
 	}
-	f.ordinals = make(map[string]int)
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.bodyModules = make(map[uintptr]map[string]struct{})
 	f.lowHandlers = make(map[uintptr]lowHandler)
 	f.serverClasses = make(map[uintptr]bool)
-	if reason := f.walk(ctx, cursor, 0, &scope{names: make(map[string]binding)}, walkState{}); reason != "" {
+	global := &scope{names: make(map[string]binding)}
+	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
 	}
-	if !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.joinSinks(ctx) {
+	if !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.summarizeExports(ctx, global) {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
 		return "resource_limit"
 	}
 	return ""
-}
-
-// A group of imports can repeat a long module prefix, and stacked decorators
-// can repeat a handler's entire signature and docstring in the inventory.
-func (f *sourceFile) allowExpansion(size int) bool {
-	f.expanded += size
-	return f.expanded <= max(64<<10, 8*len(f.data))
 }
 
 // The cursor visits siblings in linear time and recursion stops at maxDepth.
@@ -194,6 +195,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "import_from_statement", "import_statement":
 		if !f.bindImport(n, env) {
 			return "resource_limit"
+		}
+	case "delete_statement":
+		for target := range children(n) {
+			if target.Kind() == "identifier" {
+				env.names[f.text(target)] = binding{}
+			}
 		}
 	case "assignment":
 		left := n.ChildByFieldName("left")
@@ -249,6 +256,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		case "function_definition":
 			b.fn = f.function(n, env)
+			b.export = env.parent == nil && moduleStatement(n)
 		}
 		env.names[f.text(n.ChildByFieldName("name"))] = b
 		env = &scope{parent: env, names: make(map[string]binding)}
@@ -295,6 +303,8 @@ type scope struct {
 const serverInstance = "<MCP instance>"
 
 type binding struct {
+	export    bool
+	imported  symbol
 	qualified string
 	fn        *functionDef
 	low       *lowServer
@@ -385,17 +395,21 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 		default:
 			continue
 		}
+		b := binding{}
 		if module != nil {
 			if !f.allowExpansion(len(prefix)) {
 				return false
 			}
+			b.imported = f.symbol(prefix, name)
+			b.export = env.parent == nil && moduleStatement(n)
 			if strings.HasSuffix(prefix, ".") {
 				name = prefix + name
 			} else {
 				name = prefix + "." + name
 			}
 		}
-		env.names[alias] = binding{qualified: name}
+		b.qualified = name
+		env.names[alias] = b
 	}
 	return true
 }
@@ -463,13 +477,13 @@ func docstring(fn *sitter.Node) *sitter.Node {
 	}
 }
 
-func (f *sourceFile) description(id, field string, expr *sitter.Node) (*string, bool) {
+func (f *sourceFile) description(tool *registration, field string, expr *sitter.Node) (*string, bool) {
 	if expr == nil {
 		return nil, true // Known absence, distinct from an unevaluable expression.
 	}
 	s := f.literal(expr)
 	if s == nil {
-		f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: field})
+		tool.gaps = append(tool.gaps, field)
 	}
 	return s, s != nil
 }

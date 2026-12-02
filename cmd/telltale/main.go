@@ -13,7 +13,7 @@ import (
 	"syscall"
 
 	"github.com/Timatoot/telltale/internal/config"
-	"github.com/Timatoot/telltale/internal/extract/python"
+	"github.com/Timatoot/telltale/internal/extract"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
@@ -177,7 +177,7 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 	if err != nil {
 		return auditOutput{}, err
 	}
-	result, err := python.ExtractWithMatches(ctx, snap, sinks.Matches)
+	result, err := extract.ExtractWithMatches(ctx, snap, sinks.Matches)
 	if err != nil {
 		return auditOutput{}, err
 	}

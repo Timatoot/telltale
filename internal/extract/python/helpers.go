@@ -23,23 +23,23 @@ func snapshotModules(files []string) map[string]string {
 	return modules
 }
 
-func (f *sourceFile) localModule(module string) string {
+func (f *sourceFile) moduleName(module string, siblingFallback bool) string {
 	dir := path.Dir(f.path)
 	if dir == "." {
 		dir = ""
 	}
 	tail := strings.TrimLeft(module, ".")
 	if len(tail) == len(module) {
-		if file, ok := f.modules[module]; ok {
-			if file == f.path {
-				return ""
-			}
+		if _, ok := f.modules[module]; ok {
 			return module
 		}
 		if module != "" {
-			if file, ok := f.modules["src."+module]; ok && file != f.path {
+			if _, ok := f.modules["src."+module]; ok {
 				return "src." + module
 			}
+		}
+		if !siblingFallback {
+			return ""
 		}
 	} else {
 		// One leading dot refers to the containing directory.
@@ -53,6 +53,12 @@ func (f *sourceFile) localModule(module string) string {
 			}
 		}
 	}
+	if module != "" && tail == "" && dir == "" {
+		return "__init__" // The snapshot root may itself be a Python package.
+	}
+	if strings.Contains(dir, ".") {
+		return ""
+	}
 	if dir != "" {
 		pkg := strings.ReplaceAll(dir, "/", ".")
 		if tail == "" {
@@ -61,7 +67,7 @@ func (f *sourceFile) localModule(module string) string {
 			tail = pkg + "." + tail
 		}
 	}
-	if file, ok := f.modules[tail]; ok && file != f.path {
+	if _, ok := f.modules[tail]; ok {
 		return tail
 	}
 	return ""
@@ -124,7 +130,7 @@ func (f *sourceFile) recordHelper(ref helperReference, bound string) bool {
 		if strings.TrimLeft(prefix, ".") == "" {
 			prefix = qualified[:dot+1]
 		}
-		if module := f.localModule(prefix); module != "" {
+		if module := f.moduleName(prefix, true); module != "" && f.modules[module] != f.path {
 			if f.bodyModules[ref.body] == nil {
 				f.bodyModules[ref.body] = make(map[string]struct{})
 			}

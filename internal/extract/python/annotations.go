@@ -11,7 +11,7 @@ import (
 var hintKeys = [...]string{"readOnlyHint", "destructiveHint", "openWorldHint"}
 
 // A missing hint stays nil. An unevaluable hint also gets a coverage record.
-func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
+func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
 	values := [...]**bool{&hints.ReadOnlyHint, &hints.DestructiveHint, &hints.OpenWorldHint}
 	annotation := f.keyword(args, "annotations")
 	var nested *sitter.Node
@@ -27,7 +27,7 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (hi
 	if outerTitle := f.keyword(args, "title"); outerTitle != nil {
 		if outerTitle.Kind() != "none" {
 			var ok bool
-			declaredTitle, ok = f.description(toolID, "title", outerTitle)
+			declaredTitle, ok = f.description(tool, "title", outerTitle)
 			titleOpaque = !ok
 		}
 	} else if outerSplat {
@@ -46,14 +46,14 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (hi
 		annotationTitleOpaque = true
 	case dictTitle != nil && dictTitle.Kind() != "none":
 		var ok bool
-		hints.Title, ok = f.description(toolID, "annotation:title", dictTitle)
+		hints.Title, ok = f.description(tool, "annotation:title", dictTitle)
 		annotationTitleOpaque = !ok
 	case !dictComplete:
 		annotationTitleOpaque = true
 	case nested != nil:
 		if title := f.keyword(nested, "title"); title != nil && title.Kind() != "none" {
 			var ok bool
-			hints.Title, ok = f.description(toolID, "annotation:title", title)
+			hints.Title, ok = f.description(tool, "annotation:title", title)
 			annotationTitleOpaque = !ok
 		}
 	}
@@ -74,7 +74,7 @@ func (f *sourceFile) readHints(toolID string, args *sitter.Node, env *scope) (hi
 				continue
 			}
 		}
-		f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: toolID, Field: "annotation:" + key})
+		tool.gaps = append(tool.gaps, "annotation:"+key)
 	}
 	return hints, declaredTitle, titleOpaque, annotationTitleOpaque
 }

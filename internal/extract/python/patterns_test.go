@@ -568,3 +568,106 @@ async def dispatch(name, arguments):
 		}
 	}
 }
+
+func TestImportedHandlerFormsAndOverrides(t *testing.T) {
+	result := extract(t, map[string]string{
+		"src/pkg/server.py": server + `from pkg.api import lookup as alias
+import pkg.handlers as h
+from . import handlers
+app.add_tool(alias)
+app.tool(h.read_doc, description="Explicit")
+app.tool("public", description=title)(handlers.read_doc)
+app.tool(name="read_doc")(alias)
+def read_doc(): pass
+app.tool(read_doc)
+`,
+		"src/pkg/api/__init__.py": "from ..handlers import read_doc as lookup\n",
+		"src/pkg/handlers.py":     "from typing import Annotated\nasync def read_doc(key: Annotated[str, field_doc]):\n    \"\"\"Handler doc.\"\"\"\n",
+	})
+	const prefix = "py:src/pkg/server.py:"
+	want := []string{prefix + "read_doc", prefix + "read_doc#2", prefix + "public", prefix + "read_doc#3", prefix + "read_doc#4"}
+	if !slices.Equal(toolIDs(result.Tools), want) || len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 {
+		t.Fatalf("unexpected registrations %+v", result)
+	}
+	gaps := []model.UnresolvedDescription{}
+	for i, tool := range result.Tools[:4] {
+		if tool.DeclarationLocation == nil || tool.DeclarationLocation.StartLine != i+6 || tool.SourceLocation.Path != "src/pkg/handlers.py" ||
+			tool.ParametersIncomplete || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "key" {
+			t.Fatalf("registration %d = %+v", i, tool)
+		}
+		if i == 2 {
+			if tool.DeclaredDescription != nil || tool.DescriptionResolved {
+				t.Fatalf("opaque override inherited the docstring: %+v", tool)
+			}
+			gaps = append(gaps, model.UnresolvedDescription{ToolID: tool.ToolID, Field: "description"})
+		} else {
+			expected := "Handler doc."
+			if i == 1 {
+				expected = "Explicit"
+			}
+			if tool.DeclaredDescription == nil || *tool.DeclaredDescription != expected || !tool.DescriptionResolved {
+				t.Fatalf("description for %s = %v", tool.ToolID, tool.DeclaredDescription)
+			}
+		}
+		gaps = append(gaps, model.UnresolvedDescription{ToolID: tool.ToolID, Field: "param:key.description"})
+	}
+	if !slices.Equal(result.UnresolvedDescriptions, gaps) {
+		t.Fatalf("description gaps = %+v, want %+v", result.UnresolvedDescriptions, gaps)
+	}
+}
+
+func TestHandlerReExportLimits(t *testing.T) {
+	files := map[string]string{
+		"pkg/server.py": server + `from .four import run as supported
+from .five import run as deep
+from .a import run as cyclic
+from external import run as external
+from ...outside import run as escaped
+from .rebound import run as rebound
+from .conditional import run as conditional
+from .deleted import run as deleted
+app.add_tool(supported)
+app.add_tool(deep)
+app.add_tool(cyclic)
+app.add_tool(external, name="opaque")
+app.add_tool(escaped)
+app.add_tool(rebound)
+app.add_tool(conditional)
+app.add_tool(deleted)
+`,
+		"pkg/impl.py":        "def run(): pass\n",
+		"pkg/one.py":         "from .impl import run\n",
+		"pkg/two.py":         "from .one import run\n",
+		"pkg/three.py":       "from .two import run\n",
+		"pkg/four.py":        "from .three import run\n",
+		"pkg/five.py":        "from .four import run\n",
+		"pkg/a.py":           "from .b import run\n",
+		"pkg/b.py":           "from .a import run\n",
+		"pkg/rebound.py":     "from .impl import run\nrun = None\n",
+		"pkg/deleted.py":     "def run(): pass\ndel run\n",
+		"pkg/conditional.py": "if enabled:\n    def run(): pass\n",
+		"outside.py":         "def run(): pass\n",
+	}
+	result := extract(t, files)
+	if len(result.Tools) != 8 || len(result.ParseErrors) != 0 || len(result.UnresolvedRegistrations) != 7 ||
+		result.Tools[0].SourceLocation.Path != "pkg/impl.py" || result.Tools[0].Name != "run" {
+		t.Fatalf("unexpected inventory %+v", result)
+	}
+	for _, tool := range result.Tools[1:] {
+		if tool.SourceLocation.Path != "pkg/server.py" || tool.DeclarationLocation != nil || !tool.ParametersIncomplete ||
+			!slices.Contains(result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: "pkg/server.py", Line: tool.SourceLocation.StartLine, Reason: "unresolved_handler"}) {
+			t.Fatalf("unexpected fallback %+v, gaps %+v", tool, result.UnresolvedRegistrations)
+		}
+	}
+}
+
+func TestImportedMetadataExpansionBudget(t *testing.T) {
+	result := extract(t, map[string]string{
+		"server.py": server + "from tools import fn\n" + strings.Repeat("app.add_tool(fn)\n", 32),
+		"tools.py":  "def fn():\n    \"" + strings.Repeat("x", 16<<10) + "\"\n",
+	})
+	if len(result.Tools)+len(result.Matches)+len(result.CrossFileHelperCalls)+len(result.UnresolvedRegistrations) != 0 ||
+		!slices.Equal(result.ParseErrors, []model.ParseError{{Path: "server.py", Engine: "tree-sitter", Reason: "resource_limit"}}) {
+		t.Fatalf("partial results after budget exhaustion: %+v", result)
+	}
+}

@@ -1,0 +1,26 @@
+// Package facts defines the output shared by static language extractors.
+package facts
+
+import (
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
+)
+
+type Result struct {
+	Matches                 []opengrep.SinkMatch
+	Tools                   []model.ToolFact
+	ParseErrors             []model.ParseError
+	UnresolvedDescriptions  []model.UnresolvedDescription
+	UnresolvedRegistrations []model.UnresolvedRegistration
+	CrossFileHelperCalls    []model.HelperCall
+}
+
+// Merge appends one complete language or file in dispatch order.
+func (r *Result) Merge(part Result) {
+	r.Tools = append(r.Tools, part.Tools...)
+	r.Matches = append(r.Matches, part.Matches...)
+	r.ParseErrors = append(r.ParseErrors, part.ParseErrors...)
+	r.UnresolvedDescriptions = append(r.UnresolvedDescriptions, part.UnresolvedDescriptions...)
+	r.UnresolvedRegistrations = append(r.UnresolvedRegistrations, part.UnresolvedRegistrations...)
+	r.CrossFileHelperCalls = append(r.CrossFileHelperCalls, part.CrossFileHelperCalls...)
+}

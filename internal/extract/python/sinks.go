@@ -170,28 +170,27 @@ func (f *sourceFile) calleeName(n *sitter.Node, env *scope, depth int) string {
 	return ""
 }
 
-func (f *sourceFile) joinSinks(ctx context.Context) bool {
-	for _, h := range f.handlers {
-		hits := f.bodySinks[h.body]
-		if len(hits) == 0 {
-			continue
+func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *registration) bool {
+	if len(t.body.sinks) == 0 {
+		return true
+	}
+	params := make(map[string]bool, len(t.Parameters))
+	for _, p := range t.Parameters {
+		params[p.Name] = true
+	}
+	for _, m := range t.body.sinks {
+		if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)+len(m.TaintTrace)*64) {
+			return false
 		}
-		t := f.tools[h.index]
-		params := make(map[string]bool, len(t.Parameters))
-		for _, p := range t.Parameters {
-			params[p.Name] = true
-		}
-		for _, m := range hits {
-			if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)) {
-				return false
+		if m.RuleID == "fs-read" && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
+			if f.taintPaths == nil {
+				f.taintPaths = make(map[string]bool)
 			}
-			if m.RuleID == "fs-read" && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
-				f.taintGap = true
-				m.TaintedParameter = ""
-			}
-			m.ToolID, m.HandlerSpan = t.ToolID, *t.SourceLocation
-			f.matches = append(f.matches, m)
+			f.taintPaths[m.Span.Path] = true
+			m.TaintedParameter = ""
 		}
+		m.ToolID, m.HandlerSpan = t.ToolID, *t.SourceLocation
+		result.Matches = append(result.Matches, m)
 	}
 	return true
 }

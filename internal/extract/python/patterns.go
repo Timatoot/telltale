@@ -73,7 +73,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		receiver := env.lookup(f.text(expr.ChildByFieldName("object")))
 		method := f.text(expr.ChildByFieldName("attribute"))
 		if method == "tool" && receiver.qualified == serverInstance {
-			return f.registerFunction(dec, def, f.function(fn, env), nil, env, loop)
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
 		}
 		return true
 	}
@@ -87,7 +87,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	receiver := env.lookup(f.text(attr.ChildByFieldName("object")))
 	method := f.text(attr.ChildByFieldName("attribute"))
 	if method == "tool" && receiver.qualified == serverInstance {
-		return f.registerFunction(dec, def, f.function(fn, env), expr.ChildByFieldName("arguments"), env, loop)
+		return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
 	}
 	if receiver.low == nil {
 		return true
@@ -109,29 +109,54 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 }
 
 func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
-	attr := call.ChildByFieldName("function")
-	method := f.text(attr.ChildByFieldName("attribute"))
-	if attr.Kind() != "attribute" || (method != "add_tool" && method != "tool") ||
-		env.lookup(f.text(attr.ChildByFieldName("object"))).qualified != serverInstance {
-		return true
-	}
+	callee := call.ChildByFieldName("function")
 	args := call.ChildByFieldName("arguments")
-	ref := f.keyword(args, "fn")
-	if method == "tool" && isDecoratorOrFactoryCall(call, args, ref) {
+	var ref *sitter.Node
+	factory := callee.Kind() == "call"
+	if factory {
+		ref = firstChild(args)
+		args = callee.ChildByFieldName("arguments")
+		callee = callee.ChildByFieldName("function")
+	}
+	if callee.Kind() != "attribute" || env.lookup(f.text(callee.ChildByFieldName("object"))).qualified != serverInstance {
 		return true
 	}
-	if ref == nil {
-		ref = firstChild(args)
+	method := f.text(callee.ChildByFieldName("attribute"))
+	switch method {
+	case "tool":
+	case "add_tool":
+		if factory {
+			return true
+		}
+	default:
+		return true
+	}
+	if !factory {
+		ref = f.keyword(args, "fn")
+		if method == "tool" && isDecoratorOrFactoryCall(call, args, ref) {
+			return true
+		}
+		if ref == nil {
+			ref = firstChild(args)
+		}
 	}
 	var fn *functionDef
-	if ref != nil && ref.Kind() == "identifier" {
-		fn = env.lookup(f.text(ref)).fn
+	var imported symbol
+	if ref != nil {
+		switch ref.Kind() {
+		case "identifier":
+			b := env.lookup(f.text(ref))
+			fn, imported = b.fn, b.imported
+		case "attribute":
+			module := env.resolve(f.text(ref.ChildByFieldName("object")))
+			imported = f.symbol(module, f.text(ref.ChildByFieldName("attribute")))
+		}
 	}
 	span := call
 	if fn != nil {
 		span = fn.node
 	}
-	return f.registerFunction(call, span, fn, args, env, loop)
+	return f.registerFunction(call, span, fn, imported, args, env, loop)
 }
 
 func isDecoratorOrFactoryCall(call, args, fnKw *sitter.Node) bool {
@@ -160,7 +185,7 @@ func (f *sourceFile) registrationName(site, args *sitter.Node) *sitter.Node {
 	if name := f.keyword(args, "name"); name != nil {
 		return name
 	}
-	if site.Kind() == "decorator" {
+	if site.Kind() == "decorator" || site.ChildByFieldName("function").Kind() == "call" {
 		for arg := range children(args) {
 			if arg.Kind() != "keyword_argument" {
 				return arg
@@ -192,7 +217,7 @@ func (f *sourceFile) registrationDescription(site, args *sitter.Node) *sitter.No
 	if desc := f.keyword(args, "description"); desc != nil {
 		return desc
 	}
-	if site.Kind() == "call" {
+	if site.Kind() == "call" && site.ChildByFieldName("function").Kind() != "call" {
 		pos := 0
 		for arg := range children(args) {
 			switch arg.Kind() {
@@ -218,7 +243,7 @@ func (f *sourceFile) allowRegistration() bool {
 	return f.allowExpansion(recordBytes + len(f.path))
 }
 
-func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, args *sitter.Node, env *scope, loop bool) bool {
+func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool) bool {
 	var name *string
 	reason := ""
 	if !f.allowRegistration() {
@@ -230,10 +255,12 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		}
 		defaultName := f.text(fn.node.ChildByFieldName("name"))
 		name = &defaultName
-	} else {
+	} else if imported.name == "" {
 		reason = "unresolved_handler"
 	}
-	if explicit := f.registrationName(site, args); explicit != nil && explicit.Kind() != "none" {
+	explicit := f.registrationName(site, args)
+	hasName := explicit != nil && explicit.Kind() != "none"
+	if hasName {
 		name = f.literal(explicit)
 		if name == nil {
 			reason = "computed_name"
@@ -243,40 +270,34 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		name, reason = nil, "loop_registration"
 	}
 	tool := f.newTool(name, site, span, reason)
+	tool.imported = imported
+	tool.inheritName = !hasName && !loop
 	tool.ParametersIncomplete = fn == nil
 	desc := f.registrationDescription(site, args)
 	if desc != nil && desc.Kind() == "none" {
 		desc = nil
 	}
+	tool.inheritDoc = desc == nil
 	if desc == nil && fn != nil {
 		desc = docstring(fn.node)
 	}
 	if desc != nil || fn != nil {
-		tool.DeclaredDescription, tool.DescriptionResolved = f.description(tool.ToolID, "description", desc)
+		tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", desc)
 	}
 	if fn != nil {
 		tool.Parameters = slices.Clone(fn.params)
-		for _, p := range tool.Parameters {
-			if !p.DescriptionResolved {
-				f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: tool.ToolID, Field: "param:" + p.Name + ".description"})
-			}
-		}
+		tool.parameterGaps()
 		f.handlers = append(f.handlers, handlerUse{len(f.tools), fn.node.ChildByFieldName("body").Id()})
 	}
-	tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(tool.ToolID, args, env)
+	tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
 	f.tools = append(f.tools, tool)
 	return true
 }
 
-func (f *sourceFile) newTool(name *string, site, span *sitter.Node, reason string) model.ToolFact {
-	var tool model.ToolFact
-	if name == nil {
-		f.unknown++
-		tool.ToolID = model.ToolID(f.path, nil, f.unknown)
-	} else {
-		f.ordinals[*name]++
+func (f *sourceFile) newTool(name *string, site, span *sitter.Node, reason string) registration {
+	tool := registration{name: name}
+	if name != nil {
 		tool.Name = *name
-		tool.ToolID = model.ToolID(f.path, name, f.ordinals[*name])
 	}
 	if reason != "" {
 		f.registrationGap(site, reason)
@@ -332,13 +353,13 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 		} else if desc.Kind() == "none" {
 			desc = nil
 		}
-		tool.DeclaredDescription, tool.DescriptionResolved = f.description(tool.ToolID, "description", desc)
-		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(tool.ToolID, args, env)
+		tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", desc)
+		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
 		schema := f.keyword(args, "inputSchema")
 		if schema == nil {
 			schema = keywordSplat(args)
 		}
-		tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(tool.ToolID, schema)
+		tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema)
 		if tool.ParametersIncomplete {
 			f.registrationGap(entry, "unresolved_input_schema")
 		}
@@ -371,7 +392,7 @@ func (f *sourceFile) literalKeys(dict *sitter.Node) (map[string]*sitter.Node, bo
 	return keys, complete
 }
 
-func (f *sourceFile) schemaParameters(id string, schema *sitter.Node) ([]model.Parameter, bool) {
+func (f *sourceFile) schemaParameters(tool *registration, schema *sitter.Node) ([]model.Parameter, bool) {
 	if schema == nil {
 		return nil, true
 	}
@@ -396,14 +417,14 @@ func (f *sourceFile) schemaParameters(id string, schema *sitter.Node) ([]model.P
 			case desc != nil && desc.Kind() == "none":
 				p.DescriptionResolved = true
 			case desc != nil:
-				p.Description, p.DescriptionResolved = f.description(id, "param:"+key+".description", desc)
+				p.Description, p.DescriptionResolved = f.description(tool, "param:"+key+".description", desc)
 			case !specComplete:
-				f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: "param:" + key + ".description"})
+				tool.gaps = append(tool.gaps, "param:"+key+".description")
 			default:
 				p.DescriptionResolved = true
 			}
 		} else {
-			f.gaps = append(f.gaps, model.UnresolvedDescription{ToolID: id, Field: "param:" + key + ".description"})
+			tool.gaps = append(tool.gaps, "param:"+key+".description")
 		}
 		params = append(params, p)
 	}
@@ -493,13 +514,7 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		for _, module := range slices.Sorted(maps.Keys(f.bodyModules[h.body])) {
-			id := f.tools[h.index].ToolID
-			if !f.allowExpansion(len(id) + len(module)) {
-				return false
-			}
-			f.helperCalls = append(f.helperCalls, model.HelperCall{ToolID: id, CalleeModule: module})
-		}
+		f.tools[h.index].body = f.bodySummary(h.body)
 	}
 	return true
 }

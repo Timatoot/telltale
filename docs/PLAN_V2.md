@@ -224,12 +224,12 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
   - `[MODIFY]` `internal/extract/python/patterns_test.go`
   - `[MODIFY]` `cmd/telltale/main.go`
 - **Tasks:**
-  1. [ ] Create `internal/extract/extract.go` defining the shared `Result` struct and `ExtractWithMatches(ctx, snap, matches)` dispatcher that partitions snapshot files and raw Opengrep matches by language, invokes registered language extractors (Python now; TypeScript/JavaScript plugged in during Slice 6), and merges inventories, matched sinks, coverage records, and helper calls deterministically.
-  2. [ ] Refactor `internal/extract/python/` to a bounded two-pass snapshot-wide pipeline:
+  1. [x] Create `internal/extract/extract.go` defining the shared `Result` struct and `ExtractWithMatches(ctx, snap, matches)` dispatcher that partitions snapshot files and raw Opengrep matches by language, invokes registered language extractors (Python now; TypeScript/JavaScript plugged in during Slice 6), and merges inventories, matched sinks, coverage records, and helper calls deterministically.
+  2. [x] Refactor `internal/extract/python/` to a bounded two-pass snapshot-wide pipeline:
      - **Pass 1 (per file, CST closed before next file):** extract lightweight module-level function summaries (span, parameters, docstring, body sinks, local helper module refs) and local re-exports (`from .sub import fn`) alongside tool registrations (recording pending imported handler refs for `add_tool(imported_fn)` / `tool(imported_fn)` / `tool(...)(imported_fn)`).
      - **Pass 2 (in-memory across snapshot summaries):** resolve direct intra-repo handler imports via `internal/extract/python/imports.go` (bounded re-export depth ≤ 4, cycle-checked). Retain `DeclarationLocation` in the registration file for `POISON-*` findings, set `SourceLocation` to the imported function's span for `CONTRACT-*`/`FS-*` sink attribution, inherit docstring/parameters when not overridden at registration, and propagate deeper `cross_file_helper_calls`. Unresolvable/external/cyclic/too-deep imports record `unresolved_handler`.
-  3. [ ] Wire `extract.ExtractWithMatches` into `cmd/telltale/main.go`.
-  4. [ ] **[V2-RISK-04 & V2-RISK-06 Test]** Write `internal/extract/extract_test.go` and extend `internal/extract/python/patterns_test.go` verifying:
+  3. [x] Wire `extract.ExtractWithMatches` into `cmd/telltale/main.go`.
+  4. [x] **[V2-RISK-04 & V2-RISK-06 Test]** Write `internal/extract/extract_test.go` and extend `internal/extract/python/patterns_test.go` verifying:
      - Direct Python handler import (`from .tools import read_doc; mcp.add_tool(read_doc)`) attributes `POISON-*` to registration file and `CONTRACT-*`/`FS-*` sinks to `tools.py`, while non-MCP functions in `tools.py` emit zero findings.
      - Bounded re-export chain (depth 4 succeeds; depth 5 and cyclic `a.py` ↔ `b.py` emit `unresolved_handler` without hanging).
      - All existing Python v1 extraction tests remain green with zero regression.
