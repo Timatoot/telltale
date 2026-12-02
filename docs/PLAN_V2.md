@@ -286,18 +286,18 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
   - `[CREATE]` `internal/extract/typescript/patterns_test.go`
   - `[CREATE]` `internal/extract/typescript/imports_test.go`
 - **Tasks:**
-  1. [ ] Implement `internal/extract/typescript/patterns.go`:
+  1. [x] Implement `internal/extract/typescript/patterns.go`:
      - Low-level `@modelcontextprotocol/sdk/server/index(.js)` `Server`: extract literal `tools: [...]` arrays from `setRequestHandler(ListToolsRequestSchema, ...)` and pair with `setRequestHandler(CallToolRequestSchema, ...)` literal `switch (req.params.name)` / `if (req.params.name === "...")` dispatch branches (opaque dispatch retains declaration location + `unresolved_dispatch`).
      - Community `fastmcp`: `new FastMCP(...)` + `server.addTool({ name, description, parameters, annotations, execute })`.
      - Loop registrations (`for`, `while`, `.forEach`, `.map`), computed names, and spread arguments → `unresolved_registrations`.
-  2. [ ] Implement `internal/extract/typescript/imports.go` (snapshot-only two-pass linker):
+  2. [x] Implement `internal/extract/typescript/imports.go` (snapshot-only two-pass linker):
      - Resolve relative ESM imports (`named`, `aliased`, `default`, `namespace` `tools.fn`) and relative CJS `require(...)` strictly inside `Snapshot.Files` (rejecting root escape): exact match → `.js`/`.mjs`/`.cjs` to `.ts`/`.tsx`/`.mts`/`.cts` remapping → extensionless probe → `/index.*` probe.
      - Follow bounded barrel re-exports (`export { fn } from`, `export { default as fn } from`, `export * from`) up to depth 4 with cycle detection.
      - Record `unresolved_handler` for bare packages, `tsconfig.json` aliases (`@/...`), dynamic `require`, cycles, or depth > 4; record deeper handler-to-module calls in `cross_file_helper_calls`.
-  3. [ ] Implement `internal/extract/typescript/sinks.go`:
+  3. [x] Implement `internal/extract/typescript/sinks.go`:
      - Join Opengrep TS/JS sink spans to inline, low-level-dispatch, and directly imported handler bodies; normalize callees through import aliases (e.g., `node:fs.readFileSync`, `node:child_process.exec`).
      - Bind `fs-read` tainted parameters across destructured object params (`({ path }) => ...`, `({ path: p }) => ...`), `args.path`, `args["path"]`, and low-level `request.params.arguments.path`, validating against declared tool parameter names and discarding taint matches outside resolved MCP handlers.
-  4. [ ] **[V2-RISK-05, V2-RISK-06 & V2-RISK-07 Test]** Write `patterns_test.go` and `imports_test.go` covering low-level `Server`, `fastmcp`, `.js`→`.ts` ESM imports, `index.ts` resolution, depth-4 barrel re-exports vs depth-5/cycle rejection, `@/...` alias `unresolved_handler`, `../` root-escape rejection, split-file `DeclarationLocation` vs `SourceLocation` attribution, destructured/member parameter binding, and non-MCP helper functions emitting zero findings.
+  4. [x] **[V2-RISK-05, V2-RISK-06 & V2-RISK-07 Test]** Write `patterns_test.go` and `imports_test.go` covering low-level `Server`, `fastmcp`, `.js`→`.ts` ESM imports, `index.ts` resolution, depth-4 barrel re-exports vs depth-5/cycle rejection, `@/...` alias `unresolved_handler`, `../` root-escape rejection, split-file `DeclarationLocation` vs `SourceLocation` attribution, destructured/member parameter binding, and non-MCP helper functions emitting zero findings.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go test -race -count=1 ./internal/extract/... ./internal/rules/... && golangci-lint run ./...

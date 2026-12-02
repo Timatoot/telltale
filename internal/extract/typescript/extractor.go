@@ -1,4 +1,4 @@
-// Package typescript extracts McpServer metadata from snapshot TypeScript and JavaScript.
+// Package typescript extracts MCP tool registrations and handler evidence from snapshot TypeScript and JavaScript.
 package typescript
 
 import (
@@ -9,7 +9,6 @@ import (
 	"iter"
 	"os"
 	"path"
-	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -29,14 +28,21 @@ const (
 	fileTimeout = 5 * time.Second
 )
 
-// ExtractWithMatches processes one manifest partition. Engine spans are joined
-// when handler sink extraction is implemented in Slice 7.
-func ExtractWithMatches(ctx context.Context, root *os.Root, files []string, _ []opengrep.SinkMatch) (facts.Result, error) {
+// ExtractWithMatches parses each manifest entry once, then links the Go summaries.
+func ExtractWithMatches(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch) (facts.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	p := sitter.NewParser()
 	defer p.Close()
-	var result facts.Result
+	modules := make(moduleIndex, len(files))
+	for _, filename := range files {
+		modules[filename] = nil
+	}
+	byFile := make(map[string][]opengrep.SinkMatch)
+	for _, m := range matches {
+		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
+	}
+	parseErrors := make(map[string]string)
 	for _, filename := range files {
 		if err := ctx.Err(); err != nil {
 			return facts.Result{}, err
@@ -62,11 +68,48 @@ func ExtractWithMatches(ctx context.Context, root *os.Root, files []string, _ []
 		if err != nil {
 			return facts.Result{}, err
 		}
-		f := sourceFile{path: filename, lang: lang, data: data, remaining: max(64<<10, 8*len(data)), counts: make(map[string]int)}
+		summary := &moduleSummary{
+			remaining:   max(64<<10, 8*len(data)),
+			exports:     make(map[string]handlerRef),
+			targets:     make(map[int]handlerRef),
+			listings:    make(map[int]dispatchKey),
+			dispatchers: make(map[uintptr]handlerRef),
+		}
+		f := sourceFile{
+			moduleSummary: summary, path: filename, lang: lang, data: data,
+			counts: make(map[string]int), bodies: make(map[uintptr]*handlerBody),
+			modules: modules, raw: byFile[filename],
+		}
 		if reason := f.parse(ctx, p); reason != "" {
-			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: filename, Engine: string(model.SourceTreeSitter), Reason: reason})
+			parseErrors[filename] = reason
 		} else {
-			result.Merge(f.result)
+			modules[filename] = summary
+		}
+	}
+	var result facts.Result
+	taintGaps := make(map[string]bool)
+	for _, filename := range files {
+		if err := ctx.Err(); err != nil {
+			return facts.Result{}, err
+		}
+		reason := parseErrors[filename]
+		if m := modules[filename]; m != nil {
+			if m.link(ctx, modules) {
+				result.Merge(m.result)
+				for path := range m.taintGaps {
+					taintGaps[path] = true
+				}
+				continue
+			}
+			reason = "resource_limit"
+		}
+		if reason != "" {
+			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: filename, Engine: string(model.SourceTreeSitter), Reason: reason})
+		}
+	}
+	for _, filename := range files {
+		if taintGaps[filename] {
+			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: filename, Engine: "opengrep", Reason: "unresolved_taint_parameter"})
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -91,10 +134,14 @@ func readSource(root *os.Root, path string) ([]byte, error) {
 type sourceFile struct {
 	path, lang string
 	data       []byte
-	remaining  int
-	counts     map[string]int
-	unnamed    int
-	result     facts.Result
+	*moduleSummary
+	modules         moduleIndex
+	raw             []opengrep.SinkMatch
+	hits            map[uintptr][]indexedHit
+	bodies          map[uintptr]*handlerBody
+	counts          map[string]int
+	unnamed         int
+	exportsDetached bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -138,7 +185,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	cursor := root.Walk()
 	defer cursor.Close()
-	return f.walk(ctx, cursor, 0, nil)
+	f.indexHits(root)
+	return f.walk(ctx, cursor, 0, nil, nil)
 }
 
 func kind(n *sitter.Node) string {
@@ -191,11 +239,25 @@ const (
 	constructor
 	server
 	zod
+	lowModule
+	fastModule
+	schemaModule
+	lowConstructor
+	fastConstructor
+	lowServer
+	fastServer
+	listSchema
+	callSchema
 )
 
 type binding struct {
-	role    role
-	handler *sitter.Node
+	role       role
+	handler    *sitter.Node
+	instance   uintptr
+	ref        importRef
+	qualified  string
+	paramOwner uintptr
+	public     string
 }
 
 type scope struct {
@@ -215,13 +277,13 @@ func (s *scope) lookup(name string) (binding, bool) {
 
 func isFunction(n *sitter.Node) bool {
 	switch kind(n) {
-	case "function_declaration", "function_expression", "arrow_function", "method_definition":
+	case "function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function", "generator_function_declaration":
 		return true
 	}
 	return false
 }
 
-func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, env *scope) string {
+func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, env *scope, owner *sitter.Node) string {
 	if depth > maxDepth {
 		return "depth_exceeded"
 	}
@@ -258,6 +320,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		value := n.ChildByFieldName("value")
 		f.bindPattern(env, n.ChildByFieldName("name"), f.value(value, env), 0)
 	case "assignment_expression", "augmented_assignment_expression":
+		f.commonJSExport(n, env)
 		left := n.ChildByFieldName("left")
 		if kind(left) == "identifier" {
 			name := f.text(left)
@@ -274,14 +337,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			}
 		}
+	case "new_expression":
+		f.observeCall(n, env, owner)
+	case "switch_statement", "if_statement":
+		f.dispatch(n, owner, env)
 	case "call_expression":
-		fn := n.ChildByFieldName("function")
-		if kind(fn) == "member_expression" && kind(n.ChildByFieldName("arguments")) == "arguments" {
-			method := f.text(fn.ChildByFieldName("property"))
-			if (method == "registerTool" || method == "tool") && f.value(fn.ChildByFieldName("object"), env).role == server {
-				f.register(n, method, env)
-			}
-		}
+		f.observeCall(n, env, owner)
+		f.registrationCall(n, env)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
 			env = &scope{parent: env, names: make(map[string]binding), function: isFunction(n)}
@@ -292,6 +354,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.bindPattern(env, param, binding{}, 0)
 			}
 			f.bindPattern(env, n.ChildByFieldName("parameter"), binding{}, 0)
+			if isFunction(n) {
+				owner = n
+				f.bindInput(env, n)
+			}
 		}
 	}
 	if f.remaining < 0 {
@@ -299,7 +365,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	}
 	if c.GotoFirstChild() {
 		for {
-			if reason := f.walk(ctx, c, depth+1, env); reason != "" {
+			if reason := f.walk(ctx, c, depth+1, env, owner); reason != "" {
 				return reason
 			}
 			if !c.GotoNextSibling() {
@@ -307,6 +373,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 		c.GotoParent()
+	}
+	if n.Kind() == "program" {
+		f.collectExports(n, env)
+	}
+	if f.remaining < 0 {
+		return "resource_limit"
 	}
 	return ""
 }
@@ -316,6 +388,12 @@ func moduleRole(name *string) role {
 		switch *name {
 		case "@modelcontextprotocol/sdk/server/mcp", "@modelcontextprotocol/sdk/server/mcp.js":
 			return sdkModule
+		case "@modelcontextprotocol/sdk/server/index", "@modelcontextprotocol/sdk/server/index.js":
+			return lowModule
+		case "@modelcontextprotocol/sdk/types", "@modelcontextprotocol/sdk/types.js":
+			return schemaModule
+		case "fastmcp":
+			return fastModule
 		case "zod", "zod/v3", "zod/v4":
 			return zod
 		}
@@ -323,14 +401,22 @@ func moduleRole(name *string) role {
 	return unknown
 }
 
-func member(module role, name string) binding {
+func member(module binding, name string) binding {
 	switch {
-	case module == sdkModule && name == "McpServer":
+	case module.role == sdkModule && name == "McpServer":
 		return binding{role: constructor}
-	case module == zod && name == "z":
+	case module.role == lowModule && name == "Server":
+		return binding{role: lowConstructor}
+	case module.role == fastModule && name == "FastMCP":
+		return binding{role: fastConstructor}
+	case module.role == schemaModule && name == "ListToolsRequestSchema":
+		return binding{role: listSchema}
+	case module.role == schemaModule && name == "CallToolRequestSchema":
+		return binding{role: callSchema}
+	case module.role == zod && name == "z":
 		return binding{role: zod}
 	default:
-		return binding{}
+		return module.importMember(name)
 	}
 }
 
@@ -350,7 +436,7 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	if hasTypeModifier(n) {
 		return
 	}
-	module := moduleRole(f.literal(n.ChildByFieldName("source")))
+	module := f.moduleBinding(n.ChildByFieldName("source"))
 	clause := first(n)
 	if kind(clause) != "import_clause" {
 		return
@@ -358,13 +444,16 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	for item := range children(clause) {
 		switch item.Kind() {
 		case "identifier":
-			b := binding{}
-			if module == zod {
-				b.role = zod
+			b := module
+			b.ref.name = "default"
+			if b.role != zod {
+				b.role = unknown
 			}
 			env.names[f.text(item)] = b
 		case "namespace_import":
-			env.names[f.text(first(item))] = binding{role: module}
+			b := module
+			b.ref.name = "*"
+			env.names[f.text(first(item))] = b
 		case "named_imports":
 			for spec := range children(item) {
 				if hasTypeModifier(spec) {
@@ -403,7 +492,7 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 			}
 			var fieldBinding binding
 			if kind(key) == "property_identifier" || kind(key) == "shorthand_property_identifier_pattern" {
-				fieldBinding = member(b.role, f.text(key))
+				fieldBinding = member(b, f.text(key))
 			}
 			f.bindPattern(env, target, fieldBinding, depth+1)
 		}
@@ -415,10 +504,15 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 func (f *sourceFile) value(n *sitter.Node, env *scope) binding {
 	switch kind(n) {
 	case "new_expression":
-		if f.reference(n.ChildByFieldName("constructor"), env).role == constructor {
+		switch f.reference(n.ChildByFieldName("constructor"), env).role {
+		case lowConstructor:
+			return binding{role: lowServer, instance: n.Id()}
+		case fastConstructor:
+			return binding{role: fastServer}
+		case constructor:
 			return binding{role: server}
 		}
-	case "function_expression", "arrow_function":
+	case "function_expression", "arrow_function", "method_definition", "function_declaration":
 		return binding{handler: n}
 	default:
 		return f.reference(n, env)
@@ -429,14 +523,14 @@ func (f *sourceFile) value(n *sitter.Node, env *scope) binding {
 func (f *sourceFile) reference(n *sitter.Node, env *scope) binding {
 	if kind(n) == "member_expression" {
 		obj := f.base(n.ChildByFieldName("object"), env)
-		return member(obj.role, f.text(n.ChildByFieldName("property")))
+		return member(obj, f.text(n.ChildByFieldName("property")))
 	}
 	return f.base(n, env)
 }
 
 func (f *sourceFile) base(n *sitter.Node, env *scope) binding {
 	switch kind(n) {
-	case "identifier":
+	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
 		return b
 	case "call_expression":
@@ -451,7 +545,7 @@ func (f *sourceFile) base(n *sitter.Node, env *scope) binding {
 					}
 					arg = child
 				}
-				return binding{role: moduleRole(f.literal(arg))}
+				return f.moduleBinding(arg)
 			}
 		}
 	}
@@ -486,7 +580,25 @@ func (f *sourceFile) register(n *sitter.Node, method string, env *scope) {
 	if len(args) > 0 {
 		name = f.literal(args[0])
 	}
-	site := f.location(n)
+	tool := f.newTool(n, name)
+	if len(args) < 2 || len(args) > 5 {
+		f.ambiguous(&tool, true)
+	} else {
+		f.targets[len(f.result.Tools)] = f.handlerReference(f.value(args[len(args)-1], env))
+		switch {
+		case method == "tool":
+			f.overload(&tool, args[1:len(args)-1], env)
+		case len(args) == 3:
+			f.readConfig(&tool, f.object(args[1]), "inputSchema", env)
+		default:
+			f.ambiguous(&tool, true)
+		}
+	}
+	f.result.Tools = append(f.result.Tools, tool)
+}
+
+func (f *sourceFile) newTool(siteNode *sitter.Node, name *string) model.ToolFact {
+	site := f.location(siteNode)
 	tool := model.ToolFact{DeclarationLocation: site, SourceLocation: site, DescriptionResolved: true}
 	ordinal := 0
 	if name != nil {
@@ -500,28 +612,5 @@ func (f *sourceFile) register(n *sitter.Node, method string, env *scope) {
 	}
 	tool.ToolID = model.ToolIDForLanguage(f.lang, f.path, name, ordinal)
 	f.remaining -= 256 + len(tool.ToolID)
-	if len(args) < 2 || len(args) > 5 || slices.ContainsFunc(args, func(a *sitter.Node) bool { return a.Kind() == "spread_element" }) {
-		f.ambiguous(&tool, true)
-	} else {
-		handler := f.value(args[len(args)-1], env).handler
-		if handler == nil {
-			f.gap(&tool, "unresolved_handler")
-		} else {
-			tool.SourceLocation = f.location(handler)
-		}
-		switch {
-		case method == "tool":
-			f.overload(&tool, args[1:len(args)-1], env)
-		case len(args) == 3:
-			config := f.object(args[1])
-			tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", config.values["description"], !config.complete)
-			title, ok := f.description(&tool, "title", config.values["title"], !config.complete)
-			tool.DeclaredTitle, tool.TitleOpaque = title, !ok
-			f.annotations(&tool, config.values["annotations"], !config.complete)
-			f.schema(&tool, config.values["inputSchema"], env)
-		default:
-			f.ambiguous(&tool, true)
-		}
-	}
-	f.result.Tools = append(f.result.Tools, tool)
+	return tool
 }

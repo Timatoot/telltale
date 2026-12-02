@@ -1,0 +1,290 @@
+package typescript
+
+import (
+	"slices"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+type dispatchKey struct {
+	instance uintptr
+	name     string
+}
+
+func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
+	fn := call.ChildByFieldName("function")
+	if kind(fn) != "member_expression" {
+		return
+	}
+	method := f.text(fn.ChildByFieldName("property"))
+	switch method {
+	case "registerTool", "tool", "addTool", "setRequestHandler":
+	default:
+		return
+	}
+	receiver := f.value(fn.ChildByFieldName("object"), env)
+	official := receiver.role == server && (method == "registerTool" || method == "tool")
+	fast := receiver.role == fastServer && method == "addTool"
+	low := receiver.role == lowServer && method == "setRequestHandler"
+	if !official && !fast && !low {
+		return
+	}
+	args := call.ChildByFieldName("arguments")
+	if kind(args) != "arguments" {
+		return
+	}
+	if f.inRegistrationLoop(call) {
+		f.siteGap(call, "loop_registration")
+		return
+	}
+	for arg := range children(args) {
+		if kind(arg) == "spread_element" {
+			if official {
+				t := f.newTool(call, f.literal(first(args)))
+				f.ambiguous(&t, true)
+				f.result.Tools = append(f.result.Tools, t)
+			}
+			f.siteGap(call, "spread_arguments")
+			return
+		}
+	}
+	switch {
+	case official:
+		f.register(call, method, env)
+	case fast:
+		obj := f.object(first(args))
+		t := f.newTool(call, f.literal(obj.values["name"]))
+		f.readConfig(&t, obj, "parameters", env)
+		f.targets[len(f.result.Tools)] = f.handlerReference(f.value(obj.values["execute"], env))
+		f.result.Tools = append(f.result.Tools, t)
+	case low:
+		f.requestHandler(call, args, env, receiver.instance)
+	}
+}
+
+func (f *sourceFile) siteGap(site *sitter.Node, reason string) {
+	f.gap(&model.ToolFact{DeclarationLocation: f.location(site)}, reason)
+}
+
+func (f *sourceFile) inRegistrationLoop(n *sitter.Node) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch p.Kind() {
+		case "for_statement", "for_in_statement", "while_statement", "do_statement":
+			return true
+		case "call_expression":
+			fn := p.ChildByFieldName("function")
+			if kind(fn) == "member_expression" {
+				switch f.text(fn.ChildByFieldName("property")) {
+				case "forEach", "map":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string, env *scope) {
+	t.DeclaredDescription, t.DescriptionResolved = f.description(t, "description", config.values["description"], !config.complete)
+	title, known := f.description(t, "title", config.values["title"], !config.complete)
+	t.DeclaredTitle, t.TitleOpaque = title, !known
+	f.annotations(t, config.values["annotations"], !config.complete)
+	f.schema(t, config.values[schema], env)
+}
+
+func unwrap(n *sitter.Node) *sitter.Node {
+	for depth := 0; kind(n) == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = first(n)
+	}
+	return n
+}
+
+func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instance uintptr) {
+	schema := first(args)
+	if schema == nil {
+		return
+	}
+	role := f.value(schema, env).role
+	if role != listSchema && role != callSchema {
+		return
+	}
+	arg := schema.NextNamedSibling()
+	for arg != nil && arg.IsExtra() {
+		arg = arg.NextNamedSibling()
+	}
+	callback := f.value(arg, env)
+	if role == callSchema {
+		ref := f.handlerReference(callback)
+		if _, duplicate := f.dispatchers[instance]; duplicate {
+			ref = handlerRef{}
+		}
+		f.dispatchers[instance] = ref
+		return
+	}
+	fn := callback.handler
+	if fn == nil {
+		f.siteGap(call, "unresolved_listing")
+		return
+	}
+	// A callback can be registered repeatedly. Bound the work of inspecting it.
+	f.remaining -= int(fn.EndByte() - fn.StartByte())
+	if f.remaining < 0 {
+		return
+	}
+	body := unwrap(fn.ChildByFieldName("body"))
+	if kind(body) != "statement_block" {
+		f.listing(body, call, env, instance)
+		return
+	}
+	found := false
+	for stmt := range children(body) {
+		if stmt.Kind() == "return_statement" {
+			f.listing(unwrap(first(stmt)), call, env, instance)
+			found = true
+		}
+	}
+	if !found {
+		f.siteGap(call, "unresolved_listing")
+	}
+}
+
+func (f *sourceFile) listing(expr, call *sitter.Node, env *scope, instance uintptr) {
+	array := f.object(expr).values["tools"]
+	if kind(array) != "array" {
+		f.siteGap(call, "unresolved_listing")
+		return
+	}
+	for item := range children(array) {
+		if f.remaining < 0 {
+			return
+		}
+		if item.Kind() != "object" {
+			f.siteGap(item, "unresolved_listing")
+			continue
+		}
+		obj := f.object(item)
+		name := f.literal(obj.values["name"])
+		t := f.newTool(item, name)
+		f.readConfig(&t, obj, "inputSchema", env)
+		if name != nil {
+			f.listings[len(f.result.Tools)] = dispatchKey{instance, t.Name}
+		}
+		f.result.Tools = append(f.result.Tools, t)
+	}
+}
+
+func firstParameter(fn *sitter.Node) *sitter.Node {
+	p := fn.ChildByFieldName("parameter")
+	if p == nil {
+		p = first(fn.ChildByFieldName("parameters"))
+	}
+	if kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
+		p = p.ChildByFieldName("pattern")
+	}
+	return p
+}
+
+func (f *sourceFile) requestField(n *sitter.Node, field string) *sitter.Node {
+	if kind(n) != "member_expression" || f.text(n.ChildByFieldName("property")) != field {
+		return nil
+	}
+	return n.ChildByFieldName("object")
+}
+
+func (f *sourceFile) nameSelector(n, fn *sitter.Node, env *scope) bool {
+	base := f.requestField(f.requestField(n, "name"), "params")
+	if kind(base) != "identifier" {
+		return false
+	}
+	b, _ := env.lookup(f.text(base))
+	return b.paramOwner == fn.Id() && b.public == ""
+}
+
+// Summarize direct branches while their lexical bindings are in scope. A
+// dispatcher may be registered later, including in another snapshot file.
+func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
+	if fn == nil {
+		return
+	}
+	parent := stmt.Parent()
+	for kind(parent) == "else_clause" {
+		parent = parent.Parent().Parent()
+	}
+	if parent.Id() != fn.ChildByFieldName("body").Id() {
+		return
+	}
+	record := func(value *sitter.Node, branch *model.Location) {
+		name := f.literal(value)
+		if name == nil || branch == nil {
+			return
+		}
+		b := f.body(fn)
+		if b.branches == nil {
+			b.branches = make(map[string]*model.Location)
+		}
+		f.remaining -= 64 + len(*name)
+		if _, duplicate := b.branches[*name]; duplicate {
+			b.branches[*name] = nil
+		} else {
+			b.branches[*name] = branch
+		}
+	}
+	switch stmt.Kind() {
+	case "switch_statement":
+		if !f.nameSelector(unwrap(stmt.ChildByFieldName("value")), fn, env) {
+			return
+		}
+		// A fall-through label shares the subsequent statements. Work backwards
+		// so a long run of labels takes one pass.
+		clauses := slices.Collect(children(stmt.ChildByFieldName("body")))
+		var end *model.Location
+		for _, clause := range slices.Backward(clauses) {
+			if f.remaining < 0 {
+				return
+			}
+			if kind(clause) != "switch_case" && kind(clause) != "switch_default" {
+				continue
+			}
+			loc := f.location(clause)
+			if end == nil || exitsCase(clause) {
+				end = loc
+			}
+			loc.EndLine, loc.EndColumn = end.EndLine, end.EndColumn
+			record(clause.ChildByFieldName("value"), loc)
+		}
+	case "if_statement":
+		test := unwrap(stmt.ChildByFieldName("condition"))
+		if kind(test) != "binary_expression" || kind(test.ChildByFieldName("operator")) != "===" {
+			return
+		}
+		left, right := test.ChildByFieldName("left"), test.ChildByFieldName("right")
+		if f.nameSelector(right, fn, env) {
+			left, right = right, left
+		}
+		if f.nameSelector(left, fn, env) {
+			record(right, f.location(stmt.ChildByFieldName("consequence")))
+		}
+	}
+}
+
+// A trailing break, return or throw also terminates a braced case body.
+func exitsCase(clause *sitter.Node) bool {
+	node := clause
+	for depth := 0; depth < maxDepth; depth++ {
+		var last *sitter.Node
+		for child := range children(node) {
+			last = child
+		}
+		switch kind(last) {
+		case "break_statement", "return_statement", "throw_statement", "continue_statement":
+			return true
+		case "statement_block":
+			node = last
+		default:
+			return false
+		}
+	}
+	return false
+}

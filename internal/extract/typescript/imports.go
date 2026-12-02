@@ -1,0 +1,303 @@
+package typescript
+
+import (
+	"context"
+	"path"
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+// The index contains every manifest path, including files that failed to parse.
+// Those paths still win exact-match resolution over an alternate extension.
+type moduleIndex map[string]*moduleSummary
+
+type moduleSummary struct {
+	remaining   int
+	exports     map[string]handlerRef
+	stars       []string
+	targets     map[int]handlerRef
+	listings    map[int]dispatchKey
+	dispatchers map[uintptr]handlerRef
+	taintGaps   map[string]bool
+	result      facts.Result
+}
+
+type importRef struct{ file, name string }
+
+type handlerRef struct {
+	imported importRef
+	body     *handlerBody
+}
+
+func (m moduleIndex) resolvePath(from, spec string) string {
+	if spec != "." && spec != ".." && !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+		return ""
+	}
+	base := path.Join(path.Dir(from), spec)
+	if base == ".." || strings.HasPrefix(base, "../") {
+		return ""
+	}
+	if _, exists := m[base]; exists {
+		return base
+	}
+	ext := path.Ext(base)
+	extensions := []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
+	var suffixes []string
+	switch ext {
+	case ".js":
+		suffixes = []string{".ts", ".tsx", ".jsx"}
+	case ".mjs":
+		suffixes = []string{".mts"}
+	case ".cjs":
+		suffixes = []string{".cts"}
+	case "":
+		suffixes = extensions
+	}
+	for _, suffix := range suffixes {
+		probe := strings.TrimSuffix(base, ext) + suffix
+		if _, exists := m[probe]; exists {
+			return probe
+		}
+	}
+	for _, suffix := range extensions {
+		probe := path.Join(base, "index"+suffix)
+		if _, exists := m[probe]; exists {
+			return probe
+		}
+	}
+	return ""
+}
+
+func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
+	spec := f.literal(source)
+	if spec == nil {
+		return binding{}
+	}
+	b := binding{role: moduleRole(spec), ref: importRef{file: f.modules.resolvePath(f.path, *spec)}}
+	switch strings.TrimPrefix(*spec, "node:") {
+	case "fs", "fs/promises", "child_process", "http", "https", "vm", "net", "tls":
+		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
+	}
+	switch *spec {
+	case "axios", "got", "undici", "node-fetch", "ws":
+		b.qualified = *spec
+	}
+	return b
+}
+
+func (b binding) importMember(name string) binding {
+	var field binding
+	if b.ref.file != "" && (b.ref.name == "" || b.ref.name == "*") {
+		field.ref = importRef{file: b.ref.file, name: name}
+	}
+	if b.qualified != "" && len(b.qualified)+len(name) < 1024 {
+		field.qualified = b.qualified + "." + name
+	}
+	return field
+}
+
+func (f *sourceFile) body(n *sitter.Node) *handlerBody {
+	b := f.bodies[n.Id()]
+	if b == nil {
+		b = &handlerBody{location: f.location(n)}
+		f.bodies[n.Id()] = b
+		f.remaining -= 96
+	}
+	return b
+}
+
+func (f *sourceFile) handlerReference(b binding) handlerRef {
+	if b.handler != nil {
+		return handlerRef{body: f.body(b.handler)}
+	}
+	return handlerRef{imported: b.ref}
+}
+
+func (f *sourceFile) storeExport(name string, b binding) {
+	f.remaining -= 64 + len(name)
+	if f.remaining >= 0 {
+		f.exports[name] = f.handlerReference(b)
+	}
+}
+
+func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
+	for stmt := range children(root) {
+		if f.remaining < 0 {
+			return
+		}
+		if stmt.Kind() != "export_statement" || hasTypeModifier(stmt) {
+			continue
+		}
+		decl := stmt.ChildByFieldName("declaration")
+		value := stmt.ChildByFieldName("value")
+		source := stmt.ChildByFieldName("source")
+		switch {
+		case decl != nil:
+			if name := decl.ChildByFieldName("name"); name != nil {
+				key := f.text(name)
+				if hasToken(stmt, "default") {
+					key = "default"
+				}
+				b, _ := env.lookup(f.text(name))
+				f.storeExport(key, b)
+			} else {
+				for d := range children(decl) {
+					name := f.text(d.ChildByFieldName("name"))
+					b, _ := env.lookup(name)
+					f.storeExport(name, b)
+				}
+			}
+		case value != nil:
+			f.storeExport("default", f.value(value, env))
+		case kind(first(stmt)) == "export_clause":
+			module := f.moduleBinding(source)
+			for spec := range children(first(stmt)) {
+				if f.remaining < 0 {
+					return
+				}
+				if hasTypeModifier(spec) {
+					continue
+				}
+				name := f.text(spec.ChildByFieldName("name"))
+				alias := spec.ChildByFieldName("alias")
+				key := name
+				if alias != nil {
+					key = f.text(alias)
+				}
+				b, _ := env.lookup(name)
+				if source != nil {
+					b = member(module, name)
+				}
+				f.storeExport(key, b)
+			}
+		case source != nil && hasToken(stmt, "*"):
+			f.remaining -= 32
+			f.stars = append(f.stars, f.moduleBinding(source).ref.file)
+		}
+	}
+}
+
+func hasToken(n *sitter.Node, token string) bool {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if n.Child(i).Kind() == token {
+			return true
+		}
+	}
+	return false
+}
+
+// Handle only unconditional module-level CommonJS assignments.
+func (f *sourceFile) commonJSExport(n *sitter.Node, env *scope) {
+	if n.Kind() != "assignment_expression" || kind(n.Parent()) != "expression_statement" || kind(n.Parent().Parent()) != "program" {
+		return
+	}
+	left := n.ChildByFieldName("left")
+	if kind(left) == "identifier" && f.text(left) == "exports" {
+		f.exportsDetached = true
+	}
+	if kind(left) != "member_expression" {
+		return
+	}
+	obj := left.ChildByFieldName("object")
+	key := f.text(left.ChildByFieldName("property"))
+	base := f.text(obj)
+	switch {
+	case kind(obj) == "member_expression" && f.text(obj.ChildByFieldName("property")) == "exports" && f.text(obj.ChildByFieldName("object")) == "module":
+		base = "module"
+	case base == "module" && key == "exports":
+		key = ""
+	case base != "exports" || f.exportsDetached:
+		return
+	}
+	if _, shadowed := env.lookup(base); shadowed {
+		return
+	}
+	value := n.ChildByFieldName("right")
+	if key == "" {
+		f.exportsDetached = true
+		clear(f.exports)
+		for name, field := range f.object(value).values {
+			f.storeExport(name, f.value(field, env))
+		}
+		f.storeExport("default", f.value(value, env))
+	}
+	f.storeExport(key, f.value(value, env))
+}
+
+// Four re-export edges are allowed. Charge each lookup to the registering
+// file, including failed wildcard probes, to bound wide, branching barrels.
+func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []importRef) (*handlerBody, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 {
+		return nil, false
+	}
+	if ref.body != nil {
+		return ref.body, true
+	}
+	r := ref.imported
+	mod := index[r.file]
+	if mod == nil || len(stack) >= 5 {
+		return nil, false
+	}
+	for _, seen := range stack {
+		if seen == r {
+			return nil, false
+		}
+	}
+	stack = append(stack, r)
+	if target, ok := mod.exports[r.name]; ok {
+		return m.resolve(index, target, stack)
+	}
+	if r.name == "default" || r.name == "" {
+		return nil, true
+	}
+	var found *handlerBody
+	for _, file := range mod.stars {
+		b, ok := m.resolve(index, handlerRef{imported: importRef{file: file, name: r.name}}, stack)
+		if !ok || (found != nil && b != nil && found != b) {
+			return nil, false
+		}
+		if b != nil {
+			found = b
+		}
+	}
+	return found, true
+}
+
+func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
+	for i := range m.result.Tools {
+		if ctx.Err() != nil || m.remaining < 0 {
+			return false
+		}
+		t := &m.result.Tools[i]
+		ref, exists := m.targets[i]
+		key, low := m.listings[i]
+		if low {
+			ref = m.dispatchers[key.instance]
+		} else if !exists {
+			continue
+		}
+		body, _ := m.resolve(index, ref, nil)
+		var branch *model.Location
+		reason := "unresolved_handler"
+		if low {
+			reason = "unresolved_dispatch"
+			if body != nil {
+				branch = body.branches[key.name]
+			}
+			if branch == nil {
+				body = nil
+			}
+		}
+		if body == nil {
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
+			continue
+		}
+		m.joinBody(t, body, branch)
+	}
+	return m.remaining >= 0
+}

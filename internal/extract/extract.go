@@ -21,7 +21,6 @@ var extractors = [...]struct {
 }{
 	{model.LangPython, python.ExtractFiles},
 	{model.LangTypeScript, typescript.ExtractWithMatches},
-	{model.LangJavaScript, typescript.ExtractWithMatches},
 }
 
 // ExtractWithMatches preserves manifest and engine order within each language,
@@ -39,6 +38,9 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 			hits[lang] = append(hits[lang], m)
 		}
 	}
+	// TS and JS share a module graph. Keep the existing TS-before-JS output order.
+	files[model.LangTypeScript] = append(files[model.LangTypeScript], files[model.LangJavaScript]...)
+	hits[model.LangTypeScript] = append(hits[model.LangTypeScript], hits[model.LangJavaScript]...)
 	var result Result
 	for _, e := range extractors {
 		if err := ctx.Err(); err != nil {

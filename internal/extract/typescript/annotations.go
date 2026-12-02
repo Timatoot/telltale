@@ -21,7 +21,13 @@ func (f *sourceFile) object(n *sitter.Node) fields {
 	obj = fields{values: make(map[string]*sitter.Node), complete: true}
 	for item := range children(n) {
 		key, value := item, item
-		if item.Kind() == "pair" {
+		if item.Kind() == "method_definition" {
+			key = item.ChildByFieldName("name")
+			// Accessors compute a property value. Their bodies are not handlers.
+			if hasToken(item, "get") || hasToken(item, "set") {
+				value = item.ChildByFieldName("body")
+			}
+		} else if item.Kind() == "pair" {
 			key, value = item.ChildByFieldName("key"), item.ChildByFieldName("value")
 		}
 		var name string

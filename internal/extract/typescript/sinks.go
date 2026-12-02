@@ -1,0 +1,331 @@
+package typescript
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
+)
+
+// CST pointers are used only by the current file's span index.
+type indexedHit struct {
+	match opengrep.SinkMatch
+	expr  *sitter.Node
+}
+
+type handlerBody struct {
+	location *model.Location
+	branches map[string]*model.Location
+	calls    []callEvidence // in source order, excluding nested functions
+}
+
+type callEvidence struct {
+	span   model.Location
+	helper string
+	hits   []boundHit
+}
+
+type boundHit struct {
+	match         opengrep.SinkMatch
+	dispatchParam string
+}
+
+func exactNode(root *sitter.Node, loc model.Location) *sitter.Node {
+	if loc.StartLine < 1 || loc.StartColumn < 1 || loc.EndLine < loc.StartLine || loc.EndColumn < 1 {
+		return nil
+	}
+	start := sitter.NewPoint(uint(loc.StartLine-1), uint(loc.StartColumn-1))
+	end := sitter.NewPoint(uint(loc.EndLine-1), uint(loc.EndColumn-1))
+	n := root.NamedDescendantForPointRange(start, end)
+	if n == nil || n.StartPosition() != start || n.EndPosition() != end {
+		return nil
+	}
+	return n
+}
+
+func (f *sourceFile) indexHits(root *sitter.Node) {
+	f.hits = make(map[uintptr][]indexedHit)
+	badSpan := false
+	for _, m := range f.raw {
+		f.remaining -= 64
+		if f.remaining < 0 {
+			return
+		}
+		call := exactNode(root, m.Span)
+		expr := call
+		if m.RuleID == "fs-read" && call != nil {
+			// The FS rule focuses the entire path argument, which can itself be a call.
+			args := call.Parent()
+			if kind(args) == "arguments" {
+				call = args.Parent()
+			} else {
+				call = nil
+			}
+			if m.PathValueSpan.Path == f.path {
+				if value := exactNode(root, m.PathValueSpan); value != nil {
+					expr = value
+				}
+			}
+		}
+		if kind(call) != "call_expression" && kind(call) != "new_expression" {
+			badSpan = true
+			continue
+		}
+		f.hits[call.Id()] = append(f.hits[call.Id()], indexedHit{m, expr})
+	}
+	if badSpan {
+		f.result.ParseErrors = append(f.result.ParseErrors, model.ParseError{Path: f.path, Engine: "opengrep", Reason: "unresolved_sink_span"})
+	}
+}
+
+func (f *sourceFile) bindInput(env *scope, fn *sitter.Node) {
+	param := firstParameter(fn)
+	switch kind(param) {
+	case "identifier":
+		env.names[f.text(param)] = binding{paramOwner: fn.Id()}
+	case "object_pattern":
+		for item := range children(param) {
+			local, key := item, item
+			if item.Kind() == "pair_pattern" {
+				local, key = item.ChildByFieldName("value"), item.ChildByFieldName("key")
+			}
+			if kind(local) == "assignment_pattern" || kind(local) == "object_assignment_pattern" {
+				local = local.ChildByFieldName("left")
+			}
+			if kind(local) != "identifier" && kind(local) != "shorthand_property_identifier_pattern" {
+				continue
+			}
+			var name string
+			switch kind(key) {
+			case "object_assignment_pattern":
+				name = f.text(local)
+			case "shorthand_property_identifier_pattern", "property_identifier":
+				name = f.text(key)
+			case "string":
+				if literal := f.literal(key); literal != nil {
+					name = *literal
+				}
+			}
+			if name != "" {
+				env.names[f.text(local)] = binding{paramOwner: fn.Id(), public: name}
+			}
+		}
+	}
+}
+
+func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node) {
+	if owner == nil {
+		return
+	}
+	fn := n.ChildByFieldName("function")
+	if kind(n) == "new_expression" {
+		fn = n.ChildByFieldName("constructor")
+	}
+	callee := f.reference(fn, env)
+	hits := f.hits[n.Id()]
+	if (len(hits) == 0 && callee.ref.file == "") || n.StartByte() < owner.ChildByFieldName("body").StartByte() {
+		return
+	}
+	span := *f.location(n)
+	event := callEvidence{span: span, helper: callee.ref.file}
+	for _, hit := range hits {
+		m := hit.match
+		m.CallSpan = span
+		m.NormalizedCallee = f.calleeName(fn, env, 0)
+		bound := boundHit{match: m}
+		if m.RuleID == "fs-read" {
+			bound.match.TaintedParameter, bound.dispatchParam = f.taintParameter(hit, owner, env)
+		}
+		event.hits = append(event.hits, bound)
+		f.remaining -= 128 + len(m.NormalizedCallee)
+		if f.remaining < 0 {
+			return
+		}
+	}
+	f.remaining -= 96
+	body := f.body(owner)
+	body.calls = append(body.calls, event)
+}
+
+func (f *sourceFile) calleeName(n *sitter.Node, env *scope, depth int) string {
+	if n == nil || depth > maxDepth {
+		return ""
+	}
+	if b := f.reference(n, env); b.qualified != "" {
+		return b.qualified
+	}
+	switch kind(n) {
+	case "call_expression":
+		return f.calleeName(n.ChildByFieldName("function"), env, depth+1)
+	case "new_expression":
+		return f.calleeName(n.ChildByFieldName("constructor"), env, depth+1)
+	case "parenthesized_expression":
+		return f.calleeName(first(n), env, depth+1)
+	case "identifier":
+		return f.text(n)
+	case "member_expression":
+		name := f.text(n.ChildByFieldName("property"))
+		if base := f.calleeName(n.ChildByFieldName("object"), env, depth+1); base != "" {
+			f.remaining -= len(base) + len(name)
+			if f.remaining >= 0 {
+				return base + "." + name
+			}
+		}
+		return name
+	}
+	return ""
+}
+
+func containsSpan(outer, inner model.Location) bool {
+	return outer.Path == inner.Path && compareStart(outer, inner) <= 0 &&
+		(inner.EndLine < outer.EndLine || (inner.EndLine == outer.EndLine && inner.EndColumn <= outer.EndColumn))
+}
+
+func compareStart(a, b model.Location) int {
+	return cmp.Or(cmp.Compare(a.StartLine, b.StartLine), cmp.Compare(a.StartColumn, b.StartColumn))
+}
+
+// Opengrep represents a destructured $PARAM as an abstract object pattern.
+// Recover its public key from the CST, never by parsing that display string.
+func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *scope) (string, string) {
+	param := firstParameter(owner)
+	if param == nil {
+		return "", ""
+	}
+	source := hit.match.TaintedParameter
+	switch {
+	case len(hit.match.TaintTrace) > 0:
+		formal := param
+		if p := param.Parent(); kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
+			formal = p
+		}
+		if !containsSpan(*f.location(formal), hit.match.TaintTrace[0]) {
+			return "", ""
+		}
+	case kind(param) == "identifier" && source != f.text(param):
+		return "", ""
+	case kind(param) == "object_pattern" && source == "":
+		return "", ""
+	}
+	expr := hit.expr
+	if expr == nil || !containsSpan(*f.location(owner.ChildByFieldName("body")), *f.location(expr)) {
+		return "", ""
+	}
+	var public, dispatch string
+	// Multiple distinct source keys in a single focused argument are ambiguous.
+	ambiguous := false
+	var visit func(*sitter.Node, int)
+	visit = func(n *sitter.Node, depth int) {
+		if n == nil || depth > maxDepth || ambiguous || isFunction(n) || f.remaining < 0 {
+			return
+		}
+		f.remaining--
+		base, key := n, ""
+		switch n.Kind() {
+		case "member_expression":
+			base, key = n.ChildByFieldName("object"), f.text(n.ChildByFieldName("property"))
+		case "subscript_expression":
+			base = n.ChildByFieldName("object")
+			if k := f.literal(n.ChildByFieldName("index")); k != nil {
+				key = *k
+			}
+		case "identifier":
+		default:
+			for child := range children(n) {
+				visit(child, depth+1)
+			}
+			return
+		}
+		request := f.requestField(f.requestField(base, "arguments"), "params")
+		if request != nil {
+			base = request
+		}
+		if kind(base) != "identifier" {
+			return
+		}
+		local := f.text(base)
+		b, _ := env.lookup(local)
+		if b.paramOwner != owner.Id() {
+			return
+		}
+		if kind(param) == "object_pattern" && len(hit.match.TaintTrace) == 0 && !strings.HasPrefix(source, "{") && source != local && source != b.public {
+			return
+		}
+		if b.public != "" {
+			key = b.public
+		}
+		if key == "" {
+			return
+		}
+		if request != nil {
+			if public != "" || (dispatch != "" && dispatch != key) {
+				ambiguous = true
+			}
+			dispatch = key
+		} else {
+			if dispatch != "" || (public != "" && public != key) {
+				ambiguous = true
+			}
+			public = key
+		}
+	}
+	visit(expr, 0)
+	if ambiguous {
+		return "", ""
+	}
+	return public, dispatch
+}
+
+func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *model.Location) {
+	t.SourceLocation = body.location
+	calls := body.calls
+	if branch != nil {
+		t.SourceLocation = branch
+		start, _ := slices.BinarySearchFunc(calls, *branch, func(c callEvidence, l model.Location) int { return compareStart(c.span, l) })
+		calls = calls[start:]
+	}
+	params := make(map[string]bool, len(t.Parameters))
+	for _, p := range t.Parameters {
+		params[p.Name] = true
+	}
+	helpers := make(map[string]bool)
+	for _, call := range calls {
+		m.remaining -= 8 // Repeated helper calls still cost work for each registration.
+		if branch != nil && !containsSpan(*branch, call.span) {
+			break
+		}
+		if module := call.helper; module != "" && module != body.location.Path && !helpers[module] {
+			helpers[module] = true
+			m.remaining -= 64 + len(t.ToolID) + len(module)
+			m.result.CrossFileHelperCalls = append(m.result.CrossFileHelperCalls, model.HelperCall{ToolID: t.ToolID, CalleeModule: module})
+		}
+		for _, hit := range call.hits {
+			match := hit.match
+			if match.RuleID == "fs-read" {
+				if branch != nil {
+					match.TaintedParameter = hit.dispatchParam
+				}
+				if match.TaintedParameter == "" || !params[match.TaintedParameter] {
+					match.TaintedParameter = ""
+					if m.taintGaps == nil {
+						m.taintGaps = make(map[string]bool)
+					}
+					m.taintGaps[match.Span.Path] = true
+				}
+			}
+			match.HandlerSpan, match.ToolID = *t.SourceLocation, t.ToolID
+			m.remaining -= 256 + len(match.NormalizedCallee) + len(t.ToolID) + len(match.TaintTrace)*64
+			if m.remaining < 0 {
+				return
+			}
+			m.result.Matches = append(m.result.Matches, match)
+		}
+		if m.remaining < 0 {
+			return
+		}
+	}
+}
