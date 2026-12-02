@@ -72,7 +72,11 @@ def unregistered(path):
 	if !reflect.DeepEqual(result, run()) {
 		t.Fatal("repeated extraction produced different results")
 	}
-	if len(result.Tools) != 1 || len(result.Matches) != 2 || len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+	wantErrors := []model.ParseError{
+		{Path: "other.ts", Engine: string(model.SourceTreeSitter), Reason: "nul_byte"},
+		{Path: "other.js", Engine: string(model.SourceTreeSitter), Reason: "invalid_utf8"},
+	}
+	if !reflect.DeepEqual(result.ParseErrors, wantErrors) || len(result.Tools) != 1 || len(result.Matches) != 2 || len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
 		t.Fatalf("extracted %+v", result)
 	}
 	tool := result.Tools[0]

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/extract/python"
+	"github.com/Timatoot/telltale/internal/extract/typescript"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
@@ -19,6 +20,8 @@ var extractors = [...]struct {
 	extract  func(context.Context, *os.Root, []string, []opengrep.SinkMatch) (Result, error)
 }{
 	{model.LangPython, python.ExtractFiles},
+	{model.LangTypeScript, typescript.ExtractWithMatches},
+	{model.LangJavaScript, typescript.ExtractWithMatches},
 }
 
 // ExtractWithMatches preserves manifest and engine order within each language,

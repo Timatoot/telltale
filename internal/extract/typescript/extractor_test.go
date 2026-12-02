@@ -1,0 +1,296 @@
+package typescript_test
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Timatoot/telltale/internal/extract"
+	"github.com/Timatoot/telltale/internal/ingest"
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+const setup = "import { McpServer as MCP } from '@modelcontextprotocol/sdk/server/mcp.js';\nimport { z } from 'zod';\nconst s = new MCP({});\n"
+
+func extractSource(t *testing.T, path, source string) extract.Result {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, path), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	result, err := extract.ExtractWithMatches(t.Context(), snap, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func clean(t *testing.T, r extract.Result) {
+	t.Helper()
+	if len(r.ParseErrors)+len(r.UnresolvedDescriptions)+len(r.UnresolvedRegistrations) > 0 {
+		t.Fatalf("unexpected coverage gaps: %+v", r)
+	}
+}
+
+func equalPtr[T comparable](t *testing.T, got *T, want T) {
+	t.Helper()
+	if got == nil || *got != want {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestGrammars(t *testing.T) {
+	for _, tc := range []struct{ ext, prefix, syntax string }{
+		{".ts", "ts", "const one = <number>1;"}, {".tsx", "ts", "const View = (n: number) => <p>{n}</p>;"},
+		{".mts", "ts", "type T = string;"}, {".cts", "ts", "const n: number = 1;"},
+		{".js", "js", ""}, {".jsx", "js", "const el = <p/>;"}, {".mjs", "js", "export const a = 3;"}, {".cjs", "js", "module.exports = 2;"},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			path := "app" + tc.ext
+			r := extractSource(t, path, setup+tc.syntax+"\ns.tool('one', () => 1);")
+			clean(t, r)
+			if len(r.Tools) != 1 || r.Tools[0].ToolID != tc.prefix+":"+path+":one" {
+				t.Fatalf("tools: %+v", r.Tools)
+			}
+		})
+	}
+}
+
+func TestToolOverloads(t *testing.T) {
+	r := extractSource(t, "server.ts", setup+`
+s.tool("zero", handler);
+s.tool("described", "text", handler);
+s.tool("schema", {path:z.string()}, handler);
+s.tool("hints", {readOnlyHint:false}, handler);
+s.tool("descSchema", "text", {path:z.string()}, handler);
+s.tool("descHints", "text", {readOnlyHint:false}, handler);
+s.tool("both", {path:z.string()}, {readOnlyHint:false}, handler);
+s.tool("all", "text", {path:z.string()}, {readOnlyHint:false}, handler);
+function handler() { return {}; }
+`)
+	clean(t, r)
+	if len(r.Tools) != 8 {
+		t.Fatalf("tools: %+v", r.Tools)
+	}
+	for i, tool := range r.Tools {
+		if tool.MetadataLocation().StartLine != 5+i || tool.SourceLocation.StartLine != 13 || tool.ParametersIncomplete || !tool.DescriptionResolved {
+			t.Fatalf("locations or completeness: %+v", tool)
+		}
+		if slices.Contains([]int{1, 4, 5, 7}, i) {
+			equalPtr(t, tool.DeclaredDescription, "text")
+		} else if tool.DeclaredDescription != nil {
+			t.Fatalf("unexpected description for %s", tool.Name)
+		}
+		if slices.Contains([]int{2, 4, 6, 7}, i) {
+			if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "path" || tool.Parameters[0].DeclaredType != "string" {
+				t.Fatalf("%+v", tool)
+			}
+		} else if len(tool.Parameters) > 0 {
+			t.Fatalf("unexpected parameters: %+v", tool)
+		}
+		if slices.Contains([]int{3, 5, 6, 7}, i) {
+			equalPtr(t, tool.Annotations.ReadOnlyHint, false)
+		} else if tool.Annotations.ReadOnlyHint != nil {
+			t.Fatalf("invented hint: %+v", tool)
+		}
+	}
+}
+
+func TestRegisterToolMetadata(t *testing.T) {
+	r := extractSource(t, "app.ts", setup+`const handle = function() {return 1;};
+s.registerTool("echo", {
+ title:"Echo", description:'text',
+ inputSchema:z.object({arg:z.string().min(1).max(10).regex(/x/).describe("Argument").optional().nullable().default("x").refine(ok)}),
+ annotations:{title:"Label",readOnlyHint:true,destructiveHint:false,openWorldHint:true}
+}, handle);
+s.registerTool("json",{inputSchema:{type:"object",properties:{foo:{type:"integer",description:"Count"}, bar:{type:"boolean"}}}},function(){});
+s.tool("collision",{readOnlyHint:z.boolean()},()=>true);
+`)
+	clean(t, r)
+	if len(r.Tools) != 3 {
+		t.Fatalf("%+v", r)
+	}
+	tool := r.Tools[0]
+	equalPtr(t, tool.DeclaredTitle, "Echo")
+	equalPtr(t, tool.Annotations.Title, "Label")
+	equalPtr(t, tool.DeclaredDescription, "text")
+	equalPtr(t, tool.Annotations.ReadOnlyHint, true)
+	equalPtr(t, tool.Annotations.DestructiveHint, false)
+	equalPtr(t, tool.Annotations.OpenWorldHint, true)
+	if tool.SourceLocation.StartLine != 4 || tool.MetadataLocation().StartLine != 5 || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "arg" || !tool.Parameters[0].DescriptionResolved {
+		t.Fatalf("%+v", tool)
+	}
+	equalPtr(t, tool.Parameters[0].Description, "Argument")
+	params := r.Tools[1].Parameters
+	if len(params) != 2 || params[0].Name != "bar" || !params[0].DescriptionResolved || params[0].Description != nil || params[1].Name != "foo" || params[1].DeclaredType != "integer" {
+		t.Fatalf("%+v", params)
+	}
+	equalPtr(t, params[1].Description, "Count")
+	collision := r.Tools[2]
+	if collision.Annotations.ReadOnlyHint != nil || len(collision.Parameters) != 1 || collision.Parameters[0].Name != "readOnlyHint" {
+		t.Fatalf("%+v", collision)
+	}
+}
+
+func TestImportBindings(t *testing.T) {
+	for _, decl := range []string{
+		"import {McpServer as Server} from '@modelcontextprotocol/sdk/server/mcp.js'; const s = new Server();",
+		"const {McpServer: Server} = require('@modelcontextprotocol/sdk/server/mcp'); const s = new Server();",
+		"const {McpServer} = require('@modelcontextprotocol/sdk/server/mcp.js'); const s = new McpServer();",
+		"import * as sdk from '@modelcontextprotocol/sdk/server/mcp'; const s = new sdk.McpServer();",
+		"const sdk = require('@modelcontextprotocol/sdk/server/mcp.js'); const s = new sdk.McpServer();",
+		"const Server = require('@modelcontextprotocol/sdk/server/mcp.js').McpServer; const s = new Server();",
+	} {
+		r := extractSource(t, "app.js", decl+`
+s.tool("real",()=>1);
+function helper(s) { s.tool("shadow",()=>1); }
+{ const s = new Other(); s.registerTool("shadow", {}, ()=>0); }
+const unrelated = new McpServerFromElsewhere(); unrelated.tool("other",()=>0);
+`)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "real" {
+			t.Fatalf("%s: %+v", decl, r)
+		}
+	}
+}
+
+func TestIDsAndUnknownMetadata(t *testing.T) {
+	r := extractSource(t, "server.ts", setup+`s.tool("dup",()=>0);
+s.tool("dup",()=>0);
+s.tool(name,()=>0);
+s.tool(getName(),()=>0);
+s.registerTool("unknown",{description:a+b,title:t, inputSchema:z.object({p:z.string().describe(desc)}),annotations:{readOnlyHint:true,...extra,openWorldHint:false}},imported);
+s.tool("ambiguous",unknownArg,()=>0);
+`)
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 6 {
+		t.Fatalf("%+v", r)
+	}
+	for i, suffix := range []string{"dup", "dup#2", "?1", "?2", "unknown", "ambiguous"} {
+		if r.Tools[i].ToolID != "ts:server.ts:"+suffix {
+			t.Fatalf("tool %d: %+v", i, r.Tools[i])
+		}
+	}
+	tool := r.Tools[4]
+	if tool.DescriptionResolved || !tool.TitleOpaque || !tool.AnnotationTitleOpaque || tool.Annotations.ReadOnlyHint != nil || tool.Annotations.DestructiveHint != nil || tool.ParametersIncomplete || len(tool.Parameters) != 1 || tool.Parameters[0].DescriptionResolved {
+		t.Fatalf("%+v", tool)
+	}
+	equalPtr(t, tool.Annotations.OpenWorldHint, false)
+	for _, field := range []string{"description", "title", "annotation:title", "annotation:readOnlyHint", "annotation:destructiveHint", "param:p.description"} {
+		if !slices.Contains(r.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: field}) {
+			t.Fatalf("missing %s: %+v", field, r.UnresolvedDescriptions)
+		}
+	}
+	for _, gap := range []model.UnresolvedRegistration{
+		{Path: "server.ts", Line: 6, Reason: "computed_name"}, {Path: "server.ts", Line: 7, Reason: "computed_name"},
+		{Path: "server.ts", Line: 8, Reason: "unresolved_handler"}, {Path: "server.ts", Line: 9, Reason: "ambiguous_overload"},
+	} {
+		if !slices.Contains(r.UnresolvedRegistrations, gap) {
+			t.Fatalf("missing %+v: %+v", gap, r)
+		}
+	}
+	ambiguous := r.Tools[5]
+	if !ambiguous.ParametersIncomplete || ambiguous.Annotations.ReadOnlyHint != nil || ambiguous.DescriptionResolved {
+		t.Fatalf("%+v", ambiguous)
+	}
+}
+
+func TestOpaqueSchemaAndHints(t *testing.T) {
+	for _, schema := range []string{"schema", "v.object({p:v.string()})", "type({n:'string'})", "Type.Object({n:Type.String()})", "{p:v.string()}"} {
+		r := extractSource(t, "app.js", setup+"s.registerTool('x',{annotations:hints,inputSchema:"+schema+"},()=>0)")
+		if len(r.Tools) != 1 || !r.Tools[0].ParametersIncomplete || len(r.Tools[0].Parameters) != 0 || len(r.ParseErrors) != 0 || !reflect.DeepEqual(r.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "app.js", Line: 4, Reason: "unresolved_input_schema"}}) {
+			t.Fatalf("%s: %+v", schema, r)
+		}
+		if len(r.UnresolvedDescriptions) != 4 || r.Tools[0].Annotations != (model.Annotations{}) || !r.Tools[0].AnnotationTitleOpaque {
+			t.Fatalf("hints: %+v", r)
+		}
+	}
+}
+
+func TestStringLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		expr, want string
+		resolved   bool
+	}{
+		{`'\xE9\u202E\u{1F642}\uD83D\uDE42\n\r\t'`, "é\u202e🙂🙂\n\r\t", true},
+		{`"e\u0301"`, "e\u0301", true},
+		{"`plain\r\nline\\${literal}`", "plain\nline${literal}", true},
+		{"'line\\\r\ncontinued'", "linecontinued", true},
+		{"`dynamic ${name}`", "", false},
+		{"'a'+'b'", "", false}, {"desc", "", false}, {"makeText()", "", false},
+	} {
+		r := extractSource(t, "literal.ts", setup+"s.registerTool('name',{inputSchema:{},description:"+tc.expr+"},()=>1)")
+		if len(r.Tools) != 1 || len(r.ParseErrors) > 0 || len(r.UnresolvedRegistrations) > 0 {
+			t.Fatalf("%s: %+v", tc.expr, r)
+		}
+		tool := r.Tools[0]
+		if tool.DescriptionResolved != tc.resolved {
+			t.Fatalf("%s: %+v", tc.expr, tool)
+		}
+		if tc.resolved {
+			clean(t, r)
+			equalPtr(t, tool.DeclaredDescription, tc.want)
+		} else if tool.DeclaredDescription != nil || !slices.Equal(r.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: tool.ToolID, Field: "description"}}) {
+			t.Fatalf("%s: %+v", tc.expr, r)
+		}
+	}
+}
+
+func TestBindingsFromUnrelatedModules(t *testing.T) {
+	source := strings.Replace(setup, "@modelcontextprotocol/sdk/server/mcp.js", "other-sdk/server/mcp.js", 1) + "s.tool('fake',()=>1)"
+	r := extractSource(t, "other.ts", source)
+	clean(t, r)
+	if len(r.Tools) != 0 {
+		t.Fatalf("%+v", r.Tools)
+	}
+}
+
+func TestScopedBindings(t *testing.T) {
+	r := extractSource(t, "scopes.ts", setup+`import type { McpServer as TypeOnly } from '@modelcontextprotocol/sdk/server/mcp';
+import { type McpServer as AlsoTypeOnly } from '@modelcontextprotocol/sdk/server/mcp';
+new TypeOnly().tool("fake",()=>0);
+new AlsoTypeOnly().tool("fake",()=>0);
+try {} catch (s) { s.tool("fake",()=>0); }
+let second;
+second = new MCP();
+function reset() { second = null; }
+second.tool("first",()=>0);
+new MCP().tool("second",()=>0);
+second = other;
+second.tool("fake",()=>0);`)
+	clean(t, r)
+	if len(r.Tools) != 2 || r.Tools[0].Name != "first" || r.Tools[1].Name != "second" {
+		t.Fatalf("tools: %+v", r.Tools)
+	}
+}
+
+func TestNonliteralAnnotationValues(t *testing.T) {
+	r := extractSource(t, "app.ts", setup+`s.registerTool("flags",{inputSchema:{},annotations:{title:getTitle(), readOnlyHint: flag, destructiveHint: !enabled, openWorldHint: true}},()=>0);`)
+	if len(r.Tools) != 1 || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	tool := r.Tools[0]
+	if !tool.AnnotationTitleOpaque || tool.Annotations.Title != nil || tool.Annotations.ReadOnlyHint != nil || tool.Annotations.DestructiveHint != nil {
+		t.Fatalf("%+v", tool)
+	}
+	equalPtr(t, tool.Annotations.OpenWorldHint, true)
+	want := []model.UnresolvedDescription{
+		{ToolID: tool.ToolID, Field: "annotation:title"},
+		{ToolID: tool.ToolID, Field: "annotation:readOnlyHint"},
+		{ToolID: tool.ToolID, Field: "annotation:destructiveHint"},
+	}
+	if !slices.Equal(r.UnresolvedDescriptions, want) {
+		t.Fatalf("coverage: %+v", r.UnresolvedDescriptions)
+	}
+}
