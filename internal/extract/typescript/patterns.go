@@ -42,9 +42,13 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	for arg := range children(args) {
 		if kind(arg) == "spread_element" {
 			if official {
-				t := f.newTool(call, f.literal(first(args)))
-				f.ambiguous(&t, true)
-				f.result.Tools = append(f.result.Tools, t)
+				if name := f.literal(first(args)); name != nil {
+					t := f.newTool(call, name)
+					t.ParametersIncomplete = true
+					f.annotations(&t, nil, true)
+					t.DeclaredDescription, t.DescriptionResolved = f.description(&t, "description", nil, true)
+					f.result.Tools = append(f.result.Tools, t)
+				}
 			}
 			f.siteGap(call, "spread_arguments")
 			return
@@ -56,7 +60,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	case fast:
 		obj := f.object(first(args))
 		t := f.newTool(call, f.literal(obj.values["name"]))
-		f.readConfig(&t, obj, "parameters", env)
+		f.readConfig(&t, obj, "parameters", false, env)
 		f.targets[len(f.result.Tools)] = f.handlerReference(f.value(obj.values["execute"], env))
 		f.result.Tools = append(f.result.Tools, t)
 	case low:
@@ -86,12 +90,14 @@ func (f *sourceFile) inRegistrationLoop(n *sitter.Node) bool {
 	return false
 }
 
-func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string, env *scope) {
+func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string, schemaRequired bool, env *scope) {
 	t.DeclaredDescription, t.DescriptionResolved = f.description(t, "description", config.values["description"], !config.complete)
 	title, known := f.description(t, "title", config.values["title"], !config.complete)
 	t.DeclaredTitle, t.TitleOpaque = title, !known
 	f.annotations(t, config.values["annotations"], !config.complete)
-	f.schema(t, config.values[schema], env)
+	if schemaRequired || !config.complete || config.values[schema] != nil {
+		f.schema(t, config.values[schema], env)
+	}
 }
 
 func unwrap(n *sitter.Node) *sitter.Node {
@@ -167,7 +173,7 @@ func (f *sourceFile) listing(expr, call *sitter.Node, env *scope, instance uintp
 		obj := f.object(item)
 		name := f.literal(obj.values["name"])
 		t := f.newTool(item, name)
-		f.readConfig(&t, obj, "inputSchema", env)
+		f.readConfig(&t, obj, "inputSchema", true, env)
 		if name != nil {
 			f.listings[len(f.result.Tools)] = dispatchKey{instance, t.Name}
 		}
@@ -183,10 +189,14 @@ func firstParameter(fn *sitter.Node) *sitter.Node {
 	if kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
 		p = p.ChildByFieldName("pattern")
 	}
+	if kind(p) == "assignment_pattern" {
+		p = p.ChildByFieldName("left")
+	}
 	return p
 }
 
 func (f *sourceFile) requestField(n *sitter.Node, field string) *sitter.Node {
+	n = unwrapExpr(n)
 	if kind(n) != "member_expression" || f.text(n.ChildByFieldName("property")) != field {
 		return nil
 	}
@@ -210,10 +220,22 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 	}
 	parent := stmt.Parent()
 	for kind(parent) == "else_clause" {
+		if parent.Parent() == nil {
+			return
+		}
 		parent = parent.Parent().Parent()
 	}
-	if parent.Id() != fn.ChildByFieldName("body").Id() {
+	fnBody := fn.ChildByFieldName("body")
+	if fnBody == nil || parent == nil {
 		return
+	}
+	if parent.Id() != fnBody.Id() {
+		tryStmt := parent.Parent()
+		if kind(parent) != "statement_block" || kind(tryStmt) != "try_statement" ||
+			tryStmt.ChildByFieldName("body") == nil || tryStmt.ChildByFieldName("body").Id() != parent.Id() ||
+			tryStmt.Parent() == nil || tryStmt.Parent().Id() != fnBody.Id() {
+			return
+		}
 	}
 	record := func(value *sitter.Node, branch *model.Location) {
 		name := f.literal(value)
@@ -269,22 +291,48 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 	}
 }
 
-// A trailing break, return or throw also terminates a braced case body.
+// A case exits if its trailing statement is guaranteed to terminate normal flow.
 func exitsCase(clause *sitter.Node) bool {
-	node := clause
-	for depth := 0; depth < maxDepth; depth++ {
+	val := clause.ChildByFieldName("value")
+	var last *sitter.Node
+	for child := range children(clause) {
+		if val != nil && child.Id() == val.Id() {
+			continue
+		}
+		last = child
+	}
+	return exitsStatement(last, 0)
+}
+
+func exitsStatement(n *sitter.Node, depth int) bool {
+	if n == nil || depth > maxDepth {
+		return false
+	}
+	switch n.Kind() {
+	case "break_statement", "return_statement", "throw_statement", "continue_statement":
+		return true
+	case "statement_block":
 		var last *sitter.Node
-		for child := range children(node) {
+		for child := range children(n) {
 			last = child
 		}
-		switch kind(last) {
-		case "break_statement", "return_statement", "throw_statement", "continue_statement":
-			return true
-		case "statement_block":
-			node = last
-		default:
+		return exitsStatement(last, depth+1)
+	case "if_statement":
+		alt := n.ChildByFieldName("alternative")
+		if alt == nil {
 			return false
 		}
+		return exitsStatement(n.ChildByFieldName("consequence"), depth+1) && exitsStatement(first(alt), depth+1)
+	case "try_statement":
+		if fin := n.ChildByFieldName("finalizer"); fin != nil && exitsStatement(fin.ChildByFieldName("body"), depth+1) {
+			return true
+		}
+		if !exitsStatement(n.ChildByFieldName("body"), depth+1) {
+			return false
+		}
+		handler := n.ChildByFieldName("handler")
+		return handler == nil || exitsStatement(handler.ChildByFieldName("body"), depth+1)
+	default:
+		return false
 	}
-	return false
 }

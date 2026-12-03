@@ -589,7 +589,7 @@ func (f *sourceFile) register(n *sitter.Node, method string, env *scope) {
 		case method == "tool":
 			f.overload(&tool, args[1:len(args)-1], env)
 		case len(args) == 3:
-			f.readConfig(&tool, f.object(args[1]), "inputSchema", env)
+			f.readConfig(&tool, f.object(args[1]), "inputSchema", false, env)
 		default:
 			f.ambiguous(&tool, true)
 		}

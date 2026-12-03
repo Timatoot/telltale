@@ -54,7 +54,9 @@ func (m moduleIndex) resolvePath(from, spec string) string {
 		suffixes = []string{".mts"}
 	case ".cjs":
 		suffixes = []string{".cts"}
-	case "":
+	case ".ts", ".tsx", ".mts", ".cts", ".jsx":
+	default:
+		ext = ""
 		suffixes = extensions
 	}
 	for _, suffix := range suffixes {

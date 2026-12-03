@@ -38,7 +38,12 @@ func (f *sourceFile) zodCall(n *sitter.Node, env *scope) zodCall {
 					call.description = n
 				}
 			}
-		case "optional", "nullable", "default", "min", "max", "regex", "refine":
+		case "optional", "nullable", "nullish", "default", "catch", "readonly", "brand", "refine", "superRefine", "transform",
+			"min", "max", "length", "regex", "trim", "toLowerCase", "toUpperCase", "nonempty",
+			"email", "url", "uuid", "cuid", "cuid2", "ulid", "emoji", "ip", "cidr", "datetime", "date", "time", "duration", "base64",
+			"startsWith", "endsWith", "includes",
+			"int", "positive", "nonnegative", "negative", "nonpositive", "multipleOf", "finite", "safe", "gt", "gte", "lt", "lte",
+			"strict", "passthrough", "strip":
 		default:
 			return zodCall{}
 		}
@@ -56,7 +61,11 @@ func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node, env *scope) {
 	props := obj
 	jsonSchema := kind(obj.values["properties"]) == "object" || kind(obj.values["type"]) == "string"
 	if jsonSchema {
-		props = f.object(obj.values["properties"])
+		if propNode := obj.values["properties"]; propNode != nil {
+			props = f.object(propNode)
+		} else {
+			props = fields{complete: true}
+		}
 		complete = complete && props.complete && obj.values["$ref"] == nil && obj.values["oneOf"] == nil && obj.values["anyOf"] == nil && obj.values["allOf"] == nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(props.values)) {
@@ -104,7 +113,11 @@ func (f *sourceFile) ambiguous(tool *model.ToolFact, mayDescribe bool) {
 // A single object can represent either a parameter shape or annotations.
 // Check the values first: a Zod parameter may itself be named readOnlyHint.
 func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *scope) {
-	hasDescription := len(args) > 0 && (len(args) == 3 || kind(args[0]) == "string" || kind(args[0]) == "template_string")
+	firstKind := ""
+	if len(args) > 0 {
+		firstKind = kind(unwrap(args[0]))
+	}
+	hasDescription := len(args) > 0 && (len(args) == 3 || firstKind == "string" || firstKind == "template_string")
 	if hasDescription {
 		tool.DeclaredDescription, tool.DescriptionResolved = f.description(tool, "description", args[0], false)
 		args = args[1:]

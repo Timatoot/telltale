@@ -294,3 +294,44 @@ func TestNonliteralAnnotationValues(t *testing.T) {
 		t.Fatalf("coverage: %+v", r.UnresolvedDescriptions)
 	}
 }
+
+func TestZeroArgSchemasModifiersAndParenthesizedLiterals(t *testing.T) {
+	r := extractSource(t, "server.ts", setup+`
+s.registerTool("ping", { description: ("Ping server") }, () => 1);
+s.registerTool("jsonEmpty", { inputSchema: { type: "object" } }, () => 1);
+s.registerTool("zodMods", {
+  inputSchema: z.object({
+    path: z.string().trim().nonempty().describe(("File path")),
+    count: z.number().int().positive(),
+  }).strict(),
+}, () => 1);
+s.tool("parenOverload", ("Overload desc"), () => 1);
+`)
+	clean(t, r)
+	if len(r.Tools) != 4 {
+		t.Fatalf("tools=%+v", r.Tools)
+	}
+	equalPtr(t, r.Tools[0].DeclaredDescription, "Ping server")
+	equalPtr(t, r.Tools[3].DeclaredDescription, "Overload desc")
+	if len(r.Tools[1].Parameters) != 0 || r.Tools[1].ParametersIncomplete {
+		t.Fatalf("jsonEmpty: %+v", r.Tools[1])
+	}
+	params := r.Tools[2].Parameters
+	if len(params) != 2 || params[0].Name != "count" || params[0].DeclaredType != "number" || params[1].Name != "path" || params[1].DeclaredType != "string" {
+		t.Fatalf("zodMods params: %+v", params)
+	}
+	equalPtr(t, params[1].Description, "File path")
+
+	// Spread config omitting inputSchema and shape-mutating .extend must stay incomplete.
+	spread := extractSource(t, "spread.ts", setup+`
+s.registerTool("opaque", { ...extra, description: "Ping" }, () => 1);
+s.registerTool("extended", { inputSchema: z.object({ a: z.string() }).extend({ b: z.string() }) }, () => 1);
+`)
+	if len(spread.Tools) != 2 || !spread.Tools[0].ParametersIncomplete || !spread.Tools[1].ParametersIncomplete ||
+		!slices.Equal(spread.UnresolvedRegistrations, []model.UnresolvedRegistration{
+			{Path: "spread.ts", Line: 5, Reason: "unresolved_input_schema"},
+			{Path: "spread.ts", Line: 6, Reason: "unresolved_input_schema"},
+		}) {
+		t.Fatalf("spread/extended: %+v", spread)
+	}
+}

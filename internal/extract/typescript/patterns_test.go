@@ -247,3 +247,155 @@ s.setRequestHandler(types.CallToolRequestSchema,req=>{
 		}
 	}
 }
+
+func TestSwitchExitAnalysisAndTryCatchDispatch(t *testing.T) {
+	src := lowSetup + `s.setRequestHandler(types.ListToolsRequestSchema,()=>({tools:[
+  {name:"safe_try",annotations:{readOnlyHint:true},inputSchema:{type:"object"}},
+  {name:"safe_if",annotations:{readOnlyHint:true},inputSchema:{type:"object"}},
+  {name:"del",inputSchema:{type:"object"}}
+]}));
+s.setRequestHandler(types.CallToolRequestSchema,async (req)=>{
+  try {
+    switch (req.params.name) {
+      case "safe_try": {
+        try { return {content:[]}; } catch (e) { return {content:[]}; }
+      }
+      case "safe_if":
+        if (req.params.arguments) { return {content:[]}; } else { throw new Error("x"); }
+      case "del":
+        return unlink();
+    }
+  } catch (err) {
+    switch (req.params.name) {
+      case "in_catch": return unlink();
+    }
+  }
+});`
+	r := scan(t, map[string]string{"s.ts": src},
+		opengrep.SinkMatch{RuleID: "fs-delete", Span: sourceSpan(t, "s.ts", src, "return unlink();", "unlink()")},
+	)
+	clean(t, r)
+	if len(r.Tools) != 3 || len(r.Matches) != 1 || r.Matches[0].ToolID != r.Tools[2].ToolID {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestLowLevelMissingSchemaFastMCPZeroArgAndSpreadGaps(t *testing.T) {
+	src := setup + `import {Server as Low} from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+const {FastMCP} = require("fastmcp");
+const f = new FastMCP({});
+f.addTool({name:"fast_zero",description:"Zero",execute:()=>1});
+s.tool(...opts);
+s.tool("fixed",...opts);
+const low = new Low({});
+low.setRequestHandler(types.ListToolsRequestSchema,()=>({tools:[
+  {name:"missing_schema"},
+  {name:"empty_obj",inputSchema:{type:"object"}}
+]}));`
+	r := extractSource(t, "app.ts", src)
+	if len(r.Tools) != 4 || len(r.ParseErrors) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r.Tools[0].ParametersIncomplete || r.Tools[3].ParametersIncomplete {
+		t.Fatalf("expected complete empty params: %+v", r.Tools)
+	}
+	if !r.Tools[1].ParametersIncomplete || !r.Tools[2].ParametersIncomplete {
+		t.Fatalf("expected incomplete params for missing/spread schema: %+v", r.Tools)
+	}
+	wantGaps := []model.UnresolvedRegistration{
+		{Path: "app.ts", Line: 9, Reason: "spread_arguments"},
+		{Path: "app.ts", Line: 10, Reason: "spread_arguments"},
+		{Path: "app.ts", Line: 13, Reason: "unresolved_input_schema"},
+		{Path: "app.ts", Line: 13, Reason: "unresolved_dispatch"},
+		{Path: "app.ts", Line: 14, Reason: "unresolved_dispatch"},
+	}
+	if !slices.Equal(r.UnresolvedRegistrations, wantGaps) {
+		t.Fatalf("gaps=%+v, want %+v", r.UnresolvedRegistrations, wantGaps)
+	}
+}
+
+func TestTaintWrappersTraceAndJSDefaults(t *testing.T) {
+	const tsFile = "server.ts"
+	tsSrc := setup + `import {Server as Low} from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import {readFileSync as read} from "fs";
+import * as path from "node:path";
+s.registerTool("trim",{inputSchema:{filePath:z.string()}},args=>read(args.filePath.trim()));
+s.registerTool("twohop",{inputSchema:{filePath:z.string()}},args=>{
+  const p = args.filePath;
+  const full = path.resolve("/workspace", p);
+  return read(full);
+});
+s.registerTool("ambig",{inputSchema:{a:z.string(),b:z.string()}},args=>{
+  const ap = args.a + args.b;
+  const ambigFull = path.resolve("/workspace", ap);
+  return read(ambigFull);
+});
+const low = new Low({});
+low.setRequestHandler(types.ListToolsRequestSchema,()=>({tools:[
+  {name:"nonnull",inputSchema:{type:"object",properties:{path:{type:"string"}}}},
+  {name:"ascast",inputSchema:{type:"object",properties:{path:{type:"string"}}}},
+  {name:"angle",inputSchema:{type:"object",properties:{path:{type:"string"}}}},
+  {name:"destruct",inputSchema:{type:"object",properties:{path:{type:"string"}}}},
+]}));
+low.setRequestHandler(types.CallToolRequestSchema,req=>{
+  if (req.params.name === "nonnull") return read(req.params.arguments!.path);
+  if (req.params.name === "ascast") return read((req.params.arguments as any).path);
+  if (req.params.name === "angle") return read((<any>req.params.arguments).path);
+  if (req.params.name === "destruct") {
+    const {path: p} = req.params.arguments;
+    return read(p);
+  }
+});`
+	tsSpan := func(line, expr string) model.Location { return sourceSpan(t, tsFile, tsSrc, line, expr) }
+	rTS := scan(t, map[string]string{tsFile: tsSrc},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: tsSpan("trim()", "args.filePath.trim()"), TaintedParameter: "args"},
+		opengrep.SinkMatch{
+			RuleID: "fs-read", Span: tsSpan("return read(full);", "full"), PathValueSpan: tsSpan(`path.resolve("/workspace", p)`, `path.resolve("/workspace", p)`), TaintedParameter: "args",
+			TaintTrace: []model.Location{tsSpan("twohop", "args"), tsSpan("const p = args.filePath", "p"), tsSpan(`path.resolve("/workspace", p)`, "full")},
+		},
+		opengrep.SinkMatch{
+			RuleID: "fs-read", Span: tsSpan("ambigFull)", "ambigFull"), PathValueSpan: tsSpan("ambigFull =", `path.resolve("/workspace", ap)`), TaintedParameter: "args",
+			TaintTrace: []model.Location{tsSpan("ambig", "args"), tsSpan("args.a + args.b", "ap"), tsSpan("args.a + args.b", "args.a + args.b")},
+		},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: tsSpan("!.path", "req.params.arguments!.path"), TaintedParameter: "req"},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: tsSpan("as any", "(req.params.arguments as any).path"), TaintedParameter: "req"},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: tsSpan("<any>", "(<any>req.params.arguments).path"), TaintedParameter: "req"},
+		opengrep.SinkMatch{
+			RuleID: "fs-read", Span: tsSpan("return read(p);", "p"), TaintedParameter: "req",
+			TaintTrace: []model.Location{tsSpan("CallToolRequestSchema,req", "req"), {Path: tsFile, StartLine: 31, EndLine: 31, StartColumn: strings.Index(strings.Split(tsSrc, "\n")[30], ": p") + 3, EndColumn: strings.Index(strings.Split(tsSrc, "\n")[30], ": p") + 4}},
+		},
+	)
+	if len(rTS.Matches) != 7 || !reflect.DeepEqual(rTS.ParseErrors, []model.ParseError{{Path: tsFile, Engine: "opengrep", Reason: "unresolved_taint_parameter"}}) {
+		t.Fatalf("rTS=%+v", rTS)
+	}
+	wantParams := []string{"filePath", "filePath", "", "path", "path", "path", "path"}
+	for i, want := range wantParams {
+		if rTS.Matches[i].TaintedParameter != want {
+			t.Fatalf("match[%d] param=%q, want %q (%+v)", i, rTS.Matches[i].TaintedParameter, want, rTS.Matches[i])
+		}
+	}
+
+	const jsFile = "server.js"
+	jsSrc := `const { McpServer } = require("@modelcontextprotocol/sdk/server/mcp.js");
+const { z } = require("zod");
+const { readFileSync } = require("node:fs");
+const s = new McpServer({});
+s.registerTool("defObj", {inputSchema:{path:z.string()}}, (args = {}) => readFileSync(args.path));
+s.registerTool("defDestruct", {inputSchema:{path:z.string()}}, ({path} = {}) => readFileSync(path));
+`
+	rJS := scan(t, map[string]string{jsFile: jsSrc},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sourceSpan(t, jsFile, jsSrc, "args.path", "args.path"), TaintedParameter: "args"},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: func() model.Location {
+			l := sourceSpan(t, jsFile, jsSrc, "readFileSync(path)", "readFileSync(path)")
+			l.StartColumn += len("readFileSync(")
+			l.EndColumn--
+			return l
+		}(), TaintedParameter: "{path path}"},
+	)
+	clean(t, rJS)
+	if len(rJS.Matches) != 2 || rJS.Matches[0].TaintedParameter != "path" || rJS.Matches[1].TaintedParameter != "path" {
+		t.Fatalf("rJS=%+v", rJS)
+	}
+}

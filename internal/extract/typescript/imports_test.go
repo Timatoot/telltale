@@ -163,3 +163,36 @@ s.tool("detached",other);`,
 		}
 	}
 }
+
+func TestDottedFilenameImportAndDefaultHelperObject(t *testing.T) {
+	r := scan(t, map[string]string{
+		"app.ts": setup + `import {run} from "./read.tool";
+import {run as missing} from "./missing.ts";
+import helper from "./util";
+s.tool("dotted", () => { helper.log(); return run(); });
+s.tool("directDotted", run);
+s.tool("badDefaultMember", helper.log);
+s.tool("missing", missing);`,
+		"read.tool.ts": "export function run(){ return 1; }\n",
+		"util.ts":      "export default { log(){} };\n",
+	})
+	if len(r.Tools) != 4 || len(r.ParseErrors) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r.Tools[1].SourceLocation.Path != "read.tool.ts" || r.Tools[1].DeclarationLocation.Path != "app.ts" {
+		t.Fatalf("directDotted=%+v", r.Tools[1])
+	}
+	if !slices.Equal(r.CrossFileHelperCalls, []model.HelperCall{
+		{ToolID: "ts:app.ts:dotted", CalleeModule: "util.ts"},
+		{ToolID: "ts:app.ts:dotted", CalleeModule: "read.tool.ts"},
+	}) {
+		t.Fatalf("helpers=%+v", r.CrossFileHelperCalls)
+	}
+	wantGaps := []model.UnresolvedRegistration{
+		{Path: "app.ts", Line: 9, Reason: "unresolved_handler"},
+		{Path: "app.ts", Line: 10, Reason: "unresolved_handler"},
+	}
+	if !slices.Equal(r.UnresolvedRegistrations, wantGaps) {
+		t.Fatalf("gaps=%+v, want %+v", r.UnresolvedRegistrations, wantGaps)
+	}
+}
