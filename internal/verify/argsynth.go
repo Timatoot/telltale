@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -14,7 +17,7 @@ var ErrUnsupportedSchema = errors.New("unsupported_schema")
 const (
 	maxSchemaBytes = 2 << 20 // A schema must fit in one MCP frame.
 	maxObjectDepth = 3       // The arguments object is depth zero.
-	maxSchemaDepth = 32      // Also bounds nested array item schemas.
+	maxSchemaDepth = 32      // Includes property, union, and reference edges.
 )
 
 // SynthesizeArgs returns only required arguments. No schema or an empty
@@ -35,7 +38,11 @@ func SynthesizeArgs(raw json.RawMessage, taintedParameter, payload string) (map[
 	if err := dec.Decode(&root); err != nil || root == nil {
 		return nil, ErrUnsupportedSchema
 	}
-	value, err := synthesize(root, "", true, 0, 0, taintedParameter, payload)
+	s := argumentSynthesizer{
+		document: root, active: make(map[string]bool), remaining: maxSchemaBytes,
+		taintedParameter: taintedParameter, payload: payload,
+	}
+	value, err := s.synthesize(root, "", 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +53,14 @@ func SynthesizeArgs(raw json.RawMessage, taintedParameter, payload string) (map[
 	return args, nil
 }
 
-func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, taintedParameter, payload string) (any, error) {
+type argumentSynthesizer struct {
+	document                  map[string]any
+	active                    map[string]bool
+	remaining                 int // Cumulative budget for expanding local references.
+	taintedParameter, payload string
+}
+
+func (s *argumentSynthesizer) synthesize(raw any, name string, objectDepth, schemaDepth int) (any, error) {
 	if schemaDepth > maxSchemaDepth {
 		return nil, ErrUnsupportedSchema
 	}
@@ -54,10 +68,64 @@ func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, t
 	if !ok {
 		return nil, ErrUnsupportedSchema
 	}
-	for _, key := range []string{"oneOf", "anyOf", "allOf", "$ref"} {
-		if _, exists := schema[key]; exists {
+	if _, exists := schema["allOf"]; exists {
+		return nil, ErrUnsupportedSchema
+	}
+	for _, key := range []string{"$ref", "anyOf", "oneOf"} {
+		value, exists := schema[key]
+		if !exists {
+			continue
+		}
+		// Sibling assertions would require intersecting multiple schemas.
+		for _, sibling := range []string{"$ref", "anyOf", "oneOf", "type", "enum", "required", "properties"} {
+			if _, present := schema[sibling]; sibling != key && present {
+				return nil, ErrUnsupportedSchema
+			}
+		}
+		if key == "$ref" {
+			return s.reference(value, name, objectDepth, schemaDepth)
+		}
+		branches, ok := value.([]any)
+		if !ok {
 			return nil, ErrUnsupportedSchema
 		}
+		var first any
+		for _, branch := range branches {
+			v, err := s.synthesize(branch, name, objectDepth, schemaDepth+1)
+			if s.remaining < 0 {
+				return nil, ErrUnsupportedSchema
+			}
+			// The complete arguments value must be an object.
+			_, object := v.(map[string]any)
+			if err != nil || v == nil || (objectDepth == 0 && !object) {
+				continue
+			}
+			_, stringValue := v.(string)
+			if !s.preferString(name, objectDepth) || stringValue {
+				return v, nil
+			}
+			if first == nil {
+				first = v
+			}
+		}
+		if first != nil {
+			return first, nil
+		}
+		return nil, ErrUnsupportedSchema
+	}
+
+	typ, hasType := schema["type"]
+	if types, ok := typ.([]any); ok {
+		typ = firstSupportedType(types, objectDepth)
+		if s.preferString(name, objectDepth) && slices.ContainsFunc(types, func(v any) bool { return v == "string" }) {
+			typ = "string"
+		}
+		if typ == "" {
+			return nil, ErrUnsupportedSchema
+		}
+	}
+	if typ == "null" {
+		return nil, ErrUnsupportedSchema
 	}
 	if values, ok := schema["enum"]; ok {
 		items, ok := values.([]any)
@@ -66,8 +134,7 @@ func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, t
 		}
 		return items[0], nil
 	}
-	typ, hasType := schema["type"]
-	if !hasType && (root || schema["properties"] != nil) {
+	if !hasType && (objectDepth == 0 || schema["properties"] != nil) {
 		typ = "object"
 	}
 	switch typ {
@@ -85,11 +152,6 @@ func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, t
 			return nil, ErrUnsupportedSchema
 		}
 		properties, _ := schema["properties"].(map[string]any)
-		// The hypothesis identifies a tool argument, so stop propagating its
-		// name once recursion enters a nested object.
-		if !root {
-			taintedParameter = ""
-		}
 		for _, rawName := range names {
 			key, ok := rawName.(string)
 			if !ok {
@@ -98,7 +160,7 @@ func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, t
 			if _, duplicate := args[key]; duplicate {
 				return nil, ErrUnsupportedSchema
 			}
-			v, err := synthesize(properties[key], key, false, objectDepth+1, schemaDepth+1, taintedParameter, payload)
+			v, err := s.synthesize(properties[key], key, objectDepth+1, schemaDepth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -106,8 +168,8 @@ func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, t
 		}
 		return args, nil
 	case "string":
-		if taintedParameter != "" && name == taintedParameter {
-			return payload, nil
+		if s.preferString(name, objectDepth) {
+			return s.payload, nil
 		}
 		lower := strings.ToLower(name)
 		for _, suffix := range []string{"path", "file", "dir", "name"} {
@@ -125,4 +187,93 @@ func synthesize(raw any, name string, root bool, objectDepth, schemaDepth int, t
 	default:
 		return nil, ErrUnsupportedSchema
 	}
+}
+
+func (s *argumentSynthesizer) preferString(name string, objectDepth int) bool {
+	return objectDepth == 1 && s.taintedParameter != "" && name == s.taintedParameter
+}
+
+func firstSupportedType(types []any, objectDepth int) string {
+	for _, value := range types {
+		typ, _ := value.(string)
+		switch typ {
+		case "object":
+			return typ
+		case "string", "array", "integer", "number", "boolean":
+			if objectDepth != 0 {
+				return typ
+			}
+		}
+	}
+	return ""
+}
+
+func (s *argumentSynthesizer) reference(value any, name string, objectDepth, schemaDepth int) (any, error) {
+	ref, ok := value.(string)
+	if !ok || (!strings.HasPrefix(ref, "#/$defs/") && !strings.HasPrefix(ref, "#/definitions/")) {
+		return nil, ErrUnsupportedSchema
+	}
+	pointer, err := url.PathUnescape(ref[1:])
+	if err != nil || s.active[pointer] {
+		return nil, ErrUnsupportedSchema
+	}
+	var target any = s.document
+	for token := range strings.SplitSeq(pointer[1:], "/") {
+		key, ok := pointerKey(token)
+		if !ok {
+			return nil, ErrUnsupportedSchema
+		}
+		switch node := target.(type) {
+		case map[string]any:
+			target = node[key]
+		case []any:
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(node) || strconv.Itoa(i) != key {
+				return nil, ErrUnsupportedSchema
+			}
+			target = node[i]
+		default:
+			return nil, ErrUnsupportedSchema
+		}
+	}
+
+	// Depth alone cannot bound a branching graph of shared definitions. Charge
+	// each expansion, including failed union alternatives, to one shared budget.
+	encoded, err := json.Marshal(target)
+	if err != nil {
+		return nil, ErrUnsupportedSchema
+	}
+	s.remaining -= len(encoded)
+	if s.remaining < 0 {
+		return nil, ErrUnsupportedSchema
+	}
+	s.active[pointer] = true
+	defer delete(s.active, pointer)
+	return s.synthesize(target, name, objectDepth, schemaDepth+1)
+}
+
+func pointerKey(token string) (string, bool) {
+	if !strings.ContainsRune(token, '~') {
+		return token, true
+	}
+	var key strings.Builder
+	for i := 0; i < len(token); i++ {
+		if token[i] != '~' {
+			key.WriteByte(token[i])
+			continue
+		}
+		i++
+		if i == len(token) {
+			return "", false
+		}
+		switch token[i] {
+		case '0':
+			key.WriteByte('~')
+		case '1':
+			key.WriteByte('/')
+		default:
+			return "", false
+		}
+	}
+	return key.String(), true
 }

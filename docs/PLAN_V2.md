@@ -347,12 +347,12 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
   - `[MODIFY]` `internal/verify/argsynth_test.go`
   - `[MODIFY]` `internal/verify/fs_test.go`
 - **Tasks:**
-  1. [ ] Upgrade `internal/verify/argsynth.go` while preserving `maxSchemaBytes = 2 MiB`, `maxObjectDepth = 3`, and `maxSchemaDepth = 32`:
+  1. [x] Upgrade `internal/verify/argsynth.go` while preserving `maxSchemaBytes = 2 MiB`, `maxObjectDepth = 3`, and `maxSchemaDepth = 32`:
      - **Type arrays** (e.g., `["string", "null"]` or `["null", "string"]`): select the first non-`"null"` supported type, preferring `"string"` when synthesizing the tainted FS parameter.
      - **`anyOf` / `oneOf`:** deterministically pick the first non-`"null"` synthesizable branch (preferring a synthesizable `"string"` branch first when synthesizing the tainted FS parameter); return `ErrUnsupportedSchema` if no branch synthesizes.
      - **Document-local `$ref`:** resolve strictly `#/$defs/...` and `#/definitions/...` JSON Pointers (with RFC 6901 `~1`/`~0` unescaping) against the root schema document, tracking an active visited-pointer stack to reject cycles.
      - Keep `allOf`, external URI `$ref`, unknown pointers, cycles, `"type": "null"` alone, and depth overflow returning `ErrUnsupportedSchema`.
-  2. [ ] **[V2-RISK-08 Test]** Expand `internal/verify/argsynth_test.go` and `internal/verify/fs_test.go` with table-driven tests for Pydantic v2 `Optional[str]` (`anyOf`), Zod nullable/union/`#/$defs` schemas, RFC 6901 escaped pointer tokens (`a~1b`, `a~0b`), tainted FS payload injection through `anyOf`/`oneOf`/`$ref`, direct/indirect `$ref` cycles, external `http://`/`file://` `$ref`, `allOf`, and depth > 3 / > 32 rejections.
+  2. [x] **[V2-RISK-08 Test]** Expand `internal/verify/argsynth_test.go` and `internal/verify/fs_test.go` with table-driven tests for Pydantic v2 `Optional[str]` (`anyOf`), Zod nullable/union/`#/$defs` schemas, RFC 6901 escaped pointer tokens (`a~1b`, `a~0b`), tainted FS payload injection through `anyOf`/`oneOf`/`$ref`, direct/indirect `$ref` cycles, external `http://`/`file://` `$ref`, `allOf`, and depth > 3 / > 32 rejections.
 - **CLI Verification:**
   ```bash
   go test -race -count=1 ./internal/verify/... && golangci-lint run ./...

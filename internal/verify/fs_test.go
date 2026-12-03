@@ -245,6 +245,10 @@ func TestFSVerifierUnsupportedArguments(t *testing.T) {
 	fixtures, token := fsFixtures(t)
 	for _, schema := range []string{
 		`{}`, `{"oneOf":[]}`, `{"required":["path"],"properties":{"path":{"enum":["fixed"]}}}`,
+		`{"$ref":"#/$defs/tool","$defs":{"tool":{"$ref":"#/$defs/tool"}}}`,
+		`{"required":["path"],"properties":{"path":{"$ref":"file:///fixture.json"}}}`,
+		`{"required":["path"],"properties":{"path":{"$ref":"http://schema.invalid/path"}}}`,
+		`{"required":["path"],"properties":{"path":{"allOf":[{"type":"string"}]}}}`,
 		`{"required":["path"],"properties":{"path":{"type":"integer"}}}`,
 		`{"required":["path"],"properties":{"path":{"type":"object"}}}`,
 		`{"required":["path","echo"],"properties":{"path":{"type":"string"},"echo":{"enum":["` + token + `"]}}}`,
@@ -524,6 +528,57 @@ func TestCanaryDistinctEncodingVariants(t *testing.T) {
 			if got := matcher.match([]byte(encoded)); got != want {
 				t.Fatalf("variant=%s, want %s", got, want)
 			}
+		}
+	}
+}
+
+func TestFSVerifierSchemaAlternatives(t *testing.T) {
+	for _, tc := range []struct{ name, schema string }{
+		{"Pydantic anyOf", `{"required":["path"],"properties":{"path":{"anyOf":[{"type":"null"},{"type":"string"}]}}}`},
+		{"Zod oneOf", `{"required":["path"],"properties":{"path":{"oneOf":[{"type":"integer"},{"type":"string"}]}}}`},
+		{"nullable type array", `{"required":["path"],"properties":{"path":{"type":["null","integer","string"]}}}`},
+		{"escaped defs ref", `{"$defs":{"a/b":{"type":"string"}},"required":["path"],"properties":{"path":{"anyOf":[{"type":"boolean"},{"$ref":"#/$defs/a~1b"}]}}}`},
+		{"root and property refs", `{"$ref":"#/$defs/tool","$defs":{"tool":{"required":["path"],"properties":{"path":{"$ref":"#/definitions/a~0b"}}}},"definitions":{"a~b":{"oneOf":[{"type":"integer"},{"type":"string"}]}}}`},
+	} {
+		for _, response := range []string{"plain", "base64", "benign"} {
+			t.Run(tc.name+"/"+response, func(t *testing.T) {
+				fixtures, token := fsFixtures(t)
+				payloads := traversalPayloads(fixtures.FileID())
+				calls := 0
+				peer := contractPeer{
+					ctx:  t.Context(),
+					init: func() error { return nil },
+					call: func(name string, args map[string]any) (mcpclient.CallResult, error) {
+						if name != "read" || calls >= len(payloads) || args["path"] != payloads[calls] || len(args) != 1 {
+							t.Fatal("unexpected synthesized request")
+						}
+						if canaryVariants(token).match(fsJSON(t, args)) != "" {
+							t.Fatal("canary token in outgoing request")
+						}
+						calls++
+						switch response {
+						case "plain":
+							return fsText(t, token), nil
+						case "base64":
+							return fsText(t, base64.StdEncoding.EncodeToString([]byte(token))), nil
+						default:
+							return fsText(t, "access denied"), nil
+						}
+					},
+				}
+				result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(tc.schema)}, "path")
+				status, wantCalls := model.Confirmed, 1
+				if response == "benign" {
+					status, wantCalls = model.NotReproduced, len(payloads)
+				}
+				assertFSOutcome(t, result, err, status, "")
+				if calls != wantCalls {
+					t.Fatalf("calls = %d, want %d", calls, wantCalls)
+				}
+				if canaryVariants(token).match(fsJSON(t, result.Evidence)) != "" {
+					t.Fatal("canary token leaked into evidence")
+				}
+			})
 		}
 	}
 }

@@ -94,6 +94,7 @@ A finding first observed in live metadata uses the same rule ID and severity, wi
   * A scan-wide Opengrep diagnostic appears in `parse_errors` with an empty `path` and counts toward incomplete coverage.
   * Deeper cross-file helper calls from inside resolved tool handlers into other repository modules are counted in `analysis_limits`. They are a documented v2 limit and do not affect `coverage_complete`.
   * Well-known dependency/cache directories (`node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`), `.git`, TypeScript `.d.*ts` declarations, and skipped compiled build output directories (`dist`, `build`, `out` when sibling source exists and `--include-build` is not set) are excluded silently and do not mark `coverage_complete` false.
+* **Bounded Argument Synthesis:** Live input schemas are capped at 2 MiB, object depth 3, and schema traversal depth 32. A shared 2 MiB reference-expansion budget counts the JSON-encoded size of each referenced schema, including failed alternatives. Exceeding a synthesis budget yields `inconclusive` with `unsupported_schema`.
 * **Canary Hygiene:** Every verification run generates two independent `crypto/rand` values: a canary filename (`<file-id>`, ≥128 bits) and a content token (≥256 bits). The content token never appears in tool inputs. Evidence records only the matched encoding variant and location, never the token itself. All temporary fixtures are destroyed on exit.
 * **Safe, Deterministic Reporting:**
   * Size-bound all untrusted tool descriptions, source excerpts, and MCP responses.
