@@ -1,7 +1,95 @@
 {
-  "mcp-hn":                { "files_scanned": 3,  "minimum_tools": 4, "unresolved_registrations": 0, "findings": [] },
-  "mcp-server-calculator": { "files_scanned": 4,  "minimum_tools": 1, "unresolved_registrations": 0, "findings": [] },
-  "mcp-server-motherduck": { "files_scanned": 31, "minimum_tools": 5, "unresolved_registrations": 0, "findings": [] },
-  "mcp-server-qdrant":     { "files_scanned": 24, "minimum_tools": 2, "unresolved_registrations": 2, "findings": [] },
-  "mcp-youtube":           { "files_scanned": 2,  "minimum_tools": 1, "unresolved_registrations": 0, "findings": [] }
+  "airtable-mcp-server": {
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "files_scanned": 30,
+    "minimum_tools": 0,
+    "unresolved_registrations": 0,
+    "findings": []
+  },
+  "applescript-mcp": {
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "files_scanned": 16,
+    "minimum_tools": 0,
+    "unresolved_registrations": 0,
+    "findings": []
+  },
+  "mcp-fetch": {
+    "languages": [
+      "typescript"
+    ],
+    "files_scanned": 4,
+    "minimum_tools": 0,
+    "unresolved_registrations": 1,
+    "findings": []
+  },
+  "mcp-hn": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 3,
+    "minimum_tools": 4,
+    "unresolved_registrations": 0,
+    "findings": []
+  },
+  "mcp-osascript": {
+    "languages": [
+      "javascript"
+    ],
+    "files_scanned": 3,
+    "minimum_tools": 0,
+    "unresolved_registrations": 1,
+    "findings": []
+  },
+  "mcp-server-calculator": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 4,
+    "minimum_tools": 1,
+    "unresolved_registrations": 0,
+    "findings": []
+  },
+  "mcp-server-motherduck": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 31,
+    "minimum_tools": 5,
+    "unresolved_registrations": 0,
+    "findings": []
+  },
+  "mcp-server-qdrant": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 24,
+    "minimum_tools": 2,
+    "unresolved_registrations": 2,
+    "findings": []
+  },
+  "mcp-youtube": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 2,
+    "minimum_tools": 1,
+    "unresolved_registrations": 0,
+    "findings": []
+  },
+  "screenshotone-mcp": {
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "files_scanned": 4,
+    "minimum_tools": 5,
+    "unresolved_registrations": 4,
+    "findings": []
+  }
 }

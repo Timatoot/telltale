@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -18,6 +19,7 @@ import (
 func TestHeldOutCorpus(t *testing.T) {
 	const corpus = "../../testdata/corpus"
 	var expectations map[string]struct {
+		Languages               []string          `json:"languages"`
 		FilesScanned            int               `json:"files_scanned"`
 		MinimumTools            int               `json:"minimum_tools"`
 		UnresolvedRegistrations int               `json:"unresolved_registrations"`
@@ -26,9 +28,10 @@ func TestHeldOutCorpus(t *testing.T) {
 	if err := json.Unmarshal(readStaticFile(t, corpus, "expectations.json"), &expectations); err != nil {
 		t.Fatal(err)
 	}
-	if len(expectations) < 5 {
-		t.Fatalf("expectations cover %d repositories, want at least 5", len(expectations))
+	if len(expectations) < 10 {
+		t.Fatalf("expectations cover %d repositories, want at least 10", len(expectations))
 	}
+	var pythonRepos, tsjsRepos int
 	entries, err := os.ReadDir(corpus)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +79,16 @@ func TestHeldOutCorpus(t *testing.T) {
 				t.Fatalf("target %+v, scanned %d files, want %s with %d files",
 					report.Target, report.Coverage.FilesScanned, repo, want.FilesScanned)
 			}
+			if len(want.Languages) == 0 || !slices.Equal(report.Target.Languages, want.Languages) {
+				t.Fatalf("target languages %v, want %v", report.Target.Languages, want.Languages)
+			}
+			if slices.Contains(report.Target.Languages, model.LangPython) {
+				pythonRepos++
+			}
+			if slices.Contains(report.Target.Languages, model.LangTypeScript) ||
+				slices.Contains(report.Target.Languages, model.LangJavaScript) {
+				tsjsRepos++
+			}
 			if want.Findings == nil || report.Findings == nil {
 				t.Fatal("expected explicit findings arrays in expectations and report")
 			}
@@ -96,5 +109,8 @@ func TestHeldOutCorpus(t *testing.T) {
 	}
 	for repo := range expectations {
 		t.Errorf("missing vendored repository %s", repo)
+	}
+	if pythonRepos < 5 || tsjsRepos < 5 {
+		t.Errorf("audited %d Python and %d TS/JS repositories, want at least 5 of each", pythonRepos, tsjsRepos)
 	}
 }
