@@ -232,7 +232,8 @@ func TestSynthesizeArgsFSAlternatives(t *testing.T) {
 		{"failed cycle then string", `{"anyOf":[{"$ref":"#/$defs/cycle"},{"type":"string"}]}`, `"/workspace/seed/notes.txt"`, `"` + payload + `"`},
 		{"numeric fallback", `{"anyOf":[{"type":"null"},{"type":"integer"},{"type":"boolean"}]}`, "0", "0"},
 		{"enum preserved through ref", `{"$ref":"#/$defs/choice"}`, `"fixed"`, `"fixed"`},
-		{"first string enum retained", `{"oneOf":[{"type":"integer"},{"type":"string","enum":["fixed"]},{"type":"string"}]}`, "0", `"fixed"`},
+		{"free string preferred over string enum", `{"oneOf":[{"type":"integer"},{"type":"string","enum":["fixed"]},{"type":"string"}]}`, "0", `"` + payload + `"`},
+		{"string enum fallback without free string", `{"oneOf":[{"type":"integer"},{"type":"string","enum":["fixed"]}]}`, "0", `"fixed"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := `{"$defs":{"a/b":{"type":"string"},"cycle":{"$ref":"#/$defs/cycle"},"choice":{"type":"string","enum":["fixed","other"]}},"definitions":{"a~b":{"anyOf":[{"type":"integer"},{"$ref":"#/$defs/a~1b"}]}},"required":["path","nested"],"properties":{"path":` + tc.property + `,"nested":{"required":["path"],"properties":{"path":` + tc.property + `}}}}`
@@ -252,6 +253,24 @@ func TestSynthesizeArgsFSAlternatives(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSynthesizeArgsRootObjectUnion(t *testing.T) {
+	const payload = "../restricted/synthetic-canary-file"
+	const raw = `{"oneOf":[{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}},{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}]}`
+	for _, tc := range []struct{ parameter, want string }{
+		{"", `{"id":0}`},
+		{"path", `{"path":"` + payload + `"}`},
+	} {
+		args, err := SynthesizeArgs(json.RawMessage(raw), tc.parameter, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(args)
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("parameter %q: got %s, %v; want %s", tc.parameter, got, err, tc.want)
+		}
 	}
 }
 

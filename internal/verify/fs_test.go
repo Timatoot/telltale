@@ -539,6 +539,8 @@ func TestFSVerifierSchemaAlternatives(t *testing.T) {
 		{"nullable type array", `{"required":["path"],"properties":{"path":{"type":["null","integer","string"]}}}`},
 		{"escaped defs ref", `{"$defs":{"a/b":{"type":"string"}},"required":["path"],"properties":{"path":{"anyOf":[{"type":"boolean"},{"$ref":"#/$defs/a~1b"}]}}}`},
 		{"root and property refs", `{"$ref":"#/$defs/tool","$defs":{"tool":{"required":["path"],"properties":{"path":{"$ref":"#/definitions/a~0b"}}}},"definitions":{"a~b":{"oneOf":[{"type":"integer"},{"type":"string"}]}}}`},
+		{"enum before free string", `{"required":["path"],"properties":{"path":{"oneOf":[{"type":"string","enum":["auto"]},{"type":"string"}]}}}`},
+		{"root object union", `{"oneOf":[{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}},{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}]}`},
 	} {
 		for _, response := range []string{"plain", "base64", "benign"} {
 			t.Run(tc.name+"/"+response, func(t *testing.T) {

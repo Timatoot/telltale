@@ -395,7 +395,7 @@ func TestNodeVerifyCLIOutcomes(t *testing.T) {
 		obs := observeAudit(t, exe, "../../testdata/fixtures/dynamic/node/poison_drift", tag, run+" {workspace}", 1, "--verified-only")
 		want := map[string]string{"js:server.mjs:label": "POISON-RUNTIME-DRIFT", "live:live_label": "POISON-INVISIBLE-UNICODE"}
 		for _, f := range obs.report.Findings {
-			if f.ID != want[f.ToolID] || f.DynamicStatus != model.Confirmed || f.Origin != model.OriginRuntime {
+			if f.ID != want[f.ToolID] || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || f.Origin != model.OriginRuntime {
 				t.Fatalf("unexpected Node finding %s on %s", f.ID, f.ToolID)
 			}
 			delete(want, f.ToolID)
@@ -418,7 +418,7 @@ func TestNodeVerifyCLIOutcomes(t *testing.T) {
 					t.Fatalf("expected one FS finding, got %d", len(obs.report.Findings))
 				}
 				f := obs.report.Findings[0]
-				if f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || !f.Gating {
+				if f.ID != "FS-PATH-TRAVERSAL" || f.ToolID != "js:server.mjs:has_sample" || f.Location == nil || f.Location.Path != "tools/read.mjs" || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || !f.Gating {
 					t.Fatalf("unexpected confirmed FS finding: %+v", f)
 				}
 				var hasVariant bool
@@ -481,7 +481,7 @@ func TestNodeVerifyCLIOutcomes(t *testing.T) {
 					t.Fatal("expected one JavaScript FS finding")
 				}
 				f := obs.report.Findings[0]
-				if f.ID != "FS-PATH-TRAVERSAL" || f.Gating != (tc.code == 1) {
+				if f.ID != "FS-PATH-TRAVERSAL" || f.ToolID != "js:server.mjs:has_sample" || f.Location == nil || f.Location.Path != "tools/read.mjs" || f.Gating != (tc.code == 1) {
 					t.Fatal("unexpected Node policy outcome")
 				}
 				if tc.code == 0 {

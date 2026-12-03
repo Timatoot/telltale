@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,22 +20,54 @@ import (
 	"github.com/Timatoot/telltale/internal/sandbox"
 )
 
+const (
+	nodeSDKPkg = `{"type":"module"}`
+	nodeZodPkg = `{"type":"module","main":"index.js"}`
+	nodeZodJS  = `function field(spec) {
+    return {
+        ...spec,
+        describe(description) { return field({ ...spec, description }); },
+        optional() { return field({ ...spec, _optional: true }); },
+        nullable() { return field({ anyOf: [{ type: "null" }, spec] }); },
+    };
+}
+export const z = {
+    string: () => field({ type: "string" }),
+    object(shape) {
+        const properties = {};
+        const required = [];
+        for (const [name, entry] of Object.entries(shape)) {
+            const { _optional, ...rest } = entry;
+            properties[name] = rest;
+            if (!_optional) required.push(name);
+        }
+        return { type: "object", properties, required };
+    },
+};
+`
+)
+
 // Build copies only the synthetic server and stdio peer into the fixture image.
 func Build(t *testing.T, suite, mode string) string {
 	t.Helper()
-	return build(t, suite, mode, "docker.io/library/python:3.12-alpine", ".", "server.py", "fastmcp.py", "")
+	return build(t, suite, mode, "docker.io/library/python:3.12-alpine", ".", "fastmcp.py",
+		map[string]string{"fastmcp.py": "/app/fastmcp.py"})
 }
 
-// BuildNode installs the local stdio test double at the SDK import path so
-// the same suite source can be analyzed statically and executed offline.
+// BuildNode installs the local stdio and Zod test doubles at the SDK import
+// paths so the same suite source can be analyzed statically and executed offline.
 func BuildNode(t *testing.T, suite, mode string) string {
 	t.Helper()
-	const installPeer = "COPY --chmod=0444 mcp_stdio.mjs /app/node_modules/@modelcontextprotocol/sdk/server/mcp.js\n" +
-		"COPY --chmod=0444 package.json /app/node_modules/@modelcontextprotocol/sdk/package.json\n"
-	return build(t, suite, mode, "docker.io/library/node:22-alpine", "node", "server.mjs", "mcp_stdio.mjs", installPeer)
+	return build(t, suite, mode, "docker.io/library/node:22-alpine", "node", "mcp_stdio.mjs",
+		map[string]string{
+			"mcp_stdio.mjs":    "/app/node_modules/@modelcontextprotocol/sdk/server/mcp.js",
+			"sdk-package.json": "/app/node_modules/@modelcontextprotocol/sdk/package.json",
+			"zod.mjs":          "/app/node_modules/zod/index.js",
+			"zod-package.json": "/app/node_modules/zod/package.json",
+		})
 }
 
-func build(t *testing.T, suite, mode, parentImage, subdir, server, peer, installPeer string) string {
+func build(t *testing.T, suite, mode, parentImage, subdir, peer string, peerDest map[string]string) string {
 	t.Helper()
 	_, err := (sandbox.ContainerRuntime{Image: parentImage}).Preflight(t.Context())
 	if err != nil {
@@ -42,23 +76,66 @@ func build(t *testing.T, suite, mode, parentImage, subdir, server, peer, install
 
 	dir := t.TempDir()
 	src := os.DirFS(filepath.Join("../../testdata/fixtures/dynamic", subdir))
-	for dest, source := range map[string]string{server: suite + "/" + server, peer: peer} {
-		data, err := fs.ReadFile(src, source)
+	var recipe strings.Builder
+	fmt.Fprintf(&recipe, "FROM %s\n", parentImage)
+
+	var suiteFiles []string
+	if err := fs.WalkDir(src, suite, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("non-regular fixture file %s", p)
+		}
+		rel := strings.TrimPrefix(p, suite+"/")
+		suiteFiles = append(suiteFiles, rel)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(suiteFiles)
+	for _, rel := range suiteFiles {
+		data, err := fs.ReadFile(src, suite+"/"+rel)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, dest), data, 0o600); err != nil {
+		dest := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&recipe, "COPY --chmod=0444 %s /app/%s\n", rel, rel)
+	}
+
+	peerData, err := fs.ReadFile(src, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, peer), peerData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if subdir == "node" {
+		for name, content := range map[string]string{
+			"sdk-package.json": nodeSDKPkg,
+			"zod.mjs":          nodeZodJS,
+			"zod-package.json": nodeZodPkg,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if installPeer != "" {
-		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type":"module"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	for _, srcName := range slices.Sorted(maps.Keys(peerDest)) {
+		fmt.Fprintf(&recipe, "COPY --chmod=0444 %s %s\n", srcName, peerDest[srcName])
 	}
 	tag := "localhost/telltale-dynamic-" + strings.ToLower(rand.Text())
-	recipe := "FROM " + parentImage + "\nCOPY --chmod=0444 " + server + " " + peer + " /app/\n" + installPeer + "ENV FIXTURE_MODE=" + mode + "\nLABEL telltale.fixture=" + tag + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(recipe), 0o600); err != nil {
+	fmt.Fprintf(&recipe, "ENV FIXTURE_MODE=%s\nLABEL telltale.fixture=%s\n", mode, tag)
+	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(recipe.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	podman := func(ctx context.Context, args ...string) error {

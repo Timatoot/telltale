@@ -378,14 +378,14 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
      - [x] Added the bounded stdio peer, metadata drift suite, contract suite, and patched FS control with a nullable document-local reference.
      - [x] Plain and base64 FS disclosure modes, patched confinement, and tool-error handling.
   2. [x] Extend `internal/testutil/dynamicfixture/image.go` with `BuildNode(t, suite, mode)` mirroring Python's `Build` (preflighting `docker.io/library/node:22-alpine`, `--network=none --pull=never`, removing disposable tags on cleanup).
-  3. [ ] **[V2-RISK-09 Test]** Add live Rootless Podman integration tests in `internal/sandbox/integration_test.go`, `internal/verify/integration_test.go`, and `cmd/telltale/verify_integration_test.go` proving:
+  3. [x] **[V2-RISK-09 Test]** Add live Rootless Podman integration tests in `internal/sandbox/integration_test.go`, `internal/verify/integration_test.go`, and `cmd/telltale/verify_integration_test.go` proving:
      - Node.js container obeys every isolation invariant (`--network=none`, zero caps, read-only rootfs, cgroup v2 `memory.max`/`pids.max`/`cpu.max` read back).
      - `POISON`: runtime drift + live-only bidi finding confirmed on Node.js fixture; env-gated static-only tool produces no finding.
      - `CONTRACT`: `readOnlyHint=true` write confirmed, paired patched image `not_reproduced`, `destructiveHint=false` delete vs additive-only, background writer `inconclusive`.
      - `FS`: plain & base64 canary leakage confirmed with `{workspace}` via Zod `anyOf`/`#/$defs` `$ref` schema (proving Slice 9 end-to-end!), paired patched image `not_reproduced`, no `{workspace}` `skipped`.
      - CLI end-to-end (`bin/telltale audit --verify --image ... --run-cmd "node /app/server.mjs {workspace}"`) emits clean JSON `1.1`, SARIF `2.1.0`, HTML, and terminal output with zero canary leakage and exact exit codes `0`/`1`/`2`/`3`.
      - [x] Added Node isolation, inventory, contract, raw/base64/patched FS, missing-claim, and CLI outcome test cases, including raw and base64 canary redaction assertions.
-     - [ ] Live verification blocked by this environment's `NoNewPrivs=1` / `newuidmap` failure. Rerun the integration gate on a working rootless Podman host.
+     - [x] Full integration gate (`internal/sandbox`, `internal/verify`, `cmd/telltale`) passed on local Rootless Podman (Python + Node.js).
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/... && golangci-lint run ./...

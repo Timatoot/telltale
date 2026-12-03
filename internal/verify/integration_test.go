@@ -167,8 +167,9 @@ func TestDynamicFS(t *testing.T) {
 			if f.ID != "FS-PATH-TRAVERSAL" || f.ToolID != "py:server.py:has_sample" || f.DynamicStatus != tc.status || !reasonMatches(f.DynamicReason, tc.reason) {
 				t.Fatalf("unexpected %s %s %s (%v)", f.ID, f.ToolID, f.DynamicStatus, f.DynamicReason)
 			}
+			variants := canaryVariants(token)
 			for _, ev := range f.Evidence {
-				if token != "" && (strings.Contains(ev.Detail, token) || strings.Contains(ev.RedactedExcerpt, token)) {
+				if token != "" && (variants.match([]byte(ev.Detail)) != "" || variants.match([]byte(ev.RedactedExcerpt)) != "") {
 					t.Fatalf("canary token leaked into finding evidence: %s", ev.Detail)
 				}
 			}
@@ -191,7 +192,7 @@ func TestDynamicFS(t *testing.T) {
 
 func TestNodeDynamicInventory(t *testing.T) {
 	scan := liveFixture(t, "dynamic/node/poison_drift", "node/poison_drift", "normal", true, 0)
-	if !slices.Equal(scan.Coverage.StaticOnlyTools, []string{"conditional"}) || !slices.Equal(scan.Coverage.RuntimeOnlyTools, []string{"live_label"}) || len(scan.Inventory) != 3 {
+	if !slices.Equal(scan.Coverage.StaticOnlyTools, []string{"conditional"}) || !slices.Equal(scan.Coverage.RuntimeOnlyTools, []string{"live_label"}) || len(scan.Inventory) != 4 {
 		t.Fatal("unexpected Node static/live inventory")
 	}
 	want := map[string]string{"js:server.mjs:label": rules.RuntimeDrift, "live:live_label": "POISON-INVISIBLE-UNICODE"}
@@ -256,11 +257,12 @@ func TestNodeDynamicFS(t *testing.T) {
 				t.Fatalf("got %d findings", len(scan.Findings))
 			}
 			f := scan.Findings[0]
-			if f.ID != "FS-PATH-TRAVERSAL" || f.ToolID != "js:server.mjs:has_sample" || f.DynamicStatus != tc.status || !reasonMatches(f.DynamicReason, tc.reason) {
+			if f.ID != "FS-PATH-TRAVERSAL" || f.ToolID != "js:server.mjs:has_sample" || f.Location == nil || f.Location.Path != "tools/read.mjs" || f.DynamicStatus != tc.status || !reasonMatches(f.DynamicReason, tc.reason) {
 				t.Fatalf("unexpected %s %s %s (%v)", f.ID, f.ToolID, f.DynamicStatus, f.DynamicReason)
 			}
+			variants := canaryVariants(token)
 			for _, ev := range f.Evidence {
-				if token != "" && (strings.Contains(ev.Detail, token) || strings.Contains(ev.RedactedExcerpt, token)) {
+				if token != "" && (variants.match([]byte(ev.Detail)) != "" || variants.match([]byte(ev.RedactedExcerpt)) != "") {
 					t.Fatalf("canary token leaked into finding evidence: %s", ev.Detail)
 				}
 			}

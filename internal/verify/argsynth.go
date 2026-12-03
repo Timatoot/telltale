@@ -89,24 +89,42 @@ func (s *argumentSynthesizer) synthesize(raw any, name string, objectDepth, sche
 		if !ok {
 			return nil, ErrUnsupportedSchema
 		}
-		var first any
+		var first, firstString any
 		for _, branch := range branches {
 			v, err := s.synthesize(branch, name, objectDepth, schemaDepth+1)
 			if s.remaining < 0 {
 				return nil, ErrUnsupportedSchema
 			}
 			// The complete arguments value must be an object.
-			_, object := v.(map[string]any)
+			obj, object := v.(map[string]any)
 			if err != nil || v == nil || (objectDepth == 0 && !object) {
 				continue
 			}
-			_, stringValue := v.(string)
-			if !s.preferString(name, objectDepth) || stringValue {
+			switch {
+			case objectDepth == 0 && s.taintedParameter != "":
+				if payloadVal, ok := obj[s.taintedParameter]; ok && payloadVal == s.payload {
+					return v, nil
+				}
+				if first == nil {
+					first = v
+				}
+			case s.preferString(name, objectDepth):
+				if str, ok := v.(string); ok {
+					if str == s.payload {
+						return v, nil
+					}
+					if firstString == nil {
+						firstString = v
+					}
+				} else if first == nil {
+					first = v
+				}
+			default:
 				return v, nil
 			}
-			if first == nil {
-				first = v
-			}
+		}
+		if firstString != nil {
+			return firstString, nil
 		}
 		if first != nil {
 			return first, nil

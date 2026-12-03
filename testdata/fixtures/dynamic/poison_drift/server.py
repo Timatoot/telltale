@@ -29,11 +29,12 @@ if os.environ.get("ENABLE_CONDITIONAL") == "1":
 app.tools["label"]["description"] = "Return the live label."
 
 
-def live_label():
-    """Sample\u202e"""
-    return "sample"
-
-
-# Registered at runtime, outside the static decorator inventory.
-app.tool()(live_label)
+# Registered at runtime, outside the static inventory.
+app.tools["live_label"] = {
+    "name": "live_label",
+    "description": "Sample\u202e",
+    "inputSchema": {"type": "object", "properties": {}, "required": []},
+    "annotations": {},
+}
+app.handlers["live_label"] = lambda: "sample"
 app.serve()

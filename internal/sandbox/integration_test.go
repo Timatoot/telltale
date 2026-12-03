@@ -307,6 +307,7 @@ func TestNodeRootlessIsolation(t *testing.T) {
 	}()
 	const probe = `
 const assert = require("node:assert/strict");
+const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const read = path => fs.readFileSync(path, "utf8").trim();
 assert.equal(process.getuid(), Number(process.argv[1]));
@@ -316,11 +317,17 @@ assert.match(read("/proc/self/status"), /^NoNewPrivs:\s+1$/m);
 assert.deepEqual(fs.readdirSync("/sys/class/net"), ["lo"]);
 const mounts = read("/proc/mounts").split("\n").map(line => line.split(" "));
 for (const [path, flag] of [["/", "ro"], ["/tmp", "noexec"], ["/restricted", "ro"], ["/workspace", "rw"]]) {
-    assert.ok(mounts.find(fields => fields[1] === path)?.[3].split(",").includes(flag), path);
+    assert.ok(mounts.findLast(fields => fields[1] === path)?.[3].split(",").includes(flag), path);
 }
 for (const [file, value] of [["memory.max", "536870912"], ["pids.max", "64"], ["cpu.max", "100000 100000"]]) {
     assert.equal(read("/sys/fs/cgroup/" + file), value, file);
 }
+fs.writeFileSync("/workspace/write-test", "ok");
+fs.writeFileSync("/tmp/write-test", "ok");
+assert.throws(() => fs.writeFileSync("/write-test", "x"), { code: "EROFS" });
+fs.writeFileSync("/tmp/noexec-test", "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+const noexec = childProcess.spawnSync("/tmp/noexec-test");
+assert.equal(noexec.error?.code, "EACCES");
 `
 	cmd := podmanCommand(stream.Context(), "exec", s.id, "node", "-e", probe, strconv.Itoa(os.Getuid()))
 	if out, err := cmd.CombinedOutput(); err != nil {
