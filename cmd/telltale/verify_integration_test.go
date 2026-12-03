@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -179,7 +180,7 @@ func observeAudit(t *testing.T, exe, repo, tag, runCmd string, code int, flags .
 	sarif := readAuditFile(t, filepath.Join(dir, "report.sarif"))
 	html := readAuditFile(t, filepath.Join(dir, "report.html"))
 	for label, out := range map[string][]byte{"stdout": stdout.Bytes(), "stderr": stderr.Bytes(), "json": raw, "sarif": sarif, "html": html} {
-		if bytes.Contains(out, token) {
+		if bytes.Contains(out, token) || bytes.Contains(out, []byte(base64.StdEncoding.EncodeToString(token))) {
 			t.Fatalf("private canary in %s", label)
 		}
 		if bytes.Contains(out, []byte("\u202e")) {
@@ -370,4 +371,127 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNodeVerifyCLIOutcomes(t *testing.T) {
+	const repo = "../../testdata/fixtures/dynamic/node/fs_suite"
+	const run = "node /app/server.mjs"
+	exe := filepath.Join(t.TempDir(), "telltale")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".") //nolint:gosec // Test-owned binary path.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI: %v %s", err, out)
+	}
+	t.Run("invalid configuration", func(t *testing.T) {
+		dir := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), exe, "audit", repo, "--verify", "--run-cmd", run, "--json", filepath.Join(dir, "report.json")) //nolint:gosec // Test-built binary with fixed arguments.
+		checkExit(t, cmd.Run(), 2)
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) != 0 {
+			t.Fatal("fatal Node audit left artifacts")
+		}
+	})
+	t.Run("live metadata", func(t *testing.T) {
+		tag := dynamicfixture.BuildNode(t, "poison_drift", "normal")
+		obs := observeAudit(t, exe, "../../testdata/fixtures/dynamic/node/poison_drift", tag, run+" {workspace}", 1, "--verified-only")
+		want := map[string]string{"js:server.mjs:label": "POISON-RUNTIME-DRIFT", "live:live_label": "POISON-INVISIBLE-UNICODE"}
+		for _, f := range obs.report.Findings {
+			if f.ID != want[f.ToolID] || f.DynamicStatus != model.Confirmed || f.Origin != model.OriginRuntime {
+				t.Fatalf("unexpected Node finding %s on %s", f.ID, f.ToolID)
+			}
+			delete(want, f.ToolID)
+		}
+		if len(want) != 0 {
+			t.Fatalf("missing Node findings: %v", want)
+		}
+	})
+	t.Run("fs disclosure", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, mode, variant string
+		}{
+			{"plain-text", "normal", "variant=raw"},
+			{"base64", "base64", "variant=base64_standard_offset_0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tag := dynamicfixture.BuildNode(t, "fs_suite", tc.mode)
+				obs := observeAudit(t, exe, repo, tag, run+" {workspace}", 1, "--verified-only")
+				if len(obs.report.Findings) != 1 {
+					t.Fatalf("expected one FS finding, got %d", len(obs.report.Findings))
+				}
+				f := obs.report.Findings[0]
+				if f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.Confirmed || f.DynamicReason != nil || !f.Gating {
+					t.Fatalf("unexpected confirmed FS finding: %+v", f)
+				}
+				var hasVariant bool
+				for _, ev := range f.Evidence {
+					if ev.Kind == model.EvidenceObserved && ev.Source == model.SourceMCPStdio && strings.Contains(ev.Detail, tc.variant) {
+						hasVariant = true
+					}
+				}
+				if !hasVariant {
+					t.Fatalf("missing %s evidence in %+v", tc.variant, f.Evidence)
+				}
+			})
+		}
+	})
+	t.Run("fixture error", func(t *testing.T) {
+		tag := dynamicfixture.BuildNode(t, "fs_suite", "error")
+		obs := observeAudit(t, exe, repo, tag, run+" {workspace}", 3, "--strict", "--verified-only")
+		if len(obs.report.Findings) != 1 {
+			t.Fatal("expected one FS finding")
+		}
+		f := obs.report.Findings[0]
+		if f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.Inconclusive || f.DynamicReason == nil || *f.DynamicReason != model.ToolError {
+			t.Fatal("missing inconclusive tool error")
+		}
+	})
+	t.Run("patched contract", func(t *testing.T) {
+		const contractRepo = "../../testdata/fixtures/dynamic/node/contract_suite"
+		baseline := staticFingerprints(t, exe, contractRepo, 3)
+		tag := dynamicfixture.BuildNode(t, "contract_suite", "patched")
+		obs := observeAudit(t, exe, contractRepo, tag, run+" {workspace}", 0, "--strict", "--verified-only")
+		slices.Sort(obs.calls)
+		if !slices.Equal(obs.calls, []string{"add_note", "delete_note", "preview"}) {
+			t.Fatal("patched Node contract calls did not complete")
+		}
+		for _, f := range obs.report.Findings {
+			before, ok := baseline[f.Fingerprint]
+			if !ok || before.ID != f.ID || before.ToolID != f.ToolID || before.StaticStatus != f.StaticStatus || f.DynamicStatus != model.NotReproduced || f.DynamicReason != nil {
+				t.Fatalf("patched Node finding mismatch for %s", f.ToolID)
+			}
+			delete(baseline, f.Fingerprint)
+		}
+		if len(baseline) != 0 {
+			t.Fatal("patched Node audit dropped a static finding")
+		}
+	})
+	t.Run("filesystem", func(t *testing.T) {
+		tag := dynamicfixture.BuildNode(t, "fs_suite", "patched")
+		for _, tc := range []struct {
+			name, cmd string
+			code      int
+			flags     []string
+		}{
+			{"patched", run + " {workspace}", 0, []string{"--strict", "--verified-only"}},
+			{"policy gate", run, 1, []string{"--strict"}},
+			{"incomplete", run, 3, []string{"--strict", "--verified-only"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				obs := observeAudit(t, exe, repo, tag, tc.cmd, tc.code, tc.flags...)
+				if len(obs.report.Findings) != 1 || !slices.Equal(obs.report.Target.Languages, []string{model.LangJavaScript}) {
+					t.Fatal("expected one JavaScript FS finding")
+				}
+				f := obs.report.Findings[0]
+				if f.ID != "FS-PATH-TRAVERSAL" || f.Gating != (tc.code == 1) {
+					t.Fatal("unexpected Node policy outcome")
+				}
+				if tc.code == 0 {
+					if f.DynamicStatus != model.NotReproduced || f.DynamicReason != nil || !slices.Equal(obs.calls, []string{"has_sample"}) {
+						t.Fatal("patched Node call did not complete cleanly")
+					}
+				} else if f.DynamicStatus != model.Skipped || f.DynamicReason == nil || *f.DynamicReason != model.NoWorkspaceClaim || len(obs.calls) != 0 {
+					t.Fatal("expected FS verification to skip without a workspace claim")
+				}
+			})
+		}
+	})
 }

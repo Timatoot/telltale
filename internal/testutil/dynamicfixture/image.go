@@ -1,6 +1,6 @@
 //go:build integration
 
-// Package dynamicfixture builds local-only images for the Slice 18 integration tests.
+// Package dynamicfixture builds local-only images for the dynamic integration tests.
 package dynamicfixture
 
 import (
@@ -18,10 +18,22 @@ import (
 	"github.com/Timatoot/telltale/internal/sandbox"
 )
 
-const parentImage = "docker.io/library/python:3.12-alpine"
-
 // Build copies only the synthetic server and stdio peer into the fixture image.
 func Build(t *testing.T, suite, mode string) string {
+	t.Helper()
+	return build(t, suite, mode, "docker.io/library/python:3.12-alpine", ".", "server.py", "fastmcp.py", "")
+}
+
+// BuildNode installs the local stdio test double at the SDK import path so
+// the same suite source can be analyzed statically and executed offline.
+func BuildNode(t *testing.T, suite, mode string) string {
+	t.Helper()
+	const installPeer = "COPY --chmod=0444 mcp_stdio.mjs /app/node_modules/@modelcontextprotocol/sdk/server/mcp.js\n" +
+		"COPY --chmod=0444 package.json /app/node_modules/@modelcontextprotocol/sdk/package.json\n"
+	return build(t, suite, mode, "docker.io/library/node:22-alpine", "node", "server.mjs", "mcp_stdio.mjs", installPeer)
+}
+
+func build(t *testing.T, suite, mode, parentImage, subdir, server, peer, installPeer string) string {
 	t.Helper()
 	_, err := (sandbox.ContainerRuntime{Image: parentImage}).Preflight(t.Context())
 	if err != nil {
@@ -29,8 +41,8 @@ func Build(t *testing.T, suite, mode string) string {
 	}
 
 	dir := t.TempDir()
-	src := os.DirFS("../../testdata/fixtures/dynamic")
-	for dest, source := range map[string]string{"server.py": suite + "/server.py", "fastmcp.py": "fastmcp.py"} {
+	src := os.DirFS(filepath.Join("../../testdata/fixtures/dynamic", subdir))
+	for dest, source := range map[string]string{server: suite + "/" + server, peer: peer} {
 		data, err := fs.ReadFile(src, source)
 		if err != nil {
 			t.Fatal(err)
@@ -39,8 +51,13 @@ func Build(t *testing.T, suite, mode string) string {
 			t.Fatal(err)
 		}
 	}
+	if installPeer != "" {
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type":"module"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tag := "localhost/telltale-dynamic-" + strings.ToLower(rand.Text())
-	recipe := "FROM " + parentImage + "\nCOPY --chmod=0444 server.py fastmcp.py /app/\nENV FIXTURE_MODE=" + mode + "\nLABEL telltale.fixture=" + tag + "\n"
+	recipe := "FROM " + parentImage + "\nCOPY --chmod=0444 " + server + " " + peer + " /app/\n" + installPeer + "ENV FIXTURE_MODE=" + mode + "\nLABEL telltale.fixture=" + tag + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(recipe), 0o600); err != nil {
 		t.Fatal(err)
 	}

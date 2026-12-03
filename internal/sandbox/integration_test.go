@@ -292,3 +292,38 @@ func TestRootlessIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestNodeRootlessIsolation(t *testing.T) {
+	spec := realSpec(t, "docker.io/library/node:22-alpine", 30*time.Second, "node", "-e", "process.stdin.resume()")
+	s := createReal(t, spec)
+	stream, err := s.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := stream.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const probe = `
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const read = path => fs.readFileSync(path, "utf8").trim();
+assert.equal(process.getuid(), Number(process.argv[1]));
+assert.notEqual(process.getuid(), 0);
+assert.match(read("/proc/self/status"), /^CapEff:\s+0+$/m);
+assert.match(read("/proc/self/status"), /^NoNewPrivs:\s+1$/m);
+assert.deepEqual(fs.readdirSync("/sys/class/net"), ["lo"]);
+const mounts = read("/proc/mounts").split("\n").map(line => line.split(" "));
+for (const [path, flag] of [["/", "ro"], ["/tmp", "noexec"], ["/restricted", "ro"], ["/workspace", "rw"]]) {
+    assert.ok(mounts.find(fields => fields[1] === path)?.[3].split(",").includes(flag), path);
+}
+for (const [file, value] of [["memory.max", "536870912"], ["pids.max", "64"], ["cpu.max", "100000 100000"]]) {
+    assert.equal(read("/sys/fs/cgroup/" + file), value, file);
+}
+`
+	cmd := podmanCommand(stream.Context(), "exec", s.id, "node", "-e", probe, strconv.Itoa(os.Getuid()))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Node isolation probe: %v: %s", err, out)
+	}
+}
