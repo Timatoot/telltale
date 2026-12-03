@@ -313,7 +313,7 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
 
 - **Depends on:** Slice 4, Slice 7
 - **Parallelizable with:** Slice 9
-- **Target files (14 total — 2 Modify, 12 Create):**
+- **Target files (16 total — 2 Modify, 14 Create):**
   - `[CREATE]` `testdata/fixtures/ts_poison_vuln/src/server.ts`
   - `[CREATE]` `testdata/fixtures/ts_poison_benign/src/server.ts`
   - `[CREATE]` `testdata/fixtures/ts_contract_vuln/src/server.ts`
@@ -325,8 +325,8 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
   - `[MODIFY]` `cmd/telltale/static_e2e_test.go`
   - `[MODIFY]` `internal/report/schema_acceptance_test.go`
 - **Tasks:**
-  1. [ ] Author positive and negative TypeScript/JavaScript MCP fixtures for all three families (`ts_poison_*`, `ts_contract_*`, `ts_fs_*` with split-file handler import + `// nosemgrep` bypass attempt, `ts_coverage` covering `fastmcp`, low-level `Server`, barrel import, `${...}` unresolved description, `node_modules` + shadowed `dist/`, and `js_compiled_only` covering compiled-only JS).
-  2. [ ] **[V2-RISK-01, V2-RISK-02, V2-RISK-06 & V2-RISK-07 Test]** Extend `TestStaticE2E` (`staticacceptance`) to run the built `telltale` binary against all TS/JS fixtures plus a mixed Python+TS repository and verify:
+  1. [x] Author positive and negative TypeScript/JavaScript MCP fixtures for all three families (`ts_poison_*`, `ts_contract_*`, `ts_fs_*` with split-file handler import + `// nosemgrep` bypass attempt, `ts_coverage` covering `fastmcp`, low-level `Server`, barrel import, `${...}` unresolved description, `node_modules` + shadowed `dist/`, and `js_compiled_only` covering compiled-only JS).
+  2. [x] **[V2-RISK-01, V2-RISK-02, V2-RISK-06 & V2-RISK-07 Test]** Extend `TestStaticE2E` (`staticacceptance`) to run the built `telltale` binary against all TS/JS fixtures plus a mixed Python+TS repository and verify:
      - All 3 TS vulnerable fixtures detect exact expected rules (`proven` for bidi/invisible Unicode, `suspected` for heuristics/contract/FS); all 3 TS benign controls produce zero findings and exit `0`.
      - Split-file `ts_fs_vuln` anchors `FS-PATH-TRAVERSAL` to `src/tools/read.ts` while `tool_id` uses `ts:src/index.ts:<name>`.
      - `ts_coverage` skips `node_modules/` and shadowed `dist/` cleanly; `--include-build` scans `dist/`; `js_compiled_only` scans `dist/server.js` automatically; `--lang python` vs `--lang ts` filters a polyglot checkout cleanly.

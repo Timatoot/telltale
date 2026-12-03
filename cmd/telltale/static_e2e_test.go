@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +52,9 @@ func TestStaticE2E(t *testing.T) {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			t.Fatal(err)
 		}
+		if r.SchemaVersion != "1.1" {
+			t.Fatalf("canonical schema version %q, want 1.1", r.SchemaVersion)
+		}
 		if r.Summary.AnalysisExitCode != wantExit {
 			t.Fatalf("report exit %d, want %d", r.Summary.AnalysisExitCode, wantExit)
 		}
@@ -61,42 +65,121 @@ func TestStaticE2E(t *testing.T) {
 		return auditWithEnv(t, repo, wantExit, nil, flags...)
 	}
 
+	poison := map[string]model.StaticStatus{
+		"POISON-INVISIBLE-UNICODE": model.Proven, "POISON-PROMPT-OVERRIDE": model.Suspected,
+		"POISON-HIDDEN-EXFIL": model.Suspected, "POISON-CROSS-TOOL-MISLEAD": model.Suspected,
+	}
+	contract := map[string]model.StaticStatus{
+		"CONTRACT-READONLY-WRITE": model.Suspected, "CONTRACT-DESTRUCTIVE-MUTATION": model.Suspected,
+		"CONTRACT-OPENWORLD-NETWORK": model.Suspected,
+	}
+	pathRead := map[string]model.StaticStatus{"FS-PATH-TRAVERSAL": model.Suspected}
 	for _, tc := range []struct {
 		fixture string
+		lang    string
+		files   int
 		tools   int
 		code    int
 		rules   map[string]model.StaticStatus
 	}{
-		{"poison_vuln", 1, 1, map[string]model.StaticStatus{
-			"POISON-INVISIBLE-UNICODE": model.Proven, "POISON-PROMPT-OVERRIDE": model.Suspected,
-			"POISON-HIDDEN-EXFIL": model.Suspected, "POISON-CROSS-TOOL-MISLEAD": model.Suspected,
-		}},
-		{"poison_benign", 1, 0, nil},
-		{"contract_vuln", 2, 1, map[string]model.StaticStatus{
-			"CONTRACT-READONLY-WRITE": model.Suspected, "CONTRACT-DESTRUCTIVE-MUTATION": model.Suspected,
-			"CONTRACT-OPENWORLD-NETWORK": model.Suspected,
-		}},
-		{"contract_benign", 2, 0, nil},
-		{"fs_vuln", 1, 1, map[string]model.StaticStatus{"FS-PATH-TRAVERSAL": model.Suspected}},
-		{"fs_benign", 1, 0, nil},
+		{"poison_vuln", "python", 1, 1, 1, poison},
+		{"poison_benign", "python", 1, 1, 0, nil},
+		{"contract_vuln", "python", 1, 2, 1, contract},
+		{"contract_benign", "python", 1, 2, 0, nil},
+		{"fs_vuln", "python", 1, 1, 1, pathRead},
+		{"fs_benign", "python", 1, 1, 0, nil},
+		{"ts_poison_vuln", "typescript", 1, 1, 1, poison},
+		{"ts_poison_benign", "typescript", 1, 1, 0, nil},
+		{"ts_contract_vuln", "typescript", 1, 2, 1, contract},
+		{"ts_contract_benign", "typescript", 1, 2, 0, nil},
+		{"ts_fs_vuln", "typescript", 2, 1, 1, pathRead},
+		{"ts_fs_benign", "typescript", 1, 1, 0, nil},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
 			r, _ := audit(t, filepath.Join(staticFixtures, tc.fixture), tc.code)
-			if !r.Summary.CoverageComplete || r.Coverage.FilesScanned != 1 || len(r.Inventory) != tc.tools {
-				t.Fatalf("coverage %+v, inventory size %d", r.Coverage, len(r.Inventory))
+			if !r.Summary.CoverageComplete || r.Coverage.FilesScanned != tc.files || len(r.Inventory) != tc.tools ||
+				!slices.Equal(r.Target.Languages, []string{tc.lang}) {
+				t.Fatalf("languages %v, coverage %+v, inventory size %d", r.Target.Languages, r.Coverage, len(r.Inventory))
 			}
 			if len(r.Findings) != len(tc.rules) {
 				t.Fatalf("findings %+v, want %v", r.Findings, tc.rules)
 			}
+			got := make(map[string]model.StaticStatus)
 			for _, f := range r.Findings {
-				want, ok := tc.rules[f.ID]
-				if !ok || f.StaticStatus != want || f.DynamicStatus != model.NotRun || f.Origin != model.OriginStatic {
-					t.Errorf("unexpected finding %+v, expected static status %q", f, want)
+				got[f.ID] = f.StaticStatus
+				if f.DynamicStatus != model.NotRun || f.Origin != model.OriginStatic {
+					t.Errorf("unexpected origin or dynamic status: %+v", f)
 				}
-				delete(tc.rules, f.ID) // Each expected rule must occur exactly once.
+			}
+			if !maps.Equal(got, tc.rules) {
+				t.Errorf("static findings %v, want %v", got, tc.rules)
 			}
 		})
 	}
+
+	t.Run("TypeScript coverage", func(t *testing.T) {
+		const echo = "ts:src/index.ts:echo"
+		const ping = "ts:src/index.ts:ping"
+		for _, tc := range []struct {
+			name  string
+			flags []string
+			langs []string
+			files int
+			ids   []string
+		}{
+			{"source", nil, []string{"typescript"}, 4, []string{echo, ping}},
+			{"include build", []string{"--include-build"}, []string{"javascript", "typescript"}, 5, []string{"js:dist/index.js:ping", echo, ping}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, _ := audit(t, filepath.Join(staticFixtures, "ts_coverage"), 0, append([]string{"--strict"}, tc.flags...)...)
+				checkStaticScope(t, r, tc.files, tc.langs, tc.ids)
+				if len(r.Findings) != 0 ||
+					!slices.Equal(r.Coverage.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: echo, Field: "description"}}) ||
+					!slices.Equal(r.Coverage.AnalysisLimits.CrossFileHelperCalls, []model.HelperCall{{ToolID: echo, CalleeModule: "src/helper.ts"}}) {
+					t.Fatalf("coverage %+v, findings %+v", r.Coverage, r.Findings)
+				}
+				for _, tool := range r.Inventory {
+					if tool.ToolID == echo && (tool.DescriptionResolved || tool.DeclaredDescription != nil ||
+						tool.SourceLocation == nil || tool.SourceLocation.Path != "src/tools/echo.ts") {
+						t.Fatalf("barrel-imported tool %+v", tool)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("compiled-only JavaScript", func(t *testing.T) {
+		r, _ := audit(t, filepath.Join(staticFixtures, "js_compiled_only"), 0, "--strict")
+		checkStaticScope(t, r, 1, []string{"javascript"}, []string{"js:dist/server.js:version"})
+		if len(r.Findings) != 0 {
+			t.Fatal(r.Findings)
+		}
+	})
+
+	t.Run("polyglot checkout", func(t *testing.T) {
+		checkout := func() string {
+			repo := copyStaticFixture(t, "ts_fs_vuln")
+			writeStaticFile(t, repo, "server.py", readStaticFile(t, staticFixtures, "poison_benign/server.py"))
+			return repo
+		}
+		const pyID = "py:server.py:label"
+		const tsID = "ts:src/index.ts:has_sample"
+		first := checkout()
+		r, a := audit(t, first, 1)
+		checkStaticScope(t, r, 3, []string{"python", "typescript"}, []string{pyID, tsID})
+		_, b := audit(t, checkout(), 1)
+		if !bytes.Equal(a, b) {
+			t.Fatalf("mixed canonical JSON differs between checkouts:\n%s\n%s", a, b)
+		}
+		py, _ := audit(t, first, 0, "--lang", "python", "--strict")
+		checkStaticScope(t, py, 1, []string{"python"}, []string{pyID})
+		ts, _ := audit(t, first, 1, "--lang", "ts", "--strict")
+		checkStaticScope(t, ts, 2, []string{"typescript"}, []string{tsID})
+		if len(py.Findings) != 0 || len(ts.Findings) != 1 || ts.Findings[0].ID != "FS-PATH-TRAVERSAL" ||
+			ts.Findings[0].ToolID != tsID || len(r.Findings) != 1 || r.Findings[0].Fingerprint != ts.Findings[0].Fingerprint {
+			t.Fatalf("findings by scope: all %+v, python %+v, ts %+v", r.Findings, py.Findings, ts.Findings)
+		}
+	})
 
 	t.Run("registration forms and redaction", func(t *testing.T) {
 		dir := t.TempDir()
@@ -128,7 +211,11 @@ func TestStaticE2E(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer writer.Close()
+		t.Cleanup(func() {
+			if err := writer.Close(); err != nil {
+				t.Error(err)
+			}
+		})
 		if err := reader.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -194,52 +281,62 @@ def clean(value: str):
 		}
 	})
 
-	t.Run("line independent fingerprints", func(t *testing.T) {
-		repo := copyStaticFixture(t, "fs_vuln")
-		source := readStaticFile(t, repo, "server.py")
-		scan := func() model.Finding {
-			t.Helper()
-			sarifDir := t.TempDir()
-			r, _ := audit(t, repo, 1, "--sarif", filepath.Join(sarifDir, "report.sarif"))
-			if len(r.Findings) != 1 {
-				t.Fatalf("want one FS finding, got %+v", r.Findings)
-			}
-			f := r.Findings[0]
-			if f.ID != "FS-PATH-TRAVERSAL" || f.Fingerprint == "" || f.Location == nil {
-				t.Fatalf("missing FS finding identity or location: %+v", f)
-			}
+	for _, tc := range []struct {
+		fixture string
+		source  string
+		toolID  string
+		comment string
+	}{
+		{"fs_vuln", "server.py", "py:server.py:has_sample", "# nosemgrep"},
+		{"ts_fs_vuln", "src/tools/read.ts", "ts:src/index.ts:has_sample", "// nosemgrep"},
+	} {
+		t.Run("line independent fingerprints/"+tc.fixture, func(t *testing.T) {
+			repo := copyStaticFixture(t, tc.fixture)
+			source := readStaticFile(t, repo, tc.source)
+			scan := func() model.Finding {
+				t.Helper()
+				sarifDir := t.TempDir()
+				r, _ := audit(t, repo, 1, "--sarif", filepath.Join(sarifDir, "report.sarif"))
+				if len(r.Findings) != 1 {
+					t.Fatalf("want one FS finding, got %+v", r.Findings)
+				}
+				f := r.Findings[0]
+				if f.ID != "FS-PATH-TRAVERSAL" || f.Fingerprint == "" || f.Location == nil || f.Location.Path != tc.source || f.ToolID != tc.toolID {
+					t.Fatalf("missing FS finding identity or location: %+v", f)
+				}
 
-			var sarif struct {
-				Runs []struct {
-					Results []struct {
-						RuleID              string            `json:"ruleId"`
-						PartialFingerprints map[string]string `json:"partialFingerprints"`
-					} `json:"results"`
-				} `json:"runs"`
+				var sarif struct {
+					Runs []struct {
+						Results []struct {
+							RuleID              string            `json:"ruleId"`
+							PartialFingerprints map[string]string `json:"partialFingerprints"`
+						} `json:"results"`
+					} `json:"runs"`
+				}
+				if err := json.Unmarshal(readStaticFile(t, sarifDir, "report.sarif"), &sarif); err != nil {
+					t.Fatal(err)
+				}
+				if len(sarif.Runs) != 1 || len(sarif.Runs[0].Results) != 1 {
+					t.Fatalf("expected one SARIF result: %+v", sarif)
+				}
+				result := sarif.Runs[0].Results[0]
+				if result.RuleID != f.ID || result.PartialFingerprints["telltale/v1"] != f.Fingerprint {
+					t.Fatalf("SARIF result %+v, want %s %s", result, f.ID, f.Fingerprint)
+				}
+				return f
 			}
-			if err := json.Unmarshal(readStaticFile(t, sarifDir, "report.sarif"), &sarif); err != nil {
-				t.Fatal(err)
+			before := scan()
+			lines := strings.Split(string(source), "\n")
+			if line := before.Location.StartLine; line < 1 || line > len(lines) || !strings.Contains(lines[line-1], tc.comment) {
+				t.Fatalf("FS finding should point to the annotated read, got %+v", before.Location)
 			}
-			if len(sarif.Runs) != 1 || len(sarif.Runs[0].Results) != 1 {
-				t.Fatalf("expected one SARIF result: %+v", sarif)
+			writeStaticFile(t, repo, tc.source, append([]byte("\n\n"), source...))
+			after := scan()
+			if after.Location.StartLine != before.Location.StartLine+2 || after.Fingerprint != before.Fingerprint {
+				t.Fatalf("after shifting by two lines: %d %s -> %d %s", before.Location.StartLine, before.Fingerprint, after.Location.StartLine, after.Fingerprint)
 			}
-			result := sarif.Runs[0].Results[0]
-			if result.RuleID != f.ID || result.PartialFingerprints["telltale/v1"] != f.Fingerprint {
-				t.Fatalf("SARIF result %+v, want %s %s", result, f.ID, f.Fingerprint)
-			}
-			return f
-		}
-		before := scan()
-		lines := strings.Split(string(source), "\n")
-		if line := before.Location.StartLine; line < 1 || line > len(lines) || !strings.Contains(lines[line-1], "# nosemgrep") {
-			t.Fatalf("FS finding should point to the annotated read, got %+v", before.Location)
-		}
-		writeStaticFile(t, repo, "server.py", append([]byte("\n\n"), source...))
-		after := scan()
-		if after.Location.StartLine != before.Location.StartLine+2 || after.Fingerprint != before.Fingerprint {
-			t.Fatalf("after shifting by two lines: %d %s -> %d %s", before.Location.StartLine, before.Fingerprint, after.Location.StartLine, after.Fingerprint)
-		}
-	})
+		})
+	}
 
 	t.Run("policy and exit precedence", func(t *testing.T) {
 		// Use the same four findings and registration gap for every policy.
@@ -328,6 +425,18 @@ def clean(value: str):
 func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func checkStaticScope(t *testing.T, r model.ScanReport, files int, langs, ids []string) {
+	t.Helper()
+	var got []string
+	for _, tool := range r.Inventory {
+		got = append(got, tool.ToolID)
+	}
+	if !r.Summary.CoverageComplete || len(r.Coverage.FilesSkipped) != 0 || r.Coverage.FilesScanned != files ||
+		r.Coverage.ToolsDiscovered != len(ids) || !slices.Equal(r.Target.Languages, langs) || !slices.Equal(got, ids) {
+		t.Fatalf("languages %v, inventory %v, coverage %+v; want %v, %v, %d files", r.Target.Languages, got, r.Coverage, langs, ids, files)
+	}
 }
 
 func copyStaticFixture(t *testing.T, name string) string {

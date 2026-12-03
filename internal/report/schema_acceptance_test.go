@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
 )
 
 // Exact OASIS Errata 01 bytes (the file declares JSON Schema Draft 4).
@@ -28,11 +32,36 @@ func TestSARIFSchema(t *testing.T) {
 		t.Fatalf("official schema digest changed: %s", got)
 	}
 	r, snapshot := reporterFixture()
+	// The astral character before the call distinguishes code points from UTF-16
+	// units. The accented identifier inside the call also exercises its exclusive end.
+	const tsFile = "src/tools/read.ts"
+	const prefix = "const café = '🦊'; "
+	const call = "read(entrée)"
+	snapshot[tsFile] = &fstest.MapFile{Data: []byte("function sample(entrée: string) {\n" + prefix + call + ";\n}\n")}
+	r.Findings = append(r.Findings, model.Finding{
+		ID: "FS-PATH-TRAVERSAL", Title: "Path read", Fingerprint: "ts-fingerprint", ToolID: "ts:src/index.ts:sample",
+		Severity: model.High, StaticStatus: model.Suspected, DynamicStatus: model.NotRun,
+		Location: &model.Location{Path: tsFile, StartLine: 2, StartColumn: len(prefix) + 1, EndLine: 2, EndColumn: len(prefix+call) + 1},
+	})
 	data, err := RenderSARIF(&r, testCanary, snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkSARIFRegion(t, data)
+	var log sarifLog
+	if err := json.Unmarshal(data, &log); err != nil {
+		t.Fatal(err)
+	}
+	var tsLocations []sarifLocation
+	for _, result := range log.Runs[0].Results {
+		if result.PartialFingerprints["telltale/v1"] == "ts-fingerprint" {
+			tsLocations = result.Locations
+		}
+	}
+	if len(tsLocations) != 1 || tsLocations[0].Physical.Artifact.URI != tsFile ||
+		tsLocations[0].Physical.Region != (sarifRegion{2, 19, 2, 31}) {
+		t.Fatalf("incorrect TypeScript SARIF location: %+v", tsLocations)
+	}
 	file := filepath.Join(t.TempDir(), "report.sarif")
 	validate := func(data []byte) ([]byte, error) {
 		t.Helper()
