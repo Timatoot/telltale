@@ -37,6 +37,10 @@ type Options struct {
 	TempParent   string
 }
 
+func (o Options) includes(lang string) bool {
+	return len(o.Languages) == 0 || slices.Contains(o.Languages, lang)
+}
+
 // LanguageForPath classifies candidate source files by their repo-relative path.
 func LanguageForPath(rel string) (string, bool) {
 	switch ext := filepath.Ext(rel); ext {
@@ -58,8 +62,9 @@ func LanguageForPath(rel string) (string, bool) {
 
 type Snapshot struct {
 	root         *os.Root
-	Files        []string // sorted repo-relative POSIX paths
-	Languages    []string // sorted canonical languages of copied files
+	Files        []string          // sorted repo-relative POSIX paths
+	Languages    []string          // sorted canonical languages of copied files
+	TSConfigs    []TSConfigAliases // sorted by snapshot-relative config directory
 	FilesSkipped []model.SkippedFile
 	closeOnce    sync.Once
 	closeErr     error
@@ -180,6 +185,7 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	}
 	slices.Sort(s.Files)
 	slices.Sort(s.Languages)
+	slices.SortFunc(s.TSConfigs, func(a, b TSConfigAliases) int { return cmp.Compare(a.Dir, b.Dir) })
 	slices.SortFunc(s.FilesSkipped, func(a, b model.SkippedFile) int { return cmp.Compare(a.Path, b.Path) })
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
@@ -192,6 +198,7 @@ type walker struct {
 	ownDir              fs.FileInfo
 	opts                Options
 	entries, candidates int
+	configsSeen         int
 	copiedSources       int // excludes completed deferred build subtrees
 	total               int64
 }
@@ -323,13 +330,24 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 	if reason := typeReason(info.Mode()); reason != "" {
 		return nil, reason, nil
 	}
-	if info.IsDir() {
+	config := name == "tsconfig.json" && info.Mode().IsRegular()
+	switch {
+	case info.IsDir():
 		if os.SameFile(info, w.ownDir) {
 			return nil, "", nil // TMPDIR or the caller's temp parent can be under the repository.
 		}
-	} else {
+	case config:
+		if !w.opts.includes(model.LangTypeScript) && !w.opts.includes(model.LangJavaScript) || w.configsSeen >= maxTSConfigs {
+			return nil, "", nil
+		}
+		// Charge the attempt even if this config is oversized or malformed.
+		w.configsSeen++
+		if info.Size() > maxTSConfigBytes {
+			return nil, "", nil
+		}
+	default:
 		lang, ok := LanguageForPath(name)
-		if !ok || (len(w.opts.Languages) > 0 && !slices.Contains(w.opts.Languages, lang)) {
+		if !ok || !w.opts.includes(lang) {
 			return nil, "", nil
 		}
 		w.candidates++
@@ -366,7 +384,10 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 		}
 		return child, "", nil
 	}
-	if reason := w.sizeReason(actual.Size()); reason != "" {
+	if config && actual.Size() > maxTSConfigBytes {
+		return nil, "", nil
+	}
+	if reason := w.sizeReason(actual.Size()); !config && reason != "" {
 		return nil, reason, nil
 	}
 	file, err := os.OpenFile(fdPath(pin), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: kernel link to the verified regular inode.
@@ -374,6 +395,16 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 		return nil, "", fmt.Errorf("open pinned source %q: %w", rel, err)
 	}
 	defer func() { _ = file.Close() }()
+	if config {
+		aliases, ok, err := readTSConfig(file, filepath.Dir(rel))
+		if err != nil {
+			return nil, "", fmt.Errorf("read pinned tsconfig %q: %w", rel, err)
+		}
+		if ok {
+			w.snap.TSConfigs = append(w.snap.TSConfigs, aliases)
+		}
+		return nil, "", nil
+	}
 	reason, err := w.copyFile(file, rel)
 	return nil, reason, err
 }

@@ -625,3 +625,75 @@ func TestDepth256BoundedFDs(t *testing.T) {
 		t.Fatalf("unexpected files: %v", s.Files)
 	}
 }
+
+func TestSnapshotTSConfigs(t *testing.T) {
+	repo := tempRoot(t)
+	valid := []byte(`{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}`)
+	for _, dir := range []string{".", "packages/a", "node_modules/dep", "dist"} {
+		write(t, repo, filepath.Join(dir, "tsconfig.json"), valid)
+	}
+	write(t, repo, "packages/a/src/index.ts", nil)
+	write(t, repo, "bad/tsconfig.json", []byte("/*"))
+	write(t, repo, "large/tsconfig.json", bytes.Repeat([]byte(" "), maxTSConfigBytes+1))
+	outside := tempRoot(t)
+	write(t, outside, "external.json", valid)
+	for _, sub := range []string{"link", "pipe"} {
+		if err := repo.Mkdir(sub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.Symlink(filepath.Join(outside.Name(), "external.json"), "link/tsconfig.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(repo.Name(), "pipe/tsconfig.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name               string
+		langs, dirs, files []string
+	}{
+		{"all", nil, []string{".", "packages/a"}, []string{"packages/a/src/index.ts"}},
+		{"ts", []string{model.LangTypeScript}, []string{".", "packages/a"}, []string{"packages/a/src/index.ts"}},
+		{"js", []string{model.LangJavaScript}, []string{".", "dist", "packages/a"}, nil},
+		{"python", []string{model.LangPython}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := snapshotWithOptions(t, repo, Options{Languages: tc.langs})
+			var dirs []string
+			for _, c := range s.TSConfigs {
+				dirs = append(dirs, c.Dir)
+				if !slices.Equal(c.Targets("@/*"), []string{filepath.Join(c.Dir, "src/*")}) {
+					t.Errorf("unexpected aliases: %+v", c)
+				}
+			}
+			wantSkips := []model.SkippedFile{{Path: "link/tsconfig.json", Reason: model.Symlink}, {Path: "pipe/tsconfig.json", Reason: model.NonRegular}}
+			if !slices.Equal(dirs, tc.dirs) || !slices.Equal(s.Files, tc.files) || !slices.Equal(s.FilesSkipped, wantSkips) {
+				t.Fatalf("dirs %v, files %v, skips %v", dirs, s.Files, s.FilesSkipped)
+			}
+			if err := fs.WalkDir(s.Root().FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+				if err == nil && entry.Name() == "tsconfig.json" {
+					t.Errorf("config copied into snapshot at %q", name)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSnapshotTSConfigCount(t *testing.T) {
+	repo := tempRoot(t)
+	for i := 64; i >= 0; i-- {
+		write(t, repo, fmt.Sprintf("%02d/tsconfig.json", i), []byte("{}"))
+	}
+	s := snapshot(t, repo)
+	if len(s.TSConfigs) != 64 || s.TSConfigs[63].Dir != "63" || len(s.Files) != 0 {
+		t.Fatalf("config count %d, source files %v", len(s.TSConfigs), s.Files)
+	}
+	write(t, repo, "00/tsconfig.json", []byte("{"))
+	s = snapshot(t, repo)
+	if len(s.TSConfigs) != 63 || s.TSConfigs[0].Dir != "01" || s.TSConfigs[62].Dir != "63" {
+		t.Fatalf("malformed config did not consume a slot: %+v", s.TSConfigs)
+	}
+}
