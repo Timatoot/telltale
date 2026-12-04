@@ -270,6 +270,9 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		name, reason = nil, "loop_registration"
 	}
 	tool := f.newTool(name, site, span, reason)
+	if site.Kind() == "call" && fn != nil {
+		tool.DeclarationLocation = f.location(site)
+	}
 	tool.imported = imported
 	tool.inheritName = !hasName && !loop
 	tool.ParametersIncomplete = fn == nil
@@ -420,7 +423,7 @@ func (f *sourceFile) schemaParameters(tool *registration, schema *sitter.Node) (
 				p.DescriptionResolved = true
 			case desc != nil:
 				p.Description, p.DescriptionResolved = f.description(tool, "param:"+key+".description", desc)
-			case !specComplete:
+			case !specComplete || specFields["$ref"] != nil:
 				tool.gaps = append(tool.gaps, "param:"+key+".description")
 			default:
 				p.DescriptionResolved = true

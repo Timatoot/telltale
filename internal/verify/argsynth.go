@@ -147,7 +147,7 @@ func (s *argumentSynthesizer) synthesize(raw any, name string, objectDepth, sche
 	}
 	if values, ok := schema["enum"]; ok {
 		items, ok := values.([]any)
-		if !ok || len(items) == 0 {
+		if !ok || len(items) == 0 || !enumValueFits(items[0], objectDepth, schemaDepth) {
 			return nil, ErrUnsupportedSchema
 		}
 		return items[0], nil
@@ -205,6 +205,31 @@ func (s *argumentSynthesizer) synthesize(raw any, name string, objectDepth, sche
 	default:
 		return nil, ErrUnsupportedSchema
 	}
+}
+
+// Enum members are literal JSON, including nested arrays and objects.
+func enumValueFits(value any, objectDepth, depth int) bool {
+	if depth > maxSchemaDepth {
+		return false
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		if objectDepth > maxObjectDepth {
+			return false
+		}
+		for _, item := range v {
+			if !enumValueFits(item, objectDepth+1, depth+1) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if !enumValueFits(item, objectDepth, depth+1) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *argumentSynthesizer) preferString(name string, objectDepth int) bool {

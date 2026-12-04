@@ -21,6 +21,7 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 	next := *scan
 	next.Inventory = slices.Clone(scan.Inventory)
 	next.Findings = slices.Clone(scan.Findings)
+	next.Coverage.UnresolvedDescriptions = slices.Clone(scan.Coverage.UnresolvedDescriptions)
 	next.Coverage.RuntimeCoverage = &model.RuntimeCoverage{}
 	registrations := make(map[string][]int)
 	var unresolvedTools []int
@@ -86,8 +87,8 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 		var confirmed map[poisonKey]bool
 		if len(indices) == 1 {
 			tool := &next.Inventory[indices[0]]
-			tool.LiveDescription = peer.Description
 			m.fact.ToolID = tool.ToolID
+			tool.LiveDescription = peer.Description
 			next.Findings = append(next.Findings, m.drift(*tool)...)
 			confirmed = recordOutcome(next.Inventory[indices[0]], m, "")
 		} else {
@@ -96,6 +97,9 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 			if len(indices) == 0 {
 				next.Coverage.RuntimeOnlyTools = append(next.Coverage.RuntimeOnlyTools, peer.Name)
 			}
+		}
+		for field := range m.unresolved {
+			next.Coverage.UnresolvedDescriptions = append(next.Coverage.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: m.fact.ToolID, Field: field})
 		}
 		next.Findings = append(next.Findings, m.runtimeTextFindings(confirmed)...)
 	}
@@ -125,6 +129,7 @@ func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport
 	}
 	next.Coverage.ToolsDiscovered = len(next.Inventory)
 	next.Sort()
+	next.Coverage.UnresolvedDescriptions = slices.Compact(next.Coverage.UnresolvedDescriptions)
 	*scan = next
 	return nil
 }
@@ -184,7 +189,8 @@ func readLiveMetadata(peer mcpclient.LiveTool) (*liveMetadata, error) {
 	if !ok || properties == nil {
 		return nil, mcpclient.ErrProtocolViolation
 	}
-	for name, rawProp := range properties {
+	for _, name := range slices.Sorted(maps.Keys(properties)) {
+		rawProp := properties[name]
 		p := model.Parameter{Name: name}
 		// Boolean schemas and union types still declare a parameter name.
 		if _, isBool := rawProp.(bool); !isBool {
@@ -213,6 +219,8 @@ func readLiveMetadata(peer mcpclient.LiveTool) (*liveMetadata, error) {
 				if rawType, ok := target["type"].(string); ok {
 					p.DeclaredType = rawType
 				}
+			} else {
+				m.unresolved[paramField(name)] = true
 			}
 			if p.DeclaredType == "" {
 				if rawType, ok := prop["type"].(string); ok {
@@ -236,7 +244,7 @@ func derefSchemaMap(doc, node map[string]any, remaining *int) (map[string]any, b
 			return cur, true
 		}
 		ref, ok := rawRef.(string)
-		if !ok {
+		if !ok || *remaining <= 0 {
 			return nil, false
 		}
 		pointer, target, ok := resolveLocalRef(doc, ref)
@@ -303,7 +311,7 @@ func (m *liveMetadata) runtimeTextFindings(confirmed map[poisonKey]bool) []model
 func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 	var found []model.Finding
 	compare := func(field string, resolved bool, declaration *string) {
-		if !resolved {
+		if !resolved || m.unresolved[field] {
 			m.unresolved[field] = true
 			return
 		}
@@ -328,7 +336,7 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 		staticNames[p.Name] = true
 		if liveNames[p.Name] {
 			compare(paramField(p.Name), p.DescriptionResolved, p.Description)
-		} else if !p.DescriptionResolved {
+		} else if m.schemaOpaque || !p.DescriptionResolved {
 			m.unresolved[paramField(p.Name)] = true
 		}
 	}

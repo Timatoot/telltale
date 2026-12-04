@@ -2,12 +2,15 @@
 package report
 
 import (
+	"encoding/base64"
 	"fmt"
 	"math"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Timatoot/telltale/internal/canary"
 )
 
 const (
@@ -48,32 +51,49 @@ func redactToken(s string) string {
 // Sanitize returns at most maxBytes of valid single-line UTF-8 with control,
 // bidi, and zero-width characters escaped, and secrets/canary redacted.
 func Sanitize(text, canary string, maxBytes int) string {
-	return sanitize(text, canary, maxBytes, true, false)
+	return sanitize(text, tokenRedactor(canary), maxBytes, true, false)
 }
 
 // SanitizeMultiline behaves like Sanitize while preserving '\n' and '\t' for
 // multi-line prose and source excerpts.
 func SanitizeMultiline(text, canary string, maxBytes int) string {
-	return sanitize(text, canary, maxBytes, true, true)
+	return sanitize(text, tokenRedactor(canary), maxBytes, true, true)
 }
 
 // SanitizeIdentifier escapes control, bidi, and zero-width characters and scrubs
 // any canary token without applying heuristic credential/entropy redaction.
 func SanitizeIdentifier(text, canary string, maxBytes int) string {
-	return sanitize(text, canary, maxBytes, false, false)
+	return sanitize(text, tokenRedactor(canary), maxBytes, false, false)
+}
+
+// Prefer whole base64 values before their alignment-independent substrings.
+func tokenRedactor(token string) *strings.Replacer {
+	if token == "" {
+		return nil
+	}
+	var pairs []string
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
+		pairs = append(pairs, enc.EncodeToString([]byte(token)), redacted)
+	}
+	for _, v := range canary.Variants(token) {
+		if len(v.Value) > 0 {
+			pairs = append(pairs, string(v.Value), redacted)
+		}
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // sanitize returns at most maxBytes of valid UTF-8. Redact before clipping so
 // a cutoff inside a credential cannot disclose its prefix.
-func sanitize(text, canary string, maxBytes int, redactSecrets, allowMultiline bool) string {
+func sanitize(text string, scrub *strings.Replacer, maxBytes int, redactSecrets, allowMultiline bool) string {
 	if maxBytes <= 0 {
 		return ""
 	}
 	if len(text) > maxFieldBytes {
 		text = "[truncated]"
 	}
-	if canary != "" {
-		text = strings.ReplaceAll(text, canary, redacted)
+	if scrub != nil {
+		text = scrub.Replace(text)
 	}
 	if redactSecrets {
 		text = credential.ReplaceAllString(text, "${1}"+redacted)

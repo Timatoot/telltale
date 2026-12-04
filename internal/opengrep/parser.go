@@ -85,32 +85,73 @@ type traceNode struct {
 type traceNodes []traceNode
 
 func (t *traceNodes) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) {
-		*t = nil
-		return nil
-	}
-	d := json.NewDecoder(bytes.NewReader(trimmed))
-	tok, err := d.Token()
+	remaining := maxTraceSpans
+	nodes, err := decodeTrace(json.NewDecoder(bytes.NewReader(data)), 0, &remaining)
 	if err != nil {
 		return err
 	}
-	if tok != json.Delim('[') {
-		return errors.New("expected a trace node array")
-	}
-	items := make(traceNodes, 0)
-	for d.More() {
-		if len(items) >= maxTraceSpans {
-			return errors.New("trace node limit exceeded")
-		}
-		var item traceNode
-		if err := d.Decode(&item); err != nil {
-			return err
-		}
-		items = append(items, item)
-	}
-	*t = items
+	*t = nodes
 	return nil
+}
+
+// Consume the entire tree with one decoder and one node budget per match.
+func decodeTrace(d *json.Decoder, depth int, remaining *int) (traceNodes, error) {
+	open, err := d.Token()
+	if err != nil {
+		return nil, err
+	}
+	if open == nil {
+		return nil, nil
+	}
+	if open != json.Delim('[') {
+		return nil, errors.New("expected a trace node array")
+	}
+	var nodes traceNodes
+	for d.More() {
+		if depth > maxTraceDepth {
+			return nil, errors.New("trace depth limit exceeded")
+		}
+		if *remaining == 0 {
+			return nil, errors.New("trace node limit exceeded")
+		}
+		*remaining -= 1
+		open, err = d.Token()
+		if err != nil {
+			return nil, err
+		}
+		if open != json.Delim('{') {
+			return nil, errors.New("expected a trace node object")
+		}
+		var node traceNode
+		for d.More() {
+			key, err := d.Token()
+			if err != nil {
+				return nil, err
+			}
+			switch key {
+			case "kind":
+				err = d.Decode(&node.Kind)
+			case "location":
+				err = d.Decode(&node.Location)
+			case "children":
+				node.Children, err = decodeTrace(d, depth+1, remaining)
+			default:
+				var unused json.RawMessage
+				err = d.Decode(&unused)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := d.Token(); err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, node)
+	}
+	if _, err := d.Token(); err != nil {
+		return nil, err
+	}
+	return nodes, nil
 }
 
 type scanOutput struct {
@@ -233,6 +274,9 @@ func decodeScan(data []byte) (scanOutput, error) {
 
 func (out *scanOutput) result(files []string, repoRel func(string) (string, bool)) (Result, error) {
 	var result Result
+	if len(out.SkippedRules) != 0 {
+		result.ParseErrors = append(result.ParseErrors, model.ParseError{Engine: "opengrep", Reason: "skipped_rules"})
+	}
 	seen := make(map[string]bool, len(files))
 	for _, path := range out.Paths.Scanned {
 		rel, ok := repoRel(path)

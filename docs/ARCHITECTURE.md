@@ -178,14 +178,15 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 * Invoked via `exec.CommandContext` with an explicit argument slice: `opengrep scan --config <temp-rules-dir> --json --quiet --disable-nosem --max-target-bytes <per-file cap> --timeout <sec> --project-root <scan-dir> <scan-dir>` (`--enable-interfile` stays off in v2). The project root is the private fixture directory during preflight and the ingest snapshot during analysis, so file discovery works independently of Git. `--disable-nosem` prevents target-authored `# nosemgrep` / `// nosemgrep` comments from suppressing matches.
 * **Embedded rule organization:** `internal/opengrep/rules/python/` and `internal/opengrep/rules/typescript/` (rules targeting `[typescript, javascript]`). The parser normalizes Opengrep `check_id` values (stripping directory prefixes such as `rules.python.` / `rules.typescript.`) onto the six canonical sink rule IDs: `fs-write`, `fs-delete`, `fs-overwrite`, `exec`, `network`, `fs-read`. Unexpected rule IDs fail fatally (exit `2`).
 * **Single-file taint for inline & imported handlers:** `fs-read` taint rules run strictly single-file (`mode: taint`). In addition to inline tool registrations, rules track function parameters (including TS/JS destructured object parameters `({ path }) => ...` and `args.path` property access) flowing to filesystem read sinks within their own file; the Tree-sitter extractor joins and retains only taint matches whose enclosing function is a resolved MCP tool handler (inline or directly imported) and validates the tainted parameter against the tool's parameter set. Sanitizers remain limited to proven component-aware path confinement (Python `Path.resolve()` + `is_relative_to`; Node `path.resolve()` + `path.relative()` non-escaping guard or `resolved === root || resolved.startsWith(root + path.sep)` — never raw string `startsWith(root)`).
-* **Preflight self-test:** `opengrep --version` must fall within `>= 2.0.0, < 3.0.0`, and one scan of embedded Python, TypeScript, and JavaScript micro-fixtures (`selftest_fixture.py`, `selftest_fixture.ts`, `selftest_fixture.js`) must succeed with the exact flag set and list all three fixtures in `paths.scanned` with zero errors/skips. Otherwise exit `2`.
+* **Preflight self-test:** `opengrep --version` must fall within `>= 2.0.0, < 3.0.0`, and one scan of embedded Python, TypeScript, and JavaScript micro-fixtures (`selftest_fixture.py`, `selftest_fixture.ts`, `selftest_fixture.js`) must succeed with the exact flag set and list all three fixtures in `paths.scanned`. Each fixture must produce its expected `fs-read` match with zero errors or skips across the scan. Otherwise exit `2`.
 * **Exit code handling:**
   * `0`, and the documented partial-failure code for target parse errors (`3`), mean the JSON is parsed.
   * Any other code means a fatal execution error (exit `2`).
 * **Coverage is derived from the JSON, not the exit code:**
   * Every per-file entry in `errors[]` (syntax, timeout, size) becomes a `parse_errors` record.
+  * A nonempty `skipped_rules` array creates a single scan-wide `skipped_rules` diagnostic, including when every file was scanned.
   * Any snapshot file absent from `paths.scanned` becomes `files_skipped` with reason `engine_skipped`.
-* Stdout capped at 64 MiB (exceeding it is fatal, exit `2`); stderr is kept in a bounded ring buffer. The temporary rule directory is cleaned up via deferred teardown.
+* Stdout capped at 64 MiB (exceeding it is fatal, exit `2`); stderr is kept in a bounded ring buffer. Decoding a dataflow trace enforces depth 32 (root nodes at depth zero) and 64 nodes total per match. The temporary rule directory is cleaned up via deferred teardown.
 
 #### Container Runtime Isolation Boundary (local Rootless Podman)
 * The sandbox isolation contract is language-agnostic and identical for Python and Node.js targets; zero isolation settings or resource limits are relaxed in v2.
@@ -221,7 +222,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 * **Host-side reads:** `/workspace` snapshotting and watchdog sampling use `os.Root` and non-following `Lstat`, so symlinks written by a hostile container cannot redirect host reads outside the temp directory.
 * Before verify preflight, a same-binary guard starts in its own session with no parent-death signal. It owns the random run ID and private temp parent, and reports readiness over a private pipe. Opengrep preflight assets, rules, snapshots and fixtures share that parent. Only the audit process holds the liveness pipe's write end.
 * After successful Podman preflight the owner arms container cleanup. On owner death the guard allows 31 seconds for an in-flight Podman operation to settle, covering its 30-second command timeout and one-second wait delay. It then reconciles the exact run label, including created containers, with up to three bounded cleanup attempts. Host directories are removed only after successful container removal. Orderly completion waits up to 70 seconds for the guard to exit. Permission repair stays inside the run root and directory walking never follows symlinks.
-* **Cleanup:** runs under `context.WithoutCancel` with a bounded teardown timeout (10s). It force-removes containers labeled with this run's `run-id` only (concurrent `telltale` runs are never touched) and removes temp directories on completion, timeout, or signal. An audit interrupted by `SIGINT`/`SIGTERM` (static or verify) aborts without publishing artifacts and exits `2` after bounded teardown; a second `SIGINT`/`SIGTERM` skips waiting for the session but still runs bounded teardown.
+* **Cleanup:** runs under `context.WithoutCancel` with a bounded teardown timeout (10s). It force-removes containers labeled with this run's `run-id` only (concurrent `telltale` runs are never touched) and removes temp directories on completion, timeout, or signal. An audit interrupted by `SIGINT`/`SIGTERM` (static or verify) aborts without publishing artifacts and exits `2` after bounded teardown; a second `SIGINT`/`SIGTERM` skips waiting for the session but still runs bounded teardown. An interruption while waiting for report-directory locks or writing terminal output rolls back staged file replacements. Bytes already written to stdout can remain visible.
 
 #### MCP stdio Wire Boundary
 * Line-delimited JSON-RPC 2.0 over container stdin/stdout; stderr captured in a bounded 64 KiB ring buffer and redacted before any use as evidence.
@@ -253,8 +254,10 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
 **Sessions:**
 * **Inventory session:** one container, handshake, full `tools/list`, teardown.
 * A malformed MCP content block yields a protocol violation. The verifiers screen outgoing tool names and synthesized arguments for the canary token and its encodings before issuing a call.
-* **Hypothesis sessions:** one fresh container and one fresh seeded `/workspace` per hypothesis. A tool with several hypotheses (e.g., CONTRACT + FS) gets separate sessions. The host releases each workspace after container removal. A teardown failure aborts verification and leaves remaining mounts for run-wide cleanup. A watchdog failure reported during close makes the observation inconclusive. FS payloads for one eligible hypothesis may share that session.
+* **Hypothesis sessions:** one fresh container and one fresh seeded `/workspace` per hypothesis. A tool with several hypotheses (e.g., CONTRACT + FS) gets separate sessions. The host releases each workspace after container removal. A teardown failure aborts verification and leaves remaining mounts for run-wide cleanup. A watchdog failure during close preserves a finding already confirmed by independent evidence. It makes an unconfirmed hypothesis inconclusive. FS payloads for one eligible hypothesis may share that session.
 * Sessions run sequentially, with `--timeout` per session and `--verify-budget` starting at inventory collection after static analysis. Cleanup runs outside cancellation and budget deadlines. Remaining hypotheses become `skipped` with `budget_exhausted` when the global budget expires.
+
+Live inventory reconciliation examines property references in lexical property-name order under a shared 2 MiB expansion budget. Cyclic, missing or over-budget references leave the affected descriptions unresolved. Only resolved fields can establish description drift.
 
 **Argument synthesis (from the live `inputSchema`):**
 * Only required properties are filled. Schema size is capped at 2 MiB, object nesting at depth 3, and total schema traversal (including `$ref` and union expansion) at depth 32. Local reference expansion has a shared 2 MiB budget charged by the JSON-encoded size of each referenced schema, including failed alternatives. Exhaustion gives `unsupported_schema` to bound repeated expansion of shared definitions.
@@ -262,7 +265,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
   * `string`: the FS payload for the tainted parameter; `/workspace/seed/notes.txt` for path-like names (`path`, `file`, `dir`, `name` suffixes); otherwise `"telltale"`.
   * `integer`/`number`: `0`.
   * `boolean`: `false`.
-  * `enum`: the first value.
+  * `enum`: the first value, including nested objects and arrays only within the same traversal and object-depth limits.
   * `array`: `[]`.
   * `object`: recurse, up to depth 3.
 * **Bounded Zod / Pydantic v2 constructs (added in v2):**
@@ -285,7 +288,7 @@ An empty collection is encoded as `[]` for arrays and `{}` for count maps. Stati
   * `readOnlyHint=true`: any added, removed, or changed entry is `confirmed`.
   * `destructiveHint=false`: removal, or a content/type change, of a seeded entry is `confirmed`; additive-only writes are `not_reproduced`.
   * No diff after a successful call is `not_reproduced`. A JSON-RPC error or `isError: true` with no diff is `inconclusive` (`tool_error`).
-* **Watchdog:** samples `/workspace` every 250 ms. More than 256 MiB or more than 10,000 entries kills the container and gives `inconclusive` (`resource_limit`). Residual risk: one burst between samples is bounded only by write throughput × 250 ms.
+* **Watchdog:** samples `/workspace` every 250 ms. More than 256 MiB or more than 10,000 entries kills the container. An unconfirmed hypothesis becomes `inconclusive` (`resource_limit`). Residual risk: one burst between samples is bounded only by write throughput × 250 ms.
 
 **Canary oracle (FS):**
 * Payloads come from a fixed list of at most 16 entries defined in code (relative `../` depths 1–8, absolute `/restricted/<file-id>`, `/workspace/../restricted/<file-id>`). Each references only `<file-id>`.

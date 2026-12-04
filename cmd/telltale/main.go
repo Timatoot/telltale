@@ -9,8 +9,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"sync/atomic"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/extract"
@@ -53,71 +54,102 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer sinkAnalyzer, ru
 		return exitFatalError
 	}
 
-	var output auditOutput
-	if cfg.Verify {
-		if _, ok := runtime.(verify.Podman); ok {
-			runtime = verify.Podman{ContainerRuntime: sandbox.ContainerRuntime{Image: cfg.Image}}
-		}
-		output, err = prepareVerify(cfg, analyzer, runtime, cfg.NoColor || !terminalOutput(stdout))
-	} else {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		output, err = prepareAudit(ctx, cfg, analyzer, cfg.NoColor || !terminalOutput(stdout), nil)
-		err = errors.Join(err, ctx.Err())
-	}
-	if err == nil {
-		err = publish(output.artifacts, func() error {
-			_, err := stdout.Write(output.terminal)
-			return err
-		})
-	}
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "telltale: %s\n", report.Sanitize(err.Error(), "", 4096))
-		return exitFatalError
-	}
-	return output.code
-}
-
-func prepareVerify(cfg config.Config, analyzer sinkAnalyzer, runtime verify.Runtime, noColor bool) (_ auditOutput, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
 	abort := make(chan struct{})
+	stopWatching := make(chan struct{})
 	done := make(chan struct{})
-	sigDone := make(chan struct{})
-	var interrupted atomic.Bool
 	go func() {
-		defer close(sigDone)
+		defer close(done)
 		select {
 		case <-signals:
-			interrupted.Store(true)
 			cancel()
-		case <-done:
+		case <-stopWatching:
+			// Account for a signal queued before the publication commit.
+			select {
+			case <-signals:
+				cancel()
+			default:
+			}
 			return
 		}
 		select {
 		case <-signals:
 			close(abort)
-		case <-done:
+		case <-stopWatching:
 		}
 	}()
-	defer func() {
-		signal.Stop(signals)
-		close(done)
-		<-sigDone
-		wasInterrupted := interrupted.Load()
-		if !wasInterrupted {
-			select {
-			case <-signals:
-				wasInterrupted = true
-			default:
+	// Remain subscribed through rollback and backup cleanup.
+	finishSignals := sync.OnceFunc(func() {
+		close(stopWatching)
+		<-done
+	})
+	defer finishSignals()
+	noColor := cfg.NoColor || !terminalOutput(stdout)
+	var output auditOutput
+	if cfg.Verify {
+		if _, ok := runtime.(verify.Podman); ok {
+			runtime = verify.Podman{ContainerRuntime: sandbox.ContainerRuntime{Image: cfg.Image}}
+		}
+		output, err = prepareVerify(ctx, abort, cfg, analyzer, runtime, noColor)
+	} else {
+		output, err = prepareAudit(ctx, cfg, analyzer, noColor, nil)
+	}
+	if err == nil {
+		err = publish(ctx, output.artifacts, func() error {
+			if err := writeConsole(ctx, stdout, output.terminal); err != nil {
+				return err
 			}
+			finishSignals()
+			return ctx.Err()
+		})
+	}
+	if err != nil {
+		logCtx := ctx
+		if interrupted := ctx.Err(); interrupted != nil {
+			if !errors.Is(err, interrupted) {
+				err = errors.Join(err, interrupted)
+			}
+			// stderr may share the same stalled consumer as stdout. Give the
+			// diagnostic a bounded chance to reach a functioning descriptor.
+			var stop context.CancelFunc
+			logCtx, stop = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer stop()
 		}
-		if wasInterrupted && !errors.Is(err, context.Canceled) {
-			err = errors.Join(err, context.Canceled)
+		_ = writeConsole(logCtx, stderr, []byte("telltale: "+report.Sanitize(err.Error(), "", 4096)+"\n"))
+		return exitFatalError
+	}
+	return output.code
+}
+
+func writeConsole(ctx context.Context, dst io.Writer, data []byte) error {
+	write := func() error {
+		n, err := dst.Write(data)
+		if err == nil && n != len(data) {
+			return io.ErrShortWrite
 		}
-		cancel()
-	}()
+		return err
+	}
+	if dst != os.Stdout && dst != os.Stderr {
+		return write()
+	}
+	// Process stdout and stderr can be blocking pipes, sockets or terminals.
+	// Let main roll back and exit even if the kernel write never completes.
+	// Process exit releases that write without changing inherited file flags.
+	done := make(chan error, 1)
+	go func() { done <- write() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func prepareVerify(ctx context.Context, abort <-chan struct{}, cfg config.Config, analyzer sinkAnalyzer, runtime verify.Runtime, noColor bool) (_ auditOutput, err error) {
 	guard, err := startCleanupGuard(ctx)
 	if err != nil {
 		return auditOutput{}, err
@@ -312,7 +344,7 @@ func (a *artifact) finish(rollback bool) error {
 
 // Serialize cooperating publishers while their backups are needed. Directory
 // locks need no persistent lockfiles and are released when the descriptors close.
-func publish(files []artifact, writeTerminal func() error) (err error) {
+func publish(ctx context.Context, files []artifact, writeTerminal func() error) (err error) {
 	seen := make(map[string]bool)
 	parentOwner := make(map[string]string)
 	var parents []string
@@ -364,7 +396,18 @@ func publish(files []artifact, writeTerminal func() error) (err error) {
 		}
 		locked = append(locked, f)
 		for {
-			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(20 * time.Millisecond):
+				}
+				continue
+			}
 			if !errors.Is(err, syscall.EINTR) {
 				break
 			}
@@ -374,14 +417,23 @@ func publish(files []artifact, writeTerminal func() error) (err error) {
 		}
 	}
 	for i := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := files[i].stage(); err != nil {
 			return fmt.Errorf("write %s report: %w", files[i].name, err)
 		}
 	}
 	for i := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := files[i].replace(); err != nil {
 			return fmt.Errorf("write %s report: %w", files[i].name, err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return writeTerminal()
 }

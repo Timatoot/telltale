@@ -21,7 +21,7 @@ func TestHeldOutCorpus(t *testing.T) {
 	var expectations map[string]struct {
 		Languages               []string          `json:"languages"`
 		FilesScanned            int               `json:"files_scanned"`
-		MinimumTools            int               `json:"minimum_tools"`
+		ToolIDs                 []string          `json:"tool_ids"`
 		UnresolvedRegistrations int               `json:"unresolved_registrations"`
 		Findings                []reviewedFinding `json:"findings"`
 	}
@@ -92,13 +92,19 @@ func TestHeldOutCorpus(t *testing.T) {
 			if want.Findings == nil || report.Findings == nil {
 				t.Fatal("expected explicit findings arrays in expectations and report")
 			}
+			ids := make([]string, 0, len(report.Inventory))
+			for _, tool := range report.Inventory {
+				ids = append(ids, tool.ToolID)
+			}
+			if want.ToolIDs == nil || !slices.Equal(ids, want.ToolIDs) {
+				t.Fatalf("tool IDs %v, want %v", ids, want.ToolIDs)
+			}
 			if len(report.Coverage.ParseErrors) > 0 || len(report.Coverage.FilesSkipped) > 0 ||
 				report.Coverage.ToolsDiscovered != len(report.Inventory) ||
-				len(report.Inventory) < want.MinimumTools ||
 				len(report.Coverage.UnresolvedRegistrations) != want.UnresolvedRegistrations ||
 				report.Summary.CoverageComplete != (want.UnresolvedRegistrations == 0) {
-				t.Fatalf("coverage regression: tools=%d (discovered=%d), want>=%d; unresolved_reg=%d (want %d), complete=%t; errors=%v, skipped=%v",
-					len(report.Inventory), report.Coverage.ToolsDiscovered, want.MinimumTools,
+				t.Fatalf("coverage regression: tools=%d (discovered=%d); unresolved_reg=%d (want %d), complete=%t; errors=%v, skipped=%v",
+					len(report.Inventory), report.Coverage.ToolsDiscovered,
 					len(report.Coverage.UnresolvedRegistrations), want.UnresolvedRegistrations,
 					report.Summary.CoverageComplete, report.Coverage.ParseErrors, report.Coverage.FilesSkipped)
 			}

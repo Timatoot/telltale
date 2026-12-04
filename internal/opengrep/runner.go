@@ -88,6 +88,13 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 	if len(result.ParseErrors) != 0 {
 		return "", errors.New("preflight fixture scan reported an engine error")
 	}
+	for _, name := range fixtures {
+		if !slices.ContainsFunc(result.Matches, func(match SinkMatch) bool {
+			return match.RuleID == "fs-read" && match.Span.Path == name
+		}) {
+			return "", fmt.Errorf("preflight missing expected fs-read match in %s", name)
+		}
+	}
 	return version, nil
 }
 

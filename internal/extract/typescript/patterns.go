@@ -141,12 +141,25 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 		return
 	}
 	found := false
-	for stmt := range children(body) {
+	var visit func(*sitter.Node, int)
+	visit = func(stmt *sitter.Node, depth int) {
+		if f.remaining < 0 || isFunction(stmt) || kind(stmt) == "class" || kind(stmt) == "class_declaration" {
+			return
+		}
+		if depth > maxDepth {
+			f.siteGap(call, "unresolved_listing")
+			return
+		}
 		if stmt.Kind() == "return_statement" {
 			f.listing(unwrapExpr(first(stmt)), call, env, instance)
 			found = true
+			return
+		}
+		for child := range children(stmt) {
+			visit(child, depth+1)
 		}
 	}
+	visit(body, 0)
 	if !found {
 		f.siteGap(call, "unresolved_listing")
 	}

@@ -1,0 +1,141 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+type interruptingWriter struct{ delivered <-chan os.Signal }
+
+func (w interruptingWriter) Write(p []byte) (int, error) {
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		return 0, err
+	}
+	select {
+	case <-w.delivered:
+		return len(p), nil
+	case <-time.After(5 * time.Second):
+		return 0, errors.New("signal delivery timed out")
+	}
+}
+
+func TestPublicationSignalRollsBackArtifacts(t *testing.T) {
+	// Deliberately process-wide. Run serially with a second listener to
+	// acknowledge delivery while the terminal write is still in progress.
+	delivered := make(chan os.Signal, 1)
+	signal.Notify(delivered, syscall.SIGTERM)
+	defer signal.Stop(delivered)
+	dir := t.TempDir()
+	original := filepath.Join(dir, "original.json")
+	if err := os.WriteFile(original, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	code := runFixture([]string{"audit", t.TempDir(), "--json", original, "--html", filepath.Join(dir, "new.html")}, interruptingWriter{delivered}, &stderr)
+	if code != exitFatalError || !bytes.Contains(stderr.Bytes(), []byte("context canceled")) {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	contents, err := root.ReadFile("original.json")
+	if err != nil || string(contents) != "original" {
+		t.Fatalf("original %q, %v", contents, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "original.json" {
+		t.Fatalf("entries %v, %v", entries, err)
+	}
+}
+
+func TestPublicationLockCancellation(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Open(dir) //nolint:gosec // Private test directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- publish(ctx, []artifact{{name: "JSON", path: filepath.Join(dir, "out.json")}}, func() error { return errors.New("unexpected terminal write") })
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("publication error %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("publication blocked by directory lock after cancellation")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("entries %v, %v", entries, err)
+	}
+}
+
+func TestBlockedTerminalPipeCancellation(t *testing.T) {
+	const childFlag = "TELLTALE_TEST_BLOCKED_STDOUT"
+	if os.Getenv(childFlag) == "1" {
+		var analyzer fixtureAnalyzer
+		// Produce a report larger than the pipe capacity from synthetic diagnostics.
+		for range 2048 {
+			analyzer.result.ParseErrors = append(analyzer.result.ParseErrors, model.ParseError{Engine: "fixture", Reason: strings.Repeat("sample ", 100)})
+		}
+		os.Exit(runAudit([]string{"audit", ".", "--json", "out.json"}, os.Stdout, os.Stderr, analyzer, fixtureRuntime{}))
+	}
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBlockedTerminalPipeCancellation$") //nolint:gosec // Re-exec this test with its own process stdout.
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), childFlag+"=1")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	// The first output byte means the file replacement has happened.
+	var first [1]byte
+	if _, err := io.ReadFull(out, first[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exit) || exit.ExitCode() != exitFatalError {
+		t.Fatalf("interrupted publisher exit: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("artifacts after cancellation: %v, %v", entries, err)
+	}
+}

@@ -282,24 +282,23 @@ func (s *scope) lookup(name string) (binding, bool) {
 
 func (s *scope) lookupField(name string) binding {
 	for ; s != nil; s = s.parent {
-		if s.classFields != nil {
-			if b, ok := s.classFields[name]; ok {
-				return b
-			}
-			return binding{}
+		if b, ok := s.classFields[name]; ok {
+			return b
+		}
+		if s.classFields != nil && !s.function {
+			break // A nested class has its own receiver.
 		}
 	}
 	return binding{}
 }
 
 func (s *scope) setField(name string, b binding) {
-	if b.role == unknown {
-		return
-	}
 	for ; s != nil; s = s.parent {
-		if s.classFields != nil {
-			if prev, exists := s.classFields[name]; exists && prev.role == lowServer && b.role == lowServer {
-				b.instance = prev.instance
+		if s.function || s.classFields != nil {
+			// A write inside a method shadows the constructor binding for
+			// subsequent uses there, including when the new role is unknown.
+			if s.classFields == nil {
+				s.classFields = make(map[string]binding)
 			}
 			s.classFields[name] = b
 			return
@@ -357,16 +356,19 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "assignment_expression", "augmented_assignment_expression":
 		f.commonJSExport(n, env)
 		left := unwrapExpr(n.ChildByFieldName("left"))
-		if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" && n.Kind() == "assignment_expression" {
-			prop := f.text(left.ChildByFieldName("property"))
-			env.setField(prop, f.value(n.ChildByFieldName("right"), env))
+		isField := kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this"
+		if !isField && kind(left) != "identifier" {
+			break
+		}
+		value := binding{}
+		if n.Kind() == "assignment_expression" {
+			value = f.value(n.ChildByFieldName("right"), env)
+		}
+		if isField {
+			env.setField(f.text(left.ChildByFieldName("property")), value)
 		}
 		if kind(left) == "identifier" {
 			name := f.text(left)
-			value := binding{}
-			if n.Kind() == "assignment_expression" {
-				value = f.value(n.ChildByFieldName("right"), env)
-			}
 			for s := env; s != nil; s = s.parent {
 				// A write in a function affects subsequent uses there. Visiting
 				// its declaration does not execute that write in the outer scope.
@@ -540,6 +542,7 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 	if kind(body) != "class_body" {
 		return
 	}
+	var constructor *sitter.Node
 	for memberNode := range children(body) {
 		switch memberNode.Kind() {
 		case "public_field_definition", "field_definition":
@@ -547,32 +550,41 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 			if prop == "" {
 				continue
 			}
-			b := f.value(memberNode.ChildByFieldName("value"), env)
-			if b.role == unknown {
+			initializer := memberNode.ChildByFieldName("value")
+			b := f.value(initializer, env)
+			if initializer == nil {
 				b = serverRoleBinding(f.typeAnnotationRole(memberNode.ChildByFieldName("type"), env), memberNode.Id())
 			}
 			env.setField(prop, b)
 		case "method_definition":
-			if f.text(memberNode.ChildByFieldName("name")) != "constructor" {
-				continue
+			if f.text(memberNode.ChildByFieldName("name")) == "constructor" {
+				constructor = memberNode
 			}
-			ctorBody := memberNode.ChildByFieldName("body")
-			if kind(ctorBody) != "statement_block" {
-				continue
+		}
+	}
+	if constructor == nil {
+		return
+	}
+	// Initializers run before the constructor body regardless of source order.
+	params := &scope{parent: env, names: make(map[string]binding)}
+	for param := range children(constructor.ChildByFieldName("parameters")) {
+		f.bindPattern(params, param, f.parameterTypeBinding(param, env), 0)
+	}
+	for stmt := range children(constructor.ChildByFieldName("body")) {
+		if stmt.Kind() != "expression_statement" {
+			continue
+		}
+		assign := first(stmt)
+		if kind(assign) != "assignment_expression" && kind(assign) != "augmented_assignment_expression" {
+			continue
+		}
+		left := unwrapExpr(assign.ChildByFieldName("left"))
+		if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
+			var b binding
+			if assign.Kind() == "assignment_expression" {
+				b = f.value(assign.ChildByFieldName("right"), params)
 			}
-			for stmt := range children(ctorBody) {
-				if stmt.Kind() != "expression_statement" {
-					continue
-				}
-				assign := first(stmt)
-				if kind(assign) != "assignment_expression" {
-					continue
-				}
-				left := unwrapExpr(assign.ChildByFieldName("left"))
-				if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
-					env.setField(f.text(left.ChildByFieldName("property")), f.value(assign.ChildByFieldName("right"), env))
-				}
-			}
+			env.setField(f.text(left.ChildByFieldName("property")), b)
 		}
 	}
 }

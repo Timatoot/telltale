@@ -82,7 +82,7 @@ func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node, env *scope) {
 		opaque := false
 		if jsonSchema {
 			attrs := f.object(spec)
-			desc, opaque = attrs.values["description"], !attrs.complete
+			desc, opaque = attrs.values["description"], !attrs.complete || attrs.values["$ref"] != nil
 			if typ := f.literal(attrs.values["type"]); typ != nil {
 				p.DeclaredType = *typ
 			}

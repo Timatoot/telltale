@@ -14,7 +14,7 @@ import (
 // RenderJSON builds a presentation copy. Keep the original bytes, spans and
 // ordering available for identity, evidence correlation and other reporters.
 func RenderJSON(input *model.ScanReport, canary string) ([]byte, error) {
-	p := presentation{canary: canary}
+	p := presentation{scrub: tokenRedactor(canary)}
 	r, err := p.report(input)
 	if err != nil {
 		return nil, err
@@ -106,14 +106,14 @@ func project[T any](items []T, transform func(T) T) []T {
 }
 
 type presentation struct {
-	canary     string
+	scrub      *strings.Replacer
 	singleLine bool
 	err        error
 }
 
-func (p *presentation) text(s string) string { return Sanitize(s, p.canary, maxFieldBytes) }
+func (p *presentation) text(s string) string { return sanitize(s, p.scrub, maxFieldBytes, true, false) }
 func (p *presentation) ident(s string) string {
-	return SanitizeIdentifier(s, p.canary, maxFieldBytes)
+	return sanitize(s, p.scrub, maxFieldBytes, false, false)
 }
 func (p *presentation) optionalIdent(s *string) *string {
 	if s == nil {
@@ -126,10 +126,7 @@ func (p *presentation) multiline(s string) string {
 	return p.prose(s, maxFieldBytes)
 }
 func (p *presentation) prose(s string, limit int) string {
-	if p.singleLine {
-		return Sanitize(s, p.canary, limit)
-	}
-	return SanitizeMultiline(s, p.canary, limit)
+	return sanitize(s, p.scrub, limit, true, !p.singleLine)
 }
 func (p *presentation) optionalMultiline(s *string) *string {
 	if s == nil {

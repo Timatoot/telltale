@@ -75,7 +75,7 @@ func RenderSARIF(input *model.ScanReport, canary string, snapshot fs.FS) ([]byte
 		return nil, err
 	}
 	copyReport.Findings = findings
-	p := presentation{canary: canary, singleLine: true}
+	p := presentation{scrub: tokenRedactor(canary), singleLine: true}
 	r, err := p.report(&copyReport)
 	if err != nil {
 		return nil, err
@@ -140,6 +140,7 @@ func sarifLocations(findings []model.Finding, snapshot fs.FS, canary string) ([]
 			byPath[loc.Path] = append(byPath[loc.Path], i)
 		}
 	}
+	scrub := tokenRedactor(canary)
 	for path, indices := range byPath {
 		data, err := fs.ReadFile(snapshot, path)
 		if err != nil {
@@ -175,8 +176,8 @@ func sarifLocations(findings []model.Finding, snapshot fs.FS, canary string) ([]
 		}
 		// A URI identifies the real filename, even when it contains an
 		// invisible character. Percent-encode it before display sanitization.
-		if canary != "" {
-			path = strings.ReplaceAll(path, canary, redacted)
+		if scrub != nil {
+			path = scrub.Replace(path)
 		}
 		u := url.URL{Path: path}
 		uri := strings.ReplaceAll(u.EscapedPath(), ":", "%3A")

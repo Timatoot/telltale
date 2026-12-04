@@ -5,7 +5,24 @@
       "typescript"
     ],
     "files_scanned": 30,
-    "minimum_tools": 16,
+    "tool_ids": [
+      "ts:src/tools/create-comment.ts:create_comment",
+      "ts:src/tools/create-field.ts:create_field",
+      "ts:src/tools/create-record.ts:create_record",
+      "ts:src/tools/create-table.ts:create_table",
+      "ts:src/tools/delete-records.ts:delete_records",
+      "ts:src/tools/describe-table.ts:describe_table",
+      "ts:src/tools/get-record.ts:get_record",
+      "ts:src/tools/list-bases.ts:list_bases",
+      "ts:src/tools/list-comments.ts:list_comments",
+      "ts:src/tools/list-records.ts:list_records",
+      "ts:src/tools/list-tables.ts:list_tables",
+      "ts:src/tools/search-records.ts:search_records",
+      "ts:src/tools/update-field.ts:update_field",
+      "ts:src/tools/update-records.ts:update_records",
+      "ts:src/tools/update-table.ts:update_table",
+      "ts:src/tools/upload-attachment.ts:upload_attachment"
+    ],
     "unresolved_registrations": 15,
     "findings": []
   },
@@ -15,7 +32,7 @@
       "typescript"
     ],
     "files_scanned": 16,
-    "minimum_tools": 0,
+    "tool_ids": [],
     "unresolved_registrations": 1,
     "findings": []
   },
@@ -24,7 +41,7 @@
       "typescript"
     ],
     "files_scanned": 4,
-    "minimum_tools": 0,
+    "tool_ids": [],
     "unresolved_registrations": 1,
     "findings": []
   },
@@ -33,7 +50,12 @@
       "python"
     ],
     "files_scanned": 3,
-    "minimum_tools": 4,
+    "tool_ids": [
+      "py:src/mcp_hn/server.py:get_stories",
+      "py:src/mcp_hn/server.py:get_story_info",
+      "py:src/mcp_hn/server.py:get_user_info",
+      "py:src/mcp_hn/server.py:search_stories"
+    ],
     "unresolved_registrations": 0,
     "findings": []
   },
@@ -42,7 +64,7 @@
       "javascript"
     ],
     "files_scanned": 3,
-    "minimum_tools": 0,
+    "tool_ids": [],
     "unresolved_registrations": 1,
     "findings": []
   },
@@ -51,7 +73,9 @@
       "python"
     ],
     "files_scanned": 4,
-    "minimum_tools": 1,
+    "tool_ids": [
+      "py:src/mcp_server_calculator/calculator.py:calculate"
+    ],
     "unresolved_registrations": 0,
     "findings": []
   },
@@ -60,7 +84,13 @@
       "python"
     ],
     "files_scanned": 31,
-    "minimum_tools": 5,
+    "tool_ids": [
+      "py:src/mcp_server_motherduck/server.py:execute_query",
+      "py:src/mcp_server_motherduck/server.py:list_columns",
+      "py:src/mcp_server_motherduck/server.py:list_databases",
+      "py:src/mcp_server_motherduck/server.py:list_tables",
+      "py:src/mcp_server_motherduck/server.py:switch_database_connection"
+    ],
     "unresolved_registrations": 0,
     "findings": []
   },
@@ -69,7 +99,10 @@
       "python"
     ],
     "files_scanned": 24,
-    "minimum_tools": 2,
+    "tool_ids": [
+      "py:src/mcp_server_qdrant/mcp_server.py:qdrant-find",
+      "py:src/mcp_server_qdrant/mcp_server.py:qdrant-store"
+    ],
     "unresolved_registrations": 2,
     "findings": []
   },
@@ -78,7 +111,9 @@
       "python"
     ],
     "files_scanned": 2,
-    "minimum_tools": 1,
+    "tool_ids": [
+      "py:src/mcp_youtube/mcp_youtube.py:get_transcript"
+    ],
     "unresolved_registrations": 0,
     "findings": []
   },
@@ -88,7 +123,13 @@
       "typescript"
     ],
     "files_scanned": 4,
-    "minimum_tools": 5,
+    "tool_ids": [
+      "ts:src/index.ts:extract-website-markdown",
+      "ts:src/index.ts:get-usage",
+      "ts:src/index.ts:render-html-screenshot-as-file",
+      "ts:src/index.ts:render-website-screenshot",
+      "ts:src/index.ts:render-website-screenshot-as-file"
+    ],
     "unresolved_registrations": 4,
     "findings": []
   }

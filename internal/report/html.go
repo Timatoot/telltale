@@ -18,7 +18,7 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 }).Parse(htmlSource))
 
 func RenderHTML(input *model.ScanReport, canary string) ([]byte, error) {
-	p := presentation{canary: canary, singleLine: true}
+	p := presentation{scrub: tokenRedactor(canary), singleLine: true}
 	r, err := p.report(input)
 	if err != nil {
 		return nil, err

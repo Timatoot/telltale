@@ -85,10 +85,12 @@ func fatal(t *testing.T, err error) {
 	}
 }
 
+const fixtureMatches = `"results":[{"check_id":"rules.python.fs-read","path":"selftest_fixture.py","start":{"line":2,"col":15},"end":{"line":2,"col":19}},{"check_id":"rules.typescript.fs-read","path":"selftest_fixture.ts","start":{"line":4,"col":28},"end":{"line":4,"col":32}},{"check_id":"rules.typescript.fs-read","path":"selftest_fixture.js","start":{"line":4,"col":28},"end":{"line":4,"col":32}}]`
+
 const cleanScan = `[ -s "$target/selftest_fixture.py" ]
 [ -s "$target/selftest_fixture.ts" ]
 [ -s "$target/selftest_fixture.js" ]
-printf '{"results":[],"errors":[],"paths":{"scanned":["%s/selftest_fixture.js","selftest_fixture.py","%s/selftest_fixture.ts"]}}' "$target" "$target"`
+printf '{` + fixtureMatches + `,"errors":[],"paths":{"scanned":["%s/selftest_fixture.js","selftest_fixture.py","%s/selftest_fixture.ts"]}}' "$target" "$target"`
 
 func TestPreflight(t *testing.T) {
 	for _, tc := range []struct {
@@ -96,6 +98,8 @@ func TestPreflight(t *testing.T) {
 		success             bool
 	}{
 		{"supported", "2.0.0+local", cleanScan, true},
+		{"no matches", "2.0.0", strings.Replace(cleanScan, fixtureMatches, `"results":[]`, 1), false},
+		{"wrong JS rule", "2.0.0", strings.Replace(cleanScan, `fs-read","path":"selftest_fixture.js`, `network","path":"selftest_fixture.js`, 1), false},
 		{"old", "1.9.0", cleanScan, false},
 		{"new", "3.0.0", cleanScan, false},
 		{"prerelease below minimum", "2.0.0-beta.1", cleanScan, false},
@@ -107,7 +111,7 @@ func TestPreflight(t *testing.T) {
 		{"javascript skipped", "2.0.0", `echo '{"results":[],"errors":[],"paths":{"scanned":["selftest_fixture.py","selftest_fixture.ts"]}}'`, false},
 		{"fixture diagnostic", "2.0.0", strings.Replace(cleanScan, `"errors":[]`, `"errors":[{"type":"Timeout"}]`, 1), false},
 		{"reported path skip", "2.0.0", strings.Replace(cleanScan, `"scanned":`, `"skipped":[{"path":"selftest_fixture.ts"}],"scanned":`, 1), false},
-		{"reported rule skip", "2.0.0", strings.Replace(cleanScan, `"results":[]`, `"results":[],"skipped_rules":[{"rule_id":"rules.typescript.fs-read"}]`, 1), false},
+		{"reported rule skip", "2.0.0", strings.Replace(cleanScan, `"errors":[]`, `"errors":[],"skipped_rules":[{"rule_id":"rules.typescript.fs-read"}]`, 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := analyzer(t)

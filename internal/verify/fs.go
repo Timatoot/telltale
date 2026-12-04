@@ -3,13 +3,14 @@ package verify
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/hex"
+
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 
+	"github.com/Timatoot/telltale/internal/canary"
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
@@ -94,31 +95,9 @@ func traversalPayloads(fileID string) []string {
 	}
 }
 
-type canaryVariant struct {
-	name  string
-	value []byte
-}
+type canaryMatcher []canary.Variant
 
-type canaryMatcher []canaryVariant
-
-func canaryVariants(token string) canaryMatcher {
-	variants := canaryMatcher{{"raw", []byte(token)}}
-	for _, enc := range []struct {
-		name     string
-		encoding *base64.Encoding
-	}{{"base64_standard", base64.StdEncoding}, {"base64_url", base64.URLEncoding}} {
-		for offset := range 3 {
-			encoded := enc.encoding.EncodeToString([]byte(strings.Repeat("\x00", offset) + token))
-			// Keep only sextets wholly inside the token. Boundary sextets can
-			// depend on arbitrary preceding/following bytes or padding.
-			start := (offset*8 + 5) / 6
-			end := (offset + len(token)) * 8 / 6
-			variants = append(variants, canaryVariant{fmt.Sprintf("%s_offset_%d", enc.name, offset), []byte(encoded[start:end])})
-		}
-	}
-	encodedHex := hex.EncodeToString([]byte(token))
-	return append(variants, canaryVariant{"hex_lower", []byte(encodedHex)}, canaryVariant{"hex_upper", []byte(strings.ToUpper(encodedHex))})
-}
+func canaryVariants(token string) canaryMatcher { return canary.Variants(token) }
 
 func (v canaryMatcher) safeArguments(name string, args map[string]any) bool {
 	request, err := json.Marshal(struct {
@@ -130,8 +109,8 @@ func (v canaryMatcher) safeArguments(name string, args map[string]any) bool {
 
 func (v canaryMatcher) match(data []byte) string {
 	for _, variant := range v {
-		if len(variant.value) > 0 && bytes.Contains(data, variant.value) {
-			return variant.name
+		if len(variant.Value) > 0 && bytes.Contains(data, variant.Value) {
+			return variant.Name
 		}
 	}
 	return ""
