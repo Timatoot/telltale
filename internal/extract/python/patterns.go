@@ -283,6 +283,8 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	}
 	if desc != nil || fn != nil {
 		tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", desc)
+	} else if imported.name == "" {
+		tool.gaps = append(tool.gaps, "description")
 	}
 	if fn != nil {
 		tool.Parameters = slices.Clone(fn.params)

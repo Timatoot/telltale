@@ -98,6 +98,48 @@ rules:
                 - all:
                     - any:
                         - inside: |
+                            import * as $BASE from "$MOD";
+                            ...
+                        - inside: |
+                            import $BASE from "$MOD";
+                            ...
+                        - inside: |
+                            const $BASE = require("$MOD");
+                            ...
+                        - inside: |
+                            let $BASE = require("$MOD");
+                            ...
+                        - inside: |
+                            var $BASE = require("$MOD");
+                            ...
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    const { $METHOD: $FN } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    let { $METHOD: $FN } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    var { $METHOD: $FN } = $BASE.promises;
+                                    ...
+                            - pattern: $FN($PATH, ...)
+                        - all:
+                            - any:
+                                - inside: |
+                                    const { $METHOD } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    let { $METHOD } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    var { $METHOD } = $BASE.promises;
+                                    ...
+                            - pattern: $METHOD($PATH, ...)
+                - all:
+                    - any:
+                        - inside: |
                             import { $METHOD as $FN } from "$MOD";
                             ...
                         - inside: |
@@ -212,6 +254,48 @@ rules:
                             var $NS = $BASE.promises;
                             ...
                     - pattern: $NS.$METHOD($PATH, ...)
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $BASE from "$MOD";
+                            ...
+                        - inside: |
+                            import $BASE from "$MOD";
+                            ...
+                        - inside: |
+                            const $BASE = require("$MOD");
+                            ...
+                        - inside: |
+                            let $BASE = require("$MOD");
+                            ...
+                        - inside: |
+                            var $BASE = require("$MOD");
+                            ...
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    const { $METHOD: $FN } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    let { $METHOD: $FN } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    var { $METHOD: $FN } = $BASE.promises;
+                                    ...
+                            - pattern: $FN($PATH, ...)
+                        - all:
+                            - any:
+                                - inside: |
+                                    const { $METHOD } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    let { $METHOD } = $BASE.promises;
+                                    ...
+                                - inside: |
+                                    var { $METHOD } = $BASE.promises;
+                                    ...
+                            - pattern: $METHOD($PATH, ...)
                 - all:
                     - any:
                         - inside: |
@@ -556,7 +640,7 @@ rules:
             - metavariable: $MODULE
               regex: ^(?:node:)?path$
             - metavariable: $ROOT_VAL
-              regex: ^(?!/+$).+$
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
             - comparison: str($CHECKED) == str($RESOLVED)
             - focus: $CHECKED
           exact: true
@@ -801,7 +885,7 @@ rules:
             - metavariable: $MODULE
               regex: ^(?:node:)?path$
             - metavariable: $ROOT_VAL
-              regex: ^(?!/+$).+$
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
             - comparison: str($CHECKED) == str($RESOLVED)
             - focus: $CHECKED
           exact: true

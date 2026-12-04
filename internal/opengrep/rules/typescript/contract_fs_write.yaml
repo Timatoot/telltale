@@ -88,6 +88,48 @@ rules:
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
+                          import * as $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $BASE = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                          - pattern: $FN(...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD } = $BASE.promises;
+                                  ...
+                          - pattern: $METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
                           import { $METHOD as $FN } from "$MOD";
                           ...
                       - pattern-inside: |
@@ -202,6 +244,48 @@ rules:
                           var $NS = $BASE.promises;
                           ...
                   - pattern: $NS.$METHOD($PATH, "$FLAGS", ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $BASE = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                          - pattern: $FN($PATH, "$FLAGS", ...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD } = $BASE.promises;
+                                  ...
+                          - pattern: $METHOD($PATH, "$FLAGS", ...)
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
@@ -325,6 +409,48 @@ rules:
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
+                          import * as $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $BASE = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                          - pattern: $FN($PATH, $OFLAGS, ...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD } = $BASE.promises;
+                                  ...
+                          - pattern: $METHOD($PATH, $OFLAGS, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
                           import { $METHOD as $FN } from "$MOD";
                           ...
                       - pattern-inside: |
@@ -388,7 +514,7 @@ rules:
               metavariable: $OFLAGS
               comparison: >-
                 not re.match("(?s).*\\bO_(?:RDWR|TRUNC)\\b", str($OFLAGS))
-                and (not re.match("(?s).*\\bO_WRONLY\\b", str($OFLAGS)) or re.match("(?s).*\\bO_EXCL\\b", str($OFLAGS)))
+                and (not re.match("(?s).*\\bO_WRONLY\\b", str($OFLAGS)) or re.match("(?s).*\\bO_(?:EXCL|APPEND)\\b", str($OFLAGS)))
   - id: fs-delete
     languages: [typescript, javascript]
     severity: INFO
@@ -474,6 +600,48 @@ rules:
                       var $NS = $BASE.promises;
                       ...
               - pattern: $NS.$METHOD(...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      import * as $BASE from "$MOD";
+                      ...
+                  - pattern-inside: |
+                      import $BASE from "$MOD";
+                      ...
+                  - pattern-inside: |
+                      const $BASE = require("$MOD");
+                      ...
+                  - pattern-inside: |
+                      let $BASE = require("$MOD");
+                      ...
+                  - pattern-inside: |
+                      var $BASE = require("$MOD");
+                      ...
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern-inside: |
+                              const { $METHOD: $FN } = $BASE.promises;
+                              ...
+                          - pattern-inside: |
+                              let { $METHOD: $FN } = $BASE.promises;
+                              ...
+                          - pattern-inside: |
+                              var { $METHOD: $FN } = $BASE.promises;
+                              ...
+                      - pattern: $FN(...)
+                  - patterns:
+                      - pattern-either:
+                          - pattern-inside: |
+                              const { $METHOD } = $BASE.promises;
+                              ...
+                          - pattern-inside: |
+                              let { $METHOD } = $BASE.promises;
+                              ...
+                          - pattern-inside: |
+                              var { $METHOD } = $BASE.promises;
+                              ...
+                      - pattern: $METHOD(...)
           - patterns:
               - pattern-either:
                   - pattern-inside: |
@@ -601,6 +769,48 @@ rules:
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
+                          import * as $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $BASE = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                          - pattern: $FN(...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD } = $BASE.promises;
+                                  ...
+                          - pattern: $METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
                           import { $METHOD as $FN } from "$MOD";
                           ...
                       - pattern-inside: |
@@ -715,6 +925,48 @@ rules:
                           var $NS = $BASE.promises;
                           ...
                   - pattern: $NS.$METHOD($PATH, "$FLAGS", ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $BASE = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                          - pattern: $FN($PATH, "$FLAGS", ...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD } = $BASE.promises;
+                                  ...
+                          - pattern: $METHOD($PATH, "$FLAGS", ...)
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
@@ -838,6 +1090,48 @@ rules:
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
+                          import * as $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $BASE from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $BASE = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $BASE = require("$MOD");
+                          ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD: $FN } = $BASE.promises;
+                                  ...
+                          - pattern: $FN($PATH, $OFLAGS, ...)
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  let { $METHOD } = $BASE.promises;
+                                  ...
+                              - pattern-inside: |
+                                  var { $METHOD } = $BASE.promises;
+                                  ...
+                          - pattern: $METHOD($PATH, $OFLAGS, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
                           import { $METHOD as $FN } from "$MOD";
                           ...
                       - pattern-inside: |
@@ -896,7 +1190,7 @@ rules:
                     - pattern: <... $C.O_WRONLY ...>
                     - metavariable-comparison:
                         metavariable: $OFLAGS
-                        comparison: not re.match("(?s).*\\bO_EXCL\\b", str($OFLAGS))
+                        comparison: not re.match("(?s).*\\bO_(?:EXCL|APPEND)\\b", str($OFLAGS))
                     - metavariable-pattern:
                         metavariable: $C
                         pattern-either:

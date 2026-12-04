@@ -148,9 +148,7 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				f.storeExport(key, b)
 			} else {
 				for d := range children(decl) {
-					name := f.text(d.ChildByFieldName("name"))
-					b, _ := env.lookup(name)
-					f.storeExport(name, b)
+					f.exportPattern(d.ChildByFieldName("name"), env, 0)
 				}
 			}
 		case value != nil:
@@ -177,8 +175,34 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				f.storeExport(key, b)
 			}
 		case source != nil && hasToken(stmt, "*"):
-			f.remaining -= 32
-			f.stars = append(f.stars, f.moduleBinding(source).ref.file)
+			if file := f.moduleBinding(source).ref.file; file != "" {
+				f.remaining -= 32
+				f.stars = append(f.stars, file)
+			}
+		}
+	}
+}
+
+func (f *sourceFile) exportPattern(n *sitter.Node, env *scope, depth int) {
+	if n == nil || depth > maxDepth || f.remaining < 0 {
+		return
+	}
+	switch n.Kind() {
+	case "identifier", "shorthand_property_identifier_pattern":
+		name := f.text(n)
+		b, _ := env.lookup(name)
+		f.storeExport(name, b)
+	case "assignment_pattern", "object_assignment_pattern":
+		f.exportPattern(n.ChildByFieldName("left"), env, depth+1)
+	case "rest_pattern":
+		f.exportPattern(first(n), env, depth+1)
+	case "array_pattern", "object_pattern":
+		for field := range children(n) {
+			if field.Kind() == "pair_pattern" {
+				f.exportPattern(field.ChildByFieldName("value"), env, depth+1)
+			} else {
+				f.exportPattern(field, env, depth+1)
+			}
 		}
 	}
 }

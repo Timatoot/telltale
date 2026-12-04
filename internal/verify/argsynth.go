@@ -226,20 +226,19 @@ func firstSupportedType(types []any, objectDepth int) string {
 	return ""
 }
 
-func (s *argumentSynthesizer) reference(value any, name string, objectDepth, schemaDepth int) (any, error) {
-	ref, ok := value.(string)
-	if !ok || (!strings.HasPrefix(ref, "#/$defs/") && !strings.HasPrefix(ref, "#/definitions/")) {
-		return nil, ErrUnsupportedSchema
+func resolveLocalRef(document map[string]any, ref string) (string, any, bool) {
+	if !strings.HasPrefix(ref, "#/$defs/") && !strings.HasPrefix(ref, "#/definitions/") {
+		return "", nil, false
 	}
 	pointer, err := url.PathUnescape(ref[1:])
-	if err != nil || s.active[pointer] {
-		return nil, ErrUnsupportedSchema
+	if err != nil {
+		return "", nil, false
 	}
-	var target any = s.document
+	var target any = document
 	for token := range strings.SplitSeq(pointer[1:], "/") {
 		key, ok := pointerKey(token)
 		if !ok {
-			return nil, ErrUnsupportedSchema
+			return "", nil, false
 		}
 		switch node := target.(type) {
 		case map[string]any:
@@ -247,12 +246,24 @@ func (s *argumentSynthesizer) reference(value any, name string, objectDepth, sch
 		case []any:
 			i, err := strconv.Atoi(key)
 			if err != nil || i < 0 || i >= len(node) || strconv.Itoa(i) != key {
-				return nil, ErrUnsupportedSchema
+				return "", nil, false
 			}
 			target = node[i]
 		default:
-			return nil, ErrUnsupportedSchema
+			return "", nil, false
 		}
+	}
+	return pointer, target, true
+}
+
+func (s *argumentSynthesizer) reference(value any, name string, objectDepth, schemaDepth int) (any, error) {
+	ref, ok := value.(string)
+	if !ok {
+		return nil, ErrUnsupportedSchema
+	}
+	pointer, target, ok := resolveLocalRef(s.document, ref)
+	if !ok || s.active[pointer] {
+		return nil, ErrUnsupportedSchema
 	}
 
 	// Depth alone cannot bound a branching graph of shared definitions. Charge

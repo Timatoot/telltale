@@ -14,6 +14,7 @@ type fields struct {
 // A spread or computed key can replace every preceding field. Explicit keys
 // after it are known again. Shorthand keys have a known name and opaque value.
 func (f *sourceFile) object(n *sitter.Node) fields {
+	n = unwrapExpr(n)
 	var obj fields
 	if kind(n) != "object" {
 		return obj
@@ -65,7 +66,7 @@ func (f *sourceFile) annotations(tool *model.ToolFact, n *sitter.Node, opaque bo
 		{"destructiveHint", &tool.Annotations.DestructiveHint},
 		{"openWorldHint", &tool.Annotations.OpenWorldHint},
 	} {
-		value := obj.values[hint.key]
+		value := unwrapExpr(obj.values[hint.key])
 		switch kind(value) {
 		case "true", "false":
 			b := value.Kind() == "true"

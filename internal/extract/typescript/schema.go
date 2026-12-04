@@ -18,8 +18,12 @@ type zodCall struct {
 
 func (f *sourceFile) zodCall(n *sitter.Node, env *scope) zodCall {
 	var call zodCall
-	for depth := 0; depth < maxDepth && kind(n) == "call_expression"; depth++ {
-		fn := n.ChildByFieldName("function")
+	for depth := 0; depth < maxDepth; depth++ {
+		n = unwrapExpr(n)
+		if kind(n) != "call_expression" {
+			break
+		}
+		fn := unwrapExpr(n.ChildByFieldName("function"))
 		if kind(fn) != "member_expression" {
 			break
 		}
@@ -59,7 +63,7 @@ func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node, env *scope) {
 	obj := f.object(n)
 	complete := obj.complete
 	props := obj
-	jsonSchema := kind(obj.values["properties"]) == "object" || kind(obj.values["type"]) == "string"
+	jsonSchema := kind(unwrapExpr(obj.values["properties"])) == "object" || kind(unwrapExpr(obj.values["type"])) == "string"
 	if jsonSchema {
 		if propNode := obj.values["properties"]; propNode != nil {
 			props = f.object(propNode)
@@ -115,7 +119,7 @@ func (f *sourceFile) ambiguous(tool *model.ToolFact, mayDescribe bool) {
 func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *scope) {
 	firstKind := ""
 	if len(args) > 0 {
-		firstKind = kind(unwrap(args[0]))
+		firstKind = kind(unwrapExpr(args[0]))
 	}
 	hasDescription := len(args) > 0 && (len(args) == 3 || firstKind == "string" || firstKind == "template_string")
 	if hasDescription {
@@ -128,7 +132,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *sc
 	case 2:
 		// Without a known first object the leading argument could instead
 		// be a dynamic description followed by a schema or annotations.
-		if kind(args[0]) != "object" && f.zodCall(args[0], env).typ != "object" && !hasDescription {
+		if kind(unwrapExpr(args[0])) != "object" && f.zodCall(args[0], env).typ != "object" && !hasDescription {
 			f.ambiguous(tool, true)
 			return
 		}
@@ -137,7 +141,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *sc
 	case 1:
 		n := args[0]
 		obj := f.object(n)
-		if f.zodCall(n, env).typ == "object" || kind(obj.values["properties"]) == "object" {
+		if f.zodCall(n, env).typ == "object" || kind(unwrapExpr(obj.values["properties"])) == "object" {
 			f.schema(tool, n, env)
 			return
 		}
@@ -150,7 +154,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *sc
 				switch key {
 				case "readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint", "title":
 					hasHints = true
-					switch kind(value) {
+					switch kind(unwrapExpr(value)) {
 					case "false", "true", "string", "template_string":
 						literalHint = true
 					}
@@ -167,7 +171,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *sc
 		case obj.complete && len(obj.values) == 0:
 			// Either interpretation declares no parameters and no hints.
 		default:
-			f.ambiguous(tool, !hasDescription && kind(n) != "object")
+			f.ambiguous(tool, !hasDescription && kind(unwrapExpr(n)) != "object")
 		}
 	default:
 		f.ambiguous(tool, !hasDescription)

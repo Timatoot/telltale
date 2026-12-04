@@ -121,7 +121,10 @@ func (f *sourceFile) bindInput(env *scope, fn *sitter.Node) {
 	param := firstParameter(fn)
 	switch kind(param) {
 	case "identifier":
-		env.names[f.text(param)] = binding{paramOwner: fn.Id()}
+		name := f.text(param)
+		b := env.names[name]
+		b.paramOwner = fn.Id()
+		env.names[name] = b
 	case "object_pattern":
 		for item := range children(param) {
 			local, key := item, item
@@ -246,7 +249,10 @@ func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *sco
 	switch {
 	case len(hit.match.TaintTrace) > 0:
 		formal := param
-		if p := param.Parent(); kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
+		if p := param.Parent(); kind(p) == "assignment_pattern" {
+			formal = p
+		}
+		if p := formal.Parent(); kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
 			formal = p
 		}
 		if !containsSpan(*f.location(formal), hit.match.TaintTrace[0]) {
@@ -282,9 +288,12 @@ func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *sco
 	}
 	checkBase := func(base *sitter.Node, key string) bool {
 		base = unwrapExpr(base)
-		request := f.requestField(f.requestField(base, "arguments"), "params")
-		if request != nil {
-			base = unwrapExpr(request)
+		if b := f.value(base, env); b.reqArgsOwner == owner.Id() {
+			if key == "" {
+				return false
+			}
+			recordKey(key, true)
+			return true
 		}
 		if kind(base) != "identifier" {
 			return false
@@ -303,7 +312,7 @@ func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *sco
 		if key == "" {
 			return false
 		}
-		recordKey(key, request != nil)
+		recordKey(key, false)
 		return true
 	}
 	var visit func(*sitter.Node, int)

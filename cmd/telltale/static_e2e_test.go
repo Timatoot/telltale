@@ -240,7 +240,7 @@ func TestStaticE2E(t *testing.T) {
 		if r.Summary.CoverageComplete || len(r.Findings) != 0 || c.FilesScanned != 2 || c.ToolsDiscovered != 4 ||
 			len(c.ParseErrors)+len(c.FilesSkipped) != 0 ||
 			!slices.Equal(c.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "edge_registrations.py", Line: 25, Reason: "loop_registration"}}) ||
-			!slices.Equal(c.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: prefix + "clean#2", Field: "description"}}) ||
+			!slices.Equal(c.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: prefix + "?1", Field: "description"}, {ToolID: prefix + "clean#2", Field: "description"}}) ||
 			!slices.Equal(c.AnalysisLimits.CrossFileHelperCalls, []model.HelperCall{
 				{ToolID: prefix + "clean", CalleeModule: "helper_mod"}, {ToolID: prefix + "echo", CalleeModule: "helper_mod"},
 			}) {
@@ -418,6 +418,20 @@ def clean(value: str):
 		wantSkipped := []model.SkippedFile{{Path: "skipped.py", Reason: model.EngineSkipped}}
 		if r.Summary.CoverageComplete || r.Coverage.FilesScanned != 1 || !slices.Equal(r.Coverage.FilesSkipped, wantSkipped) {
 			t.Fatalf("coverage %+v, summary %+v", r.Coverage, r.Summary)
+		}
+	})
+
+	t.Run("JS destructured default param FS detection", func(t *testing.T) {
+		repo := t.TempDir()
+		writeStaticFile(t, repo, "server.js", []byte(`const { McpServer } = require("@modelcontextprotocol/sdk/server/mcp.js");
+const { z } = require("zod");
+const { readFileSync } = require("node:fs");
+const s = new McpServer({});
+s.registerTool("defDestruct", { inputSchema: { path: z.string() } }, ({ path } = {}) => readFileSync(path, "utf8"));
+`))
+		r, _ := audit(t, repo, 1)
+		if !r.Summary.CoverageComplete || len(r.Coverage.ParseErrors) != 0 || len(r.Findings) != 1 || r.Findings[0].ID != "FS-PATH-TRAVERSAL" {
+			t.Fatalf("findings=%+v, coverage=%+v", r.Findings, r.Coverage)
 		}
 	})
 }

@@ -200,6 +200,9 @@ func (f *moduleSummary) bindHandler(t *registration, fn *functionSummary, result
 		result.UnresolvedRegistrations = append(result.UnresolvedRegistrations, model.UnresolvedRegistration{
 			Path: f.path, Line: t.SourceLocation.StartLine, Reason: "unresolved_handler",
 		})
+		if t.inheritDoc {
+			t.gaps = append(t.gaps, "description")
+		}
 		return true
 	}
 	if !f.allowExpansion(fn.metadataBytes) {

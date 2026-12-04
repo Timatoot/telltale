@@ -196,3 +196,20 @@ s.tool("missing", missing);`,
 		t.Fatalf("gaps=%+v, want %+v", r.UnresolvedRegistrations, wantGaps)
 	}
 }
+
+func TestExternalStarBarrelAndDestructuredExportConst(t *testing.T) {
+	r := scan(t, map[string]string{
+		"app.ts": setup + `import { run } from "./barrel.js";
+import { aliased } from "./cjs_barrel.js";
+s.tool("from_star", run);
+s.tool("from_destructured", aliased);`,
+		"barrel.ts":     `export * from "some-external-pkg"; export * from "./read.js";`,
+		"read.ts":       `export function run() { return 1; }`,
+		"cjs_barrel.ts": `export const { run: aliased } = require("./cjs_leaf.js");`,
+		"cjs_leaf.js":   `exports.run = () => 2;`,
+	})
+	clean(t, r)
+	if len(r.Tools) != 2 || r.Tools[0].SourceLocation.Path != "read.ts" || r.Tools[1].SourceLocation.Path != "cjs_leaf.js" {
+		t.Fatalf("tools=%+v", r.Tools)
+	}
+}

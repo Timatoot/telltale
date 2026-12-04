@@ -251,19 +251,24 @@ const (
 )
 
 type binding struct {
-	role       role
-	handler    *sitter.Node
-	instance   uintptr
-	ref        importRef
-	qualified  string
-	paramOwner uintptr
-	public     string
+	role           role
+	typeRole       role
+	handler        *sitter.Node
+	instance       uintptr
+	ref            importRef
+	qualified      string
+	paramOwner     uintptr
+	public         string
+	reqParamsOwner uintptr
+	reqNameOwner   uintptr
+	reqArgsOwner   uintptr
 }
 
 type scope struct {
-	function bool
-	parent   *scope
-	names    map[string]binding
+	function    bool
+	parent      *scope
+	names       map[string]binding
+	classFields map[string]binding
 }
 
 func (s *scope) lookup(name string) (binding, bool) {
@@ -273,6 +278,33 @@ func (s *scope) lookup(name string) (binding, bool) {
 		}
 	}
 	return binding{}, false
+}
+
+func (s *scope) lookupField(name string) binding {
+	for ; s != nil; s = s.parent {
+		if s.classFields != nil {
+			if b, ok := s.classFields[name]; ok {
+				return b
+			}
+			return binding{}
+		}
+	}
+	return binding{}
+}
+
+func (s *scope) setField(name string, b binding) {
+	if b.role == unknown {
+		return
+	}
+	for ; s != nil; s = s.parent {
+		if s.classFields != nil {
+			if prev, exists := s.classFields[name]; exists && prev.role == lowServer && b.role == lowServer {
+				b.instance = prev.instance
+			}
+			s.classFields[name] = b
+			return
+		}
+	}
 }
 
 func isFunction(n *sitter.Node) bool {
@@ -316,12 +348,19 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{}
 			}
 		}
+	case "class_declaration", "class":
+		env = &scope{parent: env, names: make(map[string]binding), classFields: make(map[string]binding)}
+		f.scanClassFields(n.ChildByFieldName("body"), env)
 	case "variable_declarator":
 		value := n.ChildByFieldName("value")
 		f.bindPattern(env, n.ChildByFieldName("name"), f.value(value, env), 0)
 	case "assignment_expression", "augmented_assignment_expression":
 		f.commonJSExport(n, env)
-		left := n.ChildByFieldName("left")
+		left := unwrapExpr(n.ChildByFieldName("left"))
+		if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" && n.Kind() == "assignment_expression" {
+			prop := f.text(left.ChildByFieldName("property"))
+			env.setField(prop, f.value(n.ChildByFieldName("right"), env))
+		}
 		if kind(left) == "identifier" {
 			name := f.text(left)
 			value := binding{}
@@ -351,7 +390,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.bindPattern(env, n.ChildByFieldName("name"), binding{handler: n}, 0)
 			}
 			for param := range children(n.ChildByFieldName("parameters")) {
-				f.bindPattern(env, param, binding{}, 0)
+				f.bindPattern(env, param, f.parameterTypeBinding(param, env), 0)
 			}
 			f.bindPattern(env, n.ChildByFieldName("parameter"), binding{}, 0)
 			if isFunction(n) {
@@ -402,13 +441,24 @@ func moduleRole(name *string) role {
 }
 
 func member(module binding, name string) binding {
+	if module.paramOwner != 0 && module.public == "" && name == "params" {
+		return binding{reqParamsOwner: module.paramOwner}
+	}
+	if reqOwner := requestParamsOwner(module); reqOwner != 0 {
+		switch name {
+		case "name":
+			return binding{reqNameOwner: reqOwner}
+		case "arguments":
+			return binding{reqArgsOwner: reqOwner}
+		}
+	}
 	switch {
 	case module.role == sdkModule && name == "McpServer":
-		return binding{role: constructor}
+		return binding{role: constructor, typeRole: constructor}
 	case module.role == lowModule && name == "Server":
-		return binding{role: lowConstructor}
+		return binding{role: lowConstructor, typeRole: lowConstructor}
 	case module.role == fastModule && name == "FastMCP":
-		return binding{role: fastConstructor}
+		return binding{role: fastConstructor, typeRole: fastConstructor}
 	case module.role == schemaModule && name == "ListToolsRequestSchema":
 		return binding{role: listSchema}
 	case module.role == schemaModule && name == "CallToolRequestSchema":
@@ -417,6 +467,113 @@ func member(module binding, name string) binding {
 		return binding{role: zod}
 	default:
 		return module.importMember(name)
+	}
+}
+
+func requestParamsOwner(b binding) uintptr {
+	if b.reqParamsOwner != 0 {
+		return b.reqParamsOwner
+	}
+	if b.paramOwner != 0 && b.public == "params" {
+		return b.paramOwner
+	}
+	return 0
+}
+
+func memberTypeRole(modRole role, name string) role {
+	switch {
+	case modRole == sdkModule && name == "McpServer":
+		return constructor
+	case modRole == lowModule && name == "Server":
+		return lowConstructor
+	case modRole == fastModule && name == "FastMCP":
+		return fastConstructor
+	default:
+		return unknown
+	}
+}
+
+func serverRoleBinding(ctor role, id uintptr) binding {
+	switch ctor {
+	case constructor:
+		return binding{role: server}
+	case lowConstructor:
+		return binding{role: lowServer, instance: id}
+	case fastConstructor:
+		return binding{role: fastServer}
+	default:
+		return binding{}
+	}
+}
+
+func (f *sourceFile) typeAnnotationRole(typeNode *sitter.Node, env *scope) role {
+	t := typeNode
+	if kind(t) == "type_annotation" {
+		t = first(t)
+	}
+	switch kind(t) {
+	case "type_identifier":
+		b, _ := env.lookup(f.text(t))
+		return b.typeRole
+	case "nested_type_identifier":
+		mod := t.ChildByFieldName("module")
+		name := t.ChildByFieldName("name")
+		if kind(mod) == "identifier" && name != nil {
+			b, _ := env.lookup(f.text(mod))
+			return memberTypeRole(b.typeRole, f.text(name))
+		}
+	}
+	return unknown
+}
+
+func (f *sourceFile) parameterTypeBinding(param *sitter.Node, env *scope) binding {
+	if kind(param) != "required_parameter" && kind(param) != "optional_parameter" {
+		return binding{}
+	}
+	if kind(param.ChildByFieldName("pattern")) != "identifier" {
+		return binding{}
+	}
+	return serverRoleBinding(f.typeAnnotationRole(param.ChildByFieldName("type"), env), param.Id())
+}
+
+func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
+	if kind(body) != "class_body" {
+		return
+	}
+	for memberNode := range children(body) {
+		switch memberNode.Kind() {
+		case "public_field_definition", "field_definition":
+			prop := f.text(memberNode.ChildByFieldName("name"))
+			if prop == "" {
+				continue
+			}
+			b := f.value(memberNode.ChildByFieldName("value"), env)
+			if b.role == unknown {
+				b = serverRoleBinding(f.typeAnnotationRole(memberNode.ChildByFieldName("type"), env), memberNode.Id())
+			}
+			env.setField(prop, b)
+		case "method_definition":
+			if f.text(memberNode.ChildByFieldName("name")) != "constructor" {
+				continue
+			}
+			ctorBody := memberNode.ChildByFieldName("body")
+			if kind(ctorBody) != "statement_block" {
+				continue
+			}
+			for stmt := range children(ctorBody) {
+				if stmt.Kind() != "expression_statement" {
+					continue
+				}
+				assign := first(stmt)
+				if kind(assign) != "assignment_expression" {
+					continue
+				}
+				left := unwrapExpr(assign.ChildByFieldName("left"))
+				if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
+					env.setField(f.text(left.ChildByFieldName("property")), f.value(assign.ChildByFieldName("right"), env))
+				}
+			}
+		}
 	}
 }
 
@@ -433,9 +590,7 @@ func hasTypeModifier(n *sitter.Node) bool {
 }
 
 func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
-	if hasTypeModifier(n) {
-		return
-	}
+	typeOnly := hasTypeModifier(n)
 	module := f.moduleBinding(n.ChildByFieldName("source"))
 	clause := first(n)
 	if kind(clause) != "import_clause" {
@@ -444,6 +599,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	for item := range children(clause) {
 		switch item.Kind() {
 		case "identifier":
+			if typeOnly {
+				continue
+			}
 			b := module
 			b.ref.name = "default"
 			if b.role != zod {
@@ -451,18 +609,29 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 			}
 			env.names[f.text(item)] = b
 		case "namespace_import":
+			local := f.text(first(item))
+			if typeOnly {
+				if module.role != unknown {
+					env.names[local] = binding{typeRole: module.role}
+				}
+				continue
+			}
 			b := module
+			b.typeRole = module.role
 			b.ref.name = "*"
-			env.names[f.text(first(item))] = b
+			env.names[local] = b
 		case "named_imports":
 			for spec := range children(item) {
-				if hasTypeModifier(spec) {
-					continue
-				}
 				name := spec.ChildByFieldName("name")
 				local := spec.ChildByFieldName("alias")
 				if local == nil {
 					local = name
+				}
+				if typeOnly || hasTypeModifier(spec) {
+					if tr := memberTypeRole(module.role, f.text(name)); tr != unknown {
+						env.names[f.text(local)] = binding{typeRole: tr}
+					}
+					continue
 				}
 				env.names[f.text(local)] = member(module, f.text(name))
 			}
@@ -481,7 +650,12 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 	case "required_parameter", "optional_parameter":
 		f.bindPattern(env, n.ChildByFieldName("pattern"), b, depth+1)
 	case "assignment_pattern", "object_assignment_pattern":
-		f.bindPattern(env, n.ChildByFieldName("left"), binding{}, depth+1)
+		// Preserve request destructuring defaults like `arguments: args = {}`.
+		var defaultBinding binding
+		if b.reqParamsOwner != 0 || b.reqNameOwner != 0 || b.reqArgsOwner != 0 {
+			defaultBinding = b
+		}
+		f.bindPattern(env, n.ChildByFieldName("left"), defaultBinding, depth+1)
 	case "rest_pattern":
 		f.bindPattern(env, first(n), binding{}, depth+1)
 	case "array_pattern", "object_pattern":
@@ -502,6 +676,14 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 // A bounded expression lookup recognizes SDK/Zod imports, constructors and
 // local function values without evaluating arbitrary calls or member chains.
 func (f *sourceFile) value(n *sitter.Node, env *scope) binding {
+	return f.valueDepth(n, env, 0)
+}
+
+func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
+	if depth > maxDepth {
+		return binding{}
+	}
+	n = unwrapExpr(n)
 	switch kind(n) {
 	case "new_expression":
 		switch f.reference(n.ChildByFieldName("constructor"), env).role {
@@ -514,6 +696,12 @@ func (f *sourceFile) value(n *sitter.Node, env *scope) binding {
 		}
 	case "function_expression", "arrow_function", "method_definition", "function_declaration":
 		return binding{handler: n}
+	case "binary_expression":
+		if op := f.text(n.ChildByFieldName("operator")); op == "??" || op == "||" {
+			if left := f.valueDepth(n.ChildByFieldName("left"), env, depth+1); left.reqArgsOwner != 0 || left.reqParamsOwner != 0 {
+				return left
+			}
+		}
 	default:
 		return f.reference(n, env)
 	}
@@ -521,20 +709,34 @@ func (f *sourceFile) value(n *sitter.Node, env *scope) binding {
 }
 
 func (f *sourceFile) reference(n *sitter.Node, env *scope) binding {
+	return f.referenceDepth(n, env, 0)
+}
+
+func (f *sourceFile) referenceDepth(n *sitter.Node, env *scope, depth int) binding {
+	if depth > maxDepth {
+		return binding{}
+	}
+	n = unwrapExpr(n)
 	if kind(n) == "member_expression" {
-		obj := f.base(n.ChildByFieldName("object"), env)
-		return member(obj, f.text(n.ChildByFieldName("property")))
+		objNode := unwrapExpr(n.ChildByFieldName("object"))
+		prop := f.text(n.ChildByFieldName("property"))
+		if kind(objNode) == "this" {
+			return env.lookupField(prop)
+		}
+		obj := f.referenceDepth(objNode, env, depth+1)
+		return member(obj, prop)
 	}
 	return f.base(n, env)
 }
 
 func (f *sourceFile) base(n *sitter.Node, env *scope) binding {
+	n = unwrapExpr(n)
 	switch kind(n) {
 	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
 		return b
 	case "call_expression":
-		fn := n.ChildByFieldName("function")
+		fn := unwrapExpr(n.ChildByFieldName("function"))
 		if kind(fn) == "identifier" && f.text(fn) == "require" {
 			if _, shadowed := env.lookup("require"); !shadowed {
 				args := n.ChildByFieldName("arguments")

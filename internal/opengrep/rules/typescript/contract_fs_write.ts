@@ -90,3 +90,21 @@ disk.openSync("notes/log", 0);
 disk.openSync("notes/log", 2);
 // ruleid: fs-overwrite
 disk.openSync("notes/log", disk.constants.O_CREAT | disk.constants.O_TRUNC);
+// ruleid: fs-write
+disk.openSync("notes/log", disk.constants.O_WRONLY | disk.constants.O_APPEND);
+// ruleid: fs-overwrite
+disk.openSync("notes/log", disk.constants.O_WRONLY | disk.constants.O_APPEND | disk.constants.O_TRUNC);
+
+const { writeFile: destructWrite, unlink: destructUnlink, mkdir: destructMkdir, open: destructOpen } = disk.promises;
+// ruleid: fs-overwrite
+destructWrite("notes/log", "note");
+// ruleid: fs-delete
+destructUnlink("old");
+// ruleid: fs-write
+destructMkdir("notes");
+// ruleid: fs-write
+destructOpen("notes/log", "a");
+// ruleid: fs-overwrite
+destructOpen("notes/log", "w");
+// ok: fs-write, fs-overwrite
+destructOpen("notes/log", "r");

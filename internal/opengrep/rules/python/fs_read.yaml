@@ -107,13 +107,13 @@ rules:
               - patterns:
                   - pattern-either:
                       - pattern: |
-                          $ROOT = pathlib.Path("...").resolve()
+                          $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                           ...
                           $PATH = ($ROOT / $NAME).resolve()
                           if $PATH.is_relative_to($ROOT):
                               return $READ
                       - pattern: |
-                          $ROOT = pathlib.Path("...").resolve()
+                          $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                           ...
                           def $HANDLER(...):
                               ...
@@ -121,14 +121,14 @@ rules:
                               if $PATH.is_relative_to($ROOT):
                                   return $READ
                       - pattern: |
-                          $ROOT = pathlib.Path("...").resolve()
+                          $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                           ...
                           $PATH = ($ROOT / $NAME).resolve()
                           if $PATH.is_relative_to($ROOT):
                               with $READ as $F:
                                   ...
                       - pattern: |
-                          $ROOT = pathlib.Path("...").resolve()
+                          $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                           ...
                           def $HANDLER(...):
                               ...
@@ -136,6 +136,9 @@ rules:
                               if $PATH.is_relative_to($ROOT):
                                   with $READ as $F:
                                       ...
+                  - metavariable-regex:
+                      metavariable: $ROOT_VAL
+                      regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
                   - focus-metavariable: $READ
           - pattern-either:
               - pattern: $PATH.read_text(...)
@@ -149,21 +152,21 @@ rules:
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  $ROOT = pathlib.Path("...").resolve()
+                  $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                   ...
                   $PATH = ($ROOT / $NAME).resolve()
                   if not $PATH.is_relative_to($ROOT):
                       raise ...
                   ...
               - pattern-inside: |
-                  $ROOT = pathlib.Path("...").resolve()
+                  $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                   ...
                   $PATH = ($ROOT / $NAME).resolve()
                   if not $PATH.is_relative_to($ROOT):
                       return ...
                   ...
               - pattern-inside: |
-                  $ROOT = pathlib.Path("...").resolve()
+                  $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                   ...
                   def $HANDLER(...):
                       ...
@@ -172,7 +175,7 @@ rules:
                           raise ...
                       ...
               - pattern-inside: |
-                  $ROOT = pathlib.Path("...").resolve()
+                  $ROOT = pathlib.Path("$ROOT_VAL").resolve()
                   ...
                   def $HANDLER(...):
                       ...
@@ -180,6 +183,9 @@ rules:
                       if not $PATH.is_relative_to($ROOT):
                           return ...
                       ...
+          - metavariable-regex:
+              metavariable: $ROOT_VAL
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
           - pattern-either:
               - pattern: $PATH.read_text(...)
               - pattern: $PATH.read_bytes(...)

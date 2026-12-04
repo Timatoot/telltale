@@ -204,3 +204,22 @@ def inverted_wrong_root(name, other):
         raise ValueError("outside")
     # ruleid: fs-read
     return candidate.read_text()
+
+
+@mcp.tool()
+def slash_root_bypass(name):
+    root = Path("/").resolve()
+    candidate = (root / name).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError("outside")
+    # ruleid: fs-read
+    return candidate.read_text()
+
+
+@mcp.tool()
+def parent_traversal_root_bypass(name):
+    root = Path("/fixture/..").resolve()
+    candidate = (root / name).resolve()
+    if candidate.is_relative_to(root):
+        # ruleid: fs-read
+        return candidate.read_text()

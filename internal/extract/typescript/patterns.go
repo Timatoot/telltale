@@ -28,11 +28,14 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	official := receiver.role == server && (method == "registerTool" || method == "tool")
 	fast := receiver.role == fastServer && method == "addTool"
 	low := receiver.role == lowServer && method == "setRequestHandler"
-	if !official && !fast && !low {
-		return
-	}
 	args := call.ChildByFieldName("arguments")
 	if kind(args) != "arguments" {
+		return
+	}
+	if !official && !fast && !low {
+		if method == "setRequestHandler" && f.value(first(args), env).role == listSchema {
+			f.siteGap(call, "unresolved_listing")
+		}
 		return
 	}
 	if f.inRegistrationLoop(call) {
@@ -100,13 +103,6 @@ func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string,
 	}
 }
 
-func unwrap(n *sitter.Node) *sitter.Node {
-	for depth := 0; kind(n) == "parenthesized_expression" && depth < maxDepth; depth++ {
-		n = first(n)
-	}
-	return n
-}
-
 func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instance uintptr) {
 	schema := first(args)
 	if schema == nil {
@@ -139,7 +135,7 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 	if f.remaining < 0 {
 		return
 	}
-	body := unwrap(fn.ChildByFieldName("body"))
+	body := unwrapExpr(fn.ChildByFieldName("body"))
 	if kind(body) != "statement_block" {
 		f.listing(body, call, env, instance)
 		return
@@ -147,7 +143,7 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 	found := false
 	for stmt := range children(body) {
 		if stmt.Kind() == "return_statement" {
-			f.listing(unwrap(first(stmt)), call, env, instance)
+			f.listing(unwrapExpr(first(stmt)), call, env, instance)
 			found = true
 		}
 	}
@@ -157,7 +153,7 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 }
 
 func (f *sourceFile) listing(expr, call *sitter.Node, env *scope, instance uintptr) {
-	array := f.object(expr).values["tools"]
+	array := unwrapExpr(f.object(expr).values["tools"])
 	if kind(array) != "array" {
 		f.siteGap(call, "unresolved_listing")
 		return
@@ -166,7 +162,8 @@ func (f *sourceFile) listing(expr, call *sitter.Node, env *scope, instance uintp
 		if f.remaining < 0 {
 			return
 		}
-		if item.Kind() != "object" {
+		item = unwrapExpr(item)
+		if kind(item) != "object" {
 			f.siteGap(item, "unresolved_listing")
 			continue
 		}
@@ -204,12 +201,17 @@ func (f *sourceFile) requestField(n *sitter.Node, field string) *sitter.Node {
 }
 
 func (f *sourceFile) nameSelector(n, fn *sitter.Node, env *scope) bool {
-	base := f.requestField(f.requestField(n, "name"), "params")
-	if kind(base) != "identifier" {
-		return false
+	n = unwrapExpr(n)
+	if kind(n) == "identifier" {
+		b, _ := env.lookup(f.text(n))
+		return b.reqNameOwner == fn.Id()
 	}
-	b, _ := env.lookup(f.text(base))
-	return b.paramOwner == fn.Id() && b.public == ""
+	if base := f.requestField(n, "name"); base != nil {
+		if b := f.reference(base, env); requestParamsOwner(b) == fn.Id() {
+			return true
+		}
+	}
+	return false
 }
 
 // Summarize direct branches while their lexical bindings are in scope. A
@@ -255,7 +257,7 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 	}
 	switch stmt.Kind() {
 	case "switch_statement":
-		if !f.nameSelector(unwrap(stmt.ChildByFieldName("value")), fn, env) {
+		if !f.nameSelector(unwrapExpr(stmt.ChildByFieldName("value")), fn, env) {
 			return
 		}
 		// A fall-through label shares the subsequent statements. Work backwards
@@ -277,7 +279,7 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			record(clause.ChildByFieldName("value"), loc)
 		}
 	case "if_statement":
-		test := unwrap(stmt.ChildByFieldName("condition"))
+		test := unwrapExpr(stmt.ChildByFieldName("condition"))
 		if kind(test) != "binary_expression" || kind(test.ChildByFieldName("operator")) != "===" {
 			return
 		}

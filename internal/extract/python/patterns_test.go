@@ -655,8 +655,10 @@ app.add_tool(deleted)
 	}
 	for _, tool := range result.Tools[1:] {
 		if tool.SourceLocation.Path != "pkg/server.py" || tool.DeclarationLocation != nil || !tool.ParametersIncomplete ||
-			!slices.Contains(result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: "pkg/server.py", Line: tool.SourceLocation.StartLine, Reason: "unresolved_handler"}) {
-			t.Fatalf("unexpected fallback %+v, gaps %+v", tool, result.UnresolvedRegistrations)
+			tool.DescriptionResolved ||
+			!slices.Contains(result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: "pkg/server.py", Line: tool.SourceLocation.StartLine, Reason: "unresolved_handler"}) ||
+			!slices.Contains(result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: "description"}) {
+			t.Fatalf("unexpected fallback %+v, gaps %+v, descs %+v", tool, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
 		}
 	}
 }

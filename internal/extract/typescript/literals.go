@@ -12,7 +12,7 @@ import (
 // Only cook literal source text. Substitutions have their own CST nodes,
 // including when their expression happens to contain a literal.
 func (f *sourceFile) literal(n *sitter.Node) *string {
-	n = unwrap(n)
+	n = unwrapExpr(n)
 	switch kind(n) {
 	case "template_string":
 		for child := range children(n) {

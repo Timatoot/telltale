@@ -1,7 +1,6 @@
 package verify
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -134,9 +133,10 @@ type liveMetadata struct {
 	fact model.ToolFact
 	// Key by field as well as rule and matched content. A directive that
 	// moved between parameters cannot confirm the original static finding.
-	fields     map[string]string
-	matches    map[string][]rules.TextMatch
-	unresolved map[string]bool
+	fields       map[string]string
+	matches      map[string][]rules.TextMatch
+	unresolved   map[string]bool
+	schemaOpaque bool
 }
 
 func paramField(name string) string { return "param:" + name + ".description" }
@@ -161,38 +161,105 @@ func readLiveMetadata(peer mcpclient.LiveTool) (*liveMetadata, error) {
 	if peer.Description != nil {
 		m.fields["description"] = *peer.Description
 	}
-	var root map[string]json.RawMessage
-	if len(peer.InputSchema) > maxSchemaBytes || json.Unmarshal(peer.InputSchema, &root) != nil || root == nil {
+	var doc map[string]any
+	if len(peer.InputSchema) > maxSchemaBytes || json.Unmarshal(peer.InputSchema, &doc) != nil || doc == nil {
 		return nil, mcpclient.ErrProtocolViolation
 	}
-	var properties map[string]json.RawMessage
-	if raw, ok := root["properties"]; ok && (json.Unmarshal(raw, &properties) != nil || properties == nil) {
+	remaining := maxSchemaBytes
+	resolvedRoot, ok := derefSchemaMap(doc, doc, &remaining)
+	if !ok {
+		m.schemaOpaque = true
+		return m, nil
+	}
+	if _, hasProps := resolvedRoot["properties"]; !hasProps {
+		for _, kw := range []string{"anyOf", "oneOf", "allOf"} {
+			if _, exists := resolvedRoot[kw]; exists {
+				m.schemaOpaque = true
+				return m, nil
+			}
+		}
+		return m, nil
+	}
+	properties, ok := resolvedRoot["properties"].(map[string]any)
+	if !ok || properties == nil {
 		return nil, mcpclient.ErrProtocolViolation
 	}
-	for name, raw := range properties {
+	for name, rawProp := range properties {
 		p := model.Parameter{Name: name}
 		// Boolean schemas and union types still declare a parameter name.
-		if !bytes.Equal(raw, []byte("true")) && !bytes.Equal(raw, []byte("false")) {
-			var prop map[string]json.RawMessage
-			if json.Unmarshal(raw, &prop) != nil || prop == nil {
+		if _, isBool := rawProp.(bool); !isBool {
+			prop, ok := rawProp.(map[string]any)
+			if !ok || prop == nil {
 				return nil, mcpclient.ErrProtocolViolation
 			}
-			if desc, ok := prop["description"]; ok {
-				if json.Unmarshal(desc, &p.Description) != nil || p.Description == nil {
+			if rawDesc, exists := prop["description"]; exists {
+				desc, ok := rawDesc.(string)
+				if !ok {
 					return nil, mcpclient.ErrProtocolViolation
 				}
+				p.Description = &desc
 				p.DescriptionResolved = true
-				m.fields[paramField(name)] = *p.Description
+				m.fields[paramField(name)] = desc
+			} else if target, resolved := derefSchemaMap(doc, prop, &remaining); resolved {
+				if rawDesc, exists := target["description"]; exists {
+					desc, ok := rawDesc.(string)
+					if !ok {
+						return nil, mcpclient.ErrProtocolViolation
+					}
+					p.Description = &desc
+					p.DescriptionResolved = true
+					m.fields[paramField(name)] = desc
+				}
+				if rawType, ok := target["type"].(string); ok {
+					p.DeclaredType = rawType
+				}
 			}
-			if typ := prop["type"]; len(typ) > 0 && typ[0] == '"' {
-				if err := json.Unmarshal(typ, &p.DeclaredType); err != nil {
-					return nil, mcpclient.ErrProtocolViolation
+			if p.DeclaredType == "" {
+				if rawType, ok := prop["type"].(string); ok {
+					p.DeclaredType = rawType
 				}
 			}
 		}
 		m.fact.Parameters = append(m.fact.Parameters, p)
 	}
 	return m, nil
+}
+
+// derefSchemaMap follows a bounded chain of document-local $ref pointers to a
+// schema object, returning false on cycles, external/unresolved refs, or budget exhaustion.
+func derefSchemaMap(doc, node map[string]any, remaining *int) (map[string]any, bool) {
+	active := make(map[string]bool)
+	cur := node
+	for depth := 0; depth < maxSchemaDepth; depth++ {
+		rawRef, hasRef := cur["$ref"]
+		if !hasRef {
+			return cur, true
+		}
+		ref, ok := rawRef.(string)
+		if !ok {
+			return nil, false
+		}
+		pointer, target, ok := resolveLocalRef(doc, ref)
+		if !ok || active[pointer] {
+			return nil, false
+		}
+		encoded, err := json.Marshal(target)
+		if err != nil {
+			return nil, false
+		}
+		*remaining -= len(encoded)
+		if *remaining < 0 {
+			return nil, false
+		}
+		next, ok := target.(map[string]any)
+		if !ok || next == nil {
+			return nil, false
+		}
+		active[pointer] = true
+		cur = next
+	}
+	_, hasRef := cur["$ref"]
+	return cur, !hasRef
 }
 
 type poisonKey struct{ field, ruleID, content string }
@@ -265,7 +332,7 @@ func (m *liveMetadata) drift(t model.ToolFact) []model.Finding {
 			m.unresolved[paramField(p.Name)] = true
 		}
 	}
-	if !t.ParametersIncomplete && !maps.Equal(staticNames, liveNames) {
+	if !t.ParametersIncomplete && !m.schemaOpaque && !maps.Equal(staticNames, liveNames) {
 		// JSON delimits names unambiguously, even for commas and control bytes.
 		sortedNames := slices.AppendSeq(make([]string, 0, len(liveNames)), maps.Keys(liveNames))
 		slices.Sort(sortedNames)

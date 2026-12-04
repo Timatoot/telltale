@@ -5,8 +5,8 @@
       "typescript"
     ],
     "files_scanned": 30,
-    "minimum_tools": 0,
-    "unresolved_registrations": 0,
+    "minimum_tools": 16,
+    "unresolved_registrations": 15,
     "findings": []
   },
   "applescript-mcp": {
@@ -16,7 +16,7 @@
     ],
     "files_scanned": 16,
     "minimum_tools": 0,
-    "unresolved_registrations": 0,
+    "unresolved_registrations": 1,
     "findings": []
   },
   "mcp-fetch": {

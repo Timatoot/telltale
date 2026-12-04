@@ -262,3 +262,22 @@ async function additionalReadSinks(args: { path: string }, callback: any) {
     // ok: fs-read
     fs.openSync(args.path, fs.constants.O_WRONLY | fs.constants.O_CREAT);
 }
+
+const { readFile: destructRead, open: destructOpen } = fs.promises;
+async function destructuredPromisesRead(args: { path: string }) {
+    // ruleid: fs-read
+    await destructRead(args.path, "utf8");
+    // ruleid: fs-read
+    await destructOpen(args.path, "r");
+    // ok: fs-read
+    await destructOpen(args.path, "w");
+}
+
+function traversalRootLiteral(args: { path: string }) {
+    const base = path.resolve("/workspace/..");
+    const resolved = path.resolve(base, args.path);
+    const rel = path.relative(base, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(resolved);
+}
