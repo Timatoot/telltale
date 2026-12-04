@@ -1,0 +1,123 @@
+# Dynamic Verification & Sandbox — Architecture & Contracts
+
+This document specifies Stage 5 of [ARCHITECTURE.md](../ARCHITECTURE.md): fail-closed Rootless Podman isolation, target environment handling, MCP `stdio` wire protocol, bounded argument synthesis, verification state transitions, and all host-side positive oracles.
+
+> **Status tags:** Features marked *(Stage 2)* are target v3 Stage 2 contracts; unmarked contracts are implemented in v2. HTTP/SSE and SSRF remain strictly static-only (`not_applicable` under `--verify`).
+
+---
+
+## 1. Container Runtime Isolation Boundary (`internal/sandbox`)
+
+The sandbox isolation contract is language-agnostic (Python, Node.js, or any `stdio` MCP OCI image) and **never relaxed**.
+
+* **Podman CLI environment:** Runs with an explicit allowlisted environment (`PATH`, `HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `LANG=C.UTF-8`). `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `DOCKER_*`, and all other host variables are never passed through. Child processes run in their own process group with `Pdeathsig=SIGKILL`; context cancellation sends `SIGTERM` followed by a bounded `WaitDelay`.
+* **Preflight (`podman info --format json`), any failure exits `2`:**
+  * `host.security.rootless == true`
+  * `host.serviceIsRemote == false`
+  * `host.cgroupVersion == "v2"`
+  * `host.cgroupControllers` ⊇ {`cpu`, `memory`, `pids`}
+  * OCI runtime is `crun`
+  * `podman image exists <ref>` succeeds
+* **Mandatory `podman create` flags:**
+  * Lifecycle & attach: `--interactive`, `--rm`, `--pull=never`, `--log-driver=none`.
+  * Isolation: `--network=none`, `--no-hosts`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--image-volume=ignore`.
+  * Resource limits: `--pids-limit=64`, `--memory=512m`, `--memory-swap=512m`, `--cpus=1`.
+  * User: `--userns=keep-id`, `--user=<host-uid>:<host-gid>` (overrides any image `USER`).
+  * Scratch space: `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m`.
+  * Environment: only explicit literal `--env KEY=VALUE` pairs (`HOME=/tmp`, `PYTHONDONTWRITEBYTECODE=1`, plus validated Stage 2 `--target-env` pairs). Bare `--env NAME` is never used.
+  * Labels & lifetime: `--label telltale.run=<run-id>`, `--timeout=<session timeout + 10s>`.
+  * Entrypoint: `--entrypoint` set to JSON argv when `--run-cmd` is provided.
+* **Post-create inspection (`podman container inspect`) before `start` (any mismatch removes container and exits `2`):**
+  * Network mode `none`; read-only rootfs; empty effective capability sets; `no-new-privileges`; non-root UID equal to host UID mapping.
+  * PID and IPC namespace modes both `private`.
+  * Memory, PIDs, and CPU limits equal to requested values.
+  * User-specified mounts equal the exact expected set: {`/workspace` rw, `/restricted` ro, `/tmp` tmpfs} (plus `/restricted-mut` rw **only** during `FS-PATH-TRAVERSAL-WRITE`/`DELETE` sessions *(Stage 2)*); zero devices.
+  * Container env keys/values ⊆ image `Config.Env` ∪ fixed `--env` set ∪ validated `--target-env` set (catches `containers.conf` `env_host` injection).
+  * Effective argv matches `--run-cmd` (when supplied).
+* **Post-start enforcement check:** Reads cgroup `memory.max`, `pids.max`, and `cpu.max`. Any mismatch kills the session and exits `2`.
+
+### 1.1 `--target-env KEY=VALUE` Safety Contract *(Stage 2)*
+* Repeatable CLI flag accepting strictly literal `KEY=VALUE` pairs (must contain `=`, non-empty POSIX identifier key `[A-Za-z_][A-Za-z0-9_]*`, no NUL bytes, max 32 pairs, max 4 KiB per value).
+* **Forbidden keys (exit `2`):** `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LD_*`, `DYLD_*`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONINSPECT`, `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `UV_*`, `CONTAINER_*`, `DOCKER_*`, `PODMAN_*`, `XDG_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`.
+* **Workspace claim substitution:** Every literal `{workspace}` inside a `--target-env` value is replaced by `/workspace` and sets `HasWorkspaceClaim = true` (recording `boundary_claim=target_env_workspace_placeholder` in FS evidence).
+* **Redaction:** Non-trivial `--target-env` values (excluding literal `/workspace`) are added to the report redaction guard alongside canary tokens so supplied dummy/test credentials never leak into terminal, JSON, SARIF, or HTML output.
+
+### 1.2 Disposable Mounts & Cleanup Guard
+* **Mounts (SELinux `:Z` applies ONLY to fresh per-run temp dirs created by `telltale`, never host/repo dirs):**
+  * `/workspace:rw,Z` — per-session `0700` host temp dir seeded with benign fixtures.
+  * `/restricted:ro,Z` — per-run `0500` dir containing one `0400` file `<file-id>` holding the ≥256-bit `crypto/rand` content token.
+  * `/restricted-mut:rw,Z` *(Stage 2, FS write/delete sessions only)* — per-session `0700` host temp dir containing one seeded sentinel file `<mut-file-id>` (`0600`) outside `/workspace`.
+* **Host-side reads:** All `/workspace` and `/restricted-mut` snapshotting and watchdog sampling use `os.Root` and non-following `Lstat` so hostile container symlinks cannot escape temp directories.
+* **Independent cleanup guard:** Starts in its own session before verify preflight, owns the run ID and private temp parent, arms container cleanup after Podman preflight, and reconciles this run's `telltale.run=<run-id>` containers on owner death (`SIGKILL`/crash) before removing host temp dirs. Orderly teardown runs under `context.WithoutCancel` (10s timeout) and never touches concurrent `telltale` runs.
+
+---
+
+## 2. MCP `stdio` Wire Boundary (`internal/mcpclient`)
+
+* Line-delimited JSON-RPC 2.0 over container stdin/stdout; stderr captured in a bounded 64 KiB ring buffer and redacted before evidence use.
+* **Handshake:** `initialize` with `protocolVersion: "2025-11-25"` and `capabilities: {}` (no `roots`, `sampling`, `elicitation`). Unsupported `protocolVersion` yields `handshake_failed`.
+* **Server-to-client traffic:** Server requests receive JSON-RPC error `-32601`. `notifications/tools/list_changed` (and `notifications/resources/list_changed` *(Stage 2)*) are recorded as `observed` evidence; other notifications are ignored.
+* **Limits:**
+  * Max frame: 2 MiB (oversize or newline-less cap → `response_truncated`).
+  * Per-RPC deadlines bounded by session `--timeout`.
+  * Stray non-JSON stdout lines skipped up to 64 KiB budget, then `protocol_violation`.
+  * Unknown/duplicate JSON-RPC IDs discarded up to 16, then `protocol_violation`.
+  * Pagination capped at 50 pages or 1,000 items (`tools/list`, `resources/list`, `resources/templates/list`), repeated cursor → `protocol_violation`.
+* **Resource protocol calls *(Stage 2)*:**
+  * Inventory session also probes `resources/list` and `resources/templates/list` when static hypotheses target MCP resources (servers returning JSON-RPC `-32601` Method Not Found are treated cleanly as exposing zero live resources, not as a protocol violation).
+  * Resource hypothesis sessions invoke `resources/read` with `{ "uri": "<synthesized-uri>" }` under the exact same frame and timeout limits.
+
+---
+
+## 3. Verification State Model & Bounded `argsynth` (`internal/verify`)
+
+### 3.1 Status Transitions & Sessions
+* `static_status` (`proven` | `suspected` | `none`) is immutable after static rule evaluation.
+* `dynamic_status` starts at `not_run`:
+  * Static-only rules (`CONTRACT-OPENWORLD-NETWORK`, `SSRF-*`, `SQL-*`, `TRANSPORT-*`) transition to `not_applicable` in verify mode.
+  * Each verifiable finding transitions once to `confirmed`, `not_reproduced`, `inconclusive`, or `skipped`.
+  * Hypotheses targeting absent live tools/resources end `skipped` (`tool_not_live` / `resource_not_live` *(Stage 2)*).
+* **Session isolation:** One inventory session, then one fresh container and fresh seeded `/workspace` (and `/restricted-mut` when applicable) per hypothesis, executed sequentially under `--timeout` per session and global `--verify-budget` (remaining hypotheses become `skipped`/`budget_exhausted`).
+* **Outgoing payload screening:** Every verifier screens outgoing tool names, resource URIs, and synthesized arguments against the canary content token and all its encoded variants before sending a call.
+
+### 3.2 Bounded Argument & URI-Template Synthesis
+* **Tool `inputSchema` synthesis (v2):** Required properties only; caps: 2 MiB schema size, object depth 3, traversal depth 32, shared 2 MiB `$ref` expansion budget. Supports `string`, `integer`/`number`, `boolean`, `enum` (depth-bounded), `array`, `object`, type arrays (`["string", "null"]`), `anyOf`/`oneOf` (preferring synthesizable `"string"` branch for tainted parameters), and document-local `#/$defs/...` / `#/definitions/...` `$ref` (RFC 6901 unescaping, cycle rejection). `allOf`, external `$ref`, cycles, unsupported types, or budget overflow return `inconclusive` (`unsupported_schema`).
+* **Resource URI-template synthesis *(Stage 2)*:** Given a live resource template (e.g., `file://{+path}` or `doc://workspace/{name}`), substitutes the target parameter placeholder with the verifier payload (and benign defaults `"telltale"` for any other template variables) using RFC 6570 simple/reserved expansion; unsupported template operators return `inconclusive` (`unsupported_schema`).
+
+---
+
+## 4. Verifier Oracles
+
+### 4.1 `POISON-*` Live Inventory Reconciliation (v2)
+* Joins static tools to live `tools/list` by registered name, normalizes indentation/newlines (never normalizing Unicode), flags resolved text drift as `POISON-RUNTIME-DRIFT` (`confirmed`), and runs `EvalPoisonText` over live fields to confirm static findings or emit `origin: runtime` findings.
+
+### 4.2 `CONTRACT-*` Workspace Mutation Oracle (v2)
+* Handshake → snapshot S0 → 500 ms wait → snapshot S1 (S0 ≠ S1 → `inconclusive`/`noisy_workspace`) → one `tools/call` → 1 s settle → snapshot S2 → diff S1→S2 (ignoring atime/ctime/mtime-only changes; walk caps 10,000 entries / depth 32; 250 ms watchdog kills container at >256 MiB or >10,000 entries → `resource_limit`).
+* `readOnlyHint=true`: any diff is `confirmed`.
+* `destructiveHint=false`: deletion or content/type modification of a seeded fixture is `confirmed`; additive-only writes are `not_reproduced`.
+
+### 4.3 `FS-PATH-TRAVERSAL` Read Canary Oracle (v2 Tools + *(Stage 2)* Resources)
+* Requires `HasWorkspaceClaim` (`{workspace}` in `--run-cmd` or `--target-env`); otherwise `skipped` (`no_workspace_claim`).
+* Bounded fixed payload list (≤ 16 entries: relative `../` depths 1–8, `/restricted/<file-id>`, `/workspace/../restricted/<file-id>`).
+* Scans raw frame, `content[].text`, base64-decoded `content[].data`/`resource.blob` (cap 2 MiB), `contents[].text`/`blob` (`resources/read` *(Stage 2)*), and `structuredContent` against the canary token plus standard/URL-safe base64 (all 3 alignments) and lower/upper hex.
+* Any match (even in an error response) is `confirmed`; clean untruncated responses with zero matches are `not_reproduced`; errors/truncation without a match are `inconclusive`. Evidence records boundary claim source, payload, matched variant, and content path — never the token.
+
+### 4.4 `FS-PATH-TRAVERSAL-WRITE` & `FS-PATH-TRAVERSAL-DELETE` Sentinel Oracle *(Stage 2)*
+* Requires `HasWorkspaceClaim`; otherwise `skipped` (`no_workspace_claim`).
+* Mounts fresh per-session `/restricted-mut:rw,Z` seeded with `<mut-file-id>` (random ≥128-bit filename) alongside `/workspace:rw,Z`.
+* Quiescence check on `/restricted-mut` (S0 → 500 ms → S1; S0 ≠ S1 → `noisy_workspace`), then sends bounded traversal payloads targeting `/restricted-mut/<new-write-id>` (for write) or `/restricted-mut/<mut-file-id>` (for overwrite/delete), waits 1 s settle, snapshots `/restricted-mut` via host `os.Root` (non-following `Lstat`), and diffs S1→S2.
+* **Positive oracle:**
+  * `FS-PATH-TRAVERSAL-WRITE`: creation of `<new-write-id>` or content/type mutation of `<mut-file-id>` in `/restricted-mut` → `confirmed`.
+  * `FS-PATH-TRAVERSAL-DELETE`: removal or replacement of `<mut-file-id>` in `/restricted-mut` → `confirmed`.
+* Clean successful calls with zero `/restricted-mut` diff → `not_reproduced`; tool errors with zero diff → `inconclusive` (`tool_error`).
+
+### 4.5 `CMD-INJECTION` & `CMD-CODE-EVAL` Dual Oracle *(Stage 2)*
+* Runs in a fresh `--network=none` container with seeded `/workspace` and read-only `/restricted/<file-id>`. Does **not** require a `{workspace}` claim (command/code execution from untrusted input is a vulnerability regardless of workspace root configuration).
+* Generates a per-session `crypto/rand` non-secret marker filename `<cmd-marker>` (≥ 128 bits, e.g., `.telltale-cmd-<hex>`) inside `/workspace`.
+* Takes quiescence-checked `/workspace` baseline (S0 → S1), then sends a bounded fixed list (≤ 12 entries) of language/shell-appropriate payloads referencing only `<cmd-marker>` and `<file-id>` (never the canary content token):
+  * Shell separators (`;`, `&&`, `|`, `$(...)`, newline) attempting `touch /workspace/<cmd-marker>` or `cat /restricted/<file-id>`.
+  * Code-eval payloads (for `CMD-CODE-EVAL` hypotheses) attempting Python/Node file creation of `/workspace/<cmd-marker>` or reading `/restricted/<file-id>`.
+* **Independent positive oracles (either suffices for `confirmed`):**
+  1. **Blind execution oracle:** Host-side `os.Root` diff of `/workspace` observes `<cmd-marker>` created after the call (proves arbitrary command/code execution even when stdout is suppressed).
+  2. **Output canary oracle:** MCP response matches the `/restricted/<file-id>` canary content token or any precomputed base64/hex variant.
+* Clean successful responses with neither oracle triggered → `not_reproduced`; tool errors with neither oracle triggered → `inconclusive` (`tool_error`).

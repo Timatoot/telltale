@@ -1,0 +1,122 @@
+# Data Contracts, CLI Surface & Reporting — Architecture & Contracts
+
+This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.1` implemented → `1.2` Stage 1 target), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
+
+> **Status tags:** Features marked *(Stage 1)* or *(Stage 2)* are target v3 contracts; unmarked contracts are implemented in v2.
+
+---
+
+## 1. Canonical `ScanReport` JSON Contract (`1.1` → `1.2`)
+
+Schema `1.2` *(Stage 1)* is a strictly additive evolution of `1.1` (`1.0` → `1.1` → `1.2`). All paths are repo-relative POSIX paths. No absolute host paths, usernames, hostnames, or timestamps appear in Canonical JSON. Every array is deterministically sorted: `target.languages` lexicographically; `inventory` by `tool_id`; `resources` by `resource_id`; `transports` by `transport_id`; `findings` by severity (desc), then `id`, then `fingerprint`; coverage records by path, then line.
+
+Top-level object fields:
+
+* **`schema_version`** (`string`): `"1.1"` (v2) → `"1.2"` *(Stage 1)*.
+* **`tool`** (`object`): `name` (`"telltale"`), `version`, `opengrep_version`, `runtime_backend` (`"none"` | `"podman"`), `runtime_version` (nullable string), `interfile_enabled` (`bool`, *(Stage 1)*).
+* **`target`** (`object`): `repo_name`, `mode` (`"static"` | `"verify"`), `languages` (sorted subset of `"javascript"`, `"python"`, `"typescript"`), `image` (nullable: `ref`, `image_id`).
+* **`coverage`** (`object`):
+  * `files_scanned` (`int`)
+  * `files_skipped` (`path`, `reason` ∈ `symlink` | `non_regular` | `size_cap` | `count_cap` | `total_cap` | `engine_skipped`)
+  * `parse_errors` (`path`, `engine`, `reason`; empty `path` for scan-wide Opengrep/MCP diagnostics)
+  * `tools_discovered` (`int`), `resources_discovered` (`int`, *(Stage 1)*), `transports_discovered` (`int`, *(Stage 1)*)
+  * `unresolved_registrations` (`path`, `line`, `reason`), `unresolved_descriptions` (`tool_id`, `field`)
+  * `static_only_tools`, `runtime_only_tools`, `ambiguous_joins` (verify mode only)
+  * `analysis_limits`: `cross_file_helper_calls` (`tool_id`, `callee_module`; informational, does not affect `coverage_complete`).
+* **`inventory`** (`array` of `ToolFact`):
+  * `tool_id`, `name`, `source_location` (resolved handler span; null for runtime-only tools)
+  * `declared_description`, `description_resolved`, `live_description` (verify mode)
+  * `parameters` (`name`, `declared_type`, `description`, `description_resolved`)
+  * `annotations` (`read_only_hint`, `destructive_hint`, `open_world_hint`, tri-state `true` | `false` | `null`)
+  * `inferred_sinks` (`rule_id`, `category`, `span`, `normalized_callee`) — retained even when zero findings fire, enabling unannotated-sink reconnaissance in `telltale-sweep`.
+* **`resources`** (`array` of `ResourceFact`, *(Stage 1)*):
+  * `resource_id`, `name`, `uri_template`, `source_location`, `parameters` (URI template variable names), `inferred_sinks`.
+* **`transports`** (`array` of `TransportFact`, *(Stage 1)*):
+  * `transport_id`, `kind` (`"stdio"` | `"streamable_http"` | `"sse"`), `location`, `bind_host` (nullable), `auth_detected` (`bool`), `dns_rebinding_protected` (`bool`), `wildcard_cors` (`bool`).
+* **`findings`** (`array` of `Finding`):
+  * `id`: one of the 18 frozen finding IDs in [SPEC §3](../SPEC.md#frozen-finding-ids-for-schema-1x).
+  * `fingerprint` (§4 below)
+  * `origin` (`"static"` | `"runtime"`)
+  * `family` (`"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` *(Stage 1)* | `"ssrf"` *(Stage 1)* | `"sql_injection"` *(Stage 1)* | `"transport_security"` *(Stage 1)*)
+  * `title`, `summary`, `remediation`
+  * `severity` (`"critical"` | `"high"` | `"medium"` | `"low"` | `"info"`)
+  * `confidence` (`"high"` | `"medium"` | `"low"`)
+  * `static_status` (`"proven"` | `"suspected"` | `"none"`)
+  * `dynamic_status` (`"not_run"` | `"confirmed"` | `"not_reproduced"` | `"inconclusive"` | `"skipped"` | `"not_applicable"`)
+  * `dynamic_reason` (nullable enum: `no_workspace_claim`, `server_crash`, `handshake_failed`, `protocol_violation`, `timeout`, `resource_limit`, `unsupported_schema`, `tool_error`, `response_truncated`, `ambiguous_join`, `noisy_workspace`, `budget_exhausted`, `tool_not_live`, `resource_not_live` *(Stage 2)*, `description_unresolved`)
+  * `gating` (`bool`)
+  * `tool_id` (or `resource_id` / `transport_id` via `surface_id` *(Stage 1)*; `tool_id` remains populated for tool findings for full `1.1` compatibility)
+  * `location` (one-based lines, byte columns, exclusive end; null for runtime findings)
+  * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` *(Stage 1)* | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"`; `detail`, `redacted_excerpt`)
+  * `mappings`: `cwe` (`[]string`)
+* **`summary`**: `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete`, `policy_passed`, `analysis_exit_code` (`0` | `1` | `3`; never `2`).
+
+Empty arrays encode as `[]` and empty maps as `{}`. Static reports omit the three verify-only coverage arrays.
+
+---
+
+## 2. CLI Surface Contracts
+
+### 2.1 `telltale audit` (`cmd/telltale`)
+Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or follow `<repo-path>`. Artifact destinations must be distinct after resolving parent symlinks.
+
+* **Scope & analysis flags:**
+  * `--lang <all|csv>` (default `all`: `python`/`py`, `typescript`/`ts`, `javascript`/`js`)
+  * `--include-build`: walk `dist`, `build`, `out` even when sibling source exists
+  * `--interfile` *(Stage 1)*: opt into Opengrep `--enable-interfile` (validated in preflight; fails with exit `2` if unsupported)
+* **Output flags:** `--json <path>`, `--sarif <path>`, `--html <path>`, `--no-color`
+* **Policy flags:** `--fail-on <critical|high|medium|low>` (default `high`), `--verified-only`, `--strict`
+* **Verification flags:**
+  * `--verify` (requires `--image`)
+  * `--image <local-oci-ref>`
+  * `--run-cmd <command>` (shell-free tokenizer below; `{workspace}` claims FS boundary)
+  * `--target-env <KEY=VALUE>` *(Stage 2, repeatable)*: literal container env pair; rejects bare keys and blocked loader/runtime/proxy keys; `{workspace}` in value claims FS boundary
+  * `--timeout <duration>` (default `30s`, positive Go duration)
+  * `--verify-budget <duration>` (default `10m`, positive Go duration)
+
+**`--run-cmd` shell-free tokenization:**
+* Split on unquoted ASCII whitespace; `'...'` is literal; inside `"..."`, only `\"` and `\\` escape; outside quotes, `\` escapes the next rune.
+* Zero variable, glob, tilde, or command expansion.
+* Exit `2` on unquoted shell metacharacters (`` | & ; < > ( ) $ ` ``), unterminated quotes, NUL bytes, or empty argv.
+* Replaces every literal `{workspace}` with `/workspace` and asserts effective argv in post-create container inspection.
+
+### 2.2 Batch Hunting CLI (`cmd/telltale-sweep`, *(Stage 1)*)
+A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
+
+* **Command:** `telltale-sweep <targets-dir-or-manifest> [flags]`
+  * Accepts either a directory whose immediate subdirectories are local repository checkouts, or a newline-delimited / JSON manifest file listing local repository paths.
+  * Strictly offline: never invokes `git`, never accesses the network, never executes target code, never runs containers.
+* **Flags:**
+  * `--workers <n>` (default `min(runtime.NumCPU(), 4)`, bounded `[1, 32]`)
+  * `--per-repo-timeout <duration>` (default `2m`)
+  * `--lang <all|csv>`, `--include-build`, `--interfile`, `--fail-on`, `--no-color`
+  * `--json <path>`: writes deterministic aggregated triage JSON
+  * `--out-dir <dir>`: optionally writes per-repo `ScanReport` JSON files atomically inside `<dir>`
+* **Aggregated Triage Output:**
+  * Ranked summary of repositories ordered by: (1) count/severity of findings, (2) count of high-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on zero-finding repos, (3) coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, fatal/timeout errors).
+  * One failing or timed-out target repo is recorded as a per-repo error entry in the sweep summary without aborting remaining repos.
+
+---
+
+## 3. Identity & Fingerprints (`internal/model`)
+
+* **Tool IDs (v1/v2 preserved):** `<lang>:<repo-relative path>:<registered name>` (`py:`, `ts:`, `js:`), `#<n>` (n ≥ 2) for duplicate names in the same file ordered by byte offset, `?<n>` for unresolved names, `live:<name>` for runtime-only tools.
+* **Resource IDs *(Stage 1)*:** `res:<lang>:<repo-relative path>:<uri-template-or-name>` (`#<n>` for duplicates, `?<n>` for unresolved, `live-res:<uri>` for runtime-only).
+* **Transport IDs *(Stage 1)*:** `transport:<lang>:<repo-relative path>:<kind>#<n>`.
+* **Fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface name \x00 anchor` (NUL-separated). Never includes line or column numbers; existing v1/v2 Python and TS/JS fingerprints are preserved verbatim.
+  * `POISON` static: declaration path; anchor = field path + matched content.
+  * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text).
+  * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
+  * `FS-*` (read, write, delete), `CMD-*`, `SSRF-*`, `SQL-*`: sink file path; anchor = tainted parameter name + normalized callee + ordinal. (When attributed via a Stage 1 call chain, `surface name` is the MCP tool/resource name and `path` is the sink file path, keeping fingerprints stable across edits in intermediate helper lines.)
+  * `TRANSPORT-*`: transport declaration file path; anchor = transport kind + normalized rule trigger (e.g., `bind=0.0.0.0`, `cors=*`, `missing_host_origin_check`) + ordinal.
+* **SARIF:** Emitted as `partialFingerprints["telltale/v1"]`.
+
+---
+
+## 4. Reporting, Sanitization & Atomic Publication (`internal/report`, `cmd/telltale`)
+
+* **Formats:** Terminal summary, Canonical JSON (`1.1` → `1.2`), SARIF `2.1.0` (UTF-8 byte columns converted to Unicode code-point columns using the snapshot; `message.text` only — never `message.markdown`), and Standalone HTML (`html/template`, zero external assets, zero JavaScript, never casting untrusted strings to `template.HTML`).
+* **Sanitization & redaction:**
+  * Control, bidi, and zero-width codepoints rendered as visible `<U+XXXX>` escapes across terminal, HTML, and SARIF; raw ANSI from target data never emitted.
+  * High-entropy secrets, canary content tokens (and all base64/hex variants), and Stage 2 `--target-env` values are scrubbed/guarded before any output is emitted; if a canary ever survives into rendered bytes, reporting aborts fatally (exit `2`).
+* **Atomic publication & rollback:** Every output file is staged to a temp file in its destination directory (under directory `flock`), existing files are backed up via hardlink, all targets are renamed into place, and terminal output is written. Any error or `SIGINT`/`SIGTERM` (including `EPIPE` on closed stdout) rolls back published files and restores backups so fatal runs leave zero partial artifacts.

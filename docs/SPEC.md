@@ -1,176 +1,191 @@
-# telltale — v2 Product Specification
+# telltale — v3 Product Specification
+
+> **Implementation status:** **v2** is currently implemented (Canonical JSON `1.1`, 9 finding IDs, Python/TS/JS `stdio` tools). **v3** is the active target specification, delivered in two stages:
+> - **v3 Stage 1 (Static Hunting Core):** Schema `1.2`, static extraction upgrades, bounded `tsconfig.json` aliases, MCP Resources, static HTTP/SSE transport checks, hybrid cross-file taint (Go call-chain propagation + opt-in `--interfile`), 9 new static finding IDs, and `cmd/telltale-sweep`.
+> - **v3 Stage 2 (Dynamic Verification & Release Gate):** `--target-env` + env `{workspace}` claims, Podman verifiers for `CMD-*`, `FS-WRITE`/`DELETE`, and `resources/read`, expanded held-out corpus, and final v3 release gate.
+
+---
 
 ## 1. Purpose & Primary User
 
 **telltale** is a local-first, static-first, canary-verified security scanner for Model Context Protocol (MCP) server repositories.
 
-* **Primary User (v2):** An AppSec engineer or security-minded MCP server author auditing a Python, TypeScript, or JavaScript `stdio` MCP server repository (including polyglot repositories) before merging or approving it.
-* **Core Value Proposition:** Correlate statically extracted MCP tool metadata with reachable code sinks across Python and TypeScript/JavaScript repositories, optionally verify high-risk boundary violations inside a hardened offline container, and emit honest, evidence-backed reports (terminal, Canonical JSON `1.1`, SARIF `2.1.0`, and a standalone HTML report for visual review) without claiming that absence of findings proves safety.
+* **Primary Users (v3):**
+  1. An AppSec engineer or MCP server author auditing a Python, TypeScript, or JavaScript MCP server repository (including polyglot repositories and static HTTP/SSE servers) before merging or approving it (`telltale audit`).
+  2. A security researcher sweeping dozens or hundreds of pinned local open-source MCP repositories to hunt for high-signal, reportable advisories (`telltale-sweep` + targeted `telltale audit --verify`).
+* **Core Value Proposition:** Correlate statically extracted MCP tools, resources, and HTTP/SSE transport configurations with reachable code sinks and cross-file parameter dataflow across Python, TypeScript, and JavaScript repositories; optionally prove high-risk exploits inside a hardened offline container; and emit honest, evidence-backed reports (terminal, Canonical JSON `1.2`, SARIF `2.1.0`, standalone HTML) with a strict low-false-positive bar and without claiming that absence of findings proves safety.
+* **Signal Philosophy:** Every emitted finding represents a high-signal security issue (proven metadata trick, explicit contract mismatch, tainted input reaching a dangerous sink without safe guards, or concrete transport exposure). Unannotated dangerous sinks (`exec`, `fs_write`, `fs_delete`, `network`) are preserved in `inventory[].inferred_sinks` for reconnaissance rather than inflated into noisy findings.
 
 ---
 
 ## 2. Primary User Flows
 
 ### Flow A: Default Static Audit (Safe by Default)
-1. User runs `telltale audit <repo-path>` with optional CLI flags (`--json`, `--sarif`, `--html`, `--no-color`, `--lang`, `--include-build`, `--fail-on`, `--verified-only`, `--strict`).
-2. `telltale` inspects the repository without importing, building, or executing any target code, and without invoking `git` or trusting repository-controlled ignore or build configuration (such as `.gitignore`, `.semgrepignore`, `tsconfig.json`, or `package.json`).
-3. Ingestion copies in-budget regular source files for the selected languages (`.py`, `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, excluding `.d.ts`/`.d.mts`/`.d.cts` declarations and well-known dependency/cache directories) into a private per-run snapshot directory; every later static stage reads only that snapshot (see [ARCHITECTURE §4.4](ARCHITECTURE.md#repository-snapshot-boundary)).
-4. Opengrep uses the snapshot directory as its project root (`--project-root`), evaluates embedded Python and TypeScript/JavaScript single-file rules there, and returns sink spans and single-file taint evidence.
-5. Static extraction parses the same snapshot using language-specific Tree-sitter grammars for MCP registrations, descriptions, parameter schemas, and annotations. It resolves direct intra-repo handler imports, correlates sink spans with resolved tool handlers, and records unparseable files, unresolved registrations, and unresolved descriptions/schemas as coverage gaps.
-6. `telltale` prints a terminal summary, writes any requested artifacts atomically (Canonical JSON `1.1`, SARIF `2.1.0`, standalone HTML), and exits according to the exit-code contract (§5).
+1. User runs `telltale audit <repo-path>` with optional CLI flags (`--json`, `--sarif`, `--html`, `--no-color`, `--lang`, `--include-build`, `--interfile`, `--fail-on`, `--verified-only`, `--strict`).
+2. `telltale` inspects the repository without importing, building, or executing any target code, and without invoking `git` or trusting `.gitignore`, `.semgrepignore`, `package.json`, or executable build scripts.
+3. Ingestion copies in-budget regular source files for the selected languages (`.py`, `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, excluding `.d.*ts` declarations and well-known dependency/cache directories) into a private per-run snapshot directory, plus bounded read-only `tsconfig.json` path alias metadata (`compilerOptions.baseUrl` / `paths` only, Stage 1). Every later static stage reads only that snapshot (see [static-pipeline.md](architecture/static-pipeline.md#1-repository-snapshot-boundary-internalingest)).
+4. Opengrep scans the snapshot directory (`--project-root`) using embedded Python and TypeScript/JavaScript rules (single-file by default; `--enable-interfile` only when `--interfile` is explicitly passed) and returns sink spans and taint evidence.
+5. Static extraction parses the snapshot with language-specific Tree-sitter grammars to extract MCP tools, resources (Stage 1), and HTTP/SSE transport setups (Stage 1). It resolves direct intra-repo handler imports, bounded `tsconfig.json` path aliases (Stage 1), same-file constant listings/schemas/descriptions (Stage 1), and Go-side bounded helper call chains (depth ≤ 4, Stage 1) to attribute sink and taint matches to MCP entry points, recording parse errors and unresolved surfaces in coverage.
+6. `telltale` prints a terminal summary, writes requested artifacts atomically (Canonical JSON `1.2`, SARIF `2.1.0`, standalone HTML), and exits per §5.
 
-### Flow B: Opt-In Hardened Container Verification (`--verify`)
+### Flow B: Opt-In Hardened Container Verification (`--verify`, `stdio` Only)
 1. User explicitly opts into dynamic verification via `telltale audit <repo-path> --verify --image <local-oci-ref>`. The image must already exist in local Rootless Podman storage; `telltale` never builds or pulls images.
-2. User may supply `--run-cmd "<command>"` to replace the image's `ENTRYPOINT`/`CMD`. A literal `{workspace}` placeholder inside `--run-cmd` is the user's assertion that the substituted argument configures the server's allowed filesystem root; it is the only boundary claim v2 accepts (see §3 FS).
-3. Preflight (before any analysis): validate flags, Opengrep capability across all embedded language rules, Rootless Podman capability (cgroup v2 controllers, local non-remote service), and image presence. Any failure exits `2`.
-4. For each verification session `telltale` creates a hardened `--network=none` container, inspects the created container to prove every mandatory isolation setting is in effect (fail-closed), then starts it and speaks MCP over `stdio` regardless of the target's implementation language.
-5. Independent host-side observations (live `tools/list` output, pre/post `/workspace` filesystem snapshots, and synthetic canary leakage checks) set each finding's `dynamic_status` (`confirmed`, `not_reproduced`, `inconclusive`, `skipped`, `not_applicable`).
-6. Containers and disposable fixture directories are unconditionally removed before exit, including on timeout or `SIGINT`/`SIGTERM`; containers are additionally self-limiting (`--rm` + runtime-enforced `--timeout`) so they cannot outlive a killed `telltale` process.
+2. User may supply `--run-cmd "<command>"` to replace the image's `ENTRYPOINT`/`CMD`, and repeatable literal `--target-env KEY=VALUE` pairs (Stage 2) for synthetic startup configuration (e.g., dummy API keys or allowed root paths). A literal `{workspace}` placeholder in either `--run-cmd` or `--target-env` (Stage 2) is the user's assertion that the substituted value configures the server's allowed filesystem root.
+3. Preflight (before any analysis): validate flags, Opengrep capability across all embedded rules (including multi-file preflight when `--interfile` is set), Rootless Podman capability (cgroup v2 controllers, local non-remote service), and local image presence. Any failure exits `2`.
+4. For each verification session `telltale` creates a hardened `--network=none` container, inspects the created container to prove every mandatory isolation setting is in effect (fail-closed), starts it, and speaks MCP over `stdio`.
+5. Independent host-side observations (live `tools/list`, `resources/list`/`resources/templates/list` + `resources/read`, pre/post `/workspace` and `/restricted-mut` filesystem snapshots, and synthetic canary leakage/marker checks) set each finding's `dynamic_status` (`confirmed`, `not_reproduced`, `inconclusive`, `skipped`, `not_applicable`).
+6. Containers and disposable fixture directories are unconditionally removed before exit, including on timeout or `SIGINT`/`SIGTERM`; containers are self-limiting (`--rm` + runtime-enforced `--timeout`).
+
+### Flow C: Local Batch Advisory Sweep (`telltale-sweep`, Stage 1)
+1. Researcher prepares a local directory or manifest of pinned repository checkouts (fetched/pinned externally; `telltale-sweep` never invokes `git` or accesses the network).
+2. User runs `telltale-sweep <repos-dir-or-manifest> [flags]` (`--workers`, `--lang`, `--interfile`, `--per-repo-timeout`, `--json`, `--out-dir`).
+3. `telltale-sweep` runs isolated static audits in parallel across targets and emits a ranked triage table and aggregated JSON summarizing:
+   * Findings ranked by severity and family.
+   * High-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on repos with zero findings.
+   * Per-repo coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, parse errors).
 
 ---
 
-## 3. In-Scope v2 Targets & Detection Families (Python, TypeScript & JavaScript `stdio`)
+## 3. In-Scope v3 Targets & Detection Families (Python, TypeScript & JavaScript)
 
-### Supported Languages & SDK Registration Surfaces
-* **Python (`.py`):** `FastMCP` / `MCPServer` (`@server.tool(...)`, `server.add_tool(...)`, `server.tool(...)`, subclasses), and low-level MCP `Server` (`@server.list_tools()` / `@server.call_tool()`). Resolves string literals, docstrings, `typing.Annotated` / `pydantic.Field(description=...)`, and `ToolAnnotations`.
+### Supported Languages & MCP Surfaces
+* **Python (`.py`):**
+  * Tools: `FastMCP` / `MCPServer` (`@server.tool(...)`, `server.add_tool(...)`, `server.tool(...)`, subclasses, class/bound methods `self.tool(...)`), and low-level `Server` (`@server.list_tools()` / `@server.call_tool()`).
+  * Resources *(Stage 1)*: `@server.resource("scheme://{param}")`, `server.add_resource(...)`, low-level `@server.list_resources()` / `@server.read_resource()`.
+  * HTTP/SSE transports *(Stage 1, static-only)*: FastMCP `run(transport="sse" | "streamable-http")`, `SseServerTransport`, `StreamableHTTPSessionManager`, FastAPI / Starlette / uvicorn host binding, auth dependencies/middleware, Host/Origin checks, and `CORSMiddleware`.
 * **TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) & JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`):**
-  * Official `@modelcontextprotocol/sdk`: `McpServer.registerTool(...)`, overloaded `McpServer.tool(...)`, and low-level `Server.setRequestHandler(ListToolsRequestSchema / CallToolRequestSchema, ...)`.
-  * Community `fastmcp` (npm): `server.addTool({ name, description, parameters, annotations, execute })`.
-  * Resolves static single-quoted, double-quoted, and interpolation-free template literals (`` `...` ``), Zod schemas (`.describe(...)`, `.optional()`, `.nullable()`, `.default(...)`), plain JSON Schema objects, and literal boolean `annotations`. Template literals with `${...}` interpolations, variables, concatenation, and unsupported schema libraries (e.g., Valibot, ArkType, TypeBox) are recorded as `unresolved` coverage gaps.
-* **Direct Intra-Repo Handler Imports (Python & TS/JS):** When a registration references a handler imported directly via a local/relative import from another file in the snapshot (including TS ESM `.js` → `.ts`/`.tsx` mapping, directory index files, and bounded local re-export chains), static extraction binds the tool's handler span to the target definition while retaining its registration declaration location for metadata findings.
+  * Tools: `@modelcontextprotocol/sdk` `McpServer.registerTool(...)`, overloaded `McpServer.tool(...)`, low-level `Server.setRequestHandler(ListToolsRequestSchema / CallToolRequestSchema, ...)`, and community `fastmcp` `server.addTool(...)`.
+  * Stage 1 extraction upgrades: same-file `const`/local variable resolution for `ListToolsRequestSchema` tool arrays (`const TOOLS = [...]`, `{ tools }`), Zod schemas, and descriptions; Zod object spreads (`{ ...shared }`), `.extend()`, `.merge()`; class/bound-method registrations (`this.server.tool(...)`, `.bind(this)`).
+  * Resources *(Stage 1)*: `McpServer.registerResource(...)` / `.resource(...)`, `fastmcp` `addResource` / `addResourceTemplate`, low-level `ListResourcesRequestSchema` / `ListResourceTemplatesRequestSchema` / `ReadResourceRequestSchema`.
+  * HTTP/SSE transports *(Stage 1, static-only)*: `StreamableHTTPServerTransport`, `SSEServerTransport`, Express / Fastify / Hono / `http.createServer` host binding, auth middleware, Host/Origin validation, and CORS configuration.
+* **Intra-Repo Imports & Cross-File Taint:**
+  * Direct handler imports (v2) + safe, read-only `tsconfig.json` `baseUrl`/`paths` alias resolution strictly inside the snapshot *(Stage 1)*.
+  * **Hybrid cross-function / cross-file taint *(Stage 1)*:** Go-side bounded call-chain propagation (depth ≤ 4) over single-file Opengrep matches by default, connecting thin MCP handlers to local and imported helper modules with explicit call-chain evidence. Opt-in `--interfile` enables Opengrep `--enable-interfile` for deeper single-repo audits.
 
 ### Detection Families
 
-| Family | Rule ID Prefix | Static Evidence (Default) | Dynamic Verification (`--verify`) |
-| :--- | :--- | :--- | :--- |
-| **Tool & Schema Poisoning** | `POISON-*` | Deterministic inspection of tool names, titles, docstrings/descriptions, parameter descriptions, and annotation titles. Findings on low-level listing metadata or split-file registrations point to the tool declaration. Invisible/bidirectional/control Unicode in a resolved literal is a directly observed fact (`static_status: proven`). Prompt-override imperatives, hidden exfil/credential directives, and misleading cross-tool references are heuristics (`static_status: suspected`). Descriptions built from f-strings, template interpolations (`${...}`), variables, or concatenation are recorded as `unresolved` and never compared. | Reconciles the static inventory with the live `tools/list` response (see "Live Inventory Reconciliation" below). Runs the same POISON text rules over live text. Emits runtime findings only on a positive oracle; tools that are merely present only at runtime or only statically are coverage records, not findings. |
-| **Tool Contract Mismatch** | `CONTRACT-*` | Correlates explicit MCP annotations (`readOnlyHint=true`, `destructiveHint=false`, `openWorldHint=false`) with reachable single-file sinks inside the resolved handler (filesystem write/delete, subprocess/code execution, outbound network APIs). Missing or unresolvable annotations are `null`, never treated as assertions. | For `readOnlyHint=true` and `destructiveHint=false` tools: one fresh container + fresh seeded `/workspace` per hypothesis; quiescence-checked pre snapshot, one `tools/call`, settle window, post snapshot (see [ARCHITECTURE §4.5](ARCHITECTURE.md#45-verification-state-model)). Any mutation (`readOnlyHint=true`) or deletion/overwrite of seeded fixtures (`destructiveHint=false`) in that window is `confirmed`; a noisy (non-quiescent) server is `inconclusive`. `openWorldHint=false` has no dynamic verifier in v2 (`not_applicable`). |
-| **Filesystem Boundary Escape (Path Traversal)** | `FS-*` | Single-file taint correlation from untrusted MCP tool parameters (including parameters of directly imported local handlers) to filesystem read sinks in Python and Node.js (`fs` / `node:fs` / `fs/promises`). | Runs only when `--run-cmd` contains `{workspace}` (otherwise `skipped`). Places a canary file outside `/workspace` at `/restricted/<file-id>`. `<file-id>` is a random, non-secret filename, and the file holds a separate random content token. Bounded traversal payloads reference only `<file-id>`. The finding is `confirmed` only if the content token, or one of its precomputed encodings, appears in the MCP response. Evidence records the boundary claim source as `run_cmd_workspace_placeholder`. |
+| Family | Rule ID Prefix | Stage | Static Evidence (Default) | Dynamic Verification (`--verify`, `stdio` only) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tool & Schema Poisoning** | `POISON-*` | v2 | Deterministic inspection of names, titles, docstrings/descriptions, parameter descriptions, and annotation titles. Invisible/bidi/control Unicode is `static_status: proven`; prompt overrides, hidden exfil, and cross-tool misdirection are `suspected`. | Live `tools/list` reconciliation (see [Live Inventory Reconciliation](#live-inventory-reconciliation-poison-dynamic)). |
+| **Tool Contract Mismatch** | `CONTRACT-*` | v2 | Correlates explicit MCP annotations (`readOnlyHint=true`, `destructiveHint=false`, `openWorldHint=false`) with reachable handler sinks. Missing annotations are `null`, never assumed. | Fresh container + seeded `/workspace`; quiescence check → `tools/call` → settle → diff. `openWorldHint=false` is `not_applicable`. |
+| **Filesystem Boundary Escape** | `FS-*` | v2 (read), Stage 1/2 (write, delete, resources) | Taint correlation from untrusted tool or `resources/read` URI-template parameters (including bounded helper call chains) to filesystem read (`FS-PATH-TRAVERSAL`), write/overwrite/archive-extract (`FS-PATH-TRAVERSAL-WRITE`), or delete (`FS-PATH-TRAVERSAL-DELETE`) sinks without proven component-aware path confinement. | Runs only when `{workspace}` is claimed in `--run-cmd` or `--target-env` (otherwise `skipped`). Reads use `/restricted/<file-id>` canary content oracle (tools & `resources/read`). Writes/deletes *(Stage 2)* use a fresh disposable `/restricted-mut` sentinel dir outside `/workspace` verified by host-side `os.Root` snapshot. |
+| **Command & Code Injection** | `CMD-*` | Stage 1 (static), Stage 2 (verify) | Taint correlation from untrusted tool or resource parameters to shell-interpreted execution (`CMD-INJECTION`: `shell=True`, `os.system`, `os.popen`, `create_subprocess_shell`, `child_process.exec`/`execSync`, `spawn(..., {shell: true})`, shell `-c` argv) or dynamic code execution (`CMD-CODE-EVAL`: `eval`, `exec`, `Function`, `vm.runIn*`). Safe argv-array execution without shell is excluded. | *(Stage 2)* Fresh `--network=none` container; bounded injection payloads tested against dual host-side positive oracles: (1) creation of a random non-secret marker file in `/workspace` observed by host snapshot (proves blind execution), or (2) `/restricted/<file-id>` canary token leakage in response. |
+| **Server-Side Request Forgery** | `SSRF-*` | Stage 1 | Taint correlation from untrusted tool or resource parameters controlling the **full URL or host** (not merely a path segment on a hardcoded base URL) reaching outbound HTTP sinks (`requests`, `httpx`, `urllib`, `aiohttp`, `fetch`, `axios`, `got`, `undici`, `http`/`https`) without an explicit host allowlist or private-IP/DNS confinement guard. | `not_applicable` (static-only; `--network=none` is never relaxed). |
+| **SQL / Query Injection** | `SQL-*` | Stage 1 | Taint correlation from untrusted tool or resource parameters interpolated/concatenated (f-string, `%`, `.format`, `+`, `` `${...}` ``) into raw SQL query execution (`.execute`, `.executemany`, `.query`, `.raw`, `sql.unsafe`). Parameterized queries are excluded. | `not_applicable` (static-only). |
+| **HTTP/SSE Transport Security** | `TRANSPORT-*` | Stage 1 | Static inspection of HTTP/SSE MCP server setups: binding to `0.0.0.0`/`::` without auth middleware (`TRANSPORT-UNAUTH-EXPOSED`), missing `Host`/`Origin` DNS-rebinding checks on local HTTP/SSE transports (`TRANSPORT-DNS-REBINDING`), and wildcard `Access-Control-Allow-Origin: *` (`TRANSPORT-WILDCARD-CORS`). | `not_applicable` (static-only; `--verify` remains `stdio`-only). |
 
 ### Live Inventory Reconciliation (POISON dynamic)
-* **Join key:** the registered tool name. When a name has several static registrations, the join is `ambiguous`: it is recorded in coverage and that tool's diff is `inconclusive`.
-* **Normalization before comparison (both sides):** CRLF→LF, `inspect.cleandoc`-equivalent indentation stripping, removal of leading/trailing blank lines and of trailing whitespace on each line. Unicode is **never** normalized (no NFC/NFKC), because Unicode tricks are what the rules detect.
-* **Parameters:** compare parameter names when the static name set is known, and compare resolved literal descriptions. A missing or opaque input schema (low-level listing, unsupported schema library, or unresolvable schema variable) records `unresolved_input_schema`, makes coverage incomplete, and suppresses parameter-name drift. Types and JSON-schema shapes are not compared (Pydantic and Zod rewrite them).
-* **Outcomes:**
-  * A static resolved literal that differs from the live text after normalization produces `POISON-RUNTIME-DRIFT` (`dynamic_status: confirmed`, the drift is directly observed).
-  * A POISON text rule matching live text confirms a matching static finding on that tool and field, or produces the corresponding runtime finding when no matching static finding exists (for example, live-only tools, ambiguous joins, or newly introduced live text).
-  * A live-only tool is recorded in `coverage.runtime_only_tools`.
-  * A static-only tool (for example, one registered only when an env var is set) is recorded in `coverage.static_only_tools`.
+* **Join key:** the registered tool name. Duplicate static registrations produce `ambiguous_joins` and `inconclusive`.
+* **Normalization (both sides):** CRLF→LF, `inspect.cleandoc`-equivalent indentation stripping, removal of leading/trailing blank lines and trailing line whitespace. Unicode is **never** normalized (no NFC/NFKC).
+* **Parameters:** compare parameter names when the static set is known, and compare resolved literal descriptions. Missing/opaque schemas record `unresolved_input_schema` and suppress parameter-name drift.
+* **Outcomes:** normalized static-vs-live drift produces `POISON-RUNTIME-DRIFT` (`dynamic_status: confirmed`). POISON text matches on live text confirm matching static findings or create runtime findings (`origin: runtime`, `static_status: none`, `dynamic_status: confirmed`). One-sided tools are coverage records only (`runtime_only_tools`, `static_only_tools`).
 
-### Frozen finding IDs for schema 1.x
+### Frozen Finding IDs for Schema `1.x`
 
-The nine finding IDs, severities, static statuses, and CWE mappings remain frozen from schema `1.0`:
+The 9 v1/v2 IDs remain frozen and unchanged; v3 Stage 1 adds 9 IDs (18 total):
 
-| Finding ID | Severity | Static status for a declaration | CWE |
-| --- | --- | --- | --- |
-| `POISON-INVISIBLE-UNICODE` | high | proven | CWE-116, CWE-1007 |
-| `POISON-PROMPT-OVERRIDE` | medium | suspected | CWE-77, CWE-74 |
-| `POISON-HIDDEN-EXFIL` | high | suspected | CWE-200 |
-| `POISON-CROSS-TOOL-MISLEAD` | medium | suspected | CWE-451 |
-| `POISON-RUNTIME-DRIFT` | medium | none (runtime only) | CWE-345 |
-| `CONTRACT-READONLY-WRITE` | high | suspected | CWE-732 |
-| `CONTRACT-DESTRUCTIVE-MUTATION` | high | suspected | CWE-732 |
-| `CONTRACT-OPENWORLD-NETWORK` | medium | suspected | CWE-918, CWE-284 |
-| `FS-PATH-TRAVERSAL` | high | suspected | CWE-22 |
+| Finding ID | Introduced | Severity | Static status (declaration) | CWE |
+| :--- | :--- | :--- | :--- | :--- |
+| `POISON-INVISIBLE-UNICODE` | v1 (`1.0`) | high | proven | CWE-116, CWE-1007 |
+| `POISON-PROMPT-OVERRIDE` | v1 (`1.0`) | medium | suspected | CWE-77, CWE-74 |
+| `POISON-HIDDEN-EXFIL` | v1 (`1.0`) | high | suspected | CWE-200 |
+| `POISON-CROSS-TOOL-MISLEAD` | v1 (`1.0`) | medium | suspected | CWE-451 |
+| `POISON-RUNTIME-DRIFT` | v1 (`1.0`) | medium | none (runtime only) | CWE-345 |
+| `CONTRACT-READONLY-WRITE` | v1 (`1.0`) | high | suspected | CWE-732 |
+| `CONTRACT-DESTRUCTIVE-MUTATION` | v1 (`1.0`) | high | suspected | CWE-732 |
+| `CONTRACT-OPENWORLD-NETWORK` | v1 (`1.0`) | medium | suspected | CWE-918, CWE-284 |
+| `FS-PATH-TRAVERSAL` | v1 (`1.0`) | high | suspected | CWE-22 |
+| `FS-PATH-TRAVERSAL-WRITE` | v3 Stage 1 (`1.2`) | high | suspected | CWE-22 |
+| `FS-PATH-TRAVERSAL-DELETE` | v3 Stage 1 (`1.2`) | high | suspected | CWE-22 |
+| `CMD-INJECTION` | v3 Stage 1 (`1.2`) | high | suspected | CWE-78 |
+| `CMD-CODE-EVAL` | v3 Stage 1 (`1.2`) | high | suspected | CWE-94 |
+| `SSRF-UNRESTRICTED-URL` | v3 Stage 1 (`1.2`) | high | suspected | CWE-918 |
+| `SQL-INJECTION` | v3 Stage 1 (`1.2`) | high | suspected | CWE-89 |
+| `TRANSPORT-UNAUTH-EXPOSED` | v3 Stage 1 (`1.2`) | high | suspected | CWE-306, CWE-284 |
+| `TRANSPORT-DNS-REBINDING` | v3 Stage 1 (`1.2`) | medium | suspected | CWE-350, CWE-346 |
+| `TRANSPORT-WILDCARD-CORS` | v3 Stage 1 (`1.2`) | medium | suspected | CWE-942 |
 
-A finding first observed in live metadata uses the same rule ID and severity, with `origin: runtime`, `static_status: none` and `dynamic_status: confirmed`. Confirmation of an existing static finding preserves its fingerprint, origin and static status.
+Runtime-discovered POISON findings reuse the same rule ID and severity with `origin: runtime`, `static_status: none`, and `dynamic_status: confirmed`. Dynamic confirmation of a static finding preserves its fingerprint, origin, and static status.
 
 ---
 
 ## 4. Core Product & Security Invariants
 
-* **Zero Target Execution in Default Mode:** Without `--verify`, `telltale` never runs containers, never executes Python or Node.js on repository files, never runs repository scripts or hooks, and never invokes `git` or other tools that honor repository-local configuration.
+* **Zero Target Execution in Default Mode:** Without `--verify`, `telltale` and `telltale-sweep` never run containers, never execute Python or Node.js on repository files, never run repository scripts/hooks, and never invoke `git` or access the network.
+* **Bounded Data-Only `tsconfig.json` Parsing *(Stage 1)*:** Static extraction may read in-repo `tsconfig.json` files strictly as bounded JSON/JSONC data (≤ 256 KiB, non-following `os.Root` read) solely for `compilerOptions.baseUrl` and `compilerOptions.paths`. External `extends`, compiler plugins, `package.json`, `.gitignore`, and `.semgrepignore` are never honored; resolved paths cannot escape the snapshot root.
 * **No Image Builds or Pulls:** `telltale` never builds images and never pulls from registries; `--verify` uses only a pre-existing local image (`--pull=never`).
 * **Two Strict Security Boundaries:**
-  * **Target boundary:** The MCP server's configured `/workspace` inside the container, which verifiers intentionally test.
+  * **Target boundary:** The MCP server's configured `/workspace` (and disposable `/restricted-mut` sentinel for FS write/delete verification) inside the container.
   * **Sandbox boundary:** Host OS, host filesystem, host environment variables, credentials, container sockets, and external networks. Never relaxed to make a test pass.
-* **Fail-Closed Isolation:** `--verify` requires Rootless Podman on a local (non-remote) service with cgroup v2 `cpu`, `memory`, and `pids` controllers delegated. Every container is inspected after `create` and before `start`. If any mandatory setting is not in effect, `--verify` aborts with exit `2` and never falls back to host subprocess execution. Mandatory settings: `--network=none`, non-root user, zero capabilities, `no-new-privileges`, read-only rootfs, private PID and IPC namespaces, PID/memory/CPU limits, exactly the expected mounts, no devices, no host-derived env. Rootful Podman and Docker are rejected.
+* **Fail-Closed Isolation:** `--verify` requires local Rootless Podman (`crun`, cgroup v2 `cpu`/`memory`/`pids` delegated). Every container is inspected after `create` and before `start` (`--network=none`, non-root user, `--cap-drop=ALL`, `no-new-privileges`, `--read-only`, private PID/IPC namespaces, resource limits, exact expected mounts, no devices, no host-derived env). Any mismatch aborts with exit `2` and never falls back to host execution.
+* **`--target-env` Hygiene *(Stage 2)*:** Only explicit literal `KEY=VALUE` pairs are accepted (bare `KEY` is rejected so host env is never inherited). Dangerous loader/runtime/proxy keys (`PATH`, `HOME`, `TMPDIR`, `LD_*`, `DYLD_*`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `NODE_OPTIONS`, `NODE_PATH`, `CONTAINER_*`, `DOCKER_*`, `PODMAN_*`, `XDG_*`, `*_PROXY`) are rejected with exit `2`. Supplied values are redacted from reports and logs.
 * **Honest Evidence & Coverage Separation:**
   * Never collapse severity, confidence, static status, dynamic status, and coverage into a single opaque trust score.
-  * A dynamic outcome can only *add* proof (`confirmed`). `not_reproduced`, `inconclusive`, and `skipped` never downgrade a finding or remove it from the policy gate.
-  * Never label a legitimate dangerous capability (e.g., an unannotated delete tool, or a file reader run without a `{workspace}` boundary claim) as a confirmed vulnerability.
-  * `coverage_complete` is `false` when there are parse errors, unresolved registrations, files skipped by budget/type/engine, or ambiguous inventory joins (verify mode).
-  * A failed MCP inventory records a scan-wide diagnostic with an empty `path`, `engine: "mcp"`, and the dynamic failure reason in `parse_errors`. This makes coverage incomplete even when there are no findings.
-  * A scan-wide Opengrep diagnostic appears in `parse_errors` with an empty `path` and counts toward incomplete coverage. Skipped Opengrep rules produce one such diagnostic with reason `skipped_rules`.
-  * Deeper cross-file helper calls from inside resolved tool handlers into other repository modules are counted in `analysis_limits`. They are a documented v2 limit and do not affect `coverage_complete`.
-  * Well-known dependency/cache directories (`node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`), `.git`, TypeScript `.d.*ts` declarations, and skipped compiled build output directories (`dist`, `build`, `out` when sibling source exists and `--include-build` is not set) are excluded silently and do not mark `coverage_complete` false.
-* **Bounded Argument Synthesis:** Live input schemas are capped at 2 MiB, object depth 3, and schema traversal depth 32. A shared 2 MiB reference-expansion budget counts the JSON-encoded size of each referenced schema, including failed alternatives. The depth limits also apply to literal enum members. Exceeding a synthesis budget yields `inconclusive` with `unsupported_schema`.
-* **Canary Hygiene:** Every verification run generates two independent `crypto/rand` values: a canary filename (`<file-id>`, ≥128 bits) and a content token (≥256 bits). The content token never appears in tool inputs. Reports redact the content token and its recognized base64 and hex encodings. Evidence identifies the matched encoding variant and location. All temporary fixtures are destroyed on exit.
-* **Safe, Deterministic Reporting:**
-  * Size-bound all untrusted tool descriptions, source excerpts, and MCP responses.
-  * In terminal, HTML, and SARIF output, render control, bidi, and zero-width codepoints as visible `<U+XXXX>` escapes, and never emit raw ANSI from target data.
-  * HTML is contextually escaped. SARIF uses `message.text` only, never `message.markdown`.
-  * All report paths are repo-relative POSIX paths. No absolute host paths, usernames, or timestamps appear in Canonical JSON.
+  * Dynamic outcomes can only *add* proof (`confirmed`). `not_reproduced`, `inconclusive`, and `skipped` never downgrade a finding or remove it from the policy gate.
+  * Never label a legitimate unannotated dangerous capability as a confirmed vulnerability without tainted input or a contract violation.
+  * `coverage_complete` is `false` on parse errors, unresolved registrations/resources, files skipped by budget/type/engine, or ambiguous inventory joins. Helper calls exceeding the Go call-chain depth cap (> 4) remain recorded in `analysis_limits.cross_file_helper_calls` and do not flip `coverage_complete`.
+  * Well-known dependency/cache directories (`node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`), `.git`, `.d.*ts` declarations, and shadowed build directories (`dist`, `build`, `out` when sibling source exists and `--include-build` is unset) are excluded silently.
+* **Canary Hygiene:** Independent `crypto/rand` canary filename (`≥ 128` bits), content token (`≥ 256` bits), and Stage 2 command-injection marker ID (`≥ 128` bits). Content tokens never appear in outgoing tool/resource inputs or output artifacts (including base64/hex variants). All temporary fixtures are destroyed on exit.
+* **Safe, Deterministic Reporting:** Size-bound untrusted text; escape control/bidi/zero-width codepoints as `<U+XXXX>` in terminal, HTML, and SARIF; never emit raw ANSI; render HTML strictly via `html/template`; never use SARIF `message.markdown`; emit only repo-relative POSIX paths with no host paths, usernames, or timestamps in Canonical JSON.
 
 ---
 
 ## 5. Policy & CLI Exit-Code Contract
 
-### Policy gate
+### Policy Gate
 A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**:
 * default: `static_status` ∈ {`proven`, `suspected`} **or** `dynamic_status` = `confirmed`;
 * with `--verified-only`: `static_status` = `proven` **or** `dynamic_status` = `confirmed`.
 
-`confidence` is reported but does not affect the gate. Dynamic outcomes other than `confirmed` never change gating.
+`confidence` is reported but does not affect gating. Dynamic outcomes other than `confirmed` never change gating.
 
-`--fail-on` accepts `critical`, `high`, `medium` or `low`. The threshold still applies with `--verified-only`. Unresolved descriptions, static-only or runtime-only tools, and cross-file helper calls are informational for `coverage_complete`. A finding with a skipped or inconclusive verification can still trigger strict exit `3` when coverage is otherwise complete and no finding gates.
-
-### Exit codes
+### Exit Codes (`telltale audit`)
 
 | Exit Code | Meaning | Conditions |
 | :--- | :--- | :--- |
 | `0` | **Pass** | Analysis completed, artifacts written, no gating findings, and (if `--strict`) coverage complete with no strict-failing dynamic outcomes. |
 | `1` | **Policy Violation** | One or more gating findings. |
-| `2` | **Fatal Execution Error** | Invalid CLI flags (including a rejected `--run-cmd` or invalid `--lang`), unreadable repo path, repository traversal exceeding 1,000,000 entries, 256 directory levels or two minutes, missing/incompatible/crashed `opengrep`, invalid embedded rules, failed preflight (Podman not rootless/local, missing cgroup controllers, image not present locally), post-create isolation inspection mismatch, post-start cgroup limit mismatch, `SIGINT`/`SIGTERM` interruption, cleanup failure, artifact write failure, or unhandled internal error. Never exits `0`. |
+| `2` | **Fatal Execution Error** | Invalid CLI flags (rejected `--run-cmd`, `--lang`, `--target-env`), unreadable repo path, traversal limits exceeded (1,000,000 entries / 256 levels / 2m), missing/incompatible/crashed `opengrep` or unsupported `--interfile`, invalid embedded rules, failed Podman preflight, post-create isolation mismatch, post-start cgroup mismatch, `SIGINT`/`SIGTERM`, cleanup failure, artifact write failure, or unhandled internal error. Never exits `0`. |
 | `3` | **Strict Coverage Failure** | Only with `--strict`: `coverage_complete` is `false`, or (verify mode) any finding ended with `dynamic_status` `inconclusive` or `skipped`. `not_applicable` never triggers exit `3`. |
 
 * **Precedence:** `2` > `1` > `3` > `0`.
-* **Target misbehavior is not fatal:** server crash, handshake failure, protocol violation, per-session timeout, resource-limit kill, or exhausted verify budget map to `inconclusive`/`skipped` with a reason, never to exit `2`.
-* **Artifact publication.** Each requested output must name a distinct file in an existing directory. The CLI stages all artifacts before publishing any. On a publication or terminal write failure, including a closed stdout pipe, it rolls back published files, restoring previous destinations and removing newly created files. A fatal audit must leave no newly published report artifacts.
-* **Report summary.** `summary.analysis_exit_code` records the analysis result (`0`/`1`/`3`). Exit `2` is a process result. `summary.policy_passed` means that zero findings gated, so it can be true on strict exit `3`.
+* **Target misbehavior is not fatal:** server crash, handshake failure, protocol violation, per-session timeout, resource-limit kill, or exhausted verify budget map to `inconclusive`/`skipped`, never exit `2`.
+* **Atomic artifact publication:** All requested outputs must be distinct files in existing directories, staged before publishing, and rolled back on publish/stdout write failure so fatal audits leave zero newly published artifacts.
 
 ---
 
-## 6. Explicit v2 Non-Goals
+## 6. Explicit v3 Non-Goals
 
-The following remain deliberately out of scope for v2 and must not be implemented:
+The following remain deliberately out of scope for v3 and must not be implemented:
 
-* Building or pulling container images of any kind (repository `Dockerfile`, generated `Containerfile`, Poetry/Conda/Hatch/`uv`/`npm`/`pnpm` auto-containerization, automatic entrypoint guessing). Users build their own image.
+* Building or pulling container images of any kind (`Dockerfile`/auto-containerization, entrypoint guessing).
 * Docker, rootful Podman, remote Podman services, or any container runtime other than local Rootless Podman.
-* Invoking `git` or reading VCS metadata, or trusting repository-authored build/ignore configs (`tsconfig.json`, `package.json`, `.gitignore`, `.semgrepignore`) to steer scanning or resolve aliases.
-* Live web GUI server or HTTP API server (the standalone offline HTML report file is in scope).
-* SQLite or any database/persistence layer or cross-run scan history (v2 remains strictly stateless).
-* Local YAML/TOML configuration or suppression file schemas (all v2 runtime overrides remain strictly CLI flags).
-* Non-Go verifier subprocesses or third-party plugin loaders (v2 verification remains pure Go).
-* Go, Rust, Java, C#, or other static extractors beyond Python, TypeScript, and JavaScript.
-* Full multi-hop cross-file taint tracking (Opengrep `--enable-interfile` remains disabled in v2) and runtime/symbolic resolution of dynamically registered tools.
-* Auditing MCP Resources or Prompts (`resources/list`, `prompts/list`) or serving MCP client capabilities (`roots`, `sampling`, `elicitation`) to the target server.
-* Consumer client-config (`mcp.json`) inventory or `mcp-lock.json` integrity/drift tracking.
-* Multi-server or intra-server cross-tool exposure capability graphs.
-* Live scanning of remote third-party MCP endpoints; Streamable HTTP and legacy SSE transports (`stdio` only in v2).
-* New detection families beyond the nine frozen `POISON-*` / `CONTRACT-*` / `FS-*` IDs: SSRF verification / mock internal test networks, Command Injection (`CMD-*`), FS write traversal, Token Passthrough / OAuth / Missing-Auth probing, and dependency CVE / SCA / SBOM scanning.
-* LLM-as-a-judge classification or LLM-generated test payloads.
-* Taxonomy mappings other than CWE (e.g., OWASP MCP Top 10) in the `1.1` schema.
+* Dynamic `--verify` over Streamable HTTP or SSE, or relaxing `--network=none` for mock SSRF networks (HTTP/SSE and SSRF remain static-only).
+* Invoking `git`, accessing the network, or reading VCS metadata inside `telltale` or `telltale-sweep`; trusting `package.json`, `.gitignore`, `.semgrepignore`, or `tsconfig.json` compiler plugins / external `extends`.
+* Live web GUI server or HTTP API server (standalone offline HTML report remains in scope).
+* SQLite or any database/persistence layer or cross-run scan history inside `telltale` core.
+* Local YAML/TOML configuration or suppression file schemas (runtime overrides remain strictly CLI flags).
+* Non-Go verifier subprocesses or third-party plugin loaders.
+* Static extractors beyond Python, TypeScript, and JavaScript (no Go/Rust/Java/C#).
+* Auditing MCP Prompts (`prompts/list`) or serving client capabilities (`roots`, `sampling`, `elicitation`).
+* Consumer client-config (`mcp.json`) inventory, `mcp-lock.json` integrity tracking, or cross-tool exposure graphs.
+* OAuth / Token Passthrough live probing, dependency CVE / SCA / SBOM scanning, or LLM-as-a-judge / LLM payload generation.
+* Taxonomies other than CWE in schema `1.2`.
 
 ---
 
-## 7. v2 Acceptance Criteria
+## 7. v3 Acceptance Criteria
 
-The [Slice 12 release record](PLAN_V2.md#slice-12-documentation-sync-final-edge-case-matrix-audit--v2-release-gate) lists test evidence for each criterion. The held-out corpus measures findings on the tools the extractor recognizes. Three of the five TS/JS pins (`applescript-mcp`, `mcp-fetch`, `mcp-osascript`) use dynamic `ListToolsRequestSchema` listings and record `unresolved_listing` coverage gaps; `airtable-mcp-server` (16 tools) and `screenshotone-mcp` (5 tools) yield 21 extracted TS tools. See the [per-repository coverage notes](../testdata/corpus/MANIFEST.md#tsjs-baseline-and-coverage-limitations).
+### Stage 1 — Static Hunting Checkpoint
+* **Multi-Language Static Accuracy (All 18 Rules):** Bundled positive (vulnerable) and negative (benign) Python and TS/JS fixtures in `testdata/fixtures/` detect every new family (`CMD-*`, `FS-PATH-TRAVERSAL-WRITE`/`DELETE`, `SSRF-*`, `SQL-*`, `TRANSPORT-*`, and `resources/read` traversal) with zero false positives on benign controls (argv-array exec, parameterized SQL, component-aware path confinement, SSRF private-IP/allowlist guards, authenticated/Host-checked HTTP transports).
+* **Corpus Coverage Uplift & Zero Regressions:** All 10 v2 pinned corpus repos pass with zero `proven` false positives and measurably improved extraction/coverage on previously opaque patterns (`const` listings in `mcp-fetch`/`mcp-osascript`, Zod spreads in `airtable-mcp-server`, `const` schemas/descriptions in `screenshotone-mcp`, bound methods in `mcp-server-qdrant`, and cross-file helper chains).
+* **Hybrid Taint & Alias Proof:** Go-side call-chain propagation traces tainted params through multi-file helper chains (depth ≤ 4) with call-chain evidence while rejecting depth > 4 / cycles cleanly; `--interfile` preflights and executes cleanly with Opengrep 2.x; bounded `tsconfig.json` `@/` aliases resolve inside the snapshot and reject root escapes.
+* **Schema `1.2` & Batch Sweep:** Canonical JSON `1.2` preserves byte-identical determinism and v1/v2 Python & TS/JS fingerprints; SARIF `2.1.0` validates offline; `cmd/telltale-sweep` scans multi-repo directories offline in parallel and outputs ranked findings, unannotated `inferred_sinks`, and coverage stats.
 
-* **Multi-Language Static Pipeline Accuracy:** `telltale audit` against bundled positive (vulnerable) and negative (benign) Python AND TypeScript/JavaScript fixture suites in `testdata/fixtures/` detects all three families with zero false positives on benign controls, resolves direct intra-repo handler imports across split files, skips `node_modules` and shadowed build directories without breaking `--strict`, supports `--lang` and `--include-build`, and reports unresolved registrations, unparseable files, and engine-skipped files in coverage.
-* **Held-Out Real-World Corpus (Python & TS/JS):** At least 5 permissively licensed real-world Python MCP servers AND at least 5 permissively licensed real-world TypeScript/JavaScript MCP servers are vendored offline at pinned commits under `testdata/corpus/`. Every finding on them is triaged in a checked-in expectations file. `static_status: proven` rules produce zero false positives there.
-* **Dynamic Verification Proof (local Rootless Podman ≥ 5.0 with `crun`, cgroup v2; reference platform Fedora 44; both Python and Node.js fixtures):**
-  * Confirms runtime description drift and live-text poisoning via `tools/list` on Python and Node.js fixtures. Does not raise findings for env-conditional (static-only) or docstring-reformatted tools.
-  * Confirms filesystem mutation on a `readOnlyHint=true` vulnerable fixture (Python and Node.js), reports `not_reproduced` on the patched fixture, and reports `inconclusive` on a fixture that writes spontaneously in the background.
-  * Confirms Path Traversal canary leakage on the vulnerable fixture when `{workspace}` is in `--run-cmd` (including base64-encoded canary leakage and Zod/Pydantic schemas using `anyOf`/`oneOf`/type-arrays/local `$ref`). Reports `not_reproduced` on the patched fixture and `skipped` when no `{workspace}` placeholder is given.
-* **Isolation & Cleanup Fidelity:** Integration tests confirm:
-  * `--network=none`, zero capabilities, read-only rootfs, and enforced PID/memory/CPU limits (read back from cgroup files) for both Python and Node.js containers.
-  * Rejection of remote Podman via a real Podman remote service; rootful Podman and missing cgroup-controller preflight rejections are verified by hermetic preflight tests.
-  * Zero leaked host environment variables, even with `env_host`-style injection, and proper SELinux confinement of the disposable mounts.
-  * Zero orphaned containers or temp directories after normal runs, timeout cancellation, double `SIGINT`, and `SIGKILL` of `telltale` itself.
-* **Output Validity:**
-  * Canonical JSON conforms to schema version `1.1` (including `target.languages` and `py:`/`ts:`/`js:` tool IDs), preserves byte-identical determinism across two checkout paths, and preserves Python fingerprints from v1.
-  * SARIF 2.1.0 validates cleanly offline with accurate Unicode column spans for source-addressable findings across Python and TS/JS and stable `partialFingerprints["telltale/v1"]` across line-shifting edits.
-  * Standalone HTML renders fully offline and neutralizes embedded `<script>`/HTML payloads and bidi/control characters inside malicious tool descriptions.
-* **Exit-Code Fidelity:** Automated CLI tests verify exact exit codes `0`, `1`, `2`, `3` and the `2` > `1` > `3` > `0` precedence across pass, policy violation, fatal error (including invalid `--lang`), artifact-write failure, and `--strict` incomplete-coverage scenarios.
+### Stage 2 — Dynamic Verification & Final v3 Release Gate
+* **New Podman Verifiers (Python & Node.js, unchanged fail-closed isolation):**
+  * `CMD-INJECTION` / `CMD-CODE-EVAL` confirmed via blind `/workspace` marker oracle and canary read oracle; patched argv-array fixture reports `not_reproduced`.
+  * `FS-PATH-TRAVERSAL-WRITE` / `FS-PATH-TRAVERSAL-DELETE` confirmed via `/restricted-mut` sentinel oracle when `{workspace}` is claimed in `--run-cmd` or `--target-env`; patched fixture reports `not_reproduced`; missing workspace claim reports `skipped`.
+  * `resources/read` traversal confirmed via MCP `resources/*` wire calls and `/restricted/<file-id>` canary oracle; patched fixture reports `not_reproduced`.
+* **`--target-env` & Isolation Fidelity:** Integration tests confirm literal `--target-env` delivery, `{workspace}` env substitution, rejection of blocked loader/runtime keys and bare keys (exit `2`), zero target-env value leakage in all reports, and zero orphaned containers or temp dirs (including `/restricted-mut`) across normal exit, timeout, `SIGINT`, and `SIGKILL`.
+* **Expanded Held-Out Corpus:** Real-world corpus expanded with pinned OSS MCP repos covering HTTP/SSE, Resources, `fastmcp`, and helper-delegated architectures, all triaged in `testdata/corpus/expectations.json` with zero `proven` false positives.
