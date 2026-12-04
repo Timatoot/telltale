@@ -156,6 +156,8 @@ The following remain deliberately out of scope for v2 and must not be implemente
 
 ## 7. v2 Acceptance Criteria
 
+The [Slice 12 release record](PLAN_V2.md#slice-12-documentation-sync-final-edge-case-matrix-audit--v2-release-gate) lists test evidence for each criterion. The held-out corpus measures findings on the tools the extractor recognizes. Four of the five TS/JS pins yielded zero tools at the Slice 11 baseline. The Airtable and AppleScript pins also recorded zero unresolved registrations despite containing tools. See the [per-repository coverage notes](../testdata/corpus/MANIFEST.md#tsjs-baseline-and-coverage-limitations).
+
 * **Multi-Language Static Pipeline Accuracy:** `telltale audit` against bundled positive (vulnerable) and negative (benign) Python AND TypeScript/JavaScript fixture suites in `testdata/fixtures/` detects all three families with zero false positives on benign controls, resolves direct intra-repo handler imports across split files, skips `node_modules` and shadowed build directories without breaking `--strict`, supports `--lang` and `--include-build`, and reports unresolved registrations, unparseable files, and engine-skipped files in coverage.
 * **Held-Out Real-World Corpus (Python & TS/JS):** At least 5 permissively licensed real-world Python MCP servers AND at least 5 permissively licensed real-world TypeScript/JavaScript MCP servers are vendored offline at pinned commits under `testdata/corpus/`. Every finding on them is triaged in a checked-in expectations file. `static_status: proven` rules produce zero false positives there.
 * **Dynamic Verification Proof (local Rootless Podman ≥ 5.0 with `crun`, cgroup v2; reference platform Fedora 44; both Python and Node.js fixtures):**

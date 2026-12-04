@@ -429,19 +429,23 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
   - `[MODIFY]` `AGENTS.md`
   - `[MODIFY]` `docs/PLAN_V2.md`
 - **Tasks:**
-  1. [ ] Document the new TS/JS static & dynamic fixture catalog and the preloaded `docker.io/library/node:22-alpine` integration prerequisite in `testdata/fixtures/README.md`.
-  2. [ ] Audit all 13 rows of [docs/ARCHITECTURE.md](ARCHITECTURE.md#5-required-edge-case-test-matrix) §5 and all 6 criteria of [docs/SPEC.md](SPEC.md#7-v2-acceptance-criteria) §7 against implemented test names, recording exact evidence below and in `docs/ARCHITECTURE.md` with zero gaps and zero v3 scope creep.
-  3. [ ] Sync any refined operational notes back to `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md`.
-  4. [ ] Run the full v2 release verification gate below and verify zero warnings or failures.
+  1. [x] Document the new TS/JS static & dynamic fixture catalog and the preloaded `docker.io/library/node:22-alpine` integration prerequisite in `testdata/fixtures/README.md`.
+  2. [x] Audit all 13 rows of [docs/ARCHITECTURE.md](ARCHITECTURE.md#5-required-edge-case-test-matrix) §5 and all 6 criteria of [docs/SPEC.md](SPEC.md#7-v2-acceptance-criteria) §7 against implemented test names, recording exact evidence below and in `docs/ARCHITECTURE.md` with zero gaps and zero v3 scope creep.
+  3. [x] Sync any refined operational notes back to `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md`.
+  4. [x] Run the full v2 release verification gate below and verify zero warnings or failures.
 
-| SPEC §7 criterion | Implemented test evidence (v2) | Open gap |
+All 13 rows have named tests in the [architecture matrix](ARCHITECTURE.md#5-required-edge-case-test-matrix). The table below records the corresponding acceptance evidence.
+
+| SPEC §7 criterion | Implemented test evidence | Slice 12 result |
 | --- | --- | --- |
-| Multi-language static pipeline accuracy | *(Pending Slices 1–8)* | Slices 1–8 |
-| Held-out real-world corpus (Python & TS/JS) | *(Pending Slice 11)* | Slice 11 |
-| Dynamic verification proof (Python & Node.js) | *(Pending Slices 9–10)* | Slices 9–10 |
-| Isolation and cleanup (Python & Node.js) | *(Pending Slice 10)* | Slice 10 |
-| Output validity (JSON `1.1`, SARIF `2.1.0`, HTML) | *(Pending Slices 1, 8, 10)* | Slices 1, 8, 10 |
-| Exit-code fidelity (`0`/`1`/`2`/`3`, `--lang`, `--strict`) | *(Pending Slices 1, 2, 8, 10)* | Slices 1, 2, 8, 10 |
+| Multi-language static pipeline accuracy | `TestStaticE2E` checks the family fixtures, split-file attribution, build directories, language selection and coverage diagnostics. `TestSplitFileFindings` checks Python import attribution. | Passed |
+| Held-out real-world corpus | `TestHeldOutCorpus` checks all ten pins against language, file count, inventory and triage expectations. `TestValidateCorpusFindings` exercises stale reviews and false positives. | Passed with the [documented extraction limits](../testdata/corpus/MANIFEST.md#tsjs-baseline-and-coverage-limitations). |
+| Dynamic verification proof | `TestDynamicInventory`, `TestDynamicContract`, `TestDynamicFS` and their Node.js counterparts `TestNodeDynamicInventory`, `TestNodeDynamicContract`, `TestNodeDynamicFS` cover both runtimes. `TestFSVerifierSchemaAlternatives` covers schema variants with synthetic responses. | Passed |
+| Isolation and cleanup | `TestPreflight` and `TestInspection` in `internal/sandbox` cover rejected configurations. `TestRootlessIsolation`, `TestNodeRootlessIsolation`, `TestAuditCleanup` and `TestConmonTimeout` cover kernel enforcement, host environment and run-scoped teardown. | Passed |
+| Output validity | `TestJSONSchema`, `TestStaticE2E`, `TestPythonV1Fingerprint`, `TestSARIFSchema` and `TestReporterBoundaries` cover wire format, determinism, source regions and HTML escaping. `TestVerifyCanaryRedactionInAllReports` checks all renderers. | Passed |
+| Exit-code fidelity | `TestRunFatalErrorsExit2`, `TestPolicyEvidenceAndPrecedence`, `TestStaticE2E`, `TestVerifyNoWorkspacePolicyAndPrecedence` and `TestArtifactPublication` check all four outcomes and rollback. `TestVerifyCLIOutcomes` and `TestNodeVerifyCLIOutcomes` check live CLI behavior. | Passed |
+
+**Release gate passed.** The CGo build, race-enabled unit suite, formatter, lint (zero issues), Opengrep validation and rule tests (12/12), all four named static acceptance checks, and the tagged Rootless Podman integration suite (`internal/sandbox`, `internal/verify`, `cmd/telltale`, Python + Node.js) all passed with zero failures.
 
 - **CLI Verification:**
   ```bash
@@ -466,6 +470,9 @@ Every slice runs its scoped verification command immediately upon completion. Be
 6. **Rootless Podman integration tests (Python + Node.js):** `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
 
 ### Manual Verification
-- Open a generated standalone `.html` report from a mixed Python + TypeScript audit offline in a browser (DevTools Network tab open) and confirm zero external requests, target languages displayed, and visible `<U+XXXX>` / neutralized `<script>` payloads.
-- Inspect a generated `.sarif` file from a split-file TypeScript audit (`ts_fs_vuln`) and confirm accurate line/column highlighting on `src/tools/read.ts` with `partialFingerprints["telltale/v1"]`.
-- Verify `podman ps -a` shows zero orphaned `telltale.run` containers after both a Node.js `--verify` run and a `Ctrl-C`-interrupted run.
+- [x] Open a generated standalone `.html` report from a mixed Python + TypeScript audit offline in a browser (DevTools Network tab open) and confirm zero external requests, target languages displayed, and visible `<U+XXXX>` / neutralized `<script>` payloads.
+  - Verified in headless Firefox offline (proxy pointed at unreachable `127.0.0.1:1`, `MOZ_LOG=nsHttp:3`): rendered cleanly with `Languages: python, typescript`, visible `<U+202E>` and escaped `<script>` text, and zero document network requests.
+- [x] Inspect a generated `.sarif` file from a split-file TypeScript audit (`ts_fs_vuln`) and confirm accurate line/column highlighting on `src/tools/read.ts` with `partialFingerprints["telltale/v1"]`.
+  - The generated result selected `filename` on line 4, columns 36–44 (exclusive end), with the expected fingerprint key.
+- [x] Verify `podman ps -a` shows zero orphaned `telltale.run` containers after both a Node.js `--verify` run and a `Ctrl-C`-interrupted run.
+  - Verified after both a completed Node.js `--verify` run and a `SIGINT`-interrupted live Node.js `--verify` run: zero new `telltale.run` containers remained.

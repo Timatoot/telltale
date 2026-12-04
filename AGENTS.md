@@ -15,6 +15,7 @@
 - **Lint & format (zero warnings):** `golangci-lint fmt ./... && golangci-lint run ./...`
 - **Opengrep rule validation & tests:** `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
 - **Static acceptance (offline, real tools):** `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration && bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema && bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E && bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`. The wrapper requires exactly one passing named test per invocation. Use Opengrep 2.x and the test-only `check-jsonschema` validator.
+- **Container integration prerequisites:** Preload `docker.io/library/python:3.12-alpine` and `docker.io/library/node:22-alpine` in the test account’s local rootless store. Only the integration harness builds disposable images from these parents. See [fixture host requirements](testdata/fixtures/README.md#container-integration).
 - **Container integration tests (local Rootless Podman only):** `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
 
 ## Non-Inferable Constraints & Gotchas
