@@ -58,8 +58,9 @@ func TestRunEmptyTempDirPassAndJSONArtifact(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal written JSON artifact: %v", err)
 	}
-	if got.SchemaVersion != "1.1" || got.Target.Languages == nil || len(got.Target.Languages) != 0 || got.Tool.Name != "telltale" || got.Target.Mode != "static" ||
-		got.Inventory == nil || got.Findings == nil || !got.Summary.PolicyPassed || !got.Summary.CoverageComplete || got.Summary.AnalysisExitCode != exitPass {
+	if got.SchemaVersion != "1.2" || got.Target.Languages == nil || len(got.Target.Languages) != 0 || got.Tool.Name != "telltale" || got.Target.Mode != "static" ||
+		got.Inventory == nil || got.Resources == nil || got.Transports == nil || got.Tool.InterfileEnabled || got.Findings == nil ||
+		!got.Summary.PolicyPassed || !got.Summary.CoverageComplete || got.Summary.AnalysisExitCode != exitPass {
 		t.Fatalf("unexpected canonical report: %s", raw)
 	}
 	if got.Target.RepoName != filepath.Base(repoDir) {
@@ -145,6 +146,19 @@ func TestRunFatalErrorsExit2(t *testing.T) {
 				t.Fatalf("run(%v) wrote empty stderr on fatal error", tc.args)
 			}
 		})
+	}
+}
+
+func TestInterfileUnavailable(t *testing.T) {
+	out := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	code := runFixture([]string{"audit", "--interfile", t.TempDir(), "--json", filepath.Join(out, "report.json")}, &stdout, &stderr)
+	if code != exitFatalError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--interfile analysis is not supported") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
+	}
+	entries, err := os.ReadDir(out)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected artifacts %v, err %v", entries, err)
 	}
 }
 
@@ -593,7 +607,7 @@ func TestArtifactPublication(t *testing.T) {
 					if code != 1 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "static_status=suspected") || strings.ContainsRune(stdout.String(), '\x1b') {
 						t.Fatalf("exit %d stdout=%q stderr=%q", code, &stdout, &stderr)
 					}
-					for name, want := range map[string]string{"result.json": `"schema_version": "1.1"`, "result.html": "<!doctype html>", "result.sarif": `"columnKind": "unicodeCodePoints"`} {
+					for name, want := range map[string]string{"result.json": `"schema_version": "1.2"`, "result.html": "<!doctype html>", "result.sarif": `"columnKind": "unicodeCodePoints"`} {
 						data, err := out.ReadFile(name)
 						if err != nil || !bytes.Contains(data, []byte(want)) || !bytes.Contains(data, []byte("POISON-PROMPT-OVERRIDE")) {
 							t.Fatalf("%s: %v: %s", name, err, data)

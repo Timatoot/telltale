@@ -29,6 +29,7 @@ type Config struct {
 	RepoPath          string
 	Languages         []string
 	IncludeBuild      bool
+	Interfile         bool
 	JSONPath          string
 	SARIFPath         string
 	HTMLPath          string
@@ -60,6 +61,7 @@ func Parse(args []string) (Config, error) {
 
 	lang := fs.String("lang", "all", "Source languages to scan (all or a comma-separated list of python/py, typescript/ts, javascript/js)")
 	fs.BoolVar(&cfg.IncludeBuild, "include-build", false, "Include compiled build directories even when sibling source exists")
+	fs.BoolVar(&cfg.Interfile, "interfile", false, "Request Opengrep interfile analysis")
 	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
 	fs.StringVar(&cfg.SARIFPath, "sarif", "", "Write SARIF 2.1.0 report to path")
 	fs.StringVar(&cfg.HTMLPath, "html", "", "Write standalone HTML report to path")

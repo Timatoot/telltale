@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,15 +50,8 @@ func ToolID(path string, name *string, ordinal int) string {
 
 // ToolIDForLanguage formats a static registration, or returns "" for an unknown language.
 func ToolIDForLanguage(lang, path string, name *string, ordinal int) string {
-	var prefix string
-	switch lang {
-	case LangPython, "py":
-		prefix = "py:"
-	case LangTypeScript, "ts":
-		prefix = "ts:"
-	case LangJavaScript, "js":
-		prefix = "js:"
-	default:
+	prefix := languagePrefix(lang)
+	if prefix == "" {
 		return ""
 	}
 	prefix += path + ":"
@@ -68,6 +62,47 @@ func ToolIDForLanguage(lang, path string, name *string, ordinal int) string {
 		return prefix + *name + "#" + strconv.Itoa(ordinal)
 	}
 	return prefix + *name
+}
+
+func languagePrefix(lang string) string {
+	switch lang {
+	case LangPython, "py":
+		return "py:"
+	case LangTypeScript, "ts":
+		return "ts:"
+	case LangJavaScript, "js":
+		return "js:"
+	default:
+		return ""
+	}
+}
+
+func ResourceIDForLanguage(lang, path string, uriOrName *string, ordinal int) string {
+	id := ToolIDForLanguage(lang, surfacePathEscaper.Replace(path), uriOrName, ordinal)
+	if id == "" {
+		return ""
+	}
+	return "res:" + id
+}
+
+func LiveResourceID(uri string) string { return "live-res:" + uri }
+
+func TransportIDForLanguage(lang, path, kind string, ordinal int) string {
+	prefix := languagePrefix(lang)
+	if prefix == "" {
+		return ""
+	}
+	return "transport:" + prefix + surfacePathEscaper.Replace(path) + ":" + kind + "#" + strconv.Itoa(ordinal)
+}
+
+// The path is the only escaped component. URI templates and names can contain
+// literal colons and percent escapes of their own.
+var surfacePathEscaper = strings.NewReplacer("%", "%25", ":", "%3A")
+
+// DecodeSurfaceIDPath accepts exactly one layer of canonical path escaping.
+func DecodeSurfaceIDPath(encoded string) (string, bool) {
+	path, err := url.PathUnescape(encoded)
+	return path, err == nil && surfacePathEscaper.Replace(path) == encoded
 }
 
 func LiveToolID(name string) string { return "live:" + name }
@@ -96,5 +131,13 @@ func ContractFingerprint(ruleID, path, toolName, key, category, callee string, o
 }
 
 func FSFingerprint(ruleID, path, toolName, param, callee string, ordinal int) string {
-	return Fingerprint(ruleID, path, toolName, strings.Join([]string{param, callee, strconv.Itoa(ordinal)}, "\x00"))
+	return TaintSinkFingerprint(ruleID, path, toolName, param, callee, ordinal)
+}
+
+func TaintSinkFingerprint(ruleID, path, surfaceName, param, callee string, ordinal int) string {
+	return Fingerprint(ruleID, path, surfaceName, strings.Join([]string{param, callee, strconv.Itoa(ordinal)}, "\x00"))
+}
+
+func TransportFingerprint(ruleID, path, kind, trigger string, ordinal int) string {
+	return Fingerprint(ruleID, path, kind, strings.Join([]string{kind, trigger, strconv.Itoa(ordinal)}, "\x00"))
 }

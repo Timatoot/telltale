@@ -35,7 +35,7 @@ func TestParseValidCombinations(t *testing.T) {
 				if !slices.Equal(cfg.Languages, []string{"javascript", "python", "typescript"}) {
 					t.Fatalf("unexpected default languages: %q", cfg.Languages)
 				}
-				if cfg.Verify || cfg.Strict || cfg.VerifiedOnly || cfg.NoColor || cfg.HasWorkspaceClaim || cfg.IncludeBuild {
+				if cfg.Verify || cfg.Strict || cfg.VerifiedOnly || cfg.NoColor || cfg.HasWorkspaceClaim || cfg.IncludeBuild || cfg.Interfile {
 					t.Fatalf("unexpected boolean defaults: %+v", cfg)
 				}
 			},
@@ -52,6 +52,7 @@ func TestParseValidCombinations(t *testing.T) {
 				"--verified-only",
 				"--strict",
 				"--include-build",
+				"--interfile",
 			},
 			check: func(t *testing.T, cfg Config) {
 				t.Helper()
@@ -61,7 +62,7 @@ func TestParseValidCombinations(t *testing.T) {
 				if cfg.JSONPath != "out.json" || cfg.SARIFPath != "out.sarif" || cfg.HTMLPath != "out.html" {
 					t.Fatalf("unexpected report paths: %+v", cfg)
 				}
-				if !cfg.NoColor || !cfg.VerifiedOnly || !cfg.Strict || !cfg.IncludeBuild {
+				if !cfg.NoColor || !cfg.VerifiedOnly || !cfg.Strict || !cfg.IncludeBuild || !cfg.Interfile {
 					t.Fatalf("expected boolean flags true: %+v", cfg)
 				}
 				if cfg.FailOn != "medium" {
@@ -102,11 +103,11 @@ func TestParseValidCombinations(t *testing.T) {
 			},
 		},
 		{
-			name: "include-build before repo path",
-			args: []string{"audit", "--include-build", "./repo"},
+			name: "include-build and interfile before repo path",
+			args: []string{"audit", "--include-build", "--interfile", "./repo"},
 			check: func(t *testing.T, cfg Config) {
 				t.Helper()
-				if cfg.RepoPath != "./repo" || !cfg.IncludeBuild {
+				if cfg.RepoPath != "./repo" || !cfg.IncludeBuild || !cfg.Interfile {
 					t.Fatalf("unexpected config: %+v", cfg)
 				}
 			},

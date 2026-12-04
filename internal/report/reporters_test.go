@@ -133,6 +133,72 @@ func TestSARIFSourceRegions(t *testing.T) {
 	}
 }
 
+func TestSurfaceReports(t *testing.T) {
+	r := emptyReport()
+	const uri = "file://{+path}/<script>\u202e?api_key=fixture-secret"
+	const resID = "res:ts:src/server.ts:" + uri
+	const transportID = "transport:ts:src/server.ts:sse#1"
+	r.Resources = []model.ResourceFact{{ResourceID: resID, URITemplate: uri, Name: testCanary, Parameters: []string{"path"}}}
+	r.Transports = []model.TransportFact{{TransportID: transportID, Kind: "sse", Location: model.Location{Path: "src/server.ts"},
+		BindHost: new("127.0.0.1\x1b"), AuthDetected: true, DNSRebindingProtected: true, WildcardCORS: true}}
+	r.Coverage.ResourcesDiscovered, r.Coverage.TransportsDiscovered = 1, 1
+	r.Findings = []model.Finding{
+		{ID: "FS-PATH-TRAVERSAL", Fingerprint: "resource-fp", SurfaceID: resID, Evidence: []model.EvidenceItem{
+			{Kind: model.EvidenceInferred, Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: "entry(path) -> helper(path) -> sink"},
+		}},
+		{ID: "TRANSPORT-WILDCARD-CORS", Fingerprint: "transport-fp", SurfaceID: transportID},
+	}
+	raw, err := RenderJSON(&r, testCanary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.ScanReport
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	const cleanURI = "file://{+path}/<script><U+202E>?api_key=[REDACTED]"
+	const cleanID = "res:ts:src/server.ts:" + cleanURI
+	if got.Resources[0].ResourceID != cleanID || got.Resources[0].URITemplate != cleanURI || got.Resources[0].Name != "[REDACTED]" ||
+		got.Findings[0].SurfaceID != cleanID || *got.Transports[0].BindHost != "127.0.0.1<U+001B>" ||
+		!got.Transports[0].AuthDetected || !got.Transports[0].DNSRebindingProtected || !got.Transports[0].WildcardCORS {
+		t.Fatalf("unexpected surface fields: %s", raw)
+	}
+	terminal, err := RenderTerminal(&r, testCanary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := RenderHTML(&r, testCanary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sarif, err := RenderSARIF(&r, testCanary, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log sarifLog
+	if err := json.Unmarshal(sarif, &log); err != nil {
+		t.Fatal(err)
+	}
+	run := log.Runs[0]
+	if run.Properties["resources_discovered"] != 1 || run.Properties["transports_discovered"] != 1 ||
+		run.Results[0].PartialFingerprints["telltale/v1"] != "resource-fp" || run.Results[1].PartialFingerprints["telltale/v1"] != "transport-fp" ||
+		bytes.Contains(page, []byte("<script>")) || bytes.Contains(sarif, []byte(`"markdown":`)) {
+		t.Fatal("incorrect surface metrics, fingerprints or escaping")
+	}
+	for _, output := range []string{string(terminal), html.UnescapeString(string(page))} {
+		if !strings.Contains(output, "Resources discovered: 1") || !strings.Contains(output, "Transports discovered: 1") {
+			t.Fatal("missing discovery counts")
+		}
+	}
+	for _, output := range []string{string(terminal), html.UnescapeString(string(page)), run.Results[0].Message.Text + run.Results[1].Message.Text} {
+		for _, want := range []string{cleanID, transportID, "call-chain", "entry(path) -> helper(path) -> sink"} {
+			if !strings.Contains(output, want) {
+				t.Errorf("surface report omitted %q", want)
+			}
+		}
+	}
+}
+
 func checkSARIFRegion(t *testing.T, data []byte) {
 	t.Helper()
 	var log sarifLog

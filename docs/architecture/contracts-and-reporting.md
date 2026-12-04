@@ -1,8 +1,8 @@
 # Data Contracts, CLI Surface & Reporting — Architecture & Contracts
 
-This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.1` implemented → `1.2` Stage 1 target), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
+This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> **Status tags:** Features marked *(Stage 1)* or *(Stage 2)* are target v3 contracts; unmarked contracts are implemented in v2.
+> Slice 1 implements the `1.2` report format and identity contracts. Resource and transport discovery, call-chain analysis, and Opengrep interfile execution arrive in later slices.
 
 ---
 
@@ -63,7 +63,7 @@ Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or foll
 * **Scope & analysis flags:**
   * `--lang <all|csv>` (default `all`: `python`/`py`, `typescript`/`ts`, `javascript`/`js`)
   * `--include-build`: walk `dist`, `build`, `out` even when sibling source exists
-  * `--interfile` *(Stage 1)*: opt into Opengrep `--enable-interfile` (validated in preflight; fails with exit `2` if unsupported)
+  * `--interfile` *(Stage 1)*: opt into Opengrep `--enable-interfile` (validated in preflight; fails with exit `2` if unsupported). Until Slice 6, requesting interfile analysis exits `2` before scanning and successful audits report `interfile_enabled: false`.
 * **Output flags:** `--json <path>`, `--sarif <path>`, `--html <path>`, `--no-color`
 * **Policy flags:** `--fail-on <critical|high|medium|low>` (default `high`), `--verified-only`, `--strict`
 * **Verification flags:**
@@ -103,6 +103,7 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 * **Tool IDs (v1/v2 preserved):** `<lang>:<repo-relative path>:<registered name>` (`py:`, `ts:`, `js:`), `#<n>` (n ≥ 2) for duplicate names in the same file ordered by byte offset, `?<n>` for unresolved names, `live:<name>` for runtime-only tools.
 * **Resource IDs *(Stage 1)*:** `res:<lang>:<repo-relative path>:<uri-template-or-name>` (`#<n>` for duplicates, `?<n>` for unresolved, `live-res:<uri>` for runtime-only).
 * **Transport IDs *(Stage 1)*:** `transport:<lang>:<repo-relative path>:<kind>#<n>`.
+* In static resource and transport IDs, encode a literal `%` in the path as `%25` and a literal `:` as `%3A`. For example, `src/a:b.ts` with URI `file://{p}` produces `res:ts:src/a%3Ab.ts:file://{p}`. Decode the path exactly once for validation. The URI or name suffix retains its own syntax, and legacy tool IDs retain their v1/v2 encoding.
 * **Fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface name \x00 anchor` (NUL-separated). Never includes line or column numbers; existing v1/v2 Python and TS/JS fingerprints are preserved verbatim.
   * `POISON` static: declaration path; anchor = field path + matched content.
   * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text).

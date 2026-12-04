@@ -88,10 +88,10 @@ func RenderTerminal(input *model.ScanReport, canary string, noColor bool) ([]byt
 		languages = "none"
 	}
 	fmt.Fprintln(&out, "Languages:", languages)
-	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Gating findings: %d  Coverage complete: %t\n",
-		r.Coverage.FilesScanned, r.Coverage.ToolsDiscovered, r.Summary.GatingCount, r.Summary.CoverageComplete)
+	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Resources discovered: %d  Transports discovered: %d  Gating findings: %d  Coverage complete: %t\n",
+		r.Coverage.FilesScanned, r.Coverage.ToolsDiscovered, r.Coverage.ResourcesDiscovered, r.Coverage.TransportsDiscovered, r.Summary.GatingCount, r.Summary.CoverageComplete)
 	for _, f := range r.Findings {
-		fmt.Fprintf(&out, "\n[%s] %s  %s\n  %s", f.Severity, f.ID, f.Title, f.ToolID)
+		fmt.Fprintf(&out, "\n[%s] %s  %s\n  %s", f.Severity, f.ID, f.Title, f.Surface())
 		if loc := f.Location; loc != nil {
 			fmt.Fprintf(&out, "  %s:%d:%d", loc.Path, loc.StartLine, loc.StartColumn)
 		}

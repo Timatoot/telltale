@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-const SchemaVersion = "1.1"
+const SchemaVersion = "1.2"
 
 const (
 	LangPython     = "python"
@@ -36,9 +36,13 @@ const (
 type Family string
 
 const (
-	FamilyPoisoning        Family = "poisoning"
-	FamilyContractMismatch Family = "contract_mismatch"
-	FamilyFilesystemEscape Family = "filesystem_escape"
+	FamilyPoisoning         Family = "poisoning"
+	FamilyContractMismatch  Family = "contract_mismatch"
+	FamilyFilesystemEscape  Family = "filesystem_escape"
+	FamilyCommandInjection  Family = "command_injection"
+	FamilySSRF              Family = "ssrf"
+	FamilySQLInjection      Family = "sql_injection"
+	FamilyTransportSecurity Family = "transport_security"
 )
 
 type Confidence string
@@ -63,6 +67,7 @@ type EvidenceSource string
 const (
 	SourceTreeSitter EvidenceSource = "tree-sitter"
 	SourceOpengrep   EvidenceSource = "opengrep"
+	SourceCallChain  EvidenceSource = "call-chain"
 	SourceMCPStdio   EvidenceSource = "mcp-stdio"
 	SourceSandboxFS  EvidenceSource = "sandbox-fs"
 	SourceCLI        EvidenceSource = "cli"
@@ -118,21 +123,24 @@ const (
 )
 
 type ScanReport struct {
-	SchemaVersion string     `json:"schema_version"`
-	Tool          Tool       `json:"tool"`
-	Target        Target     `json:"target"`
-	Coverage      Coverage   `json:"coverage"`
-	Inventory     []ToolFact `json:"inventory"`
-	Findings      []Finding  `json:"findings"`
-	Summary       Summary    `json:"summary"`
+	SchemaVersion string          `json:"schema_version"`
+	Tool          Tool            `json:"tool"`
+	Target        Target          `json:"target"`
+	Coverage      Coverage        `json:"coverage"`
+	Inventory     []ToolFact      `json:"inventory"`
+	Resources     []ResourceFact  `json:"resources"`
+	Transports    []TransportFact `json:"transports"`
+	Findings      []Finding       `json:"findings"`
+	Summary       Summary         `json:"summary"`
 }
 
 type Tool struct {
-	Name            string  `json:"name"`
-	Version         string  `json:"version"`
-	OpengrepVersion string  `json:"opengrep_version"`
-	RuntimeBackend  string  `json:"runtime_backend"`
-	RuntimeVersion  *string `json:"runtime_version"`
+	Name             string  `json:"name"`
+	Version          string  `json:"version"`
+	OpengrepVersion  string  `json:"opengrep_version"`
+	RuntimeBackend   string  `json:"runtime_backend"`
+	RuntimeVersion   *string `json:"runtime_version"`
+	InterfileEnabled bool    `json:"interfile_enabled"`
 }
 
 type Target struct {
@@ -151,6 +159,8 @@ type Coverage struct {
 	FilesSkipped            []SkippedFile            `json:"files_skipped"`
 	ParseErrors             []ParseError             `json:"parse_errors"`
 	ToolsDiscovered         int                      `json:"tools_discovered"`
+	ResourcesDiscovered     int                      `json:"resources_discovered"`
+	TransportsDiscovered    int                      `json:"transports_discovered"`
 	UnresolvedRegistrations []UnresolvedRegistration `json:"unresolved_registrations"`
 	UnresolvedDescriptions  []UnresolvedDescription  `json:"unresolved_descriptions"`
 	*RuntimeCoverage
@@ -226,6 +236,25 @@ type Parameter struct {
 	Description         *string `json:"description"`
 	DescriptionResolved bool    `json:"description_resolved"`
 }
+
+type ResourceFact struct {
+	ResourceID     string    `json:"resource_id"`
+	Name           string    `json:"name"`
+	URITemplate    string    `json:"uri_template"`
+	SourceLocation *Location `json:"source_location"`
+	Parameters     []string  `json:"parameters"`
+	InferredSinks  []Sink    `json:"inferred_sinks"`
+}
+
+type TransportFact struct {
+	TransportID           string   `json:"transport_id"`
+	Kind                  string   `json:"kind"`
+	Location              Location `json:"location"`
+	BindHost              *string  `json:"bind_host"`
+	AuthDetected          bool     `json:"auth_detected"`
+	DNSRebindingProtected bool     `json:"dns_rebinding_protected"`
+	WildcardCORS          bool     `json:"wildcard_cors"`
+}
 type Annotations struct {
 	Title           *string `json:"-"`
 	ReadOnlyHint    *bool   `json:"read_only_hint"`
@@ -254,10 +283,15 @@ type Finding struct {
 	DynamicReason *DynamicReason `json:"dynamic_reason"`
 	Gating        bool           `json:"gating"`
 	ToolID        string         `json:"tool_id"`
+	SurfaceID     string         `json:"surface_id,omitempty"`
 	Location      *Location      `json:"location"`
 	Evidence      []EvidenceItem `json:"evidence"`
 	Mappings      Mappings       `json:"mappings"`
 }
+
+// Surface returns the reported identity for both new surfaces and tool-only findings.
+func (f Finding) Surface() string { return cmp.Or(f.SurfaceID, f.ToolID) }
+
 type EvidenceItem struct {
 	Kind            EvidenceKind   `json:"kind"`
 	Source          EvidenceSource `json:"source"`
@@ -305,11 +339,15 @@ func (r *ScanReport) Sort() {
 	}
 	for _, t := range r.Inventory {
 		order(t.Parameters, func(a, b Parameter) int { return cmp.Compare(a.Name, b.Name) })
-		order(t.InferredSinks, func(a, b Sink) int {
-			return cmp.Or(cmp.Compare(a.Span.Path, b.Span.Path), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn))
-		})
+		sortSinks(t.InferredSinks)
 	}
 	order(r.Inventory, func(a, b ToolFact) int { return cmp.Compare(a.ToolID, b.ToolID) })
+	for _, res := range r.Resources {
+		slices.Sort(res.Parameters)
+		sortSinks(res.InferredSinks)
+	}
+	order(r.Resources, func(a, b ResourceFact) int { return cmp.Compare(a.ResourceID, b.ResourceID) })
+	order(r.Transports, func(a, b TransportFact) int { return cmp.Compare(a.TransportID, b.TransportID) })
 	for _, f := range r.Findings {
 		slices.SortFunc(f.Evidence, func(a, b EvidenceItem) int {
 			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Detail, b.Detail), cmp.Compare(a.RedactedExcerpt, b.RedactedExcerpt))
@@ -318,6 +356,12 @@ func (r *ScanReport) Sort() {
 	}
 	order(r.Findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Fingerprint, b.Fingerprint))
+	})
+}
+
+func sortSinks(sinks []Sink) {
+	order(sinks, func(a, b Sink) int {
+		return cmp.Or(cmp.Compare(a.Span.Path, b.Span.Path), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn))
 	})
 }
 

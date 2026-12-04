@@ -52,6 +52,7 @@ func TestPolicyStrictCoverage(t *testing.T) {
 		{name: "registration", coverage: Coverage{UnresolvedRegistrations: []UnresolvedRegistration{{}}}},
 		{name: "ambiguous join", verify: true, coverage: Coverage{RuntimeCoverage: &RuntimeCoverage{AmbiguousJoins: []string{"a"}}}},
 		{name: "informational", verify: true, complete: true, coverage: Coverage{
+			ResourcesDiscovered: 1, TransportsDiscovered: 2,
 			UnresolvedDescriptions: []UnresolvedDescription{{}}, AnalysisLimits: AnalysisLimits{CrossFileHelperCalls: []HelperCall{{}}},
 			RuntimeCoverage: &RuntimeCoverage{RuntimeOnlyTools: []string{"a"}, StaticOnlyTools: []string{"b"}},
 		}},

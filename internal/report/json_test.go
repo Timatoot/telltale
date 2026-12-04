@@ -23,10 +23,10 @@ func TestJSONSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `{
-	"schema_version":"1.1","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null},
+	"schema_version":"1.2","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null,"interfile_enabled":false},
 	"target":{"repo_name":"repo","mode":"static","languages":[],"image":null},
-	"coverage":{"files_scanned":0,"files_skipped":[],"parse_errors":[],"tools_discovered":0,"unresolved_registrations":[],"unresolved_descriptions":[],"analysis_limits":{"cross_file_helper_calls":[]}},
-	"inventory":[],"findings":[],
+	"coverage":{"files_scanned":0,"files_skipped":[],"parse_errors":[],"tools_discovered":0,"resources_discovered":0,"transports_discovered":0,"unresolved_registrations":[],"unresolved_descriptions":[],"analysis_limits":{"cross_file_helper_calls":[]}},
+	"inventory":[],"resources":[],"transports":[],"findings":[],
 	"summary":{"counts_by_severity":{},"counts_by_static_status":{},"counts_by_dynamic_status":{},"gating_count":0,"coverage_complete":true,"policy_passed":true,"analysis_exit_code":0}
 	}`
 	var got, expected map[string]any
@@ -41,6 +41,7 @@ func TestJSONSchema(t *testing.T) {
 	}
 	r.Target.Mode = "verify"
 	r.Inventory = []model.ToolFact{{ToolID: "live:reader", Name: "reader"}}
+	r.Resources = []model.ResourceFact{{ResourceID: "live-res:file://{p}"}}
 	r.Findings = []model.Finding{{ID: "POISON-RUNTIME-DRIFT", Origin: "runtime", StaticStatus: model.None, DynamicStatus: model.Confirmed}}
 	data, err = RenderJSON(&r, "")
 	if err != nil {
@@ -52,7 +53,8 @@ func TestJSONSchema(t *testing.T) {
 	}
 	tool, finding := verify.Inventory[0], verify.Findings[0]
 	if verify.Coverage.RuntimeCoverage == nil || verify.Coverage.StaticOnlyTools == nil || verify.Coverage.RuntimeOnlyTools == nil || verify.Coverage.AmbiguousJoins == nil ||
-		tool.Parameters == nil || tool.InferredSinks == nil || finding.Evidence == nil || finding.Mappings.CWE == nil {
+		tool.Parameters == nil || tool.InferredSinks == nil || verify.Resources[0].Parameters == nil || verify.Resources[0].InferredSinks == nil ||
+		finding.Evidence == nil || finding.Mappings.CWE == nil || bytes.Contains(data, []byte(`"surface_id"`)) {
 		t.Fatalf("missing nested arrays: %s", data)
 	}
 	for _, field := range []string{"source_location", "read_only_hint", "destructive_hint", "open_world_hint", "declared_description", "live_description", "dynamic_reason", "location"} {
@@ -74,9 +76,22 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 		}
 		loc := model.Location{Path: filepath.ToSlash(path), StartLine: 3, StartColumn: 1, EndLine: 4, EndColumn: 10}
 		r.Inventory = []model.ToolFact{{ToolID: "py:pkg/server.py:z", SourceLocation: &loc, Parameters: []model.Parameter{{Name: "b"}, {Name: "a"}}}, {ToolID: "py:pkg/server.py:a"}}
+		r.Resources = []model.ResourceFact{
+			{ResourceID: "res:py:pkg/server.py:z", SourceLocation: &loc, Parameters: []string{"z", "a"},
+				InferredSinks: []model.Sink{{Span: loc, Category: "write"}, {Span: loc, Category: "read"}}},
+			{ResourceID: "res:py:pkg/server.py:a"},
+		}
+		r.Transports = []model.TransportFact{
+			{TransportID: "transport:py:pkg/server.py:stdio#1", Location: loc},
+			{TransportID: "transport:py:pkg/server.py:sse#1", Location: loc},
+		}
 		r.Findings = []model.Finding{
 			{Severity: model.Medium, ID: "R", Fingerprint: "c", Location: &loc},
-			{Severity: model.High, ID: "R", Fingerprint: "b", Evidence: []model.EvidenceItem{{Detail: "b"}, {Detail: "a"}}, Mappings: model.Mappings{CWE: []string{"CWE-3", "CWE-2"}}},
+			{Severity: model.High, ID: "R", Fingerprint: "b", Evidence: []model.EvidenceItem{
+				{Detail: "b"}, {Detail: "a"},
+				{Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: "z -> sink"},
+				{Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: "a -> sink"},
+			}, Mappings: model.Mappings{CWE: []string{"CWE-3", "CWE-2"}}},
 			{Severity: model.High, ID: "R", Fingerprint: "a"},
 			{Severity: model.High, ID: "A", Fingerprint: "z"},
 		}
@@ -84,6 +99,10 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 		if reverse {
 			slices.Reverse(r.Target.Languages)
 			slices.Reverse(r.Inventory[0].Parameters)
+			slices.Reverse(r.Resources[0].Parameters)
+			slices.Reverse(r.Resources[0].InferredSinks)
+			slices.Reverse(r.Resources)
+			slices.Reverse(r.Transports)
 			slices.Reverse(r.Findings[1].Evidence)
 			slices.Reverse(r.Findings[1].Mappings.CWE)
 			slices.Reverse(r.Inventory)
@@ -120,6 +139,9 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 			fps = append(fps, f.Fingerprint)
 		}
 		if !slices.Equal(fps, []string{"z", "a", "b", "c"}) || got.Inventory[0].ToolID != "py:pkg/server.py:a" ||
+			got.Resources[0].ResourceID != "res:py:pkg/server.py:a" || !slices.Equal(got.Resources[1].Parameters, []string{"a", "z"}) ||
+			got.Resources[1].InferredSinks[0].Category != "read" || got.Transports[0].TransportID != "transport:py:pkg/server.py:sse#1" ||
+			got.Findings[2].Evidence[0].Detail != "a" || got.Findings[2].Evidence[2].RedactedExcerpt != "a -> sink" ||
 			got.Coverage.UnresolvedRegistrations[0].Line != 4 || got.Coverage.UnresolvedRegistrations[2].Path != "z.py" {
 			t.Fatalf("wrong ordering: %s", data)
 		}
@@ -218,6 +240,38 @@ func TestJSONStaticToolIDPaths(t *testing.T) {
 		data, err := RenderJSON(&r, "")
 		if err != nil || !bytes.Contains(data, []byte(id)) {
 			t.Errorf("expected tool ID %q in report: %v", id, err)
+		}
+	}
+}
+
+func TestJSONStaticSurfaceIDPaths(t *testing.T) {
+	for _, id := range []string{
+		"res:ts:../escape:file://{p}", "transport:py:/etc/passwd:sse#1",
+		"res:js:src/../escape.mjs:?1", `res:py:C:\outside\x.py:name`,
+		`transport:ts:src\..\index.ts:stdio#1`, "transport:js:src/a%3Ab/../c.js:sse#1",
+		"res:ts:src/a%3Ab/../c.ts:file://{p}", "res:ts:src/%2e%2e/c.ts:name", "res:js:bad%.js:name",
+		"transport:py:C%3A/outside.py:sse#1",
+	} {
+		r := emptyReport()
+		r.Findings = []model.Finding{{SurfaceID: id}}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe finding surface %q", id)
+		}
+		r.Findings = nil
+		if strings.HasPrefix(id, "res:") {
+			r.Resources = []model.ResourceFact{{ResourceID: id}}
+		} else {
+			r.Transports = []model.TransportFact{{TransportID: id, Location: model.Location{Path: "index.ts"}}}
+		}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe inventory ID %q", id)
+		}
+	}
+	for _, id := range []string{"res:ts:src/a%3Ab.ts:file://data/../{p}", "transport:js:src/a%253Ab.js:sse#1", "live-res:file:///data/{p}"} {
+		r := emptyReport()
+		r.Findings = []model.Finding{{SurfaceID: id}}
+		if data, err := RenderJSON(&r, ""); err != nil || !bytes.Contains(data, []byte(id)) {
+			t.Errorf("expected surface %q in report: %v", id, err)
 		}
 	}
 }

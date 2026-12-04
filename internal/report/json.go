@@ -78,6 +78,8 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	}
 	r.Coverage = p.coverage(r.Coverage, r.Target.Mode)
 	r.Inventory = project(r.Inventory, p.tool)
+	r.Resources = project(r.Resources, p.resource)
+	r.Transports = project(r.Transports, p.transport)
 	r.Findings = project(r.Findings, p.finding)
 	if p.err != nil {
 		return nil, p.err
@@ -161,11 +163,15 @@ func (p *presentation) path(s string) string {
 }
 
 func (p *presentation) id(id string) string {
-	// The ID format permits colons in both names and POSIX filenames. Its
-	// source path is validated separately via the location or coverage record.
 	if prefix, body, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
+		case "res", "transport":
+			return p.staticSurfaceID(prefix, body)
+		case "live-res":
+			return "live-res:" + sanitize(body, p.scrub, maxFieldBytes-len("live-res:"), true, false)
 		case "py", "ts", "js":
+			// Legacy tool IDs permit raw colons in both filenames and names.
+			// The complete source path is checked via the location or coverage.
 			if strings.HasPrefix(body, "/") || strings.HasPrefix(body, `\`) ||
 				strings.HasPrefix(body, "../") || strings.HasPrefix(body, `..\`) ||
 				strings.HasPrefix(body, "..:") || body == ".." || windowsAbsolute(body) {
@@ -175,6 +181,23 @@ func (p *presentation) id(id string) string {
 		}
 	}
 	return p.ident(id)
+}
+
+func (p *presentation) staticSurfaceID(prefix, body string) string {
+	lang, rest, _ := strings.Cut(body, ":")
+	encoded, name, ok := strings.Cut(rest, ":")
+	if !ok || len(encoded) > maxFieldBytes || (lang != "py" && lang != "ts" && lang != "js") ||
+		(prefix == "transport" && strings.Contains(name, ":")) {
+		p.err = errors.New("invalid static surface ID")
+		return ""
+	}
+	path, canonical := model.DecodeSurfaceIDPath(encoded)
+	if !canonical || !fs.ValidPath(strings.ReplaceAll(path, `\`, "/")) || path == "." || windowsAbsolute(path) || windowsAbsolute(rest) {
+		p.err = errors.New("expected a repository-relative path in surface ID")
+		return ""
+	}
+	head := p.ident(prefix + ":" + lang + ":" + encoded + ":")
+	return head + sanitize(name, p.scrub, maxFieldBytes-len(head), true, false)
 }
 
 func (p *presentation) location(loc *model.Location) *model.Location {
@@ -241,18 +264,41 @@ func (p *presentation) tool(t model.ToolFact) model.ToolFact {
 		v.Description = p.optionalMultiline(v.Description)
 		return v
 	})
-	t.InferredSinks = project(t.InferredSinks, func(v model.Sink) model.Sink {
-		v.Span.Path = p.path(v.Span.Path)
-		v.Category = p.ident(v.Category)
-		v.RuleID = p.ident(v.RuleID)
-		v.NormalizedCallee = p.ident(v.NormalizedCallee)
-		return v
-	})
+	t.InferredSinks = project(t.InferredSinks, p.sink)
 	return t
+}
+
+func (p *presentation) resource(r model.ResourceFact) model.ResourceFact {
+	r.ResourceID = p.id(r.ResourceID)
+	r.Name = p.text(r.Name)
+	r.URITemplate = p.text(r.URITemplate)
+	r.SourceLocation = p.location(r.SourceLocation)
+	r.Parameters = project(r.Parameters, p.text)
+	r.InferredSinks = project(r.InferredSinks, p.sink)
+	return r
+}
+
+func (p *presentation) transport(t model.TransportFact) model.TransportFact {
+	t.TransportID = p.id(t.TransportID)
+	t.Kind = p.ident(t.Kind)
+	t.Location.Path = p.path(t.Location.Path)
+	if t.BindHost != nil {
+		t.BindHost = new(p.text(*t.BindHost))
+	}
+	return t
+}
+
+func (p *presentation) sink(v model.Sink) model.Sink {
+	v.Span.Path = p.path(v.Span.Path)
+	v.Category = p.ident(v.Category)
+	v.RuleID = p.ident(v.RuleID)
+	v.NormalizedCallee = p.ident(v.NormalizedCallee)
+	return v
 }
 
 func (p *presentation) finding(f model.Finding) model.Finding {
 	f.ToolID = p.id(f.ToolID)
+	f.SurfaceID = p.id(f.SurfaceID)
 	f.Location = p.location(f.Location)
 	f.Title = p.text(f.Title)
 	f.Summary = p.multiline(f.Summary)

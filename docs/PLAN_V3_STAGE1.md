@@ -107,21 +107,23 @@ flowchart TD
   - `[MODIFY]` `internal/report/reporters_test.go`
   - `[MODIFY]` `cmd/telltale/main.go` (plus schema `1.2` version expectations in existing `cmd/telltale/*_test.go`)
 - **Tasks:**
-  1. [ ] Add `--interfile` (`bool`, default `false`) to `internal/config/config.go` and unit tests in `config_test.go` (validating flag placement before/after `<repo-path>` and zero regressions on existing flags).
-  2. [ ] Update `internal/model/report.go`:
+  1. [x] Add `--interfile` (`bool`, default `false`) to `internal/config/config.go` and unit tests in `config_test.go` (validating flag placement before/after `<repo-path>` and zero regressions on existing flags).
+     - Until Slice 6 provides engine support, requesting `--interfile` exits `2` before analysis or publication.
+  2. [x] Update `internal/model/report.go`:
      - Bump `SchemaVersion = "1.2"`.
      - Add `Tool.InterfileEnabled bool` (`json:"interfile_enabled"`).
      - Add new `Family` constants (`FamilyCommandInjection`, `FamilySSRF`, `FamilySQLInjection`, `FamilyTransportSecurity`) and `SourceCallChain = "call-chain"`.
      - Add `ResourceFact`, `TransportFact`, `ScanReport.Resources`, `ScanReport.Transports`, `Coverage.ResourcesDiscovered`, `Coverage.TransportsDiscovered`, and `Finding.SurfaceID` (`json:"surface_id,omitempty"`).
      - Extend `ScanReport.Sort()` to sort `Resources` by `ResourceID` (and their `Parameters`/`InferredSinks`) and `Transports` by `TransportID` deterministically.
-  3. [ ] Update `internal/model/identity.go`:
+  3. [x] Update `internal/model/identity.go`:
      - Add `ResourceIDForLanguage(lang, path string, uriOrName *string, ordinal int) string` (`res:<lang>:<path>:<uri>` / `#<n>` / `?<n>`) and `LiveResourceID(uri string) string` (`live-res:<uri>`).
      - Add `TransportIDForLanguage(lang, path, kind string, ordinal int) string` (`transport:<lang>:<path>:<kind>#<n>`).
+     - Encode literal `%` and `:` in the path of new static IDs as `%25` and `%3A`. Resource URI/name suffixes and v1/v2 tool IDs retain their original encoding.
      - Add `TaintSinkFingerprint(ruleID, path, surfaceName, param, callee string, ordinal int) string` (compatible with `FSFingerprint` so existing `FS-PATH-TRAVERSAL` hashes are bit-identical) and `TransportFingerprint(ruleID, path, kind, trigger string, ordinal int) string`.
-  4. [ ] Update `internal/report/json.go`, `sarif.go`, `terminal.go`, and `templates/report.html.tmpl`:
+  4. [x] Update `internal/report/json.go`, `sarif.go`, `terminal.go`, and `templates/report.html.tmpl`:
      - Project empty `Resources`/`Transports` as `[]` (never `null`), populate `schema_version: "1.2"`, and validate static path components inside `res:<lang>:` and `transport:<lang>:` IDs against absolute paths / `..` traversal in `presentation.id`.
      - Render `resources_discovered`, `transports_discovered`, `call-chain` evidence, and resource/transport finding surfaces safely in Terminal, SARIF (`partialFingerprints["telltale/v1"]`, `message.text` only), and HTML (`html/template`).
-  5. [ ] **[V3S1-RISK-01 Test]** Expand `internal/model/identity_test.go`, `internal/report/json_test.go`, and `internal/report/reporters_test.go` asserting byte-identical v1/v2 Python & TS/JS fingerprints, deterministic sorting of `resources`/`transports`/`call-chain`, and rejection of hostile `res:ts:../escape:file://{p}` / `transport:py:/etc/passwd:sse#1` IDs.
+  5. [x] **[V3S1-RISK-01 Test]** Expand `internal/model/identity_test.go`, `internal/report/json_test.go`, and `internal/report/reporters_test.go` asserting byte-identical v1/v2 Python & TS/JS fingerprints, deterministic sorting of `resources`/`transports`/`call-chain`, and rejection of hostile `res:ts:../escape:file://{p}` / `transport:py:/etc/passwd:sse#1` IDs.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && go test -race -count=1 ./... && golangci-lint fmt ./... && golangci-lint run ./...

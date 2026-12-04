@@ -54,8 +54,9 @@ type sarifRun struct {
 			Rules   []sarifRule `json:"rules"`
 		} `json:"driver"`
 	} `json:"tool"`
-	ColumnKind string        `json:"columnKind"`
-	Results    []sarifResult `json:"results"`
+	ColumnKind string         `json:"columnKind"`
+	Properties map[string]int `json:"properties"`
+	Results    []sarifResult  `json:"results"`
 }
 
 type sarifLog struct {
@@ -81,6 +82,7 @@ func RenderSARIF(input *model.ScanReport, canary string, snapshot fs.FS) ([]byte
 		return nil, err
 	}
 	run := sarifRun{ColumnKind: "unicodeCodePoints", Results: make([]sarifResult, 0, len(r.Findings))}
+	run.Properties = map[string]int{"resources_discovered": r.Coverage.ResourcesDiscovered, "transports_discovered": r.Coverage.TransportsDiscovered}
 	driver := &run.Tool.Driver
 	driver.Name, driver.Version = r.Tool.Name, r.Tool.Version
 	driver.Rules = []sarifRule{}
@@ -91,7 +93,7 @@ func RenderSARIF(input *model.ScanReport, canary string, snapshot fs.FS) ([]byte
 			seen[f.ID] = true
 		}
 		var msg strings.Builder
-		fmt.Fprintf(&msg, "%s (%s): %s", f.Title, f.ToolID, f.Summary)
+		fmt.Fprintf(&msg, "%s (%s): %s", f.Title, f.Surface(), f.Summary)
 		for _, e := range f.Evidence {
 			if e.RedactedExcerpt == "" {
 				fmt.Fprintf(&msg, "\n%s: %s", e.Source, e.Detail)

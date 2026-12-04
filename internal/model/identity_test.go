@@ -44,11 +44,55 @@ func TestToolIDForLanguage(t *testing.T) {
 			if got := ToolIDForLanguage(tc.lang, tc.path, reg.name, reg.ordinal); got != want {
 				t.Errorf("tool ID = %q, want %q", got, want)
 			}
+			if got := ResourceIDForLanguage(tc.lang, tc.path, reg.name, reg.ordinal); got != "res:"+want {
+				t.Errorf("resource ID = %q, want res:%s", got, want)
+			}
+			if got := TransportIDForLanguage(tc.lang, tc.path, "sse", reg.ordinal); got != fmt.Sprintf("transport:%s%s:sse#%d", tc.prefix, tc.path, reg.ordinal) {
+				t.Errorf("unexpected transport ID %q", got)
+			}
 		}
 	}
 	for _, unknown := range []string{"", "go"} {
 		if got := ToolIDForLanguage(unknown, "pkg/a.go", &name, 1); got != "" {
 			t.Errorf("ToolIDForLanguage(%q) = %q, want empty", unknown, got)
+		}
+		if ResourceIDForLanguage(unknown, "a.go", nil, 1) != "" || TransportIDForLanguage(unknown, "a.go", "sse", 1) != "" {
+			t.Errorf("generated surface ID for unknown language %q", unknown)
+		}
+	}
+	const uri = "file://{+path}"
+	if got := LiveResourceID(uri); got != "live-res:"+uri {
+		t.Fatal(got)
+	}
+	if got := ResourceIDForLanguage("ts", "index.ts", new(uri), 2); got != "res:ts:index.ts:file://{+path}#2" {
+		t.Fatal(got)
+	}
+}
+
+func TestSurfaceIDPathEscapes(t *testing.T) {
+	const path = "src/a%3A:b.ts"
+	const uri = "file://{+path}/a%3Ab"
+	for _, tc := range []struct{ got, want string }{
+		{ResourceIDForLanguage("ts", path, new(uri), 1), "res:ts:src/a%253A%3Ab.ts:" + uri},
+		{TransportIDForLanguage("ts", path, "sse", 1), "transport:ts:src/a%253A%3Ab.ts:sse#1"},
+		{ToolIDForLanguage("ts", path, new(uri), 1), "ts:" + path + ":" + uri},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("ID = %q, want %q", tc.got, tc.want)
+		}
+	}
+}
+
+func TestFrozenTaintSinkFingerprints(t *testing.T) {
+	for _, tc := range []struct{ path, callee, digest string }{
+		{"server.py", "open", "78ee92818330db3dbf4190f879aca39e76a8779f0973db03cc4428863167d4ae"},
+		{"server.ts", "fs.readFile", "b7db9182f80116ae8a6f475fc25fcaeffcdbc30b848ffc52ea8673684aa614fb"},
+		{"server.js", "fs.readFileSync", "7e9df35b636a14789021528d73a7ab53f7c0c6d0697012ace1fd463eb86d53e6"},
+	} {
+		for _, fingerprint := range []func(string, string, string, string, string, int) string{FSFingerprint, TaintSinkFingerprint} {
+			if got := fingerprint("FS-PATH-TRAVERSAL", tc.path, "read", "path", tc.callee, 1); got != tc.digest {
+				t.Errorf("%s fingerprint = %s, want %s", tc.path, got, tc.digest)
+			}
 		}
 	}
 }
@@ -68,6 +112,7 @@ func TestFingerprintWireFormat(t *testing.T) {
 		{LivePoisonFingerprint("P", "tool", "name", "text"), "P\x00<runtime>\x00tool\x00live:name\x00" + hash("text")},
 		{ContractFingerprint("C", "x.py", "tool", "readOnlyHint", "write", "Path.touch", 1), "C\x00x.py\x00tool\x00readOnlyHint\x00write\x00Path.touch\x001"},
 		{FSFingerprint("F", "x.py", "tool", "file", "open", 2), "F\x00x.py\x00tool\x00file\x00open\x002"},
+		{TransportFingerprint("T", "index.ts", "sse", "cors=*", 1), "T\x00index.ts\x00sse\x00sse\x00cors=*\x001"},
 	} {
 		if tc.got != hash(tc.preimage) {
 			t.Errorf("fingerprint %q, want hash of %q", tc.got, tc.preimage)

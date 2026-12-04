@@ -49,6 +49,9 @@ type sinkAnalyzer interface {
 
 func runAudit(args []string, stdout, stderr io.Writer, analyzer sinkAnalyzer, runtime verify.Runtime) int {
 	cfg, err := config.Parse(args)
+	if err == nil && cfg.Interfile {
+		err = errors.New("--interfile analysis is not supported in this build")
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "telltale: %s\n", report.Sanitize(err.Error(), "", 4096))
 		return exitFatalError
