@@ -1,6 +1,8 @@
 rules:
   - id: fs-read
     languages: [python]
+    options:
+      taint_interfile: true
     severity: INFO
     message: Tool input reaches a filesystem read.
     metadata:

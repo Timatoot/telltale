@@ -2,7 +2,7 @@
 
 This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHITECTURE.md](../ARCHITECTURE.md)): repository ingestion, Tree-sitter extraction, Opengrep sink/taint analysis, Go-side bounded call-chain propagation, and deterministic static rule evaluation.
 
-> **Status tags:** Features marked *(Stage 1)* are target v3 Stage 1 contracts (Slices 2–5 are implemented: bounded `tsconfig.json` aliases, Phase 2 tool/resource/transport extraction, and `TRANSPORT-*` rules; Slices 6–10 add Opengrep `--interfile`, new taint rules, call-chain propagation, and full 18-rule evaluation); unmarked contracts are implemented in v2.
+> **Status tags:** Features marked *(Stage 1)* are target v3 Stage 1 contracts (Slices 2–5 are implemented: bounded `tsconfig.json` aliases, Phase 2 tool/resource/transport extraction, and `TRANSPORT-*` rules; Slice 6 implements Opengrep `--interfile`; Slices 7–10 add new taint rules, call-chain propagation, and full 18-rule evaluation); unmarked contracts are implemented in v2.
 
 ---
 
@@ -93,12 +93,12 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
 * **Default invocation (single-file):**
   `opengrep scan --config <temp-rules-dir> --json --quiet --disable-nosem --max-target-bytes <per-file cap> --timeout <sec> --project-root <scan-dir> <scan-dir>`
 * **Opt-in `--interfile` mode *(Stage 1)*:**
-  * Appends `--enable-interfile` only when the user explicitly passes `--interfile`.
+  * The Python and TS/JS `fs-read` rules set `taint_interfile: true`. Passing `--interfile` enables these rules across files with `--enable-interfile --interfile-dedup-by=source-sink`. This preserves distinct entry-point and helper-local sources for the same sink.
   * Preflight validates `--enable-interfile` using a dedicated embedded two-file micro-fixture (`selftest_interfile_entry.*` → `selftest_interfile_helper.*`) when `--interfile` is enabled. If the installed Opengrep binary rejects the flag or fails the multi-file self-test, `telltale` exits `2` before analysis.
   * When `--interfile` is enabled, deduplication merges identical `(tool/resource, rule_id, sink_span, tainted_param)` hits produced by both Opengrep interfile and Go call-chain propagation so findings are never duplicated.
 * **Preflight self-test (always runs):** `opengrep --version` must satisfy `>= 2.0.0, < 3.0.0`; embedded `.py`, `.ts`, and `.js` micro-fixtures must all appear in `paths.scanned` with expected matches and zero errors/skips.
 * **Exit codes & coverage:** Opengrep exit `0` and partial-failure `3` parse JSON; all other codes exit `2`. Coverage is derived strictly from JSON (`errors[]` → `parse_errors`, nonempty `skipped_rules` → scan-wide diagnostic, snapshot files absent from `paths.scanned` → `files_skipped` with `engine_skipped`).
-* **Resource bounds:** stdout capped at 64 MiB (exceeding is exit `2`), stderr in bounded ring buffer, dataflow trace decoding capped at depth 32 and 64 nodes per match.
+* **Resource bounds:** stdout capped at 64 MiB (exceeding is exit `2`), stderr in bounded ring buffer, dataflow trace decoding capped at depth 32 and 64 nodes per match. Only source and through spans whose paths resolve to snapshot manifest entries are retained.
 * **Normalized canonical sink rule IDs:**
   * **v2 (6 sinks):** `fs-write`, `fs-delete`, `fs-overwrite`, `exec`, `network`, `fs-read`
   * **v3 Stage 1 (6 new tainted sinks):** `cmd-exec`, `cmd-eval`, `fs-write-taint`, `fs-delete-taint`, `ssrf-url`, `sql-query`

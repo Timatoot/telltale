@@ -280,14 +280,14 @@ flowchart TD
   - `[CREATE]` `internal/opengrep/selftest_interfile_helper.ts`
   - `[MODIFY]` `cmd/telltale/main.go`
 - **Tasks:**
-  1. [ ] Add `Interfile bool` field to `opengrep.SinkAnalyzer`: when `true`, pass `--enable-interfile` in the explicit `exec.CommandContext` argv slice (never shell) and run an additional embedded two-file preflight self-test (`selftest_interfile_entry.{py,ts}` → `selftest_interfile_helper.{py,ts}`) verifying cross-file `fs-read` taint detection with zero errors/skips. Any unsupported flag or preflight mismatch returns `*FatalError` (exit `2`).
-  2. [ ] Update `internal/opengrep/parser.go`:
+  1. [x] Add `Interfile bool` field to `opengrep.SinkAnalyzer`: when `true`, pass `--enable-interfile` in the explicit `exec.CommandContext` argv slice (never shell) and run an additional embedded two-file preflight self-test (`selftest_interfile_entry.{py,ts}` → `selftest_interfile_helper.{py,ts}`) verifying cross-file `fs-read` taint detection with zero errors/skips. Any unsupported flag or preflight mismatch returns `*FatalError` (exit `2`).
+  2. [x] Update `internal/opengrep/parser.go`:
      - Extend `knownRuleIDs` with the 6 Stage 1 tainted sink IDs: `cmd-exec`, `cmd-eval`, `fs-write-taint`, `fs-delete-taint`, `ssrf-url`, `sql-query`, and add `SinkMatch.IsTaintRule() bool`.
      - Decode focused input metavariable propagation spans for both `$PATH` and `$INPUT` (keeping `$PATH` for backward compatibility and standardizing new rules on `$INPUT` or `$PATH`).
      - Update `collectTrace` so cross-file `source`/`through` trace locations within `repoRel` (strictly inside the snapshot) are retained instead of dropped by `rel == wantRel`, while still enforcing `maxTraceDepth = 32` and `maxTraceSpans = 64`.
      - Add `SurfaceID string` and `CallChain []string` fields to `SinkMatch` for downstream attribution.
-  3. [ ] Wire `cfg.Interfile` into `cmd/telltale/main.go` (`SinkAnalyzer{Interfile: cfg.Interfile}` and `scan.Tool.InterfileEnabled = cfg.Interfile`).
-  4. [ ] **[V3S1-RISK-06 Test]** Expand `runner_test.go`, `parser_limits_test.go`, and `rules_integration_test.go` covering:
+  3. [x] Wire `cfg.Interfile` into `cmd/telltale/main.go` (`SinkAnalyzer{Interfile: cfg.Interfile}` and `scan.Tool.InterfileEnabled = cfg.Interfile`).
+  4. [x] **[V3S1-RISK-06 Test]** Expand `runner_test.go`, `parser_limits_test.go`, and `rules_integration_test.go` covering:
      - `--interfile` preflight success on real Opengrep 2.x (and exit `2` on fake binary rejecting `--enable-interfile` or failing cross-file match).
      - Cross-file `TaintTrace` decoding strictly rejecting paths outside the snapshot manifest.
      - Check-ID normalization for all 12 canonical rule IDs and fatal rejection of unknown IDs.

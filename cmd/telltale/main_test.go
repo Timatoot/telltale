@@ -149,16 +149,45 @@ func TestRunFatalErrorsExit2(t *testing.T) {
 	}
 }
 
-func TestInterfileUnavailable(t *testing.T) {
+func TestInterfilePreflightFailure(t *testing.T) {
+	// Accept the existing single-file self-test and reject the interfile flag.
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 2.0.0; exit 0; fi
+for arg do
+    if [ "$arg" = "--enable-interfile" ]; then echo "unsupported --enable-interfile" >&2; exit 2; fi
+done
+echo '{"results":[{"check_id":"fs-read","path":"selftest_fixture.py","start":{"line":1,"col":1},"end":{"line":1,"col":2}},{"check_id":"fs-read","path":"selftest_fixture.ts","start":{"line":1,"col":1},"end":{"line":1,"col":2}},{"check_id":"fs-read","path":"selftest_fixture.js","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"errors":[],"paths":{"scanned":["selftest_fixture.py","selftest_fixture.ts","selftest_fixture.js"]}}'
+`
+	if err := os.WriteFile(filepath.Join(bin, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // Private synthetic executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
 	out := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	code := runFixture([]string{"audit", "--interfile", t.TempDir(), "--json", filepath.Join(out, "report.json")}, &stdout, &stderr)
-	if code != exitFatalError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--interfile analysis is not supported") {
+	code := run([]string{"audit", "--interfile", t.TempDir(), "--json", filepath.Join(out, "report.json")}, &stdout, &stderr)
+	if code != exitFatalError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "unsupported --enable-interfile") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, &stdout, &stderr)
 	}
 	entries, err := os.ReadDir(out)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("unexpected artifacts %v, err %v", entries, err)
+	}
+}
+
+func TestInterfileReport(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "report.json")
+	var stdout, stderr bytes.Buffer
+	if code := runFixture([]string{"audit", t.TempDir(), "--interfile", "--json", dest}, &stdout, &stderr); code != exitPass {
+		t.Fatalf("exit %d, stderr %s", code, &stderr)
+	}
+	data, err := os.ReadFile(dest) //nolint:gosec // Private test report.
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scan model.ScanReport
+	if err := json.Unmarshal(data, &scan); err != nil || !scan.Tool.InterfileEnabled {
+		t.Fatalf("interfile report: %s, error %v", data, err)
 	}
 }
 

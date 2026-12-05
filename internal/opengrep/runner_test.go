@@ -25,7 +25,6 @@ if [ "$1" = "--version" ]; then
     echo "${VERSION:-2.0.0}"
     exit 0
 fi
-[ "$#" = 13 ]
 [ "$1" = scan ]
 [ "$2" = --config ]
 [ "$3" = "$PWD/rules" ]
@@ -40,14 +39,23 @@ fi
 [ "${PWD%/*}" = "$RUN_DIR" ]
 [ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 30" ]
 [ "${11}" = "--project-root" ]
-target=${13}
-[ "${12}" = "$target" ]
+target=${12}
+if [ "${EXPECT_INTERFILE:-0}" = 1 ] && [ "$target" != "$PWD/fixture" ]; then
+    [ "$#" = 15 ]
+    [ "${13}" = --enable-interfile ]
+    [ "${14}" = --interfile-dedup-by=source-sink ]
+    [ "${15}" = "$target" ]
+else
+    [ "$#" = 13 ]
+    [ "${13}" = "$target" ]
+fi
 ` + body
 	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("VERSION", "2.0.0")
+	t.Setenv("EXPECT_INTERFILE", "0")
 }
 
 func analyzer(t *testing.T) SinkAnalyzer {
@@ -135,6 +143,47 @@ func TestPreflight(t *testing.T) {
 	})
 }
 
+func TestInterfilePreflight(t *testing.T) {
+	const match = `{"check_id":"fs-read","path":"selftest_interfile_helper.%[1]s","start":{"line":2,"col":15},"end":{"line":2,"col":23},"extra":{"dataflow_trace":[{"kind":"source","location":{"path":"selftest_interfile_%[2]s.%[1]s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}}]}}`
+	// A helper's own parameter can produce a local match even if the flag is ignored.
+	scan := func(pythonSource, tsSource string) string {
+		return fmt.Sprintf(`echo '{"results":[%s,%s],"errors":[],"paths":{"scanned":["selftest_interfile_entry.py","selftest_interfile_helper.py","selftest_interfile_entry.ts","selftest_interfile_helper.ts"]}}'`,
+			fmt.Sprintf(match, "py", pythonSource), fmt.Sprintf(match, "ts", tsSource))
+	}
+	clean := scan("entry", "entry")
+	for _, tc := range []struct{ name, body, reason string }{
+		{"success", clean, ""},
+		{"unsupported flag", "exit 2", "exit status 2"},
+		{"missing Python flow", scan("helper", "entry"), "missing fs-read trace"},
+		{"missing TS flow", scan("entry", "helper"), "missing fs-read trace"},
+		{"skipped entry", strings.Replace(clean, `"scanned":["selftest_interfile_entry.py",`, `"scanned":[`, 1), "preflight skipped"},
+		{"engine error", strings.Replace(clean, `"errors":[]`, `"errors":[{"type":"Timeout"}]`, 1), "engine error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := analyzer(t)
+			a.Interfile = true
+			fake(t, `if [ "$target" = "$PWD/fixture" ]; then
+`+cleanScan+`
+exit 0
+fi
+[ "$target" = "$PWD/interfile" ]
+`+tc.body)
+			t.Setenv("EXPECT_INTERFILE", "1")
+			_, err := a.Preflight(t.Context())
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			fatal(t, err)
+			if !strings.Contains(err.Error(), tc.reason) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestAnalysisCoverage(t *testing.T) {
 	for _, code := range []string{"0", "3"} {
 		t.Run(code, func(t *testing.T) {
@@ -185,7 +234,11 @@ func TestAnalysisFailures(t *testing.T) {
 
 func TestCheckIDNormalization(t *testing.T) {
 	for _, prefix := range []string{"", "rules.", "rules.python.", "rules.typescript."} {
-		for _, id := range []string{"fs-write", "fs-delete", "fs-overwrite", "exec", "network", "fs-read"} {
+		for id, tainted := range map[string]bool{
+			"fs-write": false, "fs-delete": false, "fs-overwrite": false, "exec": false, "network": false,
+			"fs-read": true, "cmd-exec": true, "cmd-eval": true, "fs-write-taint": true,
+			"fs-delete-taint": true, "ssrf-url": true, "sql-query": true,
+		} {
 			checkID := prefix + id
 			t.Run(checkID, func(t *testing.T) {
 				const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
@@ -196,7 +249,7 @@ func TestCheckIDNormalization(t *testing.T) {
 				result, err := out.result([]string{"source"}, func(path string) (string, bool) {
 					return path, path == "source"
 				})
-				if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != id {
+				if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != id || result.Matches[0].IsTaintRule() != tainted {
 					t.Fatalf("parse %q: matches %+v, err %v", checkID, result.Matches, err)
 				}
 			})

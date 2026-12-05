@@ -88,6 +88,49 @@ func TestOpengrepIntegration(t *testing.T) {
 		}
 	}
 
+	t.Run("interfile", func(t *testing.T) {
+		a := analyzer(t)
+		repo := t.TempDir()
+		for _, name := range interfileFixtures {
+			data, err := assets.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		for _, enabled := range []bool{false, true} {
+			a.Interfile = enabled
+			if enabled {
+				if _, err := a.Preflight(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := a.Analyze(t.Context(), snap)
+			if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+				t.Fatalf("interfile=%v: errors %v, skipped %v, err %v", enabled, res.ParseErrors, res.FilesSkipped, err)
+			}
+			for _, ext := range []string{".py", ".ts"} {
+				found := slices.ContainsFunc(res.Matches, func(m SinkMatch) bool {
+					return m.RuleID == "fs-read" && m.Span.Path == "selftest_interfile_helper"+ext && len(m.TaintTrace) > 0 && m.TaintTrace[0].Path == "selftest_interfile_entry"+ext
+				})
+				if found != enabled {
+					t.Fatalf("interfile=%v: unexpected %s flows in %+v", enabled, ext, res.Matches)
+				}
+			}
+		}
+	})
+
 	t.Run("symlinked RunDir", func(t *testing.T) {
 		realDir := t.TempDir()
 		linkDir := filepath.Join(t.TempDir(), "run-link")

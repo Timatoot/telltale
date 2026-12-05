@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Slices 1–5 implement the `1.2` report format, identity contracts, resource/transport extraction, and `TRANSPORT-*` CLI reporting. Resource report wiring, call-chain analysis, Opengrep `--interfile` execution, and `cmd/telltale-sweep` arrive in Slices 6–11.
+> Slices 1–5 implement the `1.2` report format, identity contracts, resource/transport extraction, and `TRANSPORT-*` CLI reporting. Slice 6 adds Opengrep `--interfile` execution. Resource report wiring, call-chain analysis, and `cmd/telltale-sweep` arrive in Slices 9–11.
 
 ---
 
@@ -63,7 +63,7 @@ Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or foll
 * **Scope & analysis flags:**
   * `--lang <all|csv>` (default `all`: `python`/`py`, `typescript`/`ts`, `javascript`/`js`)
   * `--include-build`: walk `dist`, `build`, `out` even when sibling source exists
-  * `--interfile` *(Stage 1)*: opt into Opengrep `--enable-interfile` (validated in preflight; fails with exit `2` if unsupported). Until Slice 6, requesting interfile analysis exits `2` before scanning and successful audits report `interfile_enabled: false`.
+  * `--interfile` *(Stage 1)*: opt into Opengrep `--enable-interfile` (validated in preflight; fails with exit `2` if unsupported). Successful audits record the selected mode in `tool.interfile_enabled` (default `false`).
 * **Output flags:** `--json <path>`, `--sarif <path>`, `--html <path>`, `--no-color`
 * **Policy flags:** `--fail-on <critical|high|medium|low>` (default `high`), `--verified-only`, `--strict`
 * **Verification flags:**

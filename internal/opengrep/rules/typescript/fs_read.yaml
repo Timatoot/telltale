@@ -1,6 +1,8 @@
 rules:
   - id: fs-read
     languages: [typescript, javascript]
+    options:
+      taint_interfile: true
     severity: INFO
     message: Function input reaches a filesystem read.
     metadata:

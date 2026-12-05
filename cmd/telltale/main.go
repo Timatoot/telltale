@@ -39,7 +39,7 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return runAudit(args, stdout, stderr, opengrep.SinkAnalyzer{}, verify.Podman{})
+	return runAudit(args, stdout, stderr, nil, verify.Podman{})
 }
 
 type sinkAnalyzer interface {
@@ -49,9 +49,6 @@ type sinkAnalyzer interface {
 
 func runAudit(args []string, stdout, stderr io.Writer, analyzer sinkAnalyzer, runtime verify.Runtime) int {
 	cfg, err := config.Parse(args)
-	if err == nil && cfg.Interfile {
-		err = errors.New("--interfile analysis is not supported in this build")
-	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "telltale: %s\n", report.Sanitize(err.Error(), "", 4096))
 		return exitFatalError
@@ -165,9 +162,6 @@ func prepareVerify(ctx context.Context, abort <-chan struct{}, cfg config.Config
 	if _, err := guard.owner.Write([]byte{'A'}); err != nil {
 		return auditOutput{}, err
 	}
-	if _, ok := analyzer.(opengrep.SinkAnalyzer); ok {
-		analyzer = opengrep.SinkAnalyzer{RunDir: guard.Dir}
-	}
 	orchestrator := verify.Orchestrator{Runtime: runtime, Info: info, RunID: guard.ID, RunDir: guard.Dir, Abort: abort}
 	return prepareAudit(ctx, cfg, analyzer, noColor, &orchestrator)
 }
@@ -193,13 +187,16 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 	if err != nil {
 		return auditOutput{}, err
 	}
-	version, err := analyzer.Preflight(ctx)
-	if err != nil {
-		return auditOutput{}, err
-	}
 	parent := ""
 	if orchestrator != nil {
 		parent = orchestrator.RunDir
+	}
+	if analyzer == nil {
+		analyzer = opengrep.SinkAnalyzer{RunDir: parent, Interfile: cfg.Interfile}
+	}
+	version, err := analyzer.Preflight(ctx)
+	if err != nil {
+		return auditOutput{}, err
 	}
 	snap, err := ingest.CreateSnapshotWithOptions(ctx, cfg.RepoPath, ingest.Options{
 		Languages: cfg.Languages, IncludeBuild: cfg.IncludeBuild, TempParent: parent,
@@ -220,7 +217,7 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
 		SchemaVersion: model.SchemaVersion,
-		Tool:          model.Tool{Name: "telltale", Version: "dev", RuntimeBackend: "none", OpengrepVersion: version},
+		Tool:          model.Tool{Name: "telltale", Version: "dev", RuntimeBackend: "none", OpengrepVersion: version, InterfileEnabled: cfg.Interfile},
 		Inventory:     eval.Inventory,
 		Transports:    result.Transports,
 		Findings:      append(eval.Findings, rules.EvaluateTransports(result.Transports, cfg.Verify)...),

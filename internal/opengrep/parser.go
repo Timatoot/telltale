@@ -17,11 +17,13 @@ type SinkMatch struct {
 	RuleID           string
 	Span             model.Location
 	TaintedParameter string
-	PathValueSpan    model.Location   // Optional propagated value of the focused path.
-	TaintTrace       []model.Location // Ordered source/through spans in the matched file.
+	PathValueSpan    model.Location   // Optional propagated value of the focused $PATH or $INPUT.
+	TaintTrace       []model.Location // Ordered source/through spans in the snapshot.
 
-	// Filled from the language CST after joining this span to a tool handler.
+	// Filled from the language CST after joining this span to an MCP handler.
 	ToolID           string
+	SurfaceID        string
+	CallChain        []string
 	HandlerSpan      model.Location
 	NormalizedCallee string
 	CallSpan         model.Location
@@ -154,6 +156,13 @@ func decodeTrace(d *json.Decoder, depth int, remaining *int) (traceNodes, error)
 	return nodes, nil
 }
 
+type focusedInput struct {
+	Value struct {
+		Start position `json:"svalue_start"`
+		End   position `json:"svalue_end"`
+	} `json:"propagated_value"`
+}
+
 type scanOutput struct {
 	Results records[struct {
 		CheckID    string `json:"check_id"`
@@ -164,12 +173,8 @@ type scanOutput struct {
 				Parameter struct {
 					Content string `json:"abstract_content"`
 				} `json:"$PARAM"`
-				Path struct {
-					Value struct {
-						Start position `json:"svalue_start"`
-						End   position `json:"svalue_end"`
-					} `json:"propagated_value"`
-				} `json:"$PATH"`
+				Path  focusedInput `json:"$PATH"`
+				Input focusedInput `json:"$INPUT"`
 			}
 			DataflowTrace traceNodes `json:"dataflow_trace"`
 		}
@@ -202,21 +207,30 @@ func errorKind(raw json.RawMessage) string {
 	return name
 }
 
+// Values distinguish taint rules from structural sink rules.
 var knownRuleIDs = map[string]bool{
-	"fs-write":     true,
-	"fs-delete":    true,
-	"fs-overwrite": true,
-	"exec":         true,
-	"network":      true,
-	"fs-read":      true,
+	"fs-write":        false,
+	"fs-delete":       false,
+	"fs-overwrite":    false,
+	"exec":            false,
+	"network":         false,
+	"fs-read":         true,
+	"cmd-exec":        true,
+	"cmd-eval":        true,
+	"fs-write-taint":  true,
+	"fs-delete-taint": true,
+	"ssrf-url":        true,
+	"sql-query":       true,
 }
+
+func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
 
 func validSpan(start, end position) bool {
 	return start.Line >= 1 && start.Col >= 1 && end.Col >= 1 &&
 		(end.Line > start.Line || (end.Line == start.Line && end.Col >= start.Col))
 }
 
-func collectTrace(nodes []traceNode, wantRel string, repoRel func(string) (string, bool), depth int, out *[]model.Location) {
+func collectTrace(nodes []traceNode, repoRel func(string) (string, bool), depth int, out *[]model.Location) {
 	if depth > maxTraceDepth || len(*out) >= maxTraceSpans {
 		return
 	}
@@ -225,7 +239,7 @@ func collectTrace(nodes []traceNode, wantRel string, repoRel func(string) (strin
 			return
 		}
 		if node.Kind == "source" || node.Kind == "through" {
-			if rel, ok := repoRel(node.Location.Path); ok && rel == wantRel && validSpan(node.Location.Start, node.Location.End) {
+			if rel, ok := repoRel(node.Location.Path); ok && validSpan(node.Location.Start, node.Location.End) {
 				loc := model.Location{
 					Path:        rel,
 					StartLine:   node.Location.Start.Line,
@@ -238,7 +252,7 @@ func collectTrace(nodes []traceNode, wantRel string, repoRel func(string) (strin
 				}
 			}
 		}
-		collectTrace(node.Children, wantRel, repoRel, depth+1, out)
+		collectTrace(node.Children, repoRel, depth+1, out)
 	}
 }
 
@@ -307,7 +321,7 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 				break
 			}
 		}
-		if !knownRuleIDs[id] {
+		if _, known := knownRuleIDs[id]; !known {
 			return Result{}, fmt.Errorf("unexpected rule ID %q", hit.CheckID)
 		}
 		if !validSpan(hit.Start, hit.End) {
@@ -315,12 +329,15 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		}
 		m := SinkMatch{RuleID: id, Span: model.Location{Path: rel, StartLine: hit.Start.Line, StartColumn: hit.Start.Col, EndLine: hit.End.Line, EndColumn: hit.End.Col},
 			TaintedParameter: hit.Extra.Metavars.Parameter.Content}
-		v := hit.Extra.Metavars.Path.Value
+		v := hit.Extra.Metavars.Input.Value
+		if !validSpan(v.Start, v.End) {
+			v = hit.Extra.Metavars.Path.Value
+		}
 		if validSpan(v.Start, v.End) {
 			m.PathValueSpan = model.Location{Path: rel, StartLine: v.Start.Line, StartColumn: v.Start.Col, EndLine: v.End.Line, EndColumn: v.End.Col}
 		}
 		var trace []model.Location
-		collectTrace(hit.Extra.DataflowTrace, rel, repoRel, 0, &trace)
+		collectTrace(hit.Extra.DataflowTrace, repoRel, 0, &trace)
 		if len(trace) > 0 {
 			m.TaintTrace = trace
 		}

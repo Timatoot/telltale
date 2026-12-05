@@ -21,7 +21,10 @@ import (
 
 // SinkAnalyzer stages its assets under RunDir. Verify callers supply the
 // same private run directory used for ingest. An empty RunDir uses TMPDIR.
-type SinkAnalyzer struct{ RunDir string }
+type SinkAnalyzer struct {
+	RunDir    string
+	Interfile bool
+}
 
 // FatalError signals an execution failure to the CLI.
 type FatalError struct{ cause error }
@@ -54,48 +57,82 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 	if !supported(version) {
 		return "", errors.New("expected Opengrep version >= 2.0.0 and < 3.0.0")
 	}
-	target := filepath.Join(stage, "fixture")
-	if err := os.Mkdir(target, 0o700); err != nil {
-		return "", err
-	}
 	fixtures := []string{"selftest_fixture.py", "selftest_fixture.ts", "selftest_fixture.js"}
-	for _, name := range fixtures {
-		contents, err := assets.ReadFile(name)
-		if err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(filepath.Join(target, name), contents, 0o600); err != nil {
-			return "", err
-		}
-	}
-	out, err := scan(ctx, stage, target, false)
+	matches, err := fixtureScan(ctx, stage, "fixture", fixtures, false)
 	if err != nil {
 		return "", err
 	}
+	for _, name := range fixtures {
+		if !slices.ContainsFunc(matches, func(m SinkMatch) bool {
+			return m.RuleID == "fs-read" && m.Span.Path == name
+		}) {
+			return "", fmt.Errorf("preflight missing expected fs-read match in %s", name)
+		}
+	}
+	if a.Interfile {
+		if err := preflightInterfile(ctx, stage); err != nil {
+			return "", fmt.Errorf("interfile preflight: %w", err)
+		}
+	}
+	return version, nil
+}
+
+var interfileFixtures = []string{
+	"selftest_interfile_entry.py", "selftest_interfile_helper.py",
+	"selftest_interfile_entry.ts", "selftest_interfile_helper.ts",
+}
+
+func preflightInterfile(ctx context.Context, stage string) error {
+	matches, err := fixtureScan(ctx, stage, "interfile", interfileFixtures, true)
+	if err != nil {
+		return err
+	}
+	for _, ext := range []string{".py", ".ts"} {
+		entry, helper := "selftest_interfile_entry"+ext, "selftest_interfile_helper"+ext
+		if !slices.ContainsFunc(matches, func(m SinkMatch) bool {
+			return m.RuleID == "fs-read" && m.Span.Path == helper && len(m.TaintTrace) > 0 && m.TaintTrace[0].Path == entry
+		}) {
+			return fmt.Errorf("missing fs-read trace from %s to %s", entry, helper)
+		}
+	}
+	return nil
+}
+
+func fixtureScan(ctx context.Context, stage, dir string, fixtures []string, interfile bool) ([]SinkMatch, error) {
+	target := filepath.Join(stage, dir)
+	if err := os.Mkdir(target, 0o700); err != nil {
+		return nil, err
+	}
+	for _, name := range fixtures {
+		contents, err := assets.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(target, name), contents, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	out, err := scan(ctx, stage, target, false, interfile)
+	if err != nil {
+		return nil, err
+	}
 	if len(out.Paths.Skipped) != 0 || len(out.SkippedRules) != 0 {
-		return "", errors.New("preflight scan reported skipped paths or rules")
+		return nil, errors.New("preflight scan reported skipped paths or rules")
 	}
 	result, err := out.result(fixtures, func(path string) (string, bool) {
 		name := strings.TrimPrefix(path, target+string(filepath.Separator))
 		return name, slices.Contains(fixtures, name)
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(result.FilesSkipped) != 0 {
-		return "", fmt.Errorf("preflight skipped %s", result.FilesSkipped[0].Path)
+		return nil, fmt.Errorf("preflight skipped %s", result.FilesSkipped[0].Path)
 	}
 	if len(result.ParseErrors) != 0 {
-		return "", errors.New("preflight fixture scan reported an engine error")
+		return nil, errors.New("preflight fixture scan reported an engine error")
 	}
-	for _, name := range fixtures {
-		if !slices.ContainsFunc(result.Matches, func(match SinkMatch) bool {
-			return match.RuleID == "fs-read" && match.Span.Path == name
-		}) {
-			return "", fmt.Errorf("preflight missing expected fs-read match in %s", name)
-		}
-	}
-	return version, nil
+	return result.Matches, nil
 }
 
 func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_ Result, err error) {
@@ -104,7 +141,7 @@ func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_
 		return Result{}, &FatalError{err}
 	}
 	defer finishStage(stage, &err)
-	out, err := scan(ctx, stage, snapshot.Dir(), true)
+	out, err := scan(ctx, stage, snapshot.Dir(), true, a.Interfile)
 	if err != nil {
 		return Result{}, err
 	}
@@ -144,10 +181,16 @@ func (a SinkAnalyzer) stage() (string, error) {
 	return stage, nil
 }
 
-func scan(ctx context.Context, stage, target string, partial bool) (scanOutput, error) {
-	data, err := command(ctx, stage, 64<<20, partial, "scan", "--config", filepath.Join(stage, "rules"),
+func scan(ctx context.Context, stage, target string, partial, interfile bool) (scanOutput, error) {
+	args := []string{"scan", "--config", filepath.Join(stage, "rules"),
 		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "30",
-		"--project-root", target, target)
+		"--project-root", target}
+	if interfile {
+		// Keep the entry-point source even if the helper parameter also matches a source.
+		args = append(args, "--enable-interfile", "--interfile-dedup-by=source-sink")
+	}
+	args = append(args, target)
+	data, err := command(ctx, stage, 64<<20, partial, args...)
 	if err != nil {
 		return scanOutput{}, err
 	}
