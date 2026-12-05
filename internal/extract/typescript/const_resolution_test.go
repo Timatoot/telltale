@@ -1,0 +1,116 @@
+package typescript_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+func TestConstantMetadataAndZodComposition(t *testing.T) {
+	const src = setup + `const title = "Title";
+const description = "Description";
+const label = "Field";
+const shared = { a: z.string().describe(label), override: z.number() };
+const extra = { b: z.boolean(), override: z.string() };
+const base = z.object({ ...shared, ...extra });
+const right = z.object({ override: z.boolean() });
+const input = base.extend({ c: z.number() }).merge(right);
+{
+  const label = "Shadow";
+  const z = other;
+  s.registerTool("registered", {title, description, inputSchema: input}, () => 1);
+  s.tool("overload", description, input, () => 1);
+}`
+	for _, file := range []string{"app.ts", "app.js"} {
+		r := extractSource(t, file, src)
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatal(r)
+		}
+		equalPtr(t, r.Tools[0].DeclaredTitle, "Title")
+		for _, tool := range r.Tools {
+			equalPtr(t, tool.DeclaredDescription, "Description")
+			var params []string
+			for _, param := range tool.Parameters {
+				params = append(params, param.Name+":"+param.DeclaredType)
+			}
+			if tool.ParametersIncomplete || !slices.Equal(params, []string{"a:string", "b:boolean", "c:number", "override:boolean"}) {
+				t.Fatalf("%s: %+v", file, tool)
+			}
+			equalPtr(t, tool.Parameters[0].Description, "Field")
+		}
+	}
+}
+
+func TestConstantDepthAndMutableBindings(t *testing.T) {
+	r := extractSource(t, "app.ts", setup+`const a="known", b=a, c=b, d=c, e=d;
+let mutable = a;
+var variable = "opaque";
+mutable = "changed";
+const self = self;
+s.registerTool("known", {description:d}, ()=>0);
+s.registerTool("deep", {description:e}, ()=>0);
+s.registerTool("mutable", {description:mutable}, ()=>0);
+s.registerTool("var", {description:variable}, ()=>0);
+s.registerTool("cycle", {description:self}, ()=>0);
+function register(a) { s.registerTool("shadow", {description:a}, ()=>0); }
+`)
+	if len(r.Tools) != 6 || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || len(r.UnresolvedDescriptions) != 5 {
+		t.Fatal(r)
+	}
+	equalPtr(t, r.Tools[0].DeclaredDescription, "known")
+	for i, tool := range r.Tools[1:] {
+		if tool.DescriptionResolved || tool.DeclaredDescription != nil || r.UnresolvedDescriptions[i] != (model.UnresolvedDescription{ToolID: tool.ToolID, Field: "description"}) {
+			t.Fatal(tool)
+		}
+	}
+}
+
+func TestUnresolvedZodComposition(t *testing.T) {
+	const declarations = `import {external} from "./shapes";
+const first = { ...second }; const second = { ...first };
+const self = { ...self };
+const base = z.object({ before:z.string() });
+const one = {a:z.string()}, two={...one}, three={...two}, four={...three}, five={...four};
+const changed = {old:z.string()}; changed.newKey=z.boolean();
+`
+	for _, tc := range []struct {
+		expr  string
+		known []string
+	}{
+		{"z.object({...four})", []string{"a"}},
+		{"z.object({...five})", nil},
+		{"z.object({before:z.string(), ...external, after:z.boolean()})", []string{"after"}},
+		{"base.extend({...external, after:z.boolean()})", []string{"after"}},
+		{"base.merge(external)", nil},
+		{"base.merge({field:z.string()})", nil},
+		{"z.object(first)", nil}, {"z.object(self)", nil},
+		{"z.object(changed)", nil},
+		{"foreign.extend({field:z.string()})", nil},
+		{"{field:foreign.merge(base)}", nil},
+	} {
+		t.Run(tc.expr, func(t *testing.T) {
+			r := extractSource(t, "app.js", setup+declarations+"s.registerTool('schema', {inputSchema:"+tc.expr+"}, ()=>0)")
+			if len(r.Tools) != 1 || len(r.ParseErrors)+len(r.UnresolvedDescriptions) != 0 {
+				t.Fatal(r)
+			}
+			tool := r.Tools[0]
+			var names []string
+			for _, p := range tool.Parameters {
+				names = append(names, p.Name)
+			}
+			incomplete := tc.expr != "z.object({...four})"
+			if !slices.Equal(names, tc.known) || tool.ParametersIncomplete != incomplete {
+				t.Fatalf("got parameters %v, incomplete %t", names, tool.ParametersIncomplete)
+			}
+			if incomplete {
+				if len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_input_schema" {
+					t.Fatal(r.UnresolvedRegistrations)
+				}
+			} else {
+				clean(t, r)
+			}
+		})
+	}
+}

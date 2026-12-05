@@ -322,15 +322,15 @@ s.tool("parenOverload", ("Overload desc"), () => 1);
 	}
 	equalPtr(t, params[1].Description, "File path")
 
-	// Spread config omitting inputSchema and shape-mutating .extend must stay incomplete.
+	// An opaque config may hide inputSchema. A literal extension adds known fields.
 	spread := extractSource(t, "spread.ts", setup+`
 s.registerTool("opaque", { ...extra, description: "Ping" }, () => 1);
 s.registerTool("extended", { inputSchema: z.object({ a: z.string() }).extend({ b: z.string() }) }, () => 1);
 `)
-	if len(spread.Tools) != 2 || !spread.Tools[0].ParametersIncomplete || !spread.Tools[1].ParametersIncomplete ||
+	if len(spread.Tools) != 2 || !spread.Tools[0].ParametersIncomplete || spread.Tools[1].ParametersIncomplete ||
+		len(spread.Tools[1].Parameters) != 2 || spread.Tools[1].Parameters[0].Name != "a" || spread.Tools[1].Parameters[1].Name != "b" ||
 		!slices.Equal(spread.UnresolvedRegistrations, []model.UnresolvedRegistration{
 			{Path: "spread.ts", Line: 5, Reason: "unresolved_input_schema"},
-			{Path: "spread.ts", Line: 6, Reason: "unresolved_input_schema"},
 		}) {
 		t.Fatalf("spread/extended: %+v", spread)
 	}

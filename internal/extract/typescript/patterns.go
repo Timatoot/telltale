@@ -13,6 +13,15 @@ type dispatchKey struct {
 	name     string
 }
 
+type registration struct {
+	call     *sitter.Node
+	method   string
+	instance uintptr
+	request  role
+	handler  binding
+	gap      string
+}
+
 func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	fn := call.ChildByFieldName("function")
 	if kind(fn) != "member_expression" {
@@ -32,42 +41,67 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	if kind(args) != "arguments" {
 		return
 	}
-	if !official && !fast && !low {
-		if method == "setRequestHandler" && f.value(first(args), env).role == listSchema {
-			f.siteGap(call, "unresolved_listing")
-		}
-		return
-	}
-	if f.inRegistrationLoop(call) {
-		f.siteGap(call, "loop_registration")
-		return
-	}
-	for arg := range children(args) {
-		if kind(arg) == "spread_element" {
-			if official {
-				if name := f.literal(first(args)); name != nil {
-					t := f.newTool(call, name)
-					t.ParametersIncomplete = true
-					f.annotations(&t, nil, true)
-					t.DeclaredDescription, t.DescriptionResolved = f.description(&t, "description", nil, true)
-					f.result.Tools = append(f.result.Tools, t)
-				}
-			}
-			f.siteGap(call, "spread_arguments")
-			return
-		}
+	reg := registration{call: call, method: method, instance: receiver.instance}
+	if method == "setRequestHandler" {
+		reg.request = f.value(first(args), env).role
 	}
 	switch {
-	case official:
-		f.register(call, method, env)
-	case fast:
+	case !official && !fast && !low:
+		if reg.request != listSchema {
+			return
+		}
+		reg.gap = "unresolved_listing"
+	case f.inRegistrationLoop(call):
+		reg.gap = "loop_registration"
+	default:
+		var handler *sitter.Node
+		count := 0
+		for arg := range children(args) {
+			if kind(arg) == "spread_element" {
+				reg.gap = "spread_arguments"
+				break
+			}
+			count++
+			if !low || count == 2 {
+				handler = arg
+			}
+		}
+		if fast {
+			handler = f.object(first(args)).values["execute"]
+		}
+		reg.handler = f.value(handler, env)
+	}
+	f.remaining -= 32
+	f.registrations = append(f.registrations, reg)
+}
+
+func (f *sourceFile) extractRegistration(reg registration) {
+	call := reg.call
+	args := call.ChildByFieldName("arguments")
+	if reg.gap != "" {
+		if reg.gap == "spread_arguments" && (reg.method == "tool" || reg.method == "registerTool") {
+			if name := f.literal(first(args)); name != nil {
+				t := f.newTool(call, name)
+				t.ParametersIncomplete = true
+				f.annotations(&t, nil, true)
+				t.DeclaredDescription, t.DescriptionResolved = f.description(&t, "description", nil, true)
+				f.result.Tools = append(f.result.Tools, t)
+			}
+		}
+		f.siteGap(call, reg.gap)
+		return
+	}
+	switch reg.method {
+	case "tool", "registerTool":
+		f.register(call, reg.method, reg.handler)
+	case "addTool":
 		obj := f.object(first(args))
 		t := f.newTool(call, f.literal(obj.values["name"]))
-		f.readConfig(&t, obj, "parameters", false, env)
-		f.targets[len(f.result.Tools)] = f.handlerReference(f.value(obj.values["execute"], env))
+		f.readConfig(&t, obj, "parameters", false)
+		f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
 		f.result.Tools = append(f.result.Tools, t)
-	case low:
-		f.requestHandler(call, args, env, receiver.instance)
+	case "setRequestHandler":
+		f.requestHandler(call, reg.handler, reg.request, reg.instance)
 	}
 }
 
@@ -93,30 +127,20 @@ func (f *sourceFile) inRegistrationLoop(n *sitter.Node) bool {
 	return false
 }
 
-func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string, schemaRequired bool, env *scope) {
+func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string, schemaRequired bool) {
 	t.DeclaredDescription, t.DescriptionResolved = f.description(t, "description", config.values["description"], !config.complete)
 	title, known := f.description(t, "title", config.values["title"], !config.complete)
 	t.DeclaredTitle, t.TitleOpaque = title, !known
 	f.annotations(t, config.values["annotations"], !config.complete)
 	if schemaRequired || !config.complete || config.values[schema] != nil {
-		f.schema(t, config.values[schema], env)
+		f.schema(t, config.values[schema])
 	}
 }
 
-func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instance uintptr) {
-	schema := first(args)
-	if schema == nil {
-		return
-	}
-	role := f.value(schema, env).role
+func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role role, instance uintptr) {
 	if role != listSchema && role != callSchema {
 		return
 	}
-	arg := schema.NextNamedSibling()
-	for arg != nil && arg.IsExtra() {
-		arg = arg.NextNamedSibling()
-	}
-	callback := f.value(arg, env)
 	if role == callSchema {
 		ref := f.handlerReference(callback)
 		if _, duplicate := f.dispatchers[instance]; duplicate {
@@ -137,7 +161,7 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 	}
 	body := unwrapExpr(fn.ChildByFieldName("body"))
 	if kind(body) != "statement_block" {
-		f.listing(body, call, env, instance)
+		f.listing(body, call, instance)
 		return
 	}
 	found := false
@@ -151,7 +175,7 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 			return
 		}
 		if stmt.Kind() == "return_statement" {
-			f.listing(unwrapExpr(first(stmt)), call, env, instance)
+			f.listing(unwrapExpr(first(stmt)), call, instance)
 			found = true
 			return
 		}
@@ -165,8 +189,8 @@ func (f *sourceFile) requestHandler(call, args *sitter.Node, env *scope, instanc
 	}
 }
 
-func (f *sourceFile) listing(expr, call *sitter.Node, env *scope, instance uintptr) {
-	array := unwrapExpr(f.object(expr).values["tools"])
+func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr) {
+	array := f.constantValue(f.object(expr).values["tools"])
 	if kind(array) != "array" {
 		f.siteGap(call, "unresolved_listing")
 		return
@@ -183,7 +207,7 @@ func (f *sourceFile) listing(expr, call *sitter.Node, env *scope, instance uintp
 		obj := f.object(item)
 		name := f.literal(obj.values["name"])
 		t := f.newTool(item, name)
-		f.readConfig(&t, obj, "inputSchema", true, env)
+		f.readConfig(&t, obj, "inputSchema", true)
 		if name != nil {
 			f.listings[len(f.result.Tools)] = dispatchKey{instance, t.Name}
 		}

@@ -2,12 +2,14 @@ package typescript
 
 import (
 	"context"
+	"io/fs"
 	"path"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
 	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 )
 
@@ -33,12 +35,80 @@ type handlerRef struct {
 	body     *handlerBody
 }
 
-func (m moduleIndex) resolvePath(from, spec string) string {
-	if spec != "." && spec != ".." && !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+func nearestConfig(file string, configs []ingest.TSConfigAliases) *ingest.TSConfigAliases {
+	var nearest *ingest.TSConfigAliases
+	for i := range configs {
+		c := &configs[i]
+		if c.Dir == "." || strings.HasPrefix(file, c.Dir+"/") {
+			if nearest == nil || nearest.Dir == "." || len(c.Dir) > len(nearest.Dir) {
+				nearest = c
+			}
+		}
+	}
+	return nearest
+}
+
+// An exact paths key wins, then the wildcard with the longest literal prefix.
+// Slice 2 stores patterns in a map, so break equal-prefix ties lexically.
+func aliasPattern(c *ingest.TSConfigAliases, spec string) (key, capture string) {
+	if _, ok := c.Paths[spec]; ok {
+		return spec, ""
+	}
+	longest := -1
+	for pattern := range c.Paths {
+		prefix, suffix, ok := strings.Cut(pattern, "*")
+		if !ok || strings.Contains(suffix, "*") || len(prefix) < longest ||
+			len(spec) < len(prefix)+len(suffix) || !strings.HasPrefix(spec, prefix) || !strings.HasSuffix(spec, suffix) {
+			continue
+		}
+		if len(prefix) > longest || pattern < key {
+			key, capture, longest = pattern, spec[len(prefix):len(spec)-len(suffix)], len(prefix)
+		}
+	}
+	return key, capture
+}
+
+func (f *sourceFile) resolvePath(spec string) string {
+	if spec == "." || spec == ".." || strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+		return f.modules.probe(path.Join(path.Dir(f.path), spec))
+	}
+	c := f.config
+	if c == nil || spec == "" || strings.ContainsAny(spec, ":\\*\x00") || path.IsAbs(spec) {
 		return ""
 	}
-	base := path.Join(path.Dir(from), spec)
-	if base == ".." || strings.HasPrefix(base, "../") {
+	key, capture := aliasPattern(c, spec)
+	if key == "" {
+		if c.BaseURL == "" {
+			return ""
+		}
+		f.remaining -= len(c.BaseURL) + len(spec)
+		if f.remaining < 0 {
+			return ""
+		}
+		return f.modules.probe(path.Join(c.BaseURL, spec))
+	}
+	// Charge the expanded paths before constructing them. A long baseUrl or
+	// wildcard capture can otherwise be multiplied across imports and targets.
+	for _, target := range c.Paths[key] {
+		f.remaining -= max(len(c.Dir), len(c.BaseURL)) + len(target) + len(capture)
+	}
+	if f.remaining < 0 {
+		return ""
+	}
+	for _, target := range c.Targets(key) {
+		if strings.Count(target, "*") > 1 || (strings.Contains(target, "*") && !strings.Contains(key, "*")) {
+			continue
+		}
+		base := path.Clean(strings.Replace(target, "*", capture, 1))
+		if file := f.modules.probe(base); file != "" {
+			return file
+		}
+	}
+	return ""
+}
+
+func (m moduleIndex) probe(base string) string {
+	if !fs.ValidPath(base) {
 		return ""
 	}
 	if _, exists := m[base]; exists {
@@ -79,7 +149,10 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	if spec == nil {
 		return binding{}
 	}
-	b := binding{role: moduleRole(spec), ref: importRef{file: f.modules.resolvePath(f.path, *spec)}}
+	if file := f.resolvePath(*spec); file != "" {
+		return binding{ref: importRef{file: file}}
+	}
+	b := binding{role: moduleRole(spec)}
 	switch strings.TrimPrefix(*spec, "node:") {
 	case "fs", "fs/promises", "child_process", "http", "https", "vm", "net", "tls":
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")

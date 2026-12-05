@@ -539,3 +539,118 @@ function untracked(other: any) {
 		}
 	})
 }
+
+func TestConstantToolListings(t *testing.T) {
+	const src = lowSetup + `export const TOOLS = [{name:"top",inputSchema:{}}];
+function local() {
+  const tools = [{name:"local",inputSchema:{}}];
+  return {tools};
+}
+function register() {
+  const tools = [{name:"shadow",inputSchema:{}}];
+  s.setRequestHandler(types.ListToolsRequestSchema, local);
+}
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({tools: TOOLS}));
+s.setRequestHandler(types.CallToolRequestSchema, req => {
+  if(req.params.name === "local") return 1;
+  if(req.params.name === "top") return 2;
+});`
+	for _, file := range []string{"app.ts", "app.js"} {
+		r := extractSource(t, file, src)
+		clean(t, r)
+		if len(r.Tools) != 2 || r.Tools[0].Name != "local" || r.Tools[1].Name != "top" ||
+			r.Tools[0].DeclarationLocation.StartLine != 7 || r.Tools[1].DeclarationLocation.StartLine != 5 ||
+			r.Tools[0].SourceLocation.StartLine != 16 || r.Tools[1].SourceLocation.StartLine != 17 {
+			t.Fatalf("%s: %+v", file, r)
+		}
+	}
+}
+
+func TestOpaqueConstantToolListings(t *testing.T) {
+	for _, body := range []string{
+		`let tools = []; tools = [{name:"x",inputSchema:{}}];`,
+		`var tools = [];`,
+		`const tools = rows.flatMap(toolsFor);`,
+		`const tools = tools;`,
+		`const tools = []; const alias = tools; alias.push({name:"x"});`,
+		`const tools = []; tools[0] = {name:"x"};`,
+	} {
+		r := extractSource(t, "app.js", lowSetup+"s.setRequestHandler(types.ListToolsRequestSchema, ()=>{"+body+" return {tools}; });")
+		if len(r.Tools)+len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_listing" {
+			t.Fatalf("%s: %+v", body, r)
+		}
+	}
+}
+
+func TestBoundMethodRegistrations(t *testing.T) {
+	const src = setup + `class Wrapper {
+  server = new MCP({});
+  field = () => 1;
+  register() {
+    this.server.tool("method", this.handleRead.bind(this));
+    this.server.registerTool("field", {}, this.field.bind(this));
+    this.server.tool("wrongReceiver", this.handleRead.bind(other));
+    this.server.tool("partial", this.handleRead.bind(this, 1));
+    this.server.tool("getter", this.getter.bind(this));
+  }
+  handleRead() { return 2; }
+  get getter() { return this.handleRead; }
+}`
+	for _, file := range []string{"app.ts", "app.js"} {
+		r := extractSource(t, file, src)
+		if len(r.ParseErrors)+len(r.UnresolvedDescriptions) != 0 || len(r.Tools) != 5 || len(r.UnresolvedRegistrations) != 3 ||
+			r.Tools[0].SourceLocation.StartLine != 14 || r.Tools[1].SourceLocation.StartLine != 6 {
+			t.Fatalf("%s: %+v", file, r)
+		}
+		for i, g := range r.UnresolvedRegistrations {
+			tool := r.Tools[2+i]
+			if g.Reason != "unresolved_handler" || g.Line != tool.DeclarationLocation.StartLine || *tool.DeclarationLocation != *tool.SourceLocation {
+				t.Fatal(g, tool)
+			}
+		}
+	}
+}
+
+func TestListingClosureOverLaterConstant(t *testing.T) {
+	r := extractSource(t, "app.js", lowSetup+`function list() { return {tools}; }
+const tools = [{name:"late",inputSchema:{}}];
+for (const tools of rows) { consume(tools); }
+s.setRequestHandler(types.ListToolsRequestSchema, list);
+s.setRequestHandler(types.CallToolRequestSchema, req => { if(req.params.name === "late") return 1; });`)
+	clean(t, r)
+	if len(r.Tools) != 1 || r.Tools[0].Name != "late" {
+		t.Fatal(r)
+	}
+}
+
+func TestClassReceiverScope(t *testing.T) {
+	r := extractSource(t, "app.ts", setup+`class Wrapper {
+  constructor(private readonly server: MCP) {}
+  bound = this.read.bind(this);
+  register() {
+    this.server.tool("bound", this.bound);
+    function unrelated() { this.server.tool("foreign", this.read.bind(this)); }
+  }
+  read() { return 1; }
+  static setup() { this.server.tool("foreign", this.read.bind(this)); }
+}`)
+	clean(t, r)
+	if len(r.Tools) != 1 || r.Tools[0].Name != "bound" || r.Tools[0].SourceLocation.StartLine != 11 {
+		t.Fatal(r)
+	}
+}
+
+func TestStaticAndInstanceHandlers(t *testing.T) {
+	r := extractSource(t, "app.ts", setup+`class Both {
+  static server = new MCP();
+  server = new MCP();
+  static handle() {return 1;}
+  handle() {return 2;}
+  static setup() { this.server.tool("static", this.handle.bind(this)); }
+  setup() { this.server.tool("instance", this.handle.bind(this)); }
+}`)
+	clean(t, r)
+	if len(r.Tools) != 2 || r.Tools[0].SourceLocation.StartLine != 7 || r.Tools[1].SourceLocation.StartLine != 8 {
+		t.Fatal(r)
+	}
+}

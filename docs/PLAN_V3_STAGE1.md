@@ -174,16 +174,16 @@ flowchart TD
   - `[MODIFY]` `internal/extract/typescript/extractor_test.go`
   - `[CREATE]` `internal/extract/typescript/const_resolution_test.go`
 - **Tasks:**
-  1. [ ] Track immutable same-file `const` bindings (string literals, Zod expressions/object shapes, and tool-listing array literals) in `internal/extract/typescript/extractor.go` with bounded lookup depth ≤ 4 and visited-identifier cycle protection (never resolving reassigned `let`/`var` bindings).
-  2. [ ] Upgrade `internal/extract/typescript/patterns.go` low-level `ListToolsRequestSchema` extraction to resolve:
+  1. [x] Track immutable same-file `const` bindings (string literals, Zod expressions/object shapes, and tool-listing array literals) in `internal/extract/typescript/extractor.go` with bounded lookup depth ≤ 4 and visited-identifier cycle protection (never resolving reassigned `let`/`var` bindings).
+  2. [x] Upgrade `internal/extract/typescript/patterns.go` low-level `ListToolsRequestSchema` extraction to resolve:
      - Top-level/local `const TOOLS = [...]` returned directly (`return { tools: TOOLS }`) or via object shorthand (`return { tools }`).
      - Class/bound-method registrations: `this.server.tool(...)`, `this.server.registerTool(...)`, and `.bind(this)` handler references (e.g., `this.handleRead.bind(this)`).
-  3. [ ] Upgrade `internal/extract/typescript/schema.go` and `extractor.go` to resolve:
+  3. [x] Upgrade `internal/extract/typescript/schema.go` and `extractor.go` to resolve:
      - `const` description/title literals (`const DESC = "..."`, matching `screenshotone-mcp`).
      - `const` Zod schemas (`const INPUT = z.object({...})`, matching `screenshotone-mcp`).
      - Zod object spreads (`{ ...baseFields, ...extra }`, matching `airtable-mcp-server`) and `.extend({...})` / `.merge(otherSchema)` referencing same-file resolved Zod shapes (depth ≤ 4, cycle-checked); unresolvable/imported spreads still record `unresolved_input_schema`.
-  4. [ ] Thread `snap.TSConfigs` from `internal/extract/extract.go` into `internal/extract/typescript/imports.go`: for non-relative import specifiers, find the nearest enclosing `tsconfig.json` and apply bounded `paths`/`baseUrl` wildcard matching strictly inside `Snapshot.Files`, falling back to `unresolved_handler` for unmapped bare packages.
-  5. [ ] **[V3S1-RISK-02 & V3S1-RISK-03 Test]** Write `const_resolution_test.go` and update `imports_test.go`/`patterns_test.go` covering `const TOOLS` + `{ tools }` shorthand, `const` Zod schemas/descriptions, `{ ...shared }` spreads + `.extend()`/`.merge()`, `this.server.tool` + `.bind(this)`, cyclic `const`/spread rejection without hang, `@/tools/read` alias resolution, and root-escape alias rejection.
+  4. [x] Thread `snap.TSConfigs` from `internal/extract/extract.go` into `internal/extract/typescript/imports.go`: for non-relative import specifiers, find the nearest enclosing `tsconfig.json` and apply bounded `paths`/`baseUrl` wildcard matching strictly inside `Snapshot.Files`, falling back to `unresolved_handler` for unmapped bare packages.
+  5. [x] **[V3S1-RISK-02 & V3S1-RISK-03 Test]** Write `const_resolution_test.go` and update `imports_test.go`/`patterns_test.go` covering `const TOOLS` + `{ tools }` shorthand, `const` Zod schemas/descriptions, `{ ...shared }` spreads + `.extend()`/`.merge()`, `this.server.tool` + `.bind(this)`, cyclic `const`/spread rejection without hang, `@/tools/read` alias resolution, and root-escape alias rejection.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go test -race -count=1 ./internal/extract/... && golangci-lint run ./...

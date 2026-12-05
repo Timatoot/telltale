@@ -1,6 +1,8 @@
 package typescript
 
 import (
+	"maps"
+
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -14,6 +16,18 @@ type fields struct {
 // A spread or computed key can replace every preceding field. Explicit keys
 // after it are known again. Shorthand keys have a known name and opaque value.
 func (f *sourceFile) object(n *sitter.Node) fields {
+	return f.objectWithSpreads(n, nil)
+}
+
+func (obj *fields) overlay(other fields) {
+	if !other.complete {
+		clear(obj.values)
+		obj.complete = false
+	}
+	maps.Copy(obj.values, other.values)
+}
+
+func (f *sourceFile) objectWithSpreads(n *sitter.Node, spread func(*sitter.Node) fields) fields {
 	n = unwrapExpr(n)
 	var obj fields
 	if kind(n) != "object" {
@@ -21,6 +35,13 @@ func (f *sourceFile) object(n *sitter.Node) fields {
 	}
 	obj = fields{values: make(map[string]*sitter.Node), complete: true}
 	for item := range children(n) {
+		if item.Kind() == "spread_element" && spread != nil {
+			obj.overlay(spread(first(item)))
+			if f.remaining < 0 {
+				return fields{}
+			}
+			continue
+		}
 		key, value := item, item
 		if item.Kind() == "method_definition" {
 			key = item.ChildByFieldName("name")

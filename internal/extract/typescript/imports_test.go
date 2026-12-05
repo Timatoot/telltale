@@ -213,3 +213,43 @@ s.tool("from_destructured", aliased);`,
 		t.Fatalf("tools=%+v", r.Tools)
 	}
 }
+
+func TestTSConfigHandlerAliases(t *testing.T) {
+	files := map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"paths":{"@/*":["outer/*"]}}}`,
+		"pkg/tsconfig.json": `{"compilerOptions":{"baseUrl":"src","paths":{
+			"@/*":["fallback/*"], "@/tools/*":["missing/*","tools/*"],
+			"@/tools/exact":["exact"], "escape/*":["../../../../*"], "capture/*":["*"]
+		}}}`,
+		"outer/tools/read.ts":            "export function run(){}",
+		"pkg/src/tools/read.ts":          "export function run(){}",
+		"pkg/src/exact.js":               "exports.run=()=>1",
+		"pkg/src/fallback/tools/read.ts": "export function run(){}",
+		"pkg/src/byBase/index.ts":        "export function run(){}",
+		"pkg/app/main.ts": setup + `
+import {run} from "@/tools/read.js";
+import {run as exact} from "@/tools/exact";
+const {run:byBase}=require("byBase");
+s.tool("read",run);
+s.tool("exact",exact);
+s.tool("base",byBase);
+`,
+		"pkg2/main.ts": setup + `import {run} from "@/tools/read"; s.tool("outer",run);`,
+	}
+	r := scan(t, files)
+	clean(t, r)
+	var paths []string
+	for _, tool := range r.Tools {
+		paths = append(paths, tool.SourceLocation.Path)
+	}
+	if !slices.Equal(paths, []string{"pkg/src/tools/read.ts", "pkg/src/exact.js", "pkg/src/byBase/index.ts", "outer/tools/read.ts"}) {
+		t.Fatal(paths)
+	}
+	for _, spec := range []string{"escape/tools/read", "capture/../../../outer/tools/read", "/outer/tools/read", "unknown-package"} {
+		files["pkg/app/main.ts"] = setup + fmt.Sprintf("import {run} from %q; s.tool('unknown',run);", spec)
+		r := scan(t, files)
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 2 || len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_handler" {
+			t.Fatalf("%s: %+v", spec, r)
+		}
+	}
+}

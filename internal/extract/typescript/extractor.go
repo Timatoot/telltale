@@ -9,6 +9,7 @@ import (
 	"iter"
 	"os"
 	"path"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -23,13 +24,14 @@ import (
 )
 
 const (
-	maxDepth    = 512
-	readLimit   = 16 << 20
-	fileTimeout = 5 * time.Second
+	maxConstDepth = 4
+	maxDepth      = 512
+	readLimit     = 16 << 20
+	fileTimeout   = 5 * time.Second
 )
 
 // ExtractWithMatches parses each manifest entry once, then links the Go summaries.
-func ExtractWithMatches(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch) (facts.Result, error) {
+func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []string, matches []opengrep.SinkMatch) (facts.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	p := sitter.NewParser()
@@ -64,7 +66,7 @@ func ExtractWithMatches(ctx context.Context, root *os.Root, files []string, matc
 		if err := p.SetLanguage(grammar); err != nil {
 			return facts.Result{}, fmt.Errorf("initialize %s grammar: %w", lang, err)
 		}
-		data, err := readSource(root, filename)
+		data, err := readSource(snap.Root(), filename)
 		if err != nil {
 			return facts.Result{}, err
 		}
@@ -78,7 +80,7 @@ func ExtractWithMatches(ctx context.Context, root *os.Root, files []string, matc
 		f := sourceFile{
 			moduleSummary: summary, path: filename, lang: lang, data: data,
 			counts: make(map[string]int), bodies: make(map[uintptr]*handlerBody),
-			modules: modules, raw: byFile[filename],
+			config: nearestConfig(filename, snap.TSConfigs), modules: modules, raw: byFile[filename],
 		}
 		if reason := f.parse(ctx, p); reason != "" {
 			parseErrors[filename] = reason
@@ -135,6 +137,7 @@ type sourceFile struct {
 	path, lang string
 	data       []byte
 	*moduleSummary
+	config          *ingest.TSConfigAliases
 	modules         moduleIndex
 	raw             []opengrep.SinkMatch
 	hits            map[uintptr][]indexedHit
@@ -142,6 +145,13 @@ type sourceFile struct {
 	counts          map[string]int
 	unnamed         int
 	exportsDetached bool
+	// Metadata is read after the walk so a listing callback is interpreted
+	// with its own lexical bindings, even when registered by name elsewhere.
+	constRefs     map[uintptr]*sitter.Node
+	zodCalls      map[uintptr]bool
+	mutated       map[uintptr]bool
+	writes        []*sitter.Node
+	registrations []registration
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -186,7 +196,31 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
-	return f.walk(ctx, cursor, 0, nil, nil)
+	f.constRefs = make(map[uintptr]*sitter.Node)
+	f.zodCalls = make(map[uintptr]bool)
+	f.mutated = make(map[uintptr]bool)
+	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
+		return reason
+	}
+	for _, write := range f.writes {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		f.invalidateConstant(write)
+	}
+	for _, reg := range f.registrations {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		f.extractRegistration(reg)
+		if f.remaining < 0 {
+			return "resource_limit"
+		}
+	}
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	return ""
 }
 
 func kind(n *sitter.Node) string {
@@ -217,6 +251,17 @@ func first(n *sitter.Node) *sitter.Node {
 		return child
 	}
 	return nil
+}
+
+func onlyArgument(args *sitter.Node) *sitter.Node {
+	var arg *sitter.Node
+	for child := range children(args) {
+		if arg != nil {
+			return nil
+		}
+		arg = child
+	}
+	return arg
 }
 
 func (f *sourceFile) text(n *sitter.Node) string {
@@ -251,6 +296,7 @@ const (
 )
 
 type binding struct {
+	constant       *sitter.Node
 	role           role
 	typeRole       role
 	handler        *sitter.Node
@@ -265,10 +311,12 @@ type binding struct {
 }
 
 type scope struct {
-	function    bool
-	parent      *scope
-	names       map[string]binding
-	classFields map[string]binding
+	function       bool
+	ownReceiver    bool
+	staticReceiver *scope
+	parent         *scope
+	names          map[string]binding
+	classFields    map[string]binding
 }
 
 func (s *scope) lookup(name string) (binding, bool) {
@@ -285,8 +333,8 @@ func (s *scope) lookupField(name string) binding {
 		if b, ok := s.classFields[name]; ok {
 			return b
 		}
-		if s.classFields != nil && !s.function {
-			break // A nested class has its own receiver.
+		if s.ownReceiver {
+			break
 		}
 	}
 	return binding{}
@@ -322,7 +370,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		return "timeout"
 	}
 	n := c.Node()
+	if env != nil && env.staticReceiver != nil && (n.Kind() == "method_definition" || n.Kind() == "public_field_definition" || n.Kind() == "field_definition") && hasToken(n, "static") {
+		env = env.staticReceiver
+	}
 	switch n.Kind() {
+	case "for_statement", "for_in_statement":
+		env = &scope{parent: env, names: make(map[string]binding)}
+		f.bindPattern(env, n.ChildByFieldName("left"), binding{}, 0)
 	case "program", "statement_block":
 		env = &scope{parent: env, names: make(map[string]binding)}
 		// Function declarations are hoisted. Reserve lexical variable names here
@@ -341,21 +395,47 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{handler: stmt}
 			case "lexical_declaration", "variable_declaration":
 				for decl := range children(stmt) {
-					f.bindPattern(env, decl.ChildByFieldName("name"), binding{}, 0)
+					name := decl.ChildByFieldName("name")
+					var b binding
+					if kind(name) == "identifier" && kind(stmt.ChildByFieldName("kind")) == "const" {
+						b.constant = decl.ChildByFieldName("value")
+					}
+					f.bindPattern(env, name, b, 0)
 				}
 			case "class_declaration":
 				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{}
 			}
 		}
 	case "class_declaration", "class":
-		env = &scope{parent: env, names: make(map[string]binding), classFields: make(map[string]binding)}
+		env = &scope{parent: env, names: make(map[string]binding), classFields: make(map[string]binding), ownReceiver: true}
+		env.staticReceiver = &scope{parent: env.parent, classFields: make(map[string]binding), ownReceiver: true}
 		f.scanClassFields(n.ChildByFieldName("body"), env)
 	case "variable_declarator":
-		value := n.ChildByFieldName("value")
-		f.bindPattern(env, n.ChildByFieldName("name"), f.value(value, env), 0)
+		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
+		b := f.value(value, env)
+		b.constant = nil
+		if kind(name) == "identifier" && kind(n.Parent().ChildByFieldName("kind")) == "const" {
+			b.constant = value
+		}
+		f.bindPattern(env, name, b, 0)
+	case "identifier", "shorthand_property_identifier":
+		if b, ok := env.lookup(f.text(n)); ok && b.constant != nil {
+			// A callback can close over a later outer declaration. An eager
+			// initializer cannot read a later declaration in its own block.
+			if n.StartByte() >= b.constant.EndByte() || (owner != nil && owner.EndByte() <= b.constant.StartByte()) {
+				f.constRefs[n.Id()] = b.constant
+			}
+		}
+	case "update_expression":
+		f.recordWrite(n.ChildByFieldName("argument"))
+	case "unary_expression":
+		if kind(n.ChildByFieldName("operator")) == "delete" {
+			f.recordWrite(n.ChildByFieldName("argument"))
+		}
 	case "assignment_expression", "augmented_assignment_expression":
 		f.commonJSExport(n, env)
 		left := unwrapExpr(n.ChildByFieldName("left"))
+		f.recordWrite(left)
 		isField := kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this"
 		if !isField && kind(left) != "identifier" {
 			break
@@ -363,6 +443,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		value := binding{}
 		if n.Kind() == "assignment_expression" {
 			value = f.value(n.ChildByFieldName("right"), env)
+			value.constant = nil
 		}
 		if isField {
 			env.setField(f.text(left.ChildByFieldName("property")), value)
@@ -383,11 +464,28 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "switch_statement", "if_statement":
 		f.dispatch(n, owner, env)
 	case "call_expression":
+		fn := n.ChildByFieldName("function")
+		if kind(fn) == "member_expression" {
+			obj := fn.ChildByFieldName("object")
+			if f.reference(obj, env).role == zod {
+				f.zodCalls[n.Id()] = true
+			}
+			switch f.text(fn.ChildByFieldName("property")) {
+			case "push", "pop", "splice", "shift", "unshift", "sort", "reverse", "fill", "copyWithin":
+				f.recordWrite(obj)
+			}
+		}
 		f.observeCall(n, env, owner)
 		f.registrationCall(n, env)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
 			env = &scope{parent: env, names: make(map[string]binding), function: isFunction(n)}
+			switch n.Kind() {
+			case "function_declaration", "function_expression", "generator_function", "generator_function_declaration":
+				env.ownReceiver = true
+			case "method_definition":
+				env.ownReceiver = kind(n.Parent()) != "class_body"
+			}
 			if n.Kind() == "function_expression" {
 				f.bindPattern(env, n.ChildByFieldName("name"), binding{handler: n}, 0)
 			}
@@ -543,24 +641,42 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 		return
 	}
 	var constructor *sitter.Node
-	for memberNode := range children(body) {
-		switch memberNode.Kind() {
-		case "public_field_definition", "field_definition":
-			prop := f.text(memberNode.ChildByFieldName("name"))
-			if prop == "" {
-				continue
-			}
-			initializer := memberNode.ChildByFieldName("value")
-			b := f.value(initializer, env)
-			if initializer == nil {
-				b = serverRoleBinding(f.typeAnnotationRole(memberNode.ChildByFieldName("type"), env), memberNode.Id())
-			}
-			env.setField(prop, b)
-		case "method_definition":
-			if f.text(memberNode.ChildByFieldName("name")) == "constructor" {
-				constructor = memberNode
-			}
+	for m := range children(body) {
+		if m.Kind() != "method_definition" {
+			continue
 		}
+		receiver := env
+		if hasToken(m, "static") {
+			receiver = env.staticReceiver
+		}
+		name := m.ChildByFieldName("name")
+		if f.text(name) == "constructor" && receiver == env {
+			constructor = m
+		} else if (kind(name) == "property_identifier" || kind(name) == "private_property_identifier") && !hasToken(m, "get") && !hasToken(m, "set") {
+			receiver.setField(f.text(name), binding{handler: m})
+		}
+	}
+	for m := range children(body) {
+		if m.Kind() != "public_field_definition" && m.Kind() != "field_definition" {
+			continue
+		}
+		name := m.ChildByFieldName("name")
+		if name == nil { // JavaScript grammar
+			name = m.ChildByFieldName("property")
+		}
+		if name == nil {
+			continue
+		}
+		receiver := env
+		if hasToken(m, "static") {
+			receiver = env.staticReceiver
+		}
+		initializer := m.ChildByFieldName("value")
+		b := f.value(initializer, receiver)
+		if initializer == nil {
+			b = serverRoleBinding(f.typeAnnotationRole(m.ChildByFieldName("type"), env), m.Id())
+		}
+		receiver.setField(f.text(name), b)
 	}
 	if constructor == nil {
 		return
@@ -568,7 +684,11 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 	// Initializers run before the constructor body regardless of source order.
 	params := &scope{parent: env, names: make(map[string]binding)}
 	for param := range children(constructor.ChildByFieldName("parameters")) {
-		f.bindPattern(params, param, f.parameterTypeBinding(param, env), 0)
+		b := f.parameterTypeBinding(param, env)
+		f.bindPattern(params, param, b, 0)
+		if hasToken(param, "accessibility_modifier") || hasToken(param, "readonly") {
+			env.setField(f.text(param.ChildByFieldName("pattern")), b)
+		}
 	}
 	for stmt := range children(constructor.ChildByFieldName("body")) {
 		if stmt.Kind() != "expression_statement" {
@@ -749,21 +869,76 @@ func (f *sourceFile) base(n *sitter.Node, env *scope) binding {
 		return b
 	case "call_expression":
 		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if kind(fn) == "member_expression" && f.text(fn.ChildByFieldName("property")) == "bind" {
+			method := unwrapExpr(fn.ChildByFieldName("object"))
+			args := n.ChildByFieldName("arguments")
+			if kind(method) == "member_expression" && kind(unwrapExpr(method.ChildByFieldName("object"))) == "this" {
+				if kind(unwrapExpr(onlyArgument(args))) == "this" {
+					return binding{handler: env.lookupField(f.text(method.ChildByFieldName("property"))).handler}
+				}
+			}
+		}
 		if kind(fn) == "identifier" && f.text(fn) == "require" {
 			if _, shadowed := env.lookup("require"); !shadowed {
-				args := n.ChildByFieldName("arguments")
-				var arg *sitter.Node
-				for child := range children(args) {
-					if arg != nil {
-						return binding{}
-					}
-					arg = child
-				}
-				return f.moduleBinding(arg)
+				return f.moduleBinding(onlyArgument(n.ChildByFieldName("arguments")))
 			}
 		}
 	}
 	return binding{}
+}
+
+// Each branch has its own fixed-size lookup trail, including when traversing
+// a spread or schema composition. Node IDs distinguish shadowed declarations.
+type constTrail struct {
+	ids   [maxConstDepth]uintptr
+	count int
+}
+
+func (f *sourceFile) resolveConst(n *sitter.Node, t constTrail) (*sitter.Node, constTrail) {
+	for {
+		n = unwrapExpr(n)
+		if kind(n) != "identifier" && kind(n) != "shorthand_property_identifier" {
+			return n, t
+		}
+		value := f.constRefs[n.Id()]
+		if value == nil || t.count == len(t.ids) || f.mutated[value.Id()] || slices.Contains(t.ids[:t.count], value.Id()) {
+			return nil, t
+		}
+		t.ids[t.count] = value.Id()
+		t.count++
+		// Charge the size of reused syntax, including cooked string literals.
+		f.remaining -= int(value.EndByte() - value.StartByte())
+		if f.remaining < 0 {
+			return nil, t
+		}
+		n = value
+	}
+}
+
+func (f *sourceFile) constantValue(n *sitter.Node) *sitter.Node {
+	n, _ = f.resolveConst(n, constTrail{})
+	return n
+}
+
+func (f *sourceFile) recordWrite(n *sitter.Node) {
+	n = unwrapExpr(n)
+	for i := 0; i < maxDepth && (kind(n) == "member_expression" || kind(n) == "subscript_expression"); i++ {
+		n = unwrapExpr(n.ChildByFieldName("object"))
+	}
+	if kind(n) == "identifier" {
+		f.writes = append(f.writes, n)
+	}
+}
+
+func (f *sourceFile) invalidateConstant(n *sitter.Node) {
+	for i := 0; i < maxConstDepth; i++ {
+		value := f.constRefs[n.Id()]
+		if value == nil || f.mutated[value.Id()] {
+			break
+		}
+		f.mutated[value.Id()] = true
+		n = unwrapExpr(value)
+	}
 }
 
 func (f *sourceFile) gap(tool *model.ToolFact, reason string) {
@@ -772,7 +947,7 @@ func (f *sourceFile) gap(tool *model.ToolFact, reason string) {
 }
 
 func (f *sourceFile) description(tool *model.ToolFact, field string, n *sitter.Node, opaque bool) (*string, bool) {
-	value := f.literal(n)
+	value := f.literal(f.constantValue(n))
 	if value == nil && (opaque || n != nil) {
 		f.remaining -= 64 + len(tool.ToolID) + len(field)
 		f.result.UnresolvedDescriptions = append(f.result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: field})
@@ -781,7 +956,7 @@ func (f *sourceFile) description(tool *model.ToolFact, field string, n *sitter.N
 	return value, true
 }
 
-func (f *sourceFile) register(n *sitter.Node, method string, env *scope) {
+func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
 	// At most five arguments belong to any official overload.
 	var args []*sitter.Node
 	for arg := range children(n.ChildByFieldName("arguments")) {
@@ -798,12 +973,12 @@ func (f *sourceFile) register(n *sitter.Node, method string, env *scope) {
 	if len(args) < 2 || len(args) > 5 {
 		f.ambiguous(&tool, true)
 	} else {
-		f.targets[len(f.result.Tools)] = f.handlerReference(f.value(args[len(args)-1], env))
+		f.targets[len(f.result.Tools)] = f.handlerReference(handler)
 		switch {
 		case method == "tool":
-			f.overload(&tool, args[1:len(args)-1], env)
+			f.overload(&tool, args[1:len(args)-1])
 		case len(args) == 3:
-			f.readConfig(&tool, f.object(args[1]), "inputSchema", false, env)
+			f.readConfig(&tool, f.object(args[1]), "inputSchema", false)
 		default:
 			f.ambiguous(&tool, true)
 		}

@@ -3,7 +3,6 @@ package extract
 
 import (
 	"context"
-	"os"
 
 	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/extract/python"
@@ -14,14 +13,6 @@ import (
 )
 
 type Result = facts.Result
-
-var extractors = [...]struct {
-	language string
-	extract  func(context.Context, *os.Root, []string, []opengrep.SinkMatch) (Result, error)
-}{
-	{model.LangPython, python.ExtractFiles},
-	{model.LangTypeScript, typescript.ExtractWithMatches},
-}
 
 // ExtractWithMatches preserves manifest and engine order within each language,
 // then merges in fixed extractor order, independently of map iteration.
@@ -41,15 +32,19 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 	// TS and JS share a module graph. Keep the existing TS-before-JS output order.
 	files[model.LangTypeScript] = append(files[model.LangTypeScript], files[model.LangJavaScript]...)
 	hits[model.LangTypeScript] = append(hits[model.LangTypeScript], hits[model.LangJavaScript]...)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	var result Result
-	for _, e := range extractors {
-		if err := ctx.Err(); err != nil {
+	if py := files[model.LangPython]; len(py) > 0 {
+		part, err := python.ExtractFiles(ctx, snap.Root(), py, hits[model.LangPython])
+		if err != nil {
 			return Result{}, err
 		}
-		if len(files[e.language]) == 0 {
-			continue
-		}
-		part, err := e.extract(ctx, snap.Root(), files[e.language], hits[e.language])
+		result.Merge(part)
+	}
+	if ts := files[model.LangTypeScript]; len(ts) > 0 {
+		part, err := typescript.ExtractWithMatches(ctx, snap, ts, hits[model.LangTypeScript])
 		if err != nil {
 			return Result{}, err
 		}

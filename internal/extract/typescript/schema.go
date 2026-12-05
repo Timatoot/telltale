@@ -13,13 +13,15 @@ import (
 type zodCall struct {
 	typ         string
 	args        *sitter.Node
+	receiver    *sitter.Node
+	trail       constTrail
 	description *sitter.Node
 }
 
-func (f *sourceFile) zodCall(n *sitter.Node, env *scope) zodCall {
+func (f *sourceFile) zodCall(n *sitter.Node, trail constTrail) zodCall {
 	var call zodCall
 	for depth := 0; depth < maxDepth; depth++ {
-		n = unwrapExpr(n)
+		n, trail = f.resolveConst(n, trail)
 		if kind(n) != "call_expression" {
 			break
 		}
@@ -29,11 +31,15 @@ func (f *sourceFile) zodCall(n *sitter.Node, env *scope) zodCall {
 		}
 		obj := fn.ChildByFieldName("object")
 		method := f.text(fn.ChildByFieldName("property"))
-		if f.reference(obj, env).role == zod {
+		if f.zodCalls[n.Id()] {
+			call.trail = trail
 			call.typ, call.args = method, n.ChildByFieldName("arguments")
 			return call
 		}
 		switch method {
+		case "merge", "extend":
+			call.typ, call.receiver, call.args, call.trail = method, obj, n.ChildByFieldName("arguments"), trail
+			return call
 		case "describe":
 			if call.description == nil {
 				call.description = first(n.ChildByFieldName("arguments"))
@@ -56,14 +62,69 @@ func (f *sourceFile) zodCall(n *sitter.Node, env *scope) zodCall {
 	return zodCall{}
 }
 
-func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node, env *scope) {
-	if call := f.zodCall(n, env); call.typ == "object" {
-		n = first(call.args)
+// A raw field map may be spread or passed to extend. Merge takes a Zod
+// object schema. Keep the two forms distinct so opaque calls stay opaque.
+func (f *sourceFile) shape(n *sitter.Node, trail constTrail, depth int) (fields, bool) {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return fields{}, false
 	}
-	obj := f.object(n)
+	n, trail = f.resolveConst(n, trail)
+	if kind(n) == "object" {
+		obj := f.objectWithSpreads(n, func(operand *sitter.Node) fields {
+			part, schema := f.shape(operand, trail, depth+1)
+			if schema {
+				return fields{}
+			}
+			return part
+		})
+		return obj, false
+	}
+	call := f.zodCall(n, trail)
+	switch call.typ {
+	case "object":
+		arg, next := f.resolveConst(first(call.args), call.trail)
+		if kind(arg) != "object" {
+			return fields{}, true
+		}
+		shape, _ := f.shape(arg, next, depth)
+		return shape, true
+	case "merge", "extend":
+		base, schema := f.shape(call.receiver, call.trail, depth+1)
+		if !schema || base.values == nil {
+			return fields{}, false
+		}
+		part, otherSchema := f.shape(onlyArgument(call.args), call.trail, depth+1)
+		if otherSchema != (call.typ == "merge") {
+			part = fields{}
+		}
+		base.overlay(part)
+		return base, true
+	default:
+		return fields{}, false
+	}
+}
+
+func (f *sourceFile) parameterCall(spec *sitter.Node) zodCall {
+	call := f.zodCall(spec, constTrail{})
+	if call.receiver != nil {
+		shape, schema := f.shape(spec, constTrail{}, 0)
+		if !schema || !shape.complete {
+			return zodCall{}
+		}
+		call.typ = "object"
+	}
+	return call
+}
+
+func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node) {
+	obj, zodObject := f.shape(n, constTrail{}, 0)
+	f.schemaFields(tool, obj, zodObject)
+}
+
+func (f *sourceFile) schemaFields(tool *model.ToolFact, obj fields, zodObject bool) {
 	complete := obj.complete
 	props := obj
-	jsonSchema := kind(unwrapExpr(obj.values["properties"])) == "object" || kind(unwrapExpr(obj.values["type"])) == "string"
+	jsonSchema := !zodObject && (kind(unwrapExpr(obj.values["properties"])) == "object" || kind(unwrapExpr(obj.values["type"])) == "string")
 	if jsonSchema {
 		if propNode := obj.values["properties"]; propNode != nil {
 			props = f.object(propNode)
@@ -87,7 +148,7 @@ func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node, env *scope) {
 				p.DeclaredType = *typ
 			}
 		} else {
-			call := f.zodCall(spec, env)
+			call := f.parameterCall(spec)
 			if call.typ == "" {
 				complete = false
 				continue
@@ -116,10 +177,10 @@ func (f *sourceFile) ambiguous(tool *model.ToolFact, mayDescribe bool) {
 
 // A single object can represent either a parameter shape or annotations.
 // Check the values first: a Zod parameter may itself be named readOnlyHint.
-func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *scope) {
+func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 	firstKind := ""
 	if len(args) > 0 {
-		firstKind = kind(unwrapExpr(args[0]))
+		firstKind = kind(f.constantValue(args[0]))
 	}
 	hasDescription := len(args) > 0 && (len(args) == 3 || firstKind == "string" || firstKind == "template_string")
 	if hasDescription {
@@ -132,23 +193,25 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *sc
 	case 2:
 		// Without a known first object the leading argument could instead
 		// be a dynamic description followed by a schema or annotations.
-		if kind(unwrapExpr(args[0])) != "object" && f.zodCall(args[0], env).typ != "object" && !hasDescription {
+		obj, schema := f.shape(args[0], constTrail{}, 0)
+		if obj.values == nil && !schema && !hasDescription {
 			f.ambiguous(tool, true)
 			return
 		}
-		f.schema(tool, args[0], env)
+		f.schemaFields(tool, obj, schema)
 		f.annotations(tool, args[1], false)
 	case 1:
 		n := args[0]
-		obj := f.object(n)
-		if f.zodCall(n, env).typ == "object" || kind(unwrapExpr(obj.values["properties"])) == "object" {
-			f.schema(tool, n, env)
+		obj, schema := f.shape(n, constTrail{}, 0)
+		if schema || kind(unwrapExpr(obj.values["properties"])) == "object" {
+			f.schemaFields(tool, obj, schema)
 			return
 		}
 		hasSchema, hasHints, literalHint := false, false, false
+		onlyHints := obj.complete
 		// Dynamic hint values alone can also be Zod parameter expressions.
 		for key, value := range obj.values {
-			if f.zodCall(value, env).typ != "" {
+			if f.parameterCall(value).typ != "" {
 				hasSchema = true
 			} else {
 				switch key {
@@ -159,14 +222,14 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node, env *sc
 						literalHint = true
 					}
 				default:
-					obj.complete = false
+					onlyHints = false
 				}
 			}
 		}
 		switch {
 		case hasSchema && !hasHints:
-			f.schema(tool, n, env)
-		case literalHint && hasHints && !hasSchema && obj.complete:
+			f.schemaFields(tool, obj, schema)
+		case literalHint && hasHints && !hasSchema && onlyHints:
 			f.annotations(tool, n, false)
 		case obj.complete && len(obj.values) == 0:
 			// Either interpretation declares no parameters and no hints.
