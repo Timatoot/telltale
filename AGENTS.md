@@ -1,7 +1,7 @@
 # telltale — Agent Operating Map
 
 ## Purpose & Architecture
-- **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python, TypeScript, and JavaScript MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`stdio` only) to emit terminal, Canonical JSON (`1.1` implemented → `1.2` v3 target), SARIF `2.1.0`, and standalone HTML reports. **v2** is currently implemented (9 finding IDs, `stdio` tools); **v3** is the active target across Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus).
+- **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python, TypeScript, and JavaScript MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`stdio` only) to emit terminal, Canonical JSON (`1.2` implemented in Stage 1 Slice 1), SARIF `2.1.0`, and standalone HTML reports. **v2** + **v3 Stage 1 Slices 1–2** (Schema `1.2`, bounded `tsconfig.json` ingestion) are implemented; remaining **v3** work spans Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus).
 - **Core boundary:** Static packages (`internal/ingest`, `internal/extract`, `internal/opengrep`, `internal/rules`) and `cmd/telltale-sweep` must treat target repositories as untrusted bytes with zero target code execution; all slice sorting, fingerprinting, and report generation must remain deterministic.
 - **Authoritative docs (read on demand, not upfront):**
   - `docs/SPEC.md` — v3 target scope/non-goals, all 18 finding IDs (9 frozen v1/v2 + 9 additive v3) with severities and CWE mappings (§3), exit codes (`0`/`1`/`2`/`3`), and Stage 1 / Stage 2 acceptance criteria

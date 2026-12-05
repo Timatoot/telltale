@@ -240,6 +240,12 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		}
 	}
 	slices.Sort(names)
+	if idx := slices.Index(names, "tsconfig.json"); idx > 0 {
+		// Prioritize the current directory's tsconfig.json ahead of subdirectories
+		// so nested packages cannot exhaust the 64-config cap before root/ancestor configs.
+		copy(names[1:idx+1], names[:idx])
+		names[0] = "tsconfig.json"
+	}
 	visit := func(info fs.FileInfo, childInBuild bool) error {
 		if err := ctx.Err(); err != nil {
 			return err

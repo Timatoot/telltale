@@ -186,7 +186,8 @@ func (p *presentation) id(id string) string {
 func (p *presentation) staticSurfaceID(prefix, body string) string {
 	lang, rest, _ := strings.Cut(body, ":")
 	encoded, name, ok := strings.Cut(rest, ":")
-	if !ok || len(encoded) > maxFieldBytes || (lang != "py" && lang != "ts" && lang != "js") ||
+	headLen := len(prefix) + 1 + len(lang) + 1 + len(encoded) + 1
+	if !ok || name == "" || headLen > maxFieldBytes || (lang != "py" && lang != "ts" && lang != "js") ||
 		(prefix == "transport" && strings.Contains(name, ":")) {
 		p.err = errors.New("invalid static surface ID")
 		return ""

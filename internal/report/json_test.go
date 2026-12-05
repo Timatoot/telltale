@@ -250,7 +250,7 @@ func TestJSONStaticSurfaceIDPaths(t *testing.T) {
 		"res:js:src/../escape.mjs:?1", `res:py:C:\outside\x.py:name`,
 		`transport:ts:src\..\index.ts:stdio#1`, "transport:js:src/a%3Ab/../c.js:sse#1",
 		"res:ts:src/a%3Ab/../c.ts:file://{p}", "res:ts:src/%2e%2e/c.ts:name", "res:js:bad%.js:name",
-		"transport:py:C%3A/outside.py:sse#1",
+		"transport:py:C%3A/outside.py:sse#1", "res:ts:src/server.ts:", "transport:ts:src/server.ts:",
 	} {
 		r := emptyReport()
 		r.Findings = []model.Finding{{SurfaceID: id}}

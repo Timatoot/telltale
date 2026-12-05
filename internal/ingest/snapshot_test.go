@@ -696,4 +696,11 @@ func TestSnapshotTSConfigCount(t *testing.T) {
 	if len(s.TSConfigs) != 63 || s.TSConfigs[0].Dir != "01" || s.TSConfigs[62].Dir != "63" {
 		t.Fatalf("malformed config did not consume a slot: %+v", s.TSConfigs)
 	}
+	// Root tsconfig.json must not be starved by nested subdirectories that sort before 't'.
+	write(t, repo, "00/tsconfig.json", []byte("{}"))
+	write(t, repo, "tsconfig.json", []byte(`{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}`))
+	s = snapshot(t, repo)
+	if len(s.TSConfigs) != 64 || s.TSConfigs[0].Dir != "." || s.TSConfigs[63].Dir != "62" {
+		t.Fatalf("root tsconfig not prioritized: count=%d first=%+v last=%+v", len(s.TSConfigs), s.TSConfigs[0], s.TSConfigs[len(s.TSConfigs)-1])
+	}
 }

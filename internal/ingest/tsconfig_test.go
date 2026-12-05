@@ -42,8 +42,11 @@ func TestTSConfigMalformed(t *testing.T) {
 	for _, data := range []string{
 		`{,}`, `{"ignored":[,]}`, `{"ignored":[1,,]}`, `{"ignored":1/*c*/2}`,
 		`{"ignored":true,/*`, `{"ignored":"unfinished}`, `{} {}`, `null`,
-		`{"compilerOptions":{"paths":{"@":"src"}}}`, `{"compilerOptions":{"baseUrl":17}}`,
+		`{"compilerOptions":{"paths":{"@":"src"}}}`, `{"compilerOptions":{"paths":{"@/*":null}}}`,
+		`{"compilerOptions":{"paths":{"@/*":["src/*",null]}}}`,
+		`{"compilerOptions":{"baseUrl":17}}`, `{"compilerOptions":{"baseUrl":"src/*"}}`,
 		`{"compilerOptions":{"baseUrl":"../../../outside"}}`, `{"compilerOptions":{"baseUrl":"/root"}}`,
+		"{\"compilerOptions\":{\"baseUrl\":\"\xff\"}}",
 		`{"ignored":` + strings.Repeat("[", maxTSConfigDepth) + "0" + strings.Repeat("]", maxTSConfigDepth) + "}",
 	} {
 		if c, ok, err := readTSConfig(strings.NewReader(data), "packages/a"); ok || err != nil {

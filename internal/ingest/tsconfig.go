@@ -134,7 +134,7 @@ func parseAliases(data []byte, dir string) (TSConfigAliases, bool) {
 	base := dir
 	if raw, ok := opts["baseUrl"]; ok {
 		var value *string
-		if json.Unmarshal(raw, &value) != nil || value == nil {
+		if json.Unmarshal(raw, &value) != nil || value == nil || strings.Contains(*value, "*") {
 			return TSConfigAliases{}, false
 		}
 		rel, ok := relativeTSPath(*value)
@@ -147,8 +147,9 @@ func parseAliases(data []byte, dir string) (TSConfigAliases, bool) {
 		}
 		c.BaseURL = base
 	}
+	var rawPaths map[string][]*string
 	if raw, ok := opts["paths"]; ok {
-		if json.Unmarshal(raw, &c.Paths) != nil || c.Paths == nil || len(c.Paths) > maxTSPathPatterns {
+		if json.Unmarshal(raw, &rawPaths) != nil || rawPaths == nil || len(rawPaths) > maxTSPathPatterns {
 			return TSConfigAliases{}, false
 		}
 	}
@@ -156,12 +157,19 @@ func parseAliases(data []byte, dir string) (TSConfigAliases, bool) {
 	if base != "." {
 		baseDepth = strings.Count(base, "/") + 1
 	}
-	for pattern, targets := range c.Paths {
-		if len(targets) > maxTSPathTargets {
+	if len(rawPaths) > 0 {
+		c.Paths = make(map[string][]string, len(rawPaths))
+	}
+	for pattern, targets := range rawPaths {
+		if targets == nil || len(targets) > maxTSPathTargets {
 			return TSConfigAliases{}, false
 		}
-		safe := targets[:0]
-		for _, value := range targets {
+		var safe []string
+		for _, elem := range targets {
+			if elem == nil {
+				return TSConfigAliases{}, false
+			}
+			value := *elem
 			if value == "" {
 				continue
 			}
@@ -181,10 +189,7 @@ func parseAliases(data []byte, dir string) (TSConfigAliases, bool) {
 			}
 			safe = append(safe, target)
 		}
-		if len(safe) == 0 {
-			delete(c.Paths, pattern)
-		} else {
-			clear(targets[len(safe):])
+		if len(safe) > 0 {
 			c.Paths[pattern] = safe
 		}
 	}

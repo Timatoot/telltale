@@ -1,6 +1,6 @@
 # telltale — v3 Product Specification
 
-> **Implementation status:** Stage 1 Slice 1 emits Canonical JSON `1.2` for the nine v2 finding IDs and Python/TS/JS `stdio` tools. Explicit `--interfile` requests exit `2` before analysis until Slice 6 adds engine support. **v3** is the active target specification, delivered in two stages:
+> **Implementation status:** Stage 1 Slices 1–2 implement Canonical JSON `1.2` (for the nine v2 finding IDs and Python/TS/JS `stdio` tools) and bounded read-only `tsconfig.json` alias ingestion. Explicit `--interfile` requests exit `2` before analysis until Slice 6 adds engine support. **v3** is the active target specification, delivered in two stages:
 > - **v3 Stage 1 (Static Hunting Core):** Schema `1.2`, static extraction upgrades, bounded `tsconfig.json` aliases, MCP Resources, static HTTP/SSE transport checks, hybrid cross-file taint (Go call-chain propagation + opt-in `--interfile`), 9 new static finding IDs, and `cmd/telltale-sweep`.
 > - **v3 Stage 2 (Dynamic Verification & Release Gate):** `--target-env` + env `{workspace}` claims, Podman verifiers for `CMD-*`, `FS-WRITE`/`DELETE`, and `resources/read`, expanded held-out corpus, and final v3 release gate.
 

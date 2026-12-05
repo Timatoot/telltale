@@ -38,11 +38,26 @@ func TestSARIFSchema(t *testing.T) {
 	const prefix = "const café = '🦊'; "
 	const call = "read(entrée)"
 	snapshot[tsFile] = &fstest.MapFile{Data: []byte("function sample(entrée: string) {\n" + prefix + call + ";\n}\n")}
-	r.Findings = append(r.Findings, model.Finding{
-		ID: "FS-PATH-TRAVERSAL", Title: "Path read", Fingerprint: "ts-fingerprint", ToolID: "ts:src/index.ts:sample",
-		Severity: model.High, StaticStatus: model.Suspected, DynamicStatus: model.NotRun,
-		Location: &model.Location{Path: tsFile, StartLine: 2, StartColumn: len(prefix) + 1, EndLine: 2, EndColumn: len(prefix+call) + 1},
-	})
+	r.Coverage.ResourcesDiscovered, r.Coverage.TransportsDiscovered = 1, 1
+	r.Findings = append(r.Findings,
+		model.Finding{
+			ID: "FS-PATH-TRAVERSAL", Title: "Path read", Fingerprint: "ts-fingerprint", ToolID: "ts:src/index.ts:sample",
+			Severity: model.High, StaticStatus: model.Suspected, DynamicStatus: model.NotRun,
+			Location: &model.Location{Path: tsFile, StartLine: 2, StartColumn: len(prefix) + 1, EndLine: 2, EndColumn: len(prefix+call) + 1},
+		},
+		model.Finding{
+			ID: "FS-PATH-TRAVERSAL", Title: "Resource path read", Fingerprint: "z-resource-fingerprint",
+			SurfaceID: "res:ts:src/tools/read.ts:file://{+path}",
+			Severity:  model.High, StaticStatus: model.Suspected, DynamicStatus: model.NotRun,
+			Location: &model.Location{Path: tsFile, StartLine: 2, StartColumn: len(prefix) + 1, EndLine: 2, EndColumn: len(prefix+call) + 1},
+			Evidence: []model.EvidenceItem{{Kind: model.EvidenceInferred, Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: "entry(path) -> src/tools/read.ts:sample(entrée) -> read"}},
+		},
+		model.Finding{
+			ID: "TRANSPORT-WILDCARD-CORS", Title: "Wildcard CORS", Fingerprint: "transport-fingerprint",
+			SurfaceID: "transport:ts:src/tools/read.ts:sse#1",
+			Severity:  model.Medium, StaticStatus: model.Suspected, DynamicStatus: model.NotRun,
+		},
+	)
 	data, err := RenderSARIF(&r, testCanary, snapshot)
 	if err != nil {
 		t.Fatal(err)
