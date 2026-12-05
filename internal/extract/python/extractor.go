@@ -121,6 +121,7 @@ type sourceFile struct {
 	listings        []listedTool
 	resourceLists   map[uintptr]bool
 	resourceReaders []*sitter.Node
+	transports      facts.TransportIndex
 	resourceIDs     facts.ResourceIDs
 	methodWrites    map[uintptr]map[string]bool
 	unstable        map[string]bool
@@ -184,7 +185,11 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
 	}
-	if !f.finishResourceCoverage() {
+	f.transportFacts = f.transports.Finish(ctx, model.LangPython, &f.remaining)
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	if f.remaining < 0 || !f.finishResourceCoverage() {
 		return "resource_limit"
 	}
 	if !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.summarizeExports(ctx, global) {
@@ -251,6 +256,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					b.low = &lowServer{branches: make(map[string]*sitter.Node), resources: new(resourceDispatch)}
 				}
 			}
+			b.transportNode = f.transportNode(right, env)
+			b.header = f.headerName(right, env)
 			env.names[f.text(left)] = b
 		}
 	case "for_statement":
@@ -261,9 +268,16 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "while_statement", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression":
 		state.loop = true
 	case "call":
+		f.transportCall(n, env, state.body)
 		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state.loop) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state.body) {
 			return "resource_limit"
 		}
+	case "identifier":
+		if key := env.lookup(f.text(n)).header; key != "" {
+			f.headerGuard(n, state.body, key)
+		}
+	case "subscript":
+		f.headerGuard(n, state.body, f.headerName(n, env))
 	case "decorator":
 		if !f.decorator(n, env, state.loop) {
 			return "resource_limit"
@@ -287,11 +301,18 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		var b binding
 		switch n.Kind() {
 		case "class_definition":
+			// Installed class-based HTTP middleware checks headers in dispatch().
+			for method := range children(n.ChildByFieldName("body")) {
+				if method.Kind() == "function_definition" && f.text(method.ChildByFieldName("name")) == "dispatch" {
+					b.transportNode = method.ChildByFieldName("body").Id()
+				}
+			}
 			b.subclass = f.isServerSubclass(n, env)
 			if b.subclass {
 				f.serverClasses[n.Id()] = true
 			}
 		case "function_definition":
+			f.transportDependencies(n, env)
 			b.fn = f.function(n, env)
 			b.export = env.parent == nil && moduleStatement(n)
 		}
@@ -303,7 +324,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if params := n.ChildByFieldName("parameters"); params != nil {
 			for param := range children(params) {
 				if name := parameterName(param); name != nil {
-					env.names[f.text(name)] = binding{}
+					env.names[f.text(name)] = binding{parameter: true}
 				}
 			}
 			if class := f.methodClass(n); class != nil {
@@ -351,16 +372,19 @@ type scope struct {
 const serverInstance = "<MCP instance>"
 
 type binding struct {
-	constant   *string
-	constDepth int
-	receiver   *scope
-	export     bool
-	imported   symbol
-	qualified  string
-	fn         *functionDef
-	low        *lowServer
-	dispatch   *lowServer
-	subclass   bool
+	parameter     bool
+	header        string
+	transportNode uintptr
+	constant      *string
+	constDepth    int
+	receiver      *scope
+	export        bool
+	imported      symbol
+	qualified     string
+	fn            *functionDef
+	low           *lowServer
+	dispatch      *lowServer
+	subclass      bool
 }
 
 func (s *scope) lookup(name string) binding {

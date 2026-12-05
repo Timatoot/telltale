@@ -160,7 +160,11 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
 	}
 	switch *spec {
-	case "axios", "got", "undici", "node-fetch", "ws":
+	case "@modelcontextprotocol/sdk/server/stdio", "@modelcontextprotocol/sdk/server/sse", "@modelcontextprotocol/sdk/server/streamableHttp":
+		b.qualified = *spec
+	case "@modelcontextprotocol/sdk/server/stdio.js", "@modelcontextprotocol/sdk/server/sse.js", "@modelcontextprotocol/sdk/server/streamableHttp.js":
+		b.qualified = strings.TrimSuffix(*spec, ".js")
+	case "axios", "got", "undici", "node-fetch", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
 		b.qualified = *spec
 	}
 	return b

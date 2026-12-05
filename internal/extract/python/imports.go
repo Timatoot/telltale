@@ -16,14 +16,15 @@ const maxReExports = 4
 // Only these Go values survive the per-file parse. Neither a source buffer nor
 // a Tree-sitter node, cursor or scope is needed to link a registration.
 type moduleSummary struct {
-	path          string
-	remaining     int
-	exports       map[string]export
-	resources     []resourceRegistration
-	tools         []registration
-	registrations []model.UnresolvedRegistration
-	sinkSpanGap   bool
-	taintPaths    map[string]bool
+	transportFacts []model.TransportFact
+	path           string
+	remaining      int
+	exports        map[string]export
+	resources      []resourceRegistration
+	tools          []registration
+	registrations  []model.UnresolvedRegistration
+	sinkSpanGap    bool
+	taintPaths     map[string]bool
 }
 
 type symbol struct {
@@ -155,7 +156,7 @@ func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSumm
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
 func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary) (Result, bool) {
-	result := Result{UnresolvedRegistrations: f.registrations}
+	result := Result{Transports: f.transportFacts, UnresolvedRegistrations: f.registrations}
 	if !f.linkResources(ctx, modules, &result) {
 		return Result{}, false
 	}

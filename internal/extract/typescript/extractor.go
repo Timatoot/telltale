@@ -147,14 +147,16 @@ type sourceFile struct {
 	exportsDetached bool
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
-	resourceIDs       facts.ResourceIDs
-	resourceTemplates map[uintptr]bool
-	resourceLists     map[uintptr]bool
-	constRefs         map[uintptr]*sitter.Node
-	zodCalls          map[uintptr]bool
-	mutated           map[uintptr]bool
-	writes            []*sitter.Node
-	registrations     []registration
+	transportMiddleware map[transportRoute]uintptr
+	transports          facts.TransportIndex
+	resourceIDs         facts.ResourceIDs
+	resourceTemplates   map[uintptr]bool
+	resourceLists       map[uintptr]bool
+	constRefs           map[uintptr]*sitter.Node
+	zodCalls            map[uintptr]bool
+	mutated             map[uintptr]bool
+	writes              []*sitter.Node
+	registrations       []registration
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -207,6 +209,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.mutated = make(map[uintptr]bool)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
+	}
+	f.result.Transports = f.transports.Finish(ctx, f.lang, &f.remaining)
+	if f.remaining < 0 {
+		return "resource_limit"
 	}
 	for _, write := range f.writes {
 		if ctx.Err() != nil {
@@ -306,6 +312,8 @@ const (
 )
 
 type binding struct {
+	header         string
+	transportNode  uintptr
 	constant       *sitter.Node
 	role           role
 	typeRole       role
@@ -424,13 +432,19 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "variable_declarator":
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
 		b := f.value(value, env)
+		b.transportNode = f.transportNode(value, env)
+		b.header = f.headerName(value, env, owner)
 		b.constant = nil
 		if kind(name) == "identifier" && kind(n.Parent().ChildByFieldName("kind")) == "const" {
 			b.constant = value
 		}
 		f.bindPattern(env, name, b, 0)
 	case "identifier", "shorthand_property_identifier":
-		if b, ok := env.lookup(f.text(n)); ok && b.constant != nil {
+		b, _ := env.lookup(f.text(n))
+		if b.header != "" && owner != nil {
+			f.headerGuard(n, owner, b.header)
+		}
+		if b.constant != nil {
 			// A callback can close over a later outer declaration. An eager
 			// initializer cannot read a later declaration in its own block.
 			if n.StartByte() >= b.constant.EndByte() || (owner != nil && owner.EndByte() <= b.constant.StartByte()) {
@@ -454,6 +468,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		value := binding{}
 		if n.Kind() == "assignment_expression" {
 			value = f.value(n.ChildByFieldName("right"), env)
+			value.transportNode = f.transportNode(n.ChildByFieldName("right"), env)
+			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)
 			value.constant = nil
 		}
 		if isField {
@@ -470,7 +486,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			}
 		}
+	case "member_expression", "subscript_expression":
+		if key := f.headerName(n, env, owner); key != "" {
+			f.headerGuard(n, owner, key)
+		}
 	case "new_expression":
+		f.transportCall(n, env, owner)
 		if f.reference(n.ChildByFieldName("constructor"), env).role == resourceTemplate {
 			f.resourceTemplates[n.Id()] = true
 		}
@@ -478,6 +499,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "switch_statement", "if_statement":
 		f.dispatch(n, owner, env)
 	case "call_expression":
+		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")
 		if kind(fn) == "member_expression" {
 			obj := fn.ChildByFieldName("object")

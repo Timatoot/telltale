@@ -247,6 +247,8 @@ type ResourceFact struct {
 }
 
 type TransportFact struct {
+	// An explicit nonliteral bind is unknown, distinct from an omitted host.
+	BindHostUnresolved    bool     `json:"-"`
 	TransportID           string   `json:"transport_id"`
 	Kind                  string   `json:"kind"`
 	Location              Location `json:"location"`
