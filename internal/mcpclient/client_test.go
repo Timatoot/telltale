@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/report"
 )
 
 // Tests drive the peer synchronously. A session deadline also unblocks the
@@ -452,6 +453,19 @@ func TestStderrRedaction(t *testing.T) {
 	}
 	wantError(t, p.client.Close(), nil)
 	if got := p.client.StderrExcerpt("canary"); got != "password=[REDACTED]<U+001B> [REDACTED]" {
+		t.Errorf("sanitized stderr %q", got)
+	}
+}
+
+func TestStderrTargetEnvRedaction(t *testing.T) {
+	p := newPeer(t)
+	const value = "synthetic value\nwith a newline"
+	if _, err := io.WriteString(p.stderr, "failed with "+value+" canary"); err != nil {
+		t.Fatal(err)
+	}
+	wantError(t, p.client.Close(), nil)
+	secrets := report.RedactionSecrets{Canary: "canary", Extra: []string{value}}
+	if got := p.client.StderrExcerptWithSecrets(secrets); got != "failed with [REDACTED] [REDACTED]" {
 		t.Errorf("sanitized stderr %q", got)
 	}
 }

@@ -134,18 +134,18 @@ flowchart TD
   - `[MODIFY]` `internal/report/encoded_canary_test.go`
   - `[MODIFY]` `cmd/telltale/main.go`
 - **Tasks:**
-  1. [ ] Extend `internal/config/config.go`:
+  1. [x] Extend `internal/config/config.go`:
      - Add repeatable `--target-env KEY=VALUE` flag (`TargetEnv []EnvVar`, `WorkspaceClaimSource string`).
      - Validate every entry strictly: must contain `=`; key matches `^[A-Za-z_][A-Za-z0-9_]*$`; reject duplicate keys, NUL bytes, >32 pairs, or value >4 KiB; reject all forbidden loader/runtime/proxy keys from [dynamic-verify.md §1.1](architecture/dynamic-verify.md#11---target-env-keyvalue-safety-contract-stage-2) (`PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LD_*`, `DYLD_*`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONINSPECT`, `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `UV_*`, `CONTAINER_*`, `DOCKER_*`, `PODMAN_*`, `XDG_*`, `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` case-insensitively).
      - Expand literal `{workspace}` → `/workspace` inside `--target-env` values; set `HasWorkspaceClaim = true` and `WorkspaceClaimSource` (`"run_cmd_workspace_placeholder"` if `--run-cmd` claimed `{workspace}`, else `"target_env_workspace_placeholder"`).
      - Provide `cfg.RedactedTargetEnvValues() []string` returning non-trivial supplied values (`len(v) >= 4` and not `"/workspace"`, `"true"`, `"false"`).
      - Never echo raw `--target-env` values in parse/validation errors.
-  2. [ ] Add `ResourceNotLive DynamicReason = "resource_not_live"` to `internal/model/report.go`.
-  3. [ ] Extend `internal/report/sanitize.go` and the four renderers (`json.go`, `sarif.go`, `html.go`, `terminal.go`) with a shared `RedactionSecrets{Canary string, Extra []string}` (keeping existing `Render*(report, canary)` signatures thin wrappers or cleanly updating callers so zero existing call sites break):
+  2. [x] Add `ResourceNotLive DynamicReason = "resource_not_live"` to `internal/model/report.go`.
+  3. [x] Extend `internal/report/sanitize.go` and the four renderers (`json.go`, `sarif.go`, `html.go`, `terminal.go`) with a shared `RedactionSecrets{Canary string, Extra []string}` (keeping existing `Render*(report, canary)` signatures thin wrappers or cleanly updating callers so zero existing call sites break):
      - Scrub both the canary (plus all base64/hex variants) and every `Extra` `--target-env` value (longest-first to avoid partial matches) across all report fields and stderr excerpts.
      - Extend `guardedOutput` so any surviving canary OR surviving non-trivial `--target-env` value in rendered Terminal, JSON, SARIF, or HTML bytes fails fatally (exit `2`).
-  4. [ ] Thread `cfg.RedactedTargetEnvValues()` through `cmd/telltale/main.go` into all four report renderers.
-  5. [ ] **[V3S2-RISK-02 Test]** Expand `config_test.go`, `sanitize_test.go`, `reporters_test.go`, and `encoded_canary_test.go` testing:
+  4. [x] Thread `cfg.RedactedTargetEnvValues()` through `cmd/telltale/main.go` into all four report renderers.
+  5. [x] **[V3S2-RISK-02 Test]** Expand `config_test.go`, `sanitize_test.go`, `reporters_test.go`, and `encoded_canary_test.go` testing:
      - Valid repeatable `--target-env`, `{workspace}` expansion and claim-source precedence, rejection (exit `2`) of bare keys (`--target-env API_KEY`), every forbidden key prefix/name, duplicate keys, NUL bytes, >32 pairs, >4 KiB values, and absence of secret values in error text.
      - Complete redaction of `--target-env` values (and failure guard if leaked) across Terminal, JSON, SARIF, and HTML reports without corrupting short/boolean values.
 - **CLI Verification:**

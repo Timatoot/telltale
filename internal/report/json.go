@@ -14,29 +14,28 @@ import (
 // RenderJSON builds a presentation copy. Keep the original bytes, spans and
 // ordering available for identity, evidence correlation and other reporters.
 func RenderJSON(input *model.ScanReport, canary string) ([]byte, error) {
-	p := presentation{scrub: tokenRedactor(canary)}
+	return RenderJSONWithSecrets(input, RedactionSecrets{Canary: canary})
+}
+
+func RenderJSONWithSecrets(input *model.ScanReport, secrets RedactionSecrets) ([]byte, error) {
+	p := presentation{scrub: secrets.redactor()}
 	r, err := p.report(input)
 	if err != nil {
 		return nil, err
 	}
-	return marshalReport(r, canary)
+	return marshalReport(r, secrets)
 }
 
-func marshalReport(r any, canary string) ([]byte, error) {
+func marshalReport(r any, secrets RedactionSecrets) ([]byte, error) {
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("serialize report: %w", err)
 	}
-	if canary != "" {
-		// Check even trusted metadata and JSON keys. Marshal the needle with
-		// the same encoder so that JSON-escaped contents cannot slip through.
-		quoted, err := json.Marshal(canary)
-		if err != nil {
-			return nil, fmt.Errorf("encode redaction guard: %w", err)
-		}
-		return guardedOutput(append(data, '\n'), canary, string(quoted[1:len(quoted)-1]))
-	}
-	return append(data, '\n'), nil
+	return guardedOutput(append(data, '\n'), secrets, func(value string) string {
+		// Marshaling a string cannot fail. Strip the surrounding quotes.
+		quoted, _ := json.Marshal(value)
+		return string(quoted[1 : len(quoted)-1])
+	})
 }
 
 // report returns an owned, sanitized and deterministically sorted presentation.
@@ -155,11 +154,7 @@ func (p *presentation) path(s string) string {
 		p.err = errors.New("expected a repository-relative file path")
 		return ""
 	}
-	parts := strings.Split(s, "/")
-	for i := range parts {
-		parts[i] = p.ident(parts[i])
-	}
-	return strings.Join(parts, "/")
+	return p.ident(s)
 }
 
 func (p *presentation) id(id string) string {
@@ -196,6 +191,9 @@ func (p *presentation) staticSurfaceID(prefix, body string) string {
 	if !canonical || !fs.ValidPath(strings.ReplaceAll(path, `\`, "/")) || path == "." || windowsAbsolute(path) || windowsAbsolute(rest) {
 		p.err = errors.New("expected a repository-relative path in surface ID")
 		return ""
+	}
+	if p.scrub != nil {
+		encoded = model.EncodeSurfaceIDPath(p.scrub.Replace(path))
 	}
 	head := p.ident(prefix + ":" + lang + ":" + encoded + ":")
 	return head + sanitize(name, p.scrub, maxFieldBytes-len(head), true, false)

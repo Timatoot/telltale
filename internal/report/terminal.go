@@ -2,11 +2,9 @@ package report
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/Timatoot/telltale/internal/canary"
 	"github.com/Timatoot/telltale/internal/model"
 )
 
@@ -53,21 +51,13 @@ func coverageWarnings(c model.Coverage) []string {
 	return warnings
 }
 
-func guardedOutput(data []byte, token, encoded string) ([]byte, error) {
-	for _, v := range canary.Variants(token) {
-		if len(v.Value) > 0 && bytes.Contains(data, v.Value) {
-			return nil, errors.New("canary present in report")
-		}
-	}
-	if token != "" && bytes.Contains(data, []byte(encoded)) {
-		return nil, errors.New("canary present in report")
-	}
-	return data, nil
-}
-
 // RenderTerminal applies color only to the scanner's own status label.
 func RenderTerminal(input *model.ScanReport, canary string, noColor bool) ([]byte, error) {
-	p := presentation{scrub: tokenRedactor(canary), singleLine: true}
+	return RenderTerminalWithSecrets(input, RedactionSecrets{Canary: canary}, noColor)
+}
+
+func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets, noColor bool) ([]byte, error) {
+	p := presentation{scrub: secrets.redactor(), singleLine: true}
 	r, err := p.report(input)
 	if err != nil {
 		return nil, err
@@ -115,5 +105,5 @@ func RenderTerminal(input *model.ScanReport, canary string, noColor bool) ([]byt
 	for _, h := range r.Coverage.AnalysisLimits.CrossFileHelperCalls {
 		fmt.Fprintf(&out, "analysis_limits: %s calls into %s\n", h.ToolID, h.CalleeModule)
 	}
-	return guardedOutput(out.Bytes(), canary, canary)
+	return guardedOutput(out.Bytes(), secrets, nil)
 }

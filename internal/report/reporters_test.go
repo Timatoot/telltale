@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"html"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -110,6 +111,76 @@ func TestReporterBoundaries(t *testing.T) {
 	emptyHTML, err := RenderHTML(&empty, "")
 	if err != nil || !strings.Contains(string(emptyHTML), "<span>Languages: none</span>") {
 		t.Fatalf("empty HTML languages = %q, err=%v", emptyHTML, err)
+	}
+}
+
+func TestTargetEnvRedactionAcrossReportFields(t *testing.T) {
+	const (
+		value     = "synthetic+<\"&'> value"
+		pathValue = "fixture%:credentials/subdir"
+		harmless  = "enabled=true disabled=false debug=1 root=/workspace"
+	)
+	r, snapshot := reporterFixture()
+	oldPath := r.Findings[0].Location.Path
+	path := "pkg/" + pathValue + "/file.py"
+	snapshot[path] = snapshot[oldPath]
+	r.Findings[0].Location.Path = path
+	r.Findings[0].SurfaceID = model.ResourceIDForLanguage(model.LangPython, path, new("file://{+path}"), 1)
+	r.Findings[0].Summary = value + " " + harmless
+	r.Findings[0].Evidence[0].RedactedExcerpt = value + " " + testCanary
+	r.Inventory[0].Name = value
+	r.Coverage.ParseErrors[0].Reason = value
+
+	secrets := RedactionSecrets{Canary: testCanary, Extra: []string{value, pathValue}}
+	escapedValue, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uriPath := (&url.URL{Path: pathValue}).EscapedPath()
+	forbidden := []string{value, pathValue, testCanary, string(escapedValue[1 : len(escapedValue)-1]),
+		model.EncodeSurfaceIDPath(pathValue), strings.ReplaceAll(uriPath, ":", "%3A")}
+	for name, render := range map[string]func() ([]byte, error){
+		"json":     func() ([]byte, error) { return RenderJSONWithSecrets(&r, secrets) },
+		"terminal": func() ([]byte, error) { return RenderTerminalWithSecrets(&r, secrets, true) },
+		"sarif":    func() ([]byte, error) { return RenderSARIFWithSecrets(&r, secrets, snapshot) },
+		"html":     func() ([]byte, error) { return RenderHTMLWithSecrets(&r, secrets) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			output, err := render()
+			if err != nil {
+				t.Fatal(err)
+			}
+			display := html.UnescapeString(string(output))
+			for _, secret := range forbidden {
+				if strings.Contains(display, secret) {
+					t.Fatal("report leaked a protected value")
+				}
+			}
+			if !strings.Contains(display, harmless) || !strings.Contains(display, redacted) {
+				t.Fatal("expected harmless values and the redaction marker")
+			}
+		})
+	}
+}
+
+func TestReportGuardsRejectSurvivingTargetEnvValues(t *testing.T) {
+	for _, value := range []string{"synthetic guard value", "synthetic+<\"&'> escaped value"} {
+		secrets := RedactionSecrets{Extra: []string{value}}
+		r, snapshot := reporterFixture()
+		r.Findings[0].ID = value // An identifier that must retain its canonical value or fail closed.
+		for name, render := range map[string]func() ([]byte, error){
+			"json":     func() ([]byte, error) { return RenderJSONWithSecrets(&r, secrets) },
+			"terminal": func() ([]byte, error) { return RenderTerminalWithSecrets(&r, secrets, true) },
+			"sarif":    func() ([]byte, error) { return RenderSARIFWithSecrets(&r, secrets, snapshot) },
+			"html":     func() ([]byte, error) { return RenderHTMLWithSecrets(&r, secrets) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				data, err := render()
+				if data != nil || err == nil || strings.Contains(err.Error(), value) {
+					t.Fatal("expected a fatal guard error without the protected value")
+				}
+			})
+		}
 	}
 }
 

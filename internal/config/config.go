@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,28 +23,40 @@ const (
 
 	workspacePlaceholder = "{workspace}"
 	workspaceMountPath   = "/workspace"
+	maxTargetEnvPairs    = 32
+	maxTargetEnvValue    = 4 << 10
 )
+
+// EnvVar is an explicit environment key and value for the target.
+type EnvVar struct {
+	Key   string
+	Value string
+}
 
 // Config holds the validated runtime configuration parsed strictly from CLI flags.
 type Config struct {
-	RepoPath          string
-	Languages         []string
-	IncludeBuild      bool
-	Interfile         bool
-	JSONPath          string
-	SARIFPath         string
-	HTMLPath          string
-	NoColor           bool
-	FailOn            string
-	VerifiedOnly      bool
-	Strict            bool
-	Verify            bool
-	Image             string
-	RunCmd            string
-	RunCmdArgv        []string
-	HasWorkspaceClaim bool
-	Timeout           time.Duration
-	VerifyBudget      time.Duration
+	RepoPath             string
+	Languages            []string
+	IncludeBuild         bool
+	Interfile            bool
+	JSONPath             string
+	SARIFPath            string
+	HTMLPath             string
+	NoColor              bool
+	FailOn               string
+	VerifiedOnly         bool
+	Strict               bool
+	Verify               bool
+	Image                string
+	RunCmd               string
+	RunCmdArgv           []string
+	HasWorkspaceClaim    bool
+	WorkspaceClaimSource string
+	TargetEnv            []EnvVar
+	Timeout              time.Duration
+	VerifyBudget         time.Duration
+
+	originalTargetEnvValues []string
 }
 
 // Parse validates CLI arguments for the `audit` subcommand and returns a validated Config.
@@ -72,12 +85,23 @@ func Parse(args []string) (Config, error) {
 	fs.BoolVar(&cfg.Verify, "verify", false, "Enable hardened Rootless Podman dynamic verification (requires --image)")
 	fs.StringVar(&cfg.Image, "image", "", "Pre-existing local OCI image ref for --verify")
 	fs.StringVar(&cfg.RunCmd, "run-cmd", "", "Override container ENTRYPOINT/CMD (shell-free; {workspace} claims FS boundary)")
+	var targetEnvErr error
+	fs.Func("target-env", "Literal target environment KEY=VALUE (repeatable; {workspace} claims FS boundary)", func(pair string) error {
+		if targetEnvErr == nil {
+			targetEnvErr = cfg.addTargetEnv(pair)
+		}
+		// FlagSet includes the original value in errors returned by callbacks.
+		return nil
+	})
 	fs.DurationVar(&cfg.Timeout, "timeout", DefaultTimeout, "Per-verification-session timeout")
 	fs.DurationVar(&cfg.VerifyBudget, "verify-budget", DefaultVerifyBudget, "Total dynamic verification wall-clock budget")
 
 	flagArgs, positionals := SplitArgs(fs, args[1:])
 	if err := fs.Parse(flagArgs); err != nil {
 		return Config{}, fmt.Errorf("parse audit flags: %w", err)
+	}
+	if targetEnvErr != nil {
+		return Config{}, targetEnvErr
 	}
 	if fs.NArg() > 0 {
 		positionals = append(positionals, fs.Args()...)
@@ -110,6 +134,71 @@ func Parse(args []string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+var targetEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func (cfg *Config) addTargetEnv(pair string) error {
+	if len(cfg.TargetEnv) >= maxTargetEnvPairs {
+		return errors.New("--target-env accepts at most 32 pairs")
+	}
+	key, value, ok := strings.Cut(pair, "=")
+	if !ok || !targetEnvKey.MatchString(key) {
+		return errors.New("--target-env requires KEY=VALUE with a valid environment key")
+	}
+	if len(value) > maxTargetEnvValue {
+		return errors.New("--target-env value exceeds 4 KiB")
+	}
+	if strings.ContainsRune(value, 0) {
+		return errors.New("--target-env value contains a NUL byte")
+	}
+	if forbiddenTargetEnvKey(strings.ToUpper(key)) {
+		return errors.New("--target-env uses a forbidden environment key")
+	}
+	if slices.ContainsFunc(cfg.TargetEnv, func(v EnvVar) bool { return v.Key == key }) {
+		return errors.New("--target-env contains a duplicate key")
+	}
+	if strings.Contains(value, workspacePlaceholder) {
+		cfg.originalTargetEnvValues = append(cfg.originalTargetEnvValues, value)
+		value = strings.ReplaceAll(value, workspacePlaceholder, workspaceMountPath)
+		cfg.HasWorkspaceClaim = true
+		cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
+	}
+	cfg.TargetEnv = append(cfg.TargetEnv, EnvVar{Key: key, Value: value})
+	return nil
+}
+
+func forbiddenTargetEnvKey(key string) bool {
+	switch key {
+	case "PATH", "HOME", "TMPDIR", "TEMP", "TMP",
+		"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONINSPECT",
+		"NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+		return true
+	}
+	for _, prefix := range [...]string{"LD_", "DYLD_", "UV_", "CONTAINER_", "DOCKER_", "PODMAN_", "XDG_"} {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// RedactedTargetEnvValues returns non-trivial supplied and expanded values to scrub.
+func (cfg Config) RedactedTargetEnvValues() []string {
+	var values []string
+	add := func(value string) {
+		if len(value) >= 4 && value != workspaceMountPath && value != "true" && value != "false" && !slices.Contains(values, value) {
+			values = append(values, value)
+		}
+	}
+	for _, entry := range cfg.TargetEnv {
+		add(entry.Value)
+	}
+	for _, value := range cfg.originalTargetEnvValues {
+		add(value)
+	}
+	return values
 }
 
 func ParseLanguages(raw string) ([]string, error) {
@@ -177,7 +266,10 @@ func validateConfig(cfg *Config, seen map[string]bool) error {
 			return fmt.Errorf("invalid --run-cmd: %w", err)
 		}
 		cfg.RunCmdArgv = argv
-		cfg.HasWorkspaceClaim = hasWorkspace
+		if hasWorkspace {
+			cfg.HasWorkspaceClaim = true
+			cfg.WorkspaceClaimSource = "run_cmd_workspace_placeholder"
+		}
 	}
 
 	return nil

@@ -110,7 +110,8 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer audit.Analyzer, 
 			logCtx, stop = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer stop()
 		}
-		_ = report.WriteConsole(logCtx, stderr, []byte("telltale: "+report.Sanitize(err.Error(), "", 4096)+"\n"))
+		secrets := report.RedactionSecrets{Extra: cfg.RedactedTargetEnvValues()}
+		_ = report.WriteConsole(logCtx, stderr, []byte("telltale: "+secrets.Sanitize(err.Error(), 4096)+"\n"))
 		return exitFatalError
 	}
 	return output.code
@@ -180,25 +181,26 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 		scan.ApplyPolicy(audit.Policy(cfg))
 	}
 
+	secrets := report.RedactionSecrets{Canary: token, Extra: cfg.RedactedTargetEnvValues()}
 	out := auditOutput{code: scan.Summary.AnalysisExitCode}
-	out.terminal, err = report.RenderTerminal(&scan, token, noColor)
+	out.terminal, err = report.RenderTerminalWithSecrets(&scan, secrets, noColor)
 	if err != nil {
 		return auditOutput{}, err
 	}
 	for _, format := range []struct {
 		name, path string
-		render     func(*model.ScanReport, string) ([]byte, error)
+		render     func(*model.ScanReport, report.RedactionSecrets) ([]byte, error)
 	}{
-		{"json", cfg.JSONPath, report.RenderJSON},
-		{"sarif", cfg.SARIFPath, func(r *model.ScanReport, token string) ([]byte, error) {
-			return report.RenderSARIF(r, token, result.Snapshot.Root().FS())
+		{"json", cfg.JSONPath, report.RenderJSONWithSecrets},
+		{"sarif", cfg.SARIFPath, func(r *model.ScanReport, secrets report.RedactionSecrets) ([]byte, error) {
+			return report.RenderSARIFWithSecrets(r, secrets, result.Snapshot.Root().FS())
 		}},
-		{"html", cfg.HTMLPath, report.RenderHTML},
+		{"html", cfg.HTMLPath, report.RenderHTMLWithSecrets},
 	} {
 		if format.path == "" {
 			continue
 		}
-		data, err := format.render(&scan, token)
+		data, err := format.render(&scan, secrets)
 		if err != nil {
 			return auditOutput{}, fmt.Errorf("render %s report: %w", format.name, err)
 		}

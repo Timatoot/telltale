@@ -119,7 +119,12 @@ func (c *Client) Evidence() []model.EvidenceItem {
 
 // StderrExcerpt returns a sanitized snapshot of the retained stderr tail.
 func (c *Client) StderrExcerpt(canary string) string {
-	return report.Sanitize(c.stderr.tail(), canary, stderrLimit)
+	return c.StderrExcerptWithSecrets(report.RedactionSecrets{Canary: canary})
+}
+
+// StderrExcerptWithSecrets also scrubs explicitly supplied target values.
+func (c *Client) StderrExcerptWithSecrets(secrets report.RedactionSecrets) string {
+	return secrets.Sanitize(c.stderr.tail(), stderrLimit)
 }
 
 type stderrRing struct {

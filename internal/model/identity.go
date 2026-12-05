@@ -78,7 +78,7 @@ func languagePrefix(lang string) string {
 }
 
 func ResourceIDForLanguage(lang, path string, uriOrName *string, ordinal int) string {
-	id := ToolIDForLanguage(lang, surfacePathEscaper.Replace(path), uriOrName, ordinal)
+	id := ToolIDForLanguage(lang, EncodeSurfaceIDPath(path), uriOrName, ordinal)
 	if id == "" {
 		return ""
 	}
@@ -92,17 +92,20 @@ func TransportIDForLanguage(lang, path, kind string, ordinal int) string {
 	if prefix == "" {
 		return ""
 	}
-	return "transport:" + prefix + surfacePathEscaper.Replace(path) + ":" + kind + "#" + strconv.Itoa(ordinal)
+	return "transport:" + prefix + EncodeSurfaceIDPath(path) + ":" + kind + "#" + strconv.Itoa(ordinal)
 }
 
 // The path is the only escaped component. URI templates and names can contain
 // literal colons and percent escapes of their own.
 var surfacePathEscaper = strings.NewReplacer("%", "%25", ":", "%3A")
 
+// EncodeSurfaceIDPath escapes the path component of a static surface ID.
+func EncodeSurfaceIDPath(path string) string { return surfacePathEscaper.Replace(path) }
+
 // DecodeSurfaceIDPath accepts exactly one layer of canonical path escaping.
 func DecodeSurfaceIDPath(encoded string) (string, bool) {
 	path, err := url.PathUnescape(encoded)
-	return path, err == nil && surfacePathEscaper.Replace(path) == encoded
+	return path, err == nil && EncodeSurfaceIDPath(path) == encoded
 }
 
 func LiveToolID(name string) string { return "live:" + name }

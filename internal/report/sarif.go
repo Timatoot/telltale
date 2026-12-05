@@ -67,16 +67,20 @@ type sarifLog struct {
 // RenderSARIF uses only immutable snapshot files for source coordinates.
 // Byte columns in the canonical report remain available to other consumers.
 func RenderSARIF(input *model.ScanReport, canary string, snapshot fs.FS) ([]byte, error) {
+	return RenderSARIFWithSecrets(input, RedactionSecrets{Canary: canary}, snapshot)
+}
+
+func RenderSARIFWithSecrets(input *model.ScanReport, secrets RedactionSecrets, snapshot fs.FS) ([]byte, error) {
 	if input == nil {
 		return nil, errors.New("missing report")
 	}
 	copyReport := *input
-	findings, err := sarifLocations(input.Findings, snapshot, canary)
+	p := presentation{scrub: secrets.redactor(), singleLine: true}
+	findings, err := sarifLocations(input.Findings, snapshot, p.scrub)
 	if err != nil {
 		return nil, err
 	}
 	copyReport.Findings = findings
-	p := presentation{scrub: tokenRedactor(canary), singleLine: true}
 	r, err := p.report(&copyReport)
 	if err != nil {
 		return nil, err
@@ -115,7 +119,7 @@ func RenderSARIF(input *model.ScanReport, canary string, snapshot fs.FS) ([]byte
 		}
 		run.Results = append(run.Results, result)
 	}
-	return marshalReport(sarifLog{Version: "2.1.0", Runs: []sarifRun{run}}, canary)
+	return marshalReport(sarifLog{Version: "2.1.0", Runs: []sarifRun{run}}, secrets)
 }
 
 func sarifLevel(severity model.Severity) string {
@@ -131,7 +135,7 @@ func sarifLevel(severity model.Severity) string {
 
 // Group by path so each bounded ingest file is read and indexed once, even
 // when many overlapping findings refer to the same long line.
-func sarifLocations(findings []model.Finding, snapshot fs.FS, canary string) ([]model.Finding, error) {
+func sarifLocations(findings []model.Finding, snapshot fs.FS, scrub *strings.Replacer) ([]model.Finding, error) {
 	out := slices.Clone(findings)
 	byPath := make(map[string][]int)
 	for i, f := range out {
@@ -142,7 +146,6 @@ func sarifLocations(findings []model.Finding, snapshot fs.FS, canary string) ([]
 			byPath[loc.Path] = append(byPath[loc.Path], i)
 		}
 	}
-	scrub := tokenRedactor(canary)
 	for path, indices := range byPath {
 		data, err := fs.ReadFile(snapshot, path)
 		if err != nil {

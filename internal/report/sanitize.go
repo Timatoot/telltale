@@ -2,10 +2,14 @@
 package report
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,6 +22,17 @@ const (
 	excerptBytes  = 512
 	redacted      = "[REDACTED]"
 )
+
+// RedactionSecrets lists the canary token and other literal values to scrub.
+type RedactionSecrets struct {
+	Canary string
+	Extra  []string
+}
+
+// Sanitize returns a single-line diagnostic with the configured secrets scrubbed.
+func (s RedactionSecrets) Sanitize(text string, maxBytes int) string {
+	return sanitize(text, s.redactor(), maxBytes, true, false)
+}
 
 // Redact explicitly labeled credentials, including ones whose entropy alone
 // would be inconclusive. The second pass catches unlabeled token-like values.
@@ -51,36 +66,61 @@ func redactToken(s string) string {
 // Sanitize returns at most maxBytes of valid single-line UTF-8 with control,
 // bidi, and zero-width characters escaped, and secrets/canary redacted.
 func Sanitize(text, canary string, maxBytes int) string {
-	return sanitize(text, tokenRedactor(canary), maxBytes, true, false)
+	return RedactionSecrets{Canary: canary}.Sanitize(text, maxBytes)
 }
 
 // SanitizeMultiline behaves like Sanitize while preserving '\n' and '\t' for
 // multi-line prose and source excerpts.
 func SanitizeMultiline(text, canary string, maxBytes int) string {
-	return sanitize(text, tokenRedactor(canary), maxBytes, true, true)
+	return sanitize(text, RedactionSecrets{Canary: canary}.redactor(), maxBytes, true, true)
 }
 
 // SanitizeIdentifier escapes control, bidi, and zero-width characters and scrubs
 // any canary token without applying heuristic credential/entropy redaction.
 func SanitizeIdentifier(text, canary string, maxBytes int) string {
-	return sanitize(text, tokenRedactor(canary), maxBytes, false, false)
+	return sanitize(text, RedactionSecrets{Canary: canary}.redactor(), maxBytes, false, false)
 }
 
-// Prefer whole base64 values before their alignment-independent substrings.
-func tokenRedactor(token string) *strings.Replacer {
-	if token == "" {
-		return nil
+func (s RedactionSecrets) values() []string {
+	values := slices.Clone(s.Extra)
+	if s.Canary == "" {
+		return values
 	}
-	var pairs []string
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
-		pairs = append(pairs, enc.EncodeToString([]byte(token)), redacted)
+		values = append(values, enc.EncodeToString([]byte(s.Canary)))
 	}
-	for _, v := range canary.Variants(token) {
-		if len(v.Value) > 0 {
-			pairs = append(pairs, string(v.Value), redacted)
+	for _, v := range canary.Variants(s.Canary) {
+		values = append(values, string(v.Value))
+	}
+	return values
+}
+
+func (s RedactionSecrets) redactor() *strings.Replacer {
+	values := s.values()
+	// Prefer full values to their prefixes, including aligned base64 variants.
+	slices.SortStableFunc(values, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	pairs := make([]string, 0, len(values)*2)
+	for _, value := range values {
+		if value != "" {
+			pairs = append(pairs, value, redacted)
 		}
 	}
+	if len(pairs) == 0 {
+		return nil
+	}
 	return strings.NewReplacer(pairs...)
+}
+
+func guardedOutput(data []byte, secrets RedactionSecrets, escape func(string) string) ([]byte, error) {
+	for _, value := range secrets.values() {
+		if value == "" {
+			continue
+		}
+		if bytes.Contains(data, []byte(value)) || escape != nil && bytes.Contains(data, []byte(escape(value))) {
+			return nil, errors.New("sensitive value present in report")
+		}
+	}
+	return data, nil
 }
 
 // sanitize returns at most maxBytes of valid UTF-8. Redact before clipping so

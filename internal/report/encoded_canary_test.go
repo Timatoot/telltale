@@ -24,15 +24,17 @@ func TestEncodedCanaryAcrossReports(t *testing.T) {
 		r.Inventory[0].ToolID, r.Inventory[0].Name = "live:"+value, value
 		r.Coverage.RuntimeCoverage = &model.RuntimeCoverage{RuntimeOnlyTools: []string{value}}
 		r.Findings[0].ToolID = "live:" + value
-		r.Findings[0].Evidence[0].RedactedExcerpt = value
+		const extra = "synthetic startup credential"
+		r.Findings[0].Evidence[0].RedactedExcerpt = value + " " + extra
+		secrets := RedactionSecrets{Canary: token, Extra: []string{extra}}
 		for name, render := range map[string]func() ([]byte, error){
-			"json":     func() ([]byte, error) { return RenderJSON(&r, token) },
-			"terminal": func() ([]byte, error) { return RenderTerminal(&r, token, true) },
-			"sarif":    func() ([]byte, error) { return RenderSARIF(&r, token, snapshot) },
-			"html":     func() ([]byte, error) { return RenderHTML(&r, token) },
+			"json":     func() ([]byte, error) { return RenderJSONWithSecrets(&r, secrets) },
+			"terminal": func() ([]byte, error) { return RenderTerminalWithSecrets(&r, secrets, true) },
+			"sarif":    func() ([]byte, error) { return RenderSARIFWithSecrets(&r, secrets, snapshot) },
+			"html":     func() ([]byte, error) { return RenderHTMLWithSecrets(&r, secrets) },
 		} {
 			out, err := render()
-			if err != nil || bytes.Contains(out, []byte(value)) || !bytes.Contains(out, []byte(redacted)) {
+			if err != nil || bytes.Contains(out, []byte(value)) || bytes.Contains(out, []byte(extra)) || !bytes.Contains(out, []byte(redacted)) {
 				t.Fatalf("%s redaction failed: %v", name, err)
 			}
 		}

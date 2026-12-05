@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -158,6 +159,109 @@ func TestParseLanguages(t *testing.T) {
 		if _, err := Parse([]string{"audit", "./repo", "--lang=" + raw}); err == nil || !strings.Contains(err.Error(), "--lang") {
 			t.Errorf("--lang %q: expected a language error, got %v", raw, err)
 		}
+	}
+}
+
+func TestParseTargetEnv(t *testing.T) {
+	t.Parallel()
+	const literal = "  fixture = $(literal)  "
+	for _, tc := range []struct {
+		name, runCmd, claim string
+	}{
+		{"env only", "", "target_env_workspace_placeholder"},
+		{"run command without a claim", "server.py", "target_env_workspace_placeholder"},
+		{"both claims", "server.py {workspace}", "run_cmd_workspace_placeholder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{
+				"audit", "--target-env", "_TOKEN2=" + literal, "./repo",
+				"--target-env=ALLOWED_DIR={workspace}/data/{workspace}",
+				"--target-env", "EMPTY=", "--target-env=DEBUG=1", "--target-env=ON=true",
+				"--target-env=OFF=false", "--target-env=ROOT=/workspace",
+			}
+			if tc.runCmd != "" {
+				args = append(args, "--run-cmd", tc.runCmd)
+			}
+			cfg, err := Parse(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []EnvVar{
+				{Key: "_TOKEN2", Value: literal},
+				{Key: "ALLOWED_DIR", Value: "/workspace/data//workspace"},
+				{Key: "EMPTY"}, {Key: "DEBUG", Value: "1"}, {Key: "ON", Value: "true"},
+				{Key: "OFF", Value: "false"}, {Key: "ROOT", Value: "/workspace"},
+			}
+			if !slices.Equal(cfg.TargetEnv, want) || !cfg.HasWorkspaceClaim || cfg.WorkspaceClaimSource != tc.claim {
+				t.Fatalf("environment=%v workspace=%t claim=%q", cfg.TargetEnv, cfg.HasWorkspaceClaim, cfg.WorkspaceClaimSource)
+			}
+			protected := []string{literal, "/workspace/data//workspace", "{workspace}/data/{workspace}"}
+			if got := cfg.RedactedTargetEnvValues(); !slices.Equal(got, protected) {
+				t.Fatalf("redaction values = %q, want %q", got, protected)
+			}
+		})
+	}
+}
+
+func TestParseTargetEnvLimits(t *testing.T) {
+	t.Parallel()
+	args := []string{"audit", "./repo"}
+	for i := range 32 {
+		args = append(args, fmt.Sprintf("--target-env=VAR%d=%s", i, strings.Repeat("a", 4<<10)))
+	}
+	cfg, err := Parse(args)
+	if err != nil || len(cfg.TargetEnv) != 32 || cfg.HasWorkspaceClaim || cfg.WorkspaceClaimSource != "" {
+		t.Fatalf("at the limit: pairs=%d claim=%q error=%v", len(cfg.TargetEnv), cfg.WorkspaceClaimSource, err)
+	}
+	const secret = "synthetic confidential value"
+	_, err = Parse(append(args, "--target-env=LAST="+secret))
+	if err == nil || !strings.Contains(err.Error(), "at most 32") || strings.Contains(err.Error(), secret) {
+		t.Fatalf("pair limit error = %v", err)
+	}
+}
+
+func TestParseRejectsInvalidTargetEnvWithoutEchoingValues(t *testing.T) {
+	t.Parallel()
+	const secret = "synthetic confidential value"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing argument", []string{"--target-env"}, "flag needs an argument: -target-env"},
+		{"bare key", []string{"--target-env", "API_KEY"}, "KEY=VALUE"},
+		{"empty key", []string{"--target-env==" + secret}, "valid environment key"},
+		{"numeric prefix", []string{"--target-env=9API_KEY=" + secret}, "valid environment key"},
+		{"punctuation", []string{"--target-env=API-KEY=" + secret}, "valid environment key"},
+		{"non-ASCII key", []string{"--target-env=clé=" + secret}, "valid environment key"},
+		{"NUL in key", []string{"--target-env=A\x00=" + secret}, "valid environment key"},
+		{"NUL in value", []string{"--target-env", "API_KEY=" + secret + "\x00"}, "NUL byte"},
+		{"oversize", []string{"--target-env=API_KEY=" + strings.Repeat("a", 4<<10) + secret}, "4 KiB"},
+		{"duplicate", []string{"--target-env=API_KEY=initial", "--target-env", "API_KEY=" + secret}, "duplicate key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(append([]string{"audit", "./repo"}, tc.args...))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+				t.Fatalf("error = %v, want safe diagnostic containing %q", err, tc.want)
+			}
+		})
+	}
+
+	for _, key := range []string{
+		"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
+		"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONINSPECT",
+		"NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "UV_CONFIG_FILE",
+		"CONTAINER_HOST", "DOCKER_HOST", "PODMAN_CONNECTIONS_CONF", "XDG_CONFIG_HOME",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "Http_Proxy", "DyLd_Foo",
+	} {
+		t.Run(key, func(t *testing.T) {
+			for _, spelling := range []string{key, strings.ToLower(key)} {
+				_, err := Parse([]string{"audit", "./repo", "--target-env", spelling + "=" + secret})
+				if err == nil || !strings.Contains(err.Error(), "forbidden environment key") || strings.Contains(err.Error(), secret) {
+					t.Fatalf("key %q: expected safe rejection, got %v", spelling, err)
+				}
+			}
+		})
 	}
 }
 

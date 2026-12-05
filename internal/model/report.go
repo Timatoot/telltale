@@ -108,6 +108,7 @@ const (
 	NoisyWorkspace        DynamicReason = "noisy_workspace"
 	BudgetExhausted       DynamicReason = "budget_exhausted"
 	ToolNotLive           DynamicReason = "tool_not_live"
+	ResourceNotLive       DynamicReason = "resource_not_live"
 	DescriptionUnresolved DynamicReason = "description_unresolved"
 )
 

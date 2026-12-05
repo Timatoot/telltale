@@ -22,6 +22,20 @@ func TestSanitize(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeExtraSecretsBeforeEscapingAndClipping(t *testing.T) {
+	secrets := RedactionSecrets{
+		Canary: "canary-value",
+		Extra:  []string{"fixture", "fixture\ncredential", "canary-value-suffix", ""},
+	}
+	input := "fixture\ncredential canary-value-suffix canary-value fixture"
+	if got, want := secrets.Sanitize(input, 512), strings.TrimSpace(strings.Repeat(redacted+" ", 4)); got != want {
+		t.Fatalf("sanitized value = %q, want %q", got, want)
+	}
+	if got := secrets.Sanitize("prefix fixture\ncredential", 11); got != "prefix [RED" {
+		t.Fatalf("clipped diagnostic = %q", got)
+	}
+}
 func TestSanitizeByteLimit(t *testing.T) {
 	for _, tc := range []struct {
 		text  string
