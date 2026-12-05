@@ -41,8 +41,12 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 		modules[filename] = nil
 	}
 	byFile := make(map[string][]opengrep.SinkMatch)
+	bySource := make(map[string][]opengrep.SinkMatch)
 	for _, m := range matches {
 		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
+		if m.IsTaintRule() && len(m.TaintTrace) > 0 {
+			bySource[m.TaintTrace[0].Path] = append(bySource[m.TaintTrace[0].Path], m)
+		}
 	}
 	parseErrors := make(map[string]string)
 	for _, filename := range files {
@@ -80,7 +84,7 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 		f := sourceFile{
 			moduleSummary: summary, path: filename, lang: lang, data: data,
 			counts: make(map[string]int), bodies: make(map[uintptr]*handlerBody),
-			config: nearestConfig(filename, snap.TSConfigs), modules: modules, raw: byFile[filename],
+			config: nearestConfig(filename, snap.TSConfigs), modules: modules, raw: byFile[filename], rawBySource: bySource[filename],
 		}
 		if reason := f.parse(ctx, p); reason != "" {
 			parseErrors[filename] = reason
@@ -137,14 +141,16 @@ type sourceFile struct {
 	path, lang string
 	data       []byte
 	*moduleSummary
-	config          *ingest.TSConfigAliases
-	modules         moduleIndex
-	raw             []opengrep.SinkMatch
-	hits            map[uintptr][]indexedHit
-	bodies          map[uintptr]*handlerBody
-	counts          map[string]int
-	unnamed         int
-	exportsDetached bool
+	config            *ingest.TSConfigAliases
+	modules           moduleIndex
+	raw               []opengrep.SinkMatch
+	rawBySource       []opengrep.SinkMatch
+	hits              map[uintptr][]indexedHit
+	interfileCallHits map[uintptr][]indexedHit
+	bodies            map[uintptr]*handlerBody
+	counts            map[string]int
+	unnamed           int
+	exportsDetached   bool
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
 	transportMiddleware map[transportRoute]uintptr
@@ -623,6 +629,9 @@ func member(module binding, name string) binding {
 		case "arguments":
 			return binding{reqArgsOwner: reqOwner}
 		}
+	}
+	if module.reqArgsOwner != 0 {
+		return binding{graphOwner: module.reqArgsOwner, graphSlot: facts.Slot{Position: 1, Field: name, Request: true}}
 	}
 	switch {
 	case module.role == sdkModule && name == "ResourceTemplate":

@@ -172,3 +172,209 @@ s.tool("dynamic",{path:z.string()},args=>handlers[key](args.path));
 		t.Fatal(r)
 	}
 }
+
+func TestTSResourceNonBareOperands(t *testing.T) {
+	const file = "res.ts"
+	src := setup + `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import * as path from "node:path";
+const low = new Server({});
+s.resource("docs", "doc://{path}", (uri, { path: p }) => {
+  return read(path.join("/root", p));
+});
+s.resource("rows", "db://{table}", (uri, { table }) => {
+  return db.query(` + "`SELECT * FROM ${table}`" + `);
+});
+s.resource("logs", "log://{name}", (uri, variables) => {
+  const full = path.join("/var/log", variables.name);
+  return read(full);
+});
+s.resource("ambig", "amb://{a}/{b}", (uri, { a, b }) => {
+  return read(a + b);
+});
+low.setRequestHandler(types.ReadResourceRequestSchema, req => {
+  if (req.params.uri.startsWith("slice://")) {
+    const p = req.params.uri.slice(8);
+    return read(p);
+  }
+  if (req.params.uri.startsWith("url://")) {
+    const p = new URL(req.params.uri).pathname;
+    return read(p);
+  }
+});
+low.setRequestHandler(types.ListResourcesRequestSchema, () => ({ resources: [
+  { uri: "slice://a", name: "sliced" },
+  { uri: "url://b", name: "parsed" },
+] }));
+`
+	docsParam := sourceSpan(t, file, src, "(uri, { path: p })", "{ path: p }")
+	docsSink := sourceSpan(t, file, src, `read(path.join("/root", p))`, `path.join("/root", p)`)
+	rowsParam := sourceSpan(t, file, src, "(uri, { table })", "{ table }")
+	rowsSink := sourceSpan(t, file, src, "db.query(", "`SELECT * FROM ${table}`")
+	logsParam := sourceSpan(t, file, src, "(uri, variables)", "variables")
+	logsFull := sourceSpan(t, file, src, "const full = path.join", "full")
+	logsSink := sourceSpan(t, file, src, "return read(full);", "full")
+	ambigParam := sourceSpan(t, file, src, "(uri, { a, b })", "{ a, b }")
+	ambigSink := sourceSpan(t, file, src, "read(a + b)", "a + b")
+	reqParam := sourceSpan(t, file, src, "ReadResourceRequestSchema, req", "req")
+	sliceVar := sourceSpan(t, file, src, "const p = req.params.uri.slice(8);", "p")
+	sliceSink := sourceSpan(t, file, src, "return read(p);", "p")
+	urlVar := sourceSpan(t, file, src, "const p = new URL(req.params.uri).pathname;", "p")
+	urlLine := strings.Index(src, "new URL(req.params.uri)")
+	urlReadIdx := strings.Index(src[urlLine:], "return read(p);") + urlLine
+	urlStartLine := 1 + strings.Count(src[:urlReadIdx], "\n")
+	urlLineStart := strings.LastIndex(src[:urlReadIdx], "\n") + 1
+	urlCol := (urlReadIdx - urlLineStart) + len("return read(") + 1
+	urlSink := model.Location{Path: file, StartLine: urlStartLine, EndLine: urlStartLine, StartColumn: urlCol, EndColumn: urlCol + 1}
+
+	r := scan(t, map[string]string{file: src},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: docsSink, TaintedParameter: "{path p}", TaintTrace: []model.Location{docsParam}},
+		opengrep.SinkMatch{RuleID: "sql-query", Span: rowsSink, TaintedParameter: "{table}", TaintTrace: []model.Location{rowsParam}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: logsSink, TaintedParameter: "variables", TaintTrace: []model.Location{logsParam, logsFull}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: ambigSink, TaintedParameter: "{a b}", TaintTrace: []model.Location{ambigParam}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sliceSink, TaintedParameter: "req", TaintTrace: []model.Location{reqParam, sliceVar}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: urlSink, TaintedParameter: "req", TaintTrace: []model.Location{reqParam, urlVar}},
+	)
+	clean(t, r)
+	want := map[string]struct{ rule, param string }{
+		"res:ts:res.ts:doc://{path}": {"fs-read", "path"},
+		"res:ts:res.ts:db://{table}": {"sql-query", "table"},
+		"res:ts:res.ts:log://{name}": {"fs-read", "name"},
+		"res:ts:res.ts:slice://a":    {"fs-read", "uri"},
+		"res:ts:res.ts:url://b":      {"fs-read", "uri"},
+	}
+	if len(r.Matches) != len(want) {
+		t.Fatalf("matches = %+v, want %d", r.Matches, len(want))
+	}
+	for _, m := range r.Matches {
+		w, ok := want[m.SurfaceID]
+		if !ok || m.RuleID != w.rule || m.TaintedParameter != w.param || m.ToolID != "" {
+			t.Fatalf("unexpected match %+v", m)
+		}
+		delete(want, m.SurfaceID)
+	}
+}
+
+func TestTSLowLevelRequestArgsForwarding(t *testing.T) {
+	const file = "dispatch.ts"
+	src := lowSetup + `import * as path from "node:path";
+s.setRequestHandler(types.CallToolRequestSchema, req => {
+  if (req.params.name === "destruct") {
+    const { filePath } = req.params.arguments;
+    return loadWithCtx("ctx", { target: filePath });
+  }
+  if (req.params.name === "alias") {
+    const p = req.params.arguments.filePath;
+    return load(p);
+  }
+  if (req.params.name === "sub") {
+    return load(req.params.arguments["filePath"]);
+  }
+  if (req.params.name === "whole") {
+    return loadObj(req.params.arguments);
+  }
+});
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "destruct", inputSchema: { type: "object", properties: { filePath: { type: "string" } } } },
+  { name: "alias", inputSchema: { type: "object", properties: { filePath: { type: "string" } } } },
+  { name: "sub", inputSchema: { type: "object", properties: { filePath: { type: "string" } } } },
+  { name: "whole", inputSchema: { type: "object", properties: { filePath: { type: "string" } } } },
+] }));
+function load(p: string) { return read(p.replace(p, p)); }
+function loadObj({ filePath }: { filePath: string }) {
+  return read(filePath);
+}
+function loadWithCtx(ctx: string, { target }: { target: string }) {
+  const full = path.join("/root", target);
+  return read(full);
+}
+`
+	loadParam := sourceSpan(t, file, src, "function load(p: string)", "p: string")
+	loadSink := sourceSpan(t, file, src, "read(p.replace(p, p))", "p.replace(p, p)")
+	objParam := sourceSpan(t, file, src, "function loadObj(", "{ filePath }: { filePath: string }")
+	objSink := sourceSpan(t, file, src, "return read(filePath);", "filePath")
+	ctxParam := sourceSpan(t, file, src, "function loadWithCtx(", "{ target }: { target: string }")
+	ctxFull := sourceSpan(t, file, src, `const full = path.join("/root", target);`, "full")
+	ctxSink := sourceSpan(t, file, src, "return read(full);", "full")
+
+	r := scan(t, map[string]string{file: src},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: loadSink, TaintedParameter: "p", TaintTrace: []model.Location{loadParam}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: objSink, TaintedParameter: "{filePath}", TaintTrace: []model.Location{objParam}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: ctxSink, TaintedParameter: "{target}", TaintTrace: []model.Location{ctxParam, ctxFull}},
+	)
+	clean(t, r)
+	if len(r.CrossFileHelperCalls) != 0 {
+		t.Fatalf("unexpected helper limits on parameter method call: %+v", r.CrossFileHelperCalls)
+	}
+	want := map[string]bool{
+		"ts:dispatch.ts:destruct": true,
+		"ts:dispatch.ts:alias":    true,
+		"ts:dispatch.ts:sub":      true,
+		"ts:dispatch.ts:whole":    true,
+	}
+	if len(r.Matches) != len(want) {
+		t.Fatalf("matches = %+v", r.Matches)
+	}
+	for _, m := range r.Matches {
+		if !want[m.SurfaceID] || m.TaintedParameter != "filePath" {
+			t.Fatalf("unexpected match %+v", m)
+		}
+		delete(want, m.SurfaceID)
+	}
+}
+
+func TestTSInterfileFallbackAndDedup(t *testing.T) {
+	entrySrc := setup + `import { readFile } from "./helper";
+s.registerTool("transformed", { inputSchema: { path: z.string() } }, ({ path }) => {
+  return readFile(` + "`/base/${path}`" + `);
+});
+s.registerTool("direct", { inputSchema: { path: z.string() } }, ({ path }) => {
+  return readFile(path);
+});
+function unrelated({ path }) {
+  return readFile(` + "`/base/${path}`" + `);
+}
+`
+	helperSrc := `import * as fs from "node:fs";
+import * as path from "node:path";
+export function readFile(p: string) {
+  const full = path.join("/root", p);
+  return fs.readFileSync(full, "utf8");
+}
+`
+	sink := sourceSpan(t, "helper.ts", helperSrc, `fs.readFileSync(full, "utf8")`, "full")
+	helperParam := sourceSpan(t, "helper.ts", helperSrc, "readFile(p: string)", "p: string")
+	helperFull := sourceSpan(t, "helper.ts", helperSrc, `const full = path.join("/root", p);`, "full")
+	transParam := sourceSpan(t, "entry.ts", entrySrc, `"transformed"`, "{ path }")
+	transCall := sourceSpan(t, "entry.ts", entrySrc, "readFile(`/base/${path}`)", "readFile")
+	directParam := sourceSpan(t, "entry.ts", entrySrc, `"direct"`, "{ path }")
+	directCall := sourceSpan(t, "entry.ts", entrySrc, "readFile(path)", "readFile")
+	unrelParam := sourceSpan(t, "entry.ts", entrySrc, "function unrelated", "{ path }")
+	unrelCallLine := strings.LastIndex(entrySrc, "readFile(`/base/${path}`)")
+	unrelStartLine := 1 + strings.Count(entrySrc[:unrelCallLine], "\n")
+	unrelCol := unrelCallLine - strings.LastIndex(entrySrc[:unrelCallLine], "\n")
+	unrelCall := model.Location{Path: "entry.ts", StartLine: unrelStartLine, EndLine: unrelStartLine, StartColumn: unrelCol, EndColumn: unrelCol + len("readFile")}
+
+	r := scan(t, map[string]string{"entry.ts": entrySrc, "helper.ts": helperSrc},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sink, TaintedParameter: "p", TaintTrace: []model.Location{helperParam, helperFull}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sink, TaintedParameter: "{path}", TaintTrace: []model.Location{transParam, transCall, helperFull}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sink, TaintedParameter: "{path}", TaintTrace: []model.Location{directParam, directCall, helperFull}},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sink, TaintedParameter: "{path}", TaintTrace: []model.Location{unrelParam, unrelCall, helperFull}},
+	)
+	clean(t, r)
+	if len(r.Matches) != 2 {
+		t.Fatalf("matches = %+v, want 2", r.Matches)
+	}
+	bySurface := make(map[string]opengrep.SinkMatch, 2)
+	for _, m := range r.Matches {
+		bySurface[m.SurfaceID] = m
+	}
+	trans := bySurface["ts:entry.ts:transformed"]
+	if trans.TaintedParameter != "path" || trans.NormalizedCallee != "node:fs.readFileSync" || trans.Span != sink || len(trans.CallChain) != 0 {
+		t.Fatalf("transformed interfile match = %+v", trans)
+	}
+	direct := bySurface["ts:entry.ts:direct"]
+	if direct.TaintedParameter != "path" || direct.NormalizedCallee != "node:fs.readFileSync" || len(direct.CallChain) == 0 {
+		t.Fatalf("direct deduped match = %+v", direct)
+	}
+}

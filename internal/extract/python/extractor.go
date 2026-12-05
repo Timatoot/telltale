@@ -50,8 +50,12 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 // ExtractFiles processes the Python partition of a snapshot manifest.
 func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch) (Result, error) {
 	byFile := make(map[string][]opengrep.SinkMatch)
+	bySource := make(map[string][]opengrep.SinkMatch)
 	for _, m := range matches {
 		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
+		if m.IsTaintRule() && len(m.TaintTrace) > 0 {
+			bySource[m.TaintTrace[0].Path] = append(bySource[m.TaintTrace[0].Path], m)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -72,7 +76,7 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 			return Result{}, fmt.Errorf("read snapshot %q: %w", path, err)
 		}
 		summary := &moduleSummary{path: path, remaining: max(64<<10, 8*len(data))}
-		f := sourceFile{moduleSummary: summary, data: data, modules: modules, rawSinks: byFile[path]}
+		f := sourceFile{moduleSummary: summary, data: data, modules: modules, rawSinks: byFile[path], sourceSinks: bySource[path]}
 		if reason := f.parse(ctx, p); reason != "" {
 			parseErrors[path] = reason
 			continue
@@ -108,10 +112,11 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 
 type sourceFile struct {
 	*moduleSummary
-	rawSinks  []opengrep.SinkMatch
-	callSinks map[uintptr][]indexedSink
-	bodySinks map[uintptr][]opengrep.SinkMatch
-	graphs    map[uintptr]*facts.FunctionSummary
+	rawSinks    []opengrep.SinkMatch
+	sourceSinks []opengrep.SinkMatch
+	callSinks   map[uintptr][]indexedSink
+	bodySinks   map[uintptr][]opengrep.SinkMatch
+	graphs      map[uintptr]*facts.FunctionSummary
 
 	data       []byte
 	modules    map[string]string
@@ -194,7 +199,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if f.remaining < 0 || !f.finishResourceCoverage() {
 		return "resource_limit"
 	}
-	if !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.summarizeExports(ctx, global) {
+	if !f.indexInterfile(ctx, root) || !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.summarizeExports(ctx, global) {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
@@ -246,7 +251,15 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				n.Parent().Parent().Parent().Kind() == "function_definition" {
 				previous := env.lookup(f.text(right))
 				b.fn = previous.fn
-				b.slot, b.owner = previous.slot, previous.owner
+			}
+			if right != nil && state.body != 0 {
+				owner := f.graphs[state.body]
+				if state.low.body != 0 {
+					owner = f.graphs[state.low.body]
+				}
+				if slot := f.sourceSlot(right, env, owner); slot.Position != 0 {
+					b.slot, b.owner = slot, owner
+				}
 			}
 			if right != nil && right.Kind() == "call" {
 				fnNode := right.ChildByFieldName("function")
@@ -296,7 +309,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			return "resource_limit"
 		}
 	case "block":
-		state = f.enterBlock(n, state, env)
+		state, env = f.enterBlock(n, state, env)
 	case "lambda":
 		state = walkState{}
 		env = &scope{parent: env, names: make(map[string]binding)}

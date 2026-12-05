@@ -452,34 +452,39 @@ func (f *sourceFile) schemaParameters(tool *registration, schema *sitter.Node) (
 	return params, incomplete || !allNames
 }
 
-func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) walkState {
+func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) (walkState, *scope) {
 	parent := body.Parent()
 	if parent.Kind() == "function_definition" {
 		h := f.lowHandlers[parent.Id()]
-		return walkState{body: body.Id(), low: h, loop: h.loop}
+		return walkState{body: body.Id(), low: h, loop: h.loop}, env
 	}
 	h := state.low
 	if h.server == nil || h.list {
-		return state
+		return state, env
 	}
 	consequence := parent.ChildByFieldName("consequence")
 	if consequence == nil || consequence.Id() != body.Id() {
-		return state
+		return state, env
 	}
 	if h.resource {
 		f.resourceBranch(parent, body, h, env)
 		f.locations[*f.location(body)] = f.graphs[state.body]
-		return state
+		return state, &scope{parent: env, names: make(map[string]binding)}
 	}
 	if name := f.dispatchName(parent, h, env); name != nil {
 		h.server.recordBranch(*name, body)
 		if owner := f.graphs[state.body]; owner != nil {
 			branch := &facts.FunctionSummary{Path: f.path, Name: owner.Name, Params: owner.Params}
 			f.graphs[body.Id()] = branch
+			if f.branchOwners == nil {
+				f.branchOwners = make(map[*facts.FunctionSummary]*facts.FunctionSummary)
+			}
+			f.branchOwners[branch] = owner
 		}
 		state.body = body.Id()
+		return state, &scope{parent: env, names: make(map[string]binding)}
 	}
-	return state
+	return state, env
 }
 
 // Attribute only direct literal branches on the dispatch argument. Guarded

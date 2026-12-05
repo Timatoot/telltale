@@ -57,6 +57,8 @@ func TestCrossFileTraceManifest(t *testing.T) {
 		node("through", "../read.py"),
 		node("through", filepath.Join(filepath.Dir(s.Dir()), "read.py")),
 		node("through", filepath.Join(s.Dir(), "unlisted.py")),
+		node("sink_in_call", "../escape.py"),
+		node("sink_in_call", "benign.py"),
 		node("through", "ts_nosem.ts"),
 		node("sink", "read.py"),
 	}

@@ -13,10 +13,34 @@ import (
 
 const maxReExports = 4
 
+type sinkKey struct {
+	ruleID string
+	span   model.Location
+}
+
+type enrichedSink struct {
+	callee   string
+	callSpan model.Location
+}
+
+type interfileSpan struct {
+	loc    model.Location
+	argKey string
+}
+
+type interfileCandidate struct {
+	match    opengrep.SinkMatch
+	paramPos int
+	spans    []interfileSpan
+}
+
 // Only these Go values survive the per-file parse. Neither a source buffer nor
 // a Tree-sitter node, cursor or scope is needed to link a registration.
 type moduleSummary struct {
 	locations      map[model.Location]*facts.FunctionSummary
+	branchOwners   map[*facts.FunctionSummary]*facts.FunctionSummary
+	enrichedSinks  map[sinkKey]enrichedSink
+	interfile      map[*facts.FunctionSummary][]interfileCandidate
 	transportFacts []model.TransportFact
 	path           string
 	remaining      int

@@ -75,15 +75,19 @@ def local_notes_by_encoding(encoding):
 
 def factory():
     def nested(path):
-        # ok: fs-read
+        # ruleid: fs-read
         return open(path)
     return nested
 
 
 class Reader:
     def read(self, path):
-        # ok: fs-read
+        # ruleid: fs-read
         return open(path)
+
+    def read_self_attr(self):
+        # ok: fs-read
+        return open(self.default_path)
 
 
 def registered(path):

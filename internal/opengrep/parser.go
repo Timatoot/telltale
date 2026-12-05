@@ -238,7 +238,7 @@ func collectTrace(nodes []traceNode, repoRel func(string) (string, bool), depth 
 		if len(*out) >= maxTraceSpans {
 			return
 		}
-		if node.Kind == "source" || node.Kind == "through" {
+		if node.Kind == "source" || node.Kind == "through" || node.Kind == "sink_in_call" {
 			if rel, ok := repoRel(node.Location.Path); ok && validSpan(node.Location.Start, node.Location.End) {
 				loc := model.Location{
 					Path:        rel,

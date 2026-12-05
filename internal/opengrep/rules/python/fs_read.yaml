@@ -9,55 +9,14 @@ rules:
       category: fs_read
     mode: taint
     pattern-sources:
-      # Module-level handlers can be registered by an importing module.
+      # Registration, resource, and helper attribution happen in the Python extractor.
       - patterns:
           - pattern: |
               def $HANDLER(..., $PARAM, ...):
                   ...
-          - pattern-not-inside: |
-              def $OUTER(...):
-                  ...
-                  def $HANDLER(...):
-                      ...
-                  ...
-          - pattern-not-inside: |
-              class $CLASS(...):
-                  ...
-          - focus-metavariable: $PARAM
-      - patterns:
-          - pattern-either:
-              - pattern-inside: |
-                  @$SERVER.tool(...)
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-              - pattern-inside: |
-                  @$SERVER.tool
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-              - pattern-inside: |
-                  @$SERVER.call_tool(...)
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-              - pattern-inside: |
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-                  ...
-                  $SERVER.add_tool($HANDLER, ...)
-              - pattern-inside: |
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-                  ...
-                  $SERVER.add_tool(..., fn=$HANDLER, ...)
-              - pattern-inside: |
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-                  ...
-                  $SERVER.tool($HANDLER, ...)
-              - pattern-inside: |
-                  def $HANDLER(..., $PARAM, ...):
-                      ...
-                  ...
-                  $SERVER.tool(..., fn=$HANDLER, ...)
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
     pattern-sinks:
       - patterns:

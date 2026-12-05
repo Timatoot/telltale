@@ -17,9 +17,20 @@ import (
 // Those paths still win exact-match resolution over an alternate extension.
 type moduleIndex map[string]*moduleSummary
 
+type sinkKey struct {
+	ruleID string
+	span   model.Location
+}
+
+type enrichedSink struct {
+	callee   string
+	callSpan model.Location
+}
+
 type moduleSummary struct {
 	resourceTargets []resourceTarget
 	resourceReaders map[uintptr]handlerRef
+	enrichedSinks   map[sinkKey]enrichedSink
 	remaining       int
 	exports         map[string]handlerRef
 	stars           []string

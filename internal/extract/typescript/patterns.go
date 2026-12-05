@@ -243,20 +243,6 @@ func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr, role rol
 	}
 }
 
-func firstParameter(fn *sitter.Node) *sitter.Node {
-	p := fn.ChildByFieldName("parameter")
-	if p == nil {
-		p = first(fn.ChildByFieldName("parameters"))
-	}
-	if kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
-		p = p.ChildByFieldName("pattern")
-	}
-	if kind(p) == "assignment_pattern" {
-		p = p.ChildByFieldName("left")
-	}
-	return p
-}
-
 func (f *sourceFile) requestField(n *sitter.Node, field string) *sitter.Node {
 	n = unwrapExpr(n)
 	if kind(n) != "member_expression" || f.text(n.ChildByFieldName("property")) != field {

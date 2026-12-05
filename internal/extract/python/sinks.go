@@ -139,6 +139,12 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			return false
 		}
 		hit.NormalizedCallee, hit.CallSpan = name, span
+		if hit.IsTaintRule() {
+			if f.enrichedSinks == nil {
+				f.enrichedSinks = make(map[sinkKey]enrichedSink)
+			}
+			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: name, callSpan: span}
+		}
 		if g := f.graphs[state.body]; g != nil {
 			var slot facts.Slot
 			localSource := false
@@ -196,6 +202,77 @@ func (f *sourceFile) calleeName(n *sitter.Node, env *scope, depth int) string {
 		return f.calleeName(firstChild(n), env, depth+1)
 	}
 	return ""
+}
+
+func (f *sourceFile) indexInterfile(ctx context.Context, root *sitter.Node) bool {
+	if len(f.sourceSinks) == 0 {
+		return true
+	}
+	for _, m := range f.sourceSinks {
+		if ctx.Err() != nil {
+			return false
+		}
+		if !f.allowExpansion(64 + len(m.TaintTrace)*16) {
+			return false
+		}
+		srcNode := spanNode(root, m.TaintTrace[0])
+		if srcNode == nil {
+			continue
+		}
+		var fn *sitter.Node
+		for cur, depth := srcNode.Parent(), 0; cur != nil && depth < maxDepth; cur, depth = cur.Parent(), depth+1 {
+			if cur.Kind() == "function_definition" {
+				fn = cur
+				break
+			}
+		}
+		if fn == nil {
+			continue
+		}
+		fnLoc := *f.location(fn)
+		if m.Span.Path == f.path && facts.Encloses(fnLoc, m.Span) {
+			continue
+		}
+		g := f.locations[fnLoc]
+		if g == nil {
+			continue
+		}
+		paramPos := 0
+		for i, p := range g.Params {
+			if facts.Encloses(p.Span, m.TaintTrace[0]) {
+				paramPos = i + 1
+				break
+			}
+		}
+		if paramPos == 0 {
+			continue
+		}
+		paramName := g.Params[paramPos-1].Name
+		var spans []interfileSpan
+		for _, loc := range m.TaintTrace[1:] {
+			if loc.Path != f.path || !facts.Encloses(fnLoc, loc) {
+				continue
+			}
+			var key string
+			if tn := spanNode(root, loc); tn != nil {
+				key = f.extractArgumentKey(tn, paramName)
+				if key == "" {
+					for cur, depth := tn.Parent(), 0; cur != nil && depth < 3; cur, depth = cur.Parent(), depth+1 {
+						if cur.Kind() == "call" {
+							key = f.extractArgumentKey(cur, paramName)
+							break
+						}
+					}
+				}
+			}
+			spans = append(spans, interfileSpan{loc: loc, argKey: key})
+		}
+		if f.interfile == nil {
+			f.interfile = make(map[*facts.FunctionSummary][]interfileCandidate)
+		}
+		f.interfile[g] = append(f.interfile[g], interfileCandidate{match: m, paramPos: paramPos, spans: spans})
+	}
+	return true
 }
 
 func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *registration, params map[string]bool) bool {

@@ -101,7 +101,10 @@ type helperReference struct {
 }
 
 func (f *sourceFile) sourceSlot(n *sitter.Node, env *scope, owner *facts.FunctionSummary) facts.Slot {
-	if n == nil {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = firstChild(n)
+	}
+	if n == nil || owner == nil {
 		return facts.Slot{}
 	}
 	switch n.Kind() {
@@ -115,6 +118,22 @@ func (f *sourceFile) sourceSlot(n *sitter.Node, env *scope, owner *facts.Functio
 		if b.owner == owner && b.slot.Position != 0 && b.slot.Field == "" {
 			if key := f.literal(n.ChildByFieldName("subscript")); key != nil {
 				return facts.Slot{Position: b.slot.Position, Field: *key}
+			}
+		}
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" && f.text(fn.ChildByFieldName("attribute")) == "get" {
+			obj := fn.ChildByFieldName("object")
+			if obj != nil && obj.Kind() == "identifier" {
+				b := env.lookup(f.text(obj))
+				if b.owner == owner && b.slot.Position != 0 && b.slot.Field == "" {
+					if first := firstChild(n.ChildByFieldName("arguments")); first != nil &&
+						first.Kind() != "keyword_argument" && first.Kind() != "dictionary_splat" && first.Kind() != "list_splat" {
+						if key := f.literal(first); key != nil {
+							return facts.Slot{Position: b.slot.Position, Field: *key}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -260,6 +279,7 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 		}
 		return ""
 	}
+	startMatches := len(result.Matches)
 	start := len(result.CrossFileHelperCalls)
 	facts.Propagate(ctx, g, s, func(file, name string) *facts.FunctionSummary {
 		if fn := resolveHandler(modules, symbol{file, name}); fn != nil {
@@ -267,5 +287,109 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 		}
 		return nil
 	}, result, &f.remaining)
+	f.joinInterfile(ctx, modules, result, startMatches, g, s, params, dispatch)
 	slices.SortFunc(result.CrossFileHelperCalls[start:], func(a, b model.HelperCall) int { return cmp.Compare(a.CalleeModule, b.CalleeModule) })
+}
+
+func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*moduleSummary, result *Result, startMatches int, g *facts.FunctionSummary, s facts.Surface, params map[string]bool, dispatch bool) {
+	ownerMod := modules[g.Path]
+	if ownerMod == nil {
+		return
+	}
+	lookup := g
+	branch := s.Branch
+	if dispatch {
+		if owner := ownerMod.branchOwners[g]; owner != nil {
+			lookup = owner
+			loc := s.Location
+			branch = &loc
+		}
+	}
+	cands := ownerMod.interfile[lookup]
+	if len(cands) == 0 {
+		return
+	}
+	type dedupKey struct {
+		rule, param string
+		span        model.Location
+	}
+	seen := make(map[dedupKey]bool, len(result.Matches)-startMatches)
+	for _, m := range result.Matches[startMatches:] {
+		seen[dedupKey{m.RuleID, m.TaintedParameter, m.Span}] = true
+	}
+	for _, cand := range cands {
+		if ctx.Err() != nil {
+			return
+		}
+		sinkMod := modules[cand.match.Span.Path]
+		if sinkMod == nil {
+			continue
+		}
+		enriched, ok := sinkMod.enrichedSinks[sinkKey{cand.match.RuleID, cand.match.Span}]
+		if !ok {
+			continue
+		}
+		if branch != nil {
+			inBranch := false
+			for _, sp := range cand.spans {
+				if facts.Encloses(*branch, sp.loc) {
+					inBranch = true
+					break
+				}
+			}
+			if !inBranch {
+				continue
+			}
+		}
+		var param string
+		switch {
+		case dispatch:
+			if cand.paramPos != 2 {
+				continue
+			}
+			var key string
+			ambiguous := false
+			for _, sp := range cand.spans {
+				if (branch != nil && !facts.Encloses(*branch, sp.loc)) || sp.argKey == "" {
+					continue
+				}
+				if key != "" && key != sp.argKey {
+					ambiguous = true
+					break
+				}
+				key = sp.argKey
+			}
+			if ambiguous {
+				continue
+			}
+			param = key
+		case s.Branch != nil && s.ToolID == "":
+			if cand.paramPos != 1 {
+				continue
+			}
+			param = "uri"
+		default:
+			if cand.paramPos < 1 || cand.paramPos > len(lookup.Params) {
+				continue
+			}
+			param = lookup.Params[cand.paramPos-1].Name
+		}
+		if !params[param] {
+			continue
+		}
+		key := dedupKey{cand.match.RuleID, param, cand.match.Span}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if !f.allowExpansion(256 + len(enriched.callee) + len(s.ID) + len(param) + len(cand.match.TaintTrace)*64) {
+			return
+		}
+		m := cand.match
+		m.NormalizedCallee, m.CallSpan = enriched.callee, enriched.callSpan
+		m.TaintedParameter = param
+		m.ToolID, m.SurfaceID, m.HandlerSpan = s.ToolID, s.ID, s.Location
+		m.CallChain = nil
+		result.Matches = append(result.Matches, m)
+	}
 }

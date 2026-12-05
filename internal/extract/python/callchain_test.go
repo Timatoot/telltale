@@ -155,3 +155,137 @@ def helper(*items, key):
 		t.Fatalf("%+v, %v", r, err)
 	}
 }
+
+func TestPythonBranchLocalAndDictGetForwarding(t *testing.T) {
+	src := lowServerImports + `@srv.call_tool()
+def dispatch(name, args):
+    if name == "one":
+        p = args.get("path", "")
+        return load(p)
+    elif name == "two":
+        return load(p)
+    elif name == "three":
+        return load(args.get("path"))
+    elif name == "four":
+        target = args["path"]
+        return load(target)
+@srv.list_tools()
+def listing():
+    return [
+        T(name="one", inputSchema={"properties": {"path": {}}}),
+        T(name="two", inputSchema={"properties": {"path": {}}}),
+        T(name="three", inputSchema={"properties": {"path": {}}}),
+        T(name="four", inputSchema={"properties": {"path": {}}}),
+    ]
+def load(p):
+    return open(p)
+`
+	snap, _ := snapshot(t, map[string]string{"app.py": src})
+	var sink model.Location
+	for i, line := range strings.Split(src, "\n") {
+		if col := strings.Index(line, "open(p)"); col >= 0 {
+			start := col + len("open(") + 1
+			sink = model.Location{Path: "app.py", StartLine: i + 1, EndLine: i + 1, StartColumn: start, EndColumn: start + 1}
+		}
+	}
+	r, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{RuleID: "fs-read", Span: sink, TaintedParameter: "p"}})
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	want := map[string]bool{"py:app.py:one": true, "py:app.py:three": true, "py:app.py:four": true}
+	if len(r.Matches) != len(want) {
+		t.Fatalf("matches = %+v, want %v", r.Matches, want)
+	}
+	for _, m := range r.Matches {
+		if !want[m.SurfaceID] || m.TaintedParameter != "path" {
+			t.Fatalf("unexpected match %+v", m)
+		}
+		delete(want, m.SurfaceID)
+	}
+}
+
+func TestPythonIfBlockLocalForwarding(t *testing.T) {
+	src := server + `@app.tool()
+def entry(path):
+    if path:
+        alias = path
+        return load(alias)
+def load(p):
+    return open(p)
+`
+	snap, _ := snapshot(t, map[string]string{"app.py": src})
+	var sink model.Location
+	for i, line := range strings.Split(src, "\n") {
+		if col := strings.Index(line, "open(p)"); col >= 0 {
+			start := col + len("open(") + 1
+			sink = model.Location{Path: "app.py", StartLine: i + 1, EndLine: i + 1, StartColumn: start, EndColumn: start + 1}
+		}
+	}
+	r, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{RuleID: "fs-read", Span: sink, TaintedParameter: "p"}})
+	if err != nil || len(r.Matches) != 1 || r.Matches[0].SurfaceID != "py:app.py:entry" || r.Matches[0].TaintedParameter != "path" {
+		t.Fatalf("%+v, %v", r, err)
+	}
+}
+
+func TestPythonInterfileFallbackAndDedup(t *testing.T) {
+	entrySrc := server + `from helper import read_file
+@app.tool()
+def transformed(path):
+    return read_file(f"/base/{path}")
+@app.tool()
+def direct(path):
+    return read_file(path)
+def unrelated(path):
+    return read_file(f"/base/{path}")
+`
+	helperSrc := `import os
+def read_file(p):
+    full = os.path.join("/root", p)
+    return open(full)
+`
+	span := func(file, src, lineSub, token string) model.Location {
+		t.Helper()
+		for i, line := range strings.Split(src, "\n") {
+			if strings.Contains(line, lineSub) {
+				col := strings.Index(line, token)
+				if col < 0 {
+					t.Fatalf("missing %q in %q", token, line)
+				}
+				return model.Location{Path: file, StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)}
+			}
+		}
+		t.Fatalf("missing %q", lineSub)
+		return model.Location{}
+	}
+	sink := span("helper.py", helperSrc, "return open(full)", "full")
+	helperParam := span("helper.py", helperSrc, "def read_file(p):", "p")
+	helperFull := span("helper.py", helperSrc, `full = os.path.join`, "full")
+	transParam := span("server.py", entrySrc, "def transformed(path):", "path")
+	transCall := span("server.py", entrySrc, `read_file(f"/base/{path}")`, "read_file")
+	directParam := span("server.py", entrySrc, "def direct(path):", "path")
+	directCall := span("server.py", entrySrc, "read_file(path)", "read_file")
+	unrelParam := span("server.py", entrySrc, "def unrelated(path):", "path")
+
+	snap, _ := snapshot(t, map[string]string{"server.py": entrySrc, "helper.py": helperSrc})
+	r, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{
+		{RuleID: "fs-read", Span: sink, TaintedParameter: "p", TaintTrace: []model.Location{helperParam, helperFull}},
+		{RuleID: "fs-read", Span: sink, TaintedParameter: "path", TaintTrace: []model.Location{transParam, transCall, helperFull}},
+		{RuleID: "fs-read", Span: sink, TaintedParameter: "path", TaintTrace: []model.Location{directParam, directCall, helperFull}},
+		{RuleID: "fs-read", Span: sink, TaintedParameter: "path", TaintTrace: []model.Location{unrelParam, helperFull}},
+	})
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || len(r.Matches) != 2 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	bySurface := make(map[string]opengrep.SinkMatch, 2)
+	for _, m := range r.Matches {
+		bySurface[m.SurfaceID] = m
+	}
+	trans := bySurface["py:server.py:transformed"]
+	if trans.TaintedParameter != "path" || trans.NormalizedCallee != "open" || trans.Span != sink || len(trans.CallChain) != 0 {
+		t.Fatalf("transformed interfile match = %+v", trans)
+	}
+	direct := bySurface["py:server.py:direct"]
+	if direct.TaintedParameter != "path" || direct.NormalizedCallee != "open" || len(direct.CallChain) == 0 {
+		t.Fatalf("direct deduped match = %+v", direct)
+	}
+}
