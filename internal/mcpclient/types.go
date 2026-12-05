@@ -102,8 +102,15 @@ func (r *ResourceContent) UnmarshalJSON(raw []byte) error {
 	if json.Unmarshal(raw, &fields) != nil {
 		return ErrProtocolViolation
 	}
-	uri, mime := fields["uri"], fields["mimeType"]
-	text, blob := fields["text"], fields["blob"]
+	present := func(name string) json.RawMessage {
+		value := fields[name]
+		if len(value) == 0 || string(value) == "null" {
+			return nil
+		}
+		return value
+	}
+	uri, mime := fields["uri"], present("mimeType")
+	text, blob := present("text"), present("blob")
 	var content ResourceContent
 	if !isJSONString(uri) || json.Unmarshal(uri, &content.URI) != nil ||
 		mime != nil && (!isJSONString(mime) || json.Unmarshal(mime, &content.MimeType) != nil) ||

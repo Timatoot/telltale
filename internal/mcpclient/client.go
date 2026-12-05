@@ -412,7 +412,7 @@ func listInventory[T any](ctx context.Context, c *Client, method string, valid f
 				return err
 			}
 			if r.err != nil {
-				if r.err.Code == -32601 && (method == listResources || method == listTemplates) {
+				if page == 1 && r.err.Code == -32601 && (method == listResources || method == listTemplates) {
 					items = nil
 					return nil
 				}

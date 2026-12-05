@@ -762,6 +762,76 @@ func testResourceList[T any](t *testing.T, list func(*Client, context.Context) (
 			wantError(t, receive(t, tools), nil)
 		})
 	}
+
+	t.Run("mid-pagination -32601", func(t *testing.T) {
+		p := newPeer(t)
+		p.initialize(t)
+		done := async(func() outcome {
+			items, err := list(p.client, t.Context())
+			return outcome{items, err}
+		})
+		req := p.read(t)
+		if req.Method != method {
+			t.Fatalf("unexpected method %q", req.Method)
+		}
+		p.result(t, req.ID, fmt.Sprintf(`{%q:[%s],"nextCursor":"p2"}`, key, item))
+		req = p.read(t)
+		if req.Method != method || string(req.Params) != `{"cursor":"p2"}` {
+			t.Fatalf("unexpected second page request: %+v", req)
+		}
+		p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"not found"}}`+"\n", req.ID))
+		got := receive(t, done)
+		if got.items != nil {
+			t.Fatalf("partial inventory returned: %+v", got.items)
+		}
+		if e, ok := errors.AsType[*RPCError](got.err); !ok || e.Code != -32601 {
+			t.Fatalf("got %v, want RPCError -32601", got.err)
+		}
+	})
+
+	for _, tc := range []struct{ name, payload string }{
+		{"null array", fmt.Sprintf(`{%q:null}`, key)},
+		{"missing key", `{}`},
+		{"missing required uri", fmt.Sprintf(`{%q:[{"name":"sample"}]}`, key)},
+		{"missing required name", fmt.Sprintf(`{%q:[{"uri":"local:sample","uriTemplate":"local:{name}"}]}`, key)},
+		{"wrong optional field type", fmt.Sprintf(`{%q:[{"uri":"local:sample","uriTemplate":"local:{name}","name":"sample","mimeType":3}]}`, key)},
+	} {
+		t.Run("malformed/"+tc.name, func(t *testing.T) {
+			p := newPeer(t)
+			p.initialize(t)
+			done := async(func() outcome {
+				items, err := list(p.client, t.Context())
+				return outcome{items, err}
+			})
+			req := p.read(t)
+			p.result(t, req.ID, tc.payload)
+			got := receive(t, done)
+			wantError(t, got.err, ErrProtocolViolation)
+			if got.items != nil {
+				t.Fatalf("partial inventory returned: %+v", got.items)
+			}
+			_, err := p.in.ReadByte()
+			wantError(t, err, io.EOF)
+		})
+	}
+}
+
+func TestListToolsMethodNotFoundError(t *testing.T) {
+	p := newPeer(t)
+	p.initialize(t)
+	done := async(func() error {
+		_, err := p.client.ListTools(t.Context())
+		return err
+	})
+	req := p.read(t)
+	if req.Method != "tools/list" {
+		t.Fatalf("unexpected method %q", req.Method)
+	}
+	p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}`+"\n", req.ID))
+	err := receive(t, done)
+	if e, ok := errors.AsType[*RPCError](err); !ok || e.Code != -32601 {
+		t.Fatalf("got %v, want RPCError -32601", err)
+	}
 }
 
 func TestReadResource(t *testing.T) {
@@ -782,6 +852,29 @@ func TestReadResource(t *testing.T) {
 	want := []ResourceContent{{URI: uri, MimeType: &mime, Text: &text}, {URI: "local:binary", Blob: &blob}}
 	if string(got.result.RawFrame) != frame || !reflect.DeepEqual(got.result.Contents, want) {
 		t.Fatalf("unexpected resource response: %+v", got.result)
+	}
+
+	hello := "hello"
+	for _, tc := range []struct {
+		name   string
+		result string
+		want   []ResourceContent
+	}{
+		{"empty contents", `{"contents":[]}`, []ResourceContent{}},
+		{"null mimeType", `{"contents":[{"uri":"local:sample","mimeType":null,"text":"hello"}]}`, []ResourceContent{{URI: uri, Text: &hello}}},
+		{"null unused blob", `{"contents":[{"uri":"local:sample","text":"hello","blob":null}]}`, []ResourceContent{{URI: uri, Text: &hello}}},
+		{"null unused text", `{"contents":[{"uri":"local:binary","text":null,"blob":"AA=="}]}`, []ResourceContent{{URI: "local:binary", Blob: &blob}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := beginResourceRead(t, p, uri)
+			req := p.read(t)
+			p.result(t, req.ID, tc.result)
+			got := receive(t, done)
+			wantError(t, got.err, nil)
+			if !reflect.DeepEqual(got.result.Contents, tc.want) {
+				t.Fatalf("got %+v, want %+v", got.result.Contents, tc.want)
+			}
+		})
 	}
 }
 
@@ -809,6 +902,7 @@ func TestReadResourceErrors(t *testing.T) {
 		{"missing data", `{"contents":[{"uri":"local:sample"}]}`},
 		{"wrong-case field", `{"contents":[{"uri":"local:sample","Text":"sample"}]}`},
 		{"null text", `{"contents":[{"uri":"local:sample","text":null}]}`},
+		{"null text and blob", `{"contents":[{"uri":"local:sample","text":null,"blob":null}]}`},
 		{"non-string blob", `{"contents":[{"uri":"local:sample","blob":[]}]}`},
 		{"invalid base64", `{"contents":[{"uri":"local:sample","blob":"AA=!"}]}`},
 		{"base64 data after padding", `{"contents":[{"uri":"local:sample","blob":"` + strings.Repeat("A", 1020) + `AA==AAAA"}]}`},
