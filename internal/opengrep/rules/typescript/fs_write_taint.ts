@@ -4,6 +4,7 @@ import { promises as files } from "node:fs";
 import { copyFile as copy } from "node:fs/promises";
 import extra from "fs-extra";
 import * as path from "node:path";
+import { resolve, relative, isAbsolute } from "node:path";
 
 const root = "/workspace";
 function change(name: string) {
@@ -66,4 +67,39 @@ function relativeBranch(name: string) {
 function append(name: string) {
     // ruleid: fs-write-taint
     return promises.appendFile(name, "");
+}
+
+function promisesAlias(name: string) {
+    const fsp = fs.promises;
+    // ruleid: fs-write-taint
+    fsp.writeFile(name, "");
+    const { writeFile } = fs.promises;
+    // ruleid: fs-write-taint
+    writeFile(name, "");
+}
+
+function namedPathConfined(name: string) {
+    const resolved = resolve(root, name);
+    const rel = relative(root, resolved);
+    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error();
+    // ok: fs-write-taint
+    fs.writeFileSync(resolved, "");
+}
+
+function typedDestructShadow({ path }: { path: any }, name: string) {
+    const resolved = path.resolve(root, name);
+    if (resolved === root || resolved.startsWith(root + path.sep)) {
+        // ruleid: fs-write-taint
+        fs.writeFileSync(resolved, "");
+    }
+}
+
+function uninitShadow(name: string) {
+    let path;
+    path = customPath;
+    const resolved = path.resolve(root, name);
+    if (resolved === root || resolved.startsWith(root + path.sep)) {
+        // ruleid: fs-write-taint
+        fs.writeFileSync(resolved, "");
+    }
 }

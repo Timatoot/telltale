@@ -114,13 +114,14 @@ func Evaluate(tools []model.ToolFact, matches []opengrep.SinkMatch, verify bool)
 			if len(t.InferredSinks) == 0 || t.InferredSinks[len(t.InferredSinks)-1] != sink {
 				t.InferredSinks = append(t.InferredSinks, sink)
 			}
-			if m.RuleID == "fs-read" {
+			switch {
+			case m.RuleID == "fs-read":
 				if m.CallSpan != lastFSCall {
 					fsOrdinals[m.NormalizedCallee]++
 					lastFSCall = m.CallSpan
 				}
 				r.evalFS(*t, m, fsOrdinals[m.NormalizedCallee])
-			} else {
+			case !m.IsTaintRule():
 				if m.CallSpan != lastContractCall {
 					contractOrdinals[m.NormalizedCallee]++
 					lastContractCall = m.CallSpan

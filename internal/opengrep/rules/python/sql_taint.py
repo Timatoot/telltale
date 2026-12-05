@@ -34,3 +34,10 @@ def constant_query(cursor, value):
     rendered = "{}".format(value)
     # ok: sql-query
     cursor.execute("SELECT ?", (rendered,))
+
+
+def augmented_query(cursor, value):
+    query = "SELECT * FROM records WHERE id = "
+    query += value
+    # ruleid: sql-query
+    cursor.execute(query)

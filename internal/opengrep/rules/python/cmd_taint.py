@@ -112,3 +112,14 @@ def reject_and_run(command):
     if command not in ALLOWED:
         # ruleid: cmd-exec
         return os.system(command)
+
+
+def multi_quoted(first, second):
+    # ok: cmd-exec
+    os.system(f"echo {shlex.quote(first)} {shlex.quote(second)}")
+    # ok: cmd-exec
+    os.system("echo " + shlex.quote(first) + " " + shlex.quote(second))
+    # ruleid: cmd-exec
+    os.system(f"echo {shlex.quote(first)} {second}")
+    # ruleid: cmd-exec
+    os.system(first + " " + shlex.quote(second))

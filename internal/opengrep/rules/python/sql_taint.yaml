@@ -23,6 +23,9 @@ rules:
           - pattern: $LEFT % $RIGHT
           - pattern: $TEMPLATE.format(...)
           - pattern: $LEFT + $RIGHT
+          - patterns:
+              - pattern: $LEFT += $RIGHT
+              - focus-metavariable: $RIGHT
         requires: ARG
         label: QUERY
         exact: true

@@ -96,8 +96,10 @@ def descriptors(name):
     os.open(name, os.O_RDONLY)
     # ruleid: fs-write-taint
     os.replace("fixture", name)
-    # ok: fs-write-taint
+    # ruleid: fs-write-taint
     os.rename(name, "fixed")
+    # ruleid: fs-write-taint
+    shutil.move(name, "fixed")
 
 
 def archive_context(target):
@@ -115,3 +117,43 @@ def confined_with(name):
         # ok: fs-write-taint
         with open(path, "w") as stream:
             stream.write("fixture")
+
+
+WORKSPACE = Path("/workspace")
+
+
+def joined_without_resolve(name):
+    target = WORKSPACE / name
+    # ruleid: fs-write-taint
+    target.write_text("fixture")
+    # ruleid: fs-write-taint
+    (WORKSPACE / name).open("w")
+
+
+def realpath_commonpath(name):
+    root = os.path.realpath("/fixture")
+    path = os.path.realpath(os.path.join(root, name))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError()
+    # ok: fs-write-taint
+    open(path, "w")
+
+
+def reversed_commonpath_and_relative_root(name):
+    root = Path("workspace").resolve()
+    path = (root / name).resolve()
+    if os.path.commonpath([root, path]) != str(root):
+        raise ValueError()
+    # ok: fs-write-taint
+    open(path, "w")
+
+
+def rebound_inside_with(name, other):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if path.is_relative_to(root):
+        # ok: fs-write-taint
+        with open(path, "w") as stream:
+            path = Path(other)
+            # ruleid: fs-write-taint
+            open(path, "w")

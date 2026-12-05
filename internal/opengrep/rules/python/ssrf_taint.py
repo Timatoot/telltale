@@ -98,3 +98,14 @@ def address_guard(url):
         raise ValueError()
     # ok: ssrf-url
     httpx.get(url)
+
+
+def two_line_dns_guard(url, other):
+    parsed = urlparse(url)
+    address = socket.gethostbyname(parsed.hostname)
+    if not ipaddress.ip_address(address).is_global:
+        return
+    # ok: ssrf-url
+    requests.get(url)
+    # ruleid: ssrf-url
+    requests.get(other)

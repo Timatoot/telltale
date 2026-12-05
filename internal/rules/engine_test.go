@@ -239,4 +239,17 @@ func TestIndependentFamilyOrdinals(t *testing.T) {
 	if gotFSFP != wantFP {
 		t.Fatalf("FS fingerprint shifted from %s to %s when contract open was added", wantFP, gotFSFP)
 	}
+
+	// Non-fs-read v3 taint matches must not advance contract ordinals before Slice 10.
+	taintMatch := opengrep.SinkMatch{
+		ToolID: "py:s.py:read", HandlerSpan: handlerLoc, RuleID: "fs-write-taint",
+		TaintedParameter: "path", NormalizedCallee: "open",
+		CallSpan: model.Location{Path: "s.py", StartLine: 1, StartColumn: 5, EndLine: 1, EndColumn: 19},
+		Span:     model.Location{Path: "s.py", StartLine: 1, StartColumn: 10, EndLine: 1, EndColumn: 14},
+	}
+	withV3Taint := Evaluate(tools, []opengrep.SinkMatch{taintMatch, contractMatch}, false)
+	wantContractFP := model.ContractFingerprint(readOnly, "s.py", "read", "readOnlyHint", "fs_write", "open", 1)
+	if len(withV3Taint.Findings) != 1 || withV3Taint.Findings[0].ID != readOnly || withV3Taint.Findings[0].Fingerprint != wantContractFP {
+		t.Fatalf("contract finding shifted by v3 taint match: %+v, want %s", withV3Taint.Findings, wantContractFP)
+	}
 }

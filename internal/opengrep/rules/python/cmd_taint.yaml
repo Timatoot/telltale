@@ -55,7 +55,7 @@ rules:
               regex: ^["'](?:sh|bash|/bin/(?:ba)?sh)["']$
           - focus-metavariable: $INPUT
     pattern-sanitizers:
-      # A quoted word is safe as an argument of a fixed command.
+      # Quoted words are safe as arguments of a fixed command.
       - patterns:
           - pattern: $PREFIX + shlex.quote(...)
           - metavariable-regex:
@@ -65,12 +65,25 @@ rules:
               constant-propagation: true
         exact: true
       - patterns:
+          - pattern: $PREFIX + shlex.quote($A) + $SEP + shlex.quote($B)
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^[\w./-]+(?: +[\w./-]+)* +$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: >-
+                ^ +(?:[\w./-]+ +)*$
+              constant-propagation: true
+        exact: true
+      - patterns:
           - pattern: f"..."
           - pattern: $COMMAND
           - metavariable-regex:
               metavariable: $COMMAND
               regex: >-
-                ^[fF]["'][\w./-]+(?: +[\w./-]+)* +\{(?:shlex\.)?quote\(\w+\)\}["']$
+                ^[fF]["'][\w./-]+(?: +(?:[\w./-]+|\{(?:shlex\.)?quote\(\w+\)\}))+["']$
           - metavariable-pattern:
               metavariable: $COMMAND
               pattern: shlex.quote(...)

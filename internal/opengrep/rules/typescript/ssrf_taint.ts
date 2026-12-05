@@ -65,9 +65,18 @@ function hostOptions(value: string) {
     const opts = { hostname: "fixture.invalid", path: value };
     // ok: ssrf-url
     http.get(opts);
+    const withMethod = { hostname: "fixture.invalid", method: "GET", path: value };
+    // ok: ssrf-url
+    http.get(withMethod);
     const dynamic = { hostname: value, path: "/" };
     // ruleid: ssrf-url
     http.get(dynamic);
+    const hostOverride = { hostname: "fixture.invalid", host: value, path: "/" };
+    // ruleid: ssrf-url
+    http.get(hostOverride);
+    const unixSocket = { hostname: "fixture.invalid", socketPath: value, path: "/" };
+    // ruleid: ssrf-url
+    http.get(unixSocket);
     // ruleid: ssrf-url
     http.get("https://fixture.invalid/", { hostname: value });
 }
@@ -81,6 +90,14 @@ function mutableAllowlist(value: string) {
     const names = ["fixture.invalid"];
     const parsed = new URL(value);
     names.push(parsed.hostname);
+    if (!names.includes(parsed.hostname)) return;
+    // ruleid: ssrf-url
+    fetch(parsed);
+}
+function preMutatedAllowlist(value: string) {
+    const names = ["fixture.invalid"];
+    names.push("other.invalid");
+    const parsed = new URL(value);
     if (!names.includes(parsed.hostname)) return;
     // ruleid: ssrf-url
     fetch(parsed);

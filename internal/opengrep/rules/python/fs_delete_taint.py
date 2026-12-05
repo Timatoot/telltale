@@ -105,3 +105,23 @@ def use_in_rejected_branch(name):
     if not path.is_relative_to(root):
         # ruleid: fs-delete-taint
         return os.remove(path)
+
+
+WORKSPACE = Path("/workspace")
+
+
+def joined_without_resolve(name):
+    target = WORKSPACE / name
+    # ruleid: fs-delete-taint
+    target.unlink()
+    # ruleid: fs-delete-taint
+    (WORKSPACE / name).rmdir()
+
+
+def realpath_commonpath(name):
+    root = os.path.realpath("workspace")
+    path = os.path.realpath(os.path.join(root, name))
+    if os.path.commonpath([root, path]) != root:
+        raise ValueError()
+    # ok: fs-delete-taint
+    os.remove(path)

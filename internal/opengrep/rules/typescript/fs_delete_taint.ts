@@ -1,7 +1,9 @@
 import * as disk from "node:fs/promises";
+import fs from "node:fs";
 import { rmSync } from "fs";
 import extra from "fs-extra";
 import path from "path";
+import { resolve, sep } from "node:path";
 
 const root = "/workspace";
 const clean = ({ name }) => {
@@ -54,4 +56,36 @@ function shadowedLocal(name: string) {
         // ruleid: fs-delete-taint
         disk.unlink(resolved);
     }
+}
+
+function typedDestructShadow({ path }: { path: any }, name: string) {
+    const resolved = path.resolve(root, name);
+    if (resolved === root || resolved.startsWith(root + path.sep)) {
+        // ruleid: fs-delete-taint
+        disk.unlink(resolved);
+    }
+}
+
+function uninitShadow(name: string) {
+    let path;
+    path = customPath;
+    const resolved = path.resolve(root, name);
+    if (resolved === root || resolved.startsWith(root + path.sep)) {
+        // ruleid: fs-delete-taint
+        disk.unlink(resolved);
+    }
+}
+
+function namedPathConfined(name: string) {
+    const resolved = resolve(root, name);
+    if (resolved === root || resolved.startsWith(root + sep)) {
+        // ok: fs-delete-taint
+        disk.unlink(resolved);
+    }
+}
+
+function promisesAlias(name: string) {
+    const fsp = fs.promises;
+    // ruleid: fs-delete-taint
+    fsp.unlink(name);
 }

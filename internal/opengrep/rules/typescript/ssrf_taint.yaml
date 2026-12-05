@@ -286,6 +286,17 @@ rules:
               regex: ^`https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
           exact: true
         - all:
+            - inside: |
+                const $HOSTS = $LITERALS;
+                ...
+            - not:
+                inside: |
+                  $HOSTS.$CHANGE(...);
+                  ...
+            - not:
+                inside: |
+                  $HOSTS[$I] = ...;
+                  ...
             - all:
                 - any:
                     - pattern: |
@@ -304,25 +315,12 @@ rules:
                         $USE
               where:
                 - focus: $USE
-            - all:
-                - inside: |
-                    const $HOSTS = $LITERALS;
-                    ...
-                - not:
-                    inside: |
-                      $HOSTS.$CHANGE(...);
-                      ...
-                - not:
-                    inside: |
-                      $HOSTS[$I] = ...;
-                      ...
-              where:
-                - metavariable: $LITERALS
-                  regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
             - any:
                 - pattern: $URL
                 - pattern: $PARSED
           where:
+            - metavariable: $LITERALS
+              regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
@@ -592,12 +590,30 @@ rules:
                   as: $SITE
             - all:
                 - any:
-                    - pattern: |
-                        const $OPTS = { host: "$HOST", path: $PATH };
-                        $USE
-                    - pattern: |
-                        const $OPTS = { hostname: "$HOST", path: $PATH };
-                        $USE
+                    - all:
+                        - pattern: |
+                            const $OPTS = { host: "$HOST", path: $PATH };
+                            $USE
+                        - not:
+                            pattern: |
+                              const $OPTS = { ..., hostname: ..., ... };
+                              $USE
+                    - all:
+                        - pattern: |
+                            const $OPTS = { hostname: "$HOST", path: $PATH };
+                            $USE
+                        - not:
+                            pattern: |
+                              const $OPTS = { ..., host: ..., ... };
+                              $USE
+                - not:
+                    pattern: |
+                      const $OPTS = { ..., socketPath: ..., ... };
+                      $USE
+                - not:
+                    pattern: |
+                      const $OPTS = { ..., lookup: ..., ... };
+                      $USE
               where:
                 - metavariable: $HOST
                   regex: ^[a-zA-Z0-9.-]+$

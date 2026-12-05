@@ -262,6 +262,42 @@ rules:
                       if ipaddress.ip_address($ADDR).is_private:
                           raise ...
                       $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      $ADDR = socket.gethostbyname($PARSED.hostname)
+                      if ipaddress.ip_address($ADDR).is_global:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      $ADDR = socket.gethostbyname($PARSED.hostname)
+                      if not ipaddress.ip_address($ADDR).is_global:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      $ADDR = socket.gethostbyname($PARSED.hostname)
+                      if not ipaddress.ip_address($ADDR).is_global:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      $ADDR = socket.gethostbyname($PARSED.hostname)
+                      if not ipaddress.ip_address($ADDR).is_private:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      $ADDR = socket.gethostbyname($PARSED.hostname)
+                      if ipaddress.ip_address($ADDR).is_private:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      $ADDR = socket.gethostbyname($PARSED.hostname)
+                      if ipaddress.ip_address($ADDR).is_private:
+                          raise ...
+                      $USE
               - metavariable-pattern:
                   metavariable: $PARSE
                   pattern-either:

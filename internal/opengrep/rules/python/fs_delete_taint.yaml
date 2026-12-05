@@ -43,7 +43,7 @@ rules:
                   $PATH = pathlib.Path(...)
                   ...
               - pattern-inside: |
-                  $PATH = pathlib.Path(...) / $N
+                  $PATH = $ROOT / $N
                   ...
               - pattern-inside: |
                   $PATH = pathlib.Path(...).resolve()
@@ -52,7 +52,7 @@ rules:
                   $PATH = ($ROOT / $N).resolve()
                   ...
               - pattern: pathlib.Path(...).$M(...)
-              - pattern: (pathlib.Path(...) / $N).$M(...)
+              - pattern: ($ROOT / $N).$M(...)
               - pattern: pathlib.Path(...).resolve().$M(...)
               - pattern: ($ROOT / $N).resolve().$M(...)
           - focus-metavariable: $PATH
@@ -73,7 +73,27 @@ rules:
                           ...
                   - pattern: |
                       $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$ROOT, $PATH]) == $ROOT:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
                       if os.path.commonpath([$PATH, $ROOT]) == str($ROOT):
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$ROOT, $PATH]) == str($ROOT):
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = os.path.realpath($CANDIDATE)
+                      if os.path.commonpath([$PATH, $ROOT]) == $ROOT:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = os.path.realpath($CANDIDATE)
+                      if os.path.commonpath([$ROOT, $PATH]) == $ROOT:
                           $USE
                           ...
                   - pattern: |
@@ -93,7 +113,17 @@ rules:
                       $USE
                   - pattern: |
                       $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$ROOT, $PATH]) != $ROOT:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
                       if os.path.commonpath([$PATH, $ROOT]) != $ROOT:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$ROOT, $PATH]) != $ROOT:
                           return ...
                       $USE
                   - pattern: |
@@ -103,7 +133,37 @@ rules:
                       $USE
                   - pattern: |
                       $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$ROOT, $PATH]) != str($ROOT):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
                       if os.path.commonpath([$PATH, $ROOT]) != str($ROOT):
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$ROOT, $PATH]) != str($ROOT):
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PATH = os.path.realpath($CANDIDATE)
+                      if os.path.commonpath([$PATH, $ROOT]) != $ROOT:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = os.path.realpath($CANDIDATE)
+                      if os.path.commonpath([$ROOT, $PATH]) != $ROOT:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = os.path.realpath($CANDIDATE)
+                      if os.path.commonpath([$PATH, $ROOT]) != $ROOT:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PATH = os.path.realpath($CANDIDATE)
+                      if os.path.commonpath([$ROOT, $PATH]) != $ROOT:
                           return ...
                       $USE
               - pattern-either:
@@ -112,8 +172,16 @@ rules:
                       $PATH = $CANDIDATE.resolve()
                       ...
                   - pattern-inside: |
+                      $ROOT = os.path.realpath("$FIXED")
+                      $PATH = os.path.realpath($CANDIDATE)
+                      ...
+                  - pattern-inside: |
                       $ROOT = "$FIXED"
                       $PATH = $CANDIDATE.resolve()
+                      ...
+                  - pattern-inside: |
+                      $ROOT = "$FIXED"
+                      $PATH = os.path.realpath($CANDIDATE)
                       ...
                   - pattern-inside: |
                       $ROOT = pathlib.Path("$FIXED").resolve()
@@ -123,11 +191,25 @@ rules:
                           $PATH = $CANDIDATE.resolve()
                           ...
                   - pattern-inside: |
+                      $ROOT = os.path.realpath("$FIXED")
+                      ...
+                      def $FUNC(...):
+                          ...
+                          $PATH = os.path.realpath($CANDIDATE)
+                          ...
+                  - pattern-inside: |
                       $ROOT = "$FIXED"
                       ...
                       def $FUNC(...):
                           ...
                           $PATH = $CANDIDATE.resolve()
+                          ...
+                  - pattern-inside: |
+                      $ROOT = "$FIXED"
+                      ...
+                      def $FUNC(...):
+                          ...
+                          $PATH = os.path.realpath($CANDIDATE)
                           ...
               - pattern-not-inside: |
                   def $FUNC(..., $ROOT, ...):
@@ -141,10 +223,18 @@ rules:
                       ...
               - metavariable-regex:
                   metavariable: $FIXED
-                  regex: ^/(?!/|$)(?!\.\.?(?:/|$))(?!.*\/\.\.(?:/|$)).+$
+                  regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
               - metavariable-regex:
                   metavariable: $USE
                   regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
               - focus-metavariable: $USE
+          - pattern-not-inside: |
+              with ...:
+                  ...
+                  $USE_INNER
+          - pattern-not-inside: |
+              async with ...:
+                  ...
+                  $USE_INNER
           - pattern: $PATH
         exact: true

@@ -687,3 +687,56 @@ class TypedFactory {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestV3TaintSinkIndexingAndNestedOperands(t *testing.T) {
+	const file = "server.ts"
+	src := setup + `import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import * as vm from "node:vm";
+
+s.registerTool("ops", {
+  inputSchema: {
+    cmd: z.string(),
+    target: z.string(),
+    path: z.string(),
+    sql: z.string(),
+  },
+}, ({ cmd, target, path, sql }) => {
+  execFile("sh", ["-c", cmd]);
+  new vm.Script(cmd);
+  fs.writeFileSync(path, "");
+  fs.unlinkSync(path);
+  http.get({ hostname: target, path: "/" });
+  db.query("SELECT " + sql);
+});
+`
+	span := func(line, expr string) model.Location { return sourceSpan(t, file, src, line, expr) }
+	paramTrace := span("({ cmd, target, path, sql })", "{ cmd, target, path, sql }")
+	r := scan(t, map[string]string{file: src},
+		opengrep.SinkMatch{RuleID: "cmd-exec", Span: span(`execFile("sh"`, "cmd"), TaintedParameter: "{ cmd, target, path, sql }", TaintTrace: []model.Location{paramTrace}},
+		opengrep.SinkMatch{RuleID: "cmd-eval", Span: span(`new vm.Script`, "cmd"), TaintedParameter: "{ cmd, target, path, sql }", TaintTrace: []model.Location{paramTrace}},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: span(`fs.writeFileSync`, "path"), TaintedParameter: "{ cmd, target, path, sql }", TaintTrace: []model.Location{paramTrace}},
+		opengrep.SinkMatch{RuleID: "fs-delete-taint", Span: span(`fs.unlinkSync`, "path"), TaintedParameter: "{ cmd, target, path, sql }", TaintTrace: []model.Location{paramTrace}},
+		opengrep.SinkMatch{RuleID: "ssrf-url", Span: span(`http.get`, "target"), TaintedParameter: "{ cmd, target, path, sql }", TaintTrace: []model.Location{paramTrace}},
+		opengrep.SinkMatch{RuleID: "sql-query", Span: span(`db.query`, `"SELECT " + sql`), TaintedParameter: "{ cmd, target, path, sql }", TaintTrace: []model.Location{paramTrace}},
+	)
+	clean(t, r)
+	if len(r.Matches) != 6 {
+		t.Fatalf("matches = %+v, want 6", r.Matches)
+	}
+	want := []struct{ rule, param, callee string }{
+		{"cmd-exec", "cmd", "node:child_process.execFile"},
+		{"cmd-eval", "cmd", "node:vm.Script"},
+		{"fs-write-taint", "path", "node:fs.writeFileSync"},
+		{"fs-delete-taint", "path", "node:fs.unlinkSync"},
+		{"ssrf-url", "target", "node:http.get"},
+		{"sql-query", "sql", "db.query"},
+	}
+	for i, w := range want {
+		m := r.Matches[i]
+		if m.RuleID != w.rule || m.TaintedParameter != w.param || m.NormalizedCallee != w.callee {
+			t.Fatalf("match[%d] = %+v, want %+v", i, m, w)
+		}
+	}
+}

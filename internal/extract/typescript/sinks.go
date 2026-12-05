@@ -80,14 +80,22 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 		}
 		call := exactNode(root, m.Span)
 		expr := call
-		if m.RuleID == "fs-read" && call != nil {
-			// The FS rule focuses the entire path argument, which can itself be a call.
-			args := call.Parent()
-			if kind(args) == "arguments" {
-				call = args.Parent()
-			} else {
-				call = nil
+		if m.IsTaintRule() && call != nil {
+			// Taint rules focus an input operand, which can be a call itself
+			// or sit inside an array/object argument. Walk up to the enclosing call.
+			var enclosing *sitter.Node
+			for cur, depth := call.Parent(), 0; cur != nil && depth < maxDepth; cur, depth = cur.Parent(), depth+1 {
+				if kind(cur) == "arguments" {
+					if parent := cur.Parent(); kind(parent) == "call_expression" || kind(parent) == "new_expression" {
+						enclosing = parent
+						break
+					}
+				}
+				if isFunction(cur) {
+					break
+				}
 			}
+			call = enclosing
 			if m.PathValueSpan.Path == f.path {
 				if value := exactNode(root, m.PathValueSpan); value != nil {
 					expr = value
@@ -99,7 +107,7 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 			continue
 		}
 		var trace []*sitter.Node
-		if m.RuleID == "fs-read" && len(m.TaintTrace) > 1 {
+		if m.IsTaintRule() && len(m.TaintTrace) > 1 {
 			for _, loc := range m.TaintTrace[1:] {
 				f.remaining -= 16
 				if f.remaining < 0 {
@@ -177,7 +185,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		m.CallSpan = span
 		m.NormalizedCallee = f.calleeName(fn, env, 0)
 		bound := boundHit{match: m}
-		if m.RuleID == "fs-read" {
+		if m.IsTaintRule() {
 			bound.match.TaintedParameter, bound.dispatchParam = f.taintParameter(hit, owner, env)
 		}
 		event.hits = append(event.hits, bound)
@@ -444,7 +452,7 @@ func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *m
 		}
 		for _, hit := range call.hits {
 			match := hit.match
-			if match.RuleID == "fs-read" {
+			if match.IsTaintRule() {
 				if branch != nil {
 					match.TaintedParameter = hit.dispatchParam
 				}

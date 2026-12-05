@@ -58,3 +58,43 @@ class Compiler {
         return eval(code);
     }
 }
+
+const ALLOWED_CMDS = ["date", "pwd"];
+
+function guardedCommands(cmd: string, other: string, dynamic: string[]) {
+    if (!ALLOWED_CMDS.includes(cmd)) throw new Error();
+    // ok: cmd-exec
+    run(cmd);
+    // ruleid: cmd-exec
+    run(other);
+
+    if (["date", "pwd"].includes(other)) {
+        // ok: cmd-exec
+        run(other);
+    } else {
+        // ruleid: cmd-exec
+        run(other);
+    }
+
+    if (other === "date") {
+        // ok: cmd-exec
+        run(other);
+    }
+
+    if (!dynamic.includes(other)) return;
+    // ruleid: cmd-exec
+    run(other);
+}
+
+function mutableCommands(cmd: string) {
+    const allowed = ["date"];
+    allowed.push(cmd);
+    if (!allowed.includes(cmd)) return;
+    // ruleid: cmd-exec
+    run(cmd);
+}
+
+function numericCommand(id: string) {
+    // ok: cmd-exec
+    run(`echo ${parseInt(id, 10)} ${Number(id)}`);
+}
