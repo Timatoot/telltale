@@ -24,7 +24,20 @@
       "ts:src/tools/upload-attachment.ts:upload_attachment"
     ],
     "unresolved_registrations": 15,
-    "findings": []
+    "findings": [
+      {
+        "rule_id": "TRANSPORT-DNS-REBINDING",
+        "fingerprint": "66ae1d37835e29f1334d82899fc155f129b0b9b7f2ed424a20345bce8be297c3",
+        "disposition": "true_positive",
+        "rationale": "Pinned src/main.ts:36-61 exposes an optional HTTP /mcp route using StreamableHTTPServerTransport with enableJsonResponse only; no Host/Origin checks or enableDnsRebindingProtection are configured. The default stdio branch is separate. This is a suspected static configuration finding for the HTTP branch, not a verified exploit or a finding on stdio."
+      }
+    ],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:ts:src/main.ts:stdio#1",
+      "transport:ts:src/main.ts:streamable_http#1"
+    ]
   },
   "applescript-mcp": {
     "languages": [
@@ -34,16 +47,30 @@
     "files_scanned": 16,
     "tool_ids": [],
     "unresolved_registrations": 1,
-    "findings": []
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:ts:src/framework.ts:stdio#1"
+    ]
   },
   "mcp-fetch": {
     "languages": [
       "typescript"
     ],
     "files_scanned": 4,
-    "tool_ids": [],
-    "unresolved_registrations": 1,
-    "findings": []
+    "tool_ids": [
+      "ts:index.ts:imageFetch"
+    ],
+    "unresolved_registrations": 3,
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [
+      "res:ts:index.ts:?1"
+    ],
+    "transport_ids": [
+      "transport:ts:index.ts:stdio#1"
+    ]
   },
   "mcp-hn": {
     "languages": [
@@ -57,16 +84,45 @@
       "py:src/mcp_hn/server.py:search_stories"
     ],
     "unresolved_registrations": 0,
-    "findings": []
+    "findings": [],
+    "unresolved_descriptions": 2,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:py:src/mcp_hn/server.py:stdio#1"
+    ]
   },
   "mcp-osascript": {
     "languages": [
       "javascript"
     ],
     "files_scanned": 3,
-    "tool_ids": [],
-    "unresolved_registrations": 1,
-    "findings": []
+    "tool_ids": [
+      "js:server/index.js:app_menu",
+      "js:server/index.js:app_visibility",
+      "js:server/index.js:check_permissions",
+      "js:server/index.js:file_open",
+      "js:server/index.js:get_browser_tabs",
+      "js:server/index.js:get_clipboard",
+      "js:server/index.js:get_displays",
+      "js:server/index.js:get_frontmost_app",
+      "js:server/index.js:manage_windows",
+      "js:server/index.js:open_app",
+      "js:server/index.js:open_url",
+      "js:server/index.js:press_key",
+      "js:server/index.js:run_osascript",
+      "js:server/index.js:run_shortcut",
+      "js:server/index.js:screenshot",
+      "js:server/index.js:send_notification",
+      "js:server/index.js:set_clipboard",
+      "js:server/index.js:type_text"
+    ],
+    "unresolved_registrations": 18,
+    "findings": [],
+    "unresolved_descriptions": 2,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:js:server/index.js:stdio#1"
+    ]
   },
   "mcp-server-calculator": {
     "languages": [
@@ -77,7 +133,12 @@
       "py:src/mcp_server_calculator/calculator.py:calculate"
     ],
     "unresolved_registrations": 0,
-    "findings": []
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:py:src/mcp_server_calculator/calculator.py:stdio#1"
+    ]
   },
   "mcp-server-motherduck": {
     "languages": [
@@ -92,7 +153,10 @@
       "py:src/mcp_server_motherduck/server.py:switch_database_connection"
     ],
     "unresolved_registrations": 0,
-    "findings": []
+    "findings": [],
+    "unresolved_descriptions": 15,
+    "resource_ids": [],
+    "transport_ids": []
   },
   "mcp-server-qdrant": {
     "languages": [
@@ -104,7 +168,10 @@
       "py:src/mcp_server_qdrant/mcp_server.py:qdrant-store"
     ],
     "unresolved_registrations": 2,
-    "findings": []
+    "findings": [],
+    "unresolved_descriptions": 2,
+    "resource_ids": [],
+    "transport_ids": []
   },
   "mcp-youtube": {
     "languages": [
@@ -115,7 +182,12 @@
       "py:src/mcp_youtube/mcp_youtube.py:get_transcript"
     ],
     "unresolved_registrations": 0,
-    "findings": []
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:py:src/mcp_youtube/mcp_youtube.py:stdio#1"
+    ]
   },
   "screenshotone-mcp": {
     "languages": [
@@ -130,7 +202,12 @@
       "ts:src/index.ts:render-website-screenshot",
       "ts:src/index.ts:render-website-screenshot-as-file"
     ],
-    "unresolved_registrations": 4,
-    "findings": []
+    "unresolved_registrations": 0,
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:ts:src/index.ts:stdio#1"
+    ]
   }
 }

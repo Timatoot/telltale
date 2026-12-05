@@ -65,6 +65,8 @@ func TestStaticE2E(t *testing.T) {
 		return auditWithEnv(t, repo, wantExit, nil, flags...)
 	}
 
+	t.Run("v3", func(t *testing.T) { testV3StaticE2E(t, audit) })
+
 	poison := map[string]model.StaticStatus{
 		"POISON-INVISIBLE-UNICODE": model.Proven, "POISON-PROMPT-OVERRIDE": model.Suspected,
 		"POISON-HIDDEN-EXFIL": model.Suspected, "POISON-CROSS-TOOL-MISLEAD": model.Suspected,

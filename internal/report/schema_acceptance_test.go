@@ -31,6 +31,7 @@ func TestSARIFSchema(t *testing.T) {
 	if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != digest {
 		t.Fatalf("official schema digest changed: %s", got)
 	}
+	validateV3FixtureSARIF(t, schema)
 	r, snapshot := reporterFixture()
 	// The astral character before the call distinguishes code points from UTF-16
 	// units. The accented identifier inside the call also exercises its exclusive end.
@@ -98,5 +99,37 @@ func TestSARIFSchema(t *testing.T) {
 	var failure *exec.ExitError
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 || !bytes.Contains(out, []byte("invalid-level")) {
 		t.Fatalf("validator did not diagnose invalid result level: %v\n%s", err, out)
+	}
+}
+
+// Exercise the real CLI and engine, including resource and transport surfaces,
+// against the same vendored offline schema used above.
+func validateV3FixtureSARIF(t *testing.T, schema string) {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "telltale")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/telltale") //nolint:gosec // Private test executable.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	fixtures, err := filepath.Glob("../../testdata/fixtures/v3_*")
+	if err != nil || len(fixtures) != 13 {
+		t.Fatalf("v3 fixtures: %v, %v", fixtures, err)
+	}
+	for _, fixture := range fixtures {
+		t.Run(filepath.Base(fixture), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "report.sarif")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "audit", fixture, "--sarif", file) //nolint:gosec // Fixed CLI and local fixture paths.
+			out, err := cmd.CombinedOutput()
+			var failure *exec.ExitError
+			if err != nil && (!errors.As(err, &failure) || failure.ExitCode() != 1) {
+				t.Fatalf("audit: %v\n%s", err, out)
+			}
+			validate := exec.CommandContext(ctx, "check-jsonschema", "--schemafile", schema, file) //nolint:gosec // Offline vendored schema and private artifact.
+			if out, err := validate.CombinedOutput(); err != nil {
+				t.Fatalf("SARIF: %v\n%s", err, out)
+			}
+		})
 	}
 }

@@ -137,3 +137,36 @@ async function emptyBlockList(value: string) {
     // ruleid: ssrf-url
     return http.get({ hostname: address });
 }
+
+function singleHost(value: string, other: string) {
+    const parsed = new URL(value);
+    if (parsed.hostname !== "127.0.0.1") throw new Error();
+    // ok: ssrf-url
+    fetch(value);
+    // ruleid: ssrf-url
+    fetch(other);
+}
+function singleHostBranch(value: string, override: boolean) {
+    const parsed = new URL(value);
+    if (parsed.hostname === "127.0.0.1") {
+        // ok: ssrf-url
+        fetch(parsed);
+    }
+    if (parsed.hostname === "127.0.0.1" || override) {
+        // ruleid: ssrf-url
+        fetch(value);
+    }
+}
+function singleHostRebound(value: string, other: string) {
+    const parsed = new URL(value);
+    if (parsed.hostname !== "127.0.0.1") throw new Error();
+    value = other;
+    // ruleid: ssrf-url
+    fetch(value);
+}
+function singleHostShadowedURL(URL: any, value: string) {
+    const parsed = new URL(value);
+    if (parsed.hostname !== "127.0.0.1") throw new Error();
+    // ruleid: ssrf-url
+    fetch(value);
+}

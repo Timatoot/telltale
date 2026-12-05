@@ -309,3 +309,54 @@ rules:
               - focus-metavariable: $USE
           - pattern: $URL
         exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $PARSE($URL).hostname == "$HOST":
+                          $USE
+                          ...
+                  - pattern: |
+                      if $PARSE($URL).hostname != "$HOST":
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $PARSE($URL).hostname != "$HOST":
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname == "$HOST":
+                          $USE
+                          ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname != "$HOST":
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname != "$HOST":
+                          return ...
+                      $USE
+              - metavariable-pattern:
+                  metavariable: $PARSE
+                  pattern-either:
+                    - pattern: urllib.parse.urlparse
+                    - pattern: urllib.parse.urlsplit
+              - metavariable-regex:
+                  metavariable: $HOST
+                  regex: ^[a-zA-Z0-9.:-]+$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true
+      - patterns:
+          - pattern: f"{$BASE}...{$VALUE}..."
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true

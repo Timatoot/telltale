@@ -496,14 +496,16 @@ flowchart TD
   - `[MODIFY]` `internal/report/schema_acceptance_test.go`
   - `[MODIFY]` `docs/architecture/test-matrix.md`
 - **Tasks:**
-  1. [ ] Author positive (vulnerable, modeled on real MCP CVE patterns) and negative (benign control) Python + TS/JS fixtures for every Stage 1 family (`CMD-*`, `FS-WRITE`/`DELETE`, `SSRF-*`, `SQL-*`, `resources/read`, `TRANSPORT-*`, and multi-file call-chain + `tsconfig.json` `@/` alias). Document them in `testdata/fixtures/README.md`.
-  2. [ ] **[V3S1-RISK-01, V3S1-RISK-06 & V3S1-RISK-07 Test]** Extend `TestStaticE2E` and `TestSARIFSchema` (`staticacceptance`) to run the built `bin/telltale` and `bin/telltale-sweep` binaries across all v3 fixtures and verify:
+  1. [x] Author positive (vulnerable, modeled on real MCP CVE patterns) and negative (benign control) Python + TS/JS fixtures for every Stage 1 family (`CMD-*`, `FS-WRITE`/`DELETE`, `SSRF-*`, `SQL-*`, `resources/read`, `TRANSPORT-*`, and multi-file call-chain + `tsconfig.json` `@/` alias). Document them in `testdata/fixtures/README.md`.
+  2. [x] **[V3S1-RISK-01, V3S1-RISK-06 & V3S1-RISK-07 Test]** Extend `TestStaticE2E` and `TestSARIFSchema` (`staticacceptance`) to run the built `bin/telltale` and `bin/telltale-sweep` binaries across all v3 fixtures and verify:
      - Exact expected findings on every vulnerable fixture; zero findings and exit `0` on every benign control.
      - Multi-file call-chain evidence (`call-chain`) and `@/` alias resolution in both default and `--interfile` modes without duplicate findings.
      - Byte-identical Canonical JSON `1.2` across two checkout paths, offline SARIF `2.1.0` validation, and `bin/telltale-sweep` ranked triage output.
-  3. [ ] **[V3S1-RISK-10 Test]** Re-run `TestHeldOutCorpus` across all 10 pinned real-world repos in `testdata/corpus/`, inspect every newly discovered tool and any newly surfaced finding against the pinned upstream source, update `testdata/corpus/expectations.json` and `testdata/corpus/MANIFEST.md` recording the Stage 1 extraction uplift (especially `mcp-fetch`, `mcp-osascript`, `airtable-mcp-server`, `screenshotone-mcp`, `mcp-server-qdrant`), and confirm **zero `proven` false positives**.
-  4. [ ] Update [docs/architecture/test-matrix.md](architecture/test-matrix.md) replacing all Stage 1 `*Planned*` markers with implemented test names and record the Stage 1 Hunting Checkpoint gate results below.
+  3. [x] **[V3S1-RISK-10 Test]** Re-run `TestHeldOutCorpus` across all 10 pinned real-world repos in `testdata/corpus/`, inspect every newly discovered tool and any newly surfaced finding against the pinned upstream source, update `testdata/corpus/expectations.json` and `testdata/corpus/MANIFEST.md` recording the Stage 1 extraction uplift (especially `mcp-fetch`, `mcp-osascript`, `airtable-mcp-server`, `screenshotone-mcp`, `mcp-server-qdrant`), and confirm **zero `proven` false positives**.
+  4. [x] Update [docs/architecture/test-matrix.md](architecture/test-matrix.md) replacing all Stage 1 `*Planned*` markers with implemented test names and record the Stage 1 Hunting Checkpoint gate results below.
   5. [ ] Run the complete Stage 1 Checkpoint Verification Gate with zero warnings or failures.
+     - [x] Execute every gate command successfully (exit `0`), including all four acceptance wrappers; no test failures or lint issues.
+     - [ ] Literal zero-warning condition: Opengrep 2.0.0 emits `interfile mode not enabled: 14 interfile rules run per file only` for the prescribed default `opengrep test` command. The additional `opengrep test --enable-interfile ./internal/opengrep/rules` passes 24/24 without warnings. Default-mode testing remains intact and the advisory has not been suppressed.
 - **CLI Verification (Full Stage 1 Hunting Checkpoint Gate):**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale \
@@ -516,6 +518,30 @@ flowchart TD
     && bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E \
     && bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus
   ```
+
+
+### Slice 12 verification record — 2026-12-05
+
+The complete command chain above exited `0` with Opengrep 2.0.0. Writable Go/module/lint caches were selected under `/home/tymur/.cache/codex-dev` because the default caches are read-only in this workspace sandbox; no repository configuration or dependencies changed.
+
+| Exact command | Observed result |
+| --- | --- |
+| `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale` | Exit 0 |
+| `CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep` | Exit 0 |
+| `go test -race -count=1 ./...` | Exit 0; all tested packages pass |
+| `golangci-lint fmt ./... && golangci-lint run ./...` | Exit 0; 0 issues |
+| `opengrep validate ./internal/opengrep/rules` | Exit 0; 24 valid rules, 0 fatal/skippable errors |
+| `opengrep test ./internal/opengrep/rules` | Exit 0; 24/24 pass; default-mode advisory described above |
+| `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration` | Exit 0; named test and all subtests pass |
+| `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema` | Exit 0; all 13 v3 fixture reports validate offline, plus existing schema and invalid-level checks |
+| `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E` | Exit 0; existing and v3 suites pass, including both helper modes and sweep worker counts |
+| `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` | Exit 0; all 10 pinned repositories pass; 121 files, 53 tools, one reviewed suspected finding, zero proven false positives |
+| `opengrep test --enable-interfile ./internal/opengrep/rules` | Exit 0; 24/24 pass without warnings |
+| `golangci-lint run --build-tags staticacceptance ./cmd/telltale/... ./internal/report/...` | Exit 0; 0 issues in tagged acceptance code |
+
+The user explicitly authorized narrow detector corrections discovered by Slice 12 validation. Those changes cover fixed-authority Python f-strings, literal single-host SSRF guards (including shadow/rebind controls), brace-free TypeScript deletes, and confined resource `contents` reads. Existing assertions were retained; corpus expectations were updated only after source review. New acceptance helpers live in `cmd/telltale/v3_static_e2e_test.go` and are invoked by `TestStaticE2E`.
+
+Remaining corpus limitations are recorded in [MANIFEST.md](../testdata/corpus/MANIFEST.md#v3-stage-1--slice-12-re-baseline): imported Airtable schemas, Qdrant runtime-generated wrappers, dynamic low-level dispatch/listings, and opaque schema conversion. These remain explicit coverage gaps under the existing static bounds. Task 5 remains unchecked solely for its literal zero-warning requirement; implementation and correctness verification are complete.
 
 ---
 

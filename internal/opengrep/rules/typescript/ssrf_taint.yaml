@@ -627,3 +627,53 @@ rules:
               regex: ^(?:get|request)$
             - focus: $OPTS
           exact: true
+        - all:
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., URL, ...) { ... }
+                    - pattern: function (..., URL, ...) { ... }
+                    - pattern: (..., URL, ...) => ...
+                    - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        const URL = ...;
+                        ...
+                    - pattern: |
+                        let URL = ...;
+                        ...
+                    - pattern: |
+                        var URL = ...;
+                        ...
+                    - pattern: |
+                        URL = ...;
+                        ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($PARSED.hostname === "$HOST") {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($PARSED.hostname !== "$HOST") { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($PARSED.hostname !== "$HOST") { throw $ERR; }
+                        $USE
+              where:
+                - focus: $USE
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $HOST
+              regex: ^[a-zA-Z0-9.:-]+$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true

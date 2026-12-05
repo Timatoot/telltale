@@ -281,3 +281,18 @@ function traversalRootLiteral(args: { path: string }) {
     // ruleid: fs-read
     return fs.readFileSync(resolved);
 }
+
+function resourceContents(name: string) {
+    const resolved = path.resolve(root, name);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ok: fs-read
+    return { contents: [{ uri: "file://fixture", text: fs.readFileSync(resolved, "utf8") }] };
+}
+function resourceWrongOperand(name: string, other: string) {
+    const resolved = path.resolve(root, name);
+    const rel = path.relative(root, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ruleid: fs-read
+    return { contents: [{ uri: "file://fixture", text: fs.readFileSync(other, "utf8") }] };
+}

@@ -27,13 +27,13 @@ The TS/JS directories preserve the regular-file contents of the GitHub source ar
 | `mcp-fetch` | `074f33582c499f8987bf7271e4a4c861f3c13d621d7d5ddf9d4e933cf52c9fdb` |
 | `mcp-osascript` | `2d202cab56e85c305c770efe351444e1e908a986ca9cc86b91ee9a4dbf852c38` |
 
-## Baseline and review
+## Historical v2 baseline and review
 
 The Slice 11 static audits with Opengrep 2.0.0 scanned all 64 Python files and reported zero findings, preserving the existing Python expectations. The extractor discovered 13 tools across all five projects. Qdrant subclasses `FastMCP` and registers `qdrant-find` and `qdrant-store` imperatively via `self.tool(...)` in `QdrantMCPServer.setup_tools`, producing 2 `unresolved_handler` registration gaps and 2 unresolved descriptions. MotherDuck has unresolved annotation values and cross-file helper calls. Hacker News records cross-file helper calls into `src.mcp_hn.hn` and two unresolved parameter descriptions.
 
 Each entry in `expectations.json` records the exact sorted canonical `languages`, the exact scanned file count, the exact tool IDs in report order, the expected `unresolved_registrations` count, and the reviewed findings. An empty array records an audit with zero findings. For each new finding, inspect the pinned source and record its `rule_id`, `fingerprint`, `disposition` (`true_positive` or `false_positive`), and a `rationale` explaining the source evidence for that decision.
 
-## TS/JS baseline and coverage limitations
+## Historical v2 TS/JS baseline and coverage limitations
 
 The five approved TS/JS pins add 57 scanned files and 21 discovered tools. All ten corpus repositories together scan 121 files, discover 34 tools, and report zero findings (explicit empty triage arrays), including zero `proven` false positives. There are no parse errors or skipped files. These are static audit results only; no remote services or real applications are contacted.
 
@@ -48,3 +48,24 @@ The five approved TS/JS pins add 57 scanned files and 21 discovered tools. All t
 The shortlist spans SDK `McpServer`, low-level `Server`, Zod, and split-file registration/implementation patterns; it does not exercise `fastmcp`. All five TS/JS pins report incomplete coverage where dynamic listings or spread/constant schemas prevent full static extraction, so zero findings never claim unrecognized tools are safe. Upstream snapshots must not be rewritten to make their patterns recognizable.
 
 `TestHeldOutCorpus` requires at least five audited Python repositories and five audited TS/JS repositories, exact language arrays and file counts, the exact sorted tool IDs and registration-gap counts, and a one-to-one match between findings and reviewed rule/fingerprint pairs. A missing repository, missing review, stale review, or `proven` false positive fails acceptance. `TestValidateCorpusFindings` supplies synthetic positive and negative checks for the triage validator even when this corpus produces no findings.
+
+## v3 Stage 1 / Slice 12 re-baseline
+
+The same ten pins, licenses, and source bytes were reviewed offline with Opengrep 2.0.0. No upstream code or tests were executed, and no services were contacted. The scan still covers 121 files and preserves every previously discovered tool ID. Inventory increases from 34 to **53 tools** (+19), with one explicitly unresolved resource and nine transport declarations (including stdio). Five repositories have complete static registration coverage. There is **one suspected medium transport finding and zero proven false positives**; all other repositories have zero findings after the Slice 12 fixed-authority SSRF correction.
+
+| Repository | Tools before → Stage 1 | Registration gaps before → Stage 1 | Reviewed uplift / remaining boundary |
+| --- | ---: | ---: | --- |
+| `mcp-fetch` | 0 → 1 | 1 → 3 | `index.ts:1102–1152` returns the local `tools` array; `imageFetch` is now inventoried. `zodToJsonSchema(FetchArgsSchema)` stays opaque; negative early-exit dispatch at 1161 and a runtime image-resource map at 1418 remain unresolved. More specific gaps replace the old opaque listing. |
+| `mcp-osascript` | 0 → 18 | 1 → 18 | All 18 names/schemas in `server/index.js:159–360` were reviewed against the `TOOLS` array and its listing at 1335. The computed `HANDLERS[name](args)` dispatch at 1347 remains unresolved for each tool. Concatenated descriptions for `run_osascript` and `check_permissions` remain unresolved. Inventory uplift is not a claim of handler coverage. |
+| `screenshotone-mcp` | 5 → 5 | 4 → 0 | Same-file constant Zod schemas and the two constant descriptions now resolve; all five previous tool IDs survive. Imported helpers remain documented in analysis limits. |
+| `airtable-mcp-server` | 16 → 16 | 15 → 15 | The spreads come from imported `src/tools/schemas.ts` objects, not same-file constants. The bounded Stage 1 contract explicitly leaves imported spreads unresolved. Optional HTTP transport extraction adds the reviewed finding below. |
+| `mcp-server-qdrant` | 2 → 2 | 2 → 2 | `setup_tools` conditionally replaces `find_foo`/`store_foo` through `wrap_filters` and `make_partial_function` before `self.tool(...)` at 252/260; these are runtime-generated closures, not direct bound handlers. Config-derived descriptions also remain unresolved. |
+| `applescript-mcp` | 0 → 0 | 1 → 1 | Dynamic `categories.flatMap(...)` listing remains intentionally opaque. |
+| `mcp-hn` | 4 → 4 | 0 → 0 | Helper chains now retain eight unannotated network sinks for reconnaissance; one helper-call limit remains. Four initial suspected SSRF results were rejected after reviewing `hn.py:154–255`: every URL begins with the constant API authority, and inputs affect only paths/query strings. Synthetic constant-f-string regression tests now prevent those false positives. |
+| `mcp-server-calculator` | 1 → 1 | 0 → 0 | Inventory preserved; no findings. |
+| `mcp-server-motherduck` | 5 → 5 | 0 → 0 | Inventory preserved; unresolved annotation/parameter metadata and helper limits remain visible. |
+| `mcp-youtube` | 1 → 1 | 0 → 0 | Inventory preserved; no findings. |
+
+The sole retained finding is `TRANSPORT-DNS-REBINDING` on Airtable's optional HTTP branch in `src/main.ts:36–61`: its `/mcp` handler constructs `StreamableHTTPServerTransport` with only `enableJsonResponse`, with no configured Host/Origin guard. The normal stdio branch is separate. The reviewed `true_positive` disposition describes missing static configuration; it does not assert dynamic exploit confirmation or default HTTP exposure.
+
+`expectations.json` now also pins resource IDs, transport IDs, and unresolved-description counts. `TestHeldOutCorpus` checks these alongside every existing language/file/tool/gap and one-to-one finding-review assertion. Unchanged Airtable/Qdrant gaps reflect the pinned patterns and the documented static bounds; this re-baseline does not extend extraction to imported metadata or runtime-generated wrappers.

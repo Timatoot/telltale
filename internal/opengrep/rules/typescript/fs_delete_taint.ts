@@ -89,3 +89,16 @@ function promisesAlias(name: string) {
     // ruleid: fs-delete-taint
     fsp.unlink(name);
 }
+
+function braceFree(name: string, other: string) {
+    const resolved = path.resolve(root, name);
+    // ok: fs-delete-taint
+    if (resolved === root || resolved.startsWith(root + path.sep)) disk.unlink(resolved);
+    // ruleid: fs-delete-taint
+    disk.unlink(resolved);
+}
+function braceFreeWrongOperand(name: string, other: string) {
+    const resolved = path.resolve(root, name);
+    // ruleid: fs-delete-taint
+    if (resolved === root || resolved.startsWith(root + path.sep)) disk.unlink(other);
+}

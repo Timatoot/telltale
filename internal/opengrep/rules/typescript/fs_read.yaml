@@ -635,6 +635,8 @@ rules:
                 - pattern: 'return { ..., $KEY: await $READER($CHECKED, ...), ... };'
                 - pattern: 'return { ..., content: [ { ..., text: $READER($CHECKED, ...), ... } ], ... };'
                 - pattern: 'return { ..., content: [ { ..., text: await $READER($CHECKED, ...), ... } ], ... };'
+                - pattern: 'return { ..., contents: [ { ..., text: $READER($CHECKED, ...), ... } ], ... };'
+                - pattern: 'return { ..., contents: [ { ..., text: await $READER($CHECKED, ...), ... } ], ... };'
                 - pattern: const $DATA = $READER($CHECKED, ...);
                 - pattern: const $DATA = await $READER($CHECKED, ...);
               as: $STMT
@@ -880,6 +882,8 @@ rules:
                 - pattern: 'return { ..., $KEY: await $READER($CHECKED, ...), ... };'
                 - pattern: 'return { ..., content: [ { ..., text: $READER($CHECKED, ...), ... } ], ... };'
                 - pattern: 'return { ..., content: [ { ..., text: await $READER($CHECKED, ...), ... } ], ... };'
+                - pattern: 'return { ..., contents: [ { ..., text: $READER($CHECKED, ...), ... } ], ... };'
+                - pattern: 'return { ..., contents: [ { ..., text: await $READER($CHECKED, ...), ... } ], ... };'
                 - pattern: const $DATA = $READER($CHECKED, ...);
                 - pattern: const $DATA = await $READER($CHECKED, ...);
               as: $STMT

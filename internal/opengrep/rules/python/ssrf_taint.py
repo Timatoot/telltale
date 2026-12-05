@@ -109,3 +109,63 @@ def two_line_dns_guard(url, other):
     requests.get(url)
     # ruleid: ssrf-url
     requests.get(other)
+
+
+def single_host(url, other):
+    if urlparse(url).hostname != "127.0.0.1":
+        raise ValueError()
+    # ok: ssrf-url
+    requests.get(url)
+    # ruleid: ssrf-url
+    requests.get(other)
+
+
+def single_host_branch(url, override):
+    parsed = urlparse(url)
+    if parsed.hostname == "127.0.0.1":
+        # ok: ssrf-url
+        requests.get(url)
+    if parsed.hostname == "127.0.0.1" or override:
+        # ruleid: ssrf-url
+        requests.get(url)
+
+
+def single_host_rebound(url, other):
+    if urlparse(url).hostname != "127.0.0.1":
+        raise ValueError()
+    url = other
+    # ruleid: ssrf-url
+    requests.get(url)
+
+
+BASE_API = "http://127.0.0.1/api/v1"
+
+
+def constant_fstring(value):
+    # ok: ssrf-url
+    requests.get(f"{BASE_API}/search?q={value}")
+    # ruleid: ssrf-url
+    requests.get(f"http://{value}/search")
+
+
+def shadowed_base(BASE_API, value):
+    # ruleid: ssrf-url
+    requests.get(f"{BASE_API}/search?q={value}")
+
+
+def constant_fstring_many(value, count):
+    # ok: ssrf-url
+    requests.get(f"{BASE_API}/search?q={value}&count={count}")
+
+
+def incomplete_constant_authority(value):
+    base = "http://127.0.0.1"
+    # ruleid: ssrf-url
+    requests.get(f"{base}{value}")
+
+
+def rebound_constant_base(value, host):
+    base = BASE_API
+    base = host
+    # ruleid: ssrf-url
+    requests.get(f"{base}/search?q={value}")

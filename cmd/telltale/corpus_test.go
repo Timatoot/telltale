@@ -24,6 +24,9 @@ func TestHeldOutCorpus(t *testing.T) {
 		ToolIDs                 []string          `json:"tool_ids"`
 		UnresolvedRegistrations int               `json:"unresolved_registrations"`
 		Findings                []reviewedFinding `json:"findings"`
+		ResourceIDs             []string          `json:"resource_ids"`
+		TransportIDs            []string          `json:"transport_ids"`
+		UnresolvedDescriptions  int               `json:"unresolved_descriptions"`
 	}
 	if err := json.Unmarshal(readStaticFile(t, corpus, "expectations.json"), &expectations); err != nil {
 		t.Fatal(err)
@@ -68,6 +71,9 @@ func TestHeldOutCorpus(t *testing.T) {
 			if err := json.Unmarshal(readStaticFile(t, dir, "report.json"), &report); err != nil {
 				t.Fatal(err)
 			}
+			if report.SchemaVersion != "1.2" {
+				t.Fatalf("schema: %q", report.SchemaVersion)
+			}
 			if code != report.Summary.AnalysisExitCode {
 				t.Fatalf("exit code %d != report analysis_exit_code %d", code, report.Summary.AnalysisExitCode)
 			}
@@ -107,6 +113,19 @@ func TestHeldOutCorpus(t *testing.T) {
 					len(report.Inventory), report.Coverage.ToolsDiscovered,
 					len(report.Coverage.UnresolvedRegistrations), want.UnresolvedRegistrations,
 					report.Summary.CoverageComplete, report.Coverage.ParseErrors, report.Coverage.FilesSkipped)
+			}
+			var resources, transports []string
+			for _, resource := range report.Resources {
+				resources = append(resources, resource.ResourceID)
+			}
+			for _, transport := range report.Transports {
+				transports = append(transports, transport.TransportID)
+			}
+			if want.ResourceIDs == nil || want.TransportIDs == nil ||
+				!slices.Equal(resources, want.ResourceIDs) || !slices.Equal(transports, want.TransportIDs) ||
+				report.Coverage.ResourcesDiscovered != len(resources) || report.Coverage.TransportsDiscovered != len(transports) ||
+				len(report.Coverage.UnresolvedDescriptions) != want.UnresolvedDescriptions {
+				t.Fatalf("surface/description regression: resources=%v transports=%v unresolved_descriptions=%d", resources, transports, len(report.Coverage.UnresolvedDescriptions))
 			}
 			for _, msg := range validateCorpusFindings(want.Findings, report.Findings) {
 				t.Error(msg)

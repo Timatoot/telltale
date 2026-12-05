@@ -20,6 +20,25 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `rules` | Handler source shared by the hermetic rule-engine tests. |
 | `v3_transport_vuln` / `v3_transport_benign` | Static HTTP/SSE transport fixtures (`server.py` and `src/index.ts`): positive fixture emits `TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-DNS-REBINDING`, and `TRANSPORT-WILDCARD-CORS`; benign fixture passes with auth, Host/Origin protection, and non-wildcard CORS. |
 
+### v3 Stage 1 fixture pairs
+
+These synthetic fixtures model shell/code injection, workspace prefix-confusion, arbitrary URL fetching, SQL concatenation, and resource traversal patterns. They are source-only scanner inputs: no fixture dependencies are installed and no target code, subprocess, network request, or database operation is executed. Network literals use loopback. They model vulnerability primitives rather than claiming to reproduce a particular published CVE.
+
+Each new family pair contains `server.py`, `src/index.ts`, and an equivalent JavaScript `server.js`. Expected counts below cover the whole polyglot directory. Existing transport fixtures contain Python and TypeScript only.
+
+| Directory pair | Vulnerable findings | Benign control |
+| --- | --- | --- |
+| `v3_cmd_vuln` / `v3_cmd_benign` | 6: `CMD-INJECTION` and `CMD-CODE-EVAL` in each language | Shell-free argv execution and JSON parsing; zero findings, three unannotated execution sinks retained for sweep ranking. |
+| `v3_fs_mut_vuln` / `v3_fs_mut_benign` | 6: `FS-PATH-TRAVERSAL-WRITE` and `FS-PATH-TRAVERSAL-DELETE` in each language | Component-aware path confinement; raw prefix checks remain vulnerable. |
+| `v3_ssrf_vuln` / `v3_ssrf_benign` | 3: `SSRF-UNRESTRICTED-URL` | Explicit single-host checks and fixed-authority path concatenation. |
+| `v3_sql_vuln` / `v3_sql_benign` | 3: `SQL-INJECTION` | SQLite parameter binding (Python execute parameters and Node prepared statements). |
+| `v3_resources_vuln` / `v3_resources_benign` | 3: `FS-PATH-TRAVERSAL` attributed to resource IDs | Confined Python readers and TS/JS resource `contents` responses; simple and reserved URI-template expansion. |
+| `v3_transport_vuln` / `v3_transport_benign` | 4: Python wildcard bind + CORS; TypeScript local DNS-rebinding + CORS | Authenticated wildcard listeners with Host protection/non-wildcard CORS; zero findings. |
+
+`v3_callchain_alias` has two tainted delegating tools (Python imported helper and TypeScript `@/core/exec` alias) and two constant-argument controls. Exactly two `CMD-INJECTION` findings retain helper locations and `call-chain` evidence in both default and `--interfile` scans. Its four source files are scanned; `tsconfig.json` is metadata only.
+
+`TestStaticE2E/v3` checks exact rule/surface pairs, benign exit `0`, strict coverage, byte-identical Canonical JSON across checkout roots, and interfile deduplication. Its `sweep` subtest scans all 13 directories with worker counts 1 and 4, checks identical ranked summaries, unannotated-sink reconnaissance, and per-repository reports. `TestSARIFSchema` validates CLI-generated SARIF for all 13 directories against the vendored schema offline.
+
 Rule-specific positive and negative line annotations live beside their [Opengrep rules](../../internal/opengrep/rules/). The ten offline, pinned repositories have a separate [corpus manifest](../corpus/MANIFEST.md).
 
 ## Container integration
