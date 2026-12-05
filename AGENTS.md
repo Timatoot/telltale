@@ -1,7 +1,7 @@
 # telltale — Agent Operating Map
 
 ## Purpose & Architecture
-- **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python, TypeScript, and JavaScript MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`stdio` only) to emit terminal, Canonical JSON (`1.2`), SARIF `2.1.0`, and standalone HTML reports. **v2** + **v3 Stage 1 Slices 1–10** (Schema `1.2`, bounded `tsconfig.json` ingestion, TS/JS `const`/Zod/bound-method/alias extraction, Python bound methods/constants & cross-language MCP resource extraction, static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in Opengrep interfile analysis with fallback attribution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule evaluation with resource report wiring) are implemented; remaining **v3** work spans Stage 1 Slices 11–12 (`cmd/telltale-sweep`, corpus uplift) and Stage 2 (Dynamic Verification + Expanded Corpus).
+- **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python, TypeScript, and JavaScript MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`stdio` only) to emit terminal, Canonical JSON (`1.2`), SARIF `2.1.0`, and standalone HTML reports. **v2** + **v3 Stage 1 Slices 1–10** (Schema `1.2`, bounded `tsconfig.json` ingestion, TS/JS `const`/Zod/bound-method/alias extraction, Python bound methods/constants & cross-language MCP resource extraction, static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in Opengrep interfile analysis with fallback attribution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule evaluation with resource report wiring) are implemented; Slice 11 adds the shared static pipeline and offline batch CLI with unannotated-sink ranking. Remaining **v3** work spans Slice 12 corpus uplift and Stage 2 (Dynamic Verification + Expanded Corpus).
 - **Core boundary:** Static packages (`internal/ingest`, `internal/extract`, `internal/opengrep`, `internal/rules`) and `cmd/telltale-sweep` must treat target repositories as untrusted bytes with zero target code execution; all slice sorting, fingerprinting, and report generation must remain deterministic.
 - **Authoritative docs (read on demand, not upfront):**
   - `docs/SPEC.md` — v3 target scope/non-goals, all 18 finding IDs (9 frozen v1/v2 + 9 additive v3) with severities and CWE mappings (§3), exit codes (`0`/`1`/`2`/`3`), and Stage 1 / Stage 2 acceptance criteria
@@ -14,6 +14,7 @@
 
 ## Exact Commands (Use These, Never Guess)
 - **Build (CGo required):** `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale`
+- **Build the offline sweep CLI:** `CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
 - **Fast unit tests (hermetic, race-enabled):** `go test -race -count=1 ./...`
 - **Single test:** `go test -race -count=1 -v -run <TestName> ./<pkg>`
 - **Lint & format (zero warnings):** `golangci-lint fmt ./... && golangci-lint run ./...`

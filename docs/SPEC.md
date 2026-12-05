@@ -1,6 +1,6 @@
 # telltale — v3 Product Specification
 
-> **Implementation status:** Stage 1 Slices 1–10 implement Canonical JSON `1.2`, bounded read-only `tsconfig.json` alias ingestion, TS/JS `const`/Zod/bound-method/alias extraction, Python bound methods/constants & cross-language MCP resource extraction, static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in `--interfile` analysis with Python and TypeScript cross-file preflight and fallback attribution, embedded Python & TS/JS v3 taint rules (`cmd-exec`, `cmd-eval`, `fs-write-taint`, `fs-delete-taint`, `ssrf-url`, `sql-query`), Go-side bounded call-chain propagation, and full 18-rule static evaluation with resource report wiring. `cmd/telltale-sweep` and the v3 corpus uplift gate arrive in Slices 11–12. **v3** is the active target specification, delivered in two stages:
+> **Implementation status:** Stage 1 Slices 1–10 implement Canonical JSON `1.2`, bounded read-only `tsconfig.json` alias ingestion, TS/JS `const`/Zod/bound-method/alias extraction, Python bound methods/constants & cross-language MCP resource extraction, static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in `--interfile` analysis with Python and TypeScript cross-file preflight and fallback attribution, embedded Python & TS/JS v3 taint rules (`cmd-exec`, `cmd-eval`, `fs-write-taint`, `fs-delete-taint`, `ssrf-url`, `sql-query`), Go-side bounded call-chain propagation, and full 18-rule static evaluation with resource report wiring. Slice 11 implements offline batch reporting and ranking by findings, unannotated sinks, and coverage. The Slice 12 corpus uplift gate remains pending. **v3** is the active target specification, delivered in two stages:
 > - **v3 Stage 1 (Static Hunting Core):** Schema `1.2`, static extraction upgrades, bounded `tsconfig.json` aliases, MCP Resources, static HTTP/SSE transport checks, hybrid cross-file taint (Go call-chain propagation + opt-in `--interfile`), 9 new static finding IDs, and `cmd/telltale-sweep`.
 > - **v3 Stage 2 (Dynamic Verification & Release Gate):** `--target-env` + env `{workspace}` claims, Podman verifiers for `CMD-*`, `FS-WRITE`/`DELETE`, and `resources/read`, expanded held-out corpus, and final v3 release gate.
 
@@ -38,6 +38,7 @@
 
 ### Flow C: Local Batch Advisory Sweep (`telltale-sweep`, Stage 1)
 1. Researcher prepares a local directory or manifest of pinned repository checkouts (fetched/pinned externally; `telltale-sweep` never invokes `git` or accesses the network).
+   Relative paths in either manifest format resolve from the manifest directory.
 2. User runs `telltale-sweep <repos-dir-or-manifest> [flags]` (`--workers`, `--lang`, `--interfile`, `--per-repo-timeout`, `--json`, `--out-dir`).
 3. `telltale-sweep` runs isolated static audits in parallel across targets and emits a ranked triage table and aggregated JSON summarizing:
    * Findings ranked by severity and family.
@@ -138,6 +139,10 @@ A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**
 * with `--verified-only`: `static_status` = `proven` **or** `dynamic_status` = `confirmed`.
 
 `confidence` is reported but does not affect gating. Dynamic outcomes other than `confirmed` never change gating.
+
+### Sweep exit codes
+
+`telltale-sweep` publishes the summary and exits `2` if any repository fails or times out, including when other repositories have gating findings. When every repository finishes, it exits `1` for gating findings and `0` otherwise. Startup, cancellation, and publication failures exit `2`.
 
 ### Exit Codes (`telltale audit`)
 

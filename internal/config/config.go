@@ -75,7 +75,7 @@ func Parse(args []string) (Config, error) {
 	fs.DurationVar(&cfg.Timeout, "timeout", DefaultTimeout, "Per-verification-session timeout")
 	fs.DurationVar(&cfg.VerifyBudget, "verify-budget", DefaultVerifyBudget, "Total dynamic verification wall-clock budget")
 
-	flagArgs, positionals := splitAuditArgs(fs, args[1:])
+	flagArgs, positionals := SplitArgs(fs, args[1:])
 	if err := fs.Parse(flagArgs); err != nil {
 		return Config{}, fmt.Errorf("parse audit flags: %w", err)
 	}
@@ -94,7 +94,7 @@ func Parse(args []string) (Config, error) {
 	}
 	cfg.RepoPath = positionals[0]
 
-	languages, err := parseLanguages(*lang)
+	languages, err := ParseLanguages(*lang)
 	if err != nil {
 		return Config{}, err
 	}
@@ -112,7 +112,7 @@ func Parse(args []string) (Config, error) {
 	return cfg, nil
 }
 
-func parseLanguages(raw string) ([]string, error) {
+func ParseLanguages(raw string) ([]string, error) {
 	var languages []string
 	var all bool
 	for token := range strings.SplitSeq(raw, ",") {
@@ -155,7 +155,7 @@ func validateConfig(cfg *Config, seen map[string]bool) error {
 		return errors.New("--html path must not be empty")
 	}
 
-	if !isValidFailOn(cfg.FailOn) {
+	if !ValidFailOn(cfg.FailOn) {
 		return fmt.Errorf("invalid --fail-on value %q: must be one of critical, high, medium, low", cfg.FailOn)
 	}
 	if cfg.Timeout <= 0 {
@@ -297,10 +297,10 @@ func TokenizeRunCmd(raw string) ([]string, bool, error) {
 	return tokens, hasWorkspace, nil
 }
 
-// splitAuditArgs separates flags from positional arguments so both
+// SplitArgs separates flags from positional arguments so both
 // `telltale audit <repo> [flags]` and `telltale audit [flags] <repo>` work
 // while respecting `--` as the end-of-flags separator.
-func splitAuditArgs(fs *flag.FlagSet, args []string) (flagArgs, positionals []string) {
+func SplitArgs(fs *flag.FlagSet, args []string) (flagArgs, positionals []string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -342,7 +342,7 @@ func isBoolFlag(f *flag.Flag) bool {
 	return ok && bf.IsBoolFlag()
 }
 
-func isValidFailOn(v string) bool {
+func ValidFailOn(v string) bool {
 	switch v {
 	case "critical", "high", "medium", "low":
 		return true

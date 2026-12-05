@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/report"
 )
 
 type interruptingWriter struct{ delivered <-chan os.Signal }
@@ -76,7 +77,7 @@ func TestPublicationLockCancellation(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- publish(ctx, []artifact{{name: "JSON", path: filepath.Join(dir, "out.json")}}, func() error { return errors.New("unexpected terminal write") })
+		done <- report.Publish(ctx, []report.Artifact{{Name: "JSON", Path: filepath.Join(dir, "out.json")}}, func() error { return errors.New("unexpected terminal write") })
 	}()
 	select {
 	case err := <-done:

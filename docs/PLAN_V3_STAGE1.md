@@ -458,14 +458,17 @@ flowchart TD
   - `[CREATE]` `cmd/telltale-sweep/sweep_test.go`
   - `[MODIFY]` `AGENTS.md` (add `cmd/telltale-sweep` build command if helpful)
 - **Tasks:**
-  1. [ ] Extract `internal/audit/static.go` encapsulating the static pipeline (`ingest.CreateSnapshotWithOptions` → `opengrep.Analyze` → `extract.ExtractWithMatches` → `rules.Evaluate` → `model.ScanReport` + `ApplyPolicy`) with a single upfront `Preflight(ctx)` hook, and refactor `cmd/telltale/main.go` to call it with zero behavioral change.
-  2. [ ] Implement `cmd/telltale-sweep`:
-     - CLI flags per [contracts-and-reporting.md](architecture/contracts-and-reporting.md#22-batch-hunting-cli-cmdtelltale-sweep-stage-1): `<targets-dir-or-manifest>`, `--workers` (`[1, 32]`, default `min(NumCPU, 4)`), `--per-repo-timeout` (default `2m`), `--lang`, `--include-build`, `--interfile`, `--fail-on`, `--no-color`, `--json <path>`, `--out-dir <dir>`.
-     - Strictly offline: reads local subdirectories or newline/JSON manifests of local repo paths (rejecting symlinks/non-dirs safely), never invokes `git` or networking, never executes target code.
-     - Runs Opengrep preflight **once** before fanning out bounded worker goroutines with isolated per-repo snapshots and `context.WithTimeout`. A failing or timed-out target repo records an error entry without aborting other repos.
-     - Ranks repositories deterministically by: (1) findings by severity/count, (2) high-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on zero-finding repos, (3) coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, errors).
-     - Writes aggregated `--json` and optional per-repo `--out-dir` JSON files atomically (using sanitized unique filenames and staging/rename).
-  3. [ ] **[V3S1-RISK-09 Test]** Write `internal/audit/static_test.go` and `cmd/telltale-sweep/sweep_test.go` testing parallel race safety (`-race`), deterministic ranked output across worker counts (`--workers 1` vs `--workers 4`), per-repo error/timeout isolation, unannotated `inferred_sinks` recon ranking on zero-finding repos, manifest vs directory inputs, and atomic `--json`/`--out-dir` writes.
+  1. [x] Extract `internal/audit/static.go` encapsulating the static pipeline (`ingest.CreateSnapshotWithOptions` → `opengrep.Analyze` → `extract.ExtractWithMatches` → `rules.Evaluate` → `model.ScanReport` + `ApplyPolicy`) with a single upfront `Preflight(ctx)` hook, and refactor `cmd/telltale/main.go` to call it with zero behavioral change.
+  2. [x] Implement `cmd/telltale-sweep`:
+     - [x] CLI flags per [contracts-and-reporting.md](architecture/contracts-and-reporting.md#22-batch-hunting-cli-cmdtelltale-sweep-stage-1): `<targets-dir-or-manifest>`, `--workers` (`[1, 32]`, default `min(NumCPU, 4)`), `--per-repo-timeout` (default `2m`), `--lang`, `--include-build`, `--interfile`, `--fail-on`, `--no-color`, `--json <path>`, `--out-dir <dir>`.
+     - [x] Strictly offline: reads local subdirectories or newline/JSON manifests of local repo paths (rejecting symlinks/non-dirs safely), never invokes `git` or networking, never executes target code.
+     - [x] Runs Opengrep preflight **once** before fanning out bounded worker goroutines with isolated per-repo snapshots and `context.WithTimeout`. A failing or timed-out target repo records an error entry without aborting other repos.
+     - [x] Rank repositories deterministically by finding counts at each severity, with coverage health and stable repository order as tie-breakers.
+     - [x] Include high-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on zero-finding repos as the secondary ranking criterion before coverage health.
+     - [x] Writes aggregated `--json` and optional per-repo `--out-dir` JSON files atomically (using sanitized unique filenames and staging/rename).
+  3. [x] **[V3S1-RISK-09 Test]** Write `internal/audit/static_test.go` and `cmd/telltale-sweep/sweep_test.go` testing parallel race safety (`-race`), deterministic ranked output across worker counts (`--workers 1` vs `--workers 4`), per-repo error/timeout isolation, unannotated `inferred_sinks` recon ranking on zero-finding repos, manifest vs directory inputs, and atomic `--json`/`--out-dir` writes.
+     - [x] Cover shared pipeline policy and cleanup, preflight reuse, worker overlap and deterministic output, isolated failures and timeouts, both manifest formats, input boundaries, and atomic publication rollback.
+     - [x] Cover unannotated-sink reconnaissance ranking on zero-finding repositories.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep && go test -race -count=1 ./internal/audit/... ./cmd/telltale/... ./cmd/telltale-sweep/... && golangci-lint run ./...

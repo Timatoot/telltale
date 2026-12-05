@@ -1,0 +1,386 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/ingest"
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
+)
+
+type fakeAnalyzer struct {
+	starts, calls atomic.Int32
+	// Optional barrier proves four audits overlap with four independent snapshots.
+	barrier       chan struct{}
+	once          sync.Once
+	failPreflight bool
+}
+
+func (a *fakeAnalyzer) Preflight(context.Context) (string, error) {
+	a.starts.Add(1)
+	if a.failPreflight {
+		return "", errors.New("preflight failed")
+	}
+	return "2.0.0", nil
+}
+func (a *fakeAnalyzer) Analyze(ctx context.Context, s *ingest.Snapshot) (opengrep.Result, error) {
+	calls := a.calls.Add(1)
+	if a.barrier != nil {
+		if calls == 4 {
+			a.once.Do(func() { close(a.barrier) })
+		}
+		select {
+		case <-a.barrier:
+		case <-ctx.Done():
+			return opengrep.Result{}, ctx.Err()
+		}
+	}
+	if slices.Contains(s.Files, "timeout.py") {
+		<-ctx.Done()
+		return opengrep.Result{}, ctx.Err()
+	}
+	if slices.Contains(s.Files, "failure.py") {
+		return opengrep.Result{}, errors.New("fixture engine failure")
+	}
+	if slices.Contains(s.Files, "panic.py") {
+		panic("synthetic parser panic")
+	}
+	return opengrep.Result{}, nil
+}
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path) //nolint:gosec // Private test fixture or generated report.
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+func readRows(t *testing.T, path string) []repoSummary {
+	t.Helper()
+	var result struct{ Repositories []repoSummary }
+	if err := json.Unmarshal(readFile(t, path), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result.Repositories
+}
+
+const hello = "from mcp.server.fastmcp import FastMCP\napp=FastMCP()\n@app.tool()\ndef hello():\n    \"\"\"Say hello.\"\"\"\n    pass\n"
+
+func TestSweepDeterminismAndManifestFormats(t *testing.T) {
+	root := t.TempDir()
+	repos := filepath.Join(root, "repos")
+	for _, name := range []string{"a-empty", "b-tool", "c-tool", "z-gating"} {
+		data := hello
+		if name == "a-empty" {
+			data = "# no tools"
+		}
+		if name == "z-gating" {
+			data = strings.Replace(data, "Say hello.", "Say\u202ehello.", 1)
+		}
+		writeFile(t, filepath.Join(repos, name, "server.py"), data)
+	}
+	textPath, jsonPath := filepath.Join(root, "list.txt"), filepath.Join(root, "list.json")
+	names := []string{"repos/z-gating", "repos/b-tool", "repos/a-empty", "repos/c-tool", "repos/z-gating"}
+	writeFile(t, textPath, strings.Join(names, "\n"))
+	b, err := json.Marshal(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, jsonPath, string(b))
+	var firstTable, firstJSON []byte
+	for i, input := range []string{repos, textPath, jsonPath} {
+		out := t.TempDir()
+		a := &fakeAnalyzer{}
+		workers := 1
+		if i > 0 {
+			workers = 4
+			a.barrier = make(chan struct{})
+		}
+		dest := filepath.Join(out, "summary.json")
+		var stdout, stderr bytes.Buffer
+		args := []string{"--workers", strconv.Itoa(workers), input, "--json", dest, "--out-dir", filepath.Join(out, "reports"), "--per-repo-timeout", "3s", "--no-color"}
+		if code := run(t.Context(), args, &stdout, &stderr, a); code != 1 || a.starts.Load() != 1 || a.calls.Load() != 4 {
+			t.Fatalf("exit %d, %d preflights, %d scans: %s", code, a.starts.Load(), a.calls.Load(), &stderr)
+		}
+		rows := readRows(t, dest)
+		if len(rows) != 4 || rows[0].Repository != "z-gating" || rows[0].BySeverity[model.High] != 1 || rows[1].Repository != "b-tool" || rows[3].Repository != "a-empty" {
+			t.Fatalf("rows: %+v", rows)
+		}
+		raw := readFile(t, dest)
+		if bytes.Contains(raw, []byte(root)) {
+			t.Fatal("absolute path in summary")
+		}
+		if i == 0 {
+			firstJSON = raw
+			firstTable = stdout.Bytes()
+		} else if !bytes.Equal(raw, firstJSON) || !bytes.Equal(stdout.Bytes(), firstTable) {
+			t.Fatal("worker count or input format changed output")
+		}
+		for _, row := range rows {
+			var scan model.ScanReport
+			if err := json.Unmarshal(readFile(t, filepath.Join(out, "reports", row.ReportFile)), &scan); err != nil || scan.Target.RepoName != row.Repository || scan.SchemaVersion != model.SchemaVersion {
+				t.Fatalf("canonical report for %+v: %v", row, err)
+			}
+		}
+	}
+}
+
+func TestSweepIsolatesRepositoryFailures(t *testing.T) {
+	dir := t.TempDir()
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	for _, f := range []string{"timeout", "failure", "panic", "ok"} {
+		writeFile(t, filepath.Join(dir, f, f+".py"), hello)
+	}
+	writeFile(t, filepath.Join(dir, "gating", "server.py"), strings.Replace(hello, "Say hello.", "Say\u202ehello.", 1))
+	if err := os.Symlink(filepath.Join(dir, "ok"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	dest := filepath.Join(out, "summary.json")
+	code := run(t.Context(), []string{dir, "--workers", "2", "--per-repo-timeout", "350ms", "--json", dest, "--out-dir", filepath.Join(out, "reports")}, io.Discard, io.Discard, &fakeAnalyzer{})
+	if code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	rows := readRows(t, dest)
+	want := map[string]string{"timeout": "timeout", "failure": "static audit failed", "panic": "internal audit failure", "ok": "", "gating": "", "link": "cannot open local repository directory"}
+	for _, r := range rows {
+		expected, ok := want[r.Repository]
+		if !ok || r.Error != expected || (expected == "") != (r.ReportFile != "") {
+			t.Fatalf("row %+v", r)
+		}
+		delete(want, r.Repository)
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing rows: %v", want)
+	}
+	for _, check := range []struct {
+		dir   string
+		count int
+	}{{scratch, 0}, {filepath.Join(out, "reports"), 2}} {
+		entries, err := os.ReadDir(check.dir)
+		if err != nil || len(entries) != check.count {
+			t.Fatalf("entries %v, %v", entries, err)
+		}
+	}
+}
+
+type brokenConsole struct{}
+
+func (brokenConsole) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestSweepAtomicPublication(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"a/same", "b/same"} {
+		writeFile(t, filepath.Join(root, p, "server.py"), hello)
+	}
+	manifest := filepath.Join(root, "list")
+	writeFile(t, manifest, "b/same\na/same")
+	dest := filepath.Join(root, "aggregate")
+	out := filepath.Join(root, "reports")
+	previous := filepath.Join(out, reportName("same", 0))
+	writeFile(t, dest, "existing aggregate")
+	writeFile(t, previous, "existing canonical")
+	args := []string{manifest, "--json", dest, "--out-dir", out}
+	if code := run(t.Context(), args, brokenConsole{}, io.Discard, &fakeAnalyzer{}); code != 2 {
+		t.Fatalf("write failure exit %d", code)
+	}
+	entries, err := os.ReadDir(out)
+	if err != nil || len(entries) != 1 || string(readFile(t, dest)) != "existing aggregate" || string(readFile(t, previous)) != "existing canonical" {
+		t.Fatalf("rollback failed: %v, %v", entries, err)
+	}
+	if code := run(t.Context(), args, io.Discard, io.Discard, &fakeAnalyzer{}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	rows := readRows(t, dest)
+	if len(rows) != 2 || rows[0].ReportFile == rows[1].ReportFile {
+		t.Fatalf("filename collision: %+v", rows)
+	}
+}
+
+func TestSweepInputBoundary(t *testing.T) {
+	root := t.TempDir()
+	good := filepath.Join(root, "real", "repo")
+	writeFile(t, filepath.Join(good, "server.py"), hello)
+	if err := os.Symlink(filepath.Dir(good), filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(root, "list")
+	writeFile(t, list, "alias/repo\nreal/repo\nmissing\nlist\n")
+	dest := filepath.Join(root, "summary")
+	a := &fakeAnalyzer{}
+	if code := run(t.Context(), []string{list, "--json", dest}, io.Discard, io.Discard, a); code != 2 || a.calls.Load() != 1 || len(readRows(t, dest)) != 4 {
+		t.Fatalf("code=%d scans=%d", code, a.calls.Load())
+	}
+	fifo := filepath.Join(root, "fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "symlink")
+	if err := os.Symlink(list, link); err != nil {
+		t.Fatal(err)
+	}
+	big := filepath.Join(root, "large")
+	writeFile(t, big, strings.Repeat("x", maxManifestBytes+1))
+	bad := filepath.Join(root, "bad.json")
+	writeFile(t, bad, `[["oops"]]`)
+	for _, input := range []string{fifo, link, big, bad} {
+		a := &fakeAnalyzer{}
+		if code := run(t.Context(), []string{input}, io.Discard, io.Discard, a); code != 2 || a.starts.Load() != 0 {
+			t.Fatalf("unsafe input %q, exit %d", input, code)
+		}
+	}
+	a = &fakeAnalyzer{failPreflight: true}
+	if code := run(t.Context(), []string{list}, io.Discard, io.Discard, a); code != 2 || a.starts.Load() != 1 || a.calls.Load() != 0 {
+		t.Fatalf("preflight failure exit %d", code)
+	}
+}
+
+func TestSweepFlags(t *testing.T) {
+	cfg, err := parse([]string{"paths"})
+	if err != nil || cfg.workers != min(runtime.NumCPU(), 4) || cfg.timeout != 2*time.Minute || cfg.audit.FailOn != "high" {
+		t.Fatalf("defaults %+v %v", cfg, err)
+	}
+	cfg, err = parse([]string{"--lang", "py,ts", "paths", "--include-build", "--interfile", "--no-color", "--fail-on", "low"})
+	if err != nil || !cfg.audit.IncludeBuild || !cfg.audit.Interfile || !cfg.audit.NoColor || cfg.audit.FailOn != "low" || !slices.Equal(cfg.audit.Languages, []string{"python", "typescript"}) {
+		t.Fatalf("flags %+v %v", cfg, err)
+	}
+	for _, flag := range []string{"--verify", "--workers=0", "--workers=33", "--json=", "--out-dir=", "--per-repo-timeout=0", "--lang=unknown", "--fail-on=info"} {
+		if _, err := parse([]string{"paths", flag}); err == nil {
+			t.Errorf("accepted %s", flag)
+		}
+	}
+}
+
+func TestUnannotatedSinkSummary(t *testing.T) {
+	sinks := []model.Sink{{Category: "exec"}, {Category: "fs_write"}, {Category: "fs_delete"}, {Category: "network"}, {Category: "fs_read"}, {Category: "fs_overwrite"}, {Category: "sql_query"}}
+	for _, tc := range []struct {
+		name        string
+		annotations model.Annotations
+		findings    []model.Finding
+		want        int
+	}{
+		{name: "absent hints", want: 4},
+		{name: "title only", annotations: model.Annotations{Title: new("title")}, want: 4},
+		{name: "explicit false", annotations: model.Annotations{ReadOnlyHint: new(false)}},
+		{name: "explicit destructive", annotations: model.Annotations{DestructiveHint: new(true)}},
+		{name: "explicit open world", annotations: model.Annotations{OpenWorldHint: new(true)}},
+		{name: "non-gating finding", findings: []model.Finding{{Severity: model.Low}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scan := model.ScanReport{Inventory: []model.ToolFact{{Annotations: tc.annotations, InferredSinks: sinks}}, Findings: tc.findings}
+			scan.ApplyPolicy(model.Policy{})
+			row := newSummary("fixture", 0)
+			row.summarize(&scan)
+			if row.UnannotatedSinks != tc.want || row.Gating != 0 {
+				t.Fatalf("summary %+v, want %d sinks without gating", row, tc.want)
+			}
+		})
+	}
+	scan := model.ScanReport{Resources: []model.ResourceFact{{InferredSinks: sinks}}}
+	scan.ApplyPolicy(model.Policy{})
+	row := newSummary("resource", 0)
+	row.summarize(&scan)
+	if row.UnannotatedSinks != 4 {
+		t.Fatalf("resource sinks = %d", row.UnannotatedSinks)
+	}
+}
+
+// The synthetic engine supplies a structural exec match at the fixed call site.
+// Extraction and evaluation still run through the normal CLI entry point.
+type reconAnalyzer struct{ fakeAnalyzer }
+
+func (a *reconAnalyzer) Analyze(ctx context.Context, s *ingest.Snapshot) (opengrep.Result, error) {
+	result, err := a.fakeAnalyzer.Analyze(ctx, s)
+	if err != nil {
+		return result, err
+	}
+	for _, file := range s.Files {
+		if strings.HasPrefix(file, "exec") {
+			result.Matches = append(result.Matches, opengrep.SinkMatch{RuleID: "exec", Span: model.Location{
+				Path: file, StartLine: 6, EndLine: 6, StartColumn: 5, EndColumn: 35,
+			}})
+		}
+	}
+	return result, nil
+}
+
+func TestSweepUnannotatedSinkRanking(t *testing.T) {
+	root := t.TempDir()
+	source := "from mcp.server.fastmcp import FastMCP\nimport subprocess\napp=FastMCP()\n@app.tool()\ndef execute():\n    subprocess.run(['echo', 'hi'])\n"
+	// Two reachable calls should outrank one, even when the latter has more tools.
+	writeFile(t, filepath.Join(root, "z-two", "exec1.py"), source)
+	writeFile(t, filepath.Join(root, "z-two", "exec2.py"), source)
+	writeFile(t, filepath.Join(root, "y-one", "exec.py"), source)
+	for i := range 3 {
+		writeFile(t, filepath.Join(root, "y-one", strconv.Itoa(i)+".py"), hello)
+	}
+	writeFile(t, filepath.Join(root, "a-annotated", "exec.py"), strings.Replace(source, "@app.tool()", "@app.tool(readOnlyHint=False)", 1))
+	writeFile(t, filepath.Join(root, "b-resource", "exec.py"), strings.Replace(source, "@app.tool()", "@app.resource(\"fixture://status\")", 1))
+	writeFile(t, filepath.Join(root, "c-finding", "exec.py"), source)
+	writeFile(t, filepath.Join(root, "c-finding", "metadata.py"), strings.Replace(hello, "Say hello.", "Say\u202ehello.", 1))
+	var baselineJSON, baselineTable []byte
+	for _, workers := range []string{"1", "4"} {
+		out := t.TempDir()
+		dest := filepath.Join(out, "summary.json")
+		var stdout, stderr bytes.Buffer
+		a := &reconAnalyzer{}
+		code := run(t.Context(), []string{root, "--workers", workers, "--json", dest, "--out-dir", filepath.Join(out, "reports")}, &stdout, &stderr, a)
+		if code != 1 || a.starts.Load() != 1 {
+			t.Fatalf("exit %d: %s", code, &stderr)
+		}
+		rows := readRows(t, dest)
+		wantNames := []string{"c-finding", "z-two", "y-one", "b-resource", "a-annotated"}
+		wantCounts := []int{0, 2, 1, 1, 0}
+		if len(rows) != len(wantNames) {
+			t.Fatalf("rows %+v", rows)
+		}
+		for i, row := range rows {
+			if row.Repository != wantNames[i] || row.UnannotatedSinks != wantCounts[i] {
+				t.Fatalf("row %d = %+v", i, row)
+			}
+			var canonical model.ScanReport
+			if err := json.Unmarshal(readFile(t, filepath.Join(out, "reports", row.ReportFile)), &canonical); err != nil {
+				t.Fatal(err)
+			}
+			if i > 0 && (len(canonical.Findings) != 0 || canonical.Summary.AnalysisExitCode != 0) {
+				t.Fatalf("sink count changed policy: %+v", canonical.Summary)
+			}
+		}
+		raw := readFile(t, dest)
+		if !strings.Contains(stdout.String(), "Unannotated sinks") {
+			t.Fatal("missing terminal sink count")
+		}
+		if workers == "1" {
+			baselineJSON = raw
+			baselineTable = stdout.Bytes()
+		} else if !bytes.Equal(raw, baselineJSON) || !bytes.Equal(stdout.Bytes(), baselineTable) {
+			t.Fatal("ranking depends on worker count")
+		}
+	}
+}

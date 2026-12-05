@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Slices 1–10 implement the `1.2` report format, identity contracts, resource/transport extraction and CLI report wiring, Opengrep `--interfile` execution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule static evaluation. `cmd/telltale-sweep` arrives in Slice 11.
+> Slices 1–10 implement the `1.2` report format, identity contracts, resource/transport extraction and CLI report wiring, Opengrep `--interfile` execution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule static evaluation. Slice 11 implements the shared static pipeline and offline batch reporting and ranking by findings, unannotated sinks, and coverage.
 
 ---
 
@@ -84,7 +84,7 @@ Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or foll
 A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 
 * **Command:** `telltale-sweep <targets-dir-or-manifest> [flags]`
-  * Accepts either a directory whose immediate subdirectories are local repository checkouts, or a newline-delimited / JSON manifest file listing local repository paths.
+  * Accepts either a directory whose immediate subdirectories are local repository checkouts, or a newline-delimited manifest or JSON array of local repository paths. Relative entries resolve from the manifest directory. Duplicate paths are scanned once. Input is limited to 4,096 targets, 1 MiB per manifest, and 65,536 immediate directory entries.
   * Strictly offline: never invokes `git`, never accesses the network, never executes target code, never runs containers.
 * **Flags:**
   * `--workers <n>` (default `min(runtime.NumCPU(), 4)`, bounded `[1, 32]`)
@@ -93,8 +93,10 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
   * `--json <path>`: writes deterministic aggregated triage JSON
   * `--out-dir <dir>`: optionally writes per-repo `ScanReport` JSON files atomically inside `<dir>`
 * **Aggregated Triage Output:**
+  * Each repository has a one-based `target_index` in sorted input path order. This distinguishes duplicate basenames while keeping absolute paths out of the published summary.
   * Ranked summary of repositories ordered by: (1) count/severity of findings, (2) count of high-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on zero-finding repos, (3) coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, fatal/timeout errors).
-  * One failing or timed-out target repo is recorded as a per-repo error entry in the sweep summary without aborting remaining repos.
+  * `unannotated_sinks` records the total retained `exec`, `fs_write`, `fs_delete`, and `network` sink records across tools with all three behavioral hints null and across resources. Null includes unresolved hints. It is zero whenever the repository has any findings. The terminal table displays the same count, and larger counts rank first after severity counts and before coverage. This count supplies triage context and leaves the findings policy gate unchanged.
+  * One failing or timed-out target repo is recorded as a per-repo error entry in the sweep summary without aborting remaining repos. The sweep publishes the summary and exits `2` even if another repo has gating findings. With all repos audited, the exit code is `1` for gating findings and `0` otherwise.
 
 ---
 
