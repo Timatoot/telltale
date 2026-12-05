@@ -1,0 +1,335 @@
+rules:
+  - id: cmd-exec
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches a shell command.
+    metadata:
+      category: cmd_exec
+    options:
+      taint_interfile: true
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        # Unify the imported call and its argument pattern at $SITE to exclude nested calls.
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - pattern: $CALL($INPUT, ...)
+              as: $SITE
+          where:
+            - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^exec(?:Sync)?$", str($METHOD))) or (str($MOD) == "shelljs"
+                and str($METHOD) == "exec") or (str($MOD) == "execa" and str($METHOD) == "execaCommand")
+            - focus: $INPUT
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - any:
+                - any:
+                    - pattern: '$CALL($INPUT, ..., { ..., shell: true, ... }, ...)'
+                      as: $SITE
+                    - pattern: '$CALL($BIN, $INPUT, { ..., shell: true, ... }, ...)'
+                      as: $SITE
+                - any:
+                    - pattern: $CALL("sh", ["-c", $INPUT, ...], ...)
+                      as: $SITE
+                    - pattern: $CALL("bash", ["-c", $INPUT, ...], ...)
+                      as: $SITE
+                    - pattern: $CALL("/bin/sh", ["-c", $INPUT, ...], ...)
+                      as: $SITE
+                    - pattern: $CALL("/bin/bash", ["-c", $INPUT, ...], ...)
+                      as: $SITE
+          where:
+            - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD)
+                == "execa" and str($METHOD) == "execa")
+            - focus: $INPUT
+        - all:
+            - any:
+                - inside: |
+                    import * as $CALL from "execa";
+                    ...
+                - inside: |
+                    import $CALL from "execa";
+                    ...
+                - inside: |
+                    const $CALL = require("execa");
+                    ...
+                - inside: |
+                    let $CALL = require("execa");
+                    ...
+                - inside: |
+                    var $CALL = require("execa");
+                    ...
+            - any:
+                - pattern: '$CALL($INPUT, ..., { ..., shell: true, ... }, ...)'
+                  as: $SITE
+                - pattern: '$CALL($BIN, $INPUT, { ..., shell: true, ... }, ...)'
+                  as: $SITE
+                - pattern: $CALL("sh", ["-c", $INPUT, ...], ...)
+                - pattern: $CALL("bash", ["-c", $INPUT, ...], ...)
+                - pattern: $CALL("/bin/sh", ["-c", $INPUT, ...], ...)
+                - pattern: $CALL("/bin/bash", ["-c", $INPUT, ...], ...)
+          where:
+            - focus: $INPUT
+  - id: cmd-eval
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches JavaScript source evaluation.
+    metadata:
+      category: cmd_eval
+    options:
+      taint_interfile: true
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        - all:
+            - any:
+                - any:
+                    - pattern: eval($INPUT)
+                    - pattern: new Function(..., $INPUT)
+                    - pattern: Function(..., $INPUT)
+                - all:
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    import * as $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    import $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    const $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var $NS = require("$MOD");
+                                    ...
+                            - pattern: $NS.$METHOD(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD as $FN } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD: $FN } = require("$MOD");
+                                    ...
+                            - pattern: $FN(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD } = require("$MOD");
+                                    ...
+                            - pattern: $METHOD(...)
+                              as: $SITE
+                        - pattern: require("$MOD").$METHOD(...)
+                          as: $SITE
+                    - pattern: $CALL($INPUT, ...)
+                      as: $SITE
+                  where:
+                    - metavariable: $MOD
+                      regex: ^(?:node:)?vm$
+                    - metavariable: $METHOD
+                      regex: ^runIn(?:ThisContext|NewContext|Context)$
+                - all:
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    import * as $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    import $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    const $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var $NS = require("$MOD");
+                                    ...
+                            - pattern: new $NS.$METHOD(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD as $FN } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD: $FN } = require("$MOD");
+                                    ...
+                            - pattern: new $FN(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD } = require("$MOD");
+                                    ...
+                            - pattern: new $METHOD(...)
+                              as: $SITE
+                        - pattern: new require("$MOD").$METHOD(...)
+                          as: $SITE
+                    - pattern: new $CTOR($INPUT, ...)
+                      as: $SITE
+                  where:
+                    - metavariable: $MOD
+                      regex: ^(?:node:)?vm$
+                    - metavariable: $METHOD
+                      regex: ^Script$
+          where:
+            - focus: $INPUT

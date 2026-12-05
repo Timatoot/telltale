@@ -351,16 +351,16 @@ flowchart TD
   - `[CREATE]` `internal/opengrep/rules/typescript/sql_taint.ts`
   - `[CREATE]` `internal/opengrep/rules/typescript/v3_taint.js`
 - **Tasks:**
-  1. [ ] Author `cmd_taint.yaml` (`cmd-exec` & `cmd-eval`) targeting `[typescript, javascript]`:
+  1. [x] Author `cmd_taint.yaml` (`cmd-exec` & `cmd-eval`) targeting `[typescript, javascript]`:
      - `cmd-exec`: `child_process` (`exec`, `execSync`, `spawn`/`spawnSync`/`execFile` with `{ shell: true }`), `execaCommand` / `execa(..., { shell: true })`, `shelljs.exec`, and explicit `["sh"|"bash", "-c", $INPUT]`. Exclude safe `execFile`/`spawn` argv-array calls without shell.
      - `cmd-eval`: `eval($INPUT)`, `new Function(..., $INPUT)`, `Function(..., $INPUT)`, `vm.runIn*($INPUT)` / `new vm.Script($INPUT)`.
-  2. [ ] Author `fs_write_taint.yaml` (`fs-write-taint`) and `fs_delete_taint.yaml` (`fs-delete-taint`) covering ESM/CJS `fs`, `node:fs`, `fs/promises`, `node:fs/promises`, and `fs-extra`:
+  2. [x] Author `fs_write_taint.yaml` (`fs-write-taint`) and `fs_delete_taint.yaml` (`fs-delete-taint`) covering ESM/CJS `fs`, `node:fs`, `fs/promises`, `node:fs/promises`, and `fs-extra`:
      - Write sinks: `writeFile*`, `appendFile*`, `createWriteStream`, `copyFile*`, `rename*`, `outputFile*`, `writeJson*`.
      - Delete sinks: `unlink*`, `rm*`, `rmdir*`, `remove*`, `emptyDir*`.
      - Sanitizers: proven component-aware `path.resolve` + `path.relative` non-escaping guard or `resolved === root || resolved.startsWith(root + path.sep)` (never bare `startsWith(root)`).
-  3. [ ] Author `ssrf_taint.yaml` (`ssrf-url`) covering `fetch`, `axios`, `got`, `undici`, `http`/`https.request`/`get` when tainted input controls the full URL or host (excluding hardcoded scheme+host base URLs); sanitizers: hostname allowlist or `net.BlockList` / private-IP guard after DNS lookup.
-  4. [ ] Author `sql_taint.yaml` (`sql-query`) covering `.query`, `.execute`, `.raw`, `.exec`, `sql.unsafe` receiving template-literal `${...}` or `+` concatenated SQL strings; exclude parameterized queries (`pool.query("SELECT ... $1", [id])`) and tagged safe query builders.
-  5. [ ] **[V3S1-RISK-07 Test]** Author comprehensive `// ruleid:` / `// ok:` annotated `.ts` and `.js` test files covering ESM, CJS, destructured params, and helper functions; verify with `opengrep validate` and `opengrep test`.
+  3. [x] Author `ssrf_taint.yaml` (`ssrf-url`) covering `fetch`, `axios`, `got`, `undici`, `http`/`https.request`/`get` when tainted input controls the full URL or host (excluding hardcoded scheme+host base URLs); sanitizers: hostname allowlist or `net.BlockList` / private-IP guard after DNS lookup.
+  4. [x] Author `sql_taint.yaml` (`sql-query`) covering `.query`, `.execute`, `.raw`, `.exec`, `sql.unsafe` receiving template-literal `${...}` or `+` concatenated SQL strings; exclude parameterized queries (`pool.query("SELECT ... $1", [id])`) and tagged safe query builders.
+  5. [x] **[V3S1-RISK-07 Test]** Author comprehensive `// ruleid:` / `// ok:` annotated `.ts` and `.js` test files covering ESM, CJS, destructured params, and helper functions; verify with `opengrep validate` and `opengrep test`.
 - **CLI Verification:**
   ```bash
   opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules && go test -race -count=1 ./internal/opengrep/...

@@ -1,0 +1,241 @@
+rules:
+  - id: fs-delete-taint
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter controls the path of a filesystem delete.
+    metadata:
+      category: fs_delete_taint
+    options:
+      taint_interfile: true
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        # Unify the imported call and its argument pattern at $SITE to exclude nested calls.
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            import { promises as $NS } from "$MOD";
+                            ...
+                        - inside: |
+                            const { promises: $NS } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { promises: $NS } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { promises: $NS } = require("$MOD");
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD").promises;
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD").promises;
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD").promises;
+                            ...
+                    - any:
+                        - pattern: $NS.$METHOD(...)
+                          as: $SITE
+                        - pattern: $NS.promises.$METHOD(...)
+                          as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+                - pattern: require("$MOD").promises.$METHOD(...)
+                  as: $SITE
+            - pattern: $CALL($INPUT, ...)
+              as: $SITE
+          where:
+            - metavariable: $MOD
+              regex: ^(?:(?:node:)?fs(?:/promises)?|fs-extra)$
+            - metavariable: $METHOD
+              regex: ^(?:unlink|rm|rmdir|remove|emptyDir)(?:Sync)?$
+            - focus: $INPUT
+      sanitizers:
+        # Only the resolved value at the guarded use is confined to the literal root.
+        - all:
+            - any:
+                - inside: |
+                    import * as $P from "$MODULE";
+                    ...
+                - inside: |
+                    import $P from "$MODULE";
+                    ...
+                - inside: |
+                    const $P = require("$MODULE");
+                    ...
+                - inside: |
+                    let $P = require("$MODULE");
+                    ...
+                - inside: |
+                    var $P = require("$MODULE");
+                    ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: function $F(..., $FORMAL, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
+                        - pattern: function (..., $FORMAL, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
+                        - pattern: (..., $FORMAL, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
+                        - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
+                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
+                        - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
+                        - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
+                        - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
+                  where:
+                    - comparison: str($FORMAL) == str($RECEIVER) or str($FORMAL) == str($BASE)
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            const $LOCAL = $VALUE;
+                            ...
+                            const $V = $RECEIVER.resolve($BASE, ...);
+                            ...
+                        - pattern: |
+                            let $LOCAL = $VALUE;
+                            ...
+                            const $V = $RECEIVER.resolve($BASE, ...);
+                            ...
+                        - pattern: |
+                            var $LOCAL = $VALUE;
+                            ...
+                            const $V = $RECEIVER.resolve($BASE, ...);
+                            ...
+                  where:
+                    - comparison: str($LOCAL) == str($RECEIVER) and not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+            - any:
+                - inside: |
+                    const $ROOT = "$LITERAL";
+                    ...
+                - inside: |
+                    const $ROOT = $P.resolve("$LITERAL");
+                    ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        const $REL = $P.relative($ROOT, $RESOLVED);
+                        if (!$REL.startsWith("..") && !$P.isAbsolute($REL)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        const $REL = $P.relative($ROOT, $RESOLVED);
+                        if ($REL !== ".." && !$REL.startsWith(".." + $P.sep) && !$P.isAbsolute($REL)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        const $REL = $P.relative($ROOT, $RESOLVED);
+                        if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        const $REL = $P.relative($ROOT, $RESOLVED);
+                        if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep))) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + $P.sep)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        const $REL = $P.relative($ROOT, $RESOLVED);
+                        if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        const $REL = $P.relative($ROOT, $RESOLVED);
+                        if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep))) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
+                        if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + $P.sep)) { return ...; }
+                        $USE
+              where:
+                - focus: $USE
+            - pattern: $RESOLVED
+          where:
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+            - metavariable: $LITERAL
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true

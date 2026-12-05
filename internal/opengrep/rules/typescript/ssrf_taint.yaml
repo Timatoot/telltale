@@ -1,0 +1,613 @@
+rules:
+  - id: ssrf-url
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter controls an outbound request URL or host.
+    metadata:
+      category: ssrf_url
+    options:
+      taint_interfile: true
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        # Unify the imported call and its argument pattern at $SITE to exclude nested calls.
+        - all:
+            - any:
+                - pattern: fetch(...)
+                  as: $SITE
+                - pattern: globalThis.fetch(...)
+                  as: $SITE
+            - all:
+                - pattern: $CALL($INPUT, ...)
+                  as: $SITE
+                - not:
+                    pattern: $CALL({ ... }, ...)
+          where:
+            - focus: $INPUT
+        - all:
+            - any:
+                - inside: |
+                    import * as $CALL from "$MOD";
+                    ...
+                - inside: |
+                    import $CALL from "$MOD";
+                    ...
+                - inside: |
+                    const $CALL = require("$MOD");
+                    ...
+                - inside: |
+                    let $CALL = require("$MOD");
+                    ...
+                - inside: |
+                    var $CALL = require("$MOD");
+                    ...
+            - any:
+                - all:
+                    - pattern: $CALL($INPUT, ...)
+                      as: $SITE
+                    - not:
+                        pattern: $CALL({ ... }, ...)
+                - pattern: '$CALL({ ..., url: $INPUT, ... }, ...)'
+                  as: $SITE
+          where:
+            - metavariable: $MOD
+              regex: ^(?:axios|got)$
+            - focus: $INPUT
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - any:
+                - all:
+                    - pattern: $CALL($INPUT, ...)
+                      as: $SITE
+                    - not:
+                        pattern: $CALL({ ... }, ...)
+                - pattern: '$CALL({ ..., host: $INPUT, ... }, ...)'
+                  as: $SITE
+                - pattern: '$CALL({ ..., hostname: $INPUT, ... }, ...)'
+                  as: $SITE
+                - pattern: '$CALL($URL, { ..., hostname: $INPUT, ... }, ...)'
+                  as: $SITE
+                - pattern: '$CALL($URL, { ..., host: $INPUT, ... }, ...)'
+                  as: $SITE
+          where:
+            - metavariable: $MOD
+              regex: ^(?:node:)?https?$
+            - metavariable: $METHOD
+              regex: ^(?:request|get)$
+            - focus: $INPUT
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - all:
+                - pattern: $CALL($INPUT, ...)
+                  as: $SITE
+                - not:
+                    pattern: $CALL({ ... }, ...)
+          where:
+            - metavariable: $MOD
+              regex: ^undici$
+            - metavariable: $METHOD
+              regex: ^(?:fetch|request)$
+            - focus: $INPUT
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - any:
+                - all:
+                    - pattern: $CALL($INPUT, ...)
+                      as: $SITE
+                    - not:
+                        pattern: $CALL({ ... }, ...)
+                - pattern: '$CALL({ ..., url: $INPUT, ... }, ...)'
+                  as: $SITE
+          where:
+            - metavariable: $MOD
+              regex: ^(?:axios|got)$
+            - metavariable: $METHOD
+              regex: ^(?:get|post|put|patch|delete|head|options|request|got)$
+            - focus: $INPUT
+      sanitizers:
+        # The authority must end before the first tainted path, query or fragment.
+        - all:
+            - pattern: $BASE + $TAIL
+          where:
+            - comparison: re.match("^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]", str($BASE))
+          exact: true
+        - all:
+            - pattern: '`...`'
+            - pattern: $URL
+          where:
+            - metavariable: $URL
+              regex: ^`https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+          exact: true
+        - all:
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($HOSTS.includes($PARSED.hostname)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { throw $ERR; }
+                        $USE
+              where:
+                - focus: $USE
+            - all:
+                - inside: |
+                    const $HOSTS = $LITERALS;
+                    ...
+                - not:
+                    inside: |
+                      $HOSTS.$CHANGE(...);
+                      ...
+                - not:
+                    inside: |
+                      $HOSTS[$I] = ...;
+                      ...
+              where:
+                - metavariable: $LITERALS
+                  regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        - all:
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($HOSTS.includes($PARSED.hostname)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { throw $ERR; }
+                        $USE
+              where:
+                - metavariable: $HOSTS
+                  regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
+                - focus: $USE
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        - all:
+            - any:
+                - inside: |
+                    import * as $DNS from "$MOD";
+                    ...
+                - inside: |
+                    import $DNS from "$MOD";
+                    ...
+                - inside: |
+                    const $DNS = require("$MOD");
+                    ...
+                - inside: |
+                    let $DNS = require("$MOD");
+                    ...
+                - inside: |
+                    var $DNS = require("$MOD");
+                    ...
+            - any:
+                - inside: |
+                    import * as $IP from "ip";
+                    ...
+                - inside: |
+                    import $IP from "ip";
+                    ...
+                - inside: |
+                    const $IP = require("ip");
+                    ...
+                - inside: |
+                    let $IP = require("ip");
+                    ...
+                - inside: |
+                    var $IP = require("ip");
+                    ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        if ($IP.isPrivate($ADDR)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        if ($IP.isPrivate($ADDR)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        if (!$IP.isPrivate($ADDR)) {
+                            $USE
+                            ...
+                        }
+              where:
+                - focus: $USE
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $MOD
+              regex: ^(?:node:)?dns/promises$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        # Recognize a configured IPv4 list only for the checked DNS address.
+        - all:
+            - any:
+                - inside: |
+                    import * as $DNS from "$DNSMOD";
+                    ...
+                - inside: |
+                    import $DNS from "$DNSMOD";
+                    ...
+                - inside: |
+                    const $DNS = require("$DNSMOD");
+                    ...
+                - inside: |
+                    let $DNS = require("$DNSMOD");
+                    ...
+                - inside: |
+                    var $DNS = require("$DNSMOD");
+                    ...
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NET from "$NETMOD";
+                            ...
+                        - inside: |
+                            import $NET from "$NETMOD";
+                            ...
+                        - inside: |
+                            const $NET = require("$NETMOD");
+                            ...
+                        - inside: |
+                            let $NET = require("$NETMOD");
+                            ...
+                        - inside: |
+                            var $NET = require("$NETMOD");
+                            ...
+                    - inside: |
+                        const $BLOCK = new $NET.BlockList();
+                        ...
+                - all:
+                    - any:
+                        - inside: |
+                            import { BlockList as $CTOR } from "$NETMOD";
+                            ...
+                        - inside: |
+                            const { BlockList: $CTOR } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            let { BlockList: $CTOR } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            var { BlockList: $CTOR } = require("$NETMOD");
+                            ...
+                    - inside: |
+                        const $BLOCK = new $CTOR();
+                        ...
+                - all:
+                    - any:
+                        - inside: |
+                            import { BlockList } from "$NETMOD";
+                            ...
+                        - inside: |
+                            const { BlockList } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            let { BlockList } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            var { BlockList } = require("$NETMOD");
+                            ...
+                    - inside: |
+                        const $BLOCK = new BlockList();
+                        ...
+            - inside: |
+                $BLOCK.addSubnet("127.0.0.0", 8);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("10.0.0.0", 8);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("172.16.0.0", 12);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("192.168.0.0", 16);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("169.254.0.0", 16);
+                ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });
+                        if ($BLOCK.check($ADDR)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });
+                        if ($BLOCK.check($ADDR)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });
+                        if (!$BLOCK.check($ADDR)) {
+                            $USE
+                            ...
+                        }
+              where:
+                - focus: $USE
+            - pattern: $ADDR
+          where:
+            - metavariable: $DNSMOD
+              regex: ^(?:node:)?dns/promises$
+            - metavariable: $NETMOD
+              regex: ^(?:node:)?net$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - all:
+                - any:
+                    - pattern: |
+                        const $OPTS = { host: "$HOST", path: $PATH };
+                        $USE
+                    - pattern: |
+                        const $OPTS = { hostname: "$HOST", path: $PATH };
+                        $USE
+              where:
+                - metavariable: $HOST
+                  regex: ^[a-zA-Z0-9.-]+$
+                - focus: $USE
+            - pattern: $FUNC($OPTS, ...)
+              as: $SITE
+          where:
+            - metavariable: $MOD
+              regex: ^(?:node:)?https?$
+            - metavariable: $METHOD
+              regex: ^(?:get|request)$
+            - focus: $OPTS
+          exact: true

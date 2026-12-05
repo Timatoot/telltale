@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/ingest"
@@ -89,10 +90,33 @@ func TestOpengrepIntegration(t *testing.T) {
 				t.Fatalf("%s: expected a trace from %s, got %+v", match.RuleID, wantParam, match)
 			}
 		}
+		if match.IsTaintRule() && match.Span.Path == "ts_nosem.ts" && match.RuleID != "fs-read" {
+			want := "text"
+			switch match.RuleID {
+			case "cmd-exec":
+				want = "[text]"
+			case "sql-query":
+				want = `"SELECT " + text`
+			}
+			lines := bytes.Split(src, []byte("\n"))
+			span := match.Span
+			if span.StartLine < 1 || span.StartLine > len(lines) || span.EndLine != span.StartLine {
+				t.Fatalf("unexpected operand location: %+v", span)
+			}
+			line := lines[span.StartLine-1]
+			if span.StartColumn < 1 || span.EndColumn <= span.StartColumn || span.EndColumn > len(line)+1 ||
+				string(line[span.StartColumn-1:span.EndColumn-1]) != want || match.TaintedParameter != "text" || len(match.TaintTrace) == 0 {
+				t.Fatalf("missing TypeScript parameter, operand or trace: %+v", match)
+			}
+		}
 		ids[match.Span.Path] = append(ids[match.Span.Path], match.RuleID)
 	}
 	for path, want := range map[string][]string{
-		"ts_nosem.ts": {"fs-read", "fs-write", "fs-overwrite", "fs-delete", "exec", "network"},
+		"ts_nosem.ts": {
+			"fs-read", "fs-write", "fs-overwrite", "fs-delete", "exec", "network",
+			"exec", "cmd-exec", "exec", "cmd-eval", "fs-overwrite", "fs-write-taint", "fs-delete", "fs-delete-taint",
+			"network", "ssrf-url", "sql-query", "exec", "exec", "fs-overwrite", "fs-delete", "network",
+		},
 		"read.py": {
 			"fs-read", "fs-write", "fs-write-taint", "fs-overwrite", "fs-delete", "fs-delete-taint", "exec", "network",
 			"exec", "cmd-exec", "cmd-eval", "network", "ssrf-url", "sql-query",
@@ -103,6 +127,51 @@ func TestOpengrepIntegration(t *testing.T) {
 			t.Fatalf("%s matched rules in source order: %v, want %v", path, ids[path], want)
 		}
 	}
+
+	t.Run("JavaScript taint annotations", func(t *testing.T) {
+		// The directory rule tester pairs fixtures by basename. This fixture
+		// exercises all six rules together through the embedded scanner.
+		const name = "v3_taint.js"
+		source, err := os.ReadFile(filepath.Join("rules", "typescript", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := t.TempDir()
+		if err := os.WriteFile(filepath.Join(repo, name), source, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("JavaScript scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		expected := make(map[int]string)
+		for i, line := range strings.Split(string(source), "\n") {
+			if id, ok := strings.CutPrefix(strings.TrimSpace(line), "// ruleid: "); ok {
+				expected[i+2] = id
+			}
+		}
+		for _, m := range res.Matches {
+			if !m.IsTaintRule() {
+				continue
+			}
+			if m.Span.Path != name || expected[m.Span.StartLine] != m.RuleID || m.TaintedParameter == "" || len(m.TaintTrace) == 0 {
+				t.Fatalf("unexpected JavaScript taint match: %+v", m)
+			}
+			delete(expected, m.Span.StartLine)
+		}
+		if len(expected) != 0 {
+			t.Fatalf("missing JavaScript matches: %v", expected)
+		}
+	})
 
 	t.Run("interfile", func(t *testing.T) {
 		a := analyzer(t)

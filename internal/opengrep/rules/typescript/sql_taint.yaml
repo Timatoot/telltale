@@ -1,0 +1,60 @@
+rules:
+  - id: sql-query
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches a dynamically constructed SQL statement.
+    metadata:
+      category: sql_query
+    mode: taint
+    options:
+      taint_interfile: true
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: function $F(..., $PARAM, ...) { ... }
+              - pattern: function (..., $PARAM, ...) { ... }
+              - pattern: (..., $PARAM, ...) => ...
+              - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - focus-metavariable: $PARAM
+        label: ARG
+      - pattern-either:
+          - pattern: $LEFT + $RIGHT
+          - pattern: '`...`'
+        requires: ARG
+        label: QUERY
+        exact: true
+      # exec is also used by RegExp and child_process. Require a SQL statement prefix there.
+      - pattern-either:
+          - patterns:
+              - pattern: $BASE + $TAIL
+              - metavariable-regex:
+                  metavariable: $BASE
+                  regex: (?i)^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
+                  constant-propagation: true
+          - patterns:
+              - pattern: '`...`'
+              - pattern: $TEXT
+              - metavariable-regex:
+                  metavariable: $TEXT
+                  regex: (?i)^`\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
+        requires: ARG
+        label: SQL_TEXT
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.query($INPUT, ...)
+              - pattern: $DB.execute($INPUT, ...)
+              - pattern: $DB.raw($INPUT, ...)
+              - pattern: sql.unsafe($INPUT, ...)
+          - focus-metavariable: $INPUT
+        requires: QUERY
+      - patterns:
+          - pattern: $DB.exec($INPUT, ...)
+          - focus-metavariable: $INPUT
+        requires: SQL_TEXT
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: sql`...`
+          - pattern: $DB.sql`...`
+        exact: true
