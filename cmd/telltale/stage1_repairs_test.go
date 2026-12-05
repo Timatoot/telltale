@@ -47,6 +47,43 @@ def unrestricted(value: str):
 			}
 		}
 	})
+	t.Run("TypeScript guarded URL forwarding", func(t *testing.T) {
+		repo := t.TempDir()
+		writeStaticFile(t, repo, "helper.ts", []byte(`export function sendRequest(value: string) {
+  return fetch(value);
+}
+`))
+		base := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { sendRequest } from "./helper";
+const app = new McpServer({name:"sample", version:"1"});
+const ALLOWED = ["api.example.com"];
+app.registerTool("exact", {inputSchema:{url:z.string()}}, ({url}) => {
+  if (new URL(url).hostname !== "api.example.com") return;
+  return sendRequest(url);
+});
+app.registerTool("allowlist", {inputSchema:{url:z.string()}}, ({url}) => {
+  const parsed = new URL(url);
+  if (!ALLOWED.includes(parsed.hostname)) throw new Error("invalid host");
+  return sendRequest(url);
+});
+`
+		const sibling = `app.registerTool("unrestricted", {inputSchema:{url:z.string()}}, ({url}) => sendRequest(url));
+`
+		for _, mode := range [][]string{{"--strict"}, {"--strict", "--interfile"}} {
+			writeStaticFile(t, repo, "server.ts", []byte(base))
+			r, _ := audit(t, repo, 0, mode...)
+			if len(r.Findings) != 0 || !r.Summary.CoverageComplete {
+				t.Fatal(r)
+			}
+			writeStaticFile(t, repo, "server.ts", []byte(base+sibling))
+			r, _ = audit(t, repo, 1, mode...)
+			if len(r.Findings) != 1 || r.Findings[0].ID != "SSRF-UNRESTRICTED-URL" ||
+				r.Findings[0].ToolID != "ts:server.ts:unrestricted" || !r.Summary.CoverageComplete {
+				t.Fatal(r)
+			}
+		}
+	})
 	t.Run("interfile evidence", func(t *testing.T) { testStage1InterfileEvidence(t, audit) })
 	t.Run("empty resource URI", func(t *testing.T) {
 		repo := t.TempDir()
@@ -208,6 +245,8 @@ uvicorn.run(api, host="0.0.0.0")
 		{"explicit wildcard logging guard", "server.ts", logOnly, "0.0.0.0", false, exposed, 1},
 		{"unresolved", "server.ts", unauthenticated + "app.listen(3000, host);", "", false, "", 0},
 		{"enforcing", "server.ts", ts, "0.0.0.0", true, "", 0},
+		{"chained JSON rejection", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `return res.status(401).json({error: "unauthorized"});`, 1), "0.0.0.0", true, "", 0},
+		{"send rejection then return", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `res.status(401).json({error: "unauthorized"}); return;`, 1), "0.0.0.0", true, "", 0},
 		{"continuation before guard", "server.ts", strings.Replace(ts, "  if (!req", "  next();\n  if (!req", 1), "0.0.0.0", false, exposed, 1},
 		{"matching mount", "server.ts", mount, "0.0.0.0", true, "", 0},
 		{"sibling mount", "server.ts", strings.Replace(mount, "/api/mcp", "/api-other", 1), "0.0.0.0", false, exposed, 1},

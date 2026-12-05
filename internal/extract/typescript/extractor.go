@@ -158,6 +158,7 @@ type sourceFile struct {
 	expressApps         map[uintptr]bool
 	transports          facts.TransportIndex
 	transportActions    []func()
+	urlGuardChecks      []func()
 	resourceIDs         facts.ResourceIDs
 	resourceTemplates   map[uintptr]bool
 	resourceLists       map[uintptr]bool
@@ -225,13 +226,15 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 		f.invalidateConstant(write)
 	}
-	for _, apply := range f.transportActions {
-		if ctx.Err() != nil {
-			return "timeout"
-		}
-		apply()
-		if f.remaining < 0 {
-			return "resource_limit"
+	for _, actions := range [][]func(){f.transportActions, f.urlGuardChecks} {
+		for _, apply := range actions {
+			if ctx.Err() != nil {
+				return "timeout"
+			}
+			apply()
+			if f.remaining < 0 {
+				return "resource_limit"
+			}
 		}
 	}
 	f.result.Transports = f.transports.Finish(ctx, f.lang, &f.remaining)

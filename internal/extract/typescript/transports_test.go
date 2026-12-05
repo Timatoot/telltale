@@ -7,6 +7,52 @@ import (
 	"github.com/Timatoot/telltale/internal/rules"
 )
 
+func TestTransportMiddlewareRejections(t *testing.T) {
+	const before = `
+import express from "express";
+import { StreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  if (!req.headers.authorization) {
+`
+	const after = `
+  }
+  next();
+});
+app.post("/mcp", (req, res) => new Http({enableDnsRebindingProtection: true}).handleRequest(req, res));
+app.listen(3000, "0.0.0.0");
+`
+	for _, tc := range []struct {
+		name, rejection string
+		protected       bool
+	}{
+		{"chained JSON", `return res.status(401).json({error: "unauthorized"});`, true},
+		{"chained text", `return res.status(401).text("unauthorized");`, true},
+		{"chained body and code", `return res.code(403).body("forbidden");`, true},
+		{"send and return", `res.status(401).json({error: "unauthorized"}); /* done */ return;`, true},
+		{"logging and return", `console.log("unauthorized"); return;`, false},
+		{"status alone and return", `res.status(401); return;`, false},
+		{"success and return", `res.status(200).json({}); return;`, false},
+		{"send and fall through", `res.status(401).json({});`, false},
+		{"dispatch then send", `next(); res.status(401).json({}); return;`, false},
+		{"send then dispatch", `res.status(401).json({}); return next();`, false},
+		{"dispatch in response", `res.status(401).json(next()); return;`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, map[string]string{"server.ts": before + tc.rejection + after})
+			clean(t, r)
+			if len(r.Transports) != 1 || r.Transports[0].AuthDetected != tc.protected {
+				t.Fatal(r.Transports)
+			}
+			findings := rules.EvaluateTransports(r.Transports, false)
+			if tc.protected && len(findings) != 0 ||
+				!tc.protected && (len(findings) != 1 || findings[0].ID != "TRANSPORT-UNAUTH-EXPOSED") {
+				t.Fatal(findings)
+			}
+		})
+	}
+}
+
 func TestTransportFixtures(t *testing.T) {
 	for _, ext := range []string{"ts", "js"} {
 		for _, tc := range []struct {

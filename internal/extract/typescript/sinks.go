@@ -50,10 +50,11 @@ type handlerBody struct {
 }
 
 type interfileHit struct {
-	match    opengrep.SinkMatch
-	slot     facts.Slot
-	isURI    bool
-	callSpan model.Location
+	match      opengrep.SinkMatch
+	slot       facts.Slot
+	isURI      bool
+	urlGuarded bool
+	callSpan   model.Location
 }
 
 type callEvidence struct {
@@ -214,7 +215,8 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 	if bodyNode := owner.ChildByFieldName("body"); bodyNode == nil || n.StartByte() < bodyNode.StartByte() {
 		return
 	}
-	f.observeEdge(n, fn, env, owner)
+	guard := f.helperURLGuard(n, env)
+	f.observeEdge(n, fn, env, owner, guard)
 	if ihits := f.interfileCallHits[n.Id()]; len(ihits) > 0 {
 		body := f.body(owner)
 		callSpan := *f.location(n)
@@ -225,7 +227,17 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 				if f.remaining < 0 {
 					return
 				}
+				i := len(body.interfile)
 				body.interfile = append(body.interfile, interfileHit{match: hit.match, slot: slot, isURI: isURI, callSpan: callSpan})
+				// An interfile trace identifies a call and a source slot. With
+				// multiple arguments it may not distinguish the forwarded value.
+				arg := onlyArgument(n.ChildByFieldName("arguments"))
+				if hit.match.RuleID == "ssrf-url" && guard.matches(f, arg) && slot == f.inputSlot(arg, env, owner) {
+					f.remaining -= 32
+					f.urlGuardChecks = append(f.urlGuardChecks, func() {
+						body.interfile[i].urlGuarded = guard.proven(f)
+					})
+				}
 			}
 		}
 	}
@@ -672,7 +684,7 @@ func (f *sourceFile) inputSlotDetail(n *sitter.Node, env *scope, owner *sitter.N
 	return facts.Slot{}, false
 }
 
-func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.Node) {
+func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.Node, guard urlGuard) {
 	target := f.reference(fn, env)
 	// A callback can close over a module-level const arrow declared later.
 	if target.handler == nil && isFunction(target.constant) && owner.EndByte() <= target.constant.StartByte() {
@@ -722,11 +734,11 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 				}
 				keys[key] = true
 				if from := f.inputSlot(value, env, owner); from.Position != 0 {
-					edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos, Field: key}})
+					edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos, Field: key}, URLGuarded: guard.matches(f, value)})
 				}
 			}
 		} else if from := f.inputSlot(arg, env, owner); from.Position != 0 {
-			edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}})
+			edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}, URLGuarded: guard.matches(f, arg)})
 		}
 	}
 	if edge.Local == nil && module == "" && len(edge.Args) == 0 && kind(fn) != "subscript_expression" && kind(fn) != "call_expression" {
@@ -735,6 +747,16 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 	f.remaining -= 16 + len(edge.Args)*16
 	body := f.body(owner)
 	body.graph.Edges = append(body.graph.Edges, edge)
+	if guard.name != "" && slices.ContainsFunc(edge.Args, func(arg facts.Forward) bool { return arg.URLGuarded }) {
+		f.remaining -= 32
+		f.urlGuardChecks = append(f.urlGuardChecks, func() {
+			if !guard.proven(f) {
+				for i := range edge.Args {
+					edge.Args[i].URLGuarded = false
+				}
+			}
+		})
+	}
 }
 
 func (m *moduleSummary) propagate(ctx context.Context, index moduleIndex, body *handlerBody, s facts.Surface, params map[string]bool, position int) {
@@ -777,7 +799,7 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		if ctx.Err() != nil {
 			return
 		}
-		if s.Branch != nil && !facts.Encloses(*s.Branch, hit.callSpan) {
+		if hit.urlGuarded || (s.Branch != nil && !facts.Encloses(*s.Branch, hit.callSpan)) {
 			continue
 		}
 		if s.ToolID != "" && hit.isURI {

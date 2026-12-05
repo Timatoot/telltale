@@ -9,6 +9,74 @@ import (
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
+func TestTSGuardedHelperURL(t *testing.T) {
+	const file, helper = "server.ts", "helper.ts"
+	const sinkSrc = `export function request(value: string) {
+  return fetch(value);
+}
+`
+	src := setup + `import {request} from "./helper";
+const ALLOWED = ["api.example.com"];
+const MUTATED = ["api.example.com"];
+s.tool("equality", {url:z.string()}, ({url}) => {
+  if (new URL(url).hostname !== "api.example.com") return;
+  return request(url);
+});
+s.tool("allowlist", {url:z.string()}, async ({url}) => {
+  const parsed = new URL(url);
+  if (!ALLOWED.includes(parsed.hostname)) { throw new Error("invalid host"); }
+  // Forward only allowed hosts.
+  return await request(url);
+});
+s.tool("unguarded", {url:z.string()}, ({url}) => request(url));
+s.tool("logging", {url:z.string()}, ({url}) => {
+  if (!ALLOWED.includes(new URL(url).hostname)) console.log("invalid host");
+  return request(url);
+});
+s.tool("mutated", {url:z.string()}, ({url}) => {
+  if (!MUTATED.includes(new URL(url).hostname)) return;
+  return request(url);
+});
+MUTATED.push("other.example.com");
+s.tool("shadowed", {url:z.string()}, ({url}) => {
+  if (new URL(url).hostname !== "api.example.com") return;
+  return request(url);
+  function URL(value: string) { return {hostname: value}; }
+});
+s.tool("other-value", {url:z.string(), other:z.string()}, ({url, other}) => {
+  if (new URL(other).hostname !== "api.example.com") return;
+  return request(url);
+});
+s.tool("other-path", {url:z.string()}, ({url}) => {
+  if (ready) {
+    if (new URL(url).hostname !== "api.example.com") return;
+    return request(url);
+  }
+  return request(url);
+});
+`
+	sink := sourceSpan(t, helper, sinkSrc, "fetch(value)", "value")
+	local := opengrep.SinkMatch{RuleID: "ssrf-url", Span: sink, TaintedParameter: "value",
+		TaintTrace: []model.Location{sourceSpan(t, helper, sinkSrc, "function request", "value: string")}}
+	interfile := opengrep.SinkMatch{RuleID: "ssrf-url", Span: sink, TaintedParameter: "{url}", TaintTrace: []model.Location{
+		sourceSpan(t, file, src, `"equality"`, "{url}"),
+		sourceSpan(t, file, src, "return request(url);", "request"),
+	}}
+	r := scan(t, map[string]string{file: src, helper: sinkSrc}, local, interfile)
+	clean(t, r)
+	want := map[string]bool{"unguarded": true, "logging": true, "mutated": true, "shadowed": true, "other-value": true, "other-path": true}
+	for _, m := range r.Matches {
+		name := strings.TrimPrefix(m.ToolID, "ts:"+file+":")
+		if !want[name] || m.TaintedParameter != "url" || m.Span != sink {
+			t.Fatalf("unexpected match %+v", m)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing matches for %v", want)
+	}
+}
+
 func TestTSJSHelperForwarding(t *testing.T) {
 	for _, lang := range []string{"ts", "js"} {
 		t.Run(lang, func(t *testing.T) {

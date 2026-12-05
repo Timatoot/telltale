@@ -200,8 +200,20 @@ func TestSessionLifecycle(t *testing.T) {
 	if err := stream.Initialize(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if tail := stream.StderrExcerpt(""); len(tail) != 64<<10 || !strings.HasSuffix(tail, "tail") {
-		t.Fatal("incorrect stderr tail")
+	// The stdout handshake may complete before the stderr reader drains.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		if tail := stream.StderrExcerpt(""); len(tail) == 64<<10 && strings.HasSuffix(tail, "tail") {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatal("stderr tail did not finish draining")
+		}
 	}
 	if err := stream.Close(); err != nil {
 		t.Fatal(err)

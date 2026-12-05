@@ -467,7 +467,7 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 			} else if p.Kind() == "if_statement" && rejectsMissing &&
 				p.ChildByFieldName("condition").Id() == child.Id() &&
 				p.Parent() != nil && p.Parent().Id() == owner.ChildByFieldName("body").Id() &&
-				f.rejectsAuthentication(p.ChildByFieldName("consequence")) && f.authBeforeDispatch(p, owner, env) {
+				f.rejectsAuthentication(p.ChildByFieldName("consequence"), owner, env) && f.authBeforeDispatch(p, owner, env) {
 				o.Auth = true
 			}
 		}
@@ -475,41 +475,75 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 	}
 }
 
-func (f *sourceFile) rejectsAuthentication(stmt *sitter.Node) bool {
+func (f *sourceFile) rejectsAuthentication(stmt, owner *sitter.Node, env *scope) bool {
+	var after *sitter.Node
 	if kind(stmt) == "statement_block" {
-		// Require a rejection as the first statement, before any downstream call.
+		after = nth(stmt, 1)
 		stmt = first(stmt)
 	}
-	if kind(stmt) == "throw_statement" {
+	switch kind(stmt) {
+	case "throw_statement":
 		return true
-	}
-	if kind(stmt) != "return_statement" {
+	case "expression_statement":
+		// Middleware can send the response and exit with a bare return.
+		if kind(after) != "return_statement" || first(after) != nil {
+			return false
+		}
+	case "return_statement":
+	default:
 		return false
 	}
 	call := unwrapExpr(first(stmt))
-	if kind(call) != "call_expression" {
+	if kind(call) != "call_expression" || call.EndByte()-call.StartByte() > 4096 {
 		return false
 	}
 	fn, args := call.ChildByFieldName("function"), call.ChildByFieldName("arguments")
 	var status *sitter.Node
-	switch f.text(fn.ChildByFieldName("property")) {
-	case "sendStatus", "status", "code":
+	method := f.text(fn.ChildByFieldName("property"))
+	switch method {
+	case "sendStatus":
 		status = first(args)
-	case "text", "json", "body":
-		status = nth(args, 1)
-	case "send", "end":
+	case "status", "code":
+		if stmt.Kind() == "return_statement" {
+			status = first(args)
+		}
+	case "text", "json", "body", "send", "end":
 		if recv := fn.ChildByFieldName("object"); kind(recv) == "call_expression" {
 			switch f.text(recv.ChildByFieldName("function").ChildByFieldName("property")) {
 			case "status", "code":
 				status = first(recv.ChildByFieldName("arguments"))
 			}
 		}
+		if status == nil && stmt.Kind() == "return_statement" && (method == "text" || method == "json" || method == "body") {
+			status = nth(args, 1) // Hono response helper.
+		}
 	}
 	if kind(status) != "number" || status.EndByte()-status.StartByte() != 3 {
 		return false
 	}
 	code, err := strconv.Atoi(f.text(status))
-	return err == nil && (code == 401 || code == 403)
+	return err == nil && (code == 401 || code == 403) && !f.callsMiddlewareContinuation(call, owner, env, 0)
+}
+
+func (f *sourceFile) callsMiddlewareContinuation(n, owner *sitter.Node, env *scope, depth int) bool {
+	if depth >= maxDepth {
+		return true // The rejection is unproven when the continuation check hits its bound.
+	}
+	if n.Kind() == "call_expression" {
+		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if kind(fn) == "identifier" {
+			b := f.reference(fn, env)
+			if f.text(fn) == "next" || (b.graphOwner == owner.Id() && b.graphSlot.Position == 3) {
+				return true
+			}
+		}
+	}
+	for child := range children(n) {
+		if f.callsMiddlewareContinuation(child, owner, env, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // The guard must precede side effects in the callback. Allow local reads such

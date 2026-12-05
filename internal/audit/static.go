@@ -14,6 +14,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 	"github.com/Timatoot/telltale/internal/rules"
+	"github.com/Timatoot/telltale/internal/version"
 )
 
 type Analyzer interface {
@@ -71,7 +72,7 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
 		SchemaVersion: model.SchemaVersion,
-		Tool:          model.Tool{Name: "telltale", Version: "dev", RuntimeBackend: "none", OpengrepVersion: p.version, InterfileEnabled: cfg.Interfile},
+		Tool:          model.Tool{Name: "telltale", Version: version.Version, RuntimeBackend: "none", OpengrepVersion: p.version, InterfileEnabled: cfg.Interfile},
 		Inventory:     eval.Inventory,
 		Resources:     eval.Resources,
 		Transports:    result.Transports,
