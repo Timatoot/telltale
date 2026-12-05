@@ -707,3 +707,33 @@ func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchestratorStage1StaticOnly(t *testing.T) {
+	scan, h := orchestrationReport("CMD-INJECTION", "CMD-CODE-EVAL", "FS-PATH-TRAVERSAL-WRITE", "FS-PATH-TRAVERSAL-DELETE", "SQL-INJECTION", "SSRF-UNRESTRICTED-URL",
+		"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-WILDCARD-CORS", "FS-PATH-TRAVERSAL")
+	last := len(scan.Findings) - 1
+	scan.Findings[last].SurfaceID, scan.Findings[last].ToolID = "res:py:s.py:docs://{path}", ""
+	h[last].ToolID = ""
+	starts := 0
+	rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+		starts++
+		return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}}, nil
+	}, cleanup: func(context.Context, string) error { return nil }}
+	_, err := (Orchestrator{Runtime: rt, RunDir: t.TempDir()}).Run(t.Context(), orchestrationConfig(), &scan, h)
+	if err != nil || starts != 1 {
+		t.Fatalf("sessions=%d error=%v", starts, err)
+	}
+	scan.ApplyPolicy(model.Policy{Verify: true, Strict: true, VerifiedOnly: true})
+	if scan.Summary.AnalysisExitCode != 0 {
+		t.Fatal(scan.Summary)
+	}
+	for _, f := range scan.Findings {
+		if f.DynamicStatus != model.NotApplicable || f.DynamicReason != nil {
+			t.Fatal(f)
+		}
+	}
+	scan.ApplyPolicy(model.Policy{Verify: true, Strict: true})
+	if scan.Summary.AnalysisExitCode != 1 {
+		t.Fatal("suspected high findings must still gate", scan.Summary)
+	}
+}

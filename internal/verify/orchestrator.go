@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/mcpclient"
@@ -92,7 +93,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 	}()
 	for i := range scan.Findings {
-		if scan.Findings[i].ID == "CONTRACT-OPENWORLD-NETWORK" {
+		if stage1StaticOnly(scan.Findings[i]) {
 			terminal(&scan.Findings[i], VerificationResult{Status: model.NotApplicable})
 		}
 	}
@@ -203,6 +204,20 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 	}
 	return token, nil
+}
+
+// These findings have no Stage 1 oracle. Classify them before inventory
+// or budget failures can turn a deferred verifier into a strict coverage gap.
+func stage1StaticOnly(f model.Finding) bool {
+	if strings.HasPrefix(f.SurfaceID, "res:") {
+		return true
+	}
+	switch f.Family {
+	case model.FamilyCommandInjection, model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity:
+		return true
+	default:
+		return f.ID == "CONTRACT-OPENWORLD-NETWORK" || f.ID == "FS-PATH-TRAVERSAL-WRITE" || f.ID == "FS-PATH-TRAVERSAL-DELETE"
+	}
 }
 
 func resolveToolName(byToolID map[string][]model.ToolFact, toolID string, loc *model.Location) string {

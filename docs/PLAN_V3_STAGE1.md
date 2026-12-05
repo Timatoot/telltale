@@ -425,13 +425,13 @@ flowchart TD
   - `[MODIFY]` `cmd/telltale/main.go`
   - `[MODIFY]` `cmd/telltale/main_test.go`
 - **Tasks:**
-  1. [ ] Register all 6 remaining Stage 1 finding IDs in `internal/rules/engine.go` catalog with exact severities and CWEs from [SPEC §3](SPEC.md#frozen-finding-ids-for-schema-1x): `FS-PATH-TRAVERSAL-WRITE` (`high`, CWE-22), `FS-PATH-TRAVERSAL-DELETE` (`high`, CWE-22), `CMD-INJECTION` (`high`, CWE-78), `CMD-CODE-EVAL` (`high`, CWE-94), `SSRF-UNRESTRICTED-URL` (`high`, CWE-918), `SQL-INJECTION` (`high`, CWE-89).
-  2. [ ] Implement `cmd.go`, `ssrf.go`, `sql.go`, and extend `fs.go` + `engine.go`:
+  1. [x] Register all 6 remaining Stage 1 finding IDs in `internal/rules/engine.go` catalog with exact severities and CWEs from [SPEC §3](SPEC.md#frozen-finding-ids-for-schema-1x): `FS-PATH-TRAVERSAL-WRITE` (`high`, CWE-22), `FS-PATH-TRAVERSAL-DELETE` (`high`, CWE-22), `CMD-INJECTION` (`high`, CWE-78), `CMD-CODE-EVAL` (`high`, CWE-94), `SSRF-UNRESTRICTED-URL` (`high`, CWE-918), `SQL-INJECTION` (`high`, CWE-89).
+  2. [x] Implement `cmd.go`, `ssrf.go`, `sql.go`, and extend `fs.go` + `engine.go`:
      - Evaluate matches attributed to **both** `Tools` (`inventory`) and `Resources` (`resources`), setting `SurfaceID` (and `ToolID` for tools), populating `InferredSinks` on both tools and resources, and attaching `EvidenceItem{Kind: EvidenceInferred, Source: SourceCallChain, Detail: "call_chain", RedactedExcerpt: ...}` whenever a finding crosses helper calls.
      - Keep `TaintSinkFingerprint` bit-identical to `FSFingerprint` for existing `FS-PATH-TRAVERSAL` findings.
-  3. [ ] Update `internal/verify/orchestrator.go`: mark static-only v3 rules (`SSRF-UNRESTRICTED-URL`, `SQL-INJECTION`, `TRANSPORT-*`) and Stage 2-deferred verifiers (`CMD-*`, `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, resource findings) as `NotApplicable` during Stage 1 `--verify` runs so existing `--verify --strict` pipelines never regress before Stage 2 verifiers are added.
-  4. [ ] Wire `result.Resources`, `result.Transports`, and `eval.Resources` into `cmd/telltale/main.go`.
-  5. [ ] **[V3S1-RISK-04, V3S1-RISK-07 & V3S1-RISK-08 Test]** Write `v3_rules_test.go` and expand `engine_test.go` / `orchestrator_test.go` verifying all 18 rule IDs, severities, CWE mappings, call-chain evidence formatting, resource vs tool attribution, fingerprint stability across intermediate helper edits, and `--verify --strict` handling of `not_applicable` v3 rules.
+  3. [x] Update `internal/verify/orchestrator.go`: mark static-only v3 rules (`SSRF-UNRESTRICTED-URL`, `SQL-INJECTION`, `TRANSPORT-*`) and Stage 2-deferred verifiers (`CMD-*`, `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, resource findings) as `NotApplicable` during Stage 1 `--verify` runs so existing `--verify --strict` pipelines never regress before Stage 2 verifiers are added.
+  4. [x] Wire `result.Resources`, `result.Transports`, and `eval.Resources` into `cmd/telltale/main.go`.
+  5. [x] **[V3S1-RISK-04, V3S1-RISK-07 & V3S1-RISK-08 Test]** Write `v3_rules_test.go` and expand `engine_test.go` / `orchestrator_test.go` verifying all 18 rule IDs, severities, CWE mappings, call-chain evidence formatting, resource vs tool attribution, fingerprint stability across intermediate helper edits, and `--verify --strict` handling of `not_applicable` v3 rules.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go test -race -count=1 ./internal/rules/... ./internal/verify/... ./cmd/telltale/... && golangci-lint run ./...

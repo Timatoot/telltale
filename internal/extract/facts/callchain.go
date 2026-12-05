@@ -89,14 +89,26 @@ type traversal struct {
 	edges   int
 }
 
-// Propagate visits reachable helpers only. Direct handler joins remain with the
-// language extractor, which also handles its language-specific coverage gaps.
+// Propagate joins direct resource sinks and reachable helper sinks. The
+// language extractors handle direct tool matches and their coverage gaps.
 func Propagate(ctx context.Context, entry *FunctionSummary, s Surface, resolve func(string, string) *FunctionSummary, result *Result, budget *int) {
-	if entry == nil || len(entry.Edges) == 0 {
+	if entry == nil {
 		return
 	}
 	t := traversal{ctx: ctx, surface: s, resolve: resolve, result: result, budget: budget, seen: make(map[matchKey]bool), limits: make(map[string]bool)}
-	t.walk([]chainStep{{fn: entry}})
+	stack := []chainStep{{fn: entry}}
+	if s.ToolID == "" {
+		for _, sink := range entry.Sinks {
+			*budget -= 8
+			if *budget < 0 || ctx.Err() != nil {
+				return
+			}
+			if s.Branch == nil || Encloses(*s.Branch, sink.Match.CallSpan) {
+				t.emit(stack, sink)
+			}
+		}
+	}
+	t.walk(stack)
 }
 
 func (t *traversal) limit(module string) {
@@ -215,21 +227,23 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	if *t.budget < 0 {
 		return
 	}
-	m.CallChain = []string{name + "(" + m.TaintedParameter + ")"}
-	for i, step := range stack[1:] {
-		label := ""
-		if taint {
-			slot := slots[i+1]
-			label = cmp.Or(slot.Field, step.fn.Params[slot.Position-1].Name)
+	if len(stack) > 1 {
+		m.CallChain = []string{name + "(" + m.TaintedParameter + ")"}
+		for i, step := range stack[1:] {
+			label := ""
+			if taint {
+				slot := slots[i+1]
+				label = cmp.Or(slot.Field, step.fn.Params[slot.Position-1].Name)
+			}
+			*t.budget -= 32 + len(step.fn.Path) + len(step.fn.Name) + len(label)
+			if *t.budget < 0 {
+				return
+			}
+			helper := cmp.Or(step.fn.Name, step.via.Export, "<anonymous>")
+			m.CallChain = append(m.CallChain, step.fn.Path+":"+helper+"("+label+")")
 		}
-		*t.budget -= 32 + len(step.fn.Path) + len(step.fn.Name) + len(label)
-		if *t.budget < 0 {
-			return
-		}
-		helper := cmp.Or(step.fn.Name, step.via.Export, "<anonymous>")
-		m.CallChain = append(m.CallChain, step.fn.Path+":"+helper+"("+label+")")
+		m.CallChain = append(m.CallChain, cmp.Or(m.NormalizedCallee, m.RuleID))
 	}
-	m.CallChain = append(m.CallChain, cmp.Or(m.NormalizedCallee, m.RuleID))
 	m.ToolID, m.SurfaceID, m.HandlerSpan = t.surface.ToolID, t.surface.ID, t.surface.Location
 	t.result.Matches = append(t.result.Matches, m)
 }

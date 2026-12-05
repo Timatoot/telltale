@@ -17,7 +17,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 		ordinal, _ := strconv.Atoi(t.TransportID[strings.LastIndexByte(t.TransportID, '#')+1:])
 		emit := func(id, trigger string) {
 			fp := model.TransportFingerprint(id, t.Location.Path, t.Kind, trigger, ordinal)
-			f := staticFinding(id, model.ToolFact{}, &t.Location, fp, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceTreeSitter, Detail: trigger})
+			f := staticFinding(id, "", &t.Location, fp, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceTreeSitter, Detail: trigger})
 			f.SurfaceID = t.TransportID
 			if verify {
 				f.DynamicStatus = model.NotApplicable

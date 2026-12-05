@@ -73,7 +73,7 @@ func TestStaticEvaluation(t *testing.T) {
 	}
 	for _, f := range got.Findings {
 		counts[f.ID]++
-		if f.ToolID != "py:handlers.py:review" || f.Location == nil || f.Origin != model.OriginStatic || f.DynamicStatus != model.NotRun ||
+		if f.SurfaceID != f.ToolID || f.ToolID != "py:handlers.py:review" || f.Location == nil || f.Origin != model.OriginStatic || f.DynamicStatus != model.NotRun ||
 			f.Severity != severities[f.ID] || len(f.Evidence) == 0 || len(f.Mappings.CWE) == 0 {
 			t.Fatalf("unexpected finding: %+v", f)
 		}
@@ -240,7 +240,7 @@ func TestIndependentFamilyOrdinals(t *testing.T) {
 		t.Fatalf("FS fingerprint shifted from %s to %s when contract open was added", wantFP, gotFSFP)
 	}
 
-	// Non-fs-read v3 taint matches must not advance contract ordinals before Slice 10.
+	// Non-fs-read v3 taint matches must not advance contract ordinals when both families fire.
 	taintMatch := opengrep.SinkMatch{
 		ToolID: "py:s.py:read", HandlerSpan: handlerLoc, RuleID: "fs-write-taint",
 		TaintedParameter: "path", NormalizedCallee: "open",
@@ -249,7 +249,8 @@ func TestIndependentFamilyOrdinals(t *testing.T) {
 	}
 	withV3Taint := Evaluate(tools, []opengrep.SinkMatch{taintMatch, contractMatch}, false)
 	wantContractFP := model.ContractFingerprint(readOnly, "s.py", "read", "readOnlyHint", "fs_write", "open", 1)
-	if len(withV3Taint.Findings) != 1 || withV3Taint.Findings[0].ID != readOnly || withV3Taint.Findings[0].Fingerprint != wantContractFP {
+	if len(withV3Taint.Findings) != 2 || withV3Taint.Findings[0].ID != readOnly || withV3Taint.Findings[0].Fingerprint != wantContractFP ||
+		withV3Taint.Findings[1].ID != traversalWrite || withV3Taint.Findings[1].Fingerprint != model.TaintSinkFingerprint(traversalWrite, "s.py", "read", "path", "open", 1) {
 		t.Fatalf("contract finding shifted by v3 taint match: %+v, want %s", withV3Taint.Findings, wantContractFP)
 	}
 }

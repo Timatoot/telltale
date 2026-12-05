@@ -1079,3 +1079,104 @@ func TestTransportAuditCLI(t *testing.T) {
 		}
 	})
 }
+
+func TestResourceAttributionCLI(t *testing.T) {
+	repo := t.TempDir()
+	// The analyzer supplies the focused operand
+	// for every read, including unregistered functions and non-template inputs.
+	sources := map[string]string{
+		"server.py": `from mcp.server.fastmcp import FastMCP
+app = FastMCP()
+@app.resource("doc://{+path}")
+def document(path):
+    return open(path)
+def unrelated(path):
+    return open(path)
+`,
+		"server.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { readFileSync } from "node:fs";
+const app = new McpServer({});
+app.resource("document", "doc://{path}", (uri, {path}) => {
+  return readFileSync(path);
+});
+app.resource("fixed", "doc://fixed", (uri, extra) => {
+  return readFileSync(extra);
+});
+`,
+		"reader.js": `import {Server} from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import {readFileSync} from "node:fs";
+const server = new Server({});
+server.setRequestHandler(types.ReadResourceRequestSchema, req => {
+  if (req.params.uri === "doc://one") {
+    return readFileSync(req.params.uri);
+  }
+  if (req.params.uri === "doc://two") {
+    return "fixed";
+  }
+});
+server.setRequestHandler(types.ListResourcesRequestSchema, () => ({resources:[
+  {uri:"doc://one",name:"first"}, {uri:"doc://two",name:"second"}
+]}));
+`,
+	}
+	var hits []opengrep.SinkMatch
+	for file, src := range sources {
+		if err := os.WriteFile(filepath.Join(repo, file), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(src, "\n") {
+			_, call, found := strings.Cut(line, "return ")
+			if !found || !strings.Contains(call, "(") {
+				continue
+			}
+			_, args, _ := strings.Cut(call, "(")
+			param, _, _ := strings.Cut(args, ")")
+			start := strings.Index(line, "("+param+")") + 2
+			hits = append(hits, opengrep.SinkMatch{RuleID: "fs-read", TaintedParameter: strings.SplitN(param, ".", 2)[0], Span: model.Location{
+				Path: file, StartLine: i + 1, EndLine: i + 1, StartColumn: start, EndColumn: start + len(param),
+			}})
+		}
+	}
+	dest := filepath.Join(t.TempDir(), "report.json")
+	var stdout, stderr bytes.Buffer
+	code := runAudit([]string{"audit", repo, "--strict", "--json", dest}, &stdout, &stderr, fixtureAnalyzer{result: opengrep.Result{Matches: hits}}, fixtureRuntime{})
+	if code != 1 || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stderr %s", code, &stderr)
+	}
+	data, err := os.ReadFile(dest) //nolint:gosec // Private test report.
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scan model.ScanReport
+	if err := json.Unmarshal(data, &scan); err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Inventory) != 0 || len(scan.Resources) != 5 || scan.Coverage.ResourcesDiscovered != 5 || !scan.Summary.CoverageComplete || len(scan.Findings) != 3 {
+		t.Fatal(string(data))
+	}
+	want := map[string]bool{"res:js:reader.js:doc://one": true, "res:py:server.py:doc://{+path}": true, "res:ts:server.ts:doc://{path}": true}
+	for _, res := range scan.Resources {
+		if want[res.ResourceID] {
+			if len(res.InferredSinks) != 1 || res.InferredSinks[0].RuleID != "fs-read" {
+				t.Fatal(res)
+			}
+		} else if len(res.InferredSinks) != 0 {
+			t.Fatal(res)
+		}
+	}
+	for _, f := range scan.Findings {
+		if !want[f.SurfaceID] || f.ToolID != "" || f.ID != "FS-PATH-TRAVERSAL" || f.DynamicStatus != model.NotRun {
+			t.Fatal(f)
+		}
+		for _, ev := range f.Evidence {
+			if ev.Source == model.SourceCallChain {
+				t.Fatal("direct resource read acquired helper evidence", f)
+			}
+		}
+		delete(want, f.SurfaceID)
+	}
+	if len(want) > 0 {
+		t.Fatal("missing findings", want)
+	}
+}

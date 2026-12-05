@@ -5,7 +5,7 @@ import "github.com/Timatoot/telltale/internal/model"
 func (r *Result) evalContract(t model.ToolFact, s model.Sink, ordinal int, verify bool) {
 	emit := func(ruleID, key, value string) {
 		fp := model.ContractFingerprint(ruleID, s.Span.Path, t.Name, key, s.Category, s.NormalizedCallee, ordinal)
-		f := staticFinding(ruleID, t, &s.Span, fp,
+		f := staticFinding(ruleID, t.ToolID, &s.Span, fp,
 			model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: key + "=" + value},
 			model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: s.Category, RedactedExcerpt: s.NormalizedCallee})
 		if verify && ruleID == openWorld {

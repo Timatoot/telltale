@@ -213,18 +213,20 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer sinkAnalyzer,
 	if err != nil {
 		return auditOutput{}, err
 	}
-	eval := rules.Evaluate(result.Tools, result.Matches, cfg.Verify)
+	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
 		SchemaVersion: model.SchemaVersion,
 		Tool:          model.Tool{Name: "telltale", Version: "dev", RuntimeBackend: "none", OpengrepVersion: version, InterfileEnabled: cfg.Interfile},
 		Inventory:     eval.Inventory,
+		Resources:     eval.Resources,
 		Transports:    result.Transports,
 		Findings:      append(eval.Findings, rules.EvaluateTransports(result.Transports, cfg.Verify)...),
 		Coverage: model.Coverage{
 			FilesScanned: len(snap.Files) - len(sinks.FilesSkipped), FilesSkipped: slices.Concat(snap.FilesSkipped, sinks.FilesSkipped),
 			ToolsDiscovered:         len(result.Tools),
 			TransportsDiscovered:    len(result.Transports),
+			ResourcesDiscovered:     len(eval.Resources),
 			ParseErrors:             slices.Concat(result.ParseErrors, sinks.ParseErrors),
 			UnresolvedDescriptions:  result.UnresolvedDescriptions,
 			UnresolvedRegistrations: result.UnresolvedRegistrations,

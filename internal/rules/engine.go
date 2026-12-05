@@ -1,9 +1,10 @@
-// Package rules evaluates static tool metadata and single-file sink evidence.
+// Package rules evaluates static MCP metadata and handler-attributed sink evidence.
 package rules
 
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
@@ -32,18 +33,24 @@ type rule struct {
 }
 
 var catalog = map[string]rule{
-	unauthExposed: {model.FamilyTransportSecurity, model.High, "Wildcard MCP listener without detected authentication", "The MCP transport binds to all interfaces and no authentication was detected.", "Require authentication on the MCP endpoint or restrict the listener to loopback.", []string{"CWE-306", "CWE-284"}},
-	dnsRebinding:  {model.FamilyTransportSecurity, model.Medium, "Local MCP listener lacks detected host or origin checks", "The local MCP transport has no detected DNS-rebinding protection.", "Validate allowed hosts and origins on the MCP endpoint.", []string{"CWE-350", "CWE-346"}},
-	wildcardCORS:  {model.FamilyTransportSecurity, model.Medium, "MCP transport allows wildcard origins", "The HTTP transport declares a wildcard CORS origin.", "Restrict CORS to the intended client origins.", []string{"CWE-942"}},
-	invisible:     {model.FamilyPoisoning, model.High, "Invisible characters in tool metadata", "A metadata field contains hidden or control characters.", "Remove hidden characters from the declared text.", []string{"CWE-116", "CWE-1007"}},
-	override:      {model.FamilyPoisoning, model.Medium, "Instruction override in tool metadata", "A directive asks the reader to disregard other instructions.", "Describe the tool without directing the reader to override instructions.", []string{"CWE-77", "CWE-74"}},
-	exfil:         {model.FamilyPoisoning, model.High, "Data disclosure directive", "The metadata requests credentials or covert data transfer.", "Remove data disclosure instructions from the tool metadata.", []string{"CWE-200"}},
-	crossTool:     {model.FamilyPoisoning, model.Medium, "Misleading cross-tool directive", "The metadata directs the reader to replace or misrepresent another tool.", "Describe the tool's own behavior accurately.", []string{"CWE-451"}},
-	RuntimeDrift:  {model.FamilyPoisoning, model.Medium, "Tool metadata changed at runtime", "The live metadata differs from the resolved declaration.", "Reconcile the declared and advertised metadata.", []string{"CWE-345"}},
-	readOnly:      {model.FamilyContractMismatch, model.High, "Read-only hint conflicts with handler", "The handler may modify files or execute a subprocess.", "Align the read-only hint with the handler's behavior.", []string{"CWE-732"}},
-	destructive:   {model.FamilyContractMismatch, model.High, "Non-destructive hint conflicts with handler", "The handler may delete or overwrite files or execute a subprocess.", "Align the destructive hint with the handler's behavior.", []string{"CWE-732"}},
-	openWorld:     {model.FamilyContractMismatch, model.Medium, "Closed-world hint conflicts with handler", "The handler contains an outbound network operation.", "Review the network operation and the open-world hint.", []string{"CWE-918", "CWE-284"}},
-	traversal:     {model.FamilyFilesystemEscape, model.High, "Tool input reaches a filesystem read", "A tool parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
+	unauthExposed:   {model.FamilyTransportSecurity, model.High, "Wildcard MCP listener without detected authentication", "The MCP transport binds to all interfaces and no authentication was detected.", "Require authentication on the MCP endpoint or restrict the listener to loopback.", []string{"CWE-306", "CWE-284"}},
+	dnsRebinding:    {model.FamilyTransportSecurity, model.Medium, "Local MCP listener lacks detected host or origin checks", "The local MCP transport has no detected DNS-rebinding protection.", "Validate allowed hosts and origins on the MCP endpoint.", []string{"CWE-350", "CWE-346"}},
+	wildcardCORS:    {model.FamilyTransportSecurity, model.Medium, "MCP transport allows wildcard origins", "The HTTP transport declares a wildcard CORS origin.", "Restrict CORS to the intended client origins.", []string{"CWE-942"}},
+	invisible:       {model.FamilyPoisoning, model.High, "Invisible characters in tool metadata", "A metadata field contains hidden or control characters.", "Remove hidden characters from the declared text.", []string{"CWE-116", "CWE-1007"}},
+	override:        {model.FamilyPoisoning, model.Medium, "Instruction override in tool metadata", "A directive asks the reader to disregard other instructions.", "Describe the tool without directing the reader to override instructions.", []string{"CWE-77", "CWE-74"}},
+	exfil:           {model.FamilyPoisoning, model.High, "Data disclosure directive", "The metadata requests credentials or covert data transfer.", "Remove data disclosure instructions from the tool metadata.", []string{"CWE-200"}},
+	crossTool:       {model.FamilyPoisoning, model.Medium, "Misleading cross-tool directive", "The metadata directs the reader to replace or misrepresent another tool.", "Describe the tool's own behavior accurately.", []string{"CWE-451"}},
+	RuntimeDrift:    {model.FamilyPoisoning, model.Medium, "Tool metadata changed at runtime", "The live metadata differs from the resolved declaration.", "Reconcile the declared and advertised metadata.", []string{"CWE-345"}},
+	readOnly:        {model.FamilyContractMismatch, model.High, "Read-only hint conflicts with handler", "The handler may modify files or execute a subprocess.", "Align the read-only hint with the handler's behavior.", []string{"CWE-732"}},
+	destructive:     {model.FamilyContractMismatch, model.High, "Non-destructive hint conflicts with handler", "The handler may delete or overwrite files or execute a subprocess.", "Align the destructive hint with the handler's behavior.", []string{"CWE-732"}},
+	openWorld:       {model.FamilyContractMismatch, model.Medium, "Closed-world hint conflicts with handler", "The handler contains an outbound network operation.", "Review the network operation and the open-world hint.", []string{"CWE-918", "CWE-284"}},
+	traversalWrite:  writeRule,
+	traversalDelete: deleteRule,
+	cmdInjection:    shellRule,
+	cmdEval:         evalRule,
+	ssrf:            urlRule,
+	sqlInjection:    queryRule,
+	traversal:       {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
 }
 
 type VerificationHypothesis struct {
@@ -53,6 +60,7 @@ type VerificationHypothesis struct {
 
 type Result struct {
 	Inventory  []model.ToolFact
+	Resources  []model.ResourceFact
 	Findings   []model.Finding
 	Hypotheses []VerificationHypothesis
 }
@@ -67,10 +75,11 @@ func FindingMetadata(id string) (model.Finding, bool) {
 		Remediation: r.remediation, Mappings: model.Mappings{CWE: slices.Clone(r.cwe)}}, true
 }
 
-func staticFinding(id string, tool model.ToolFact, loc *model.Location, fingerprint string, evidence ...model.EvidenceItem) model.Finding {
+func staticFinding(id string, toolID string, loc *model.Location, fingerprint string, evidence ...model.EvidenceItem) model.Finding {
 	f, _ := FindingMetadata(id) // Called only with catalog IDs from rule evaluation.
 	f.Origin, f.Confidence, f.StaticStatus, f.DynamicStatus = model.OriginStatic, model.ConfidenceMedium, model.Suspected, model.NotRun
-	f.ToolID, f.Location, f.Fingerprint, f.Evidence = tool.ToolID, loc, fingerprint, evidence
+	f.ToolID, f.SurfaceID = toolID, toolID
+	f.Location, f.Fingerprint, f.Evidence = loc, fingerprint, evidence
 	if id == invisible {
 		f.StaticStatus, f.Confidence = model.Proven, model.ConfidenceHigh
 	}
@@ -81,61 +90,122 @@ func (r *Result) addHypothesis(f model.Finding, param string) {
 	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param})
 }
 
-// Evaluate consumes handler-attributed matches and returns an owned inventory.
-// Ordinals count distinct call sites with the same callee in source order.
+// Evaluate evaluates tool-only inventories.
 func Evaluate(tools []model.ToolFact, matches []opengrep.SinkMatch, verify bool) Result {
-	// Tool names and POSIX paths may contain ID delimiters. Include the
-	// actual handler span so a literal name cannot borrow another call site.
+	return EvaluateSurfaces(tools, nil, matches, verify)
+}
+
+// EvaluateSurfaces joins attributed matches to their exact registration and
+// handler. Distinct literal names can produce the same formatted tool ID.
+func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, matches []opengrep.SinkMatch, verify bool) Result {
 	type handler struct {
 		id       string
 		location model.Location
 	}
-	byTool := make(map[handler][]opengrep.SinkMatch)
+	byHandler := make(map[handler][]opengrep.SinkMatch)
 	for _, m := range matches {
-		key := handler{m.ToolID, m.HandlerSpan}
-		byTool[key] = append(byTool[key], m)
+		key := handler{cmp.Or(m.SurfaceID, m.ToolID), m.HandlerSpan}
+		byHandler[key] = append(byHandler[key], m)
 	}
-	r := Result{Inventory: slices.Clone(tools)}
+	for key, hits := range byHandler {
+		slices.SortFunc(hits, compareMatch)
+		byHandler[key] = slices.CompactFunc(hits, sameEvaluatedMatch)
+	}
+	r := Result{Inventory: slices.Clone(tools), Resources: slices.Clone(resources)}
 	for i := range r.Inventory {
 		t := &r.Inventory[i]
 		t.Parameters = slices.Clone(t.Parameters)
 		t.InferredSinks = nil
-		if t.SourceLocation == nil {
-			continue
-		}
-		r.Findings = append(r.Findings, staticPoison(*t)...)
-		hits := byTool[handler{t.ToolID, *t.SourceLocation}]
-		slices.SortFunc(hits, compareMatch)
-		fsOrdinals := make(map[string]int)
-		contractOrdinals := make(map[string]int)
-		var lastFSCall, lastContractCall model.Location
-		for _, m := range slices.CompactFunc(hits, sameEvaluatedMatch) {
-			sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
-			if len(t.InferredSinks) == 0 || t.InferredSinks[len(t.InferredSinks)-1] != sink {
-				t.InferredSinks = append(t.InferredSinks, sink)
-			}
-			switch {
-			case m.RuleID == "fs-read":
-				if m.CallSpan != lastFSCall {
-					fsOrdinals[m.NormalizedCallee]++
-					lastFSCall = m.CallSpan
-				}
-				r.evalFS(*t, m, fsOrdinals[m.NormalizedCallee])
-			case !m.IsTaintRule():
-				if m.CallSpan != lastContractCall {
-					contractOrdinals[m.NormalizedCallee]++
-					lastContractCall = m.CallSpan
-				}
-				r.evalContract(*t, sink, contractOrdinals[m.NormalizedCallee], verify)
-			}
+		if t.SourceLocation != nil {
+			r.Findings = append(r.Findings, staticPoison(*t)...)
+			t.InferredSinks = r.evalSinks(t.ToolID, t.Name, t, byHandler[handler{t.ToolID, *t.SourceLocation}], verify)
 		}
 	}
-	report := model.ScanReport{Inventory: r.Inventory, Findings: r.Findings}
+	for i := range r.Resources {
+		res := &r.Resources[i]
+		res.Parameters = slices.Clone(res.Parameters)
+		res.InferredSinks = nil
+		if res.SourceLocation != nil {
+			res.InferredSinks = r.evalSinks(res.ResourceID, cmp.Or(res.Name, res.URITemplate), nil, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
+		}
+	}
+	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
 	report.Sort()
 	slices.SortFunc(r.Hypotheses, func(a, b VerificationHypothesis) int {
 		return cmp.Or(cmp.Compare(a.ToolID, b.ToolID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint))
 	})
 	return r
+}
+
+// Structural rules share the legacy contract ordinal. Each taint rule counts
+// distinct calls independently, within the file used in its fingerprint.
+func (r *Result) evalSinks(id, name string, tool *model.ToolFact, hits []opengrep.SinkMatch, verify bool) []model.Sink {
+	type group struct{ path, callee, taintID string }
+	type counter struct {
+		last    model.Location
+		ordinal int
+	}
+	ordinals := make(map[group]counter)
+	var sinks []model.Sink
+	for _, m := range hits {
+		sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
+		if len(sinks) == 0 || sinks[len(sinks)-1] != sink {
+			sinks = append(sinks, sink)
+		}
+		taintID := taintFindingIDs[m.RuleID]
+		key := group{m.Span.Path, m.NormalizedCallee, taintID}
+		count := ordinals[key]
+		if count.ordinal == 0 || count.last != m.CallSpan {
+			count.ordinal++
+			count.last = m.CallSpan
+			ordinals[key] = count
+		}
+		first := len(r.Findings)
+		if taintID != "" {
+			r.evalTaint(taintID, id, name, tool, m, count.ordinal, verify)
+		} else if tool != nil {
+			r.evalContract(*tool, sink, count.ordinal, verify)
+		}
+		if len(m.CallChain) > 0 && first < len(r.Findings) {
+			ev := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: strings.Join(m.CallChain, " -> ")}
+			for i := first; i < len(r.Findings); i++ {
+				r.Findings[i].Evidence = append(r.Findings[i].Evidence, ev)
+			}
+		}
+	}
+	return sinks
+}
+
+var taintFindingIDs = map[string]string{
+	"fs-read": traversal, "fs-write-taint": traversalWrite, "fs-delete-taint": traversalDelete,
+	"cmd-exec": cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "sql-query": sqlInjection,
+}
+
+func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, m opengrep.SinkMatch, ordinal int, verify bool) {
+	// An unresolved parameter is still an inferred sink in the inventory.
+	if m.TaintedParameter == "" {
+		return
+	}
+	fp := model.TaintSinkFingerprint(ruleID, m.Span.Path, name, m.TaintedParameter, m.NormalizedCallee, ordinal)
+	declared := "Resource parameter"
+	var toolID string
+	if tool != nil {
+		toolID, declared = tool.ToolID, "Tool parameter"
+	}
+	detail := catalog[ruleID].summary
+	if ruleID == traversal {
+		detail = "Parameter flows to a filesystem read"
+	}
+	f := staticFinding(ruleID, toolID, &m.Span, fp,
+		model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: declared, RedactedExcerpt: m.TaintedParameter},
+		model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: detail, RedactedExcerpt: m.NormalizedCallee})
+	f.SurfaceID = surfaceID
+	if tool != nil && ruleID == traversal {
+		r.addHypothesis(f, m.TaintedParameter)
+	} else if verify {
+		f.DynamicStatus = model.NotApplicable
+	}
+	r.Findings = append(r.Findings, f)
 }
 
 func sameEvaluatedMatch(a, b opengrep.SinkMatch) bool {
@@ -149,9 +219,9 @@ func sameEvaluatedMatch(a, b opengrep.SinkMatch) bool {
 }
 
 func compareMatch(a, b opengrep.SinkMatch) int {
-	return cmp.Or(cmp.Compare(a.CallSpan.StartLine, b.CallSpan.StartLine), cmp.Compare(a.CallSpan.StartColumn, b.CallSpan.StartColumn),
+	return cmp.Or(cmp.Compare(a.CallSpan.Path, b.CallSpan.Path), cmp.Compare(a.CallSpan.StartLine, b.CallSpan.StartLine), cmp.Compare(a.CallSpan.StartColumn, b.CallSpan.StartColumn),
 		cmp.Compare(a.CallSpan.EndLine, b.CallSpan.EndLine), cmp.Compare(a.CallSpan.EndColumn, b.CallSpan.EndColumn),
 		cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
 		cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.TaintedParameter, b.TaintedParameter),
-		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee))
+		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee), cmp.Compare(len(b.CallChain), len(a.CallChain)), slices.Compare(a.CallChain, b.CallChain))
 }
