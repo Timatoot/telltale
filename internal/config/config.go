@@ -186,6 +186,9 @@ func validateTargetEnvEntry(previous []EnvVar, entry EnvVar) error {
 	if forbiddenTargetEnvKey(strings.ToUpper(key)) {
 		return errors.New("--target-env uses a forbidden environment key")
 	}
+	if key == "PYTHONDONTWRITEBYTECODE" && value != "1" {
+		return errors.New("--target-env conflicts with a fixed sandbox setting")
+	}
 	if slices.ContainsFunc(previous, func(v EnvVar) bool { return v.Key == key }) {
 		return errors.New("--target-env contains a duplicate key")
 	}
@@ -212,7 +215,7 @@ func forbiddenTargetEnvKey(key string) bool {
 func (cfg Config) RedactedTargetEnvValues() []string {
 	var values []string
 	add := func(value string) {
-		if len(value) >= 4 && value != workspaceMountPath && value != "true" && value != "false" && !slices.Contains(values, value) {
+		if len(value) >= 4 && value != workspaceMountPath && value != workspacePlaceholder && value != "true" && value != "false" && !slices.Contains(values, value) {
 			values = append(values, value)
 		}
 	}

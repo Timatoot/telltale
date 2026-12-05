@@ -39,9 +39,9 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
 ### 1.1 `--target-env KEY=VALUE` Safety Contract *(Stage 2)*
 * Repeatable CLI flag accepting strictly literal `KEY=VALUE` pairs (must contain `=`, non-empty POSIX identifier key `[A-Za-z_][A-Za-z0-9_]*`, no NUL bytes, max 32 pairs, max 4 KiB per value).
 * **Forbidden keys (exit `2`):** `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LD_*`, `DYLD_*`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONINSPECT`, `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `UV_*`, `CONTAINER_*`, `DOCKER_*`, `PODMAN_*`, `XDG_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`.
-* **Fixed sandbox setting:** Session creation rejects a `PYTHONDONTWRITEBYTECODE` value that differs from `1` with exit `2`.
+* **Fixed sandbox setting:** CLI and session validation reject any `PYTHONDONTWRITEBYTECODE` value other than `1` with exit `2`.
 * **Workspace claim substitution:** Every literal `{workspace}` inside a `--target-env` value is replaced by `/workspace` and sets `HasWorkspaceClaim = true`. The claim source is `target_env_workspace_placeholder` unless `--run-cmd` supplies its own claim, which takes precedence.
-* **Redaction:** The report guard protects supplied and expanded `--target-env` values of at least four bytes, excluding literal `/workspace`, `true`, and `false`. It checks these values alongside canary tokens in terminal, JSON, SARIF, and HTML output.
+* **Redaction:** The report guard protects supplied and expanded `--target-env` values of at least four bytes, excluding literal `{workspace}`, `/workspace`, `true`, and `false`. It checks these values alongside canary tokens in terminal, JSON, SARIF, and HTML output.
 
 ### 1.2 Disposable Mounts & Cleanup Guard
 * **Mounts (SELinux `:Z` applies ONLY to fresh per-run temp dirs created by `telltale`, never host/repo dirs):**

@@ -165,7 +165,7 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	}
 	b := binding{role: moduleRole(spec)}
 	switch strings.TrimPrefix(*spec, "node:") {
-	case "fs", "fs/promises", "child_process", "http", "https", "vm", "net", "tls":
+	case "fs", "fs/promises", "child_process", "http", "https", "url", "vm", "net", "tls":
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
 	}
 	switch *spec {

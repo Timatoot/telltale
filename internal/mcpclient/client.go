@@ -17,6 +17,7 @@ import (
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/report"
+	"github.com/Timatoot/telltale/internal/version"
 )
 
 const (
@@ -336,7 +337,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 		}
 		r, err := c.exchange("initialize", initializeParams{
 			ProtocolVersion: protocolVersion,
-			ClientInfo:      implementation{Name: "telltale", Version: "dev"},
+			ClientInfo:      implementation{Name: "telltale", Version: version.Version},
 		})
 		if err != nil {
 			return err

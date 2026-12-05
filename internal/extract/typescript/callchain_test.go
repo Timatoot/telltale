@@ -75,6 +75,30 @@ s.tool("other-path", {url:z.string()}, ({url}) => {
 	if len(want) != 0 {
 		t.Fatalf("missing matches for %v", want)
 	}
+
+	for _, mod := range []string{"node:url", "url"} {
+		t.Run("imported_"+mod, func(t *testing.T) {
+			imported := setup + `import {URL} from "` + mod + `";
+import {request} from "./helper";
+const ALLOWED = ["api.example.com"];
+s.tool("equality", {url:z.string()}, ({url}) => {
+  if (new URL(url).hostname !== "api.example.com") return;
+  return request(url);
+});
+s.tool("allowlist", {url:z.string()}, ({url}) => {
+  const parsed = new URL(url);
+  if (!ALLOWED.includes(parsed.hostname)) return;
+  return request(url);
+});
+s.tool("unguarded", {url:z.string()}, ({url}) => request(url));
+`
+			r := scan(t, map[string]string{file: imported, helper: sinkSrc}, local)
+			clean(t, r)
+			if len(r.Matches) != 1 || r.Matches[0].ToolID != "ts:"+file+":unguarded" || r.Matches[0].TaintedParameter != "url" {
+				t.Fatalf("unexpected matches for %s: %+v", mod, r.Matches)
+			}
+		})
+	}
 }
 
 func TestTSJSHelperForwarding(t *testing.T) {

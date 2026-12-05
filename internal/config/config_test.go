@@ -176,6 +176,8 @@ func TestParseTargetEnv(t *testing.T) {
 			args := []string{
 				"audit", "--target-env", "_TOKEN2=" + literal, "./repo",
 				"--target-env=ALLOWED_DIR={workspace}/data/{workspace}",
+				"--target-env=WORKSPACE_ONLY={workspace}",
+				"--target-env=PYTHONDONTWRITEBYTECODE=1",
 				"--target-env", "EMPTY=", "--target-env=DEBUG=1", "--target-env=ON=true",
 				"--target-env=OFF=false", "--target-env=ROOT=/workspace",
 			}
@@ -189,6 +191,8 @@ func TestParseTargetEnv(t *testing.T) {
 			want := []EnvVar{
 				{Key: "_TOKEN2", Value: literal},
 				{Key: "ALLOWED_DIR", Value: "/workspace/data//workspace"},
+				{Key: "WORKSPACE_ONLY", Value: "/workspace"},
+				{Key: "PYTHONDONTWRITEBYTECODE", Value: "1"},
 				{Key: "EMPTY"}, {Key: "DEBUG", Value: "1"}, {Key: "ON", Value: "true"},
 				{Key: "OFF", Value: "false"}, {Key: "ROOT", Value: "/workspace"},
 			}
@@ -201,6 +205,18 @@ func TestParseTargetEnv(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("literal workspace placeholder is not redacted", func(t *testing.T) {
+		cfg, err := Parse([]string{"audit", "./repo", "--target-env", "ALLOWED_DIR={workspace}"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.HasWorkspaceClaim || cfg.WorkspaceClaimSource != "target_env_workspace_placeholder" ||
+			!slices.Equal(cfg.TargetEnv, []EnvVar{{Key: "ALLOWED_DIR", Value: "/workspace"}}) ||
+			len(cfg.RedactedTargetEnvValues()) != 0 {
+			t.Fatalf("env=%v claim=%q redacted=%q", cfg.TargetEnv, cfg.WorkspaceClaimSource, cfg.RedactedTargetEnvValues())
+		}
+	})
 }
 
 func TestParseTargetEnvLimits(t *testing.T) {
@@ -238,6 +254,8 @@ func TestParseRejectsInvalidTargetEnvWithoutEchoingValues(t *testing.T) {
 		{"NUL in value", []string{"--target-env", "API_KEY=" + secret + "\x00"}, "NUL byte"},
 		{"oversize", []string{"--target-env=API_KEY=" + strings.Repeat("a", 4<<10) + secret}, "4 KiB"},
 		{"duplicate", []string{"--target-env=API_KEY=initial", "--target-env", "API_KEY=" + secret}, "duplicate key"},
+		{"conflicting fixed setting", []string{"--target-env=PYTHONDONTWRITEBYTECODE=" + secret}, "fixed sandbox setting"},
+		{"conflicting fixed setting zero", []string{"--target-env=PYTHONDONTWRITEBYTECODE=0"}, "fixed sandbox setting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse(append([]string{"audit", "./repo"}, tc.args...))
