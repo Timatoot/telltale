@@ -1,0 +1,117 @@
+import aiofiles
+import io
+import os
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def write(name, data):
+    # ruleid: fs-write-taint
+    open(name, "w")
+    # ruleid: fs-write-taint
+    io.open(file=name, mode="r+b")
+    # ruleid: fs-write-taint
+    aiofiles.open(name, mode="x")
+    path = Path(name)
+    # ruleid: fs-write-taint
+    path.write_text("fixture")
+    # ruleid: fs-write-taint
+    Path(name).write_bytes(b"fixture")
+    # ruleid: fs-write-taint
+    path.open("ab")
+    # ruleid: fs-write-taint
+    shutil.copy2("fixture", name)
+    # ruleid: fs-write-taint
+    shutil.move("fixture", dst=name)
+    # ok: fs-write-taint
+    shutil.copyfile(name, "fixed")
+    # ok: fs-write-taint
+    open(name, mode="rb")
+    # ok: fs-write-taint
+    Path("fixed").write_bytes(data)
+
+
+class Archives:
+    def unpack(self, target, archive: zipfile.ZipFile):
+        with tarfile.open("fixture.tar") as tar:
+            # ruleid: fs-write-taint
+            tar.extractall(path=target)
+        # ruleid: fs-write-taint
+        archive.extract("member", target)
+        # ok: fs-write-taint
+        archive.extract("member", "fixed")
+
+
+def contained(name, other):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if path.is_relative_to(root):
+        # ok: fs-write-taint
+        path.write_text("fixture")
+        # ruleid: fs-write-taint
+        open(other, "wb")
+    # ruleid: fs-write-taint
+    path.write_text("fixture")
+
+
+def common(name):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if os.path.commonpath([path, root]) != str(root):
+        raise ValueError()
+    # ok: fs-write-taint
+    open(path, "w")
+
+
+def prefix(name):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if str(path).startswith(str(root)):
+        # ruleid: fs-write-taint
+        path.write_bytes(b"fixture")
+
+
+def mixed_condition(name, override):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if path.is_relative_to(root) or override:
+        # ruleid: fs-write-taint
+        open(path, "w")
+
+
+def unchecked_operand(name):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if path.is_relative_to(root):
+        # ruleid: fs-write-taint
+        open(name, "wb")
+
+
+def descriptors(name):
+    # ruleid: fs-write-taint
+    os.open(name, os.O_CREAT | os.O_WRONLY)
+    # ok: fs-write-taint
+    os.open(name, os.O_RDONLY)
+    # ruleid: fs-write-taint
+    os.replace("fixture", name)
+    # ok: fs-write-taint
+    os.rename(name, "fixed")
+
+
+def archive_context(target):
+    with zipfile.ZipFile("fixture.zip") as archive:
+        # ruleid: fs-write-taint
+        archive.extractall(target)
+        # ok: fs-write-taint
+        archive.extractall("fixed", members=[target])
+
+
+def confined_with(name):
+    root = Path("/fixture").resolve()
+    path = (root / name).resolve()
+    if path.is_relative_to(root):
+        # ok: fs-write-taint
+        with open(path, "w") as stream:
+            stream.write("fixture")

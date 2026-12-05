@@ -314,19 +314,19 @@ flowchart TD
   - `[CREATE]` `internal/opengrep/rules/python/sql_taint.yaml`
   - `[CREATE]` `internal/opengrep/rules/python/sql_taint.py`
 - **Tasks:**
-  1. [ ] Author `cmd_taint.yaml` (`cmd-exec` & `cmd-eval`) with module-level/handler parameter sources:
+  1. [x] Author `cmd_taint.yaml` (`cmd-exec` & `cmd-eval`) with module-level/handler parameter sources:
      - `cmd-exec`: `subprocess.*(..., shell=True)`, `os.system`, `os.popen`, `asyncio.create_subprocess_shell`, and explicit shell argv `["sh"|"bash"|"/bin/sh", "-c", $INPUT]`. Exclude safe argv-array `subprocess.run(["git", arg])` without `shell=True`. Sanitizers: `shlex.quote`, strict allowlist membership guard, `int`/`uuid.UUID` coercion.
      - `cmd-eval`: `eval($INPUT, ...)`, `exec($INPUT, ...)`, `compile($INPUT, ...)`.
-  2. [ ] Author `fs_write_taint.yaml` (`fs-write-taint`) and `fs_delete_taint.yaml` (`fs-delete-taint`):
+  2. [x] Author `fs_write_taint.yaml` (`fs-write-taint`) and `fs_delete_taint.yaml` (`fs-delete-taint`):
      - Write sinks: `open($PATH, mode="w"|"a"|"x"|...)`, `io.open`, `aiofiles.open`, `Path.write_text`/`write_bytes`/`open("w")`, `shutil.copy*`/`move`, `tarfile`/`zipfile` extractall/extract.
      - Delete sinks: `os.remove`, `os.unlink`, `os.rmdir`, `os.removedirs`, `Path.unlink`, `Path.rmdir`, `shutil.rmtree`.
      - Sanitizers: proven component-aware `Path.resolve()` + `is_relative_to(root)` / `os.path.commonpath([resolved, root]) == root` (never bare `startswith`).
-  3. [ ] Author `ssrf_taint.yaml` (`ssrf-url`):
+  3. [x] Author `ssrf_taint.yaml` (`ssrf-url`):
      - Sinks: `requests.*`, `httpx.*`, `urllib.request.urlopen`/`urlretrieve`, `aiohttp.ClientSession.*` where tainted input controls the full URL or scheme/host (e.g., `requests.get(url)` or `f"https://{host}/..."`), excluding hardcoded scheme+host prefixes where taint enters only a path/query segment.
      - Sanitizers: explicit hostname allowlist check or DNS-resolved private/loopback/link-local IP guard (`ipaddress.ip_address(...).is_global` / `is_private`).
-  4. [ ] Author `sql_taint.yaml` (`sql-query`):
+  4. [x] Author `sql_taint.yaml` (`sql-query`):
      - Sinks: `.execute`, `.executemany`, `.executescript` receiving tainted f-string, `%`, `.format()`, or `+` concatenated query strings; exclude parameterized queries (`cursor.execute("SELECT ... ?", (param,))`) and static string literals.
-  5. [ ] **[V3S1-RISK-07 Test]** Author comprehensive `# ruleid:` / `# ok:` annotated Python test files for every rule (including class methods and helper functions for Go call-chain joining) and verify with `opengrep validate` and `opengrep test`.
+  5. [x] **[V3S1-RISK-07 Test]** Author comprehensive `# ruleid:` / `# ok:` annotated Python test files for every rule (including class methods and helper functions for Go call-chain joining) and verify with `opengrep validate` and `opengrep test`.
 - **CLI Verification:**
   ```bash
   opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules && go test -race -count=1 ./internal/opengrep/...

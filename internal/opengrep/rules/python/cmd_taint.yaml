@@ -1,0 +1,185 @@
+rules:
+  - id: cmd-exec
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches a shell command.
+    metadata:
+      category: cmd_exec
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.$RUN($INPUT, ..., shell=True, ...)
+              - pattern: subprocess.$RUN(..., args=$INPUT, ..., shell=True, ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(run|Popen|call|check_call|check_output)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($INPUT)
+              - pattern: os.system(command=$INPUT)
+              - pattern: os.popen($INPUT, ...)
+              - pattern: os.popen(cmd=$INPUT, ...)
+              - pattern: asyncio.create_subprocess_shell($INPUT, ...)
+              - pattern: asyncio.create_subprocess_shell(cmd=$INPUT, ...)
+              - pattern: subprocess.getoutput($INPUT, ...)
+              - pattern: subprocess.getstatusoutput($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.$RUN([$SHELL, "-c", $INPUT, ...], ...)
+              - pattern: subprocess.$RUN(..., args=[$SHELL, "-c", $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(run|Popen|call|check_call|check_output)$
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^["'](?:sh|bash|/bin/(?:ba)?sh)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: asyncio.create_subprocess_exec($SHELL, "-c", $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^["'](?:sh|bash|/bin/(?:ba)?sh)["']$
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      # A quoted word is safe as an argument of a fixed command.
+      - patterns:
+          - pattern: $PREFIX + shlex.quote(...)
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^[\w./-]+(?: +[\w./-]+)* +$
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: f"..."
+          - pattern: $COMMAND
+          - metavariable-regex:
+              metavariable: $COMMAND
+              regex: >-
+                ^[fF]["'][\w./-]+(?: +[\w./-]+)* +\{(?:shlex\.)?quote\(\w+\)\}["']$
+          - metavariable-pattern:
+              metavariable: $COMMAND
+              pattern: shlex.quote(...)
+        exact: true
+      - pattern: int(...)
+        exact: true
+      - pattern: uuid.UUID(...)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern: |
+                  if $CHECKED == "$LITERAL":
+                      $USE
+                      ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+  - id: cmd-eval
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches Python source evaluation.
+    metadata:
+      category: cmd_eval
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($INPUT, ...)
+              - pattern: exec($INPUT, ...)
+              - pattern: compile($INPUT, ...)
+              - pattern: compile(..., source=$INPUT, ...)
+          - focus-metavariable: $INPUT

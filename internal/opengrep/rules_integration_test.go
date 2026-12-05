@@ -79,10 +79,26 @@ func TestOpengrepIntegration(t *testing.T) {
 				t.Fatalf("ts_nosem.ts fs-read missing taint binding/trace: %+v", match)
 			}
 		}
+		if match.IsTaintRule() && match.Span.Path == "read.py" {
+			wantParam := "text"
+			switch match.RuleID {
+			case "fs-read", "fs-write-taint", "fs-delete-taint":
+				wantParam = "path"
+			}
+			if match.TaintedParameter != wantParam || len(match.TaintTrace) == 0 {
+				t.Fatalf("%s: expected a trace from %s, got %+v", match.RuleID, wantParam, match)
+			}
+		}
 		ids[match.Span.Path] = append(ids[match.Span.Path], match.RuleID)
 	}
-	want := []string{"fs-read", "fs-write", "fs-overwrite", "fs-delete", "exec", "network"}
-	for _, path := range []string{"read.py", "ts_nosem.ts"} {
+	for path, want := range map[string][]string{
+		"ts_nosem.ts": {"fs-read", "fs-write", "fs-overwrite", "fs-delete", "exec", "network"},
+		"read.py": {
+			"fs-read", "fs-write", "fs-write-taint", "fs-overwrite", "fs-delete", "fs-delete-taint", "exec", "network",
+			"exec", "cmd-exec", "cmd-eval", "network", "ssrf-url", "sql-query",
+			"exec", "network", "fs-overwrite", "fs-delete",
+		},
+	} {
 		if !slices.Equal(ids[path], want) {
 			t.Fatalf("%s matched rules in source order: %v, want %v", path, ids[path], want)
 		}

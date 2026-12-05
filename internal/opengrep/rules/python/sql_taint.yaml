@@ -1,0 +1,36 @@
+rules:
+  - id: sql-query
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches a dynamically constructed SQL statement.
+    metadata:
+      category: sql_query
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+        label: ARG
+      - pattern-either:
+          - pattern: f"..."
+          - pattern: $LEFT % $RIGHT
+          - pattern: $TEMPLATE.format(...)
+          - pattern: $LEFT + $RIGHT
+        requires: ARG
+        label: QUERY
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB.execute($INPUT, ...)
+              - pattern: $DB.executemany($INPUT, ...)
+              - pattern: $DB.executescript($INPUT, ...)
+          - focus-metavariable: $INPUT
+        requires: QUERY

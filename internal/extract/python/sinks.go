@@ -27,8 +27,8 @@ func spanNode(root *sitter.Node, s model.Location) *sitter.Node {
 	return n
 }
 
-// Mutation/network rules select the call. The FS rule focuses on the path
-// argument or receiver, which can itself be a call (e.g. Path(name).open()).
+// Structural rules select the call. Taint rules focus on its input or
+// receiver, which can itself be a call (e.g. Path(name).open()).
 func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 	if len(f.rawSinks) == 0 {
 		return ""
@@ -45,7 +45,7 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 			continue
 		}
 		indexed := indexedSink{match: m}
-		if m.RuleID == "fs-read" {
+		if m.IsTaintRule() {
 			// A dispatcher accepts one arguments dictionary. Recover a public
 			// parameter only from literal keys on that taint source.
 			if propagated := spanNode(root, m.PathValueSpan); propagated != nil {
@@ -126,7 +126,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 	span := *f.location(call)
 	for _, indexed := range hits {
 		hit := indexed.match
-		if hit.RuleID == "fs-read" && state.low.server != nil && !state.low.list && !state.low.resource {
+		if hit.IsTaintRule() && state.low.server != nil && !state.low.list && !state.low.resource {
 			// The dispatch selector cannot carry a schema parameter.
 			if hit.TaintedParameter == state.low.param {
 				continue
@@ -182,7 +182,7 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 		if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)+len(m.TaintTrace)*64) {
 			return false
 		}
-		if m.RuleID == "fs-read" && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
+		if m.IsTaintRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
 			if f.taintPaths == nil {
 				f.taintPaths = make(map[string]bool)
 			}

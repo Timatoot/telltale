@@ -1,0 +1,237 @@
+rules:
+  - id: fs-write-taint
+    languages: [python]
+    severity: INFO
+    message: Parameter controls a filesystem write destination.
+    metadata:
+      category: fs_write_taint
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($PATH, $MODE, ...)
+              - pattern: open($PATH, ..., mode=$MODE, ...)
+              - pattern: open(..., file=$PATH, ..., mode=$MODE, ...)
+              - pattern: io.open($PATH, $MODE, ...)
+              - pattern: io.open($PATH, ..., mode=$MODE, ...)
+              - pattern: io.open(..., file=$PATH, ..., mode=$MODE, ...)
+              - pattern: aiofiles.open($PATH, $MODE, ...)
+              - pattern: aiofiles.open($PATH, ..., mode=$MODE, ...)
+              - pattern: aiofiles.open(..., file=$PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?=[rwaxbt+]*[wax+])[rwaxbt+]+["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: $PATH.write_text(...)
+              - pattern: $PATH.write_bytes(...)
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(..., $PATH: pathlib.Path, ...):
+                      ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...)
+                  ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...) / $N
+                  ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...).resolve()
+                  ...
+              - pattern-inside: |
+                  $PATH = ($ROOT / $N).resolve()
+                  ...
+              - pattern: pathlib.Path(...).$M(...)
+              - pattern: (pathlib.Path(...) / $N).$M(...)
+              - pattern: pathlib.Path(...).resolve().$M(...)
+              - pattern: ($ROOT / $N).resolve().$M(...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: $PATH.open($MODE, ...)
+              - pattern: $PATH.open(..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?=[rwaxbt+]*[wax+])[rwaxbt+]+["']$
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(..., $PATH: pathlib.Path, ...):
+                      ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...)
+                  ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...) / $N
+                  ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...).resolve()
+                  ...
+              - pattern-inside: |
+                  $PATH = ($ROOT / $N).resolve()
+                  ...
+              - pattern: pathlib.Path(...).$M(...)
+              - pattern: (pathlib.Path(...) / $N).$M(...)
+              - pattern: pathlib.Path(...).resolve().$M(...)
+              - pattern: ($ROOT / $N).resolve().$M(...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: shutil.$COPY($SRC, $PATH, ...)
+              - pattern: shutil.$COPY(..., dst=$PATH, ...)
+          - metavariable-regex:
+              metavariable: $COPY
+              regex: ^(copy|copy2|copyfile|copytree|copymode|copystat|move)$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: $ARCHIVE.extractall($PATH, ...)
+              - pattern: $ARCHIVE.extractall(..., path=$PATH, ...)
+              - pattern: $ARCHIVE.extract($MEMBER, $PATH, ...)
+              - pattern: $ARCHIVE.extract(..., path=$PATH, ...)
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(..., $ARCHIVE: tarfile.TarFile, ...):
+                      ...
+              - pattern-inside: |
+                  with tarfile.open(...) as $ARCHIVE:
+                      ...
+              - pattern-inside: |
+                  $ARCHIVE = tarfile.open(...)
+                  ...
+              - pattern-inside: |
+                  def $F(..., $ARCHIVE: zipfile.ZipFile, ...):
+                      ...
+              - pattern-inside: |
+                  with zipfile.ZipFile(...) as $ARCHIVE:
+                      ...
+              - pattern-inside: |
+                  $ARCHIVE = zipfile.ZipFile(...)
+                  ...
+              - pattern: tarfile.open(...).$M(...)
+              - pattern: zipfile.ZipFile(...).$M(...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: os.rename($SRC, $PATH, ...)
+              - pattern: os.rename(..., dst=$PATH, ...)
+              - pattern: os.replace($SRC, $PATH, ...)
+              - pattern: os.replace(..., dst=$PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: os.open($PATH, $FLAGS, ...)
+              - pattern: os.open($PATH, ..., flags=$FLAGS, ...)
+              - pattern: os.open(..., path=$PATH, ..., flags=$FLAGS, ...)
+          - metavariable-pattern:
+              metavariable: $FLAGS
+              pattern-either:
+                - pattern: os.O_WRONLY
+                - pattern: os.O_RDWR
+                - pattern: os.O_CREAT
+                - pattern: os.O_TRUNC
+                - pattern: os.O_APPEND
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      # Clean only the operand used in the accepted branch or after rejection exits.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if $PATH.is_relative_to($ROOT):
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$PATH, $ROOT]) == $ROOT:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$PATH, $ROOT]) == str($ROOT):
+                          $USE
+                          ...
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if not $PATH.is_relative_to($ROOT):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if not $PATH.is_relative_to($ROOT):
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$PATH, $ROOT]) != $ROOT:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$PATH, $ROOT]) != $ROOT:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$PATH, $ROOT]) != str($ROOT):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PATH = $CANDIDATE.resolve()
+                      if os.path.commonpath([$PATH, $ROOT]) != str($ROOT):
+                          return ...
+                      $USE
+              - pattern-either:
+                  - pattern-inside: |
+                      $ROOT = pathlib.Path("$FIXED").resolve()
+                      $PATH = $CANDIDATE.resolve()
+                      ...
+                  - pattern-inside: |
+                      $ROOT = "$FIXED"
+                      $PATH = $CANDIDATE.resolve()
+                      ...
+                  - pattern-inside: |
+                      $ROOT = pathlib.Path("$FIXED").resolve()
+                      ...
+                      def $FUNC(...):
+                          ...
+                          $PATH = $CANDIDATE.resolve()
+                          ...
+                  - pattern-inside: |
+                      $ROOT = "$FIXED"
+                      ...
+                      def $FUNC(...):
+                          ...
+                          $PATH = $CANDIDATE.resolve()
+                          ...
+              - pattern-not-inside: |
+                  def $FUNC(..., $ROOT, ...):
+                      ...
+              - pattern-not-inside: |
+                  def $FUNC(...):
+                      ...
+                      $ROOT = ...
+                      ...
+                      $ROOT = ...
+                      ...
+              - metavariable-regex:
+                  metavariable: $FIXED
+                  regex: ^/(?!/|$)(?!\.\.?(?:/|$))(?!.*\/\.\.(?:/|$)).+$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $PATH
+        exact: true
