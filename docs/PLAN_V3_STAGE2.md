@@ -235,12 +235,15 @@ flowchart TD
   - `[CREATE]` `internal/verify/uritemplate.go`
   - `[CREATE]` `internal/verify/uritemplate_test.go`
 - **Tasks:**
-  1. [ ] Create `internal/verify/uritemplate.go` implementing bounded RFC 6570 Level 1 & reserved expansion:
+  1. [x] Create `internal/verify/uritemplate.go` implementing bounded RFC 6570 Level 1 & reserved expansion:
      - `SynthesizeResourceURI(template, taintedParam, payload string) (string, error)` bounded at max template length `8 KiB` and max `32` expressions.
-     - Supports simple `{var}` (percent-encoding reserved URI chars except unreserved `[A-Za-z0-9._~-]` — or wait: for path traversal payloads like `../restricted/<id>`, verify how `{var}` vs `{+var}` encodes `/`! Explicitly support both `{+var}` reserved expansion preserving `/` and `{var}` simple expansion per RFC 6570 §3.2.2/§3.2.3, and verify whether the server decodes or accepts both) and substitutes benign `"telltale"` for any other non-tainted template variables.
+     - Supports `{var}` simple expansion (including `/` → `%2F`) and `{+var}` reserved expansion (preserving `/` and valid percent triplets), with `"telltale"` for other variables. A synthetic decoding test covers both forms. Server-specific routing and decoding validation remains scheduled for the Slice 9 resource integration suite.
      - Rejects unsupported RFC 6570 operators (`#`, `.`, `/`, `;`, `?`, `&`), composite/prefix modifiers (`*`, `:N`), multi-variable expressions (`{a,b}`), unclosed/nested braces, or templates lacking `taintedParam` (unless `taintedParam == "uri"` for low-level `read_resource` dispatch where the live URI/template prefix is substituted directly) with `ErrUnsupportedSchema`.
-     - Add helper `matchLiveResource(staticURI string, resources []mcpclient.LiveResource, templates []mcpclient.LiveResourceTemplate) (liveTemplate string, found bool, ambiguous bool)` matching static `ResourceFact.URITemplate` deterministically against live `resources/templates/list` and `resources/list`.
-  2. [ ] **[V3S2-RISK-05 Test]** Write `internal/verify/uritemplate_test.go` testing `{path}`, `{+path}`, multi-var `doc://{tenant}/{+path}`, low-level `uri` dispatch, unsupported operators (`{?a}`, `{#frag}`, `{a,b}`, `{var:3}`, `{var*}`), malformed braces, >8 KiB template DoS cap, missing target variable → `ErrUnsupportedSchema`, and live resource/template matching (exact, missing, ambiguous).
+     - [x] Add helper `matchLiveResource(staticURI string, resources []mcpclient.LiveResource, templates []mcpclient.LiveResourceTemplate) (liveTemplate string, found bool, ambiguous bool)` matching static `ResourceFact.URITemplate` deterministically against live `resources/templates/list` and `resources/list`.
+  2. [x] **[V3S2-RISK-05 Test]** Write `internal/verify/uritemplate_test.go`:
+     - [x] Test `{path}`, `{+path}`, multi-var `doc://{tenant}/{+path}`, low-level `uri` dispatch, unsupported operators (`{?a}`, `{#frag}`, `{a,b}`, `{var:3}`, `{var*}`), malformed braces, >8 KiB template DoS cap, and missing target variable → `ErrUnsupportedSchema`.
+     - [x] Test live resource/template matching (exact, missing, ambiguous).
+- **Implementation decisions:** Low-level `uri` fallback retains the literal scheme and optional `//`, replacing the remaining URI with reserved-expanded payload, as confirmed by the user. The complete template is validated first. Payload and expanded URI lengths are capped at 2 MiB.
 - **CLI Verification:**
   ```bash
   go test -race -count=1 ./internal/verify/... && golangci-lint run ./...
