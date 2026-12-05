@@ -4,7 +4,7 @@ import { promises as files } from "node:fs";
 import { copyFile as copy } from "node:fs/promises";
 import extra from "fs-extra";
 import * as path from "node:path";
-import { resolve, relative, isAbsolute } from "node:path";
+import { resolve, relative, isAbsolute, sep } from "node:path";
 
 const root = "/workspace";
 function change(name: string) {
@@ -102,4 +102,24 @@ function uninitShadow(name: string) {
         // ruleid: fs-write-taint
         fs.writeFileSync(resolved, "");
     }
+}
+
+function braceFreeWrite(name: string, other: string) {
+    const resolved = path.resolve(root, name);
+    // ok: fs-write-taint
+    if (resolved === root || resolved.startsWith(root + path.sep)) fs.writeFileSync(resolved, "");
+    // ruleid: fs-write-taint
+    if (resolved === root || resolved.startsWith(root + path.sep)) fs.writeFileSync(other, "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(resolved, "");
+}
+
+function namedBraceFreeWrite(name: string, other: string) {
+    const resolved = resolve(root, name);
+    // ok: fs-write-taint
+    if (resolved === root || resolved.startsWith(root + sep)) fs.writeFileSync(resolved, "");
+    // ruleid: fs-write-taint
+    if (resolved === root || resolved.startsWith(root + sep)) fs.writeFileSync(other, "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(resolved, "");
 }

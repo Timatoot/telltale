@@ -1,6 +1,6 @@
 # `telltale` — Architecture Overview & Index
 
-> **Implementation status:** Stage 1 Slices 1–10 implement Canonical JSON `1.2`, bounded read-only `tsconfig.json` alias ingestion, Phase 2 static extraction upgrades (TS/JS `const`/Zod/bound methods/aliases, Python bound methods/constants, MCP resources), static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in Opengrep cross-file analysis with manifest-checked taint traces and fallback attribution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule static evaluation with resource attribution. **v3** is the active target architecture across Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus). Every v3 addition below is tagged with *(Stage 1)* or *(Stage 2)*.
+> **Implementation status:** Stage 1 (Slices 1–12) is implemented: Canonical JSON `1.2`, bounded read-only `tsconfig.json` alias ingestion, Phase 2 static extraction upgrades (TS/JS `const`/Zod/bound methods/aliases, Python bound methods/constants, MCP resources), static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in Opengrep cross-file analysis with manifest-checked taint traces and fallback attribution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule static evaluation with resource attribution, shared `internal/audit` static pipeline + offline `cmd/telltale-sweep`, and the v3 static fixture/corpus acceptance gate. **v3** is the active target architecture across Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus). Every v3 addition below is tagged with *(Stage 1)* or *(Stage 2)*.
 
 ---
 
@@ -51,6 +51,7 @@ To keep every boundary contract readable and maintainable, detailed contracts li
 
 * `cmd/telltale/` — Single-repo audit CLI entrypoint, flag parsing, signal handling, cleanup guard, atomic artifact publication, and exit-code mapping.
 * `cmd/telltale-sweep/` *(Stage 1)* — Separate offline multi-repo batch scanner and ranked triage aggregator over local checkouts.
+* `internal/audit/` *(Stage 1)* — Shared static audit pipeline (`ingest` → `opengrep` → `extract` → `rules` → `ScanReport` + policy) reused by `cmd/telltale` and `cmd/telltale-sweep` with upfront Opengrep preflight.
 * `internal/config/` — Validated CLI configuration (`--lang`, `--include-build`, `--interfile` *(Stage 1)*, `--target-env` *(Stage 2)*, `--run-cmd` shell-free tokenizer, `{workspace}` detection).
 * `internal/ingest/` — Symlink-safe multi-language traversal (`os.Root`), language filtering, deferred build-dir exclusions, budgets, private snapshot creation, and bounded read-only `tsconfig.json` alias extraction *(Stage 1)*.
 * `internal/extract/` — Multi-language extraction dispatcher and bounded cross-module call-chain linker *(Stage 1)*.

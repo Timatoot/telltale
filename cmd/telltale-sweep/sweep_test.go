@@ -384,3 +384,97 @@ func TestSweepUnannotatedSinkRanking(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepRepositoryNamePreservationAndSanitization(t *testing.T) {
+	root := t.TempDir()
+	sha := "a454f624e6b1171e0e3dbe0c9eafd2830565190f"
+	bidi := "repo\u202ename"
+	writeFile(t, filepath.Join(root, sha, "server.py"), hello)
+	writeFile(t, filepath.Join(root, bidi, "server.py"), hello)
+	out := t.TempDir()
+	dest := filepath.Join(out, "summary.json")
+	reports := filepath.Join(out, "reports")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{root, "--json", dest, "--out-dir", reports}, &stdout, &stderr, &fakeAnalyzer{}); code != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	rows := readRows(t, dest)
+	if len(rows) != 2 {
+		t.Fatalf("rows: %+v", rows)
+	}
+	byName := make(map[string]repoSummary, len(rows))
+	for _, r := range rows {
+		byName[r.Repository] = r
+	}
+	shaRow, ok := byName[sha]
+	if !ok || !strings.Contains(shaRow.ReportFile, sha) || !strings.Contains(stdout.String(), sha) {
+		t.Fatalf("commit-SHA repo name was altered: %+v\n%s", rows, &stdout)
+	}
+	if _, ok := byName["repo<U+202E>name"]; !ok || strings.Contains(stdout.String(), "\u202e") {
+		t.Fatalf("bidi repo name was not escaped: %+v", rows)
+	}
+}
+
+func TestSweepSymlinkedHostParentAndOutDirRollback(t *testing.T) {
+	base := t.TempDir()
+	realHost := filepath.Join(base, "real-host")
+	repos := filepath.Join(realHost, "repos")
+	writeFile(t, filepath.Join(repos, "good", "server.py"), hello)
+	if err := os.Symlink(realHost, filepath.Join(base, "host-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repos, "good"), filepath.Join(realHost, "repo-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repos, filepath.Join(realHost, "alias")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Directory mode under a symlinked host ancestor succeeds, and a new nested --out-dir
+	// is removed if publication rolls back on a broken stdout pipe.
+	symRepos := filepath.Join(base, "host-link", "repos")
+	rollbackParent := filepath.Join(base, "new-parent")
+	rollbackOut := filepath.Join(rollbackParent, "reports")
+	dest := filepath.Join(base, "summary.json")
+	if code := run(t.Context(), []string{symRepos, "--json", dest, "--out-dir", rollbackOut}, brokenConsole{}, io.Discard, &fakeAnalyzer{}); code != 2 {
+		t.Fatalf("rollback exit %d", code)
+	}
+	if _, err := os.Lstat(rollbackParent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("newly created --out-dir parent was not removed on rollback: %v", err)
+	}
+	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("summary was not rolled back: %v", err)
+	}
+
+	// Directory mode under a symlinked host ancestor succeeds normally.
+	a := &fakeAnalyzer{}
+	if code := run(t.Context(), []string{symRepos, "--json", dest, "--out-dir", rollbackOut}, io.Discard, io.Discard, a); code != 0 || a.calls.Load() != 1 {
+		t.Fatalf("symlinked host parent directory sweep failed: code=%d calls=%d", code, a.calls.Load())
+	}
+
+	// Manifest under a symlinked host ancestor allows real relative/absolute entries while
+	// still rejecting relative intermediate symlinks and absolute symlinked targets.
+	manifest := filepath.Join(realHost, "list.txt")
+	absGood := filepath.Join(base, "host-link", "repos", "good")
+	absSymlink := filepath.Join(base, "host-link", "repo-link")
+	writeFile(t, manifest, strings.Join([]string{"repos/good", "alias/good", absGood, absSymlink}, "\n"))
+	symManifest := filepath.Join(base, "host-link", "list.txt")
+	mDest := filepath.Join(base, "manifest-summary.json")
+	a = &fakeAnalyzer{}
+	if code := run(t.Context(), []string{symManifest, "--json", mDest}, io.Discard, io.Discard, a); code != 2 || a.calls.Load() != 2 {
+		t.Fatalf("manifest sweep: code=%d calls=%d", code, a.calls.Load())
+	}
+	rows := readRows(t, mDest)
+	var okCount, errCount int
+	for _, r := range rows {
+		switch r.Error {
+		case "":
+			okCount++
+		case "cannot open local repository directory":
+			errCount++
+		}
+	}
+	if len(rows) != 4 || okCount != 2 || errCount != 2 {
+		t.Fatalf("unexpected manifest rows: %+v", rows)
+	}
+}

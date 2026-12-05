@@ -431,6 +431,9 @@ rules:
                 - any:
                     - pattern: |
                         const $RESOLVED = $P.resolve($ROOT, ...);
+                        if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)) $USE
+                    - pattern: |
+                        const $RESOLVED = $P.resolve($ROOT, ...);
                         if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)) {
                             $USE
                             ...
@@ -576,6 +579,9 @@ rules:
                                 const { ..., sep, ... } = require("$MODULE");
                                 ...
                         - any:
+                            - pattern: |
+                                const $RESOLVED = resolve($ROOT, ...);
+                                if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep)) $USE
                             - pattern: |
                                 const $RESOLVED = resolve($ROOT, ...);
                                 if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep)) {

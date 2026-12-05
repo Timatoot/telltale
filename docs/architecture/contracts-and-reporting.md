@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Slices 1–10 implement the `1.2` report format, identity contracts, resource/transport extraction and CLI report wiring, Opengrep `--interfile` execution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule static evaluation. Slice 11 implements the shared static pipeline and offline batch reporting and ranking by findings, unannotated sinks, and coverage.
+> Stage 1 (Slices 1–12) implements the `1.2` report format, identity contracts, resource/transport extraction and CLI report wiring, Opengrep `--interfile` execution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule static evaluation, the shared `internal/audit` pipeline, offline `cmd/telltale-sweep` batch reporting and ranking, and the v3 static fixture/corpus acceptance gate.
 
 ---
 

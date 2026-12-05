@@ -102,3 +102,12 @@ function braceFreeWrongOperand(name: string, other: string) {
     // ruleid: fs-delete-taint
     if (resolved === root || resolved.startsWith(root + path.sep)) disk.unlink(other);
 }
+function namedBraceFree(name: string, other: string) {
+    const resolved = resolve(root, name);
+    // ok: fs-delete-taint
+    if (resolved === root || resolved.startsWith(root + sep)) disk.unlink(resolved);
+    // ruleid: fs-delete-taint
+    if (resolved === root || resolved.startsWith(root + sep)) disk.unlink(other);
+    // ruleid: fs-delete-taint
+    disk.unlink(resolved);
+}

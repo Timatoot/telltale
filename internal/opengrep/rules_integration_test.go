@@ -137,7 +137,15 @@ func TestOpengrepIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		repo := t.TempDir()
-		if err := os.WriteFile(filepath.Join(repo, name), source, 0o600); err != nil {
+		root, err := os.OpenRoot(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile(name, source, 0o600); err != nil {
+			_ = root.Close()
+			t.Fatal(err)
+		}
+		if err := root.Close(); err != nil {
 			t.Fatal(err)
 		}
 		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)

@@ -12,17 +12,17 @@ import (
 	"github.com/Timatoot/telltale/internal/report"
 )
 
-func scanAll(ctx context.Context, cfg sweepConfig, pipeline audit.Pipeline, paths []string, spool string) ([]repoSummary, error) {
-	rows := make([]repoSummary, len(paths))
+func scanAll(ctx context.Context, cfg sweepConfig, pipeline audit.Pipeline, targets []targetSpec, spool string) ([]repoSummary, error) {
+	rows := make([]repoSummary, len(targets))
 	jobs := make(chan int)
 	group, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var workers sync.WaitGroup
-	for range min(cfg.workers, len(paths)) {
+	for range min(cfg.workers, len(targets)) {
 		workers.Go(func() {
 			for i := range jobs {
 				repoCtx, stop := context.WithTimeout(group, cfg.timeout)
-				row, err := scanRepo(repoCtx, cfg, pipeline, paths[i], i, spool)
+				row, err := scanRepo(repoCtx, cfg, pipeline, targets[i], i, spool)
 				stop()
 				if err != nil {
 					cancel(err)
@@ -33,7 +33,7 @@ func scanAll(ctx context.Context, cfg sweepConfig, pipeline audit.Pipeline, path
 		})
 	}
 dispatch:
-	for i := range paths {
+	for i := range targets {
 		select {
 		case <-group.Done():
 			break dispatch
@@ -45,8 +45,8 @@ dispatch:
 	return rows, context.Cause(group)
 }
 
-func scanRepo(ctx context.Context, cfg sweepConfig, pipeline audit.Pipeline, path string, index int, spool string) (row repoSummary, fatal error) {
-	name := filepath.Base(path)
+func scanRepo(ctx context.Context, cfg sweepConfig, pipeline audit.Pipeline, target targetSpec, index int, spool string) (row repoSummary, fatal error) {
+	name := filepath.Base(target.path)
 	if name == "/" {
 		name = "."
 	}
@@ -58,7 +58,7 @@ func scanRepo(ctx context.Context, cfg sweepConfig, pipeline audit.Pipeline, pat
 			row.Error = "internal audit failure"
 		}
 	}()
-	dir, err := openLocal(path, true)
+	dir, err := openTarget(target)
 	if err != nil {
 		row.Error = "cannot open local repository directory"
 		return row, nil

@@ -5,12 +5,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -35,7 +37,7 @@ type repoSummary struct {
 }
 
 func newSummary(name string, index int) repoSummary {
-	return repoSummary{Repository: report.Sanitize(name, "", 255), TargetIndex: index + 1,
+	return repoSummary{Repository: report.SanitizeIdentifier(name, "", 255), TargetIndex: index + 1,
 		BySeverity: map[model.Severity]int{}, ByFamily: map[model.Family]int{},
 	}
 }
@@ -149,8 +151,11 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 	if err := w.Flush(); err != nil {
 		return 2, err
 	}
+	var createdDirs []string
 	if cfg.outDir != "" {
-		if err := os.MkdirAll(cfg.outDir, 0700); err != nil {
+		var err error
+		createdDirs, err = mkdirAllTracked(cfg.outDir, 0700)
+		if err != nil {
 			return 2, err
 		}
 	}
@@ -160,5 +165,59 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 		}
 		return ctx.Err()
 	})
+	if err != nil {
+		for i := len(createdDirs) - 1; i >= 0; i-- {
+			_ = os.Remove(createdDirs[i])
+		}
+	}
 	return code, err
+}
+
+func mkdirAllTracked(dir string, perm os.FileMode) ([]string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	cur := abs
+	for {
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if cur == abs {
+				if info.IsDir() {
+					return nil, nil
+				}
+				if st, statErr := os.Stat(cur); statErr == nil && st.IsDir() {
+					return nil, nil
+				}
+				return nil, &os.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
+			}
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		missing = append(missing, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	var created []string
+	for i := len(missing) - 1; i >= 0; i-- {
+		if err := os.Mkdir(missing[i], perm); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				if st, statErr := os.Stat(missing[i]); statErr == nil && st.IsDir() {
+					continue
+				}
+			}
+			for j := len(created) - 1; j >= 0; j-- {
+				_ = os.Remove(created[j])
+			}
+			return nil, err
+		}
+		created = append(created, missing[i])
+	}
+	return created, nil
 }

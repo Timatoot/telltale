@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,29 +75,58 @@ const (
 	maxDirectoryEntries = 65536
 )
 
-// openLocal pins each directory component before opening the next one. This
-// also rejects symlinks substituted after discovery and avoids blocking on FIFOs.
-func openLocal(path string, directory bool) (*os.File, error) {
-	abs, err := filepath.Abs(path)
+type targetSpec struct {
+	path     string
+	anchor   string
+	relParts []string
+	absolute bool
+}
+
+func splitPathParts(p string) []string {
+	trimmed := strings.Trim(p, "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
+}
+
+func checkPathLimits(path string) error {
+	if len(path) > 4096 {
+		return errors.New("local path exceeds length limit")
+	}
+	parts := splitPathParts(path)
+	if len(parts) > 256 || slices.Contains(parts, ".git") {
+		return errors.New("path exceeds depth limit or enters VCS metadata")
+	}
+	return nil
+}
+
+// openPinned opens base as an already-resolved host directory and walks every
+// component in relParts with O_NOFOLLOW and O_PATH to reject symlinks and avoid
+// blocking on FIFOs or device nodes.
+func openPinned(base string, relParts []string, directory bool) (*os.File, error) {
+	if err := checkPathLimits(base); err != nil {
+		return nil, err
+	}
+	full := base
+	if len(relParts) > 0 {
+		full = filepath.Join(append([]string{base}, relParts...)...)
+		if err := checkPathLimits(full); err != nil {
+			return nil, err
+		}
+	}
+	parent, err := os.OpenFile(base, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0) //nolint:gosec // Resolved local directory anchor.
 	if err != nil {
 		return nil, err
 	}
-	if len(abs) > 4096 {
-		return nil, errors.New("local path exceeds length limit")
-	}
-	parts := strings.Split(strings.Trim(abs, "/"), "/")
-	if len(parts) > 256 || slices.Contains(parts, ".git") {
-		return nil, errors.New("path exceeds depth limit or enters VCS metadata")
-	}
-	parent, err := os.Open("/")
-	if err != nil || abs == "/" {
-		return parent, err
+	if len(relParts) == 0 {
+		return parent, nil
 	}
 	// Linux O_PATH pins the inode without opening devices or FIFOs for I/O.
 	const oPath = 0x200000
-	for i, part := range parts {
+	for i, part := range relParts {
 		flags := oPath | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
-		if directory || i < len(parts)-1 {
+		if directory || i < len(relParts)-1 {
 			flags |= syscall.O_DIRECTORY
 		}
 		fd, err := syscall.Openat(int(parent.Fd()), part, flags, 0)
@@ -104,7 +134,7 @@ func openLocal(path string, directory bool) (*os.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		parent = os.NewFile(uintptr(fd), abs) //nolint:gosec // Openat returned a non-negative descriptor.
+		parent = os.NewFile(uintptr(fd), full) //nolint:gosec // Openat returned a non-negative descriptor.
 	}
 	if !directory {
 		defer func() { _ = parent.Close() }()
@@ -120,8 +150,66 @@ func openLocal(path string, directory bool) (*os.File, error) {
 	return parent, nil
 }
 
-func discover(ctx context.Context, cfg sweepConfig) ([]string, error) {
-	input, err := openLocal(cfg.targets, false)
+func openTargetsInput(path string) (*os.File, string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := checkPathLimits(abs); err != nil {
+		return nil, "", err
+	}
+	if abs == "/" {
+		f, err := openPinned("/", nil, false)
+		return f, "/", err
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return nil, "", err
+	}
+	name := filepath.Base(abs)
+	f, err := openPinned(parent, []string{name}, false)
+	if err != nil {
+		return nil, "", err
+	}
+	return f, filepath.Join(parent, name), nil
+}
+
+func openTarget(t targetSpec) (*os.File, error) {
+	if err := checkPathLimits(t.path); err != nil {
+		return nil, err
+	}
+	if !t.absolute {
+		return openPinned(t.anchor, t.relParts, true)
+	}
+	if t.path == "/" {
+		return openPinned("/", nil, true)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(t.path))
+	if err != nil {
+		return nil, err
+	}
+	return openPinned(parent, []string{filepath.Base(t.path)}, true)
+}
+
+func resolveOutDirPath(outDir string) (string, error) {
+	if outDir == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(outDir)
+	if err != nil {
+		return "", err
+	}
+	if abs == "/" {
+		return "/", nil
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
+		return filepath.Join(parent, filepath.Base(abs)), nil
+	}
+	return abs, nil
+}
+
+func discover(ctx context.Context, cfg sweepConfig) ([]targetSpec, error) {
+	input, resolvedBase, err := openTargetsInput(cfg.targets)
 	if err != nil {
 		return nil, fmt.Errorf("open targets: %w", err)
 	}
@@ -130,32 +218,36 @@ func discover(ctx context.Context, cfg sweepConfig) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	base, err := filepath.Abs(cfg.targets)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
+	var targets []targetSpec
 	if stat.IsDir() {
-		paths, err = directoryTargets(ctx, input, base, cfg.outDir)
+		targets, err = directoryTargets(ctx, input, resolvedBase, cfg.outDir)
 	} else {
-		paths, err = manifestTargets(input, base)
+		targets, err = manifestTargets(input, resolvedBase)
 	}
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(paths)
-	return slices.Compact(paths), nil
+	slices.SortFunc(targets, func(a, b targetSpec) int {
+		if n := cmp.Compare(a.path, b.path); n != 0 {
+			return n
+		}
+		// Prefer relative specs (stricter per-component O_NOFOLLOW) if both name the same path.
+		if a.absolute != b.absolute {
+			if !a.absolute {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	return slices.CompactFunc(targets, func(a, b targetSpec) bool { return a.path == b.path }), nil
 }
 
-func directoryTargets(ctx context.Context, input *os.File, base, outDir string) ([]string, error) {
-	var paths []string
-	out := ""
-	if outDir != "" {
-		var err error
-		out, err = filepath.Abs(outDir)
-		if err != nil {
-			return nil, err
-		}
+func directoryTargets(ctx context.Context, input *os.File, base, outDir string) ([]targetSpec, error) {
+	var targets []targetSpec
+	out, err := resolveOutDirPath(outDir)
+	if err != nil {
+		return nil, err
 	}
 	entries := 0
 	for {
@@ -170,10 +262,10 @@ func directoryTargets(ctx context.Context, input *os.File, base, outDir string) 
 		for _, d := range batch {
 			path := filepath.Join(base, d.Name())
 			if d.Name() != ".git" && path != out && (d.IsDir() || d.Type()&os.ModeSymlink != 0) {
-				paths = append(paths, path)
+				targets = append(targets, targetSpec{path: path, anchor: base, relParts: []string{d.Name()}})
 			}
 		}
-		if len(paths) > maxTargets {
+		if len(targets) > maxTargets {
 			return nil, errors.New("too many repositories")
 		}
 		if errors.Is(err, io.EOF) {
@@ -183,11 +275,11 @@ func directoryTargets(ctx context.Context, input *os.File, base, outDir string) 
 			return nil, err
 		}
 	}
-	return paths, nil
+	return targets, nil
 }
 
-func manifestTargets(input *os.File, base string) ([]string, error) {
-	var paths []string
+func manifestTargets(input *os.File, resolvedBase string) ([]targetSpec, error) {
+	var rawPaths []string
 	b, err := io.ReadAll(io.LimitReader(input, maxManifestBytes+1))
 	if err != nil {
 		return nil, err
@@ -196,34 +288,52 @@ func manifestTargets(input *os.File, base string) ([]string, error) {
 		return nil, errors.New("manifest exceeds size limit")
 	}
 	raw := strings.TrimSpace(string(b))
-	if strings.HasPrefix(raw, "[") || strings.EqualFold(filepath.Ext(base), ".json") {
+	if strings.HasPrefix(raw, "[") || strings.EqualFold(filepath.Ext(resolvedBase), ".json") {
 		if !strings.HasPrefix(raw, "[") {
 			return nil, errors.New("expected a JSON array of paths")
 		}
-		if err := json.Unmarshal(b, &paths); err != nil {
+		if err := json.Unmarshal(b, &rawPaths); err != nil {
 			return nil, fmt.Errorf("decode manifest: %w", err)
 		}
 	} else {
 		for line := range strings.SplitSeq(raw, "\n") {
 			if line = strings.TrimSpace(line); line != "" {
-				paths = append(paths, line)
+				rawPaths = append(rawPaths, line)
 			}
-			if len(paths) > maxTargets {
+			if len(rawPaths) > maxTargets {
 				return nil, errors.New("too many repositories")
 			}
 		}
 	}
-	if len(paths) > maxTargets {
+	if len(rawPaths) > maxTargets {
 		return nil, errors.New("too many repositories")
 	}
-	for i, path := range paths {
-		if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
+	manifestDir := filepath.Dir(resolvedBase)
+	targets := make([]targetSpec, 0, len(rawPaths))
+	for _, entry := range rawPaths {
+		if strings.TrimSpace(entry) == "" || strings.ContainsRune(entry, 0) {
 			return nil, errors.New("invalid manifest path")
 		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(filepath.Dir(base), path)
+		if filepath.IsAbs(entry) {
+			targets = append(targets, targetSpec{path: filepath.Clean(entry), absolute: true})
+			continue
 		}
-		paths[i] = filepath.Clean(path)
+		cleanRel := filepath.Clean(entry)
+		anchor := manifestDir
+		var relParts []string
+		if cleanRel != "." {
+			parts := strings.Split(cleanRel, "/")
+			for len(parts) > 0 && parts[0] == ".." {
+				anchor = filepath.Dir(anchor)
+				parts = parts[1:]
+			}
+			relParts = parts
+		}
+		full := anchor
+		if len(relParts) > 0 {
+			full = filepath.Join(append([]string{anchor}, relParts...)...)
+		}
+		targets = append(targets, targetSpec{path: full, anchor: anchor, relParts: relParts})
 	}
-	return paths, nil
+	return targets, nil
 }

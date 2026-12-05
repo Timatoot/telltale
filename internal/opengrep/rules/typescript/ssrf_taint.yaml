@@ -286,6 +286,73 @@ rules:
               regex: ^`https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
           exact: true
         - all:
+            - pattern: '`${$BASE}...${$VALUE}...`'
+          where:
+            - comparison: re.match("^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]", str($BASE))
+          exact: true
+        - all:
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., URL, ...) { ... }
+                    - pattern: function (..., URL, ...) { ... }
+                    - pattern: (..., URL, ...) => ...
+                    - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., URL, ... }, ...) { ... }
+                    - pattern: (..., { ..., URL, ... }, ...) => ...
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+                    - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        const URL = ...;
+                        ...
+                    - pattern: |
+                        let URL = ...;
+                        ...
+                    - pattern: |
+                        var URL = ...;
+                        ...
+                    - pattern: |
+                        URL = ...;
+                        ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            import URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import * as URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., $ORIG as URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            const { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            let { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            var { ..., URL, ... } = require("$URLMOD");
+                            ...
+                  where:
+                    - metavariable: $URLMOD
+                      regex: ^(?!node:url$|url$).+$
             - inside: |
                 const $HOSTS = $LITERALS;
                 ...
@@ -325,6 +392,68 @@ rules:
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
         - all:
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., URL, ...) { ... }
+                    - pattern: function (..., URL, ...) { ... }
+                    - pattern: (..., URL, ...) => ...
+                    - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., URL, ... }, ...) { ... }
+                    - pattern: (..., { ..., URL, ... }, ...) => ...
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+                    - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        const URL = ...;
+                        ...
+                    - pattern: |
+                        let URL = ...;
+                        ...
+                    - pattern: |
+                        var URL = ...;
+                        ...
+                    - pattern: |
+                        URL = ...;
+                        ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            import URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import * as URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., $ORIG as URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            const { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            let { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            var { ..., URL, ... } = require("$URLMOD");
+                            ...
+                  where:
+                    - metavariable: $URLMOD
+                      regex: ^(?!node:url$|url$).+$
             - all:
                 - any:
                     - pattern: |
@@ -353,6 +482,68 @@ rules:
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
         - all:
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., URL, ...) { ... }
+                    - pattern: function (..., URL, ...) { ... }
+                    - pattern: (..., URL, ...) => ...
+                    - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., URL, ... }, ...) { ... }
+                    - pattern: (..., { ..., URL, ... }, ...) => ...
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+                    - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        const URL = ...;
+                        ...
+                    - pattern: |
+                        let URL = ...;
+                        ...
+                    - pattern: |
+                        var URL = ...;
+                        ...
+                    - pattern: |
+                        URL = ...;
+                        ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            import URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import * as URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., $ORIG as URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            const { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            let { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            var { ..., URL, ... } = require("$URLMOD");
+                            ...
+                  where:
+                    - metavariable: $URLMOD
+                      regex: ^(?!node:url$|url$).+$
             - any:
                 - inside: |
                     import * as $DNS from "$MOD";
@@ -417,6 +608,68 @@ rules:
           exact: true
         # Recognize a configured IPv4 list only for the checked DNS address.
         - all:
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., URL, ...) { ... }
+                    - pattern: function (..., URL, ...) { ... }
+                    - pattern: (..., URL, ...) => ...
+                    - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., URL, ... }, ...) { ... }
+                    - pattern: (..., { ..., URL, ... }, ...) => ...
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+                    - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        const URL = ...;
+                        ...
+                    - pattern: |
+                        let URL = ...;
+                        ...
+                    - pattern: |
+                        var URL = ...;
+                        ...
+                    - pattern: |
+                        URL = ...;
+                        ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            import URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import * as URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., $ORIG as URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            const { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            let { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            var { ..., URL, ... } = require("$URLMOD");
+                            ...
+                  where:
+                    - metavariable: $URLMOD
+                      regex: ^(?!node:url$|url$).+$
             - any:
                 - inside: |
                     import * as $DNS from "$DNSMOD";
@@ -635,6 +888,18 @@ rules:
                     - pattern: function (..., URL, ...) { ... }
                     - pattern: (..., URL, ...) => ...
                     - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., URL, ... }, ...) { ... }
+                    - pattern: (..., { ..., URL, ... }, ...) => ...
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+                    - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
             - not:
                 inside:
                   any:
@@ -650,6 +915,34 @@ rules:
                     - pattern: |
                         URL = ...;
                         ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            import URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import * as URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., $ORIG as URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            const { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            let { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            var { ..., URL, ... } = require("$URLMOD");
+                            ...
+                  where:
+                    - metavariable: $URLMOD
+                      regex: ^(?!node:url$|url$).+$
             - all:
                 - any:
                     - pattern: |

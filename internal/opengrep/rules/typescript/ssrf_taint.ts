@@ -170,3 +170,50 @@ function singleHostShadowedURL(URL: any, value: string) {
     // ruleid: ssrf-url
     fetch(value);
 }
+
+function allowlistShadowedURL(URL: any, value: string) {
+    const parsed = new URL(value);
+    if (!allowed.includes(parsed.hostname)) return;
+    // ruleid: ssrf-url
+    fetch(parsed);
+}
+
+function inlineAllowlistDestructuredURL({ URL }: { URL: any }, value: string) {
+    const parsed = new URL(value);
+    if (!["fixture.invalid"].includes(parsed.hostname)) throw new Error();
+    // ruleid: ssrf-url
+    fetch(value);
+}
+
+const BASE_API = "http://127.0.0.1/api/v1";
+
+function constantTemplate(value: string, count: number) {
+    // ok: ssrf-url
+    fetch(`${BASE_API}/search?q=${value}`);
+    // ok: ssrf-url
+    fetch(`${BASE_API}/search?q=${value}&count=${count}`);
+    // ruleid: ssrf-url
+    fetch(`http://${value}/search`);
+    // ruleid: ssrf-url
+    fetch(`http://${value}/${BASE_API}`);
+    // ruleid: ssrf-url
+    fetch(`${value}/${BASE_API}`);
+}
+
+function shadowedTemplateBase(BASE_API: string, value: string) {
+    // ruleid: ssrf-url
+    fetch(`${BASE_API}/search?q=${value}`);
+}
+
+function incompleteTemplateAuthority(value: string) {
+    const base = "http://127.0.0.1";
+    // ruleid: ssrf-url
+    fetch(`${base}${value}`);
+}
+
+function reboundTemplateBase(value: string, host: string) {
+    let base = BASE_API;
+    base = host;
+    // ruleid: ssrf-url
+    fetch(`${base}/search?q=${value}`);
+}

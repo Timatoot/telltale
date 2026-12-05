@@ -2,7 +2,7 @@
 
 This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHITECTURE.md](../ARCHITECTURE.md)): repository ingestion, Tree-sitter extraction, Opengrep sink/taint analysis, Go-side bounded call-chain propagation, and deterministic static rule evaluation.
 
-> **Status tags:** Features marked *(Stage 1)* are target v3 Stage 1 contracts (Slices 2–10 are implemented: bounded `tsconfig.json` aliases, Phase 2 tool/resource/transport extraction, `TRANSPORT-*` rules, Opengrep `--interfile`, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, and full 18-rule evaluation); unmarked contracts are implemented in v2.
+> **Status tags:** Features marked *(Stage 1)* are implemented across Stage 1 (Slices 1–12: bounded `tsconfig.json` aliases, Phase 2 tool/resource/transport extraction, `TRANSPORT-*` rules, Opengrep `--interfile`, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule evaluation, and Slice 12 precision/corpus validation); unmarked contracts were implemented in v2.
 
 ---
 
@@ -121,7 +121,7 @@ Every v3 rule enforces strict positive/negative precision to keep false positive
   * **Sanitizers:** Python `shlex.quote(arg)` (for shell string interpolation when properly quoted), strict allowlist equality/membership check (`if cmd not in ALLOWED: raise`), or integer/UUID type coercion.
 * **`SSRF-UNRESTRICTED-URL` *(Stage 1)*:**
   * **Sinks:** Outbound HTTP clients (`requests.*`, `httpx.*`, `urllib.request.urlopen`/`urlretrieve`, `aiohttp.ClientSession.*`, `fetch`, `axios`, `got`, `undici.request`/`fetch`, `http`/`https.request`/`get`) where the tainted parameter controls the **URL or hostname** (e.g., `fetch(url)`, `requests.get(f"https://{host}/...")`).
-  * **Excluded (benign):** Hardcoded scheme+host base URLs where taint only enters a path/query parameter (`fetch("https://api.example.com/v1/items/" + encodeURIComponent(id))`) do not fire `SSRF-UNRESTRICTED-URL`. This includes Python f-strings beginning with a proven constant base whose authority already ends in a path/query/fragment delimiter; shadowed/reassigned bases and incomplete authorities remain tainted.
+  * **Excluded (benign):** Hardcoded scheme+host base URLs where taint only enters a path/query parameter (`fetch("https://api.example.com/v1/items/" + encodeURIComponent(id))`) do not fire `SSRF-UNRESTRICTED-URL`. This includes Python f-strings and TS/JS template literals beginning with a proven constant base whose authority already ends in a path/query/fragment delimiter; shadowed/reassigned bases and incomplete authorities remain tainted.
   * **Sanitizers:** Explicit hostname allowlist (`url.hostname in ALLOWED_HOSTS` / `ALLOWED.includes(parsed.hostname)`, or a literal single-host equality check at the guarded use) or private/link-local/loopback IP confinement after DNS resolution (`ipaddress.ip_address(...).is_global`, `net.BlockList` / private-IP guard like `mcp-fetch`).
 * **`SQL-INJECTION` *(Stage 1)*:**
   * **Sinks:** `.execute`, `.executemany`, `.executescript`, `.query`, `.raw`, `sql.unsafe` receiving a SQL string built via f-string, `%`, `.format()`, string `+`, or template literal `${...}` containing tainted input.
