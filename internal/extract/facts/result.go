@@ -9,6 +9,7 @@ import (
 type Result struct {
 	Matches                 []opengrep.SinkMatch
 	Tools                   []model.ToolFact
+	Resources               []model.ResourceFact
 	ParseErrors             []model.ParseError
 	UnresolvedDescriptions  []model.UnresolvedDescription
 	UnresolvedRegistrations []model.UnresolvedRegistration
@@ -17,6 +18,7 @@ type Result struct {
 
 // Merge appends one complete language or file in dispatch order.
 func (r *Result) Merge(part Result) {
+	r.Resources = append(r.Resources, part.Resources...)
 	r.Tools = append(r.Tools, part.Tools...)
 	r.Matches = append(r.Matches, part.Matches...)
 	r.ParseErrors = append(r.ParseErrors, part.ParseErrors...)

@@ -29,13 +29,13 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	}
 	method := f.text(fn.ChildByFieldName("property"))
 	switch method {
-	case "registerTool", "tool", "addTool", "setRequestHandler":
+	case "registerTool", "tool", "addTool", "setRequestHandler", "registerResource", "resource", "addResource", "addResourceTemplate":
 	default:
 		return
 	}
 	receiver := f.value(fn.ChildByFieldName("object"), env)
-	official := receiver.role == server && (method == "registerTool" || method == "tool")
-	fast := receiver.role == fastServer && method == "addTool"
+	official := receiver.role == server && (method == "registerTool" || method == "tool" || method == "registerResource" || method == "resource")
+	fast := receiver.role == fastServer && (method == "addTool" || method == "addResource" || method == "addResourceTemplate")
 	low := receiver.role == lowServer && method == "setRequestHandler"
 	args := call.ChildByFieldName("arguments")
 	if kind(args) != "arguments" {
@@ -44,6 +44,9 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	reg := registration{call: call, method: method, instance: receiver.instance}
 	if method == "setRequestHandler" {
 		reg.request = f.value(first(args), env).role
+	}
+	if low && (reg.request == listResourcesSchema || reg.request == listTemplatesSchema) {
+		f.resourceLists[receiver.instance] = true
 	}
 	switch {
 	case !official && !fast && !low:
@@ -67,7 +70,11 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 			}
 		}
 		if fast {
-			handler = f.object(first(args)).values["execute"]
+			field := "load"
+			if method == "addTool" {
+				field = "execute"
+			}
+			handler = f.object(first(args)).values[field]
 		}
 		reg.handler = f.value(handler, env)
 	}
@@ -79,6 +86,10 @@ func (f *sourceFile) extractRegistration(reg registration) {
 	call := reg.call
 	args := call.ChildByFieldName("arguments")
 	if reg.gap != "" {
+		if resourceMethod(reg.method) || resourceRequest(reg.request) {
+			f.appendResource(call, nil, nil, resourceTarget{listed: resourceRequest(reg.request)})
+			return
+		}
 		if reg.gap == "spread_arguments" && (reg.method == "tool" || reg.method == "registerTool") {
 			if name := f.literal(first(args)); name != nil {
 				t := f.newTool(call, name)
@@ -92,6 +103,8 @@ func (f *sourceFile) extractRegistration(reg registration) {
 		return
 	}
 	switch reg.method {
+	case "resource", "registerResource", "addResource", "addResourceTemplate":
+		f.highResource(reg)
 	case "tool", "registerTool":
 		f.register(call, reg.method, reg.handler)
 	case "addTool":
@@ -138,7 +151,18 @@ func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string,
 }
 
 func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role role, instance uintptr) {
-	if role != listSchema && role != callSchema {
+	if role == readResourceSchema {
+		ref := f.handlerReference(callback)
+		if _, exists := f.resourceReaders[instance]; exists {
+			ref = handlerRef{}
+		}
+		f.resourceReaders[instance] = ref
+		if !f.resourceLists[instance] {
+			f.appendResource(call, nil, nil, resourceTarget{readerOnly: true, instance: instance})
+		}
+		return
+	}
+	if role != listSchema && role != callSchema && !resourceRequest(role) {
 		return
 	}
 	if role == callSchema {
@@ -151,7 +175,7 @@ func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role ro
 	}
 	fn := callback.handler
 	if fn == nil {
-		f.siteGap(call, "unresolved_listing")
+		f.opaqueListing(call, role, instance)
 		return
 	}
 	// A callback can be registered repeatedly. Bound the work of inspecting it.
@@ -161,7 +185,7 @@ func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role ro
 	}
 	body := unwrapExpr(fn.ChildByFieldName("body"))
 	if kind(body) != "statement_block" {
-		f.listing(body, call, instance)
+		f.listing(body, call, instance, role)
 		return
 	}
 	found := false
@@ -171,11 +195,11 @@ func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role ro
 			return
 		}
 		if depth > maxDepth {
-			f.siteGap(call, "unresolved_listing")
+			f.opaqueListing(call, role, instance)
 			return
 		}
 		if stmt.Kind() == "return_statement" {
-			f.listing(unwrapExpr(first(stmt)), call, instance)
+			f.listing(unwrapExpr(first(stmt)), call, instance, role)
 			found = true
 			return
 		}
@@ -185,11 +209,15 @@ func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role ro
 	}
 	visit(body, 0)
 	if !found {
-		f.siteGap(call, "unresolved_listing")
+		f.opaqueListing(call, role, instance)
 	}
 }
 
-func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr) {
+func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr, role role) {
+	if resourceRequest(role) {
+		f.resourceListing(expr, call, instance, role)
+		return
+	}
 	array := f.constantValue(f.object(expr).values["tools"])
 	if kind(array) != "array" {
 		f.siteGap(call, "unresolved_listing")
@@ -276,16 +304,29 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			return
 		}
 	}
-	record := func(value *sitter.Node, branch *model.Location) {
+	selector := func(n *sitter.Node) role {
+		if f.reference(n, env).reqURIOwner == fn.Id() {
+			return readResourceSchema
+		}
+		if f.nameSelector(n, fn, env) {
+			return callSchema
+		}
+		return unknown
+	}
+	record := func(key role, prefix bool, value *sitter.Node, branch *model.Location) {
 		name := f.literal(value)
 		if name == nil || branch == nil {
 			return
 		}
 		b := f.body(fn)
+		f.remaining -= 64 + len(*name)
+		if key == readResourceSchema {
+			b.resourceBranches.Add(*name, prefix, branch)
+			return
+		}
 		if b.branches == nil {
 			b.branches = make(map[string]*model.Location)
 		}
-		f.remaining -= 64 + len(*name)
 		if _, duplicate := b.branches[*name]; duplicate {
 			b.branches[*name] = nil
 		} else {
@@ -294,7 +335,8 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 	}
 	switch stmt.Kind() {
 	case "switch_statement":
-		if !f.nameSelector(unwrapExpr(stmt.ChildByFieldName("value")), fn, env) {
+		key := selector(stmt.ChildByFieldName("value"))
+		if key == unknown {
 			return
 		}
 		// A fall-through label shares the subsequent statements. Work backwards
@@ -313,19 +355,26 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 				end = loc
 			}
 			loc.EndLine, loc.EndColumn = end.EndLine, end.EndColumn
-			record(clause.ChildByFieldName("value"), loc)
+			record(key, false, clause.ChildByFieldName("value"), loc)
 		}
 	case "if_statement":
 		test := unwrapExpr(stmt.ChildByFieldName("condition"))
+		if kind(test) == "call_expression" {
+			obj := f.requestField(test.ChildByFieldName("function"), "startsWith")
+			if selector(obj) == readResourceSchema {
+				record(readResourceSchema, true, onlyArgument(test.ChildByFieldName("arguments")), f.location(stmt.ChildByFieldName("consequence")))
+			}
+			return
+		}
 		if kind(test) != "binary_expression" || kind(test.ChildByFieldName("operator")) != "===" {
 			return
 		}
 		left, right := test.ChildByFieldName("left"), test.ChildByFieldName("right")
-		if f.nameSelector(right, fn, env) {
+		if selector(right) != unknown {
 			left, right = right, left
 		}
-		if f.nameSelector(left, fn, env) {
-			record(right, f.location(stmt.ChildByFieldName("consequence")))
+		if key := selector(left); key != unknown {
+			record(key, false, right, f.location(stmt.ChildByFieldName("consequence")))
 		}
 	}
 }

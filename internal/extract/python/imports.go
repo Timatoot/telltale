@@ -19,6 +19,7 @@ type moduleSummary struct {
 	path          string
 	remaining     int
 	exports       map[string]export
+	resources     []resourceRegistration
 	tools         []registration
 	registrations []model.UnresolvedRegistration
 	sinkSpanGap   bool
@@ -155,6 +156,9 @@ func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSumm
 // coverage and sink evidence for this file is committed together.
 func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary) (Result, bool) {
 	result := Result{UnresolvedRegistrations: f.registrations}
+	if !f.linkResources(ctx, modules, &result) {
+		return Result{}, false
+	}
 	ordinals := make(map[string]int)
 	unknown := 0
 	for i := range f.tools {

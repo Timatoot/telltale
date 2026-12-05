@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -21,14 +22,16 @@ type walkState struct {
 type lowServer struct {
 	branches    map[string]*sitter.Node
 	dispatchers int
+	resources   *resourceDispatch
 }
 
 type lowHandler struct {
-	server *lowServer
-	list   bool
-	param  string
-	body   uintptr
-	loop   bool
+	server   *lowServer
+	resource bool
+	list     bool
+	param    string
+	body     uintptr
+	loop     bool
 }
 
 type listedTool struct {
@@ -89,11 +92,34 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	if method == "tool" && receiver.qualified == serverInstance {
 		return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
 	}
+	if method == "resource" && receiver.qualified == serverInstance {
+		args := expr.ChildByFieldName("arguments")
+		uri := f.keyword(args, "uri")
+		if uri == nil {
+			uri = firstChild(args)
+		}
+		name := f.metadataLiteral(f.keyword(args, "name"), env)
+		if name == nil && f.keyword(args, "name") == nil {
+			name = new(f.text(fn.ChildByFieldName("name")))
+		}
+		return f.recordResource(dec, fn, name, f.metadataLiteral(uri, env), symbol{}, nil, loop)
+	}
 	if receiver.low == nil {
 		return true
 	}
 	h := lowHandler{server: receiver.low, body: fn.ChildByFieldName("body").Id(), loop: loop}
 	switch method {
+	case "list_resources", "list_resource_templates":
+		h.resource, h.list = true, true
+		h.server.resources.hasListing = true
+		f.resourceReaders = append(f.resourceReaders, fn)
+	case "read_resource":
+		h.resource = true
+		h.server.resources.readers++
+		if param := firstChild(fn.ChildByFieldName("parameters")); param != nil {
+			h.param = f.text(parameterName(param))
+		}
+		f.resourceReaders = append(f.resourceReaders, fn)
 	case "list_tools":
 		h.list = true
 	case "call_tool":
@@ -140,18 +166,7 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 			ref = firstChild(args)
 		}
 	}
-	var fn *functionDef
-	var imported symbol
-	if ref != nil {
-		switch ref.Kind() {
-		case "identifier":
-			b := env.lookup(f.text(ref))
-			fn, imported = b.fn, b.imported
-		case "attribute":
-			module := env.resolve(f.text(ref.ChildByFieldName("object")))
-			imported = f.symbol(module, f.text(ref.ChildByFieldName("attribute")))
-		}
-	}
+	fn, imported := f.handler(ref, env)
 	span := call
 	if fn != nil {
 		span = fn.node
@@ -261,7 +276,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	explicit := f.registrationName(site, args)
 	hasName := explicit != nil && explicit.Kind() != "none"
 	if hasName {
-		name = f.literal(explicit)
+		name = f.metadataLiteral(explicit, env)
 		if name == nil {
 			reason = "computed_name"
 		}
@@ -285,7 +300,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		desc = docstring(fn.node)
 	}
 	if desc != nil || fn != nil {
-		tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", desc)
+		tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
 	} else if imported.name == "" {
 		tool.gaps = append(tool.gaps, "description")
 	}
@@ -343,7 +358,7 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 			continue
 		}
 		args := entry.ChildByFieldName("arguments")
-		name := f.literal(f.keyword(args, "name"))
+		name := f.metadataLiteral(f.keyword(args, "name"), env)
 		reason := ""
 		if name == nil {
 			reason = "computed_name"
@@ -358,7 +373,7 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 		} else if desc.Kind() == "none" {
 			desc = nil
 		}
-		tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", desc)
+		tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
 		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
 		schema := f.keyword(args, "inputSchema")
 		if schema == nil {
@@ -450,6 +465,10 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 	if consequence == nil || consequence.Id() != body.Id() {
 		return state
 	}
+	if h.resource {
+		f.resourceBranch(parent, body, h, env)
+		return state
+	}
 	if name := f.dispatchName(parent, h, env); name != nil {
 		h.server.recordBranch(*name, body)
 		state.body = body.Id()
@@ -522,4 +541,192 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		f.tools[h.index].body = f.bodySummary(h.body)
 	}
 	return true
+}
+
+// A constant must have a single unconditional module assignment. Index writes
+// before extracting metadata so later rebindings invalidate earlier uses.
+func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[string]bool, depth int, module bool) string {
+	if depth > maxDepth {
+		return "depth_exceeded"
+	}
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	record := func(name string) {
+		if seen[name] {
+			f.unstable[name] = true
+		}
+		seen[name] = true
+	}
+	switch n.Kind() {
+	case "class_definition", "function_definition":
+		if module {
+			record(f.text(n.ChildByFieldName("name")))
+		}
+		module = false
+	case "as_pattern":
+		if module {
+			if alias := n.ChildByFieldName("alias"); alias != nil {
+				record(f.text(alias))
+			}
+		}
+	case "global_statement":
+		for name := range children(n) {
+			f.unstable[f.text(name)] = true
+		}
+	case "assignment", "augmented_assignment", "for_statement", "named_expression":
+		f.recordMethodWrite(n.ChildByFieldName("left"))
+		if module {
+			target := n.ChildByFieldName("left")
+			if target == nil {
+				target = n.ChildByFieldName("name")
+			}
+			f.eachTarget(target, record, 0)
+		}
+	case "delete_statement":
+		if module {
+			for target := range children(n) {
+				f.eachTarget(target, record, 0)
+			}
+		}
+	case "import_statement", "import_from_statement":
+		if module {
+			for item := range children(n) {
+				if mod := n.ChildByFieldName("module_name"); mod != nil && mod.Id() == item.Id() {
+					continue
+				}
+				if item.Kind() == "aliased_import" {
+					record(f.text(item.ChildByFieldName("alias")))
+				} else if item.Kind() == "dotted_name" {
+					first, _, _ := strings.Cut(f.text(item), ".")
+					record(first)
+				}
+			}
+		}
+	}
+	for child := range children(n) {
+		if reason := f.indexWrites(ctx, child, seen, depth+1, module); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func (f *sourceFile) eachTarget(n *sitter.Node, record func(string), depth int) {
+	if n == nil || depth > maxDepth {
+		return
+	}
+	switch n.Kind() {
+	case "identifier":
+		record(f.text(n))
+	case "pattern_list", "list_pattern", "tuple_pattern", "list_splat_pattern":
+		for child := range children(n) {
+			f.eachTarget(child, record, depth+1)
+		}
+	}
+}
+
+func (f *sourceFile) metadataLiteral(n *sitter.Node, env *scope) *string {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = firstChild(n)
+	}
+	if n != nil && n.Kind() == "identifier" {
+		v := env.lookup(f.text(n)).constant
+		if v != nil {
+			f.allowExpansion(len(*v))
+		}
+		return v
+	}
+	return f.literal(n)
+}
+
+func (f *sourceFile) toolDescription(t *registration, n *sitter.Node, env *scope) (*string, bool) {
+	if n == nil {
+		return nil, true
+	}
+	v := f.metadataLiteral(n, env)
+	if v == nil {
+		t.gaps = append(t.gaps, "description")
+	}
+	return v, v != nil
+}
+
+// Index ordinary instance methods before visiting their bodies, including
+// methods declared after setup_tools. Decorated descriptors are opaque.
+func (f *sourceFile) indexMethods(class *sitter.Node) map[string]*sitter.Node {
+	methods := make(map[string]*sitter.Node)
+	for stmt := range children(class.ChildByFieldName("body")) {
+		var fn *sitter.Node
+		name := stmt.ChildByFieldName("name")
+		switch stmt.Kind() {
+		case "function_definition":
+			fn = stmt
+		case "decorated_definition":
+			name = stmt.ChildByFieldName("definition").ChildByFieldName("name")
+		case "expression_statement":
+			if expr := firstChild(stmt); expr != nil {
+				name = expr.ChildByFieldName("left")
+			}
+		}
+		if name != nil {
+			methods[f.text(name)] = fn
+		}
+	}
+	for name := range f.methodWrites[class.Id()] {
+		delete(methods, name)
+	}
+	return methods
+}
+
+func (f *sourceFile) handler(ref *sitter.Node, env *scope) (*functionDef, symbol) {
+	if ref == nil {
+		return nil, symbol{}
+	}
+	switch ref.Kind() {
+	case "identifier":
+		b := env.lookup(f.text(ref))
+		return b.fn, b.imported
+	case "attribute":
+		obj, method := f.text(ref.ChildByFieldName("object")), f.text(ref.ChildByFieldName("attribute"))
+		if class := env.lookup(obj).receiver; class != nil {
+			node := class.methods[method]
+			if node == nil {
+				return nil, symbol{}
+			}
+			if !f.allowExpansion(int(node.EndByte() - node.StartByte())) {
+				return nil, symbol{}
+			}
+			// Resolve the signature at class scope, outside the registering method.
+			fn := f.function(node, class)
+			if first := firstChild(node.ChildByFieldName("parameters")); first != nil && len(fn.params) > 0 &&
+				fn.params[0].Name == f.text(parameterName(first)) {
+				fn.params = fn.params[1:]
+			}
+			return fn, symbol{}
+		}
+		return nil, f.symbol(env.resolve(obj), method)
+	}
+	return nil, symbol{}
+}
+
+// An instance field can shadow a method regardless of the order in which
+// the constructor and registration method appear in the class body.
+func (f *sourceFile) recordMethodWrite(target *sitter.Node) {
+	if target == nil || target.Kind() != "attribute" {
+		return
+	}
+	for fn := target.Parent(); fn != nil; fn = fn.Parent() {
+		if fn.Kind() != "function_definition" {
+			continue
+		}
+		class := f.methodClass(fn)
+		receiver := firstChild(fn.ChildByFieldName("parameters"))
+		if class != nil && receiver != nil && f.text(parameterName(receiver)) == f.text(target.ChildByFieldName("object")) {
+			if f.methodWrites[class.Id()] == nil {
+				f.methodWrites[class.Id()] = make(map[string]bool)
+			}
+			f.methodWrites[class.Id()][f.text(target.ChildByFieldName("attribute"))] = true
+		}
+		return
+	}
 }

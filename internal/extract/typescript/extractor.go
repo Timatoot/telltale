@@ -147,11 +147,14 @@ type sourceFile struct {
 	exportsDetached bool
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
-	constRefs     map[uintptr]*sitter.Node
-	zodCalls      map[uintptr]bool
-	mutated       map[uintptr]bool
-	writes        []*sitter.Node
-	registrations []registration
+	resourceIDs       facts.ResourceIDs
+	resourceTemplates map[uintptr]bool
+	resourceLists     map[uintptr]bool
+	constRefs         map[uintptr]*sitter.Node
+	zodCalls          map[uintptr]bool
+	mutated           map[uintptr]bool
+	writes            []*sitter.Node
+	registrations     []registration
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -196,6 +199,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
+	f.resourceTemplates = make(map[uintptr]bool)
+	f.resourceLists = make(map[uintptr]bool)
+	f.resourceReaders = make(map[uintptr]handlerRef)
 	f.constRefs = make(map[uintptr]*sitter.Node)
 	f.zodCalls = make(map[uintptr]bool)
 	f.mutated = make(map[uintptr]bool)
@@ -293,6 +299,10 @@ const (
 	fastServer
 	listSchema
 	callSchema
+	resourceTemplate
+	listResourcesSchema
+	listTemplatesSchema
+	readResourceSchema
 )
 
 type binding struct {
@@ -307,6 +317,7 @@ type binding struct {
 	public         string
 	reqParamsOwner uintptr
 	reqNameOwner   uintptr
+	reqURIOwner    uintptr
 	reqArgsOwner   uintptr
 }
 
@@ -460,6 +471,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 	case "new_expression":
+		if f.reference(n.ChildByFieldName("constructor"), env).role == resourceTemplate {
+			f.resourceTemplates[n.Id()] = true
+		}
 		f.observeCall(n, env, owner)
 	case "switch_statement", "if_statement":
 		f.dispatch(n, owner, env)
@@ -546,6 +560,8 @@ func member(module binding, name string) binding {
 	}
 	if reqOwner := requestParamsOwner(module); reqOwner != 0 {
 		switch name {
+		case "uri":
+			return binding{reqURIOwner: reqOwner}
 		case "name":
 			return binding{reqNameOwner: reqOwner}
 		case "arguments":
@@ -553,6 +569,14 @@ func member(module binding, name string) binding {
 		}
 	}
 	switch {
+	case module.role == sdkModule && name == "ResourceTemplate":
+		return binding{role: resourceTemplate}
+	case module.role == schemaModule && name == "ListResourcesRequestSchema":
+		return binding{role: listResourcesSchema}
+	case module.role == schemaModule && name == "ListResourceTemplatesRequestSchema":
+		return binding{role: listTemplatesSchema}
+	case module.role == schemaModule && name == "ReadResourceRequestSchema":
+		return binding{role: readResourceSchema}
 	case module.role == sdkModule && name == "McpServer":
 		return binding{role: constructor, typeRole: constructor}
 	case module.role == lowModule && name == "Server":
@@ -784,7 +808,7 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 	case "assignment_pattern", "object_assignment_pattern":
 		// Preserve request destructuring defaults like `arguments: args = {}`.
 		var defaultBinding binding
-		if b.reqParamsOwner != 0 || b.reqNameOwner != 0 || b.reqArgsOwner != 0 {
+		if b.reqParamsOwner != 0 || b.reqNameOwner != 0 || b.reqURIOwner != 0 || b.reqArgsOwner != 0 {
 			defaultBinding = b
 		}
 		f.bindPattern(env, n.ChildByFieldName("left"), defaultBinding, depth+1)

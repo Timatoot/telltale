@@ -107,3 +107,33 @@ def unregistered(path):
 		t.Fatalf("missing findings %v", want)
 	}
 }
+
+func TestResourcePartitions(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"server.py": "from fastmcp import FastMCP\ns=FastMCP()\n@s.resource('data://one')\ndef one(): pass\n",
+		"a.ts": "import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'; const s=new McpServer({}); s.resource('one','data://one',()=>1);",
+		"b.js": "const {FastMCP}=require('fastmcp'); const s=new FastMCP({}); s.addResource({name:'one',uri:'data://one',load(){return 1}});"}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	r, err := extract.ExtractWithMatches(t.Context(), snap, nil)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations)+len(r.Tools) != 0 || len(r.Resources) != 3 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	for i, want := range []string{"res:py:server.py:data://one", "res:ts:a.ts:data://one", "res:js:b.js:data://one"} {
+		if r.Resources[i].ResourceID != want {
+			t.Fatal(r.Resources)
+		}
+	}
+}

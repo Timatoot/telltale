@@ -208,18 +208,18 @@ flowchart TD
   - `[MODIFY]` `internal/extract/typescript/patterns.go`
   - `[MODIFY]` `internal/extract/extract_test.go`
 - **Tasks:**
-  1. [ ] Extend `internal/extract/facts/result.go` with `Resources []model.ResourceFact` (and merge logic in `Result.Merge`).
-  2. [ ] Upgrade `internal/extract/python/patterns.go` and `extractor.go`:
-     - Resolve class/bound method handlers registered via `self.tool(...)`, `self.add_tool(...)`, `server.add_tool(self.method)`, or local closure functions defined inside `setup_tools` (closing the `mcp-server-qdrant` `unresolved_handler` gap).
+  1. [x] Extend `internal/extract/facts/result.go` with `Resources []model.ResourceFact` (and merge logic in `Result.Merge`).
+  2. [x] Upgrade `internal/extract/python/patterns.go` and `extractor.go`:
+     - Resolve class/bound method handlers registered via `self.tool(...)`, `self.add_tool(...)`, `server.add_tool(self.method)`, or local closure functions defined inside `setup_tools` and their direct aliases. The pinned `mcp-server-qdrant` conditionally replaces its aliases with signature-changing wrappers, which retain `unresolved_handler` coverage gaps.
      - Resolve immutable module-level literal constants for tool names and descriptions (depth ≤ 4, cycle-checked).
-  3. [ ] Implement `internal/extract/python/resources.go` extracting:
+  3. [x] Implement `internal/extract/python/resources.go` extracting:
      - `@server.resource("scheme://{param}")` and `server.add_resource(...)` (parsing RFC 6570 `{var}` / `{+var}` URI-template parameters into `ResourceFact.Parameters` and binding handler spans + `res:py:` IDs).
      - Low-level `@server.list_resources()` / `@server.read_resource()` (marking the `uri` parameter as tainted and recording `unresolved_resource` coverage gaps on opaque listings).
-  4. [ ] Implement `internal/extract/typescript/resources.go` (and wire `ListResourcesRequestSchema`, `ListResourceTemplatesRequestSchema`, `ReadResourceRequestSchema`, `ResourceTemplate` roles in `extractor.go`/`patterns.go`) extracting:
+  4. [x] Implement `internal/extract/typescript/resources.go` (and wire `ListResourcesRequestSchema`, `ListResourceTemplatesRequestSchema`, `ReadResourceRequestSchema`, `ResourceTemplate` roles in `extractor.go`/`patterns.go`) extracting:
      - `McpServer.registerResource(...)`, `McpServer.resource(name, uriOrTemplate, ...)`, `new ResourceTemplate("scheme://{param}", ...)`.
      - Community `fastmcp` `server.addResource(...)` / `server.addResourceTemplate(...)`.
      - Low-level `Server.setRequestHandler(ListResourcesRequestSchema | ListResourceTemplatesRequestSchema | ReadResourceRequestSchema, ...)` with `res:ts:` / `res:js:` IDs.
-  5. [ ] **[V3S1-RISK-03 & V3S1-RISK-04 Test]** Write `resources_test.go` (Python & TS/JS) and update `patterns_test.go` verifying bound-method registration, URI-template parameter extraction (`file://{+path}`, `db://{table}/{id}`), direct imported resource handlers, duplicate/unresolved resource IDs, and low-level `ReadResourceRequestSchema` dispatch.
+  5. [x] **[V3S1-RISK-03 & V3S1-RISK-04 Test]** Write `resources_test.go` (Python & TS/JS) and update `patterns_test.go` verifying bound-method registration, URI-template parameter extraction (`file://{+path}`, `db://{table}/{id}`), direct imported resource handlers, duplicate/unresolved resource IDs, and low-level `ReadResourceRequestSchema` dispatch.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go test -race -count=1 ./internal/extract/... && golangci-lint run ./...

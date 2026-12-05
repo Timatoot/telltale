@@ -402,9 +402,8 @@ def normal_dec(a: str):
 	if len(result.ParseErrors) != 0 || !slices.Equal(toolIDs(result.Tools), wantIDs) {
 		t.Fatalf("tools = %v, errors = %+v", toolIDs(result.Tools), result.ParseErrors)
 	}
-	wantRegs := []model.UnresolvedRegistration{{Path: "sub.py", Line: 10, Reason: "unresolved_handler"}}
-	if !slices.Equal(result.UnresolvedRegistrations, wantRegs) {
-		t.Fatalf("registrations = %+v, want %+v", result.UnresolvedRegistrations, wantRegs)
+	if len(result.UnresolvedRegistrations) != 0 || result.Tools[1].SourceLocation.StartLine != 5 {
+		t.Fatalf("closure alias = %+v, gaps = %+v", result.Tools[1], result.UnresolvedRegistrations)
 	}
 	wantDescs := []model.UnresolvedDescription{{ToolID: "py:sub.py:qdrant-find", Field: "description"}}
 	if !slices.Equal(result.UnresolvedDescriptions, wantDescs) {
@@ -671,5 +670,80 @@ func TestImportedMetadataExpansionBudget(t *testing.T) {
 	if len(result.Tools)+len(result.Matches)+len(result.CrossFileHelperCalls)+len(result.UnresolvedRegistrations) != 0 ||
 		!slices.Equal(result.ParseErrors, []model.ParseError{{Path: "server.py", Engine: "tree-sitter", Reason: "resource_limit"}}) {
 		t.Fatalf("partial results after budget exhaustion: %+v", result)
+	}
+}
+
+func TestBoundMethodsAndClosureAliases(t *testing.T) {
+	r := extract(t, map[string]string{"app.py": server + `
+class Tools:
+    def setup_tools(self):
+        app.add_tool(self.find)
+    def find(self, query: str):
+        """Find a record."""
+        return query
+class Custom(FastMCP):
+    def setup_tools(self):
+        def inner(x): return x
+        alias = inner
+        self.add_tool(alias)
+        if flag: alias = wrap(alias)
+        self.tool(alias, name="wrapped")
+        self.tool(self.lookup)
+    def lookup(self, item):
+        return item
+class Unrelated:
+    def setup(self): self.add_tool(self.run)
+`})
+	if len(r.ParseErrors) != 0 || !slices.Equal(toolIDs(r.Tools), []string{"py:app.py:find", "py:app.py:inner", "py:app.py:wrapped", "py:app.py:lookup"}) {
+		t.Fatalf("%+v", r)
+	}
+	for i, want := range []string{"query", "x", "", "item"} {
+		if want != "" && (len(r.Tools[i].Parameters) != 1 || r.Tools[i].Parameters[0].Name != want) {
+			t.Fatalf("tool %d: %+v", i, r.Tools[i])
+		}
+	}
+	if r.Tools[0].SourceLocation.StartLine != 7 || r.Tools[0].DeclaredDescription == nil || *r.Tools[0].DeclaredDescription != "Find a record." ||
+		!slices.Equal(r.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "app.py", Line: 16, Reason: "unresolved_handler"}}) {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestModuleConstantBounds(t *testing.T) {
+	r := extract(t, map[string]string{"app.py": server + `BASE = "entry"
+TWO = BASE
+THREE = TWO
+FOUR = THREE
+FIVE = FOUR
+MUT = "first"
+A = B
+B = A
+@app.tool(name=FOUR, description=BASE)
+def one(): pass
+@app.tool(name=FIVE, description=MUT)
+def two(): pass
+MUT = "again"
+@app.tool(name=A)
+def three(): pass
+def setup(BASE):
+    @app.tool(name=BASE)
+    def shadow(): pass
+`})
+	if len(r.ParseErrors) != 0 || !slices.Equal(toolIDs(r.Tools), []string{"py:app.py:entry", "py:app.py:?1", "py:app.py:?2", "py:app.py:?3"}) ||
+		r.Tools[0].DeclaredDescription == nil || *r.Tools[0].DeclaredDescription != "entry" || r.Tools[1].DescriptionResolved ||
+		len(r.UnresolvedRegistrations) != 3 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestInstanceFieldShadowsMethod(t *testing.T) {
+	r := extract(t, map[string]string{"a.py": server + `class Tools:
+    def setup(self):
+        app.add_tool(self.lookup, name="public")
+    def lookup(self, query): return query
+    def __init__(self, replacement): self.lookup = replacement
+`})
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 1 || !r.Tools[0].ParametersIncomplete ||
+		!slices.Equal(r.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "a.py", Line: 5, Reason: "unresolved_handler"}}) {
+		t.Fatalf("%+v", r)
 	}
 }

@@ -18,14 +18,16 @@ import (
 type moduleIndex map[string]*moduleSummary
 
 type moduleSummary struct {
-	remaining   int
-	exports     map[string]handlerRef
-	stars       []string
-	targets     map[int]handlerRef
-	listings    map[int]dispatchKey
-	dispatchers map[uintptr]handlerRef
-	taintGaps   map[string]bool
-	result      facts.Result
+	resourceTargets []resourceTarget
+	resourceReaders map[uintptr]handlerRef
+	remaining       int
+	exports         map[string]handlerRef
+	stars           []string
+	targets         map[int]handlerRef
+	listings        map[int]dispatchKey
+	dispatchers     map[uintptr]handlerRef
+	taintGaps       map[string]bool
+	result          facts.Result
 }
 
 type importRef struct{ file, name string }
@@ -368,6 +370,9 @@ func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []impor
 }
 
 func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
+	if !m.linkResources(ctx, index) {
+		return false
+	}
 	for i := range m.result.Tools {
 		if ctx.Err() != nil || m.remaining < 0 {
 			return false

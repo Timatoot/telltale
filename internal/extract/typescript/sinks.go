@@ -7,6 +7,7 @@ import (
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
@@ -39,9 +40,10 @@ func unwrapExpr(n *sitter.Node) *sitter.Node {
 }
 
 type handlerBody struct {
-	location *model.Location
-	branches map[string]*model.Location
-	calls    []callEvidence // in source order, excluding nested functions
+	location         *model.Location
+	branches         map[string]*model.Location
+	resourceBranches facts.ResourceBranches
+	calls            []callEvidence // in source order, excluding nested functions
 }
 
 type callEvidence struct {
