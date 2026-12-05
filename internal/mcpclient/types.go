@@ -47,8 +47,10 @@ type listParams struct {
 }
 
 type listResult struct {
-	Tools      json.RawMessage `json:"tools"`
-	NextCursor *string         `json:"nextCursor"`
+	Tools             json.RawMessage `json:"tools"`
+	Resources         json.RawMessage `json:"resources"`
+	ResourceTemplates json.RawMessage `json:"resourceTemplates"`
+	NextCursor        *string         `json:"nextCursor"`
 }
 
 // ToolAnnotations mirrors optional MCP tool annotation hints from tools/list.
@@ -66,6 +68,73 @@ type LiveTool struct {
 	Description *string         `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
 	Annotations ToolAnnotations `json:"annotations"`
+}
+
+// LiveResource is an entry returned by resources/list.
+type LiveResource struct {
+	URI         string  `json:"uri"`
+	Name        string  `json:"name"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	MimeType    *string `json:"mimeType,omitempty"`
+}
+
+// LiveResourceTemplate is an entry returned by resources/templates/list.
+type LiveResourceTemplate struct {
+	URITemplate string  `json:"uriTemplate"`
+	Name        string  `json:"name"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	MimeType    *string `json:"mimeType,omitempty"`
+}
+
+// ResourceContent holds one resource read block. Blob retains the base64 wire
+// value, and pointers distinguish absent fields from empty text or blobs.
+type ResourceContent struct {
+	URI      string  `json:"uri"`
+	MimeType *string `json:"mimeType,omitempty"`
+	Text     *string `json:"text,omitempty"`
+	Blob     *string `json:"blob,omitempty"`
+}
+
+func (r *ResourceContent) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return ErrProtocolViolation
+	}
+	uri, mime := fields["uri"], fields["mimeType"]
+	text, blob := fields["text"], fields["blob"]
+	var content ResourceContent
+	if !isJSONString(uri) || json.Unmarshal(uri, &content.URI) != nil ||
+		mime != nil && (!isJSONString(mime) || json.Unmarshal(mime, &content.MimeType) != nil) ||
+		(text == nil) == (blob == nil) ||
+		text != nil && (!isJSONString(text) || json.Unmarshal(text, &content.Text) != nil) ||
+		blob != nil && (!isJSONString(blob) || json.Unmarshal(blob, &content.Blob) != nil) {
+		return ErrProtocolViolation
+	}
+	if content.Blob != nil {
+		encoded := *content.Blob
+		// Validate the entire bounded string so padding ends the value,
+		// including when it falls at a streaming decoder's buffer boundary.
+		if _, err := base64Encoding(encoded).Strict().DecodeString(encoded); err != nil {
+			return ErrProtocolViolation
+		}
+	}
+	*r = content
+	return nil
+}
+
+// ReadResourceResult retains the matching frame without its delimiter, even
+// for JSON-RPC error replies.
+type ReadResourceResult struct {
+	RawFrame []byte            `json:"-"`
+	Contents []ResourceContent `json:"contents"`
+}
+
+func (r *ReadResourceResult) decode(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(raw, &fields) == nil &&
+		json.Unmarshal(fields["contents"], &r.Contents) == nil && r.Contents != nil
 }
 
 type callParams struct {
@@ -119,39 +188,44 @@ func validBlock(raw json.RawMessage) bool {
 	if json.Unmarshal(raw, &block) != nil || json.Unmarshal(block["type"], &kind) != nil {
 		return false
 	}
-	isString := func(value json.RawMessage) bool { return len(value) != 0 && value[0] == '"' }
 	isBase64 := func(value json.RawMessage) bool {
 		var s string
-		if !isString(value) || json.Unmarshal(value, &s) != nil {
+		if !isJSONString(value) || json.Unmarshal(value, &s) != nil {
 			return false
 		}
-		enc := base64.StdEncoding
-		urlSafe := strings.ContainsAny(s, "-_")
-		padded := strings.ContainsRune(s, '=')
-		switch {
-		case urlSafe && padded:
-			enc = base64.URLEncoding
-		case urlSafe && !padded:
-			enc = base64.RawURLEncoding
-		case !urlSafe && !padded:
-			enc = base64.RawStdEncoding
-		}
-		_, err := io.Copy(io.Discard, base64.NewDecoder(enc, strings.NewReader(s)))
+		_, err := io.Copy(io.Discard, base64.NewDecoder(base64Encoding(s), strings.NewReader(s)))
 		return err == nil
 	}
 	switch kind {
 	case "text":
-		return isString(block["text"])
+		return isJSONString(block["text"])
 	case "image", "audio":
-		return isString(block["mimeType"]) && isBase64(block["data"])
+		return isJSONString(block["mimeType"]) && isBase64(block["data"])
 	case "resource_link":
-		return isString(block["uri"]) && isString(block["name"])
+		return isJSONString(block["uri"]) && isJSONString(block["name"])
 	case "resource":
 		var resource map[string]json.RawMessage
-		return json.Unmarshal(block["resource"], &resource) == nil && isString(resource["uri"]) &&
-			(isString(resource["text"]) || isBase64(resource["blob"]))
+		return json.Unmarshal(block["resource"], &resource) == nil && isJSONString(resource["uri"]) &&
+			(isJSONString(resource["text"]) || isBase64(resource["blob"]))
 	default:
 		return false
+	}
+}
+
+func isJSONString(value json.RawMessage) bool { return len(value) != 0 && value[0] == '"' }
+
+func base64Encoding(s string) *base64.Encoding {
+	urlSafe := strings.ContainsAny(s, "-_")
+	padded := strings.ContainsRune(s, '=')
+	switch {
+	case urlSafe && padded:
+		return base64.URLEncoding
+	case urlSafe && !padded:
+		return base64.RawURLEncoding
+	case !padded:
+		return base64.RawStdEncoding
+	default:
+		return base64.StdEncoding
 	}
 }
 

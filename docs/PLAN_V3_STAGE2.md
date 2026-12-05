@@ -208,18 +208,18 @@ flowchart TD
   - `[CREATE]` `internal/mcpclient/resources.go`
   - `[MODIFY]` `internal/mcpclient/client_test.go`
 - **Tasks:**
-  1. [ ] Add MCP resource wire types in `internal/mcpclient/types.go`:
+  1. [x] Add MCP resource wire types in `internal/mcpclient/types.go`:
      - `LiveResource{URI, Name, Title, Description, MimeType}`
      - `LiveResourceTemplate{URITemplate, Name, Title, Description, MimeType}`
      - `ResourceContent{URI, MimeType, Text, Blob}` (validating `uri` string and either `text` string or valid base64 `blob`)
      - `ReadResourceResult{RawFrame []byte, Contents []ResourceContent}` with strict decoding (rejecting malformed `contents` items as `ErrProtocolViolation`).
-  2. [ ] Implement `internal/mcpclient/resources.go` and notification handling in `client.go`:
+  2. [x] Implement `internal/mcpclient/resources.go` and notification handling in `client.go`:
      - `ListResources(ctx) ([]LiveResource, error)` and `ListResourceTemplates(ctx) ([]LiveResourceTemplate, error)` sharing the existing `pageLimit = 50`, `itemLimit = 1000`, repeated-cursor rejection, and 2 MiB frame limits.
      - Treat JSON-RPC `-32601` (Method Not Found) from `resources/list` or `resources/templates/list` cleanly as an empty list with `nil` error (tool-only servers are compliant MCP peers).
      - `ReadResource(ctx, uri string) (ReadResourceResult, error)` preserving `RawFrame` even on `*RPCError` (matching `CallTool` so canary checks work on error responses too).
      - Record `notifications/resources/list_changed` alongside `notifications/tools/list_changed` in `Client.Evidence()`.
      - Update `Client.StderrExcerpt(canary string, extraSecrets ...string)` to redact `--target-env` values as well as the canary.
-  3. [ ] **[V3S2-RISK-04 Test]** Expand `internal/mcpclient/client_test.go` with in-memory `io.Pipe` fake servers covering paginated `resources/list` & `resources/templates/list`, `-32601` graceful empty list, repeated cursor / >50 pages / >1,000 items → `ErrProtocolViolation`, valid `text`/`blob` `resources/read` + malformed content block rejection + oversize frame → `ErrResponseTruncated`, `RPCError` retaining `RawFrame`, and `notifications/resources/list_changed` evidence.
+  3. [x] **[V3S2-RISK-04 Test]** Expand `internal/mcpclient/client_test.go` with in-memory `io.Pipe` fake servers covering paginated `resources/list` & `resources/templates/list`, `-32601` graceful empty list, repeated cursor / >50 pages / >1,000 items → `ErrProtocolViolation`, valid `text`/`blob` `resources/read` + malformed content block rejection + oversize frame → `ErrResponseTruncated`, `RPCError` retaining `RawFrame`, and `notifications/resources/list_changed` evidence.
 - **CLI Verification:**
   ```bash
   go test -race -count=1 ./internal/mcpclient/... && golangci-lint run ./...

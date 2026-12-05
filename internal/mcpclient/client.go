@@ -21,14 +21,18 @@ import (
 )
 
 const (
-	protocolVersion = "2025-11-25"
-	frameLimit      = 2 << 20 // Includes the terminating newline.
-	noiseLimit      = 64 << 10
-	stderrLimit     = 64 << 10
-	discardLimit    = 16
-	pageLimit       = 50
-	toolLimit       = 1000
-	listChanged     = "notifications/tools/list_changed"
+	protocolVersion  = "2025-11-25"
+	frameLimit       = 2 << 20 // Includes the terminating newline.
+	noiseLimit       = 64 << 10
+	stderrLimit      = 64 << 10
+	discardLimit     = 16
+	pageLimit        = 50
+	itemLimit        = 1000
+	listTools        = "tools/list"
+	listResources    = "resources/list"
+	listTemplates    = "resources/templates/list"
+	toolsChanged     = "notifications/tools/list_changed"
+	resourcesChanged = "notifications/resources/list_changed"
 )
 
 type reply struct {
@@ -53,12 +57,13 @@ type Client struct {
 	pendingID   string
 	pending     chan reply
 
-	workers   sync.WaitGroup
-	closeOnce sync.Once
-	closing   chan struct{}
-	closeErr  error // Published by workers.Wait.
-	changed   atomic.Bool
-	stderr    stderrRing
+	workers             sync.WaitGroup
+	closeOnce           sync.Once
+	closing             chan struct{}
+	closeErr            error // Published by workers.Wait.
+	toolListChanged     atomic.Bool
+	resourceListChanged atomic.Bool
+	stderr              stderrRing
 }
 
 // New takes ownership of the pipes. Their Close methods must interrupt pending
@@ -110,17 +115,21 @@ func (c *Client) Close() error {
 	return c.closeErr
 }
 
-// Evidence coalesces repeated notifications into one observed fact.
+// Evidence records one observed fact per list-changed notification type.
 func (c *Client) Evidence() []model.EvidenceItem {
-	if !c.changed.Load() {
-		return nil
+	var evidence []model.EvidenceItem
+	if c.toolListChanged.Load() {
+		evidence = append(evidence, model.EvidenceItem{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: toolsChanged})
 	}
-	return []model.EvidenceItem{{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: listChanged}}
+	if c.resourceListChanged.Load() {
+		evidence = append(evidence, model.EvidenceItem{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: resourcesChanged})
+	}
+	return evidence
 }
 
 // StderrExcerpt returns a sanitized snapshot of the retained stderr tail.
-func (c *Client) StderrExcerpt(canary string) string {
-	return c.StderrExcerptWithSecrets(report.RedactionSecrets{Canary: canary})
+func (c *Client) StderrExcerpt(canary string, extraSecrets ...string) string {
+	return c.StderrExcerptWithSecrets(report.RedactionSecrets{Canary: canary, Extra: extraSecrets})
 }
 
 // StderrExcerptWithSecrets also scrubs explicitly supplied target values.
@@ -318,8 +327,11 @@ func (c *Client) peerMethod(msg envelope) error {
 		return ErrProtocolViolation
 	}
 	if msg.ID == nil {
-		if msg.Method == listChanged {
-			c.changed.Store(true)
+		switch msg.Method {
+		case toolsChanged:
+			c.toolListChanged.Store(true)
+		case resourcesChanged:
+			c.resourceListChanged.Store(true)
 		}
 		return nil
 	}
@@ -355,33 +367,39 @@ func (c *Client) Initialize(ctx context.Context) error {
 	})
 }
 
-// appendPage decodes one tool at a time to enforce the inventory bound before
-// allocating a slice proportional to the peer's claimed number of tools.
-func appendPage(tools []LiveTool, raw json.RawMessage) ([]LiveTool, error) {
+// appendPage decodes one item at a time to enforce the inventory bound before
+// allocating a slice proportional to the peer's claimed number of items.
+func appendPage[T any](items []T, raw json.RawMessage, valid func(T) bool) ([]T, error) {
 	if len(raw) == 0 || raw[0] != '[' {
-		return tools, ErrProtocolViolation
+		return nil, ErrProtocolViolation
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if _, err := dec.Token(); err != nil {
-		return tools, ErrProtocolViolation
+		return nil, ErrProtocolViolation
 	}
 	for dec.More() {
-		if len(tools) >= toolLimit {
-			return tools, ErrProtocolViolation
+		if len(items) >= itemLimit {
+			return nil, ErrProtocolViolation
 		}
-		var tool LiveTool
-		if dec.Decode(&tool) != nil || tool.Name == "" || len(tool.InputSchema) == 0 || tool.InputSchema[0] != '{' {
-			return tools, ErrProtocolViolation
+		var item T
+		if dec.Decode(&item) != nil || !valid(item) {
+			return nil, ErrProtocolViolation
 		}
-		tools = append(tools, tool)
+		items = append(items, item)
 	}
-	return tools, nil
+	return items, nil
 }
 
 // ListTools returns only complete inventories. A continuation beyond either
 // bound or a cursor cycle invalidates the session and the whole inventory.
 func (c *Client) ListTools(ctx context.Context) ([]LiveTool, error) {
-	var tools []LiveTool
+	return listInventory(ctx, c, listTools, func(tool LiveTool) bool {
+		return tool.Name != "" && len(tool.InputSchema) != 0 && tool.InputSchema[0] == '{'
+	})
+}
+
+func listInventory[T any](ctx context.Context, c *Client, method string, valid func(T) bool) ([]T, error) {
+	var items []T
 	err := c.operate(ctx, func() error {
 		if !c.initialized {
 			return ErrHandshakeFailed
@@ -389,11 +407,15 @@ func (c *Client) ListTools(ctx context.Context) ([]LiveTool, error) {
 		var cursor *string
 		seen := make(map[string]bool)
 		for page := 1; ; page++ {
-			r, err := c.exchange("tools/list", listParams{Cursor: cursor})
+			r, err := c.exchange(method, listParams{Cursor: cursor})
 			if err != nil {
 				return err
 			}
 			if r.err != nil {
+				if r.err.Code == -32601 && (method == listResources || method == listTemplates) {
+					items = nil
+					return nil
+				}
 				return r.err
 			}
 			var result listResult
@@ -401,7 +423,16 @@ func (c *Client) ListTools(ctx context.Context) ([]LiveTool, error) {
 				c.stop(ErrProtocolViolation)
 				return ErrProtocolViolation
 			}
-			tools, err = appendPage(tools, result.Tools)
+			var raw json.RawMessage
+			switch method {
+			case listTools:
+				raw = result.Tools
+			case listResources:
+				raw = result.Resources
+			case listTemplates:
+				raw = result.ResourceTemplates
+			}
+			items, err = appendPage(items, raw, valid)
 			if err != nil {
 				c.stop(err)
 				return err
@@ -410,7 +441,7 @@ func (c *Client) ListTools(ctx context.Context) ([]LiveTool, error) {
 			if cursor == nil {
 				return nil
 			}
-			if seen[*cursor] || page == pageLimit || len(tools) == toolLimit {
+			if seen[*cursor] || page == pageLimit || len(items) == itemLimit {
 				c.stop(ErrProtocolViolation)
 				return ErrProtocolViolation
 			}
@@ -420,7 +451,7 @@ func (c *Client) ListTools(ctx context.Context) ([]LiveTool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return tools, nil
+	return items, nil
 }
 
 // CallTool preserves the full matching response, including JSON-RPC errors.

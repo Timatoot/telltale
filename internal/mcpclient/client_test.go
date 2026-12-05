@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -459,14 +460,18 @@ func TestStderrRedaction(t *testing.T) {
 
 func TestStderrTargetEnvRedaction(t *testing.T) {
 	p := newPeer(t)
-	const value = "synthetic value\nwith a newline"
-	if _, err := io.WriteString(p.stderr, "failed with "+value+" canary"); err != nil {
+	const value, other = "synthetic value\nwith a newline", "another synthetic value"
+	if _, err := io.WriteString(p.stderr, "failed with "+value+" "+other+" canary"); err != nil {
 		t.Fatal(err)
 	}
 	wantError(t, p.client.Close(), nil)
-	secrets := report.RedactionSecrets{Canary: "canary", Extra: []string{value}}
-	if got := p.client.StderrExcerptWithSecrets(secrets); got != "failed with [REDACTED] [REDACTED]" {
-		t.Errorf("sanitized stderr %q", got)
+	secrets := report.RedactionSecrets{Canary: "canary", Extra: []string{value, other}}
+	const want = "failed with [REDACTED] [REDACTED] [REDACTED]"
+	if got := p.client.StderrExcerptWithSecrets(secrets); got != want {
+		t.Errorf("sanitized stderr with secrets %q", got)
+	}
+	if got := p.client.StderrExcerpt("canary", value, other); got != want {
+		t.Errorf("sanitized stderr excerpt %q", got)
 	}
 }
 
@@ -639,5 +644,235 @@ func TestListToolsDecodesTopLevelAndAnnotationTitle(t *testing.T) {
 	tool := got.tools[0]
 	if tool.Title == nil || *tool.Title != "Top Title" || tool.Annotations.Title == nil || *tool.Annotations.Title != "Ann Title" {
 		t.Fatalf("decoded titles = top:%v ann:%v", tool.Title, tool.Annotations.Title)
+	}
+}
+
+func TestResourcePagination(t *testing.T) {
+	title, desc, mime := "Example", "Fixture resource", "text/plain"
+	const metadata = `"name":"sample","title":"Example","description":"Fixture resource","mimeType":"text/plain"}`
+	t.Run("resources", func(t *testing.T) {
+		testResourceList(t, (*Client).ListResources, "resources/list", "resources", `{"uri":"local:sample",`+metadata,
+			LiveResource{URI: "local:sample", Name: "sample", Title: &title, Description: &desc, MimeType: &mime})
+	})
+	t.Run("templates", func(t *testing.T) {
+		testResourceList(t, (*Client).ListResourceTemplates, "resources/templates/list", "resourceTemplates", `{"uriTemplate":"local:{name}",`+metadata,
+			LiveResourceTemplate{URITemplate: "local:{name}", Name: "sample", Title: &title, Description: &desc, MimeType: &mime})
+	})
+}
+
+func testResourceList[T any](t *testing.T, list func(*Client, context.Context) ([]T, error), method, key, item string, wantItem T) {
+	t.Helper()
+	type outcome struct {
+		items []T
+		err   error
+	}
+	for _, tc := range []struct {
+		name          string
+		pages         int
+		lastItems     int
+		continueLimit bool
+		repeat        bool
+		want          error
+	}{
+		{"two pages", 2, 1, false, false, nil},
+		{"repeated cursor", 2, 1, false, true, ErrProtocolViolation},
+		{"page boundary", 50, 1, false, false, nil},
+		{"page overflow", 50, 1, true, false, ErrProtocolViolation},
+		{"item boundary", 2, 999, false, false, nil},
+		{"item overflow in page", 2, 1000, false, false, ErrProtocolViolation},
+		{"item continuation", 2, 999, true, false, ErrProtocolViolation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPeer(t)
+			p.initialize(t)
+			done := async(func() outcome {
+				items, err := list(p.client, t.Context())
+				return outcome{items, err}
+			})
+			wantParams := "{}"
+			for page := 1; page <= tc.pages; page++ {
+				req := p.read(t)
+				if req.Method != method || string(req.Params) != wantParams {
+					t.Fatalf("unexpected request on page %d: %+v", page, req)
+				}
+				next := ""
+				if page < tc.pages || tc.continueLimit || tc.repeat {
+					cursor := strconv.Itoa(page)
+					if tc.repeat {
+						cursor = "same"
+					}
+					wantParams = fmt.Sprintf(`{"cursor":%q}`, cursor)
+					next = fmt.Sprintf(`,"nextCursor":%q`, cursor)
+				}
+				count := 1
+				if page == tc.pages {
+					count = tc.lastItems
+				}
+				items := strings.TrimSuffix(strings.Repeat(item+",", count), ",")
+				p.result(t, req.ID, fmt.Sprintf(`{%q:[%s]%s}`, key, items, next))
+			}
+			got := receive(t, done)
+			wantError(t, got.err, tc.want)
+			if tc.want != nil {
+				if got.items != nil {
+					t.Fatal("partial inventory returned")
+				}
+				_, err := p.in.ReadByte()
+				wantError(t, err, io.EOF)
+				return
+			}
+			if len(got.items) != tc.pages-1+tc.lastItems || !reflect.DeepEqual(got.items[0], wantItem) {
+				t.Fatalf("unexpected inventory of %d items", len(got.items))
+			}
+		})
+	}
+
+	for _, code := range []int{-32601, -32603} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			p := newPeer(t)
+			p.initialize(t)
+			done := async(func() outcome {
+				items, err := list(p.client, t.Context())
+				return outcome{items, err}
+			})
+			req := p.read(t)
+			if req.Method != method {
+				t.Fatalf("unexpected method %q", req.Method)
+			}
+			p.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":%d,"message":"fixture response"}}`+"\n", req.ID, code))
+			got := receive(t, done)
+			if len(got.items) != 0 {
+				t.Fatalf("unexpected inventory: %+v", got.items)
+			}
+			if code == -32601 {
+				wantError(t, got.err, nil)
+			} else if e, ok := errors.AsType[*RPCError](got.err); !ok || e.Code != code {
+				t.Fatalf("got %v, want RPCError %d", got.err, code)
+			}
+			// The tools-only peer can still answer tool inventory requests.
+			tools := async(func() error {
+				_, err := p.client.ListTools(t.Context())
+				return err
+			})
+			req = p.read(t)
+			if req.Method != "tools/list" {
+				t.Fatalf("unexpected method %q", req.Method)
+			}
+			p.result(t, req.ID, `{"tools":[]}`)
+			wantError(t, receive(t, tools), nil)
+		})
+	}
+}
+
+func TestReadResource(t *testing.T) {
+	p := newPeer(t)
+	p.initialize(t)
+	const uri = "local:sample"
+	done := beginResourceRead(t, p, uri)
+	req := p.read(t)
+	if req.Method != "resources/read" || string(req.Params) != `{"uri":"local:sample"}` {
+		t.Fatalf("unexpected read request: %+v", req)
+	}
+	const contents = `{"contents":[{"uri":"local:sample","text":"","mimeType":"text/plain"},{"uri":"local:binary","blob":"AA=="}]}`
+	frame := fmt.Sprintf(` {"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, contents)
+	p.send(t, frame+"\n")
+	got := receive(t, done)
+	wantError(t, got.err, nil)
+	text, mime, blob := "", "text/plain", "AA=="
+	want := []ResourceContent{{URI: uri, MimeType: &mime, Text: &text}, {URI: "local:binary", Blob: &blob}}
+	if string(got.result.RawFrame) != frame || !reflect.DeepEqual(got.result.Contents, want) {
+		t.Fatalf("unexpected resource response: %+v", got.result)
+	}
+}
+
+type resourceReadOutcome struct {
+	result ReadResourceResult
+	err    error
+}
+
+func beginResourceRead(t *testing.T, p *peer, uri string) <-chan resourceReadOutcome {
+	t.Helper()
+	return async(func() resourceReadOutcome {
+		result, err := p.client.ReadResource(t.Context(), uri)
+		return resourceReadOutcome{result, err}
+	})
+}
+
+func TestReadResourceErrors(t *testing.T) {
+	for _, tc := range []struct{ name, result string }{
+		{"missing contents", `{}`},
+		{"null contents", `{"contents":null}`},
+		{"non-array contents", `{"contents":{}}`},
+		{"null block after valid block", `{"contents":[{"uri":"local:sample","text":"sample"},null]}`},
+		{"non-string URI", `{"contents":[{"uri":1,"text":"sample"}]}`},
+		{"missing URI", `{"contents":[{"text":"sample"}]}`},
+		{"missing data", `{"contents":[{"uri":"local:sample"}]}`},
+		{"wrong-case field", `{"contents":[{"uri":"local:sample","Text":"sample"}]}`},
+		{"null text", `{"contents":[{"uri":"local:sample","text":null}]}`},
+		{"non-string blob", `{"contents":[{"uri":"local:sample","blob":[]}]}`},
+		{"invalid base64", `{"contents":[{"uri":"local:sample","blob":"AA=!"}]}`},
+		{"base64 data after padding", `{"contents":[{"uri":"local:sample","blob":"` + strings.Repeat("A", 1020) + `AA==AAAA"}]}`},
+		{"nonzero base64 pad bits", `{"contents":[{"uri":"local:sample","blob":"AB=="}]}`},
+		{"ambiguous block", `{"contents":[{"uri":"local:sample","text":"sample","blob":"AA=="}]}`},
+		{"invalid MIME type", `{"contents":[{"uri":"local:sample","mimeType":3,"text":"sample"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPeer(t)
+			p.initialize(t)
+			done := beginResourceRead(t, p, "local:sample")
+			req := p.read(t)
+			p.result(t, req.ID, tc.result)
+			got := receive(t, done)
+			wantError(t, got.err, ErrProtocolViolation)
+			if got.result.Contents != nil || !bytes.Contains(got.result.RawFrame, []byte(tc.result)) {
+				t.Fatal("malformed reply must retain only the raw frame")
+			}
+		})
+	}
+	t.Run("oversized blob frame", func(t *testing.T) {
+		p := newPeer(t)
+		p.initialize(t)
+		done := beginResourceRead(t, p, "local:sample")
+		req := p.read(t)
+		frame := fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"contents":[{"uri":"local:sample","blob":"%s"}]}}`+"\n",
+			req.ID, strings.Repeat("A", 2<<20))
+		// The client can close the pipe before the full write is consumed.
+		_, _ = io.WriteString(p.out, frame)
+		got := receive(t, done)
+		wantError(t, got.err, ErrResponseTruncated)
+		if got.result.RawFrame != nil || got.result.Contents != nil {
+			t.Fatal("oversized reply returned partial response")
+		}
+	})
+	t.Run("RPC error preserves raw frame", func(t *testing.T) {
+		p := newPeer(t)
+		p.initialize(t)
+		done := beginResourceRead(t, p, "local:sample")
+		req := p.read(t)
+		frame := fmt.Sprintf(` {"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"unavailable","data":{"detail":"fixture"}}}`, req.ID)
+		p.send(t, frame+"\n")
+		got := receive(t, done)
+		if e, ok := errors.AsType[*RPCError](got.err); !ok || e.Code != -32602 ||
+			string(got.result.RawFrame) != frame || got.result.Contents != nil {
+			t.Fatal("JSON-RPC error or its raw frame was lost")
+		}
+	})
+}
+
+func TestResourceListChangedEvidence(t *testing.T) {
+	p := newPeer(t)
+	p.initialize(t)
+	p.send(t, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\"}\n")
+	p.send(t, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n")
+	p.send(t, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\"}\n")
+	// A peer request serves as a barrier for notification processing.
+	p.send(t, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n")
+	_ = p.read(t)
+	want := []model.EvidenceItem{
+		{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: "notifications/tools/list_changed"},
+		{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: "notifications/resources/list_changed"},
+	}
+	if got := p.client.Evidence(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected evidence: %+v", got)
 	}
 }
