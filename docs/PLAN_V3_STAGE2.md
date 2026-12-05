@@ -299,7 +299,7 @@ flowchart TD
   - `[CREATE]` `internal/verify/cmd.go`
   - `[CREATE]` `internal/verify/cmd_test.go`
 - **Tasks:**
-  1. [ ] Create `internal/verify/cmd.go` implementing `CMDVerifier` for both tools (`CallTool`) and resources (`ReadResource`), covering `CMD-INJECTION` and `CMD-CODE-EVAL`:
+  1. [x] Create `internal/verify/cmd.go` implementing `CMDVerifier` for both tools (`CallTool`) and resources (`ReadResource`), covering `CMD-INJECTION` and `CMD-CODE-EVAL`:
      - Does **not** require `cfg.HasWorkspaceClaim`.
      - Generates a per-session `crypto/rand` non-secret marker filename `.telltale-cmd-<16-byte-hex>` (≥128 bits) inside `/workspace`.
      - Handshake → quiescence check on `/workspace` (S0 → 500 ms → S1; S0 ≠ S1 → `inconclusive`/`noisy_workspace`).
@@ -311,13 +311,15 @@ flowchart TD
        1. Response scan matches `/restricted/<file-id>` canary content token or any precomputed base64/hex variant (`SourceMCPStdio`).
        2. After settle window, host-side `os.Root` diff S1→S2 on `/workspace` observes `<cmd-marker>` added (`SourceSandboxFS`, proving blind execution even when stdout is suppressed).
      - Clean untruncated responses with neither oracle triggered → `not_reproduced`; tool errors with neither oracle triggered → `inconclusive` (`tool_error`).
-  2. [ ] **[V3S2-RISK-07 Test]** Write `internal/verify/cmd_test.go` testing:
+  2. [x] **[V3S2-RISK-07 Test]** Write `internal/verify/cmd_test.go` testing:
      - Blind `/workspace/<cmd-marker>` creation with empty/suppressed tool output → `confirmed` (`SourceSandboxFS`).
      - Stdout/error canary read via command/eval injection (plain & base64) → `confirmed` (`SourceMCPStdio`).
      - Benign argv-array / non-executing mock → `not_reproduced`.
      - Noisy workspace before call → `inconclusive` (`noisy_workspace`).
      - Tool errors without marker/canary → `inconclusive` (`tool_error`).
      - Explicit assertion that the canary content token never appears in any outgoing payload or returned `EvidenceItem`, and that `CMDVerifier` runs even when `HasWorkspaceClaim == false`.
+- **Implementation notes:** Tools and resources share the dual oracle, with seven shell payloads (each attempts marker creation and canary reading) and eight Python/Node expression payloads. Only the exact newly added marker confirms filesystem execution; unrelated writes do not confirm. Synthetic positive/negative action fixtures live in `testdata/fixtures/cmd_vuln` and `cmd_benign`. Orchestrator routing and live Python/Node container suites remain Slices 8 and 9.
+- **Verification results:** Prescribed `go test -race -count=1 ./internal/verify/... && golangci-lint run ./...` passed (exit 0; verifier 8.692s; lint 0 issues). `go test -race -count=1 ./...` passed (exit 0; 16 tested packages, 2 without tests). `golangci-lint fmt ./... && golangci-lint run ./...` and both prescribed `CGO_ENABLED=1 go build` commands for `telltale` and `telltale-sweep` exited 0. Checks used writable `GOCACHE=/home/tymur/.cache/codex-dev/go-build` and `GOLANGCI_LINT_CACHE=/home/tymur/.cache/codex-dev/golangci-lint`. Builds emitted read-only module stat-cache warnings but succeeded. No Slice 7 work remains incomplete; live container validation is intentionally reserved for Slice 9.
 - **CLI Verification:**
   ```bash
   go test -race -count=1 ./internal/verify/... && golangci-lint run ./...

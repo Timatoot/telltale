@@ -125,3 +125,5 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
   1. **Blind execution oracle:** Host-side `os.Root` diff of `/workspace` observes `<cmd-marker>` created after the call (proves arbitrary command/code execution even when stdout is suppressed).
   2. **Output canary oracle:** MCP response matches the `/restricted/<file-id>` canary content token or any precomputed base64/hex variant.
 * Clean successful responses with neither oracle triggered → `not_reproduced`; tool errors with neither oracle triggered → `inconclusive` (`tool_error`).
+
+* **Slice 7 verifier implementation:** `CMDVerifier.Verify` and `VerifyResource` share the oracle with seven shell payloads and eight Python/Node expressions. Each session uses an independent 128-bit marker, a 500 ms baseline check, and a 1 s settle after each call unless response canary evidence confirms immediately. Only addition of the exact marker confirms filesystem execution; unrelated writes cannot confirm. Orchestrator dispatch remains Slice 8 and live container acceptance remains Slice 9.

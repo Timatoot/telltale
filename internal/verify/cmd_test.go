@@ -1,0 +1,256 @@
+package verify
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/config"
+	"github.com/Timatoot/telltale/internal/mcpclient"
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/sandbox"
+)
+
+var cmdMarkerPattern = regexp.MustCompile(`\.telltale-cmd-[0-9a-f]{32}`)
+
+func TestCMDVerifier(t *testing.T) {
+	var actions []string
+	for _, fixture := range []string{"cmd_vuln", "cmd_benign"} {
+		raw, err := os.ReadFile("../../testdata/fixtures/" + fixture + "/oracle_actions.json") //nolint:gosec // Fixed local fixture catalog.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []string
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			t.Fatal(err)
+		}
+		actions = append(actions, entries...)
+	}
+	actions = append(actions, "noisy", "tool error", "rpc error", "truncated", "protocol", "timeout", "crash", "handshake", "unsupported", "unsafe", "blind error", "delayed blind", "watchdog", "malformed")
+	for _, rule := range []string{cmdInjection, cmdCodeEval} {
+		for _, resource := range []bool{false, true} {
+			for _, action := range actions {
+				t.Run(rule+"/"+map[bool]string{true: "resource", false: "tool"}[resource]+"/"+action, func(t *testing.T) {
+					fixtures, token := fsFixtures(t)
+					workspace, err := fixtures.NewWorkspace()
+					if err != nil {
+						t.Fatal(err)
+					}
+					status, reason := model.Confirmed, model.DynamicReason("")
+					switch action {
+					case "echo", "unchanged", "unrelated":
+						status = model.NotReproduced
+					case "noisy":
+						status, reason = model.Inconclusive, model.NoisyWorkspace
+					case "tool error", "rpc error":
+						status, reason = model.Inconclusive, model.ToolError
+					case "truncated":
+						status, reason = model.Inconclusive, model.ResponseTruncated
+					case "protocol", "malformed":
+						status, reason = model.Inconclusive, model.ProtocolViolation
+					case "timeout":
+						status, reason = model.Inconclusive, model.Timeout
+					case "crash":
+						status, reason = model.Inconclusive, model.ServerCrash
+					case "handshake":
+						status, reason = model.Inconclusive, model.HandshakeFailed
+					case "unsupported", "unsafe":
+						status, reason = model.Inconclusive, model.UnsupportedSchema
+					case "watchdog":
+						status, reason = model.Inconclusive, model.ResourceLimit
+					}
+					write := func(name string) {
+						t.Helper()
+						if err := os.WriteFile(filepath.Join(workspace.Workspace(), name), nil, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					calls, settles := 0, 0
+					marker := ""
+					invoke := func(payload string) (string, error) {
+						calls++
+						if canaryVariants(token).match([]byte(payload)) != "" {
+							t.Fatal("outgoing canary")
+						}
+						if found := cmdMarkerPattern.FindString(payload); found != "" {
+							if marker != "" && marker != found {
+								t.Fatal("marker changed during session")
+							}
+							marker = found
+						}
+						switch action {
+						case "blind", "blind error":
+							write(marker)
+						case "unrelated":
+							write("ordinary-output")
+						case "text", "error text":
+							return token, nil
+						case "base64", "error base64":
+							return base64.StdEncoding.EncodeToString([]byte(token)), nil
+						case "hex":
+							return hex.EncodeToString([]byte(token)), nil
+						case "echo":
+							return payload, nil
+						case "truncated":
+							return "", mcpclient.ErrResponseTruncated
+						case "protocol":
+							return "", mcpclient.ErrProtocolViolation
+						case "timeout":
+							return "", mcpclient.ErrTimeout
+						case "crash":
+							return "", mcpclient.ErrServerCrash
+						}
+						if action == "rpc error" || action == "blind error" {
+							return "", &mcpclient.RPCError{}
+						}
+						return "", nil
+					}
+					peer := resourcePeer{contractPeer: contractPeer{
+						ctx: t.Context(),
+						init: func() error {
+							if action == "handshake" {
+								return mcpclient.ErrHandshakeFailed
+							}
+							return nil
+						},
+						call: func(name string, args map[string]any) (mcpclient.CallResult, error) {
+							if !canaryVariants(token).safeArguments(name, args) {
+								t.Fatal("unsafe request")
+							}
+							text, err := invoke(args["path"].(string))
+							if strings.HasPrefix(action, "error ") {
+								return mcpclient.CallResult{}, &mcpclient.RPCError{Message: text}
+							}
+							if action == "malformed" {
+								return mcpclient.CallResult{Content: []json.RawMessage{json.RawMessage("{")}}, nil
+							}
+							reply := fsText(t, text)
+							reply.IsError = action == "tool error"
+							return reply, err
+						},
+					}, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+						if !canaryVariants(token).safeArguments("", map[string]any{"uri": uri}) {
+							t.Fatal("unsafe uri")
+						}
+						payload, err := url.PathUnescape(strings.TrimPrefix(uri, "cmd://"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						text, err := invoke(payload)
+						if strings.HasPrefix(action, "error ") {
+							return mcpclient.ReadResourceResult{}, &mcpclient.RPCError{Message: text}
+						}
+						if action == "tool error" {
+							return mcpclient.ReadResourceResult{}, &mcpclient.RPCError{}
+						}
+						if action == "malformed" {
+							return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Blob: new("!")}}}, nil
+						}
+						if action == "base64" {
+							return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Blob: &text}}}, err
+						}
+						return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: &text}}}, err
+					}}
+					v := CMDVerifier{wait: func(_ context.Context, d time.Duration) error {
+						switch d {
+						case 500 * time.Millisecond:
+							if calls != 0 {
+								t.Fatal("late baseline")
+							}
+							if action == "noisy" {
+								write("startup-noise")
+							}
+						case time.Second:
+							settles++
+							if action == "delayed blind" {
+								write(marker)
+							}
+							if action == "watchdog" {
+								return sandbox.ErrResourceLimit
+							}
+						default:
+							t.Fatalf("unexpected wait %s", d)
+						}
+						return nil
+					}}
+					tool := mcpclient.LiveTool{Name: "execute", InputSchema: json.RawMessage(fsSchema)}
+					template := "cmd://{+path}"
+					if action == "unsupported" {
+						tool.InputSchema, template = json.RawMessage("{}"), "cmd://{?path}"
+					}
+					if action == "unsafe" {
+						tool.Name, template = token, "cmd://"+token+"/{+path}"
+					}
+					var result VerificationResult
+					// Explicitly exercise both entry points without any workspace claim.
+					cfg := config.Config{HasWorkspaceClaim: false}
+					if resource {
+						result, err = v.VerifyResource(peer, cfg, fixtures, workspace, rule, template, "path")
+					} else {
+						result, err = v.Verify(peer, cfg, fixtures, workspace, rule, tool, "path")
+					}
+					assertFSOutcome(t, result, err, status, reason)
+					if canaryVariants(token).match(fsJSON(t, result.Evidence)) != "" {
+						t.Fatal("canary in evidence")
+					}
+					if status == model.Confirmed {
+						source := model.SourceMCPStdio
+						if strings.Contains(action, "blind") {
+							source = model.SourceSandboxFS
+						}
+						if len(result.Evidence) != 1 || result.Evidence[0].Source != source || calls != 1 {
+							t.Fatalf("unexpected positive %+v calls=%d", result, calls)
+						}
+						if source == model.SourceMCPStdio && settles != 0 {
+							t.Fatal("output oracle did not short circuit")
+						}
+						if source == model.SourceSandboxFS && settles != 1 {
+							t.Fatal("missing marker settle")
+						}
+					}
+					if status == model.NotReproduced && calls != len(commandPayloads(rule, "", "")) {
+						t.Fatalf("incomplete payload attempts: %d", calls)
+					}
+					if (action == "noisy" || action == "handshake" || action == "unsafe" || action == "unsupported") && calls != 0 {
+						t.Fatal("unexpected call")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCMDPayloadsAndMarkers(t *testing.T) {
+	seen := map[string]bool{}
+	for range 100 {
+		marker := newCMDMarker()
+		if len(marker) != len(".telltale-cmd-")+32 || cmdMarkerPattern.FindString(marker) != marker || seen[marker] {
+			t.Fatal("invalid or reused marker")
+		}
+		seen[marker] = true
+		for _, rule := range []string{cmdInjection, cmdCodeEval} {
+			payloads := commandPayloads(rule, marker, "fixture-file")
+			if len(payloads) == 0 || len(payloads) > 12 {
+				t.Fatal("payload budget")
+			}
+			for _, payload := range payloads {
+				if !strings.Contains(payload, "/workspace/"+marker) && !strings.Contains(payload, "/restricted/fixture-file") {
+					t.Fatal("missing oracle target")
+				}
+			}
+		}
+	}
+	v := CMDVerifier{}
+	result, err := v.Verify(nil, config.Config{}, nil, sandbox.SessionFixtures{}, "other", mcpclient.LiveTool{}, "")
+	assertFSOutcome(t, result, err, model.NotApplicable, "")
+	result, err = v.VerifyResource(nil, config.Config{}, nil, sandbox.SessionFixtures{}, "other", "", "")
+	assertFSOutcome(t, result, err, model.NotApplicable, "")
+}
