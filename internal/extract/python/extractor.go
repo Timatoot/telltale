@@ -108,14 +108,15 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 
 type sourceFile struct {
 	*moduleSummary
-	rawSinks        []opengrep.SinkMatch
-	callSinks       map[uintptr][]indexedSink
-	bodySinks       map[uintptr][]opengrep.SinkMatch
-	bodies          map[uintptr]bodySummary
-	data            []byte
-	modules         map[string]string
-	helperRefs      []helperReference
-	bodyModules     map[uintptr]map[string]struct{}
+	rawSinks  []opengrep.SinkMatch
+	callSinks map[uintptr][]indexedSink
+	bodySinks map[uintptr][]opengrep.SinkMatch
+	graphs    map[uintptr]*facts.FunctionSummary
+
+	data       []byte
+	modules    map[string]string
+	helperRefs []helperReference
+
 	handlers        []handlerUse
 	lowHandlers     map[uintptr]lowHandler
 	listings        []listedTool
@@ -172,7 +173,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	cursor := root.Walk()
 	defer cursor.Close()
-	f.bodyModules = make(map[uintptr]map[string]struct{})
+	f.graphs = make(map[uintptr]*facts.FunctionSummary)
+	f.locations = make(map[model.Location]*facts.FunctionSummary)
 	f.lowHandlers = make(map[uintptr]lowHandler)
 	f.serverClasses = make(map[uintptr]bool)
 	f.resourceLists = make(map[uintptr]bool)
@@ -242,7 +244,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			if right != nil && right.Kind() == "identifier" && n.Parent().Parent().Kind() == "block" &&
 				n.Parent().Parent().Parent().Kind() == "function_definition" {
-				b.fn = env.lookup(f.text(right)).fn
+				previous := env.lookup(f.text(right))
+				b.fn = previous.fn
+				b.slot, b.owner = previous.slot, previous.owner
 			}
 			if right != nil && right.Kind() == "call" {
 				fnNode := right.ChildByFieldName("function")
@@ -269,7 +273,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		state.loop = true
 	case "call":
 		f.transportCall(n, env, state.body)
-		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state.loop) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state.body) {
+		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state.loop) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
 		}
 	case "identifier":
@@ -322,17 +326,43 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			env.methods = f.indexMethods(n)
 		}
 		if params := n.ChildByFieldName("parameters"); params != nil {
+			graph := f.graph(n)
+			keywordOnly := false
+			receiverClass := f.methodClass(n)
+			first := firstChild(params)
 			for param := range children(params) {
+				switch param.Kind() {
+				case "positional_separator":
+					for i := range graph.Params {
+						graph.Params[i].NoKeyword = true
+					}
+					continue
+				case "keyword_separator":
+					keywordOnly = true
+					continue
+				}
 				if name := parameterName(param); name != nil {
-					env.names[f.text(name)] = binding{parameter: true}
+					ident := f.text(name)
+					if receiverClass != nil && param.Id() == first.Id() {
+						env.names[ident] = binding{parameter: true}
+						continue
+					}
+					pattern := param
+					if param.Kind() == "typed_parameter" {
+						pattern = firstChild(param)
+					}
+					variadic := pattern.Kind() == "list_splat_pattern" || pattern.Kind() == "dictionary_splat_pattern"
+					keywordOnly = keywordOnly || variadic
+					graph.Params = append(graph.Params, facts.Formal{Name: ident, Span: *f.location(param), NoPositional: keywordOnly, NoKeyword: variadic})
+					env.names[ident] = binding{parameter: true, owner: graph, slot: facts.Slot{Position: len(graph.Params)}}
 				}
 			}
-			if class := f.methodClass(n); class != nil {
-				if first := firstChild(params); first != nil &&
+			if receiverClass != nil {
+				if first != nil &&
 					first.Kind() != "list_splat_pattern" && first.Kind() != "dictionary_splat_pattern" {
 					if ident := parameterName(first); ident != nil {
 						receiver := binding{receiver: env.parent}
-						if f.serverClasses[class.Id()] {
+						if f.serverClasses[receiverClass.Id()] {
 							receiver.qualified = serverInstance
 						}
 						env.names[f.text(ident)] = receiver
@@ -341,7 +371,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 		if h := f.lowHandlers[n.Id()]; h.param != "" {
-			env.names[h.param] = binding{dispatch: h.server}
+			b := env.names[h.param]
+			b.dispatch = h.server
+			env.names[h.param] = b
 		}
 	}
 	if f.remaining < 0 {
@@ -372,6 +404,8 @@ type scope struct {
 const serverInstance = "<MCP instance>"
 
 type binding struct {
+	slot          facts.Slot
+	owner         *facts.FunctionSummary
 	parameter     bool
 	header        string
 	transportNode uintptr

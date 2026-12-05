@@ -184,7 +184,15 @@ func (b binding) importMember(name string) binding {
 func (f *sourceFile) body(n *sitter.Node) *handlerBody {
 	b := f.bodies[n.Id()]
 	if b == nil {
-		b = &handlerBody{location: f.location(n)}
+		name := n.ChildByFieldName("name")
+		if name == nil && kind(n.Parent()) == "variable_declarator" {
+			name = n.Parent().ChildByFieldName("name")
+		}
+		var label string
+		if kind(name) == "identifier" || kind(name) == "property_identifier" || kind(name) == "private_property_identifier" {
+			label = f.text(name)
+		}
+		b = &handlerBody{location: f.location(n), graph: facts.FunctionSummary{Path: f.path, Name: label}}
 		f.bodies[n.Id()] = b
 		f.remaining -= 96
 	}
@@ -405,7 +413,17 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
 			continue
 		}
-		m.joinBody(t, body, branch)
+		params := make(map[string]bool, len(t.Parameters))
+		for _, p := range t.Parameters {
+			params[p.Name] = true
+		}
+		m.joinBody(t, body, branch, params)
+		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation, Branch: branch}
+		position := 1
+		if low {
+			position = 0
+		}
+		m.propagate(ctx, index, body, s, params, position)
 	}
 	return m.remaining >= 0
 }

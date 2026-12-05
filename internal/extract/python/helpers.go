@@ -1,11 +1,16 @@
 package python
 
 import (
+	"cmp"
 	"context"
 	"path"
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
 )
 
 // Index module filenames from the snapshot manifest. Import resolution never
@@ -73,31 +78,97 @@ func (f *sourceFile) moduleName(module string, siblingFallback bool) string {
 	return ""
 }
 
-type helperReference struct {
-	body         uintptr
-	root, suffix string
-	scope        *scope
+// Tree-sitter node IDs are confined to this file's parse. Only the Go
+// summaries (and symbolic imports) survive into the module link.
+func (f *sourceFile) graph(fn *sitter.Node) *facts.FunctionSummary {
+	id := fn.ChildByFieldName("body").Id()
+	g := f.graphs[id]
+	if g == nil {
+		g = &facts.FunctionSummary{Path: f.path, Name: f.text(fn.ChildByFieldName("name"))}
+		f.graphs[id] = g
+		f.locations[*f.location(fn)] = g
+	}
+	return g
 }
 
-func (f *sourceFile) observeHelper(call *sitter.Node, env *scope, body uintptr) bool {
-	if body == 0 {
+type helperReference struct {
+	graph        *facts.FunctionSummary
+	edge         facts.CallEdge
+	root, suffix string
+	scope        *scope
+	bound        *binding
+	dynamic      bool
+}
+
+func (f *sourceFile) sourceSlot(n *sitter.Node, env *scope, owner *facts.FunctionSummary) facts.Slot {
+	if n == nil {
+		return facts.Slot{}
+	}
+	switch n.Kind() {
+	case "identifier":
+		b := env.lookup(f.text(n))
+		if b.owner == owner {
+			return b.slot
+		}
+	case "subscript":
+		b := env.lookup(f.text(n.ChildByFieldName("value")))
+		if b.owner == owner && b.slot.Position != 0 && b.slot.Field == "" {
+			if key := f.literal(n.ChildByFieldName("subscript")); key != nil {
+				return facts.Slot{Position: b.slot.Position, Field: *key}
+			}
+		}
+	}
+	return facts.Slot{}
+}
+
+func (f *sourceFile) observeHelper(call *sitter.Node, env *scope, state walkState) bool {
+	graph := f.graphs[state.body]
+	if graph == nil {
 		return true
 	}
 	callee := call.ChildByFieldName("function")
-	if callee.Kind() != "identifier" && callee.Kind() != "attribute" {
+	ref := helperReference{graph: graph, scope: env, edge: facts.CallEdge{Span: *f.location(call)}}
+	switch callee.Kind() {
+	case "identifier", "attribute":
+		if !f.allowExpansion(int(callee.EndByte() - callee.StartByte())) {
+			return false
+		}
+		name := f.text(callee)
+		ref.root, ref.suffix, _ = strings.Cut(name, ".")
+		if b, ok := env.names[ref.root]; ok {
+			ref.bound = &b
+		}
+	case "subscript", "call":
+		ref.dynamic = true
+	default:
 		return true
 	}
-	if !f.allowExpansion(int(callee.EndByte() - callee.StartByte())) {
+	owner := graph
+	if state.low.body != 0 {
+		owner = f.graphs[state.low.body]
+	}
+	pos := 0
+arguments:
+	for arg := range children(call.ChildByFieldName("arguments")) {
+		pos++
+		kw := ""
+		switch arg.Kind() {
+		case "keyword_argument":
+			kw = f.text(arg.ChildByFieldName("name"))
+			arg = arg.ChildByFieldName("value")
+		case "dictionary_splat", "list_splat":
+			// Unknown arity can shift or replace every remaining binding.
+			ref.edge.Args = nil
+			break arguments
+		}
+		from := f.sourceSlot(arg, env, owner)
+		if from.Position != 0 {
+			ref.edge.Args = append(ref.edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}, Keyword: kw})
+		}
+	}
+	if !f.allowExpansion(16 + len(ref.edge.Args)*16) {
 		return false
 	}
-	name := f.text(callee)
-	root, _, _ := strings.Cut(name, ".")
-	ref := helperReference{body: body, root: root, suffix: name[len(root):], scope: env}
-	if bound, local := env.names[root]; local {
-		return f.recordHelper(ref, bound.qualified)
-	}
-	// A handler looks up globals when called, even for imports below its
-	// definition. Delay enclosing-scope lookup until the file has been read.
 	f.helperRefs = append(f.helperRefs, ref)
 	return true
 }
@@ -107,39 +178,94 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if _, local := ref.scope.names[ref.root]; local {
-			continue
+		b := binding{}
+		if ref.bound != nil {
+			b = *ref.bound
+		} else {
+			if _, local := ref.scope.names[ref.root]; local {
+				continue
+			}
+			b = ref.scope.parent.lookup(ref.root)
 		}
-		if !f.recordHelper(ref, ref.scope.parent.lookup(ref.root).qualified) {
-			return false
+		edge := ref.edge
+		switch {
+		case ref.suffix == "" && b.fn != nil:
+			edge.Local = f.graph(b.fn.node)
+		case ref.suffix != "" && b.receiver != nil:
+			if method := b.receiver.methods[ref.suffix]; method != nil {
+				edge.Local = f.graph(method)
+			}
+			if edge.Local == nil {
+				edge.LimitModule = f.path
+			}
+		case b.qualified != "" && b.qualified != serverInstance:
+			if !f.allowExpansion(len(b.qualified) + len(ref.suffix)) {
+				return false
+			}
+			qualified := b.qualified
+			if ref.suffix != "" {
+				qualified += "." + ref.suffix
+			}
+			for dot := strings.LastIndexByte(qualified, '.'); dot >= 0; dot = strings.LastIndexByte(qualified[:dot], '.') {
+				if !f.allowExpansion(dot + 1) {
+					return false
+				}
+				prefix := qualified[:dot]
+				if strings.TrimLeft(prefix, ".") == "" {
+					prefix = qualified[:dot+1]
+				}
+				if mod := f.moduleName(prefix, true); mod != "" {
+					edge.File, edge.Export = f.modules[mod], qualified[dot+1:]
+					if edge.File != f.path {
+						edge.LimitModule = mod
+					}
+					break
+				}
+				if dot == 0 || strings.TrimLeft(qualified[:dot], ".") == "" {
+					break
+				}
+			}
+		case ref.dynamic || (ref.bound != nil && len(edge.Args) > 0 && b.qualified == "" && b.fn == nil):
+			edge.LimitModule = f.path
+		}
+		if edge.Local != nil || edge.File != "" || edge.LimitModule != "" {
+			ref.graph.Edges = append(ref.graph.Edges, edge)
 		}
 	}
 	return true
 }
 
-func (f *sourceFile) recordHelper(ref helperReference, bound string) bool {
-	if bound == "" || bound == serverInstance {
-		return true
+func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*moduleSummary, result *Result, g *facts.FunctionSummary, s facts.Surface, params map[string]bool, dispatch bool) {
+	if g == nil {
+		return
 	}
-	if !f.allowExpansion(len(bound)) {
-		return false
-	}
-	qualified := bound + ref.suffix
-	for dot := strings.LastIndexByte(qualified, '.'); dot >= 0; dot = strings.LastIndexByte(qualified[:dot], '.') {
-		prefix := qualified[:dot]
-		if strings.TrimLeft(prefix, ".") == "" {
-			prefix = qualified[:dot+1]
-		}
-		if module := f.moduleName(prefix, true); module != "" && f.modules[module] != f.path {
-			if f.bodyModules[ref.body] == nil {
-				f.bodyModules[ref.body] = make(map[string]struct{})
+	s.EntryParam = func(slot facts.Slot) string {
+		param := g.Params[slot.Position-1].Name
+		// Only the dispatch dictionary's fields denote public tool inputs.
+		// For an ordinary Python formal, its own name is the MCP parameter.
+		if dispatch {
+			if slot.Position != 2 {
+				return ""
 			}
-			f.bodyModules[ref.body][module] = struct{}{}
-			return true
+			param = slot.Field
 		}
-		if dot == 0 || strings.TrimLeft(qualified[:dot], ".") == "" {
-			break
+		if s.Branch != nil && s.ToolID == "" {
+			if slot.Position != 1 {
+				return ""
+			}
+			param = "uri"
 		}
+		if params[param] {
+			return param
+		}
+		return ""
 	}
-	return true
+	start := len(result.CrossFileHelperCalls)
+	facts.Propagate(ctx, g, s, func(file, name string) *facts.FunctionSummary {
+		if fn := resolveHandler(modules, symbol{file, name}); fn != nil {
+			return fn.body.graph
+		}
+		return nil
+	}, result, &f.remaining)
+	slices.SortFunc(result.CrossFileHelperCalls[start:], func(a, b model.HelperCall) int { return cmp.Compare(a.CalleeModule, b.CalleeModule) })
 }

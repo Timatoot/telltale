@@ -256,6 +256,18 @@ func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*m
 			})
 		} else {
 			r.SourceLocation = handler
+			params := make(map[string]bool, len(r.Parameters))
+			for _, key := range r.Parameters {
+				params[key] = true
+			}
+			var branch *model.Location
+			if reg.listed != nil {
+				branch = handler
+			}
+			if mod := modules[handler.Path]; mod != nil {
+				s := facts.Surface{ID: r.ResourceID, Name: r.Name, Location: *handler, Branch: branch}
+				f.propagate(ctx, modules, result, mod.locations[*handler], s, params, false)
+			}
 		}
 		result.Resources = append(result.Resources, r)
 	}

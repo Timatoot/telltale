@@ -2,11 +2,11 @@ package python
 
 import (
 	"context"
-	"maps"
 	"slices"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
@@ -16,6 +16,7 @@ const maxReExports = 4
 // Only these Go values survive the per-file parse. Neither a source buffer nor
 // a Tree-sitter node, cursor or scope is needed to link a registration.
 type moduleSummary struct {
+	locations      map[model.Location]*facts.FunctionSummary
 	transportFacts []model.TransportFact
 	path           string
 	remaining      int
@@ -37,8 +38,8 @@ type export struct {
 }
 
 type bodySummary struct {
-	sinks   []opengrep.SinkMatch
-	helpers []string
+	sinks []opengrep.SinkMatch
+	graph *facts.FunctionSummary
 }
 
 type functionSummary struct {
@@ -54,6 +55,7 @@ type functionSummary struct {
 type registration struct {
 	model.ToolFact
 	name                    *string // nil distinguishes an unknown name from a literal empty name.
+	dispatch                bool
 	gaps                    []string
 	imported                symbol
 	inheritName, inheritDoc bool
@@ -81,18 +83,7 @@ func (f *sourceFile) symbol(module, name string) symbol {
 }
 
 func (f *sourceFile) bodySummary(body uintptr) bodySummary {
-	if b, ok := f.bodies[body]; ok {
-		return b
-	}
-	b := bodySummary{sinks: f.bodySinks[body]}
-	if len(f.bodyModules[body]) != 0 {
-		if f.bodies == nil {
-			f.bodies = make(map[uintptr]bodySummary)
-		}
-		b.helpers = slices.Sorted(maps.Keys(f.bodyModules[body]))
-		f.bodies[body] = b
-	}
-	return b
+	return bodySummary{sinks: f.bodySinks[body], graph: f.graphs[body]}
 }
 
 func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
@@ -183,13 +174,16 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			}
 			result.UnresolvedDescriptions = append(result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: t.ToolID, Field: field})
 		}
-		for _, module := range t.body.helpers {
-			if !f.allowExpansion(len(t.ToolID) + len(module) + 32) {
-				return Result{}, false
-			}
-			result.CrossFileHelperCalls = append(result.CrossFileHelperCalls, model.HelperCall{ToolID: t.ToolID, CalleeModule: module})
+		params := make(map[string]bool, len(t.Parameters))
+		for _, p := range t.Parameters {
+			params[p.Name] = true
 		}
-		if !f.joinSinks(ctx, &result, t) {
+		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation}
+		f.propagate(ctx, modules, &result, t.body.graph, s, params, t.dispatch)
+		if f.remaining < 0 {
+			return Result{}, false
+		}
+		if !f.joinSinks(ctx, &result, t, params) {
 			return Result{}, false
 		}
 		result.Tools = append(result.Tools, t.ToolFact)

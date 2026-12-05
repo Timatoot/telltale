@@ -5,6 +5,7 @@ import (
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
@@ -12,6 +13,7 @@ import (
 type indexedSink struct {
 	match       opengrep.SinkMatch
 	argumentKey string
+	operand     *sitter.Node
 }
 
 func spanNode(root *sitter.Node, s model.Location) *sitter.Node {
@@ -44,7 +46,7 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 			f.sinkSpanGap = true
 			continue
 		}
-		indexed := indexedSink{match: m}
+		indexed := indexedSink{match: m, operand: node}
 		if m.IsTaintRule() {
 			// A dispatcher accepts one arguments dictionary. Recover a public
 			// parameter only from literal keys on that taint source.
@@ -137,6 +139,32 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			return false
 		}
 		hit.NormalizedCallee, hit.CallSpan = name, span
+		if g := f.graphs[state.body]; g != nil {
+			var slot facts.Slot
+			localSource := false
+			if hit.IsTaintRule() {
+				for i, p := range g.Params {
+					if !f.allowExpansion(1) {
+						return false
+					}
+					if (len(hit.TaintTrace) > 0 && facts.Encloses(p.Span, hit.TaintTrace[0])) ||
+						(len(hit.TaintTrace) == 0 && p.Name == indexed.match.TaintedParameter) {
+						slot = facts.Slot{Position: i + 1, Field: indexed.argumentKey}
+						localSource = true
+						break
+					}
+				}
+				if len(hit.TaintTrace) > 0 && !localSource {
+					// The source is upstream. Keep its trace for the graph join
+					// and bind only an operand we can identify in this helper.
+					slot = f.sourceSlot(indexed.operand, env, g)
+				}
+			}
+			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot})
+			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource {
+				continue
+			}
+		}
 		f.bodySinks[state.body] = append(f.bodySinks[state.body], hit)
 	}
 	return true
@@ -170,13 +198,9 @@ func (f *sourceFile) calleeName(n *sitter.Node, env *scope, depth int) string {
 	return ""
 }
 
-func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *registration) bool {
+func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *registration, params map[string]bool) bool {
 	if len(t.body.sinks) == 0 {
 		return true
-	}
-	params := make(map[string]bool, len(t.Parameters))
-	for _, p := range t.Parameters {
-		params[p.Name] = true
 	}
 	for _, m := range t.body.sinks {
 		if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)+len(m.TaintTrace)*64) {
@@ -189,7 +213,7 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 			f.taintPaths[m.Span.Path] = true
 			m.TaintedParameter = ""
 		}
-		m.ToolID, m.HandlerSpan = t.ToolID, *t.SourceLocation
+		m.ToolID, m.SurfaceID, m.HandlerSpan = t.ToolID, t.ToolID, *t.SourceLocation
 		result.Matches = append(result.Matches, m)
 	}
 	return true

@@ -8,6 +8,7 @@ import (
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 )
 
@@ -467,10 +468,15 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 	}
 	if h.resource {
 		f.resourceBranch(parent, body, h, env)
+		f.locations[*f.location(body)] = f.graphs[state.body]
 		return state
 	}
 	if name := f.dispatchName(parent, h, env); name != nil {
 		h.server.recordBranch(*name, body)
+		if owner := f.graphs[state.body]; owner != nil {
+			branch := &facts.FunctionSummary{Path: f.path, Name: owner.Name, Params: owner.Params}
+			f.graphs[body.Id()] = branch
+		}
 		state.body = body.Id()
 	}
 	return state
@@ -532,6 +538,7 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		}
 		tool.DeclarationLocation = tool.SourceLocation
 		tool.SourceLocation = f.location(branch)
+		tool.dispatch = true
 		f.handlers = append(f.handlers, handlerUse{listing.index, branch.Id()})
 	}
 	for _, h := range f.handlers {

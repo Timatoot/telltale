@@ -3,15 +3,17 @@ package typescript
 import (
 	"context"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
 type resourceTarget struct {
-	ref        handlerRef
-	instance   uintptr
-	listed     bool
-	readerOnly bool
+	paramPosition int // template variables in the resolved callback signature
+	ref           handlerRef
+	instance      uintptr
+	listed        bool
+	readerOnly    bool
 }
 
 func resourceMethod(method string) bool {
@@ -65,7 +67,11 @@ func (f *sourceFile) highResource(reg registration) {
 	if uriNode != nil && f.resourceTemplates[uriNode.Id()] {
 		uriNode = f.constantValue(first(uriNode.ChildByFieldName("arguments")))
 	}
-	f.appendResource(reg.call, f.literal(f.constantValue(nameNode)), f.literal(uriNode), resourceTarget{ref: f.handlerReference(reg.handler)})
+	position := 2 // McpServer callbacks receive (uri, variables).
+	if reg.method == "addResourceTemplate" {
+		position = 1
+	} // FastMCP load(variables, auth).
+	f.appendResource(reg.call, f.literal(f.constantValue(nameNode)), f.literal(uriNode), resourceTarget{ref: f.handlerReference(reg.handler), paramPosition: position})
 }
 
 func (f *sourceFile) opaqueListing(site *sitter.Node, role role, instance uintptr) {
@@ -118,6 +124,16 @@ func (m *moduleSummary) linkResources(ctx context.Context, index moduleIndex) bo
 		}
 		if loc != nil {
 			r.SourceLocation = loc
+			var branch *model.Location
+			if target.listed {
+				branch = loc
+			}
+			params := make(map[string]bool, len(r.Parameters))
+			for _, p := range r.Parameters {
+				params[p] = true
+			}
+			s := facts.Surface{ID: r.ResourceID, Name: r.Name, Location: *loc, Branch: branch}
+			m.propagate(ctx, index, body, s, params, target.paramPosition)
 		} else if r.URITemplate != "" {
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
 				Path: r.SourceLocation.Path, Line: r.SourceLocation.StartLine, Reason: "unresolved_resource",

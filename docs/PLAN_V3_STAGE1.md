@@ -376,26 +376,28 @@ flowchart TD
 
 - **Depends on:** Slice 3, Slice 4, Slice 6
 - **Parallelizable with:** Slice 7, Slice 8
-- **Target files (10 total — 6 Modify, 4 Create):**
-  - `[CREATE]` `internal/extract/callchain.go`
-  - `[CREATE]` `internal/extract/callchain_test.go`
+- **Target files (14 total — 10 Modify, 4 Create):**
+  - `[CREATE]` `internal/extract/facts/callchain.go`
+  - `[CREATE]` `internal/extract/facts/callchain_test.go`
   - `[MODIFY]` `internal/extract/python/helpers.go`
   - `[MODIFY]` `internal/extract/python/sinks.go`
   - `[MODIFY]` `internal/extract/python/extractor.go`
+  - `[MODIFY]` `internal/extract/python/{imports,patterns,resources}.go`
   - `[CREATE]` `internal/extract/python/callchain_test.go`
   - `[MODIFY]` `internal/extract/typescript/sinks.go`
   - `[MODIFY]` `internal/extract/typescript/imports.go`
   - `[MODIFY]` `internal/extract/typescript/extractor.go`
+  - `[MODIFY]` `internal/extract/typescript/resources.go`
   - `[CREATE]` `internal/extract/typescript/callchain_test.go`
 - **Tasks:**
-  1. [ ] Create `internal/extract/callchain.go` defining the shared language-agnostic bounded call-graph summary & DFS propagation engine:
+  1. [x] Create `internal/extract/facts/callchain.go` defining the shared language-agnostic bounded call-graph summary & DFS propagation engine:
      - `FunctionSummary`: module path, function name/ID, parameter names/positions, direct single-file sink/taint matches keyed by parameter name, and outgoing call edges `(targetRef, argParamBindings)`.
      - Propagates tainted entry parameters from each resolved MCP tool and resource handler across local and imported helper calls up to **max depth 4**, with an active cycle set and max **64 visited edges per surface**.
      - Builds deterministic `CallChain []string` evidence (`entry(p) -> path:helper(q) -> sink`) and propagates contract sinks (`fs-write`, `fs-delete`, `fs-overwrite`, `exec`, `network`) from bounded helpers back to annotated tools.
      - Deduplicates identical `(SurfaceID, RuleID, Span, TaintedParameter)` matches when `--interfile` also produces the same cross-file hit.
-  2. [ ] Wire Python function/call summaries in `internal/extract/python/{helpers,sinks,extractor}.go`: track positional, keyword, and simple local-variable parameter forwarding into local and intra-repo imported helpers (including `self.method(...)`); preserve depth > 4 or dynamic calls in `CrossFileHelperCalls`.
-  3. [ ] Wire TS/JS function/call summaries in `internal/extract/typescript/{sinks,imports,extractor}.go`: track positional, destructured object (`helper({ path })`), member access (`helper(args.path)`), `tsconfig.json`-aliased imports, and `this.method(...)` forwarding into local and imported helpers; preserve depth > 4 or dynamic calls in `CrossFileHelperCalls`.
-  4. [ ] **[V3S1-RISK-06 & V3S1-RISK-08 Test]** Write `callchain_test.go` (shared, Python, and TS/JS) proving:
+  2. [x] Wire Python function/call summaries in `internal/extract/python/{helpers,sinks,extractor}.go`: track positional, keyword, and simple local-variable parameter forwarding into local and intra-repo imported helpers (including `self.method(...)`); preserve depth > 4 or dynamic calls in `CrossFileHelperCalls`.
+  3. [x] Wire TS/JS function/call summaries in `internal/extract/typescript/{sinks,imports,extractor}.go`: track positional, destructured object (`helper({ path })`), member access (`helper(args.path)`), `tsconfig.json`-aliased imports, and `this.method(...)` forwarding into local and imported helpers; preserve depth > 4 or dynamic calls in `CrossFileHelperCalls`.
+  4. [x] **[V3S1-RISK-06 & V3S1-RISK-08 Test]** Write `callchain_test.go` (shared, Python, and TS/JS) proving:
      - 1-, 2-, 3-, and 4-hop local & cross-file parameter propagation (`server.ts` → `core.ts` → `exec.ts`, `server.py` → `hn.py` → `fs.py`) attributes taint to the MCP tool/resource with exact `CallChain` evidence.
      - Depth 5 stops cleanly and records `analysis_limits.cross_file_helper_calls` without failing `coverage_complete`.
      - Recursive helper cycles (`a -> b -> a`) terminate immediately; non-MCP helper chains emit zero matches; overlapping `--interfile` matches deduplicate cleanly.

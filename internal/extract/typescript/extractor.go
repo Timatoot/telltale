@@ -353,6 +353,8 @@ type binding struct {
 	instance       uintptr
 	ref            importRef
 	qualified      string
+	graphOwner     uintptr
+	graphSlot      facts.Slot
 	paramOwner     uintptr
 	public         string
 	reqParamsOwner uintptr
@@ -563,7 +565,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.bindPattern(env, n.ChildByFieldName("parameter"), binding{}, 0)
 			if isFunction(n) {
 				owner = n
-				f.bindInput(env, n)
+				f.bindInputs(env, n)
 			}
 		}
 	}
@@ -644,7 +646,12 @@ func member(module binding, name string) binding {
 	case module.role == zod && name == "z":
 		return binding{role: zod}
 	default:
-		return module.importMember(name)
+		field := module.importMember(name)
+		if module.graphOwner != 0 && module.graphSlot.Field == "" {
+			field.graphOwner, field.graphSlot = module.graphOwner, module.graphSlot
+			field.graphSlot.Field = name
+		}
+		return field
 	}
 }
 

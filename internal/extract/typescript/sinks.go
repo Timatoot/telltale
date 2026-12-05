@@ -2,6 +2,7 @@ package typescript
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strings"
 
@@ -40,6 +41,7 @@ func unwrapExpr(n *sitter.Node) *sitter.Node {
 }
 
 type handlerBody struct {
+	graph            facts.FunctionSummary
 	location         *model.Location
 	branches         map[string]*model.Location
 	resourceBranches facts.ResourceBranches
@@ -47,9 +49,9 @@ type handlerBody struct {
 }
 
 type callEvidence struct {
-	span   model.Location
-	helper string
-	hits   []boundHit
+	span model.Location
+
+	hits []boundHit
 }
 
 type boundHit struct {
@@ -127,44 +129,6 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 	}
 }
 
-func (f *sourceFile) bindInput(env *scope, fn *sitter.Node) {
-	param := firstParameter(fn)
-	switch kind(param) {
-	case "identifier":
-		name := f.text(param)
-		b := env.names[name]
-		b.paramOwner = fn.Id()
-		env.names[name] = b
-	case "object_pattern":
-		for item := range children(param) {
-			local, key := item, item
-			if item.Kind() == "pair_pattern" {
-				local, key = item.ChildByFieldName("value"), item.ChildByFieldName("key")
-			}
-			if kind(local) == "assignment_pattern" || kind(local) == "object_assignment_pattern" {
-				local = local.ChildByFieldName("left")
-			}
-			if kind(local) != "identifier" && kind(local) != "shorthand_property_identifier_pattern" {
-				continue
-			}
-			var name string
-			switch kind(key) {
-			case "object_assignment_pattern":
-				name = f.text(local)
-			case "shorthand_property_identifier_pattern", "property_identifier":
-				name = f.text(key)
-			case "string":
-				if literal := f.literal(key); literal != nil {
-					name = *literal
-				}
-			}
-			if name != "" {
-				env.names[f.text(local)] = binding{paramOwner: fn.Id(), public: name}
-			}
-		}
-	}
-}
-
 func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node) {
 	if owner == nil {
 		return
@@ -173,13 +137,17 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 	if kind(n) == "new_expression" {
 		fn = n.ChildByFieldName("constructor")
 	}
-	calleeFile := f.helperModule(fn, env)
 	hits := f.hits[n.Id()]
-	if (len(hits) == 0 && calleeFile == "") || n.StartByte() < owner.ChildByFieldName("body").StartByte() {
+	if bodyNode := owner.ChildByFieldName("body"); bodyNode == nil || n.StartByte() < bodyNode.StartByte() {
+		return
+	}
+	f.observeEdge(n, fn, env, owner)
+	if len(hits) == 0 {
 		return
 	}
 	span := *f.location(n)
-	event := callEvidence{span: span, helper: calleeFile}
+	event := callEvidence{span: span}
+	body := f.body(owner)
 	for _, hit := range hits {
 		m := hit.match
 		m.CallSpan = span
@@ -188,21 +156,26 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		if m.IsTaintRule() {
 			bound.match.TaintedParameter, bound.dispatchParam = f.taintParameter(hit, owner, env)
 		}
-		event.hits = append(event.hits, bound)
+		var slot facts.Slot
+		if m.IsTaintRule() {
+			slot = f.sinkSlot(hit, owner, env, bound)
+		}
+		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot})
+		// A helper may itself be registered as a tool. Only its own
+		// sources belong to the existing direct-handler join.
+		if len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
+			event.hits = append(event.hits, bound)
+		}
 		f.remaining -= 128 + len(m.NormalizedCallee)
 		if f.remaining < 0 {
 			return
 		}
 	}
 	f.remaining -= 96
-	body := f.body(owner)
 	body.calls = append(body.calls, event)
 }
 
 func (f *sourceFile) helperModule(n *sitter.Node, env *scope) string {
-	if file := f.reference(n, env).ref.file; file != "" {
-		return file
-	}
 	cur := unwrapExpr(n)
 	for depth := 0; depth < maxDepth && kind(cur) == "member_expression"; depth++ {
 		cur = unwrapExpr(cur.ChildByFieldName("object"))
@@ -239,11 +212,6 @@ func (f *sourceFile) calleeName(n *sitter.Node, env *scope, depth int) string {
 	return ""
 }
 
-func containsSpan(outer, inner model.Location) bool {
-	return outer.Path == inner.Path && compareStart(outer, inner) <= 0 &&
-		(inner.EndLine < outer.EndLine || (inner.EndLine == outer.EndLine && inner.EndColumn <= outer.EndColumn))
-}
-
 func compareStart(a, b model.Location) int {
 	return cmp.Or(cmp.Compare(a.StartLine, b.StartLine), cmp.Compare(a.StartColumn, b.StartColumn))
 }
@@ -265,7 +233,7 @@ func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *sco
 		if p := formal.Parent(); kind(p) == "required_parameter" || kind(p) == "optional_parameter" {
 			formal = p
 		}
-		if !containsSpan(*f.location(formal), hit.match.TaintTrace[0]) {
+		if !facts.Encloses(*f.location(formal), hit.match.TaintTrace[0]) {
 			return "", ""
 		}
 	case kind(param) == "identifier" && source != f.text(param):
@@ -274,7 +242,7 @@ func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *sco
 		return "", ""
 	}
 	expr := hit.expr
-	if expr == nil || !containsSpan(*f.location(owner.ChildByFieldName("body")), *f.location(expr)) {
+	if expr == nil || !facts.Encloses(*f.location(owner.ChildByFieldName("body")), *f.location(expr)) {
 		return "", ""
 	}
 	var public, dispatch string
@@ -361,7 +329,7 @@ func (f *sourceFile) taintParameter(hit indexedHit, owner *sitter.Node, env *sco
 			if ambiguous || f.remaining < 0 {
 				break
 			}
-			if !containsSpan(bodyLoc, *f.location(tn)) {
+			if !facts.Encloses(bodyLoc, *f.location(tn)) {
 				continue
 			}
 			if key, declVal, ok := f.destructuredDeclaratorKey(tn); ok {
@@ -427,7 +395,7 @@ func (f *sourceFile) destructuredDeclaratorKey(n *sitter.Node) (string, *sitter.
 	return "", nil, false
 }
 
-func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *model.Location) {
+func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *model.Location, params map[string]bool) {
 	t.SourceLocation = body.location
 	calls := body.calls
 	if branch != nil {
@@ -435,20 +403,11 @@ func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *m
 		start, _ := slices.BinarySearchFunc(calls, *branch, func(c callEvidence, l model.Location) int { return compareStart(c.span, l) })
 		calls = calls[start:]
 	}
-	params := make(map[string]bool, len(t.Parameters))
-	for _, p := range t.Parameters {
-		params[p.Name] = true
-	}
-	helpers := make(map[string]bool)
+
 	for _, call := range calls {
 		m.remaining -= 8 // Repeated helper calls still cost work for each registration.
-		if branch != nil && !containsSpan(*branch, call.span) {
+		if branch != nil && !facts.Encloses(*branch, call.span) {
 			break
-		}
-		if module := call.helper; module != "" && module != body.location.Path && !helpers[module] {
-			helpers[module] = true
-			m.remaining -= 64 + len(t.ToolID) + len(module)
-			m.result.CrossFileHelperCalls = append(m.result.CrossFileHelperCalls, model.HelperCall{ToolID: t.ToolID, CalleeModule: module})
 		}
 		for _, hit := range call.hits {
 			match := hit.match
@@ -464,7 +423,7 @@ func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *m
 					m.taintGaps[match.Span.Path] = true
 				}
 			}
-			match.HandlerSpan, match.ToolID = *t.SourceLocation, t.ToolID
+			match.HandlerSpan, match.ToolID, match.SurfaceID = *t.SourceLocation, t.ToolID, t.ToolID
 			m.remaining -= 256 + len(match.NormalizedCallee) + len(t.ToolID) + len(match.TaintTrace)*64
 			if m.remaining < 0 {
 				return
@@ -475,4 +434,193 @@ func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *m
 			return
 		}
 	}
+}
+
+func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
+	body := f.body(owner)
+	add := func(formal *sitter.Node) {
+		param := formal
+		if kind(param) == "required_parameter" || kind(param) == "optional_parameter" {
+			param = param.ChildByFieldName("pattern")
+		}
+		if kind(param) == "assignment_pattern" {
+			param = param.ChildByFieldName("left")
+		}
+		name := ""
+		if kind(param) == "identifier" {
+			name = f.text(param)
+		}
+		body.graph.Params = append(body.graph.Params, facts.Formal{Name: name, Span: *f.location(formal)})
+		pos := len(body.graph.Params)
+		bind := func(local, key string) {
+			if local == "" {
+				return
+			}
+			b := env.names[local]
+			if pos == 1 {
+				b.paramOwner, b.public = owner.Id(), key
+			}
+			b.graphOwner, b.graphSlot = owner.Id(), facts.Slot{Position: pos, Field: key}
+			env.names[local] = b
+		}
+		if name != "" {
+			bind(name, "")
+		}
+		if kind(param) == "object_pattern" {
+			for field := range children(param) {
+				key := f.pairPatternKey(field)
+				local := field
+				if kind(local) == "pair_pattern" {
+					local = local.ChildByFieldName("value")
+				}
+				if kind(local) == "assignment_pattern" || kind(local) == "object_assignment_pattern" {
+					local = local.ChildByFieldName("left")
+				}
+				if key != "" && (kind(local) == "shorthand_property_identifier_pattern" || kind(local) == "identifier") {
+					bind(f.text(local), key)
+				}
+			}
+		}
+	}
+	if param := owner.ChildByFieldName("parameter"); param != nil {
+		add(param)
+	} else {
+		for param := range children(owner.ChildByFieldName("parameters")) {
+			add(param)
+		}
+	}
+}
+
+func (f *sourceFile) inputSlot(n *sitter.Node, env *scope, owner *sitter.Node) facts.Slot {
+	n = unwrapExpr(n)
+	if kind(n) == "member_expression" {
+		base := f.value(n.ChildByFieldName("object"), env)
+		field := f.text(n.ChildByFieldName("property"))
+		if base.reqArgsOwner == owner.Id() {
+			return facts.Slot{Position: 1, Field: field, Request: true}
+		}
+	}
+	b := f.value(n, env)
+	if b.reqURIOwner == owner.Id() {
+		return facts.Slot{Position: 1, Field: "uri", Request: true}
+	}
+	if b.graphOwner == owner.Id() {
+		return b.graphSlot
+	}
+	return facts.Slot{}
+}
+
+func (f *sourceFile) sinkSlot(hit indexedHit, owner *sitter.Node, env *scope, bound boundHit) facts.Slot {
+	input := f.inputSlot(hit.expr, env, owner)
+	if input.Position != 0 {
+		formal := f.body(owner).graph.Params[input.Position-1]
+		source := hit.match.TaintedParameter
+		if len(hit.match.TaintTrace) > 0 || (formal.Name != "" && source == formal.Name) ||
+			(input.Field != "" && (source == input.Field || source == f.text(hit.expr) || strings.HasPrefix(source, "{"))) {
+			return input
+		}
+	}
+	if bound.dispatchParam != "" {
+		return facts.Slot{Position: 1, Field: bound.dispatchParam, Request: true}
+	}
+	if name := bound.match.TaintedParameter; name != "" {
+		return facts.Slot{Position: 1, Field: name}
+	}
+	for i, p := range f.body(owner).graph.Params {
+		f.remaining--
+		if f.remaining < 0 {
+			break
+		}
+		if p.Name != "" && ((len(hit.match.TaintTrace) > 0 && facts.Encloses(p.Span, hit.match.TaintTrace[0])) ||
+			(len(hit.match.TaintTrace) == 0 && hit.match.TaintedParameter == p.Name)) {
+			return facts.Slot{Position: i + 1}
+		}
+	}
+	return facts.Slot{}
+}
+
+func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.Node) {
+	target := f.reference(fn, env)
+	// A callback can close over a module-level const arrow declared later.
+	if target.handler == nil && isFunction(target.constant) && owner.EndByte() <= target.constant.StartByte() {
+		target.handler = target.constant
+	}
+	module := target.ref.file
+	if module == "" && kind(fn) == "member_expression" {
+		module = f.helperModule(fn, env)
+	}
+	dynamic := kind(fn) == "subscript_expression" || kind(fn) == "call_expression" || target.graphOwner == owner.Id() ||
+		(kind(fn) == "member_expression" && kind(unwrapExpr(fn.ChildByFieldName("object"))) == "this")
+	if target.handler == nil && module == "" && !dynamic {
+		return
+	}
+	edge := facts.CallEdge{File: target.ref.file, Export: target.ref.name, LimitModule: module, Span: *f.location(n)}
+	if target.handler != nil {
+		edge.Local = &f.body(target.handler).graph
+	}
+	pos := 0
+	for arg := range children(n.ChildByFieldName("arguments")) {
+		pos++
+		if kind(arg) == "spread_element" {
+			break
+		}
+		if kind(arg) == "object" {
+			start := len(edge.Args)
+			keys := make(map[string]bool)
+			for field := range children(arg) {
+				var key string
+				value := field
+				switch field.Kind() {
+				case "shorthand_property_identifier":
+					key = f.text(field)
+				case "pair":
+					k := field.ChildByFieldName("key")
+					if kind(k) == "property_identifier" {
+						key = f.text(k)
+					} else if lit := f.literal(k); lit != nil {
+						key = *lit
+					}
+					value = field.ChildByFieldName("value")
+				}
+				if key == "" || keys[key] {
+					edge.Args = edge.Args[:start]
+					break
+				}
+				keys[key] = true
+				if from := f.inputSlot(value, env, owner); from.Position != 0 {
+					edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos, Field: key}})
+				}
+			}
+		} else if from := f.inputSlot(arg, env, owner); from.Position != 0 {
+			edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}})
+		}
+	}
+	if edge.Local == nil && module == "" && len(edge.Args) == 0 && kind(fn) != "subscript_expression" && kind(fn) != "call_expression" {
+		return
+	}
+	f.remaining -= 16 + len(edge.Args)*16
+	body := f.body(owner)
+	body.graph.Edges = append(body.graph.Edges, edge)
+}
+
+func (m *moduleSummary) propagate(ctx context.Context, index moduleIndex, body *handlerBody, s facts.Surface, params map[string]bool, position int) {
+	s.EntryParam = func(slot facts.Slot) string {
+		if slot.Request {
+			if position != 0 || slot.Position != 1 {
+				return ""
+			}
+		} else if slot.Position != position {
+			return ""
+		}
+		if params[slot.Field] {
+			return slot.Field
+		}
+		return ""
+	}
+	facts.Propagate(ctx, &body.graph, s, func(file, name string) *facts.FunctionSummary {
+		if b, _ := m.resolve(index, handlerRef{imported: importRef{file, name}}, nil); b != nil {
+			return &b.graph
+		}
+		return nil
+	}, &m.result, &m.remaining)
 }
