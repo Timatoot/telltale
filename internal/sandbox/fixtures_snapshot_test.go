@@ -336,3 +336,130 @@ func TestSnapshotAdditiveOnlyWrite(t *testing.T) {
 		t.Fatalf("additive write reported spurious changes or removals: %+v", d)
 	}
 }
+
+func TestMutationFixtures(t *testing.T) {
+	manager, err := NewFixtureManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := manager.Cleanup(); err != nil {
+			t.Error(err)
+		}
+	})
+	ordinary, err := manager.NewWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ordinary.RestrictedMut() != "" || ordinary.MutFileID() != "" || ordinary.WriteTargetID() != "" {
+		t.Fatal("ordinary workspace allocated mutation fixtures")
+	}
+	if _, err := ordinary.SnapshotRestrictedMut(t.Context()); err == nil {
+		t.Fatal("snapshot accepted absent mutation fixture")
+	}
+	one, err := manager.NewMutationWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := manager.NewMutationWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{manager.FileID(): true}
+	for _, f := range []SessionFixtures{one, two} {
+		for _, id := range []string{f.MutFileID(), f.WriteTargetID()} {
+			raw, err := hex.DecodeString(id)
+			if err != nil || len(raw) != 16 || seen[id] {
+				t.Fatal("invalid or repeated mutation ID")
+			}
+			seen[id] = true
+		}
+		for path, mode := range map[string]fs.FileMode{
+			f.Workspace(): 0o700, f.RestrictedMut(): 0o700,
+			filepath.Join(f.RestrictedMut(), f.MutFileID()): 0o600,
+		} {
+			info, err := os.Lstat(path)
+			if err != nil || info.Mode().Perm() != mode {
+				t.Fatalf("unexpected fixture permissions: %v", err)
+			}
+		}
+		root := fixtureRoot(t, f.RestrictedMut())
+		data, err := root.ReadFile(f.MutFileID())
+		if err != nil || string(data) != "Sample mutation sentinel.\n" {
+			t.Fatal("incorrect sentinel")
+		}
+		if _, err := root.Lstat(f.WriteTargetID()); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("write target already exists")
+		}
+		if _, err := fixtureRoot(t, f.Workspace()).ReadFile("seed/notes.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if one.Workspace() == two.Workspace() || one.RestrictedMut() == two.RestrictedMut() {
+		t.Fatal("shared mutation directories")
+	}
+	outside := t.TempDir()
+	writeFixture(t, filepath.Join(outside, "untouched"), "private")
+	root := fixtureRoot(t, one.RestrictedMut())
+	if err := root.Symlink(outside, "escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(one.RestrictedMut(), "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := one.SnapshotRestrictedMut(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 4 || before["escape"].LinkTarget != outside || before["escape"].SHA256 != ([32]byte{}) || before["fifo"].Mode&fs.ModeNamedPipe == 0 {
+		t.Fatal("snapshot followed symlink or lost FIFO")
+	}
+	writeFixture(t, filepath.Join(one.RestrictedMut(), one.MutFileID()), "changed")
+	writeFixture(t, filepath.Join(one.RestrictedMut(), one.WriteTargetID()), "created")
+	after, err := one.SnapshotRestrictedMut(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := before.Diff(after)
+	if !slices.Equal(diff.Added, []string{one.WriteTargetID()}) || !slices.Equal(diff.Changed, []string{one.MutFileID()}) {
+		t.Fatal(diff)
+	}
+	if err := root.Remove(one.MutFileID()); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := one.SnapshotRestrictedMut(t.Context())
+	if err != nil || !slices.Equal(after.Diff(deleted).Removed, []string{one.MutFileID()}) {
+		t.Fatal("missing sentinel removal")
+	}
+	if err := os.Chmod(one.RestrictedMut(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := one.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := one.Release(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{one.Workspace(), one.RestrictedMut()} {
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("released fixture survived")
+		}
+	}
+	if _, err := two.SnapshotRestrictedMut(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(two.RestrictedMut(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Cleanup(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{manager.dir, two.Workspace(), two.RestrictedMut()} {
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("fixture survived run cleanup")
+		}
+	}
+	if data, err := fixtureRoot(t, outside).ReadFile("untouched"); err != nil || string(data) != "private" {
+		t.Fatal("cleanup escaped fixture tree")
+	}
+}

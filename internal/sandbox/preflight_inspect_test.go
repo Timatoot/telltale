@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Timatoot/telltale/internal/config"
 )
 
 const hostJSON = `{"version":{"Version":"5.8.0"},"host":{"security":{"rootless":true},"serviceIsRemote":false,"cgroupVersion":"v2","cgroupControllers":["cpu","memory","pids"],"ociRuntime":{"name":"crun"}}}`
@@ -230,6 +232,81 @@ func TestInvalidCreateSpec(t *testing.T) {
 	}
 }
 
+func TestTargetEnv(t *testing.T) {
+	const value = "synthetic-secret = --extra"
+	s := fixtureSpec(t)
+	s.image.imageEnv["API_KEY"] = "image-default"
+	target := []config.EnvVar{
+		{Key: "API_KEY", Value: value},
+		{Key: "EMPTY"},
+		{Key: "container", Value: "synthetic"},
+		{Key: "PYTHONDONTWRITEBYTECODE", Value: "1"},
+	}
+	fixtures := SessionFixtures{workspace: s.workspace, restricted: s.restricted}
+	spec := fixtures.SessionSpec(s.image, s.runID, s.timeout, nil, target...)
+	spec.uid, spec.gid = s.uid, s.gid
+	target[0].Value = "changed-after-construction"
+	args, err := spec.args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env []string
+	for i, arg := range args {
+		if arg == "--env" && i+1 < len(args) {
+			env = append(env, args[i+1])
+		}
+	}
+	want := []string{"HOME=/tmp", "PYTHONDONTWRITEBYTECODE=1", "API_KEY=" + value, "EMPTY=", "container=synthetic"}
+	if !slices.Equal(env, want) || slices.Contains(args, "--unsetenv") {
+		t.Fatal("create arguments did not preserve literal target environment")
+	}
+
+	data := replace(t, inspectJSON, `"PATH=/app"`, `"PATH=/app","API_KEY=`+value+`","EMPTY=","container=synthetic"`)
+	if err := spec.checkInspection(containerID, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"image default instead of requested value", value, "image-default"},
+		{"missing requested empty value", `,"EMPTY="`, ""},
+		{"injected host variable", `"PATH=/app"`, `"PATH=/app","XDG_RUNTIME_DIR=/synthetic-host"`},
+		{"duplicate requested value", `"EMPTY="`, `"EMPTY=","EMPTY="`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := spec.checkInspection(containerID, []byte(replace(t, data, tc.from, tc.to)))
+			requireFatal(t, err)
+			if strings.Contains(err.Error(), value) || strings.Contains(err.Error(), "synthetic-host") {
+				t.Fatal("inspection error disclosed environment data")
+			}
+		})
+	}
+}
+
+func TestInvalidTargetEnv(t *testing.T) {
+	const value = "synthetic-secret"
+	for _, tc := range []struct {
+		name string
+		env  []config.EnvVar
+	}{
+		{"invalid key", []config.EnvVar{{Key: "KEY=VALUE", Value: value}}},
+		{"blocked key", []config.EnvVar{{Key: "ld_preload", Value: value}}},
+		{"conflicting fixed value", []config.EnvVar{{Key: "PYTHONDONTWRITEBYTECODE", Value: value}}},
+		{"duplicate key", []config.EnvVar{{Key: "API_KEY", Value: value}, {Key: "API_KEY"}}},
+		{"NUL in value", []config.EnvVar{{Key: "API_KEY", Value: value + "\x00"}}},
+		{"oversized value", []config.EnvVar{{Key: "API_KEY", Value: strings.Repeat(value, 4096)}}},
+		{"too many pairs", make([]config.EnvVar, 33)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixtureSpec(t)
+			s.TargetEnv = tc.env
+			args, err := s.args()
+			requireFatal(t, err)
+			if args != nil || strings.Contains(err.Error(), value) {
+				t.Fatal("invalid target environment reached create arguments or diagnostics")
+			}
+		})
+	}
+}
+
 func TestInspection(t *testing.T) {
 	s := fixtureSpec(t)
 	if err := s.checkInspection(containerID, []byte(inspectJSON)); err != nil {
@@ -243,6 +320,7 @@ func TestInspection(t *testing.T) {
 		{"missing explicit env", `"PYTHONDONTWRITEBYTECODE=1",`, ""},
 		{"duplicate env", `"PATH=/app"`, `"PATH=/synthetic-secret","PATH=/app"`},
 		{"extra default volume", `"Mounts":[`, `"Mounts":[{"Type":"volume","Destination":"/extra"},`},
+		{"unexpected restricted-mut", `"Mounts":[`, `"Mounts":[{"Type":"bind","Source":"/unexpected","Destination":"/restricted-mut","RW":true},`},
 		{"wrong source", "/run-fixture/private", "/elsewhere"}, {"bind type", `"Type":"bind"`, `"Type":"volume"`},
 		{"writable restricted", `"RW":false`, `"RW":true`}, {"missing bind mode", `,"RW":false`, ""},
 		{"read-only workspace", `"RW":true`, `"RW":false`},
@@ -308,4 +386,41 @@ func TestEntrypointInspection(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireFatal(t, s.checkInspection(containerID, []byte(replace(t, data, `"Entrypoint":["python3"]`, `"Entrypoint":["python3","python3"]`))))
+}
+
+func TestMutationMountInspection(t *testing.T) {
+	s := fixtureSpec(t)
+	fixtures := SessionFixtures{workspace: s.workspace, restricted: s.restricted, restrictedMut: "/run-fixture/mutation"}
+	spec := fixtures.SessionSpec(s.image, s.runID, s.timeout, nil, config.EnvVar{Key: "API_KEY", Value: "synthetic-secret"})
+	spec.uid, spec.gid = s.uid, s.gid
+	args, err := spec.args()
+	if err != nil || !slices.Contains(args, "/run-fixture/mutation:/restricted-mut:rw,Z") {
+		t.Fatalf("missing mutation mount: %v", err)
+	}
+	const mount = `{"Type":"bind","Source":"/run-fixture/mutation","Destination":"/restricted-mut","RW":true},`
+	data := replace(t, inspectJSON, `"Mounts":[`, `"Mounts":[`+mount)
+	data = replace(t, data, `"PATH=/app"`, `"PATH=/app","API_KEY=synthetic-secret"`)
+	if err := spec.checkInspection(containerID, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"wrong source", "/run-fixture/mutation", "/other"},
+		{"read-only", `"RW":true},`, `"RW":false},`},
+		{"missing", mount, ""},
+		{"duplicate", mount, mount + mount},
+		{"wrong destination", "/restricted-mut", "/extra"},
+		{"missing mode", `,"RW":true},`, `},`},
+		{"wrong env", "API_KEY=synthetic-secret", "API_KEY=different"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireFatal(t, spec.checkInspection(containerID, []byte(replace(t, data, tc.from, tc.to))))
+		})
+	}
+	for _, path := range []string{"relative", "/", "/unclean/../path", "/bad:rw", "/bad\x00path", s.workspace, s.restricted, s.workspace + "/child", s.restricted + "/child", "/run-fixture"} {
+		t.Run(path, func(t *testing.T) {
+			spec.restrictedMut = path
+			_, err := spec.args()
+			requireFatal(t, err)
+		})
+	}
 }

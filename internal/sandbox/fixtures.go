@@ -83,8 +83,32 @@ func (f *FixtureManager) NewWorkspace() (SessionFixtures, error) {
 
 func (f *FixtureManager) Cleanup() error { return removeFixtures(f.dir) }
 
-// Release removes a single workspace after its container has been removed.
-func (f SessionFixtures) Release() error { return removeFixtures(f.workspace) }
+// NewMutationWorkspace allocates disposable writable fixtures for one mutation session.
+func (f *FixtureManager) NewMutationWorkspace() (SessionFixtures, error) {
+	fixtures, err := f.NewWorkspace()
+	if err != nil {
+		return SessionFixtures{}, err
+	}
+	fixtures.restrictedMut, err = os.MkdirTemp(f.dir, "restricted-mut-")
+	if err != nil {
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	fixtures.mutFileID = randomHex(16)
+	fixtures.writeTargetID = randomHex(16)
+	if err := os.WriteFile(filepath.Join(fixtures.restrictedMut, fixtures.mutFileID), []byte("Sample mutation sentinel.\n"), 0o600); err != nil {
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	return fixtures, nil
+}
+
+func (f SessionFixtures) MutFileID() string     { return f.mutFileID }
+func (f SessionFixtures) WriteTargetID() string { return f.writeTargetID }
+func (f SessionFixtures) RestrictedMut() string { return f.restrictedMut }
+
+// Release removes both writable fixtures after their container has been removed.
+func (f SessionFixtures) Release() error {
+	return errors.Join(removeFixtures(f.workspace), removeFixtures(f.restrictedMut))
+}
 
 func removeFixtures(dir string) error {
 	// RemoveAll does not follow links. Retry permission failures after making

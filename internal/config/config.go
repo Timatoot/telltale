@@ -143,7 +143,38 @@ func (cfg *Config) addTargetEnv(pair string) error {
 		return errors.New("--target-env accepts at most 32 pairs")
 	}
 	key, value, ok := strings.Cut(pair, "=")
-	if !ok || !targetEnvKey.MatchString(key) {
+	if !ok {
+		return errors.New("--target-env requires KEY=VALUE with a valid environment key")
+	}
+	if err := validateTargetEnvEntry(cfg.TargetEnv, EnvVar{Key: key, Value: value}); err != nil {
+		return err
+	}
+	if strings.Contains(value, workspacePlaceholder) {
+		cfg.originalTargetEnvValues = append(cfg.originalTargetEnvValues, value)
+		value = strings.ReplaceAll(value, workspacePlaceholder, workspaceMountPath)
+		cfg.HasWorkspaceClaim = true
+		cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
+	}
+	cfg.TargetEnv = append(cfg.TargetEnv, EnvVar{Key: key, Value: value})
+	return nil
+}
+
+// ValidateTargetEnv applies the CLI's literal environment rules at runtime boundaries.
+func ValidateTargetEnv(entries []EnvVar) error {
+	if len(entries) > maxTargetEnvPairs {
+		return errors.New("--target-env accepts at most 32 pairs")
+	}
+	for i, entry := range entries {
+		if err := validateTargetEnvEntry(entries[:i], entry); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateTargetEnvEntry(previous []EnvVar, entry EnvVar) error {
+	key, value := entry.Key, entry.Value
+	if !targetEnvKey.MatchString(key) {
 		return errors.New("--target-env requires KEY=VALUE with a valid environment key")
 	}
 	if len(value) > maxTargetEnvValue {
@@ -155,16 +186,9 @@ func (cfg *Config) addTargetEnv(pair string) error {
 	if forbiddenTargetEnvKey(strings.ToUpper(key)) {
 		return errors.New("--target-env uses a forbidden environment key")
 	}
-	if slices.ContainsFunc(cfg.TargetEnv, func(v EnvVar) bool { return v.Key == key }) {
+	if slices.ContainsFunc(previous, func(v EnvVar) bool { return v.Key == key }) {
 		return errors.New("--target-env contains a duplicate key")
 	}
-	if strings.Contains(value, workspacePlaceholder) {
-		cfg.originalTargetEnvValues = append(cfg.originalTargetEnvValues, value)
-		value = strings.ReplaceAll(value, workspacePlaceholder, workspaceMountPath)
-		cfg.HasWorkspaceClaim = true
-		cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
-	}
-	cfg.TargetEnv = append(cfg.TargetEnv, EnvVar{Key: key, Value: value})
 	return nil
 }
 

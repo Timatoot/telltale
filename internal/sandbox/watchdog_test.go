@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +173,72 @@ func TestWatchdogPersistentInaccessibleWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(commands(t, dir), "rm --force") {
 		t.Fatal("container survived inaccessible workspace watchdog")
+	}
+}
+
+func TestMutationWatchdog(t *testing.T) {
+	for _, limit := range []string{"bytes", "entries"} {
+		t.Run(limit, func(t *testing.T) {
+			spec, dir := sessionFixture(t)
+			manager, err := NewFixtureManager(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := manager.Cleanup(); err != nil {
+					t.Error(err)
+				}
+			})
+			fixtures, err := manager.NewMutationWorkspace()
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.restrictedMut = fixtures.RestrictedMut()
+			raw, err := fixtureRoot(t, dir).ReadFile("inspection")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mount := `{"Type":"bind","Source":"` + spec.restrictedMut + `","Destination":"/restricted-mut","RW":true},`
+			writeFixture(t, filepath.Join(dir, "inspection"), replace(t, string(raw), `"Mounts":[`, `"Mounts":[`+mount))
+			s, err := (ContainerRuntime{}).CreateSession(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := s.start(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stream.Close() }()
+			if err := stream.Initialize(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if limit == "bytes" {
+				exceedBytes(t, spec.restrictedMut)
+			} else {
+				root := fixtureRoot(t, spec.restrictedMut)
+				for i := range maxEntries {
+					if err := root.WriteFile(strconv.Itoa(i), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			select {
+			case <-stream.Context().Done():
+				if !errors.Is(context.Cause(stream.Context()), ErrResourceLimit) {
+					t.Fatal(context.Cause(stream.Context()))
+				}
+			case <-time.After(6 * time.Second):
+				t.Fatal("mutation overflow did not cancel session")
+			}
+			if err := stream.Close(); !errors.Is(err, ErrResourceLimit) {
+				t.Fatal(err)
+			}
+			if !strings.Contains(commands(t, dir), "rm --force") {
+				t.Fatal("container survived mutation overflow")
+			}
+			if err := fixtures.Release(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

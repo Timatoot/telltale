@@ -32,13 +32,14 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
   * PID and IPC namespace modes both `private`.
   * Memory, PIDs, and CPU limits equal to requested values.
   * User-specified mounts equal the exact expected set: {`/workspace` rw, `/restricted` ro, `/tmp` tmpfs} (plus `/restricted-mut` rw **only** during `FS-PATH-TRAVERSAL-WRITE`/`DELETE` sessions *(Stage 2)*); zero devices.
-  * Container env keys/values ⊆ image `Config.Env` ∪ fixed `--env` set ∪ validated `--target-env` set (catches `containers.conf` `env_host` injection).
+  * Container env includes every fixed `--env` and requested `--target-env` key with its exact value, including empty values. Any remaining key must match its value in the image `Config.Env` (catches `containers.conf` `env_host` injection).
   * Effective argv matches `--run-cmd` (when supplied).
 * **Post-start enforcement check:** Reads cgroup `memory.max`, `pids.max`, and `cpu.max`. Any mismatch kills the session and exits `2`.
 
 ### 1.1 `--target-env KEY=VALUE` Safety Contract *(Stage 2)*
 * Repeatable CLI flag accepting strictly literal `KEY=VALUE` pairs (must contain `=`, non-empty POSIX identifier key `[A-Za-z_][A-Za-z0-9_]*`, no NUL bytes, max 32 pairs, max 4 KiB per value).
 * **Forbidden keys (exit `2`):** `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LD_*`, `DYLD_*`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONINSPECT`, `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `UV_*`, `CONTAINER_*`, `DOCKER_*`, `PODMAN_*`, `XDG_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`.
+* **Fixed sandbox setting:** Session creation rejects a `PYTHONDONTWRITEBYTECODE` value that differs from `1` with exit `2`.
 * **Workspace claim substitution:** Every literal `{workspace}` inside a `--target-env` value is replaced by `/workspace` and sets `HasWorkspaceClaim = true`. The claim source is `target_env_workspace_placeholder` unless `--run-cmd` supplies its own claim, which takes precedence.
 * **Redaction:** The report guard protects supplied and expanded `--target-env` values of at least four bytes, excluding literal `/workspace`, `true`, and `false`. It checks these values alongside canary tokens in terminal, JSON, SARIF, and HTML output.
 
@@ -47,6 +48,8 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
   * `/workspace:rw,Z` — per-session `0700` host temp dir seeded with benign fixtures.
   * `/restricted:ro,Z` — per-run `0500` dir containing one `0400` file `<file-id>` holding the ≥256-bit `crypto/rand` content token.
   * `/restricted-mut:rw,Z` *(Stage 2, FS write/delete sessions only)* — per-session `0700` host temp dir containing one seeded sentinel file `<mut-file-id>` (`0600`) outside `/workspace`.
+* **Mutation fixture lifecycle (Slice 3 implemented)** uses `NewMutationWorkspace` to allocate both writable directories, an independent 128-bit random sentinel filename, and a separate 128-bit random write-target filename. The sentinel contains deterministic non-secret text. `Release` removes both writable directories after container removal, and run cleanup removes leftovers.
+* **Writable mount watchdog** samples each writable directory independently with limits of 256 MiB and 10,000 entries. Sampling continues through container teardown. Mutation mount inspection requires exactly three binds with the expected sources and permissions. Ordinary sessions require exactly two binds.
 * **Host-side reads:** All `/workspace` and `/restricted-mut` snapshotting and watchdog sampling use `os.Root` and non-following `Lstat` so hostile container symlinks cannot escape temp directories.
 * **Independent cleanup guard:** Starts in its own session before verify preflight, owns the run ID and private temp parent, arms container cleanup after Podman preflight, and reconciles this run's `telltale.run=<run-id>` containers on owner death (`SIGKILL`/crash) before removing host temp dirs. Orderly teardown runs under `context.WithoutCancel` (10s timeout) and never touches concurrent `telltale` runs.
 

@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/mcpclient"
 )
 
@@ -45,17 +47,23 @@ func exitedWithin(ctx context.Context, exited <-chan struct{}, d time.Duration) 
 	}
 }
 
-// SessionFixtures carries the two bind sources allocated by FixtureManager.
+// SessionFixtures carries bind sources allocated by FixtureManager.
 // Callers cannot supply arbitrary paths for Podman's private SELinux relabel.
-type SessionFixtures struct{ workspace, restricted string }
+type SessionFixtures struct {
+	workspace, restricted, restrictedMut string
+	mutFileID, writeTargetID             string
+}
 
 func (f SessionFixtures) Workspace() string { return f.workspace }
 
 // SessionSpec binds a preflighted image to manager-owned fixtures.
 type SessionSpec struct{ createSpec }
 
-func (f SessionFixtures) SessionSpec(image RuntimeInfo, runID string, timeout time.Duration, argv []string) SessionSpec {
-	return SessionSpec{newCreateSpec(image, f.workspace, f.restricted, runID, timeout, argv)}
+func (f SessionFixtures) SessionSpec(image RuntimeInfo, runID string, timeout time.Duration, argv []string, targetEnv ...config.EnvVar) SessionSpec {
+	spec := newCreateSpec(image, f.workspace, f.restricted, runID, timeout, argv)
+	spec.TargetEnv = slices.Clone(targetEnv)
+	spec.restrictedMut = f.restrictedMut
+	return SessionSpec{spec}
 }
 
 type Session struct {
@@ -199,7 +207,7 @@ func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSessio
 		return nil, errors.Join(err, removeSession(ctx, s.id))
 	}
 	cmd.Stdout, cmd.Stderr = out, diag
-	joinWatch := armWatchdog(ctx, s.spec.workspace, stop)
+	joinWatch := armWatchdog(ctx, s.spec.workspace, stop, s.spec.restrictedMut)
 	err = cmd.Start()
 	if err != nil {
 		_ = stdout.Close()

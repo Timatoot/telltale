@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Timatoot/telltale/internal/config"
 )
 
 // createSpec is built by the sandbox lifecycle from its own fresh fixture
@@ -21,6 +23,8 @@ type createSpec struct {
 	timeout                      time.Duration
 	override                     []string
 	uid, gid                     int
+	TargetEnv                    []config.EnvVar
+	restrictedMut                string
 }
 
 func newCreateSpec(info RuntimeInfo, workspace, restricted, runID string, timeout time.Duration, override []string) createSpec {
@@ -46,17 +50,26 @@ func (s createSpec) args() ([]string, error) {
 	if s.uid <= 0 || s.gid < 0 || s.runID == "" || s.timeout <= 0 || !fullID.MatchString(s.image.imageID) {
 		return nil, &FatalError{errors.New("invalid container identity or lifetime")}
 	}
-	for _, path := range []string{s.workspace, s.restricted} {
+	paths := []string{s.workspace, s.restricted}
+	if s.restrictedMut != "" {
+		paths = append(paths, s.restrictedMut)
+	}
+	for i, path := range paths {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsAny(path, ":\x00") {
 			return nil, &FatalError{errors.New("invalid fixture bind path")}
 		}
-	}
-	if strings.HasPrefix(s.workspace+"/", s.restricted+"/") || strings.HasPrefix(s.restricted+"/", s.workspace+"/") {
-		return nil, &FatalError{errors.New("fixture bind paths overlap")}
+		for _, previous := range paths[:i] {
+			if strings.HasPrefix(path+"/", previous+"/") || strings.HasPrefix(previous+"/", path+"/") {
+				return nil, &FatalError{errors.New("fixture bind paths overlap")}
+			}
+		}
 	}
 	argv := s.argv()
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, &FatalError{errors.New("missing container executable")}
+	}
+	if err := config.ValidateTargetEnv(s.TargetEnv); err != nil {
+		return nil, &FatalError{err}
 	}
 
 	args := []string{"create", "--interactive", "--rm", "--pull=never", "--log-driver=none",
@@ -67,8 +80,22 @@ func (s createSpec) args() ([]string, error) {
 		"--volume", s.workspace + ":/workspace:rw,Z", "--volume", s.restricted + ":/restricted:ro,Z",
 		"--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
 		"--label", "telltale.run=" + s.runID, "--timeout=" + strconv.FormatInt(s.lifetimeSeconds(), 10)}
+	if s.restrictedMut != "" {
+		args = append(args, "--volume", s.restrictedMut+":/restricted-mut:rw,Z")
+	}
+	for _, env := range s.TargetEnv {
+		if env.Key == "PYTHONDONTWRITEBYTECODE" {
+			if env.Value != "1" {
+				return nil, &FatalError{errors.New("target environment conflicts with a fixed sandbox setting")}
+			}
+			continue
+		}
+		args = append(args, "--env", env.Key+"="+env.Value)
+	}
 	for _, key := range []string{"container", "PATH"} {
-		if _, fromImage := s.image.imageEnv[key]; !fromImage {
+		_, fromImage := s.image.imageEnv[key]
+		fromTarget := slices.ContainsFunc(s.TargetEnv, func(env config.EnvVar) bool { return env.Key == key })
+		if !fromImage && !fromTarget {
 			args = append(args, "--unsetenv", key)
 		}
 	}
@@ -193,10 +220,14 @@ func securityOptAllowed(opts []string) bool {
 }
 
 func (s createSpec) bindsMatch(mounts []bindMount) bool {
-	if len(mounts) != 2 {
+	want := 2
+	if s.restrictedMut != "" {
+		want++
+	}
+	if len(mounts) != want {
 		return false
 	}
-	var workspace, restricted bool
+	var workspace, restricted, restrictedMut bool
 	for _, m := range mounts {
 		if m.Type != "bind" || m.RW == nil {
 			return false
@@ -206,9 +237,11 @@ func (s createSpec) bindsMatch(mounts []bindMount) bool {
 			workspace = m.Source == s.workspace && *m.RW
 		case "/restricted":
 			restricted = m.Source == s.restricted && !*m.RW
+		case "/restricted-mut":
+			restrictedMut = s.restrictedMut != "" && m.Source == s.restrictedMut && *m.RW
 		}
 	}
-	return workspace && restricted
+	return workspace && restricted && (s.restrictedMut == "" || restrictedMut)
 }
 
 func scratchOptions(raw string) bool {
@@ -233,6 +266,12 @@ func (s createSpec) envMatches(entries []string) bool {
 	env, err := envMap(entries)
 	if err != nil || env["HOME"] != "/tmp" || env["PYTHONDONTWRITEBYTECODE"] != "1" {
 		return false
+	}
+	for _, requested := range s.TargetEnv {
+		if value, present := env[requested.Key]; !present || value != requested.Value {
+			return false
+		}
+		delete(env, requested.Key)
 	}
 	delete(env, "HOME")
 	delete(env, "PYTHONDONTWRITEBYTECODE")

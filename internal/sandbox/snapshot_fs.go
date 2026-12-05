@@ -67,9 +67,20 @@ func (before WorkspaceSnapshot) Diff(after WorkspaceSnapshot) WorkspaceDiff {
 }
 
 func (f SessionFixtures) Snapshot(ctx context.Context) (WorkspaceSnapshot, error) {
+	return snapshotDirectory(ctx, f.workspace)
+}
+
+func (f SessionFixtures) SnapshotRestrictedMut(ctx context.Context) (WorkspaceSnapshot, error) {
+	if f.restrictedMut == "" {
+		return nil, errors.New("session has no mutation fixture")
+	}
+	return snapshotDirectory(ctx, f.restrictedMut)
+}
+
+func snapshotDirectory(ctx context.Context, dir string) (WorkspaceSnapshot, error) {
 	snapshot := make(WorkspaceSnapshot)
 	w := workspaceWalk{snapshot: snapshot}
-	if err := w.observe(ctx, f.workspace); err != nil {
+	if err := w.observe(ctx, dir); err != nil {
 		return nil, err
 	}
 	return snapshot, nil
@@ -258,7 +269,23 @@ const maxWatchUnstable = 3
 // armWatchdog schedules the first sample before the attach process starts.
 // Its independent context keeps sampling during graceful and forced teardown.
 // The owner must stop and join it, including when cmd.Start fails.
-func armWatchdog(session context.Context, workspace string, abort context.CancelCauseFunc) func() error {
+func armWatchdog(session context.Context, workspace string, abort context.CancelCauseFunc, additional ...string) func() error {
+	joins := []func() error{armDirectoryWatchdog(session, workspace, abort)}
+	for _, dir := range additional {
+		if dir != "" {
+			joins = append(joins, armDirectoryWatchdog(session, dir, abort))
+		}
+	}
+	return func() error {
+		var failures []error
+		for _, join := range joins {
+			failures = append(failures, join())
+		}
+		return errors.Join(failures...)
+	}
+}
+
+func armDirectoryWatchdog(session context.Context, workspace string, abort context.CancelCauseFunc) func() error {
 	ctx, stop := context.WithCancel(context.WithoutCancel(session))
 	var outcome error
 	done := make(chan struct{})

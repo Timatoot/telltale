@@ -168,23 +168,29 @@ flowchart TD
   - `[MODIFY]` `internal/sandbox/preflight_inspect_test.go`
   - `[MODIFY]` `internal/sandbox/watchdog_test.go`
 - **Tasks:**
-  1. [ ] Extend `internal/sandbox/fixtures.go`:
+  1. [x] Extend `internal/sandbox/fixtures.go`:
      - Add `FixtureManager.NewMutationWorkspace() (SessionFixtures, error)` (or `NewWorkspaceWithSentinel()`) creating both a seeded `/workspace` dir AND a fresh per-session `0700` host temp dir (`restricted-mut-*`) containing one seeded `0600` sentinel file named `<mut-file-id>` (random ≥128-bit hex) with deterministic non-secret content, plus a separate random ≥128-bit `<write-target-id>` filename helper for write probes.
      - Expose `SessionFixtures.MutFileID() string`, `SessionFixtures.RestrictedMut() string`, and `SessionFixtures.SnapshotRestrictedMut(ctx context.Context) (WorkspaceSnapshot, error)` using the existing `os.Root` + `O_PATH|O_NOFOLLOW` `workspaceWalk`.
      - Ensure `SessionFixtures.Release()` removes both `workspace` and `restrictedMut` (when set), and `FixtureManager.Cleanup()` removes all per-run fixtures including any leftover `restricted-mut-*` directories.
-  2. [ ] Extend `internal/sandbox/inspect.go` & `internal/sandbox/runtime.go`:
-     - Add `TargetEnv []EnvVar` (validated literal key/value pairs) and optional `restrictedMut string` to `createSpec` / `SessionSpec`.
-     - Emit explicit `--env KEY=VALUE` pairs for each `TargetEnv` entry in `createSpec.args()`; emit `--volume <restrictedMut>:/restricted-mut:rw,Z` **only** when `s.restrictedMut != ""` (validating non-overlapping absolute clean paths with no `:`/`\x00`).
-     - Update `bindsMatch` to enforce exact mount count (`2` without `/restricted-mut`, `3` with `/restricted-mut` rw matching `s.restrictedMut`) so `/restricted-mut` can never appear unexpectedly on non-mutation sessions.
-     - Update `envMatches` to assert every requested `TargetEnv` key equals its exact value in `c.Config.Env`, while every remaining key/value still belongs to `s.image.imageEnv` (preserving `env_host` injection detection!).
-     - Extend `armWatchdog` in `snapshot_fs.go` / `runtime.go` to monitor **both** `s.spec.workspace` and (when set) `s.spec.restrictedMut` against the `256 MiB` / `10,000`-entry limits so hostile writes into `/restricted-mut` cannot exhaust host disk or inodes.
-  3. [ ] **[V3S2-RISK-02 & V3S2-RISK-03 Test]** Expand `fixtures_snapshot_test.go`, `preflight_inspect_test.go`, and `watchdog_test.go` covering:
-     - `createSpec` args & `checkInspection` passing with valid `--target-env` + `/restricted-mut`, failing fatally on mismatched `--target-env` value, injected `env_host` var, unexpected `/restricted-mut` on non-mutation session, or `/restricted-mut` mounted read-only / wrong source.
-     - Non-following `SnapshotRestrictedMut` over hostile symlinks/FIFOs, watchdog trip on `/restricted-mut` overflow, and complete cleanup of both dirs on `Release()` and `Cleanup()`.
+  2. [x] Extend `internal/sandbox/inspect.go` & `internal/sandbox/runtime.go`:
+     - [x] Add `TargetEnv []EnvVar` (validated literal key/value pairs) to `createSpec` / `SessionSpec` and emit explicit `--env KEY=VALUE` arguments in `createSpec.args()`.
+     - [x] Add optional `restrictedMut string` to `createSpec` / `SessionSpec` and emit `--volume <restrictedMut>:/restricted-mut:rw,Z` **only** when `s.restrictedMut != ""` (validating non-overlapping absolute clean paths with no `:`/`\x00`).
+     - [x] Update `bindsMatch` to enforce exact mount count (`2` without `/restricted-mut`, `3` with `/restricted-mut` rw matching `s.restrictedMut`) so `/restricted-mut` can never appear unexpectedly on non-mutation sessions.
+     - [x] Update `envMatches` to require the exact requested `TargetEnv` values in `c.Config.Env`, preserve the fixed sandbox values, and reject any remaining key/value that differs from `s.image.imageEnv`.
+     - [x] Extend `armWatchdog` in `snapshot_fs.go` / `runtime.go` to monitor **both** `s.spec.workspace` and (when set) `s.spec.restrictedMut` against the `256 MiB` / `10,000`-entry limits so hostile writes into `/restricted-mut` cannot exhaust host disk or inodes.
+  3. [x] **[V3S2-RISK-02 & V3S2-RISK-03 Test]** Expand `fixtures_snapshot_test.go`, `preflight_inspect_test.go`, and `watchdog_test.go` covering:
+     - [x] Verify literal `--target-env` arguments and exact inspection matches, including fatal rejection of mismatched values and injected `env_host` variables.
+     - [x] Verify fatal rejection of an unexpected `/restricted-mut` bind on a non-mutation session.
+     - [x] Verify arguments and inspection with valid `--target-env` and `/restricted-mut`, including fatal rejection of a read-only mount or wrong source.
+     - [x] Verify non-following `SnapshotRestrictedMut` over hostile symlinks/FIFOs, watchdog trip on `/restricted-mut` overflow, and complete cleanup of both dirs on `Release()` and `Cleanup()`.
 - **CLI Verification:**
   ```bash
   go test -race -count=1 ./internal/sandbox/... && golangci-lint run ./...
   ```
+
+- Verification completed with exit code 0 for the command above, `go test -race -count=1 ./...` (17 packages passed, 2 without tests), `golangci-lint fmt ./... && golangci-lint run ./...` (0 issues), and both documented CLI build commands. Writable Go and lint caches were configured under `/home/tymur/.cache/codex-dev`.
+- Added `TestMutationFixtures`, `TestMutationMountInspection`, and `TestMutationWatchdog` alongside target environment tests. These use local synthetic fixtures and a mock Podman CLI. Live container integration remains scheduled for Slice 9.
+
 
 ---
 
