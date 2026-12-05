@@ -31,3 +31,15 @@ function unrelated(input: string) {
     // ok: sql-query
     exec(`fixture ${input}`);
 }
+
+class Dictionary {
+    query(text: string) {
+        return text.toUpperCase();
+    }
+}
+
+function dictionaryLookup(value: string) {
+    const dictionary = new Dictionary();
+    // ok: sql-query
+    return dictionary.query(`term: ${value}`);
+}

@@ -66,6 +66,7 @@ func TestStaticE2E(t *testing.T) {
 	}
 
 	t.Run("v3", func(t *testing.T) { testV3StaticE2E(t, audit) })
+	t.Run("Stage 1 repairs", func(t *testing.T) { testStage1Repairs(t, audit) })
 
 	poison := map[string]model.StaticStatus{
 		"POISON-INVISIBLE-UNICODE": model.Proven, "POISON-PROMPT-OVERRIDE": model.Suspected,

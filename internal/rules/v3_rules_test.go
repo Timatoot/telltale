@@ -79,7 +79,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 				t.Fatal(result)
 			}
 			for _, f := range result.Findings {
-				name, status := resource.Name, model.NotApplicable
+				name, status := resource.ResourceID, model.NotApplicable
 				switch f.SurfaceID {
 				case tool.ToolID:
 					name = tool.Name
@@ -98,7 +98,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 				}
 				wantEvidence := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: "entry(path) -> middle.ts:relay(p) -> leaf.ts:apply(v) -> sink"}
 				if f.ID != tc.rule || f.StaticStatus != model.Suspected || f.DynamicStatus != status || *f.Location != loc || !slices.Contains(f.Evidence, wantEvidence) ||
-					f.Fingerprint != model.TaintSinkFingerprint(tc.rule, loc.Path, name, "path", "sink", 1) {
+					f.Fingerprint != model.TaintSinkFingerprint(tc.rule, loc.Path, name, "path", "sink", -1) {
 					t.Fatal(f)
 				}
 			}

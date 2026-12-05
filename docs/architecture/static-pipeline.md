@@ -32,7 +32,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
 ### Bounded `tsconfig.json` Alias Ingestion *(Stage 1)*
 * During traversal, regular files named `tsconfig.json` (not symlinks/non-regular) within the repository may be read via `os.Root` strictly as bounded data (≤ 256 KiB per file, ≤ 64 `tsconfig.json` files per repo; `tsconfig.json` is never copied into the Opengrep scan target set and never counted in `files_scanned`).
 * A pure-Go bounded JSONC preprocessor strips `//` / `/* ... */` comments and trailing commas before `encoding/json` decoding.
-* Only `compilerOptions.baseUrl` (string) and `compilerOptions.paths` (`map[string][]string`, capped at 256 patterns / 8 targets each) are retained.
+* Only `compilerOptions.baseUrl` (string) and `compilerOptions.paths` (a declaration-ordered mapping, capped at 256 patterns / 8 targets each) are retained.
 * `extends`, `plugins`, `references`, and any path resolving outside the snapshot root (`..` traversal or absolute host paths) are ignored/rejected. Malformed or over-cap `tsconfig.json` files are ignored cleanly without failing the scan (falling back to `unresolved_handler` for unmapped aliases).
 
 ---
@@ -50,19 +50,23 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * *(Stage 1)* **Same-file constant & local variable resolution:** resolves immutable same-file `const` / module-level declarations (up to depth 4, cycle-checked) for:
     * Low-level `ListToolsRequestSchema` tool arrays (`const TOOLS = [...]`, `return { tools }`, exported/local array variables).
     * Standalone Zod schema variables (`const INPUT = z.object({...})`).
-    * Standalone literal description/title constants (`const DESC = "..."`).
+    * Standalone literal description/title constants (`const DESC = "..."`). Object writes, including `Object.assign`, invalidate metadata resolved through the mutated constant or its aliases.
   * *(Stage 1)* **Zod composition:** resolves object spreads (`{ ...baseFields, ...extra }`), `.extend({...})`, and `.merge(otherSchema)` referencing resolved same-file Zod objects (bounded depth 4). Unresolvable/imported spreads still record `unresolved_input_schema`.
   * *(Stage 1)* **Bound & class methods:** resolves `this.server.tool(...)`, `this.handler.bind(this)`, and class-field handler assignments.
 
 ### 2.2 MCP Resource Extraction *(Stage 1)*
 * **Python:** `@server.resource("scheme://{param}")`, `server.add_resource(...)`, low-level `@server.list_resources()` / `@server.read_resource()` (with literal URI/prefix dispatch branches).
 * **TypeScript & JavaScript:** `McpServer.registerResource(...)`, `McpServer.resource(name, uriOrTemplate, ...)`, `new ResourceTemplate("scheme://{param}", ...)`, community `fastmcp` `addResource(...)` / `addResourceTemplate(...)`, and low-level `ListResourcesRequestSchema` / `ListResourceTemplatesRequestSchema` / `ReadResourceRequestSchema`.
+* FastMCP resource descriptors can be inline objects or bounded, immutable same-file constants with inline load callbacks. An empty URI records `unresolved_resource` and retains a renderable resource ID.
 * **Untrusted inputs:** URI-template variables (`{path}`, `{+path}`, `{id}`) and the `uri` argument passed to `read_resource` / `ReadResourceRequestSchema` handlers are extracted as tainted resource parameters so `FS-*`, `CMD-*`, `SSRF-*`, and `SQL-*` evaluate resources identically to tools.
 
 ### 2.3 HTTP/SSE Transport Extraction *(Stage 1, Static-Only)*
 * Extracts transport declarations and server binding context as `TransportFact` entries (without running target code):
   * **Python:** `FastMCP.run(transport="sse" | "streamable-http", host=..., port=...)`, `FastMCP(host=..., port=...)`, `SseServerTransport`, `StreamableHTTPSessionManager`, `uvicorn.run(..., host=...)`, FastAPI / Starlette `CORSMiddleware(allow_origins=...)`, auth middleware/dependencies (`Depends`, `Bearer`, `Authorization`, `APIKeyHeader`, custom auth middleware), and `TrustedHostMiddleware` / `Origin` header checks.
-  * **TypeScript & JavaScript:** `StreamableHTTPServerTransport`, `SSEServerTransport`, Express / Fastify / Hono / `http.createServer` `.listen(port, host)`, `cors({ origin: "*" })` or `Access-Control-Allow-Origin: *`, auth middleware presence, and `Host`/`Origin` validation (`enableDnsRebindingProtection`, `allowedHosts`, `allowedOrigins`, or explicit `req.headers.origin`/`host` checks).
+  * **TypeScript & JavaScript:** `StreamableHTTPServerTransport`, `SSEServerTransport`, Express / Fastify / Hono / `http.createServer` `.listen(port, host)`, `cors({ origin: "*" })` or `Access-Control-Allow-Origin: *`, enforcing authentication middleware, and `Host`/`Origin` validation (`enableDnsRebindingProtection`, `allowedHosts`, `allowedOrigins`, or explicit `req.headers.origin`/`host` checks).
+
+* Express and Node HTTP(S) TCP listeners with an omitted host use the wildcard bind, recorded as `::`. Explicit dynamic hosts remain unresolved. Framework defaults for other listeners are preserved.
+* A custom authentication header guard must reject the request before it delegates downstream. Express middleware applies to subsequent routes at the mounted literal path and its subpaths on segment boundaries.
 
 ---
 
@@ -71,7 +75,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
 ### 3.1 Direct Handler Import Resolution (v2 + *(Stage 1)* Aliases)
 * Operates strictly over `Snapshot.Files` (never opens host files outside the snapshot).
 * **TS/JS:** relative ESM imports (named, aliased, default, namespace `tools.fn`) and relative CJS `require(...)` with deterministic probe order: exact match → TS ESM extension remapping (`.js`→`.ts`/`.tsx`/`.js`/`.jsx`, `.mjs`→`.mts`/`.mjs`, `.cjs`→`.cts`/`.cjs`) → extensionless probe → `/index.*` probe. Follows static barrel re-exports up to depth **4** with cycle detection.
-* *(Stage 1)* **TS/JS `tsconfig.json` alias resolution:** when an import specifier is non-relative and matches a bounded `compilerOptions.paths` pattern (or `baseUrl`) from the nearest enclosing `tsconfig.json`, maps it deterministically onto a snapshot-relative path and applies the exact same probe order. Rejects any mapping escaping the snapshot root.
+* *(Stage 1)* **TS/JS `tsconfig.json` alias resolution:** when an import specifier is non-relative and matches a bounded `compilerOptions.paths` pattern (or `baseUrl`) from the nearest enclosing `tsconfig.json`, selects an exact key first, then the wildcard with the longest prefix, breaking ties in declaration order. It tries targets in their declared fallback order and applies the same snapshot-relative probe order. Rejects any mapping escaping the snapshot root.
 * **Python:** static intra-repo imports (`from .tools import fn`, `from pkg.tools import fn`, `import pkg.tools as t`) mapped against `snapshotModules`, following bounded re-exports up to depth **4** with cycle detection.
 * Unresolved bare packages, dynamic specifiers, cycles, exceeded depth, or missing targets record `unresolved_handler`.
 
@@ -79,6 +83,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
 * **Motivation:** Real MCP servers routinely keep thin handlers in `server.py`/`index.ts` that delegate to helper modules (`core.ts`, `executor.js`, `hn.py`). Because Opengrep single-file taint already marks helper function parameters as taint sources, Opengrep already identifies `helper_param -> sink` inside helper files.
 * **Algorithm (pure Go over per-file CST summaries, deterministic, bounded):**
   1. For every parsed module in the snapshot, build a compact function summary: exported/local functions, parameter names/positions (and destructured object keys in TS/JS), direct single-file sink/taint matches keyed by parameter name, and outgoing intra-file / intra-repo calls `(callee_ref, arg_bindings)` where an argument directly carries one of the caller's parameters (including member access `args.path`, destructured fields, or simple local variable forwarding within the function).
+     A directly forwarded Python URL retains an immediately preceding rejecting literal hostname guard on that call edge. Another call to the same helper is evaluated on its own path.
   2. Starting from each resolved MCP tool or resource handler, traverse outgoing helper calls up to **max depth 4** with an active visited-function cycle set and a bounded per-tool expansion cap (max 64 edges per tool).
   3. Whenever a call chain maps an MCP entry parameter `P` to a helper parameter `Q` that has an Opengrep taint match to a dangerous sink (or whenever a `CONTRACT-*` sink is reached in a directly called helper), attribute the sink to the MCP tool/resource, preserving:
      * Finding `location` at the actual sink call site in the helper file.
@@ -95,7 +100,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
 * **Opt-in `--interfile` mode *(Stage 1)*:**
   * All 14 embedded Python and TS/JS taint rules (`fs-read`, `cmd-exec`, `cmd-eval`, `fs-write-taint`, `fs-delete-taint`, `ssrf-url`, `sql-query`) set `taint_interfile: true`. Passing `--interfile` enables these rules across files with `--enable-interfile --interfile-dedup-by=source-sink`. This preserves distinct entry-point and helper-local sources for the same sink.
   * Preflight validates `--enable-interfile` using a dedicated embedded two-file micro-fixture (`selftest_interfile_entry.*` → `selftest_interfile_helper.*`) when `--interfile` is enabled. If the installed Opengrep binary rejects the flag or fails the multi-file self-test, `telltale` exits `2` before analysis.
-  * When `--interfile` is enabled, deduplication merges identical `(tool/resource, rule_id, sink_span, tainted_param)` hits produced by both Opengrep interfile and Go call-chain propagation so findings are never duplicated.
+  * When `--interfile` is enabled, deduplication merges identical `(tool/resource, rule_id, sink_span, tainted_param)` hits produced by both Opengrep interfile and Go call-chain propagation and preserves the Go call chain for shared hits. An engine-only finding carries ordered repository-relative source, through, and sink positions as `call_chain` evidence with source `opengrep`.
 * **Preflight self-test (always runs):** `opengrep --version` must satisfy `>= 2.0.0, < 3.0.0`; embedded `.py`, `.ts`, and `.js` micro-fixtures must all appear in `paths.scanned` with expected matches and zero errors/skips.
 * **Exit codes & coverage:** Opengrep exit `0` and partial-failure `3` parse JSON; all other codes exit `2`. Coverage is derived strictly from JSON (`errors[]` → `parse_errors`, nonempty `skipped_rules` → scan-wide diagnostic, snapshot files absent from `paths.scanned` → `files_skipped` with `engine_skipped`).
 * **Resource bounds:** stdout capped at 64 MiB (exceeding is exit `2`), stderr in bounded ring buffer, dataflow trace decoding capped at depth 32 and 64 nodes per match. Only source and through spans whose paths resolve to snapshot manifest entries are retained.
@@ -124,9 +129,9 @@ Every v3 rule enforces strict positive/negative precision to keep false positive
   * **Excluded (benign):** Hardcoded scheme+host base URLs where taint only enters a path/query parameter (`fetch("https://api.example.com/v1/items/" + encodeURIComponent(id))`) do not fire `SSRF-UNRESTRICTED-URL`. This includes Python f-strings and TS/JS template literals beginning with a proven constant base whose authority already ends in a path/query/fragment delimiter; shadowed/reassigned bases and incomplete authorities remain tainted.
   * **Sanitizers:** Explicit hostname allowlist (`url.hostname in ALLOWED_HOSTS` / `ALLOWED.includes(parsed.hostname)`, or a literal single-host equality check at the guarded use) or private/link-local/loopback IP confinement after DNS resolution (`ipaddress.ip_address(...).is_global`, `net.BlockList` / private-IP guard like `mcp-fetch`).
 * **`SQL-INJECTION` *(Stage 1)*:**
-  * **Sinks:** `.execute`, `.executemany`, `.executescript`, `.query`, `.raw`, `sql.unsafe` receiving a SQL string built via f-string, `%`, `.format()`, string `+`, or template literal `${...}` containing tainted input.
+  * **Sinks:** `.execute`, `.executemany`, `.executescript`, `.query`, `.raw`, `sql.unsafe` receiving a string with a recognized SQL statement prefix built via f-string, `%`, `.format()`, string `+`, or template literal `${...}` containing tainted input.
   * **Excluded (benign):** Parameterized queries (`cursor.execute("SELECT * FROM t WHERE id = ?", (id,))`, `pool.query("SELECT ... $1", [id])`, tagged template literals using safe ORM/driver builders) and hardcoded literal queries.
 * **`TRANSPORT-*` *(Stage 1, Static-Only)*:**
-  * `TRANSPORT-UNAUTH-EXPOSED` (`high`): HTTP/SSE MCP transport explicitly bound to `0.0.0.0`, `::`, or empty wildcard host with no auth middleware/dependency detected on the MCP route or app.
-  * `TRANSPORT-DNS-REBINDING` (`medium`): Local HTTP/SSE MCP transport (`127.0.0.1`/`localhost`/default bind) without SDK DNS-rebinding protection (`enableDnsRebindingProtection: true` / `allowedHosts` / `allowedOrigins`) or explicit `Host`/`Origin` validation middleware.
+  * `TRANSPORT-UNAUTH-EXPOSED` (`high`): HTTP/SSE MCP transport bound to `0.0.0.0`, `::`, or an empty wildcard host without detected authentication. This includes Express and Node HTTP(S) TCP listeners with an omitted host.
+  * `TRANSPORT-DNS-REBINDING` (`medium`): Local HTTP/SSE MCP transport (`127.0.0.1`, `localhost`, or a framework default treated as loopback) without SDK DNS-rebinding protection (`enableDnsRebindingProtection: true` / `allowedHosts` / `allowedOrigins`) or explicit `Host`/`Origin` validation middleware.
   * `TRANSPORT-WILDCARD-CORS` (`medium`): HTTP/SSE MCP server configured with wildcard CORS (`allow_origins=["*"]`, `origin: "*"`, or `Access-Control-Allow-Origin: *`).

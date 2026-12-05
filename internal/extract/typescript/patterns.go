@@ -70,11 +70,23 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 			}
 		}
 		if fast {
-			field := "load"
-			if method == "addTool" {
-				field = "execute"
+			descriptor := unwrapExpr(first(args))
+			field := "execute"
+			if method != "addTool" {
+				field = "load"
+				if b := f.reference(descriptor, env); b.constant != nil && b.constant.EndByte() <= call.StartByte() {
+					descriptor = f.constantValue(b.constant)
+				}
+				if descriptor != nil {
+					f.remaining -= int(descriptor.EndByte() - descriptor.StartByte())
+				}
 			}
-			handler = f.object(first(args)).values[field]
+			handler = f.object(descriptor).values[field]
+			// A named descriptor's callback is bound in the descriptor's
+			// lexical scope. Resolve inline functions from their own nodes.
+			if method != "addTool" && kind(unwrapExpr(first(args))) == "identifier" && !isFunction(handler) {
+				handler = nil
+			}
 		}
 		reg.handler = f.value(handler, env)
 	}

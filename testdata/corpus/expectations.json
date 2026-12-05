@@ -26,10 +26,10 @@
     "unresolved_registrations": 15,
     "findings": [
       {
-        "rule_id": "TRANSPORT-DNS-REBINDING",
-        "fingerprint": "66ae1d37835e29f1334d82899fc155f129b0b9b7f2ed424a20345bce8be297c3",
+        "rule_id": "TRANSPORT-UNAUTH-EXPOSED",
+        "fingerprint": "d37b6683c74414e0ec564772a257e0d6946e6891fb6dd9e03b5a6ef622deb3f2",
         "disposition": "true_positive",
-        "rationale": "Pinned src/main.ts:36-61 exposes an optional HTTP /mcp route using StreamableHTTPServerTransport with enableJsonResponse only; no Host/Origin checks or enableDnsRebindingProtection are configured. The default stdio branch is separate. This is a suspected static configuration finding for the HTTP branch, not a verified exploit or a finding on stdio."
+        "rationale": "Pinned src/main.ts:36-61 registers /mcp without authentication and calls app.listen(port, callback). Node uses the wildcard address when the host is omitted. The separate default stdio branch is preserved."
       }
     ],
     "unresolved_descriptions": 0,

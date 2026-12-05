@@ -106,11 +106,12 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 * **Resource IDs *(Stage 1)*:** `res:<lang>:<repo-relative path>:<uri-template-or-name>` (`#<n>` for duplicates, `?<n>` for unresolved, `live-res:<uri>` for runtime-only).
 * **Transport IDs *(Stage 1)*:** `transport:<lang>:<repo-relative path>:<kind>#<n>`.
 * In static resource and transport IDs, encode a literal `%` in the path as `%25` and a literal `:` as `%3A`. For example, `src/a:b.ts` with URI `file://{p}` produces `res:ts:src/a%3Ab.ts:file://{p}`. Decode the path exactly once for validation. The URI or name suffix retains its own syntax, and legacy tool IDs retain their v1/v2 encoding.
-* **Fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface name \x00 anchor` (NUL-separated). Never includes line or column numbers; existing v1/v2 Python and TS/JS fingerprints are preserved verbatim.
+* **Fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface identity \x00 anchor` (NUL-separated). The surface identity is the registered tool name for tools and the static resource ID for resources. Fingerprints exclude line and column numbers. Existing v1/v2 Python and TS/JS fingerprints are preserved verbatim.
   * `POISON` static: declaration path; anchor = field path + matched content.
   * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text).
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
-  * `FS-*` (read, write, delete), `CMD-*`, `SSRF-*`, `SQL-*`: sink file path; anchor = tainted parameter name + normalized callee + ordinal. (When attributed via a Stage 1 call chain, `surface name` is the MCP tool/resource name and `path` is the sink file path, keeping fingerprints stable across edits in intermediate helper lines.)
+  * `FS-*` (read, write, delete), `CMD-*`, `SSRF-*`, `SQL-*`: sink file path; anchor = tainted parameter name + normalized callee + ordinal.
+  * For `CONTRACT` and taint rules, direct calls retain their original positive ordinals. Propagated calls use an independent counter and negative ordinals. The path remains the sink file path across helper attribution modes.
   * `TRANSPORT-*`: transport declaration file path; anchor = transport kind + normalized rule trigger (e.g., `bind=0.0.0.0`, `cors=*`, `missing_host_origin_check`) + ordinal.
 * **SARIF:** Emitted as `partialFingerprints["telltale/v1"]`.
 

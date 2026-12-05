@@ -65,6 +65,26 @@ function register(a) { s.registerTool("shadow", {description:a}, ()=>0); }
 			t.Fatal(tool)
 		}
 	}
+	t.Run("Object.assign", func(t *testing.T) {
+		r := extractSource(t, "app.ts", setup+`const immutable = {description:"stays"};
+const changed = {description:"old"};
+const alias = changed;
+Object.assign(alias, {description:"new"});
+s.registerTool("immutable", immutable, ()=>0);
+s.registerTool("assigned", changed, ()=>0);
+`)
+		if len(r.Tools) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatal(r)
+		}
+		equalPtr(t, r.Tools[0].DeclaredDescription, "stays")
+		mutated := r.Tools[1]
+		if mutated.DescriptionResolved || mutated.DeclaredDescription != nil ||
+			!slices.Contains(r.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: mutated.ToolID, Field: "description"}) ||
+			len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_input_schema" {
+			t.Fatal(r)
+		}
+	})
+
 }
 
 func TestUnresolvedZodComposition(t *testing.T) {

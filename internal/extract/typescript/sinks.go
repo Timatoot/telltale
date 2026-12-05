@@ -808,7 +808,7 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		out.NormalizedCallee, out.CallSpan = enriched.callee, enriched.callSpan
 		out.TaintedParameter = param
 		out.ToolID, out.SurfaceID, out.HandlerSpan = s.ToolID, s.ID, s.Location
-		out.CallChain = nil
+		out.InterfileAttributed = true
 		m.result.Matches = append(m.result.Matches, out)
 	}
 }

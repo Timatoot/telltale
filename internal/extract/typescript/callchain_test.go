@@ -370,11 +370,11 @@ export function readFile(p: string) {
 		bySurface[m.SurfaceID] = m
 	}
 	trans := bySurface["ts:entry.ts:transformed"]
-	if trans.TaintedParameter != "path" || trans.NormalizedCallee != "node:fs.readFileSync" || trans.Span != sink || len(trans.CallChain) != 0 {
+	if trans.TaintedParameter != "path" || trans.NormalizedCallee != "node:fs.readFileSync" || trans.Span != sink || !trans.InterfileAttributed {
 		t.Fatalf("transformed interfile match = %+v", trans)
 	}
 	direct := bySurface["ts:entry.ts:direct"]
-	if direct.TaintedParameter != "path" || direct.NormalizedCallee != "node:fs.readFileSync" || len(direct.CallChain) == 0 {
+	if direct.TaintedParameter != "path" || direct.NormalizedCallee != "node:fs.readFileSync" || len(direct.CallChain) == 0 || direct.InterfileAttributed {
 		t.Fatalf("direct deduped match = %+v", direct)
 	}
 }

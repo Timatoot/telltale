@@ -19,9 +19,10 @@ const (
 
 // TSConfigAliases describes one configuration in the repository's POSIX namespace.
 type TSConfigAliases struct {
-	Dir     string              // snapshot-relative config directory ("." for the root)
-	BaseURL string              // snapshot-relative; empty when baseUrl was omitted
-	Paths   map[string][]string // cleaned targets relative to BaseURL, or Dir when omitted
+	Dir          string              // snapshot-relative config directory ("." for the root)
+	BaseURL      string              // snapshot-relative; empty when baseUrl was omitted
+	Paths        map[string][]string // cleaned targets relative to BaseURL, or Dir when omitted
+	PatternOrder []string            // declaration order for equal-prefix wildcard matches
 }
 
 // Targets returns snapshot-relative templates in TypeScript's fallback order.
@@ -149,8 +150,29 @@ func parseAliases(data []byte, dir string) (TSConfigAliases, bool) {
 	}
 	var rawPaths map[string][]*string
 	if raw, ok := opts["paths"]; ok {
-		if json.Unmarshal(raw, &rawPaths) != nil || rawPaths == nil || len(rawPaths) > maxTSPathPatterns {
+		// The containing object was already validated by json.Unmarshal.
+		d := json.NewDecoder(bytes.NewReader(raw))
+		if token, err := d.Token(); err != nil || token != json.Delim('{') {
 			return TSConfigAliases{}, false
+		}
+		rawPaths = make(map[string][]*string)
+		for d.More() {
+			token, err := d.Token()
+			pattern, ok := token.(string)
+			if err != nil || !ok {
+				return TSConfigAliases{}, false
+			}
+			if _, exists := rawPaths[pattern]; !exists {
+				if len(c.PatternOrder) >= maxTSPathPatterns {
+					return TSConfigAliases{}, false
+				}
+				c.PatternOrder = append(c.PatternOrder, pattern)
+			}
+			var targets []*string
+			if d.Decode(&targets) != nil {
+				return TSConfigAliases{}, false
+			}
+			rawPaths[pattern] = targets
 		}
 	}
 	baseDepth := 0

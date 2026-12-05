@@ -32,7 +32,7 @@ func resourceRequest(request role) bool {
 func (f *sourceFile) appendResource(site *sitter.Node, name, uri *string, target resourceTarget) {
 	r := f.resourceIDs.New(f.lang, f.path, name, uri, f.location(site), target.listed || target.readerOnly)
 	f.remaining -= 256 + len(r.ResourceID) + 32*len(r.Parameters)
-	if uri == nil {
+	if uri == nil || *uri == "" {
 		f.siteGap(site, "unresolved_resource")
 	}
 	f.result.Resources = append(f.result.Resources, r)
@@ -55,7 +55,11 @@ func (f *sourceFile) highResource(reg registration) {
 			i++
 		}
 	default:
-		obj := f.object(first(args))
+		descriptor := f.constantValue(first(args))
+		if descriptor == nil {
+			reg.handler = binding{}
+		}
+		obj := f.object(descriptor)
 		nameNode = obj.values["name"]
 		if reg.method == "addResourceTemplate" {
 			uriNode = obj.values["uriTemplate"]

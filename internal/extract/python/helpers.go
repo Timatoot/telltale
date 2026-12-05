@@ -182,7 +182,10 @@ arguments:
 		}
 		from := f.sourceSlot(arg, env, owner)
 		if from.Position != 0 {
-			ref.edge.Args = append(ref.edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}, Keyword: kw})
+			ref.edge.Args = append(ref.edge.Args, facts.Forward{
+				From: from, To: facts.Slot{Position: pos}, Keyword: kw,
+				URLGuarded: f.guardedHelperURL(call, arg, env),
+			})
 		}
 	}
 	if !f.allowExpansion(16 + len(ref.edge.Args)*16) {
@@ -389,7 +392,7 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		m.NormalizedCallee, m.CallSpan = enriched.callee, enriched.callSpan
 		m.TaintedParameter = param
 		m.ToolID, m.SurfaceID, m.HandlerSpan = s.ToolID, s.ID, s.Location
-		m.CallChain = nil
+		m.InterfileAttributed = true
 		result.Matches = append(result.Matches, m)
 	}
 }

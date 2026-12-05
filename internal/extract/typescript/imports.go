@@ -62,21 +62,19 @@ func nearestConfig(file string, configs []ingest.TSConfigAliases) *ingest.TSConf
 }
 
 // An exact paths key wins, then the wildcard with the longest literal prefix.
-// Slice 2 stores patterns in a map, so break equal-prefix ties lexically.
+// TypeScript keeps the first declaration on ties.
 func aliasPattern(c *ingest.TSConfigAliases, spec string) (key, capture string) {
 	if _, ok := c.Paths[spec]; ok {
 		return spec, ""
 	}
 	longest := -1
-	for pattern := range c.Paths {
+	for _, pattern := range c.PatternOrder {
 		prefix, suffix, ok := strings.Cut(pattern, "*")
-		if !ok || strings.Contains(suffix, "*") || len(prefix) < longest ||
+		if len(c.Paths[pattern]) == 0 || !ok || strings.Contains(suffix, "*") || len(prefix) <= longest ||
 			len(spec) < len(prefix)+len(suffix) || !strings.HasPrefix(spec, prefix) || !strings.HasSuffix(spec, suffix) {
 			continue
 		}
-		if len(prefix) > longest || pattern < key {
-			key, capture, longest = pattern, spec[len(prefix):len(spec)-len(suffix)], len(prefix)
-		}
+		key, capture, longest = pattern, spec[len(prefix):len(spec)-len(suffix)], len(prefix)
 	}
 	return key, capture
 }

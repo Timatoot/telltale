@@ -49,8 +49,9 @@ type CallEdge struct {
 }
 
 type Forward struct {
-	From, To Slot
-	Keyword  string // Python keyword in place of To.Position
+	From, To   Slot
+	Keyword    string // Python keyword in place of To.Position
+	URLGuarded bool   // This argument passed a rejecting URL guard in the caller.
 }
 
 // Surface describes just the registered inputs. EntryParam rejects context and
@@ -191,7 +192,7 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 				return
 			}
 			slots[i] = input
-			input = t.callerSlot(step, input)
+			input = t.callerSlot(step, input, m.RuleID)
 		}
 		if input.Position < 1 || input.Position > len(stack[0].fn.Params) {
 			return
@@ -248,7 +249,7 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	t.result.Matches = append(t.result.Matches, m)
 }
 
-func (t *traversal) callerSlot(step chainStep, input Slot) Slot {
+func (t *traversal) callerSlot(step chainStep, input Slot, ruleID string) Slot {
 	var from Slot
 	formal := step.fn.Params[input.Position-1]
 	for _, arg := range step.via.Args {
@@ -270,7 +271,7 @@ func (t *traversal) callerSlot(step chainStep, input Slot) Slot {
 			}
 			value.Field = input.Field
 		}
-		if from.Position != 0 {
+		if from.Position != 0 || (ruleID == "ssrf-url" && arg.URLGuarded && value.Field == arg.From.Field) {
 			return Slot{}
 		}
 		from = value

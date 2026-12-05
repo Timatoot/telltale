@@ -18,13 +18,6 @@ rules:
           - focus-metavariable: $PARAM
         label: ARG
       - pattern-either:
-          - pattern: $LEFT + $RIGHT
-          - pattern: '`...`'
-        requires: ARG
-        label: QUERY
-        exact: true
-      # exec is also used by RegExp and child_process. Require a SQL statement prefix there.
-      - pattern-either:
           - patterns:
               - pattern: $BASE + $TAIL
               - metavariable-regex:
@@ -47,10 +40,7 @@ rules:
               - pattern: $DB.execute($INPUT, ...)
               - pattern: $DB.raw($INPUT, ...)
               - pattern: sql.unsafe($INPUT, ...)
-          - focus-metavariable: $INPUT
-        requires: QUERY
-      - patterns:
-          - pattern: $DB.exec($INPUT, ...)
+              - pattern: $DB.exec($INPUT, ...)
           - focus-metavariable: $INPUT
         requires: SQL_TEXT
     pattern-sanitizers:

@@ -1,6 +1,7 @@
 package typescript
 
 import (
+	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -91,7 +92,16 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		f.deferTransport(func() {
 			f.dnsOptions(id, f.object(f.constantValue(firstArg)))
 		})
+	case "express":
+		if f.expressApps == nil {
+			f.expressApps = make(map[uintptr]bool)
+		}
+		f.expressApps[id] = true
 	case "node:http.createServer", "node:https.createServer":
+		if f.nodeListeners == nil {
+			f.nodeListeners = make(map[uintptr]bool)
+		}
+		f.nodeListeners[id] = true
 		// The listener belongs to the callback or Express app passed to createServer.
 		for arg := range children(args) {
 			f.transports.Inherit(f.transportNode(arg, env), id)
@@ -165,11 +175,25 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 				second := nth(args, 1)
 				secondIsHandler := second != nil && (isFunction(second) || f.reference(second, env).handler != nil)
 				f.deferTransport(func() {
-					host := f.object(f.constantValue(firstArg)).values["host"]
-					if host == nil && second != nil && !secondIsHandler {
-						host = second
+					options := f.constantValue(firstArg)
+					fields := f.object(options)
+					host := fields.values["host"]
+					switch {
+					case host != nil:
+						f.transportHost(recv, host)
+					case kind(options) == "object" && !fields.complete:
+						f.transports.Options(recv).Bind(nil)
+					case kind(options) != "object" && second != nil && !secondIsHandler && kind(second) != "number":
+						f.transportHost(recv, second)
+					case f.nodeListeners[recv] || f.expressApps[recv]:
+						// Numeric port overloads and options with a port use the
+						// unspecified address. Paths and handles have no TCP bind.
+						if kind(options) == "object" && fields.values["port"] == nil || kind(options) == "string" {
+							f.transports.Options(recv).Bind(nil)
+						} else {
+							f.transports.Options(recv).Bind(new("::"))
+						}
 					}
-					f.transportHost(recv, host)
 				})
 			}
 		case "connect":
@@ -211,7 +235,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		}
 		if method == "get" || method == "header" {
 			if key := f.headerName(n, env, owner); key != "" {
-				f.headerGuard(n, owner, key)
+				f.headerGuard(n, owner, key, env)
 			}
 		}
 	}
@@ -265,7 +289,24 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, me
 	f.transports.Inherit(dest, app)
 	f.transports.Inherit(dest, f.transportMiddleware[global])
 	if key != global {
-		f.transports.Inherit(dest, f.transportMiddleware[key])
+		if f.expressApps[app] {
+			// Express matches literal mount paths at segment boundaries.
+			key.path = strings.TrimSuffix(key.path, "/")
+			for path := key.path; path != ""; {
+				f.remaining -= len(path) + 1
+				if f.remaining < 0 {
+					return
+				}
+				f.transports.Inherit(dest, f.transportMiddleware[transportRoute{app, path}])
+				slash := strings.LastIndexByte(path, '/')
+				if slash <= 0 {
+					break
+				}
+				path = path[:slash]
+			}
+		} else {
+			f.transports.Inherit(dest, f.transportMiddleware[key])
+		}
 	}
 	if method == "use" || method == "addHook" || method == "register" {
 		if f.transportMiddleware == nil {
@@ -334,13 +375,43 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope, owner *sitter.Node) 
 	return ""
 }
 
-func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string) {
-	compared := false
-	for p := n.Parent(); p != nil; p = p.Parent() {
+func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) {
+	auth := key != "origin" && key != "host"
+	compared, rejectsMissing, disjunction := false, false, false
+	child := n
+	for p := n.Parent(); p != nil; child, p = p, p.Parent() {
 		switch p.Kind() {
 		case "binary_expression":
 			switch f.text(p.ChildByFieldName("operator")) {
+			case "||":
+				if auth && !rejectsMissing {
+					return
+				}
+				disjunction = true
+				continue
 			case "===", "!==", "==", "!=":
+				op := f.text(p.ChildByFieldName("operator"))
+				rejectsMissing = op == "!==" || op == "!="
+				if auth {
+					other := p.ChildByFieldName("left")
+					if other.Id() == child.Id() {
+						other = p.ChildByFieldName("right")
+					}
+					if disjunction || other.EndByte()-other.StartByte() > 1024 ||
+						f.text(unwrapExpr(other)) == f.text(unwrapExpr(child)) {
+						return
+					}
+					switch kind(unwrapExpr(other)) {
+					case "null", "undefined", "false":
+						rejectsMissing = !rejectsMissing
+					case "true":
+						return
+					default:
+						if literal := f.literal(other); literal != nil && *literal == "" {
+							rejectsMissing = !rejectsMissing
+						}
+					}
+				}
 				compared = true
 				for _, operand := range []*sitter.Node{p.ChildByFieldName("left"), p.ChildByFieldName("right")} {
 					switch kind(operand) {
@@ -351,22 +422,34 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string) {
 						compared = false
 					}
 				}
+			default:
+				if auth {
+					return
+				}
 			}
 			continue
-		case "parenthesized_expression", "unary_expression":
+		case "parenthesized_expression":
+			continue
+		case "unary_expression":
+			if kind(p.ChildByFieldName("operator")) != "!" || (auth && disjunction) {
+				return
+			}
+			rejectsMissing = !rejectsMissing
 			continue
 		case "member_expression":
 			switch f.text(p.ChildByFieldName("property")) {
 			case "startsWith", "includes", "has":
-				continue
+				if !auth {
+					continue
+				}
 			}
 		case "call_expression":
-			if kind(p.ChildByFieldName("function")) == "member_expression" {
+			if !auth && kind(p.ChildByFieldName("function")) == "member_expression" {
 				continue
 			}
 		case "arguments":
 			call := p.Parent()
-			if kind(call) != "call_expression" {
+			if auth || kind(call) != "call_expression" {
 				return
 			}
 			fn := call.ChildByFieldName("function")
@@ -381,10 +464,86 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string) {
 			o := f.transports.Options(owner.Id())
 			if key == "origin" || key == "host" {
 				o.DNS = o.DNS || compared
-			} else {
+			} else if p.Kind() == "if_statement" && rejectsMissing &&
+				p.ChildByFieldName("condition").Id() == child.Id() &&
+				p.Parent() != nil && p.Parent().Id() == owner.ChildByFieldName("body").Id() &&
+				f.rejectsAuthentication(p.ChildByFieldName("consequence")) && f.authBeforeDispatch(p, owner, env) {
 				o.Auth = true
 			}
 		}
 		return
 	}
+}
+
+func (f *sourceFile) rejectsAuthentication(stmt *sitter.Node) bool {
+	if kind(stmt) == "statement_block" {
+		// Require a rejection as the first statement, before any downstream call.
+		stmt = first(stmt)
+	}
+	if kind(stmt) == "throw_statement" {
+		return true
+	}
+	if kind(stmt) != "return_statement" {
+		return false
+	}
+	call := unwrapExpr(first(stmt))
+	if kind(call) != "call_expression" {
+		return false
+	}
+	fn, args := call.ChildByFieldName("function"), call.ChildByFieldName("arguments")
+	var status *sitter.Node
+	switch f.text(fn.ChildByFieldName("property")) {
+	case "sendStatus", "status", "code":
+		status = first(args)
+	case "text", "json", "body":
+		status = nth(args, 1)
+	case "send", "end":
+		if recv := fn.ChildByFieldName("object"); kind(recv) == "call_expression" {
+			switch f.text(recv.ChildByFieldName("function").ChildByFieldName("property")) {
+			case "status", "code":
+				status = first(recv.ChildByFieldName("arguments"))
+			}
+		}
+	}
+	if kind(status) != "number" || status.EndByte()-status.StartByte() != 3 {
+		return false
+	}
+	code, err := strconv.Atoi(f.text(status))
+	return err == nil && (code == 401 || code == 403)
+}
+
+// The guard must precede side effects in the callback. Allow local reads such
+// as extracting a header into a const before testing it.
+func (f *sourceFile) authBeforeDispatch(guard, owner *sitter.Node, env *scope) bool {
+	for prev, steps := guard.PrevNamedSibling(), 0; prev != nil; prev, steps = prev.PrevNamedSibling(), steps+1 {
+		if steps == 8 {
+			return false
+		}
+		switch prev.Kind() {
+		case "comment":
+		case "lexical_declaration":
+			decl := first(prev)
+			if childCount(prev) != 1 || kind(decl.ChildByFieldName("name")) != "identifier" {
+				return false
+			}
+			value := unwrapExpr(decl.ChildByFieldName("value"))
+			switch kind(value) {
+			case "identifier", "string":
+			case "call_expression":
+				if f.headerName(value, env, owner) == "" {
+					return false
+				}
+			case "member_expression", "subscript_expression":
+				if kind(unwrapExpr(value.ChildByFieldName("object"))) != "identifier" &&
+					kind(unwrapExpr(value.ChildByFieldName("object"))) != "member_expression" {
+					return false
+				}
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

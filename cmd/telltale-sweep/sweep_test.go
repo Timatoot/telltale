@@ -478,3 +478,41 @@ func TestSweepSymlinkedHostParentAndOutDirRollback(t *testing.T) {
 		t.Fatalf("unexpected manifest rows: %+v", rows)
 	}
 }
+
+func TestSweepEmptyResourceURI(t *testing.T) {
+	root := t.TempDir()
+	targets := filepath.Join(root, "targets")
+	writeFile(t, filepath.Join(targets, "sample", "server.py"), `from mcp.server.fastmcp import FastMCP
+app = FastMCP()
+@app.resource("")
+def sample():
+    return "sample"
+`)
+	dest := filepath.Join(root, "summary.json")
+	reports := filepath.Join(root, "reports")
+	for _, publish := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		args := []string{targets, "--json", dest}
+		if publish {
+			args = append(args, "--out-dir", reports)
+		}
+		if exit := run(t.Context(), args, &stdout, &stderr, &fakeAnalyzer{}); exit != 0 {
+			t.Fatalf("publish %t exit %d: %s", publish, exit, &stderr)
+		}
+		rows := readRows(t, dest)
+		if len(rows) != 1 || rows[0].CoverageComplete || rows[0].Unresolved != 1 ||
+			rows[0].Resources != 1 || rows[0].Error != "" || rows[0].Gating != 0 {
+			t.Fatal(rows)
+		}
+		if publish {
+			var scan model.ScanReport
+			if err := json.Unmarshal(readFile(t, filepath.Join(reports, rows[0].ReportFile)), &scan); err != nil {
+				t.Fatal(err)
+			}
+			if scan.Summary.CoverageComplete || scan.Summary.AnalysisExitCode != 0 ||
+				len(scan.Resources) != 1 || len(scan.Coverage.UnresolvedRegistrations) != 1 {
+				t.Fatal(scan)
+			}
+		}
+	}
+}

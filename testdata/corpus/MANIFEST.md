@@ -51,7 +51,7 @@ The shortlist spans SDK `McpServer`, low-level `Server`, Zod, and split-file reg
 
 ## v3 Stage 1 / Slice 12 re-baseline
 
-The same ten pins, licenses, and source bytes were reviewed offline with Opengrep 2.0.0. No upstream code or tests were executed, and no services were contacted. The scan still covers 121 files and preserves every previously discovered tool ID. Inventory increases from 34 to **53 tools** (+19), with one explicitly unresolved resource and nine transport declarations (including stdio). Five repositories have complete static registration coverage. There is **one suspected medium transport finding and zero proven false positives**; all other repositories have zero findings after the Slice 12 fixed-authority SSRF correction.
+The same ten pins, licenses, and source bytes were reviewed offline with Opengrep 2.0.0. No upstream code or tests were executed, and no services were contacted. The scan still covers 121 files and preserves every previously discovered tool ID. Inventory increases from 34 to **53 tools** (+19), with one explicitly unresolved resource and nine transport declarations (including stdio). Five repositories have complete static registration coverage. There is **one suspected high transport finding and zero proven false positives**; all other repositories have zero findings after the Slice 12 fixed-authority SSRF correction.
 
 | Repository | Tools before → Stage 1 | Registration gaps before → Stage 1 | Reviewed uplift / remaining boundary |
 | --- | ---: | ---: | --- |
@@ -66,6 +66,6 @@ The same ten pins, licenses, and source bytes were reviewed offline with Opengre
 | `mcp-server-motherduck` | 5 → 5 | 0 → 0 | Inventory preserved; unresolved annotation/parameter metadata and helper limits remain visible. |
 | `mcp-youtube` | 1 → 1 | 0 → 0 | Inventory preserved; no findings. |
 
-The sole retained finding is `TRANSPORT-DNS-REBINDING` on Airtable's optional HTTP branch in `src/main.ts:36–61`: its `/mcp` handler constructs `StreamableHTTPServerTransport` with only `enableJsonResponse`, with no configured Host/Origin guard. The normal stdio branch is separate. The reviewed `true_positive` disposition describes missing static configuration; it does not assert dynamic exploit confirmation or default HTTP exposure.
+The sole retained finding is `TRANSPORT-UNAUTH-EXPOSED` on Airtable's optional HTTP branch in `src/main.ts:36–61`. Express registers `/mcp` without authentication and calls `app.listen(port, callback)`, which uses the unspecified bind address. The source's localhost log message is informational. The separate default stdio branch retains its existing transport ID. The Stage 1 repair replaces the earlier medium DNS-rebinding finding with a suspected high finding for the wildcard listener. [Node listener semantics](https://nodejs.org/docs/latest-v22.x/api/net.html#serverlistenport-host-backlog-callback)
 
 `expectations.json` now also pins resource IDs, transport IDs, and unresolved-description counts. `TestHeldOutCorpus` checks these alongside every existing language/file/tool/gap and one-to-one finding-review assertion. Unchanged Airtable/Qdrant gaps reflect the pinned patterns and the documented static bounds; this re-baseline does not extend extraction to imported metadata or runtime-generated wrappers.

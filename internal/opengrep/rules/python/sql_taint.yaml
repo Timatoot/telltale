@@ -19,12 +19,27 @@ rules:
           - focus-metavariable: $PARAM
         label: ARG
       - pattern-either:
-          - pattern: f"..."
-          - pattern: $LEFT % $RIGHT
-          - pattern: $TEMPLATE.format(...)
-          - pattern: $LEFT + $RIGHT
           - patterns:
-              - pattern: $LEFT += $RIGHT
+              - pattern-either:
+                  - pattern: $BASE % $RIGHT
+                  - pattern: $BASE.format(...)
+                  - pattern: $BASE + $RIGHT
+              - metavariable-regex:
+                  metavariable: $BASE
+                  regex: (?i)^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
+                  constant-propagation: true
+          - patterns:
+              - pattern: f"..."
+              - pattern: $TEXT
+              - metavariable-regex:
+                  metavariable: $TEXT
+                  regex: (?i)^[rf]{1,2}["']{1,3}\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
+          - patterns:
+              - pattern: $BASE += $RIGHT
+              - metavariable-regex:
+                  metavariable: $BASE
+                  regex: (?i)^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
+                  constant-propagation: true
               - focus-metavariable: $RIGHT
         requires: ARG
         label: QUERY

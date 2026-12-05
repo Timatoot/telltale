@@ -3,6 +3,7 @@ package rules
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -126,7 +127,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		res.Parameters = slices.Clone(res.Parameters)
 		res.InferredSinks = nil
 		if res.SourceLocation != nil {
-			res.InferredSinks = r.evalSinks(res.ResourceID, cmp.Or(res.Name, res.URITemplate), nil, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
+			res.InferredSinks = r.evalSinks(res.ResourceID, res.ResourceID, nil, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
 		}
 	}
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
@@ -140,7 +141,10 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 // Structural rules share the legacy contract ordinal. Each taint rule counts
 // distinct calls independently, within the file used in its fingerprint.
 func (r *Result) evalSinks(id, name string, tool *model.ToolFact, hits []opengrep.SinkMatch, verify bool) []model.Sink {
-	type group struct{ path, callee, taintID string }
+	type group struct {
+		path, callee, taintID string
+		propagated            bool
+	}
 	type counter struct {
 		last    model.Location
 		ordinal int
@@ -153,27 +157,47 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, hits []opengre
 			sinks = append(sinks, sink)
 		}
 		taintID := taintFindingIDs[m.RuleID]
-		key := group{m.Span.Path, m.NormalizedCallee, taintID}
+		propagated := len(m.CallChain) > 0 || m.InterfileAttributed
+		key := group{m.Span.Path, m.NormalizedCallee, taintID, propagated}
 		count := ordinals[key]
 		if count.ordinal == 0 || count.last != m.CallSpan {
 			count.ordinal++
 			count.last = m.CallSpan
 			ordinals[key] = count
 		}
+		// Direct findings keep their original positive ordinals. Helper
+		// findings have independent counters and use negative ordinals.
+		ordinal := count.ordinal
+		if propagated {
+			ordinal = -ordinal
+		}
 		first := len(r.Findings)
 		if taintID != "" {
-			r.evalTaint(taintID, id, name, tool, m, count.ordinal, verify)
+			r.evalTaint(taintID, id, name, tool, m, ordinal, verify)
 		} else if tool != nil {
-			r.evalContract(*tool, sink, count.ordinal, verify)
+			r.evalContract(*tool, sink, ordinal, verify)
 		}
-		if len(m.CallChain) > 0 && first < len(r.Findings) {
-			ev := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceCallChain, Detail: "call_chain", RedactedExcerpt: strings.Join(m.CallChain, " -> ")}
+		if propagated && first < len(r.Findings) {
+			chain, source := m.CallChain, model.SourceCallChain
+			if m.InterfileAttributed {
+				source = model.SourceOpengrep
+				chain = make([]string, 0, len(m.TaintTrace)+1)
+				for _, loc := range m.TaintTrace {
+					chain = append(chain, tracePosition(loc))
+				}
+				chain = append(chain, tracePosition(m.Span))
+			}
+			ev := model.EvidenceItem{Kind: model.EvidenceInferred, Source: source, Detail: "call_chain", RedactedExcerpt: strings.Join(chain, " -> ")}
 			for i := first; i < len(r.Findings); i++ {
 				r.Findings[i].Evidence = append(r.Findings[i].Evidence, ev)
 			}
 		}
 	}
 	return sinks
+}
+
+func tracePosition(loc model.Location) string {
+	return fmt.Sprintf("%s:%d:%d", loc.Path, loc.StartLine, loc.StartColumn)
 }
 
 var taintFindingIDs = map[string]string{

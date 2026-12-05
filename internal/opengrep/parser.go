@@ -21,12 +21,13 @@ type SinkMatch struct {
 	TaintTrace       []model.Location // Ordered source/through spans in the snapshot.
 
 	// Filled from the language CST after joining this span to an MCP handler.
-	ToolID           string
-	SurfaceID        string
-	CallChain        []string
-	HandlerSpan      model.Location
-	NormalizedCallee string
-	CallSpan         model.Location
+	ToolID              string
+	SurfaceID           string
+	CallChain           []string
+	InterfileAttributed bool // Attribution relied on the engine trace.
+	HandlerSpan         model.Location
+	NormalizedCallee    string
+	CallSpan            model.Location
 }
 
 func (m SinkMatch) Category() string {

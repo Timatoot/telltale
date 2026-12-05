@@ -98,3 +98,39 @@ export function attach(srv: any) {
 		}
 	}
 }
+
+func TestFastMCPResourceDescriptorConstants(t *testing.T) {
+	const base = `import {FastMCP} from 'fastmcp';
+const app = new FastMCP({});
+`
+	const descriptor = `{name:"sample", uri:"review://sample", load: () => "sample"}`
+	for _, tc := range []struct {
+		name, source string
+		unresolved   bool
+	}{
+		{"inline", "app.addResource(" + descriptor + ");", false},
+		{"constant", "const desc = " + descriptor + "; app.addResource(desc);", false},
+		{"alias", "const desc = " + descriptor + "; const alias = desc; app.addResource(alias);", false},
+		{"mutation", "const desc = " + descriptor + "; desc.load = replacement; app.addResource(desc);", true},
+		{"cycle", "const desc = desc; app.addResource(desc);", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := base + tc.source
+			r := scan(t, map[string]string{"app.ts": source})
+			if len(r.Resources) != 1 || len(r.ParseErrors) != 0 {
+				t.Fatal(r)
+			}
+			res := r.Resources[0]
+			if tc.unresolved {
+				if res.ResourceID != "res:ts:app.ts:?1" || len(r.UnresolvedRegistrations) != 1 {
+					t.Fatal(r)
+				}
+				return
+			}
+			if len(r.UnresolvedRegistrations) != 0 || res.Name != "sample" || res.URITemplate != "review://sample" ||
+				*res.SourceLocation != sourceSpan(t, "app.ts", source, "load:", `() => "sample"`) {
+				t.Fatal(r)
+			}
+		})
+	}
+}

@@ -245,6 +245,24 @@ s.tool("base",byBase);
 	if !slices.Equal(paths, []string{"pkg/src/tools/read.ts", "pkg/src/exact.js", "pkg/src/byBase/index.ts", "outer/tools/read.ts"}) {
 		t.Fatal(paths)
 	}
+	for _, tc := range []struct{ paths, want string }{
+		{`"@/*.js":["right/*"],"@/*":["wrong/*"]`, "right/lookup.ts"},
+		{`"@/*":["wrong/*"],"@/*.js":["right/*"]`, "wrong/lookup.ts"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			r := scan(t, map[string]string{
+				"tsconfig.json":   `{"compilerOptions":{"paths":{` + tc.paths + `}}}`,
+				"app.ts":          setup + `import {lookup} from "@/lookup.js"; s.tool("lookup",lookup);`,
+				"right/lookup.ts": "export function lookup(){}",
+				"wrong/lookup.ts": "export function lookup(){}",
+			})
+			clean(t, r)
+			if len(r.Tools) != 1 || r.Tools[0].SourceLocation.Path != tc.want {
+				t.Fatal(r.Tools)
+			}
+		})
+	}
+
 	for _, spec := range []string{"escape/tools/read", "capture/../../../outer/tools/read", "/outer/tools/read", "unknown-package"} {
 		files["pkg/app/main.ts"] = setup + fmt.Sprintf("import {run} from %q; s.tool('unknown',run);", spec)
 		r := scan(t, files)

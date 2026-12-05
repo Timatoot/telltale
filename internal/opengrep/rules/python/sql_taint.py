@@ -41,3 +41,14 @@ def augmented_query(cursor, value):
     query += value
     # ruleid: sql-query
     cursor.execute(query)
+
+
+class Dictionary:
+    def execute(self, text):
+        return text.upper()
+
+
+def dictionary_lookup(value):
+    dictionary = Dictionary()
+    # ok: sql-query
+    return dictionary.execute("term: " + value)

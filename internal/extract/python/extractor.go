@@ -291,10 +291,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "identifier":
 		if key := env.lookup(f.text(n)).header; key != "" {
-			f.headerGuard(n, state.body, key)
+			f.headerGuard(n, state.body, key, env)
 		}
 	case "subscript":
-		f.headerGuard(n, state.body, f.headerName(n, env))
+		f.headerGuard(n, state.body, f.headerName(n, env), env)
 	case "decorator":
 		if !f.decorator(n, env, state.loop) {
 			return "resource_limit"

@@ -31,7 +31,7 @@ func (f *sourceFile) recordResource(site, fn *sitter.Node, name, uri *string, im
 	if loop {
 		name, uri = nil, nil
 	}
-	if uri == nil {
+	if uri == nil || *uri == "" {
 		f.registrationGap(site, "unresolved_resource")
 	}
 	if fn != nil {

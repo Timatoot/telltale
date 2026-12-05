@@ -281,11 +281,11 @@ def read_file(p):
 		bySurface[m.SurfaceID] = m
 	}
 	trans := bySurface["py:server.py:transformed"]
-	if trans.TaintedParameter != "path" || trans.NormalizedCallee != "open" || trans.Span != sink || len(trans.CallChain) != 0 {
+	if trans.TaintedParameter != "path" || trans.NormalizedCallee != "open" || trans.Span != sink || !trans.InterfileAttributed {
 		t.Fatalf("transformed interfile match = %+v", trans)
 	}
 	direct := bySurface["py:server.py:direct"]
-	if direct.TaintedParameter != "path" || direct.NormalizedCallee != "open" || len(direct.CallChain) == 0 {
+	if direct.TaintedParameter != "path" || direct.NormalizedCallee != "open" || len(direct.CallChain) == 0 || direct.InterfileAttributed {
 		t.Fatalf("direct deduped match = %+v", direct)
 	}
 }

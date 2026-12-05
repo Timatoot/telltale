@@ -164,7 +164,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case method == "connect_sse" || method == "handle_request" || method == "handle_post_message":
 		f.transports.Inherit(receiver, body)
 	case method == "get":
-		f.headerGuard(n, body, f.headerName(n, env))
+		f.headerGuard(n, body, f.headerName(n, env), env)
 	}
 	if kind != "" {
 		f.transports.Declare(id, kind, *f.location(n))
@@ -319,13 +319,13 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 	return ""
 }
 
-func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string) {
+func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, env *scope) {
 	if body == 0 || key == "" {
 		return
 	}
-	compared := false
-	// Require a test, so reading a header for logging is not a protection.
-	p := n.Parent()
+	auth := key != "origin" && key != "host"
+	compared, rejectsMissing, disjunction := false, false, false
+	child, p := n, n.Parent()
 	for p != nil {
 		switch p.Kind() {
 		case "attribute":
@@ -336,7 +336,7 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string) {
 			if call == nil || call.Kind() != "call" {
 				return
 			}
-			p = call.Parent()
+			child, p = call, call.Parent()
 			continue
 		case "comparison_operator":
 			// A presence test alone does not validate the value of Host or Origin.
@@ -349,10 +349,46 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string) {
 					compared = false
 				}
 			}
-			p = p.Parent()
+			if auth {
+				op, left, right := p.ChildByFieldName("operators"), firstChild(p), nthChild(p, 1)
+				if disjunction || op == nil || left == nil || right == nil || nthChild(p, 2) != nil ||
+					p.EndByte()-p.StartByte() > 1024 || f.text(left) == f.text(right) {
+					return
+				}
+				other := left
+				if left.Id() == child.Id() {
+					other = right
+				}
+				switch op.Kind() {
+				case "not in":
+					rejectsMissing = left.Id() == child.Id()
+				case "!=", "is not", "==", "is":
+					absent := other.Kind() == "none" || other.Kind() == "false"
+					if value := f.literal(other); value != nil && *value == "" {
+						absent = true
+					}
+					rejectsMissing = absent != (op.Kind() == "!=" || op.Kind() == "is not")
+				default:
+					return
+				}
+			}
+			child, p = p, p.Parent()
 			continue
 		case "not_operator", "parenthesized_expression", "boolean_operator":
-			p = p.Parent()
+			if p.Kind() == "not_operator" {
+				if auth && disjunction {
+					return
+				}
+				rejectsMissing = !rejectsMissing
+			}
+			if p.Kind() == "boolean_operator" && auth {
+				op := p.ChildByFieldName("operator")
+				if op == nil || op.Kind() != "or" || !rejectsMissing {
+					return
+				}
+				disjunction = true
+			}
+			child, p = p, p.Parent()
 			continue
 		case "if_statement", "elif_clause":
 			opts := f.transports.Options(body)
@@ -360,9 +396,59 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string) {
 			case "origin", "host":
 				opts.DNS = opts.DNS || compared
 			case "authorization", "x-api-key", "api-key":
-				opts.Auth = true
+				if p.Kind() == "if_statement" && rejectsMissing &&
+					p.ChildByFieldName("condition").Id() == child.Id() &&
+					p.Parent() != nil && p.Parent().Id() == body &&
+					f.rejectsAuthentication(p.ChildByFieldName("consequence")) && f.authBeforeDispatch(p, env) {
+					opts.Auth = true
+				}
 			}
 		}
 		break
 	}
+}
+
+// An HTTP rejection must finish the branch before it can call downstream.
+func (f *sourceFile) rejectsAuthentication(block *sitter.Node) bool {
+	stmt := firstChild(block)
+	if stmt == nil {
+		return false
+	}
+	if stmt.Kind() == "raise_statement" {
+		return true
+	}
+	if stmt.Kind() != "return_statement" {
+		return false
+	}
+	response := firstChild(stmt)
+	if response == nil || response.Kind() != "call" {
+		return false
+	}
+	args := response.ChildByFieldName("arguments")
+	status := f.keyword(args, "status_code")
+	return status != nil && status.Kind() == "integer" && (f.text(status) == "401" || f.text(status) == "403")
+}
+
+func (f *sourceFile) authBeforeDispatch(guard *sitter.Node, env *scope) bool {
+	for prev, steps := guard.PrevNamedSibling(), 0; prev != nil; prev, steps = prev.PrevNamedSibling(), steps+1 {
+		if steps == 8 {
+			return false
+		}
+		switch prev.Kind() {
+		case "comment":
+		case "expression_statement":
+			assign := firstChild(prev)
+			if assign == nil || assign.Kind() != "assignment" || f.headerName(assign.ChildByFieldName("right"), env) == "" {
+				return false
+			}
+		case "if_statement":
+			if prev.ChildByFieldName("alternative") != nil ||
+				!f.rejectsAuthentication(prev.ChildByFieldName("consequence")) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

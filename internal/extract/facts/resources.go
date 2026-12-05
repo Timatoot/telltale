@@ -25,7 +25,10 @@ func (ids *ResourceIDs) New(lang, path string, name, uri *string, site *model.Lo
 	}
 	key := name
 	params := make(map[string]bool)
-	if uri != nil {
+	if (key != nil && *key == "") || (uri != nil && *uri == "") {
+		key = nil
+	}
+	if uri != nil && *uri != "" {
 		key = uri
 		r.URITemplate = *uri
 		rest := *uri

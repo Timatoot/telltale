@@ -154,6 +154,8 @@ type sourceFile struct {
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
 	transportMiddleware map[transportRoute]uintptr
+	nodeListeners       map[uintptr]bool
+	expressApps         map[uintptr]bool
 	transports          facts.TransportIndex
 	transportActions    []func()
 	resourceIDs         facts.ResourceIDs
@@ -482,7 +484,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
 		if b.header != "" && owner != nil {
-			f.headerGuard(n, owner, b.header)
+			f.headerGuard(n, owner, b.header, env)
 		}
 		if b.constant != nil {
 			// A callback can close over a later outer declaration. An eager
@@ -528,7 +530,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "member_expression", "subscript_expression":
 		if key := f.headerName(n, env, owner); key != "" {
-			f.headerGuard(n, owner, key)
+			f.headerGuard(n, owner, key, env)
 		}
 	case "new_expression":
 		f.transportCall(n, env, owner)
@@ -547,6 +549,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.zodCalls[n.Id()] = true
 			}
 			switch f.text(fn.ChildByFieldName("property")) {
+			case "assign":
+				if kind(obj) == "identifier" && f.text(obj) == "Object" {
+					if _, shadowed := env.lookup("Object"); !shadowed {
+						f.recordWrite(first(n.ChildByFieldName("arguments")))
+					}
+				}
 			case "push", "pop", "splice", "shift", "unshift", "sort", "reverse", "fill", "copyWithin":
 				f.recordWrite(obj)
 			}
