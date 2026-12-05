@@ -654,3 +654,36 @@ func TestStaticAndInstanceHandlers(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestConstructorIndirectServerAssignment(t *testing.T) {
+	const src = setup + `class LocalVar {
+  constructor() {
+    const srv = new MCP({});
+    this.server = srv;
+  }
+  setup() { this.server.tool("from_local", this.run.bind(this)); }
+  run() { return 1; }
+}
+class TypedFactory {
+  server: MCP;
+  constructor() {
+    this.server = createServer();
+    this.overwritten = makeHandler();
+  }
+  setup() {
+    this.server.tool("from_factory", this.run.bind(this));
+    this.server.tool("overwritten", this.overwritten.bind(this));
+  }
+  run() { return 2; }
+  overwritten() { return 3; }
+}`
+	r := extractSource(t, "app.ts", src)
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 3 || len(r.UnresolvedRegistrations) != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if r.Tools[0].Name != "from_local" || r.Tools[0].SourceLocation.StartLine != 10 ||
+		r.Tools[1].Name != "from_factory" || r.Tools[1].SourceLocation.StartLine != 22 ||
+		r.UnresolvedRegistrations[0].Reason != "unresolved_handler" {
+		t.Fatalf("%+v", r)
+	}
+}

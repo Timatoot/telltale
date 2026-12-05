@@ -46,19 +46,31 @@ func (f *sourceFile) recordResource(site, fn *sitter.Node, name, uri *string, im
 }
 
 func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool {
-	attr := call.ChildByFieldName("function")
-	if attr.Kind() != "attribute" || f.text(attr.ChildByFieldName("attribute")) != "add_resource" ||
-		env.lookup(f.text(attr.ChildByFieldName("object"))).qualified != serverInstance {
+	callee := call.ChildByFieldName("function")
+	args := call.ChildByFieldName("arguments")
+	var factoryRef *sitter.Node
+	factory := callee.Kind() == "call"
+	if factory {
+		factoryRef = firstChild(args)
+		args = callee.ChildByFieldName("arguments")
+		callee = callee.ChildByFieldName("function")
+	}
+	if callee.Kind() != "attribute" || env.lookup(f.text(callee.ChildByFieldName("object"))).qualified != serverInstance {
 		return true
 	}
-	args := call.ChildByFieldName("arguments")
+	method := f.text(callee.ChildByFieldName("attribute"))
+	if (factory && method != "resource") || (!factory && method != "add_resource") {
+		return true
+	}
 	first := firstChild(args)
-	if descriptor := f.keyword(args, "resource"); descriptor != nil {
-		first = descriptor
+	if !factory {
+		if descriptor := f.keyword(args, "resource"); descriptor != nil {
+			first = descriptor
+		}
 	}
 	// Support inline SDK resource objects and FunctionResource.from_function.
 	descriptor := false
-	if first != nil && first.Kind() == "call" {
+	if !factory && first != nil && first.Kind() == "call" {
 		ctor := env.resolve(f.text(first.ChildByFieldName("function")))
 		if strings.HasPrefix(ctor, "fastmcp.") || strings.HasPrefix(ctor, "mcp.") {
 			typ := strings.TrimSuffix(ctor, ".from_function")
@@ -72,19 +84,25 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 	}
 	name := f.metadataLiteral(f.keyword(args, "name"), env)
 	uri := f.resourceURI(f.keyword(args, "uri"), env)
-	ref := f.keyword(args, "fn")
-	if ref == nil {
-		ref = f.keyword(args, "handler")
+	ref := factoryRef
+	if !factory {
+		ref = f.keyword(args, "fn")
+		if ref == nil {
+			ref = f.keyword(args, "handler")
+		}
 	}
-	if first != nil && first.Kind() != "keyword_argument" {
-		if f.literal(first) != nil {
+	if first != nil && first.Kind() != "keyword_argument" && first.Kind() != "dictionary_splat" && first.Kind() != "list_splat" {
+		if firstURI := f.resourceURI(first, env); firstURI != nil {
 			if uri == nil {
-				uri = f.literal(first)
+				uri = firstURI
 			}
-			if ref == nil {
-				ref = args.NamedChild(1)
+			if !factory && ref == nil {
+				if second := nthChild(args, 1); second != nil &&
+					second.Kind() != "keyword_argument" && second.Kind() != "dictionary_splat" && second.Kind() != "list_splat" {
+					ref = second
+				}
 			}
-		} else if ref == nil {
+		} else if !factory && ref == nil {
 			ref = first
 		}
 	}
@@ -104,9 +122,8 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 
 func (f *sourceFile) resourceURI(n *sitter.Node, env *scope) *string {
 	if n != nil && n.Kind() == "call" && env.resolve(f.text(n.ChildByFieldName("function"))) == "pydantic.AnyUrl" {
-		args := n.ChildByFieldName("arguments")
-		if args.NamedChildCount() == 1 {
-			n = firstChild(args)
+		if arg := onlyChild(n.ChildByFieldName("arguments")); arg != nil {
+			n = arg
 		}
 	}
 	return f.metadataLiteral(n, env)
@@ -170,20 +187,20 @@ func (f *sourceFile) resourceBranch(clause, body *sitter.Node, h lowHandler, env
 		}
 	case "call":
 		attr := cond.ChildByFieldName("function")
-		args := cond.ChildByFieldName("arguments")
-		if attr.Kind() != "attribute" || f.text(attr.ChildByFieldName("attribute")) != "startswith" || args.NamedChildCount() != 1 {
+		arg := onlyChild(cond.ChildByFieldName("arguments"))
+		if attr.Kind() != "attribute" || f.text(attr.ChildByFieldName("attribute")) != "startswith" || arg == nil {
 			return
 		}
-		receiver, value, prefix = attr.ChildByFieldName("object"), firstChild(args), true
+		receiver, value, prefix = attr.ChildByFieldName("object"), arg, true
 	default:
 		return
 	}
 	if receiver.Kind() == "call" && f.text(receiver.ChildByFieldName("function")) == "str" && !env.hasName("str") {
-		args := receiver.ChildByFieldName("arguments")
-		if args.NamedChildCount() != 1 {
+		arg := onlyChild(receiver.ChildByFieldName("arguments"))
+		if arg == nil {
 			return
 		}
-		receiver = firstChild(args)
+		receiver = arg
 	}
 	if receiver == nil || receiver.Kind() != "identifier" || env.lookup(f.text(receiver)).dispatch != h.server {
 		return

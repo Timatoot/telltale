@@ -147,3 +147,75 @@ api.listen(3000,"localhost");
 		})
 	}
 }
+
+func TestTransportCommentsConstantsAndImportedAuth(t *testing.T) {
+	t.Run("inline comments and 3-arg writeHead", func(t *testing.T) {
+		r := scan(t, map[string]string{"server.ts": `
+import express from "express";
+import { StreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.post("/mcp", (req, res) => {
+  res.writeHead(200, "OK", { "Access-Control-Allow-Origin": "*" });
+  return new Http({ allowedHosts: [/* TODO */] }).handleRequest(req, res);
+});
+app.listen(3000, /* wildcard */ "0.0.0.0");
+`})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if tr.BindHost == nil || *tr.BindHost != "0.0.0.0" || tr.DNSRebindingProtected || !tr.WildcardCORS {
+			t.Fatalf("%+v", tr)
+		}
+	})
+
+	t.Run("const transport options and mutated invalidation", func(t *testing.T) {
+		r := scan(t, map[string]string{"server.ts": `
+import express from "express";
+import cors from "cors";
+import { StreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const HOST = "0.0.0.0";
+const CORS_OPTS = { origin: "*" };
+const SAFE_OPTS = { enableDnsRebindingProtection: true };
+const MUT_OPTS = { enableDnsRebindingProtection: true };
+MUT_OPTS.enableDnsRebindingProtection = false;
+const app = express();
+app.use(cors(CORS_OPTS));
+app.post("/safe", (req, res) => new Http(SAFE_OPTS).handleRequest(req, res));
+app.post("/mut", (req, res) => new Http(MUT_OPTS).handleRequest(req, res));
+app.listen(3000, HOST);
+`})
+		if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		safe, mut := r.Transports[0], r.Transports[1]
+		if safe.BindHost == nil || *safe.BindHost != "0.0.0.0" || !safe.DNSRebindingProtected || !safe.WildcardCORS {
+			t.Fatalf("safe = %+v", safe)
+		}
+		if mut.BindHost == nil || *mut.BindHost != "0.0.0.0" || mut.DNSRebindingProtected || !mut.WildcardCORS {
+			t.Fatalf("mut = %+v", mut)
+		}
+	})
+
+	t.Run("FastMCP imported authenticate", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"auth.ts": `export function checkAuth(req: any) { return true; }`,
+			"server.ts": `
+import { FastMCP } from "fastmcp";
+import { checkAuth } from "./auth.js";
+const server = new FastMCP({ authenticate: checkAuth });
+server.start({ transportType: "httpStream", httpStream: { host: "0.0.0.0" } });
+`,
+		})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if tr.BindHost == nil || *tr.BindHost != "0.0.0.0" || !tr.AuthDetected {
+			t.Fatalf("%+v", tr)
+		}
+		if hits := rules.EvaluateTransports(r.Transports, false); len(hits) != 0 {
+			t.Fatalf("unexpected findings: %+v", hits)
+		}
+	})
+}

@@ -1,6 +1,7 @@
 package python
 
 import (
+	"iter"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -106,7 +107,12 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		f.transportHost(f.transportNode(app, env), args, env)
 	case name == "mcp.server.transport_security.TransportSecuritySettings":
 		enabled := f.keyword(args, "enable_dns_rebinding_protection")
-		if enabled != nil && enabled.Kind() == "true" {
+		if enabled != nil && enabled.Kind() == "false" {
+			break
+		}
+		if (enabled != nil && enabled.Kind() == "true") ||
+			f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) ||
+			f.nonWildcardHostList(f.keyword(args, "allowed_origins"), env) {
 			f.transports.Options(id).DNS = true
 		}
 	case name == "fastapi.security.HTTPBearer" || name == "fastapi.security.APIKeyHeader":
@@ -119,19 +125,22 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		f.transports.Inherit(id, f.transportNode(first, env))
 	case name == "starlette.middleware.cors.CORSMiddleware" || name == "fastapi.middleware.cors.CORSMiddleware" ||
 		name == "starlette.middleware.trustedhost.TrustedHostMiddleware" || name == "fastapi.middleware.trustedhost.TrustedHostMiddleware":
-		f.transportMiddleware(id, name, args)
+		f.transportMiddleware(id, name, args, env)
 		if app := f.keyword(args, "app"); app != nil {
 			first = app
 		}
 		f.transports.Inherit(f.transportNode(first, env), id)
 	case name == "starlette.middleware.Middleware":
-		f.transportMiddleware(id, env.resolve(f.text(first)), args)
+		f.transportMiddleware(id, env.resolve(f.text(first)), args, env)
 		f.transports.Middleware(id, f.transportNode(first, env))
 	case method == "add_middleware" && receiver != 0:
-		f.transportMiddleware(receiver, env.resolve(f.text(first)), args)
+		f.transportMiddleware(receiver, env.resolve(f.text(first)), args, env)
 		f.transports.Middleware(receiver, f.transportNode(first, env))
 	case name == "starlette.routing.Route" || name == "starlette.routing.Mount":
-		target := args.NamedChild(1)
+		target := nthChild(args, 1)
+		if target != nil && target.Kind() == "keyword_argument" {
+			target = nil
+		}
 		for _, key := range []string{"endpoint", "app"} {
 			if v := f.keyword(args, key); v != nil {
 				target = v
@@ -144,7 +153,10 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		}
 		f.appMiddleware(id, args, env)
 	case method == "mount" && receiver != 0:
-		target := args.NamedChild(1)
+		target := nthChild(args, 1)
+		if target != nil && target.Kind() == "keyword_argument" {
+			target = nil
+		}
 		if app := f.keyword(args, "app"); app != nil {
 			target = app
 		}
@@ -191,34 +203,81 @@ func (f *sourceFile) appMiddleware(id uintptr, args *sitter.Node, env *scope) {
 }
 
 func (f *sourceFile) transportDependencies(fn *sitter.Node, env *scope) {
+	body := fn.ChildByFieldName("body").Id()
+	checkDep := func(expr *sitter.Node) {
+		if expr == nil || expr.Kind() != "call" {
+			return
+		}
+		name := env.resolve(f.text(expr.ChildByFieldName("function")))
+		if name == "fastapi.Depends" || name == "fastapi.Security" {
+			f.transports.Inherit(body, expr.Id())
+		}
+	}
 	for param := range children(fn.ChildByFieldName("parameters")) {
-		value := param.ChildByFieldName("value")
-		if value != nil && value.Kind() == "call" {
-			name := env.resolve(f.text(value.ChildByFieldName("function")))
-			if name == "fastapi.Depends" || name == "fastapi.Security" {
-				f.transports.Inherit(fn.ChildByFieldName("body").Id(), value.Id())
+		checkDep(param.ChildByFieldName("value"))
+		generic := firstChild(param.ChildByFieldName("type"))
+		if generic == nil {
+			continue
+		}
+		var head *sitter.Node
+		var items iter.Seq[*sitter.Node]
+		switch generic.Kind() {
+		case "generic_type":
+			head = firstChild(generic)
+			items = children(nthChild(generic, 1))
+		case "subscript":
+			head = generic.ChildByFieldName("value")
+			items = children(generic)
+		default:
+			continue
+		}
+		sym := env.resolve(f.text(head))
+		if sym != "typing.Annotated" && sym != "typing_extensions.Annotated" {
+			continue
+		}
+		firstArg := true
+		for item := range items {
+			if head != nil && item.StartByte() == head.StartByte() {
+				continue
 			}
+			if firstArg {
+				firstArg = false
+				continue
+			}
+			expr := item
+			if expr.Kind() == "type" {
+				expr = firstChild(expr)
+			}
+			checkDep(expr)
 		}
 	}
 }
 
-func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.Node) {
+func (f *sourceFile) nonWildcardHostList(hosts *sitter.Node, env *scope) bool {
+	if hosts == nil || (hosts.Kind() != "list" && hosts.Kind() != "tuple") {
+		return false
+	}
+	count := 0
+	for h := range children(hosts) {
+		count++
+		s := f.metadataLiteral(h, env)
+		if s == nil || *s == "*" {
+			return false
+		}
+	}
+	return count > 0
+}
+
+func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.Node, env *scope) {
 	switch name {
 	case "fastapi.middleware.cors.CORSMiddleware", "starlette.middleware.cors.CORSMiddleware":
 		for origin := range children(f.keyword(args, "allow_origins")) {
-			if s := f.literal(origin); s != nil && *s == "*" {
+			if s := f.metadataLiteral(origin, env); s != nil && *s == "*" {
 				f.transports.Options(id).CORS = true
 			}
 		}
 	case "starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
-		hosts := f.keyword(args, "allowed_hosts")
-		if hosts != nil && hosts.Kind() == "list" && hosts.NamedChildCount() > 0 {
-			for h := range children(hosts) {
-				s := f.literal(h)
-				if s == nil || *s == "*" {
-					return
-				}
-			}
+		if f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) {
 			f.transports.Options(id).DNS = true
 		}
 	case "starlette.middleware.authentication.AuthenticationMiddleware":

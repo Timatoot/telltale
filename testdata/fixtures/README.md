@@ -18,6 +18,7 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `js_compiled_only` | A strict default scan includes `dist/server.js` and discovers one tool. |
 | `opengrep` | The real-engine acceptance test checks sink spans and coverage despite target-authored ignore settings. |
 | `rules` | Handler source shared by the hermetic rule-engine tests. |
+| `v3_transport_vuln` / `v3_transport_benign` | Static HTTP/SSE transport fixtures (`server.py` and `src/index.ts`): positive fixture emits `TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-DNS-REBINDING`, and `TRANSPORT-WILDCARD-CORS`; benign fixture passes with auth, Host/Origin protection, and non-wildcard CORS. |
 
 Rule-specific positive and negative line annotations live beside their [Opengrep rules](../../internal/opengrep/rules/). The ten offline, pinned repositories have a separate [corpus manifest](../corpus/MANIFEST.md).
 

@@ -114,3 +114,37 @@ const changed = {old:z.string()}; changed.newKey=z.boolean();
 		})
 	}
 }
+
+func TestConstantToolNamesAndListingItems(t *testing.T) {
+	const src = setup + `import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { FastMCP } from 'fastmcp';
+import * as types from '@modelcontextprotocol/sdk/types.js';
+const NAME = "const_name";
+const CFG = { description: "Config desc", inputSchema: { x: z.string() } };
+const TOOL_OBJ = { name: NAME, description: "Listed desc", inputSchema: {} };
+const LIST_RESP = { tools: [TOOL_OBJ] };
+s.registerTool(NAME, CFG, () => 1);
+s.tool(NAME, "Overload desc", () => 2);
+const fast = new FastMCP({});
+const FAST_DEF = { name: NAME, description: "Fast desc", execute: () => 3 };
+fast.addTool(FAST_DEF);
+const low = new Server({});
+low.setRequestHandler(types.ListToolsRequestSchema, () => LIST_RESP);
+low.setRequestHandler(types.CallToolRequestSchema, req => {
+  if (req.params.name === "const_name") return 4;
+});`
+	r := extractSource(t, "app.ts", src)
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 4 {
+		t.Fatalf("%+v", r)
+	}
+	for i, tool := range r.Tools {
+		if tool.Name != "const_name" {
+			t.Fatalf("tool[%d] = %+v", i, tool)
+		}
+	}
+	equalPtr(t, r.Tools[0].DeclaredDescription, "Config desc")
+	equalPtr(t, r.Tools[3].DeclaredDescription, "Listed desc")
+	if len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "x" {
+		t.Fatalf("tool[0] params = %+v", r.Tools[0].Parameters)
+	}
+}

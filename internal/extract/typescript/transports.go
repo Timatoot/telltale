@@ -21,15 +21,20 @@ func (f *sourceFile) transportNode(expr *sitter.Node, env *scope) uintptr {
 	return 0
 }
 
+func (f *sourceFile) deferTransport(fn func()) {
+	f.remaining -= 32
+	f.transportActions = append(f.transportActions, fn)
+}
+
 func (f *sourceFile) transportHost(id uintptr, n *sitter.Node) {
 	if id == 0 || n == nil {
 		return
 	}
-	f.transports.Options(id).Bind(f.literal(n))
+	f.transports.Options(id).Bind(f.literal(f.constantValue(n)))
 }
 
 func (f *sourceFile) dnsOptions(id uintptr, options fields) {
-	enabled := options.values["enableDnsRebindingProtection"]
+	enabled := f.constantValue(options.values["enableDnsRebindingProtection"])
 	if kind(enabled) == "false" {
 		return
 	}
@@ -38,19 +43,21 @@ func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 		return
 	}
 	for _, key := range []string{"allowedHosts", "allowedOrigins"} {
-		list := options.values[key]
-		if kind(list) != "array" || list.NamedChildCount() == 0 {
+		list := f.constantValue(options.values[key])
+		if kind(list) != "array" {
 			continue
 		}
+		count := 0
 		valid := true
 		for entry := range children(list) {
-			v := f.literal(entry)
+			count++
+			v := f.literal(f.constantValue(entry))
 			if v == nil || *v == "*" {
 				valid = false
 				break
 			}
 		}
-		if valid {
+		if count > 0 && valid {
 			f.transports.Options(id).DNS = true
 			return
 		}
@@ -81,7 +88,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		kindName = "sse"
 	case "@modelcontextprotocol/sdk/server/streamableHttp.StreamableHTTPServerTransport":
 		kindName = "streamable_http"
-		f.dnsOptions(id, f.object(firstArg))
+		f.deferTransport(func() {
+			f.dnsOptions(id, f.object(f.constantValue(firstArg)))
+		})
 	case "node:http.createServer", "node:https.createServer":
 		// The listener belongs to the callback or Express app passed to createServer.
 		for arg := range children(args) {
@@ -91,18 +100,25 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		options := f.object(firstArg)
 		fetch := options.values["fetch"]
 		if kind(fetch) == "member_expression" && f.text(fetch.ChildByFieldName("property")) == "fetch" {
-			f.transportHost(f.transportNode(fetch.ChildByFieldName("object"), env), options.values["hostname"])
+			target := f.transportNode(fetch.ChildByFieldName("object"), env)
+			hostNode := options.values["hostname"]
+			f.deferTransport(func() {
+				f.transportHost(target, hostNode)
+			})
 		}
 	case "cors", "hono/cors.cors":
-		if origin := f.literal(f.object(firstArg).values["origin"]); origin != nil && *origin == "*" {
-			f.transports.Options(id).CORS = true
-		}
+		f.deferTransport(func() {
+			if origin := f.literal(f.constantValue(f.object(f.constantValue(firstArg)).values["origin"])); origin != nil && *origin == "*" {
+				f.transports.Options(id).CORS = true
+			}
+		})
 	case "hono/bearer-auth.bearerAuth":
 		f.transports.Options(id).Auth = true
 	}
 	if ref.role == fastConstructor {
 		auth := f.object(firstArg).values["authenticate"]
-		if isFunction(auth) || f.reference(auth, env).handler != nil {
+		authRef := f.reference(auth, env)
+		if isFunction(auth) || authRef.handler != nil || authRef.ref.file != "" {
 			f.transports.Options(id).Auth = true
 		}
 	}
@@ -115,39 +131,46 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 			if f.reference(obj, env).role != fastServer {
 				break
 			}
-			config := f.object(firstArg)
-			mode := f.literal(config.values["transportType"])
-			if mode == nil {
-				break
-			}
-			switch *mode {
-			case "stdio":
-				kindName = "stdio"
-			case "sse":
-				kindName = "sse"
-			case "httpStream":
-				kindName = "streamable_http"
-			default:
-				return
-			}
-			http := f.object(config.values[*mode])
-			host := http.values["host"]
-			if host == nil {
-				host = config.values["host"]
-			}
-			f.transportHost(id, host)
-			f.dnsOptions(id, http)
-			f.transports.Inherit(id, recv)
+			loc := *f.location(n)
+			f.deferTransport(func() {
+				config := f.object(f.constantValue(firstArg))
+				mode := f.literal(f.constantValue(config.values["transportType"]))
+				if mode == nil {
+					return
+				}
+				var fastKind string
+				switch *mode {
+				case "stdio":
+					fastKind = "stdio"
+				case "sse":
+					fastKind = "sse"
+				case "httpStream":
+					fastKind = "streamable_http"
+				default:
+					return
+				}
+				http := f.object(f.constantValue(config.values[*mode]))
+				host := http.values["host"]
+				if host == nil {
+					host = config.values["host"]
+				}
+				f.transportHost(id, host)
+				f.dnsOptions(id, http)
+				f.transports.Inherit(id, recv)
+				f.transports.Declare(id, fastKind, loc)
+				f.transports.Inherit(id, body)
+			})
 		case "listen":
 			if recv != 0 {
-				host := f.object(firstArg).values["host"]
-				if host == nil && args.NamedChildCount() >= 2 {
-					arg := args.NamedChild(1)
-					if !isFunction(arg) && f.reference(arg, env).handler == nil {
-						host = arg
+				second := nth(args, 1)
+				secondIsHandler := second != nil && (isFunction(second) || f.reference(second, env).handler != nil)
+				f.deferTransport(func() {
+					host := f.object(f.constantValue(firstArg)).values["host"]
+					if host == nil && second != nil && !secondIsHandler {
+						host = second
 					}
-				}
-				f.transportHost(recv, host)
+					f.transportHost(recv, host)
+				})
 			}
 		case "connect":
 			f.transports.Inherit(f.transportNode(firstArg, env), body)
@@ -159,23 +182,31 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 			}
 		case "writeHead", "header", "set", "setHeader", "headers":
 			if body != 0 {
-				headerMap := firstArg
-				if method == "writeHead" {
-					headerMap = args.NamedChild(1)
-				}
-				for key, value := range f.object(headerMap).values {
-					if strings.EqualFold(key, "Access-Control-Allow-Origin") {
-						if origin := f.literal(value); origin != nil && *origin == "*" {
+				second := nth(args, 1)
+				third := nth(args, 2)
+				argc := childCount(args)
+				f.deferTransport(func() {
+					headerMap := firstArg
+					if method == "writeHead" {
+						headerMap = second
+						if kind(f.constantValue(headerMap)) != "object" && third != nil {
+							headerMap = third
+						}
+					}
+					for key, value := range f.object(f.constantValue(headerMap)).values {
+						if strings.EqualFold(key, "Access-Control-Allow-Origin") {
+							if origin := f.literal(f.constantValue(value)); origin != nil && *origin == "*" {
+								f.transports.Options(body).CORS = true
+							}
+						}
+					}
+					if argc == 2 {
+						key, value := f.literal(f.constantValue(firstArg)), f.literal(f.constantValue(second))
+						if key != nil && strings.EqualFold(*key, "Access-Control-Allow-Origin") && value != nil && *value == "*" {
 							f.transports.Options(body).CORS = true
 						}
 					}
-				}
-			}
-			if body != 0 && args.NamedChildCount() == 2 {
-				key, value := f.literal(firstArg), f.literal(args.NamedChild(1))
-				if key != nil && strings.EqualFold(*key, "Access-Control-Allow-Origin") && value != nil && *value == "*" {
-					f.transports.Options(body).CORS = true
-				}
+				})
 			}
 		}
 		if method == "get" || method == "header" {
@@ -185,8 +216,11 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		}
 	}
 	if kindName != "" {
-		f.transports.Declare(id, kindName, *f.location(n))
-		f.transports.Inherit(id, body)
+		loc := *f.location(n)
+		f.deferTransport(func() {
+			f.transports.Declare(id, kindName, loc)
+			f.transports.Inherit(id, body)
+		})
 	}
 }
 
@@ -205,10 +239,12 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, me
 	global := key
 	switch method {
 	case "register":
-		if f.reference(firstArg, env).qualified == "@fastify/cors" && args.NamedChildCount() >= 2 {
-			if s := f.literal(f.object(args.NamedChild(1)).values["origin"]); s != nil && *s == "*" {
-				f.transports.Options(dest).CORS = true
-			}
+		if opts := nth(args, 1); f.reference(firstArg, env).qualified == "@fastify/cors" && opts != nil {
+			f.deferTransport(func() {
+				if s := f.literal(f.constantValue(f.object(f.constantValue(opts)).values["origin"])); s != nil && *s == "*" {
+					f.transports.Options(dest).CORS = true
+				}
+			})
 		} else {
 			return
 		}

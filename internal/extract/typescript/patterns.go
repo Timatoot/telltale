@@ -50,7 +50,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	}
 	switch {
 	case !official && !fast && !low:
-		if reg.request != listSchema {
+		if reg.request != listSchema && !resourceRequest(reg.request) {
 			return
 		}
 		reg.gap = "unresolved_listing"
@@ -91,7 +91,7 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			return
 		}
 		if reg.gap == "spread_arguments" && (reg.method == "tool" || reg.method == "registerTool") {
-			if name := f.literal(first(args)); name != nil {
+			if name := f.literal(f.constantValue(first(args))); name != nil {
 				t := f.newTool(call, name)
 				t.ParametersIncomplete = true
 				f.annotations(&t, nil, true)
@@ -108,8 +108,8 @@ func (f *sourceFile) extractRegistration(reg registration) {
 	case "tool", "registerTool":
 		f.register(call, reg.method, reg.handler)
 	case "addTool":
-		obj := f.object(first(args))
-		t := f.newTool(call, f.literal(obj.values["name"]))
+		obj := f.object(f.constantValue(first(args)))
+		t := f.newTool(call, f.literal(f.constantValue(obj.values["name"])))
 		f.readConfig(&t, obj, "parameters", false)
 		f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
 		f.result.Tools = append(f.result.Tools, t)
@@ -218,23 +218,23 @@ func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr, role rol
 		f.resourceListing(expr, call, instance, role)
 		return
 	}
-	array := f.constantValue(f.object(expr).values["tools"])
+	array := f.constantValue(f.object(f.constantValue(expr)).values["tools"])
 	if kind(array) != "array" {
 		f.siteGap(call, "unresolved_listing")
 		return
 	}
-	for item := range children(array) {
+	for orig := range children(array) {
 		if f.remaining < 0 {
 			return
 		}
-		item = unwrapExpr(item)
+		item := f.constantValue(orig)
 		if kind(item) != "object" {
-			f.siteGap(item, "unresolved_listing")
+			f.siteGap(orig, "unresolved_listing")
 			continue
 		}
 		obj := f.object(item)
-		name := f.literal(obj.values["name"])
-		t := f.newTool(item, name)
+		name := f.literal(f.constantValue(obj.values["name"]))
+		t := f.newTool(orig, name)
 		f.readConfig(&t, obj, "inputSchema", true)
 		if name != nil {
 			f.listings[len(f.result.Tools)] = dispatchKey{instance, t.Name}

@@ -149,6 +149,7 @@ type sourceFile struct {
 	// with its own lexical bindings, even when registered by name elsewhere.
 	transportMiddleware map[transportRoute]uintptr
 	transports          facts.TransportIndex
+	transportActions    []func()
 	resourceIDs         facts.ResourceIDs
 	resourceTemplates   map[uintptr]bool
 	resourceLists       map[uintptr]bool
@@ -210,15 +211,27 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
-	f.result.Transports = f.transports.Finish(ctx, f.lang, &f.remaining)
-	if f.remaining < 0 {
-		return "resource_limit"
-	}
 	for _, write := range f.writes {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
 		f.invalidateConstant(write)
+	}
+	for _, apply := range f.transportActions {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		apply()
+		if f.remaining < 0 {
+			return "resource_limit"
+		}
+	}
+	f.result.Transports = f.transports.Finish(ctx, f.lang, &f.remaining)
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	if f.remaining < 0 {
+		return "resource_limit"
 	}
 	for _, reg := range f.registrations {
 		if ctx.Err() != nil {
@@ -263,6 +276,25 @@ func first(n *sitter.Node) *sitter.Node {
 		return child
 	}
 	return nil
+}
+
+func nth(n *sitter.Node, index int) *sitter.Node {
+	i := 0
+	for child := range children(n) {
+		if i == index {
+			return child
+		}
+		i++
+	}
+	return nil
+}
+
+func childCount(n *sitter.Node) int {
+	count := 0
+	for range children(n) {
+		count++
+	}
+	return count
 }
 
 func onlyArgument(args *sitter.Node) *sitter.Node {
@@ -702,6 +734,7 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 			receiver.setField(f.text(name), binding{handler: m})
 		}
 	}
+	typedFields := make(map[string]bool)
 	for m := range children(body) {
 		if m.Kind() != "public_field_definition" && m.Kind() != "field_definition" {
 			continue
@@ -721,6 +754,9 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 		b := f.value(initializer, receiver)
 		if initializer == nil {
 			b = serverRoleBinding(f.typeAnnotationRole(m.ChildByFieldName("type"), env), m.Id())
+			if receiver == env && b.role != unknown {
+				typedFields[f.text(name)] = true
+			}
 		}
 		receiver.setField(f.text(name), b)
 	}
@@ -737,6 +773,13 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 		}
 	}
 	for stmt := range children(constructor.ChildByFieldName("body")) {
+		if stmt.Kind() == "lexical_declaration" || stmt.Kind() == "variable_declaration" {
+			for decl := range children(stmt) {
+				value, name := decl.ChildByFieldName("value"), decl.ChildByFieldName("name")
+				f.bindPattern(params, name, f.value(value, params), 0)
+			}
+			continue
+		}
 		if stmt.Kind() != "expression_statement" {
 			continue
 		}
@@ -746,11 +789,15 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 		}
 		left := unwrapExpr(assign.ChildByFieldName("left"))
 		if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
+			prop := f.text(left.ChildByFieldName("property"))
 			var b binding
 			if assign.Kind() == "assignment_expression" {
 				b = f.value(assign.ChildByFieldName("right"), params)
 			}
-			env.setField(f.text(left.ChildByFieldName("property")), b)
+			if b.role == unknown && b.handler == nil && typedFields[prop] {
+				continue
+			}
+			env.setField(prop, b)
 		}
 	}
 }
@@ -977,7 +1024,7 @@ func (f *sourceFile) recordWrite(n *sitter.Node) {
 }
 
 func (f *sourceFile) invalidateConstant(n *sitter.Node) {
-	for i := 0; i < maxConstDepth; i++ {
+	for i := 0; i < maxConstDepth && n != nil; i++ {
 		value := f.constRefs[n.Id()]
 		if value == nil || f.mutated[value.Id()] {
 			break
@@ -1013,7 +1060,7 @@ func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
 	}
 	var name *string
 	if len(args) > 0 {
-		name = f.literal(args[0])
+		name = f.literal(f.constantValue(args[0]))
 	}
 	tool := f.newTool(n, name)
 	if len(args) < 2 || len(args) > 5 {
@@ -1024,7 +1071,7 @@ func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
 		case method == "tool":
 			f.overload(&tool, args[1:len(args)-1])
 		case len(args) == 3:
-			f.readConfig(&tool, f.object(args[1]), "inputSchema", false)
+			f.readConfig(&tool, f.object(f.constantValue(args[1])), "inputSchema", false)
 		default:
 			f.ambiguous(&tool, true)
 		}

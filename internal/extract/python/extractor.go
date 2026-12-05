@@ -515,6 +515,28 @@ func firstChild(n *sitter.Node) *sitter.Node {
 	return nil
 }
 
+func nthChild(n *sitter.Node, index int) *sitter.Node {
+	i := 0
+	for child := range children(n) {
+		if i == index {
+			return child
+		}
+		i++
+	}
+	return nil
+}
+
+func onlyChild(n *sitter.Node) *sitter.Node {
+	var only *sitter.Node
+	for child := range children(n) {
+		if only != nil {
+			return nil
+		}
+		only = child
+	}
+	return only
+}
+
 func (f *sourceFile) text(n *sitter.Node) string {
 	if n == nil {
 		return ""

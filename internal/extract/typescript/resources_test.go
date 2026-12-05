@@ -81,3 +81,20 @@ other.setRequestHandler(S.ListResourcesRequestSchema, () => getResources())
 		}
 	}
 }
+
+func TestUntypedReceiverResourceRequestsRecordGaps(t *testing.T) {
+	r := scan(t, map[string]string{"server.ts": `import * as S from '@modelcontextprotocol/sdk/types.js'
+export function attach(srv: any) {
+  srv.setRequestHandler(S.ListResourcesRequestSchema, () => ({ resources: [{ uri: "doc://a", name: "a" }] }));
+  srv.setRequestHandler(S.ListResourceTemplatesRequestSchema, () => ({ resourceTemplates: [] }));
+  srv.setRequestHandler(S.ReadResourceRequestSchema, (req: any) => req.params.uri);
+}`})
+	if len(r.ParseErrors) != 0 || len(r.Resources) != 3 || len(r.UnresolvedRegistrations) != 3 {
+		t.Fatalf("%+v", r)
+	}
+	for _, gap := range r.UnresolvedRegistrations {
+		if gap.Reason != "unresolved_resource" {
+			t.Fatal(gap)
+		}
+	}
+}

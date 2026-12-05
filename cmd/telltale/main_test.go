@@ -946,3 +946,107 @@ func TestStaticPerFileParseErrorAndEngineSkip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTransportAuditCLI(t *testing.T) {
+	t.Run("vulnerable fixture gates and renders all formats", func(t *testing.T) {
+		out := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		code := runAudit([]string{
+			"audit", "../../testdata/fixtures/v3_transport_vuln", "--no-color",
+			"--json", filepath.Join(out, "r.json"),
+			"--sarif", filepath.Join(out, "r.sarif"),
+			"--html", filepath.Join(out, "r.html"),
+		}, &stdout, &stderr, fixtureAnalyzer{}, fixtureRuntime{})
+		if code != 1 || stderr.Len() != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, &stderr)
+		}
+		root, err := os.OpenRoot(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		rawJSON, err := root.ReadFile("r.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scan model.ScanReport
+		if err := json.Unmarshal(rawJSON, &scan); err != nil {
+			t.Fatal(err)
+		}
+		if scan.Coverage.TransportsDiscovered != 2 || len(scan.Transports) != 2 || scan.Summary.GatingCount != 1 || !scan.Summary.CoverageComplete {
+			t.Fatalf("unexpected report: %s", rawJSON)
+		}
+		var ids []string
+		for _, f := range scan.Findings {
+			ids = append(ids, f.ID)
+		}
+		wantIDs := []string{"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-WILDCARD-CORS", "TRANSPORT-WILDCARD-CORS"}
+		if !slices.Equal(ids, wantIDs) {
+			t.Fatalf("findings = %v, want %v", ids, wantIDs)
+		}
+		if !strings.Contains(stdout.String(), "Transports discovered: 2") {
+			t.Fatalf("missing transport count in terminal output: %s", &stdout)
+		}
+		for _, name := range []string{"r.sarif", "r.html"} {
+			if _, err := root.Stat(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
+	t.Run("benign fixture passes strict audit", func(t *testing.T) {
+		out := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		code := runAudit([]string{
+			"audit", "../../testdata/fixtures/v3_transport_benign", "--strict", "--no-color",
+			"--json", filepath.Join(out, "r.json"),
+		}, &stdout, &stderr, fixtureAnalyzer{}, fixtureRuntime{})
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, &stderr)
+		}
+		data, err := os.ReadFile(filepath.Join(out, "r.json")) //nolint:gosec // Private report path in test TempDir.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scan model.ScanReport
+		if err := json.Unmarshal(data, &scan); err != nil {
+			t.Fatal(err)
+		}
+		if scan.Coverage.TransportsDiscovered != 2 || len(scan.Findings) != 0 || !scan.Summary.CoverageComplete {
+			t.Fatalf("unexpected benign report: %s", data)
+		}
+	})
+
+	t.Run("verify strict marks transport findings not_applicable", func(t *testing.T) {
+		out := t.TempDir()
+		t.Setenv("TMPDIR", t.TempDir())
+		runtime := fixtureRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (verify.Session, error) {
+			return inventoryFixtureSession{ctx: ctx}, nil
+		}}
+		var stdout, stderr bytes.Buffer
+		code := runAudit([]string{
+			"audit", "../../testdata/fixtures/v3_transport_vuln", "--verify", "--image", "fixture",
+			"--strict", "--fail-on", "critical", "--no-color",
+			"--json", filepath.Join(out, "r.json"),
+		}, &stdout, &stderr, fixtureAnalyzer{}, runtime)
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("exit=%d stderr=%q", code, &stderr)
+		}
+		data, err := os.ReadFile(filepath.Join(out, "r.json")) //nolint:gosec // Private report path in test TempDir.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scan model.ScanReport
+		if err := json.Unmarshal(data, &scan); err != nil {
+			t.Fatal(err)
+		}
+		if len(scan.Findings) != 4 {
+			t.Fatalf("findings = %d, want 4", len(scan.Findings))
+		}
+		for _, f := range scan.Findings {
+			if f.DynamicStatus != model.NotApplicable {
+				t.Fatalf("finding %s dynamic_status = %s, want not_applicable", f.ID, f.DynamicStatus)
+			}
+		}
+	})
+}

@@ -126,3 +126,78 @@ uvicorn.run(front, host="::")
 		t.Fatalf("%+v", tr)
 	}
 }
+
+func TestPythonTransportEdgeCases(t *testing.T) {
+	t.Run("annotated depends and tuple trusted hosts", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": server + `
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from fastapi.security import HTTPBearer
+from mcp.server.sse import SseServerTransport
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import uvicorn
+
+app = FastAPI()
+bearer = HTTPBearer()
+sse = SseServerTransport("/messages")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=("localhost", "127.0.0.1"))
+
+@app.get("/sse")
+async def events(request, creds: Annotated[str, Depends(bearer)]):
+    async with sse.connect_sse(request.scope, request.receive, request._send):
+        pass
+
+uvicorn.run(app, host="0.0.0.0")
+`})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if !tr.AuthDetected || !tr.DNSRebindingProtected || tr.WildcardCORS {
+			t.Fatalf("%+v", tr)
+		}
+		if hits := rules.EvaluateTransports(r.Transports, false); len(hits) != 0 {
+			t.Fatalf("unexpected findings: %+v", hits)
+		}
+	})
+
+	t.Run("comment-only allowed_hosts does not bypass DNS check", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": server + `
+from fastapi import FastAPI
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import uvicorn
+
+front = FastAPI()
+front.add_middleware(TrustedHostMiddleware, allowed_hosts=[
+    # TODO: add hosts
+])
+api = app.sse_app()
+front.mount("/mcp", # subapp
+    api)
+uvicorn.run(front, host="127.0.0.1")
+`})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if tr.BindHost == nil || *tr.BindHost != "127.0.0.1" || tr.DNSRebindingProtected {
+			t.Fatalf("%+v", tr)
+		}
+	})
+
+	t.Run("TransportSecuritySettings allowed_hosts and explicit disable", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": server + `
+from mcp.server.transport_security import TransportSecuritySettings as Sec
+ok_srv = FastMCP("ok", transport_security=Sec(allowed_hosts=["127.0.0.1:*"]))
+off_srv = FastMCP("off", transport_security=Sec(enable_dns_rebinding_protection=False, allowed_hosts=["127.0.0.1:*"]))
+ok_srv.run(transport="sse")
+off_srv.run(transport="sse")
+`})
+		if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		if !r.Transports[0].DNSRebindingProtected || r.Transports[1].DNSRebindingProtected {
+			t.Fatalf("%+v", r.Transports)
+		}
+	})
+}

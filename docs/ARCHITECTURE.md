@@ -1,6 +1,6 @@
 # `telltale` — Architecture Overview & Index
 
-> **Implementation status:** Stage 1 Slices 1–2 implement Canonical JSON `1.2` and bounded read-only `tsconfig.json` alias ingestion on the v2 scanner (9 finding IDs, `stdio` tools). **v3** is the active target architecture across Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus). Every v3 addition below is tagged with *(Stage 1)* or *(Stage 2)*.
+> **Implementation status:** Stage 1 Slices 1–5 implement Canonical JSON `1.2`, bounded read-only `tsconfig.json` alias ingestion, Phase 2 static extraction upgrades (TS/JS `const`/Zod/bound methods/aliases, Python bound methods/constants, MCP resources), and static HTTP/SSE transport extraction + `TRANSPORT-*` rules (12 of 18 finding IDs active). **v3** is the active target architecture across Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus). Every v3 addition below is tagged with *(Stage 1)* or *(Stage 2)*.
 
 ---
 

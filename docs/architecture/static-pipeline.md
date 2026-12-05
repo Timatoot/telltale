@@ -2,7 +2,7 @@
 
 This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHITECTURE.md](../ARCHITECTURE.md)): repository ingestion, Tree-sitter extraction, Opengrep sink/taint analysis, Go-side bounded call-chain propagation, and deterministic static rule evaluation.
 
-> **Status tags:** Features marked *(Stage 1)* are target v3 Stage 1 contracts (Slice 2 bounded `tsconfig.json` alias ingestion is implemented); unmarked contracts are implemented in v2.
+> **Status tags:** Features marked *(Stage 1)* are target v3 Stage 1 contracts (Slices 2–5 are implemented: bounded `tsconfig.json` aliases, Phase 2 tool/resource/transport extraction, and `TRANSPORT-*` rules; Slices 6–10 add Opengrep `--interfile`, new taint rules, call-chain propagation, and full 18-rule evaluation); unmarked contracts are implemented in v2.
 
 ---
 

@@ -126,7 +126,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 	span := *f.location(call)
 	for _, indexed := range hits {
 		hit := indexed.match
-		if hit.RuleID == "fs-read" && state.low.server != nil && !state.low.list {
+		if hit.RuleID == "fs-read" && state.low.server != nil && !state.low.list && !state.low.resource {
 			// The dispatch selector cannot carry a schema parameter.
 			if hit.TaintedParameter == state.low.param {
 				continue

@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Slice 1 implements the `1.2` report format and identity contracts. Resource and transport discovery, call-chain analysis, and Opengrep interfile execution arrive in later slices.
+> Slices 1–5 implement the `1.2` report format, identity contracts, resource/transport extraction, and `TRANSPORT-*` CLI reporting. Resource report wiring, call-chain analysis, Opengrep `--interfile` execution, and `cmd/telltale-sweep` arrive in Slices 6–11.
 
 ---
 
