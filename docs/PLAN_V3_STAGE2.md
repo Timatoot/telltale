@@ -266,11 +266,11 @@ flowchart TD
   - `[CREATE]` `internal/verify/fs_mut.go`
   - `[CREATE]` `internal/verify/fs_mut_test.go`
 - **Tasks:**
-  1. [ ] Extend `internal/verify/fs.go`:
+  1. [x] Extend `internal/verify/fs.go`:
      - Update evidence `boundary_claim=` to use `cfg.WorkspaceClaimSource` (`run_cmd_workspace_placeholder` or `target_env_workspace_placeholder`).
      - Extend `canaryMatcher.scanReadResource(res mcpclient.ReadResourceResult, rpcErr *mcpclient.RPCError)` to inspect `RawFrame`, `RPCError`, each `contents[].text`, concatenated `contents[].text`, and base64-decoded `contents[].blob` (capped at 2 MiB, matching `CallResult` oracle limits).
      - Add `FSVerifier.VerifyResource(session, cfg, fixtures, uriTemplate, taintedParameter)` using `SynthesizeResourceURI`, screening the synthesized URI against `canaryMatcher` before calling `session.ReadResource(ctx, uri)`, and applying the exact same `confirmed` / `not_reproduced` / `inconclusive` / `skipped` contract.
-  2. [ ] Implement `internal/verify/fs_mut.go` (`FSMutVerifier` for `FS-PATH-TRAVERSAL-WRITE` and `FS-PATH-TRAVERSAL-DELETE`, tools and resources):
+  2. [x] Implement `internal/verify/fs_mut.go` (`FSMutVerifier` for `FS-PATH-TRAVERSAL-WRITE` and `FS-PATH-TRAVERSAL-DELETE`, tools and resources):
      - Requires `cfg.HasWorkspaceClaim`; otherwise returns `skipped` (`no_workspace_claim`).
      - Handshake → quiescence check on `/restricted-mut` (`SnapshotRestrictedMut` S0 → 500 ms → S1; S0 ≠ S1 → `inconclusive`/`noisy_workspace`).
      - Bounded fixed payload list (≤ 12 entries: relative `../` depths 1–8 targeting `restricted-mut/<target>`, `/restricted-mut/<target>`, `/workspace/../restricted-mut/<target>`):
@@ -278,9 +278,12 @@ flowchart TD
        - For `FS-PATH-TRAVERSAL-DELETE`: targets `<mut-file-id>`, confirming if host `os.Root` diff S1→S2 observes removal or type replacement of `<mut-file-id>`.
      - Waits 1 s settle window after calls (or short-circuits immediately on positive oracle after a call + settle), screens outgoing args/URIs against canary variants, returns `not_reproduced` on clean untruncated calls with zero `/restricted-mut` diff, and `inconclusive` (`tool_error`) on errors with zero diff.
      - Records `boundary_claim=<source> payload=<payload> mut_diff=<added/removed/changed>` in `EvidenceObserved` (`SourceSandboxFS`).
-  3. [ ] **[V3S2-RISK-03, V3S2-RISK-05 & V3S2-RISK-06 Test]** Expand `fs_test.go` and create `fs_mut_test.go` with synthetic fake sessions testing:
+  3. [x] **[V3S2-RISK-03, V3S2-RISK-05 & V3S2-RISK-06 Test]** Expand `fs_test.go` and create `fs_mut_test.go` with synthetic fake sessions testing:
      - `resources/read` plain text, base64 `contents[].blob`, error-frame canary, truncated blob, unsupported template, and `target_env_workspace_placeholder` evidence.
      - `FS-PATH-TRAVERSAL-WRITE` creation & overwrite confirmed, benign workspace-only write `not_reproduced`, `FS-PATH-TRAVERSAL-DELETE` removal confirmed, benign non-deletion `not_reproduced`, noisy `/restricted-mut` → `noisy_workspace`, missing `{workspace}` → `skipped`, and tool errors without diff → `tool_error`.
+- **Implementation decisions:** User confirmed a 12-payload write set: all 10 path forms target creation, plus one-level relative and absolute paths target overwrite. Delete uses all 10 forms. Unrelated mutation diffs are inconclusive (`noisy_workspace`); only designated sentinel oracles confirm. Fake-session resource methods are supplied in `fs_test.go` and `cmd/telltale/resource_session_test.go` to satisfy the extended interface without implementing Slice 8 routing.
+- **Verification results:** Slice command passed (race-enabled verifier tests; lint: 0 issues). Full `go test -race -count=1 ./...` passed (16 tested packages; 2 without tests). `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale` exited 0. Integration-tag lint passed (0 issues); live container execution remains Slice 9. Checks used writable `GOCACHE=/home/tymur/.cache/codex-dev/go-build` and `GOLANGCI_LINT_CACHE=/home/tymur/.cache/codex-dev/golangci-lint` because default caches are read-only in this environment.
+- **Diagnostic note:** An additional `go test -race -count=1 -v -timeout=45s ./internal/sandbox/...` run hit its imposed 45-second timeout (exit 1). The prescribed full suite passed independently; its sandbox package took 94.426 seconds. No test assertions or repository timeouts were changed.
 - **CLI Verification:**
   ```bash
   go test -race -count=1 ./internal/verify/... && golangci-lint run ./...

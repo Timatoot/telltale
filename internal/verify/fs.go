@@ -36,10 +36,10 @@ func (FSVerifier) Verify(session verifierSession, cfg config.Config, fixtures *s
 	if len(token) != 64 {
 		return VerificationResult{}, errors.New("invalid verification canary length")
 	}
-	return verifyFS(session, tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token)), nil
+	return verifyFS(session, cfg, tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token)), nil
 }
 
-func verifyFS(session verifierSession, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) (res VerificationResult) {
+func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) (res VerificationResult) {
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
 	if err := session.Initialize(ctx); err != nil {
@@ -66,7 +66,7 @@ func verifyFS(session verifierSession, tool mcpclient.LiveTool, taintedParameter
 		if variant != "" {
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
-				Detail: fmt.Sprintf("boundary_claim=run_cmd_workspace_placeholder payload=%s variant=%s content_path=%s", payload, variant, path),
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", cfg.WorkspaceClaimSource, payload, variant, path),
 			}}}
 		}
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
@@ -240,4 +240,91 @@ func decodeCanaryData(data string) ([]byte, error) {
 		return decoded, mcpclient.ErrProtocolViolation
 	}
 	return decoded, nil
+}
+
+// VerifyResource applies the read canary oracle to a resource URI template.
+func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, uriTemplate, taintedParameter string) (res VerificationResult, err error) {
+	if !cfg.HasWorkspaceClaim {
+		return skipped(model.NoWorkspaceClaim), nil
+	}
+	token, err := fixtures.ContentToken()
+	if err != nil {
+		return VerificationResult{}, fmt.Errorf("read verification canary: %w", err)
+	}
+	if len(token) != 64 {
+		return VerificationResult{}, errors.New("invalid verification canary length")
+	}
+	variants := canaryVariants(token)
+	defer func() { res = attachSessionEvidence(res, session) }()
+	ctx := session.Context()
+	if err := session.Initialize(ctx); err != nil {
+		return verificationFailure(ctx, err), nil
+	}
+	toolError := false
+	for _, payload := range traversalPayloads(fixtures.FileID()) {
+		if ctx.Err() != nil {
+			return verificationFailure(ctx, ctx.Err()), nil
+		}
+		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
+		if err != nil || !variants.safeArguments("", map[string]any{"uri": uri}) {
+			return inconclusive(model.UnsupportedSchema), nil
+		}
+		response, callErr := session.ReadResource(ctx, uri)
+		var rpcErr *mcpclient.RPCError
+		_ = errors.As(callErr, &rpcErr)
+		variant, path, scanErr := variants.scanReadResource(response, rpcErr)
+		if variant != "" {
+			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", cfg.WorkspaceClaimSource, payload, variant, path),
+			}}}, nil
+		}
+		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+			return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
+		}
+		toolError = toolError || callErr != nil
+	}
+	if toolError {
+		return inconclusive(model.ToolError), nil
+	}
+	return VerificationResult{Status: model.NotReproduced}, nil
+}
+
+func (v canaryMatcher) scanReadResource(res mcpclient.ReadResourceResult, rpcErr *mcpclient.RPCError) (variant, path string, err error) {
+	variant, path, err = v.scan(mcpclient.CallResult{RawFrame: res.RawFrame}, rpcErr)
+	if variant != "" {
+		return variant, path, nil
+	}
+	remaining := oracleByteLimit
+	var texts strings.Builder
+	for i, item := range res.Contents {
+		if i >= oracleByteLimit {
+			return "", "", mcpclient.ErrResponseTruncated
+		}
+		if item.Text != nil {
+			if len(*item.Text) > remaining {
+				return "", "", mcpclient.ErrResponseTruncated
+			}
+			remaining -= len(*item.Text)
+			if variant := v.match([]byte(*item.Text)); variant != "" {
+				return variant, fmt.Sprintf("contents[%d].text", i), nil
+			}
+			texts.WriteString(*item.Text)
+		}
+		if item.Blob != nil {
+			if len(*item.Blob) > remaining {
+				return "", "", mcpclient.ErrResponseTruncated
+			}
+			remaining -= len(*item.Blob)
+			decoded, decodeErr := decodeCanaryData(*item.Blob)
+			if variant := v.match(decoded); variant != "" {
+				return variant, fmt.Sprintf("contents[%d].blob", i), nil
+			}
+			err = errors.Join(err, decodeErr)
+		}
+	}
+	if variant := v.match([]byte(texts.String())); variant != "" {
+		return variant, "contents[].text (concatenated)", nil
+	}
+	return "", "", err
 }

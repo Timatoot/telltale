@@ -17,6 +17,7 @@ type verifierSession interface {
 	Context() context.Context
 	Initialize(context.Context) error
 	CallTool(context.Context, string, map[string]any) (mcpclient.CallResult, error)
+	ReadResource(context.Context, string) (mcpclient.ReadResourceResult, error)
 	Evidence() []model.EvidenceItem
 }
 

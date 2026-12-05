@@ -198,7 +198,7 @@ func TestFSVerifierResponses(t *testing.T) {
 				}
 				return result, nil
 			}}
-			result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read_file", InputSchema: json.RawMessage(fsSchema)}, "path")
+			result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{Name: "read_file", InputSchema: json.RawMessage(fsSchema)}, "path")
 			assertFSOutcome(t, result, err, status, reason)
 			wantCalls := 1
 			switch kind {
@@ -257,7 +257,7 @@ func TestFSVerifierUnsupportedArguments(t *testing.T) {
 			t.Fatal("unsupported arguments were sent")
 			return mcpclient.CallResult{}, nil
 		}}
-		result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{InputSchema: json.RawMessage(schema)}, "path")
+		result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{InputSchema: json.RawMessage(schema)}, "path")
 		assertFSOutcome(t, result, err, model.Inconclusive, model.UnsupportedSchema)
 	}
 }
@@ -266,14 +266,14 @@ func TestFSVerifierSetupFailures(t *testing.T) {
 	fixtures, _ := fsFixtures(t)
 	for _, err := range []error{mcpclient.ErrHandshakeFailed, mcpclient.ErrTimeout, mcpclient.ErrServerCrash} {
 		peer := contractPeer{ctx: t.Context(), init: func() error { return err }}
-		result, callErr := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{}, "path")
+		result, callErr := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{}, "path")
 		expected := verificationFailure(t.Context(), err)
 		assertFSOutcome(t, result, callErr, expected.Status, *expected.Reason)
 	}
 	if err := fixtures.Cleanup(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (FSVerifier{}).Verify(nil, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{}, "path")
+	_, err := (FSVerifier{}).Verify(nil, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{}, "path")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("fixture error not propagated: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestCanaryURLSafeAndUnpaddedBase64(t *testing.T) {
 							return mcpclient.CallResult{Content: []json.RawMessage{fsJSON(t, map[string]any{"resource": map[string]string{"blob": payload}})}}, nil
 						},
 					}
-					res, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(fsSchema)}, "path")
+					res, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(fsSchema)}, "path")
 					assertFSOutcome(t, res, err, wantStatus, "")
 					if positive && !strings.Contains(res.Evidence[0].Detail, "content_path=content[0]."+field) {
 						t.Fatalf("unexpected evidence: %+v", res.Evidence)
@@ -475,7 +475,7 @@ func TestFSVerifierMCPClient(t *testing.T) {
 				},
 				evidence: client.Evidence,
 			}
-			result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(fsSchema)}, "path")
+			result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(fsSchema)}, "path")
 			status, reason := model.Confirmed, model.DynamicReason("")
 			switch kind {
 			case "truncated":
@@ -568,7 +568,7 @@ func TestFSVerifierSchemaAlternatives(t *testing.T) {
 						}
 					},
 				}
-				result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(tc.schema)}, "path")
+				result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}, fixtures, mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(tc.schema)}, "path")
 				status, wantCalls := model.Confirmed, 1
 				if response == "benign" {
 					status, wantCalls = model.NotReproduced, len(payloads)
@@ -583,4 +583,95 @@ func TestFSVerifierSchemaAlternatives(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Legacy tool peers reject unexpected resource dispatch.
+func (p contractPeer) ReadResource(context.Context, string) (mcpclient.ReadResourceResult, error) {
+	return mcpclient.ReadResourceResult{}, errors.New("unexpected resource call")
+}
+func (s orchestrationSession) ReadResource(context.Context, string) (mcpclient.ReadResourceResult, error) {
+	return mcpclient.ReadResourceResult{}, errors.New("unexpected resource call")
+}
+
+type resourcePeer struct {
+	contractPeer
+	read func(string) (mcpclient.ReadResourceResult, error)
+}
+
+func (p resourcePeer) ReadResource(_ context.Context, uri string) (mcpclient.ReadResourceResult, error) {
+	return p.read(uri)
+}
+
+func TestFSVerifierResources(t *testing.T) {
+	for _, kind := range []string{"text", "split", "blob", "hex blob", "raw error", "rpc error", "truncated", "unsupported", "unsafe", "clean", "tool error"} {
+		t.Run(kind, func(t *testing.T) {
+			fixtures, token := fsFixtures(t)
+			template := "file://{+path}"
+			status, reason := model.Confirmed, model.DynamicReason("")
+			switch kind {
+			case "truncated":
+				status, reason = model.Inconclusive, model.ResponseTruncated
+			case "unsupported", "unsafe":
+				status, reason = model.Inconclusive, model.UnsupportedSchema
+				template = "file://{?path}"
+				if kind == "unsafe" {
+					template = "file://" + token + "/{+path}"
+				}
+			case "clean":
+				status = model.NotReproduced
+			case "tool error":
+				status, reason = model.Inconclusive, model.ToolError
+			}
+			calls := 0
+			peer := resourcePeer{contractPeer: contractPeer{ctx: t.Context(), init: func() error { return nil }}, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+				calls++
+				if canaryVariants(token).match([]byte(uri)) != "" {
+					t.Fatal("unsafe outgoing URI")
+				}
+				res := mcpclient.ReadResourceResult{}
+				switch kind {
+				case "text":
+					res.Contents = []mcpclient.ResourceContent{{Text: new(token)}}
+				case "split":
+					res.Contents = []mcpclient.ResourceContent{{Text: new(token[:32])}, {Text: new(token[32:])}}
+				case "blob", "hex blob":
+					value := token
+					if kind == "hex blob" {
+						value = hex.EncodeToString([]byte(token))
+					}
+					res.Contents = []mcpclient.ResourceContent{{Blob: new(base64.StdEncoding.EncodeToString([]byte(value)))}}
+				case "raw error":
+					res.RawFrame = fsJSON(t, map[string]string{"error": token})
+					return res, &mcpclient.RPCError{}
+				case "rpc error":
+					return res, &mcpclient.RPCError{Message: token}
+				case "truncated":
+					res.Contents = []mcpclient.ResourceContent{{Blob: new(strings.Repeat("A", oracleByteLimit+1))}}
+				case "tool error":
+					return res, &mcpclient.RPCError{Message: "denied"}
+				}
+				return res, nil
+			}}
+			res, err := (FSVerifier{}).VerifyResource(peer, config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "target_env_workspace_placeholder"}, fixtures, template, "path")
+			assertFSOutcome(t, res, err, status, reason)
+			if canaryVariants(token).match(fsJSON(t, res.Evidence)) != "" {
+				t.Fatal("canary leaked")
+			}
+			if status == model.Confirmed && !strings.Contains(res.Evidence[0].Detail, "boundary_claim=target_env_workspace_placeholder") {
+				t.Fatal("missing boundary claim")
+			}
+			want := 1
+			if kind == "clean" || kind == "tool error" {
+				want = 10
+			}
+			if kind == "unsupported" || kind == "unsafe" {
+				want = 0
+			}
+			if calls != want {
+				t.Fatalf("calls=%d want=%d", calls, want)
+			}
+		})
+	}
+	res, err := (FSVerifier{}).VerifyResource(nil, config.Config{}, nil, "", "")
+	assertFSOutcome(t, res, err, model.Skipped, model.NoWorkspaceClaim)
 }

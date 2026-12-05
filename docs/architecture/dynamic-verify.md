@@ -113,6 +113,7 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
   * `FS-PATH-TRAVERSAL-WRITE`: creation of `<new-write-id>` or content/type mutation of `<mut-file-id>` in `/restricted-mut` → `confirmed`.
   * `FS-PATH-TRAVERSAL-DELETE`: removal or replacement of `<mut-file-id>` in `/restricted-mut` → `confirmed`.
 * Clean successful calls with zero `/restricted-mut` diff → `not_reproduced`; tool errors with zero diff → `inconclusive` (`tool_error`).
+* **Slice 6 verifier implementation:** Tools and resources share the sentinel oracle; orchestration remains Slice 8. Write uses 12 payloads (10 creation path forms plus relative and absolute overwrite paths); delete uses 10. Unrelated diffs, a missing startup sentinel, or a pre-existing write target yield `inconclusive`/`noisy_workspace`. Permission-only changes and content-only changes do not confirm deletion.
 
 ### 4.5 `CMD-INJECTION` & `CMD-CODE-EVAL` Dual Oracle *(Stage 2)*
 * Runs in a fresh `--network=none` container with seeded `/workspace` and read-only `/restricted/<file-id>`. Does **not** require a `{workspace}` claim (command/code execution from untrusted input is a vulnerability regardless of workspace root configuration).
