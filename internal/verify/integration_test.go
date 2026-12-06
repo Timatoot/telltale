@@ -68,6 +68,7 @@ func liveFixtureWithToken(t *testing.T, repo, suite, mode string, claim bool, co
 	o := Orchestrator{Runtime: runtime, Info: info, RunID: rand.Text(), RunDir: t.TempDir()}
 	cfg := config.Config{RunCmdArgv: argv, Timeout: 30 * time.Second, VerifyBudget: 2 * time.Minute, HasWorkspaceClaim: claim}
 	if claim {
+		cfg.WorkspaceClaimSource = "run_cmd_workspace_placeholder"
 		cfg.RunCmdArgv = append(cfg.RunCmdArgv, "/workspace")
 	}
 	scan := model.ScanReport{Inventory: static.Inventory, Findings: static.Findings}

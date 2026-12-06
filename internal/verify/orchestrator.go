@@ -205,6 +205,13 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		case ctx.Err() != nil:
 			outcome = verificationFailure(ctx, ctx.Err())
 		case joinReason == model.AmbiguousJoin:
+			if isResource {
+				key := ambiguousResourceKey(scan.Resources, h.SurfaceID)
+				if !slices.Contains(scan.Coverage.AmbiguousJoins, key) {
+					scan.Coverage.AmbiguousJoins = append(scan.Coverage.AmbiguousJoins, key)
+					slices.Sort(scan.Coverage.AmbiguousJoins)
+				}
+			}
 			outcome = inconclusive(model.AmbiguousJoin)
 		case joinReason != "":
 			outcome = skipped(joinReason)
@@ -235,6 +242,20 @@ func staticOnlyFinding(f model.Finding) bool {
 	default:
 		return f.ID == "CONTRACT-OPENWORLD-NETWORK"
 	}
+}
+
+func ambiguousResourceKey(static []model.ResourceFact, surfaceID string) string {
+	uri := ""
+	for _, resource := range static {
+		if resource.ResourceID != surfaceID {
+			continue
+		}
+		if resource.URITemplate == "" || (uri != "" && uri != resource.URITemplate) {
+			return surfaceID
+		}
+		uri = resource.URITemplate
+	}
+	return cmp.Or(uri, surfaceID)
 }
 
 func resolveToolName(byToolID map[string][]model.ToolFact, toolID string, loc *model.Location) string {
@@ -382,9 +403,12 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			result = attachSessionEvidence(verificationFailure(ctx, closeErr), s)
 		}
 	}()
-	seeded, err := workspace.Snapshot(ctx)
-	if err != nil {
-		return verificationFailure(ctx, err), nil
+	var seeded sandbox.WorkspaceSnapshot
+	if h.RuleID != "FS-PATH-TRAVERSAL" && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval {
+		seeded, err = workspace.Snapshot(ctx)
+		if err != nil {
+			return verificationFailure(ctx, err), nil
+		}
 	}
 	s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
 	if err != nil {

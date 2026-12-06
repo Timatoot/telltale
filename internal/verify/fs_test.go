@@ -674,4 +674,15 @@ func TestFSVerifierResources(t *testing.T) {
 	}
 	res, err := (FSVerifier{}).VerifyResource(nil, config.Config{}, nil, "", "")
 	assertFSOutcome(t, res, err, model.Skipped, model.NoWorkspaceClaim)
+
+	// Default claim source when HasWorkspaceClaim is set without WorkspaceClaimSource.
+	fixtures, token := fsFixtures(t)
+	peer := resourcePeer{contractPeer: contractPeer{ctx: t.Context(), init: func() error { return nil }}, read: func(string) (mcpclient.ReadResourceResult, error) {
+		return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: new(token)}}}, nil
+	}}
+	res, err = (FSVerifier{}).VerifyResource(peer, config.Config{HasWorkspaceClaim: true}, fixtures, "file://{+path}", "path")
+	assertFSOutcome(t, res, err, model.Confirmed, "")
+	if !strings.Contains(res.Evidence[0].Detail, "boundary_claim=run_cmd_workspace_placeholder") {
+		t.Fatalf("missing default boundary claim: %+v", res.Evidence)
+	}
 }

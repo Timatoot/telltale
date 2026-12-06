@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 
 	"encoding/json"
@@ -66,7 +67,7 @@ func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveToo
 		if variant != "" {
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", cfg.WorkspaceClaimSource, payload, variant, path),
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), payload, variant, path),
 			}}}
 		}
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
@@ -242,6 +243,12 @@ func decodeCanaryData(data string) ([]byte, error) {
 	return decoded, nil
 }
 
+// workspaceClaimSource returns the configured claim source, defaulting to the
+// legacy run-cmd placeholder when HasWorkspaceClaim is set programmatically.
+func workspaceClaimSource(cfg config.Config) string {
+	return cmp.Or(cfg.WorkspaceClaimSource, "run_cmd_workspace_placeholder")
+}
+
 // VerifyResource applies the read canary oracle to a resource URI template.
 func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, uriTemplate, taintedParameter string) (res VerificationResult, err error) {
 	if !cfg.HasWorkspaceClaim {
@@ -276,7 +283,7 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 		if variant != "" {
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", cfg.WorkspaceClaimSource, payload, variant, path),
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), payload, variant, path),
 			}}}, nil
 		}
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {

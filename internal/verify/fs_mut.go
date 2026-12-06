@@ -109,7 +109,7 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 		if diff := mutationOracle(before, after, workspace, ruleID); diff != "" {
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s mut_diff=%s", cfg.WorkspaceClaimSource, payload, diff),
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s mut_diff=%s", workspaceClaimSource(cfg), payload, diff),
 			}}}, nil
 		}
 		var rpcErr *mcpclient.RPCError

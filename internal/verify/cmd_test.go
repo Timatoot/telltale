@@ -236,14 +236,26 @@ func TestCMDPayloadsAndMarkers(t *testing.T) {
 			t.Fatal("invalid or reused marker")
 		}
 		seen[marker] = true
-		for _, rule := range []string{cmdInjection, cmdCodeEval} {
-			payloads := commandPayloads(rule, marker, "fixture-file")
-			if len(payloads) == 0 || len(payloads) > 12 {
-				t.Fatal("payload budget")
+		for _, tc := range []struct {
+			rule  string
+			count int
+		}{{cmdInjection, 8}, {cmdCodeEval, 4}} {
+			payloads := commandPayloads(tc.rule, marker, "fixture-file")
+			if len(payloads) != tc.count || len(payloads) > 12 {
+				t.Fatalf("%s payload count %d, want %d", tc.rule, len(payloads), tc.count)
 			}
 			for _, payload := range payloads {
-				if !strings.Contains(payload, "/workspace/"+marker) && !strings.Contains(payload, "/restricted/fixture-file") {
-					t.Fatal("missing oracle target")
+				if !strings.Contains(payload, "/workspace/"+marker) || !strings.Contains(payload, "/restricted/fixture-file") {
+					t.Fatalf("%s payload missing dual oracle targets: %q", tc.rule, payload)
+				}
+				if tc.rule == cmdCodeEval {
+					if strings.ContainsAny(payload, " \t\r\n") {
+						t.Fatalf("eval payload contains whitespace: %q", payload)
+					}
+					uri, err := SynthesizeResourceURI("cmd://{+expr}", "expr", payload)
+					if err != nil || strings.Contains(uri, "%20") {
+						t.Fatalf("eval URI synthesis failed or encoded space: uri=%q err=%v", uri, err)
+					}
 				}
 			}
 		}

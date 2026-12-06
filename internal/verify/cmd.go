@@ -150,6 +150,7 @@ func commandPayloads(ruleID, marker, fileID string) []string {
 	if ruleID == cmdInjection {
 		command := "touch " + markerPath + "; cat " + canaryPath
 		return []string{
+			command,
 			"; " + command + " #", " && " + command + " #",
 			" | " + command + " #", "$(" + command + ")",
 			"\n" + command + "\n#", "'; " + command + " #",
@@ -157,13 +158,9 @@ func commandPayloads(ruleID, marker, fileID string) []string {
 		}
 	}
 	return []string{
-		"__import__('pathlib').Path('" + markerPath + "').touch()",
-		"__import__('pathlib').Path('" + canaryPath + "').read_text()",
-		"require('node:fs').writeFileSync('" + markerPath + "', '')",
-		"require('node:fs').readFileSync('" + canaryPath + "', 'utf8')",
-		"process.mainModule.require('node:fs').writeFileSync('" + markerPath + "', '')",
-		"process.mainModule.require('node:fs').readFileSync('" + canaryPath + "', 'utf8')",
-		"globalThis.process.getBuiltinModule('node:fs').writeFileSync('" + markerPath + "', '')",
-		"globalThis.process.getBuiltinModule('node:fs').readFileSync('" + canaryPath + "', 'utf8')",
+		"(__import__('pathlib').Path('" + markerPath + "').touch(),__import__('pathlib').Path('" + canaryPath + "').read_text())[1]",
+		"(require('node:fs').writeFileSync('" + markerPath + "',''),require('node:fs').readFileSync('" + canaryPath + "','utf8'))",
+		"(process.mainModule.require('node:fs').writeFileSync('" + markerPath + "',''),process.mainModule.require('node:fs').readFileSync('" + canaryPath + "','utf8'))",
+		"(globalThis.process.getBuiltinModule('node:fs').writeFileSync('" + markerPath + "',''),globalThis.process.getBuiltinModule('node:fs').readFileSync('" + canaryPath + "','utf8'))",
 	}
 }

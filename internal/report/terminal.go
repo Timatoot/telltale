@@ -45,7 +45,7 @@ func coverageWarnings(c model.Coverage) []string {
 			warnings = append(warnings, "Runtime-only tool: "+id)
 		}
 		for _, id := range c.AmbiguousJoins {
-			warnings = append(warnings, "Ambiguous tool: "+id)
+			warnings = append(warnings, "Ambiguous join: "+id)
 		}
 	}
 	return warnings

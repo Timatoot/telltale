@@ -78,7 +78,7 @@ func orchestrationTool() mcpclient.LiveTool {
 	return mcpclient.LiveTool{Name: "read", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)}
 }
 func orchestrationConfig() config.Config {
-	return config.Config{Verify: true, HasWorkspaceClaim: true, Timeout: time.Second, VerifyBudget: 5 * time.Second}
+	return config.Config{Verify: true, HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder", Timeout: time.Second, VerifyBudget: 5 * time.Second}
 }
 
 func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
@@ -980,6 +980,15 @@ func TestOrchestratorResourceJoins(t *testing.T) {
 			if (len(scan.Coverage.ParseErrors) > 0) != (listErr != nil || templateErr != nil) {
 				t.Fatal(scan.Coverage)
 			}
+			scan.ApplyPolicy(model.Policy{Verify: true, Strict: true})
+			wantAmbiguous := reason == model.AmbiguousJoin
+			if wantAmbiguous {
+				if !slices.Equal(scan.Coverage.AmbiguousJoins, []string{"file://{+path}"}) || scan.Summary.CoverageComplete {
+					t.Fatalf("expected ambiguous resource join in coverage: joins=%v complete=%t", scan.Coverage.AmbiguousJoins, scan.Summary.CoverageComplete)
+				}
+			} else if len(scan.Coverage.AmbiguousJoins) != 0 {
+				t.Fatalf("unexpected ambiguous joins: %v", scan.Coverage.AmbiguousJoins)
+			}
 		})
 	}
 }
@@ -999,7 +1008,7 @@ func TestOrchestratorStage2PendingOutcomes(t *testing.T) {
 				cfg := orchestrationConfig()
 				cfg.HasWorkspaceClaim = false
 				if kind == "budget" {
-					cfg.VerifyBudget = 20 * time.Millisecond
+					cfg.VerifyBudget = 200 * time.Millisecond
 				}
 				starts := 0
 				rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
@@ -1054,6 +1063,71 @@ func TestResourceJoinIDCollision(t *testing.T) {
 			}
 		} else if uri != "" || reason != model.AmbiguousJoin {
 			t.Fatalf("unresolved join: uri=%q reason=%s", uri, reason)
+		}
+	}
+}
+
+func TestOrchestratorBlindCMDDispatch(t *testing.T) {
+	for _, resource := range []bool{false, true} {
+		for _, rule := range []string{cmdInjection, cmdCodeEval} {
+			name := fmt.Sprintf("resource=%t/%s", resource, rule)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				scan, hypotheses := orchestrationReport(rule)
+				if resource {
+					scan, hypotheses = resourceOrchestrationReport(rule)
+				}
+				cfg := orchestrationConfig()
+				cfg.HasWorkspaceClaim = false
+				cfg.WorkspaceClaimSource = ""
+				cfg.Timeout, cfg.VerifyBudget = 5*time.Second, 10*time.Second
+				starts := 0
+				rt := orchestrationRuntime{
+					start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+						starts++
+						workspaces, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "workspace-*"))
+						if err != nil || len(workspaces) != 1 {
+							t.Fatal(workspaces, err)
+						}
+						touchMarker := func(payload string) error {
+							marker := cmdMarkerPattern.FindString(payload)
+							if marker == "" {
+								return fmt.Errorf("missing marker in payload %q", payload)
+							}
+							return os.WriteFile(filepath.Join(workspaces[0], marker), nil, 0o600)
+						}
+						session := orchestrationSession{
+							ctx:   ctx,
+							tools: []mcpclient.LiveTool{orchestrationTool()},
+							call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+								return mcpclient.CallResult{}, touchMarker(args["path"].(string))
+							},
+						}
+						if !resource {
+							return session, nil
+						}
+						return resourceOrchestrationSession{
+							orchestrationSession: session,
+							templates:            []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}},
+							read: func(uri string) (mcpclient.ReadResourceResult, error) {
+								return mcpclient.ReadResourceResult{}, touchMarker(uri)
+							},
+						}, nil
+					},
+					cleanup: func(context.Context, string) error { return nil },
+				}
+				if _, err := (Orchestrator{Runtime: rt, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, hypotheses); err != nil {
+					t.Fatal(err)
+				}
+				if starts != 2 || len(scan.Findings) != 1 {
+					t.Fatalf("starts=%d findings=%+v", starts, scan.Findings)
+				}
+				f := scan.Findings[0]
+				if f.DynamicStatus != model.Confirmed || len(f.Evidence) == 0 || f.Evidence[0].Source != model.SourceSandboxFS || !strings.Contains(f.Evidence[0].Detail, "workspace_diff=added") {
+					t.Fatalf("expected blind sandbox-fs confirmation, got %+v", f)
+				}
+			})
 		}
 	}
 }
