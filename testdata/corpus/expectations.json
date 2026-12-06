@@ -54,6 +54,101 @@
       "transport:ts:src/framework.ts:stdio#1"
     ]
   },
+  "arxiv-mcp-server": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 84,
+    "tool_ids": [
+      "py:src/arxiv_mcp_server/server.py:?1",
+      "py:src/arxiv_mcp_server/server.py:?10",
+      "py:src/arxiv_mcp_server/server.py:?11",
+      "py:src/arxiv_mcp_server/server.py:?12",
+      "py:src/arxiv_mcp_server/server.py:?13",
+      "py:src/arxiv_mcp_server/server.py:?14",
+      "py:src/arxiv_mcp_server/server.py:?15",
+      "py:src/arxiv_mcp_server/server.py:?16",
+      "py:src/arxiv_mcp_server/server.py:?17",
+      "py:src/arxiv_mcp_server/server.py:?18",
+      "py:src/arxiv_mcp_server/server.py:?19",
+      "py:src/arxiv_mcp_server/server.py:?2",
+      "py:src/arxiv_mcp_server/server.py:?3",
+      "py:src/arxiv_mcp_server/server.py:?4",
+      "py:src/arxiv_mcp_server/server.py:?5",
+      "py:src/arxiv_mcp_server/server.py:?6",
+      "py:src/arxiv_mcp_server/server.py:?7",
+      "py:src/arxiv_mcp_server/server.py:?8",
+      "py:src/arxiv_mcp_server/server.py:?9"
+    ],
+    "unresolved_registrations": 19,
+    "findings": [
+      {
+        "rule_id": "TRANSPORT-DNS-REBINDING",
+        "fingerprint": "aa16397c90f52d1f52a02462ef2b74e67de88d328e9388cf81a56c5f5c2a58eb",
+        "disposition": "false_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/server.py:200-228 builds TransportSecuritySettings with DNS rebinding protection enabled and explicit allowed hosts and origins. The Streamable HTTP session manager receives these settings via the helper at line 258."
+      }
+    ],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:py:src/arxiv_mcp_server/server.py:stdio#1",
+      "transport:py:src/arxiv_mcp_server/server.py:streamable_http#1"
+    ]
+  },
+  "duckduckgo-mcp-server": {
+    "languages": [
+      "python"
+    ],
+    "files_scanned": 4,
+    "tool_ids": [
+      "py:src/duckduckgo_mcp_server/server.py:fetch_content",
+      "py:src/duckduckgo_mcp_server/server.py:search"
+    ],
+    "unresolved_registrations": 0,
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": []
+  },
+  "google-calendar-mcp": {
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "files_scanned": 124,
+    "tool_ids": [
+      "ts:src/server.ts:manage-accounts",
+      "ts:src/tools/registry.ts:?1"
+    ],
+    "unresolved_registrations": 2,
+    "findings": [],
+    "unresolved_descriptions": 6,
+    "resource_ids": [
+      "res:ts:src/server.ts:calendar://accounts"
+    ],
+    "transport_ids": [
+      "transport:ts:src/transports/http.ts:streamable_http#1",
+      "transport:ts:src/transports/stdio.ts:stdio#1"
+    ],
+    "parse_errors": [
+      {
+        "path": "src/tests/unit/auth/serviceAccount.test.ts",
+        "engine": "tree-sitter",
+        "reason": "syntax_error"
+      },
+      {
+        "path": "src/tests/unit/handlers/CreateEventHandler.test.ts",
+        "engine": "tree-sitter",
+        "reason": "syntax_error"
+      },
+      {
+        "path": "src/tests/unit/handlers/CreateEventsHandler.test.ts",
+        "engine": "tree-sitter",
+        "reason": "syntax_error"
+      }
+    ]
+  },
   "mcp-fetch": {
     "languages": [
       "typescript"
@@ -208,6 +303,24 @@
     "resource_ids": [],
     "transport_ids": [
       "transport:ts:src/index.ts:stdio#1"
+    ]
+  },
+  "unsplash-smart-mcp-server": {
+    "languages": [
+      "javascript",
+      "typescript"
+    ],
+    "files_scanned": 24,
+    "tool_ids": [
+      "ts:src/server.ts:get_attributions",
+      "ts:src/server.ts:stock_photo"
+    ],
+    "unresolved_registrations": 0,
+    "findings": [],
+    "unresolved_descriptions": 0,
+    "resource_ids": [],
+    "transport_ids": [
+      "transport:ts:src/server.ts:stdio#1"
     ]
   }
 }

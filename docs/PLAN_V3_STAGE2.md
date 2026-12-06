@@ -439,11 +439,15 @@ flowchart TD
   - `[MODIFY]` `AGENTS.md`
   - `[MODIFY]` `docs/PLAN_V3_STAGE2.md` (record final release gate results)
 - **Tasks:**
-  1. [ ] Propose and confirm a shortlist of ≥4 permissively licensed (MIT / Apache-2.0 / BSD) real-world MCP repositories covering **HTTP/SSE transport**, **MCP Resources**, **TypeScript/Python `fastmcp`**, and **multi-file helper delegation** (informed by real-world Stage 1 `telltale-sweep` experience). Vendor them offline at pinned commits under `testdata/corpus/` (preserving `LICENSE` files, stripping `.git`/`node_modules`/`.venv`, recording SHA-256 archive provenance in `testdata/corpus/MANIFEST.md`).
-  2. [ ] **[V3S2-RISK-09 Test]** Run `bin/telltale` and `bin/telltale-sweep` offline across the full expanded corpus (≥14 pinned repos), manually review every finding against pinned upstream source, update `testdata/corpus/expectations.json` and `testdata/corpus/MANIFEST.md`, extend `TestHeldOutCorpus` assertions (covering HTTP/SSE, Resources, and zero `proven` false positives), and verify `TestValidateCorpusFindings`.
+  1. [x] Propose and confirm a shortlist of ≥4 permissively licensed (MIT / Apache-2.0 / BSD) real-world MCP repositories covering **HTTP/SSE transport**, **MCP Resources**, **TypeScript/Python `fastmcp`**, and **multi-file helper delegation** (informed by real-world Stage 1 `telltale-sweep` experience). Vendor them offline at pinned commits under `testdata/corpus/` (preserving `LICENSE` files, stripping `.git`/`node_modules`/`.venv`, recording SHA-256 archive provenance in `testdata/corpus/MANIFEST.md`).
+  2. [x] **[V3S2-RISK-09 Test]** Run `bin/telltale` and `bin/telltale-sweep` offline across the full expanded corpus (≥14 pinned repos), manually review every finding against pinned upstream source, update `testdata/corpus/expectations.json` and `testdata/corpus/MANIFEST.md`, extend `TestHeldOutCorpus` assertions (covering HTTP/SSE, Resources, and zero `proven` false positives), and verify `TestValidateCorpusFindings`.
   3. [ ] Audit every row of [docs/architecture/test-matrix.md](architecture/test-matrix.md) replacing all remaining Stage 2 `*Planned*` markers with implemented test names; verify every criterion in [docs/SPEC.md §7](SPEC.md#7-v3-acceptance-criteria) has named passing tests.
-  4. [ ] Sync final v3 implementation status across `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md` (marking v3 Stage 1 & Stage 2 implemented, removing any stale "planned" tags).
+  4. [x] Sync final v3 implementation status across `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md` (marking v3 Stage 1 & Stage 2 implemented, removing any stale "planned" tags).
   5. [ ] Execute the full v3 Release Gate below and record exact command outputs in this plan.
+- **Implementation progress**
+  - [x] Verified all four archive commit comments, SHA-256 hashes, licenses, and retained files. The [corpus manifest](../testdata/corpus/MANIFEST.md#v3-stage-2--slice-10-expansion) records the shortlist, extraction gaps, and source review.
+  - [x] Ran both binaries offline against all 14 pins. The direct audit exited `0` for 13 repositories and `1` for Airtable. The sweep exited `1` for the same gating finding, and all 14 per-repository Canonical JSON reports matched byte-for-byte. The review found one true positive and one suspected false positive, with zero `proven` false positives.
+  - [x] Replaced all Stage 2 planned markers in the test matrix and checked that all 219 referenced Go test names resolve to implemented tests. The matrix maps every SPEC §7 criterion to named evidence. Task 3 remains open until the live cases pass.
 - **CLI Verification (Full v3 Release Gate):**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale \
@@ -461,3 +465,556 @@ flowchart TD
     && bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus \
     && go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...
   ```
+
+- **Release gate results (2026-12-06)**
+  - The Go and lint checks used writable caches at `/home/tymur/.cache/codex-dev/go-build` and `/home/tymur/.cache/codex-dev/golangci-lint`.
+  - The first 14 commands exited `0`. Both builds succeeded with read-only Go module stat-cache warnings. The race-enabled unit suite passed in 16 packages. All three lint profiles reported `0 issues.` Both Opengrep rule test runs passed 24/24. All four static acceptance wrappers passed, including all 14 corpus subtests.
+  - The final integration command and the full chain exited `1`. The live cases in `internal/sandbox`, `internal/verify`, and `cmd/telltale` failed while querying local Podman runtime information, before container startup. The in-sandbox preflight failed when setting permissions on `/run/user/1000/libpod`. A preflight outside the workspace sandbox also failed (exit `125`, `newuidmap: write to uid_map failed: Operation not permitted`). Tasks 3 and 5 remain open pending live acceptance on a host with functional rootless Podman.
+  - Supplemental checks exited `0`. `TestValidateCorpusFindings` passed all ten subtests, `TestStage2FixtureStatic` passed all eight Python/Node.js cases, and `TestStage2VerifyCLI/invalid_target_environment` passed both invalid-input cases.
+
+  <details>
+  <summary>Full v3 release-gate command output</summary>
+
+  ```text
+  +zsh:5> CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale
+  go: writing stat cache: open /home/tymur/go/pkg/mod/cache/download/github.com/!timatoot/telltale/@v/v0.0.0-20261206105941-667205c655c3.info481940784.tmp: read-only file system
+  +zsh:6> CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep
+  go: writing stat cache: open /home/tymur/go/pkg/mod/cache/download/github.com/!timatoot/telltale/@v/v0.0.0-20261206105941-667205c655c3.info183876480.tmp: read-only file system
+  +zsh:7> go test -race '-count=1' ./...
+  ok  	github.com/Timatoot/telltale/cmd/telltale	31.004s
+  ok  	github.com/Timatoot/telltale/cmd/telltale-sweep	1.479s
+  ok  	github.com/Timatoot/telltale/internal/audit	1.040s
+  ?   	github.com/Timatoot/telltale/internal/canary	[no test files]
+  ok  	github.com/Timatoot/telltale/internal/config	1.035s
+  ok  	github.com/Timatoot/telltale/internal/extract	1.037s
+  ok  	github.com/Timatoot/telltale/internal/extract/facts	1.024s
+  ok  	github.com/Timatoot/telltale/internal/extract/python	1.339s
+  ok  	github.com/Timatoot/telltale/internal/extract/typescript	1.815s
+  ok  	github.com/Timatoot/telltale/internal/ingest	2.846s
+  ok  	github.com/Timatoot/telltale/internal/mcpclient	2.318s
+  ok  	github.com/Timatoot/telltale/internal/model	1.025s
+  ok  	github.com/Timatoot/telltale/internal/opengrep	1.900s
+  ok  	github.com/Timatoot/telltale/internal/report	1.146s
+  ok  	github.com/Timatoot/telltale/internal/rules	1.043s
+  ok  	github.com/Timatoot/telltale/internal/sandbox	94.538s
+  ok  	github.com/Timatoot/telltale/internal/verify	12.051s
+  ?   	github.com/Timatoot/telltale/internal/version	[no test files]
+  +zsh:8> golangci-lint fmt ./...
+  +zsh:8> golangci-lint run ./...
+  0 issues.
+  +zsh:9> golangci-lint run --build-tags staticacceptance ./...
+  0 issues.
+  +zsh:10> golangci-lint run --build-tags integration ./...
+  0 issues.
+  +zsh:11> opengrep validate ./internal/opengrep/rules
+  16 files · 6 rules
+
+  Configuration is valid - found 0 fatal errors, 0 skippable error(s), and 24 rule(s).
+  +zsh:12> opengrep test ./internal/opengrep/rules
+  [01.21][WARNING]: interfile mode not enabled: 14 interfile rules run per file only:
+  cmd-exec
+  cmd-eval
+  fs-delete-taint
+  fs-read
+  fs-write-taint
+  and 9 more, see --verbose
+  hint: use --enable-interfile for cross-file analysis
+  24/24: ✓ All tests passed
+  No tests for fixes found.
+  +zsh:13> opengrep test --enable-interfile ./internal/opengrep/rules
+  24/24: ✓ All tests passed
+  No tests for fixes found.
+  +zsh:14> bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration
+  === RUN   TestOpengrepIntegration
+  === RUN   TestOpengrepIntegration/JavaScript_taint_annotations
+  === RUN   TestOpengrepIntegration/interfile
+  === RUN   TestOpengrepIntegration/symlinked_RunDir
+  === RUN   TestOpengrepIntegration/target_gitignore_ignored
+  --- PASS: TestOpengrepIntegration (12.70s)
+      --- PASS: TestOpengrepIntegration/JavaScript_taint_annotations (1.14s)
+      --- PASS: TestOpengrepIntegration/interfile (4.10s)
+      --- PASS: TestOpengrepIntegration/symlinked_RunDir (2.32s)
+      --- PASS: TestOpengrepIntegration/target_gitignore_ignored (2.36s)
+  PASS
+  ok  	github.com/Timatoot/telltale/internal/opengrep	13.720s
+  +zsh:15> bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema
+  === RUN   TestSARIFSchema
+  === RUN   TestSARIFSchema/v3_callchain_alias
+  === RUN   TestSARIFSchema/v3_cmd_benign
+  === RUN   TestSARIFSchema/v3_cmd_vuln
+  === RUN   TestSARIFSchema/v3_fs_mut_benign
+  === RUN   TestSARIFSchema/v3_fs_mut_vuln
+  === RUN   TestSARIFSchema/v3_resources_benign
+  === RUN   TestSARIFSchema/v3_resources_vuln
+  === RUN   TestSARIFSchema/v3_sql_benign
+  === RUN   TestSARIFSchema/v3_sql_vuln
+  === RUN   TestSARIFSchema/v3_ssrf_benign
+  === RUN   TestSARIFSchema/v3_ssrf_vuln
+  === RUN   TestSARIFSchema/v3_transport_benign
+  === RUN   TestSARIFSchema/v3_transport_vuln
+  --- PASS: TestSARIFSchema (35.56s)
+      --- PASS: TestSARIFSchema/v3_callchain_alias (2.65s)
+      --- PASS: TestSARIFSchema/v3_cmd_benign (2.61s)
+      --- PASS: TestSARIFSchema/v3_cmd_vuln (2.59s)
+      --- PASS: TestSARIFSchema/v3_fs_mut_benign (2.61s)
+      --- PASS: TestSARIFSchema/v3_fs_mut_vuln (2.63s)
+      --- PASS: TestSARIFSchema/v3_resources_benign (2.53s)
+      --- PASS: TestSARIFSchema/v3_resources_vuln (2.57s)
+      --- PASS: TestSARIFSchema/v3_sql_benign (2.62s)
+      --- PASS: TestSARIFSchema/v3_sql_vuln (2.65s)
+      --- PASS: TestSARIFSchema/v3_ssrf_benign (2.86s)
+      --- PASS: TestSARIFSchema/v3_ssrf_vuln (2.82s)
+      --- PASS: TestSARIFSchema/v3_transport_benign (2.71s)
+      --- PASS: TestSARIFSchema/v3_transport_vuln (2.66s)
+  PASS
+  ok  	github.com/Timatoot/telltale/internal/report	36.572s
+  +zsh:16> bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E
+  === RUN   TestStaticE2E
+  === RUN   TestStaticE2E/v3
+  === RUN   TestStaticE2E/v3/v3_cmd_vuln
+  === RUN   TestStaticE2E/v3/v3_cmd_benign
+  === RUN   TestStaticE2E/v3/v3_fs_mut_vuln
+  === RUN   TestStaticE2E/v3/v3_fs_mut_benign
+  === RUN   TestStaticE2E/v3/v3_ssrf_vuln
+  === RUN   TestStaticE2E/v3/v3_ssrf_benign
+  === RUN   TestStaticE2E/v3/v3_sql_vuln
+  === RUN   TestStaticE2E/v3/v3_sql_benign
+  === RUN   TestStaticE2E/v3/v3_resources_vuln
+  === RUN   TestStaticE2E/v3/v3_resources_benign
+  === RUN   TestStaticE2E/v3/v3_transport_vuln
+  === RUN   TestStaticE2E/v3/v3_transport_benign
+  === RUN   TestStaticE2E/v3/callchain_alias
+  === RUN   TestStaticE2E/v3/callchain_alias/false
+  === RUN   TestStaticE2E/v3/callchain_alias/true
+  === RUN   TestStaticE2E/v3/sweep
+  === RUN   TestStaticE2E/Stage_1_repairs
+  === RUN   TestStaticE2E/Stage_1_repairs/sink_fingerprint_identity
+  === RUN   TestStaticE2E/Stage_1_repairs/sink_fingerprint_identity/cross-file=false
+  === RUN   TestStaticE2E/Stage_1_repairs/sink_fingerprint_identity/cross-file=true
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/omitted
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/callback_overload
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/options_overload
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/explicit_loopback
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/explicit_wildcard_logging_guard
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/unresolved
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/enforcing
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/chained_JSON_rejection
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/send_rejection_then_return
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/continuation_before_guard
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/matching_mount
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/sibling_mount
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/late_mount
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_logging_guard
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_enforcing_guard
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_checking_for_missing_credentials
+  === RUN   TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_rejection_on_present_credentials
+  === RUN   TestStaticE2E/Stage_1_repairs/guarded_URL_forwarding
+  === RUN   TestStaticE2E/Stage_1_repairs/TypeScript_guarded_URL_forwarding
+  === RUN   TestStaticE2E/Stage_1_repairs/interfile_evidence
+  === RUN   TestStaticE2E/Stage_1_repairs/empty_resource_URI
+  === RUN   TestStaticE2E/poison_vuln
+  === RUN   TestStaticE2E/poison_benign
+  === RUN   TestStaticE2E/contract_vuln
+  === RUN   TestStaticE2E/contract_benign
+  === RUN   TestStaticE2E/fs_vuln
+  === RUN   TestStaticE2E/fs_benign
+  === RUN   TestStaticE2E/ts_poison_vuln
+  === RUN   TestStaticE2E/ts_poison_benign
+  === RUN   TestStaticE2E/ts_contract_vuln
+  === RUN   TestStaticE2E/ts_contract_benign
+  === RUN   TestStaticE2E/ts_fs_vuln
+  === RUN   TestStaticE2E/ts_fs_benign
+  === RUN   TestStaticE2E/TypeScript_coverage
+  === RUN   TestStaticE2E/TypeScript_coverage/source
+  === RUN   TestStaticE2E/TypeScript_coverage/include_build
+  === RUN   TestStaticE2E/compiled-only_JavaScript
+  === RUN   TestStaticE2E/polyglot_checkout
+  === RUN   TestStaticE2E/registration_forms_and_redaction
+  === RUN   TestStaticE2E/broken_stdout_rolls_back_artifacts
+  === RUN   TestStaticE2E/coverage
+  === RUN   TestStaticE2E/helper_alone_preserves_complete_coverage
+  === RUN   TestStaticE2E/checkout_independent_JSON
+  === RUN   TestStaticE2E/line_independent_fingerprints/fs_vuln
+  === RUN   TestStaticE2E/line_independent_fingerprints/ts_fs_vuln
+  === RUN   TestStaticE2E/policy_and_exit_precedence
+  === RUN   TestStaticE2E/policy_and_exit_precedence/default_high
+  === RUN   TestStaticE2E/policy_and_exit_precedence/medium
+  === RUN   TestStaticE2E/policy_and_exit_precedence/verified_only
+  === RUN   TestStaticE2E/policy_and_exit_precedence/strict_gap
+  === RUN   TestStaticE2E/policy_and_exit_precedence/ungated
+  === RUN   TestStaticE2E/per-file_parse_error
+  === RUN   TestStaticE2E/engine_skipped_file
+  === RUN   TestStaticE2E/JS_destructured_default_param_FS_detection
+  --- PASS: TestStaticE2E (224.26s)
+      --- PASS: TestStaticE2E/v3 (92.26s)
+          --- PASS: TestStaticE2E/v3/v3_cmd_vuln (5.13s)
+          --- PASS: TestStaticE2E/v3/v3_cmd_benign (5.03s)
+          --- PASS: TestStaticE2E/v3/v3_fs_mut_vuln (5.23s)
+          --- PASS: TestStaticE2E/v3/v3_fs_mut_benign (4.52s)
+          --- PASS: TestStaticE2E/v3/v3_ssrf_vuln (5.09s)
+          --- PASS: TestStaticE2E/v3/v3_ssrf_benign (4.76s)
+          --- PASS: TestStaticE2E/v3/v3_sql_vuln (5.03s)
+          --- PASS: TestStaticE2E/v3/v3_sql_benign (4.96s)
+          --- PASS: TestStaticE2E/v3/v3_resources_vuln (5.18s)
+          --- PASS: TestStaticE2E/v3/v3_resources_benign (5.00s)
+          --- PASS: TestStaticE2E/v3/v3_transport_vuln (4.80s)
+          --- PASS: TestStaticE2E/v3/v3_transport_benign (4.91s)
+          --- PASS: TestStaticE2E/v3/callchain_alias (11.16s)
+              --- PASS: TestStaticE2E/v3/callchain_alias/false (5.27s)
+              --- PASS: TestStaticE2E/v3/callchain_alias/true (5.89s)
+          --- PASS: TestStaticE2E/v3/sweep (21.47s)
+      --- PASS: TestStaticE2E/Stage_1_repairs (68.45s)
+          --- PASS: TestStaticE2E/Stage_1_repairs/sink_fingerprint_identity (14.34s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/sink_fingerprint_identity/cross-file=false (6.83s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/sink_fingerprint_identity/cross-file=true (7.51s)
+          --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy (30.74s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/omitted (1.94s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/callback_overload (1.96s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/options_overload (1.97s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/explicit_loopback (2.01s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/explicit_wildcard_logging_guard (1.93s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/unresolved (1.98s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/enforcing (1.98s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/chained_JSON_rejection (1.96s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/send_rejection_then_return (1.98s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/continuation_before_guard (1.97s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/matching_mount (1.92s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/sibling_mount (2.03s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/late_mount (1.94s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_logging_guard (1.29s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_enforcing_guard (1.28s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_checking_for_missing_credentials (1.30s)
+              --- PASS: TestStaticE2E/Stage_1_repairs/transport_host_and_auth_policy/python_rejection_on_present_credentials (1.31s)
+          --- PASS: TestStaticE2E/Stage_1_repairs/guarded_URL_forwarding (7.51s)
+          --- PASS: TestStaticE2E/Stage_1_repairs/TypeScript_guarded_URL_forwarding (9.62s)
+          --- PASS: TestStaticE2E/Stage_1_repairs/interfile_evidence (4.92s)
+          --- PASS: TestStaticE2E/Stage_1_repairs/empty_resource_URI (1.33s)
+      --- PASS: TestStaticE2E/poison_vuln (1.37s)
+      --- PASS: TestStaticE2E/poison_benign (1.34s)
+      --- PASS: TestStaticE2E/contract_vuln (1.36s)
+      --- PASS: TestStaticE2E/contract_benign (1.34s)
+      --- PASS: TestStaticE2E/fs_vuln (1.33s)
+      --- PASS: TestStaticE2E/fs_benign (1.35s)
+      --- PASS: TestStaticE2E/ts_poison_vuln (2.04s)
+      --- PASS: TestStaticE2E/ts_poison_benign (2.03s)
+      --- PASS: TestStaticE2E/ts_contract_vuln (1.97s)
+      --- PASS: TestStaticE2E/ts_contract_benign (2.01s)
+      --- PASS: TestStaticE2E/ts_fs_vuln (2.22s)
+      --- PASS: TestStaticE2E/ts_fs_benign (1.95s)
+      --- PASS: TestStaticE2E/TypeScript_coverage (4.65s)
+          --- PASS: TestStaticE2E/TypeScript_coverage/source (2.29s)
+          --- PASS: TestStaticE2E/TypeScript_coverage/include_build (2.36s)
+      --- PASS: TestStaticE2E/compiled-only_JavaScript (2.01s)
+      --- PASS: TestStaticE2E/polyglot_checkout (7.87s)
+      --- PASS: TestStaticE2E/registration_forms_and_redaction (1.31s)
+      --- PASS: TestStaticE2E/broken_stdout_rolls_back_artifacts (1.29s)
+      --- PASS: TestStaticE2E/coverage (1.54s)
+      --- PASS: TestStaticE2E/helper_alone_preserves_complete_coverage (1.61s)
+      --- PASS: TestStaticE2E/checkout_independent_JSON (2.77s)
+      --- PASS: TestStaticE2E/line_independent_fingerprints/fs_vuln (2.68s)
+      --- PASS: TestStaticE2E/line_independent_fingerprints/ts_fs_vuln (4.44s)
+      --- PASS: TestStaticE2E/policy_and_exit_precedence (7.44s)
+          --- PASS: TestStaticE2E/policy_and_exit_precedence/default_high (1.46s)
+          --- PASS: TestStaticE2E/policy_and_exit_precedence/medium (1.52s)
+          --- PASS: TestStaticE2E/policy_and_exit_precedence/verified_only (1.49s)
+          --- PASS: TestStaticE2E/policy_and_exit_precedence/strict_gap (1.47s)
+          --- PASS: TestStaticE2E/policy_and_exit_precedence/ungated (1.50s)
+      --- PASS: TestStaticE2E/per-file_parse_error (1.49s)
+      --- PASS: TestStaticE2E/engine_skipped_file (1.40s)
+      --- PASS: TestStaticE2E/JS_destructured_default_param_FS_detection (2.08s)
+  PASS
+  ok  	github.com/Timatoot/telltale/cmd/telltale	225.276s
+  +zsh:17> bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus
+  === RUN   TestHeldOutCorpus
+  === RUN   TestHeldOutCorpus/airtable-mcp-server
+  === RUN   TestHeldOutCorpus/applescript-mcp
+  === RUN   TestHeldOutCorpus/arxiv-mcp-server
+  === RUN   TestHeldOutCorpus/duckduckgo-mcp-server
+  === RUN   TestHeldOutCorpus/google-calendar-mcp
+  === RUN   TestHeldOutCorpus/mcp-fetch
+  === RUN   TestHeldOutCorpus/mcp-hn
+  === RUN   TestHeldOutCorpus/mcp-osascript
+  === RUN   TestHeldOutCorpus/mcp-server-calculator
+  === RUN   TestHeldOutCorpus/mcp-server-motherduck
+  === RUN   TestHeldOutCorpus/mcp-server-qdrant
+  === RUN   TestHeldOutCorpus/mcp-youtube
+  === RUN   TestHeldOutCorpus/screenshotone-mcp
+  === RUN   TestHeldOutCorpus/unsplash-smart-mcp-server
+  --- PASS: TestHeldOutCorpus (54.44s)
+      --- PASS: TestHeldOutCorpus/airtable-mcp-server (5.17s)
+      --- PASS: TestHeldOutCorpus/applescript-mcp (4.03s)
+      --- PASS: TestHeldOutCorpus/arxiv-mcp-server (5.85s)
+      --- PASS: TestHeldOutCorpus/duckduckgo-mcp-server (1.65s)
+      --- PASS: TestHeldOutCorpus/google-calendar-mcp (15.34s)
+      --- PASS: TestHeldOutCorpus/mcp-fetch (3.54s)
+      --- PASS: TestHeldOutCorpus/mcp-hn (1.49s)
+      --- PASS: TestHeldOutCorpus/mcp-osascript (3.55s)
+      --- PASS: TestHeldOutCorpus/mcp-server-calculator (1.49s)
+      --- PASS: TestHeldOutCorpus/mcp-server-motherduck (1.91s)
+      --- PASS: TestHeldOutCorpus/mcp-server-qdrant (1.70s)
+      --- PASS: TestHeldOutCorpus/mcp-youtube (1.46s)
+      --- PASS: TestHeldOutCorpus/screenshotone-mcp (2.82s)
+      --- PASS: TestHeldOutCorpus/unsplash-smart-mcp-server (4.44s)
+  PASS
+  ok  	github.com/Timatoot/telltale/cmd/telltale	55.456s
+  +zsh:18> go test '-tags=integration' -race '-count=1' ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...
+  --- FAIL: TestConmonTimeout (0.01s)
+      cleanup_integration_test.go:40: local rootless podman info: run Podman: exit status 1
+  --- FAIL: TestAuditCleanup (0.01s)
+      cleanup_integration_test.go:275: local rootless podman info: run Podman: exit status 1
+  --- FAIL: TestRootlessIsolation (0.01s)
+      integration_test.go:172: local rootless podman info: run Podman: exit status 1
+  --- FAIL: TestNodeRootlessIsolation (0.01s)
+      integration_test.go:299: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestRestrictedMutationMountLifecycle (0.02s)
+      --- FAIL: TestRestrictedMutationMountLifecycle/docker.io/library/python:3.12-alpine (0.01s)
+          integration_test.go:346: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestRestrictedMutationMountLifecycle/docker.io/library/node:22-alpine (0.01s)
+          integration_test.go:346: sandbox: query runtime info: run Podman: exit status 1
+  FAIL
+  FAIL	github.com/Timatoot/telltale/internal/sandbox	93.484s
+  --- FAIL: TestDynamicResourceProtocol (1.17s)
+      --- FAIL: TestDynamicResourceProtocol/python (0.25s)
+          integration_test.go:40: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicResourceProtocol/node (0.92s)
+          integration_test.go:40: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestDynamicInventory (0.22s)
+      integration_test.go:193: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestDynamicContract (1.20s)
+      --- FAIL: TestDynamicContract/normal (0.24s)
+          integration_test.go:212: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicContract/patched (0.25s)
+          integration_test.go:212: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicContract/noisy (0.23s)
+          integration_test.go:212: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicContract/size_limit (0.24s)
+          integration_test.go:212: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicContract/entry_limit (0.23s)
+          integration_test.go:212: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestDynamicFS (1.15s)
+      --- FAIL: TestDynamicFS/raw_traversal (0.23s)
+          integration_test.go:271: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicFS/base64_traversal (0.23s)
+          integration_test.go:271: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicFS/patched (0.23s)
+          integration_test.go:271: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicFS/error (0.23s)
+          integration_test.go:271: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestDynamicFS/no_workspace_claim (0.24s)
+          integration_test.go:271: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestNodeDynamicInventory (0.91s)
+      integration_test.go:303: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestNodeDynamicContract (2.78s)
+      --- FAIL: TestNodeDynamicContract/normal (0.91s)
+          integration_test.go:322: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeDynamicContract/patched (0.92s)
+          integration_test.go:322: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeDynamicContract/noisy (0.95s)
+          integration_test.go:322: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestNodeDynamicFS (5.45s)
+      --- FAIL: TestNodeDynamicFS/raw_traversal (1.09s)
+          integration_test.go:364: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeDynamicFS/base64_traversal (1.07s)
+          integration_test.go:364: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeDynamicFS/patched (1.08s)
+          integration_test.go:364: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeDynamicFS/error (1.12s)
+          integration_test.go:364: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeDynamicFS/no_workspace_claim (1.10s)
+          integration_test.go:364: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestStage2DynamicOracles (13.48s)
+      --- FAIL: TestStage2DynamicOracles/cmd_suite/normal/ (0.23s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/cmd_suite/patched/ (0.22s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/fs_mut_suite/normal/run_cmd_workspace_placeholder (0.22s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/fs_mut_suite/normal/target_env_workspace_placeholder (0.23s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/fs_mut_suite/overwrite/target_env_workspace_placeholder (0.22s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/fs_mut_suite/patched/run_cmd_workspace_placeholder (0.23s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/fs_mut_suite/patched/target_env_workspace_placeholder (0.24s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/fs_mut_suite/normal/ (0.23s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/resource_suite/normal/run_cmd_workspace_placeholder (0.22s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/resource_suite/base64/run_cmd_workspace_placeholder (0.24s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/resource_suite/patched/run_cmd_workspace_placeholder (0.23s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/cmd_suite/normal/ (0.93s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/cmd_suite/patched/ (0.90s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/fs_mut_suite/normal/run_cmd_workspace_placeholder (0.93s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/fs_mut_suite/normal/target_env_workspace_placeholder (1.01s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/fs_mut_suite/overwrite/target_env_workspace_placeholder (1.06s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/fs_mut_suite/patched/run_cmd_workspace_placeholder (1.05s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/fs_mut_suite/patched/target_env_workspace_placeholder (1.00s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/fs_mut_suite/normal/ (1.01s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/resource_suite/normal/run_cmd_workspace_placeholder (1.04s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/resource_suite/base64/run_cmd_workspace_placeholder (1.01s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2DynamicOracles/node/resource_suite/patched/run_cmd_workspace_placeholder (1.03s)
+          integration_test.go:416: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  FAIL
+  FAIL	github.com/Timatoot/telltale/internal/verify	43.344s
+  --- FAIL: TestStage2VerifyCLI (0.82s)
+      --- FAIL: TestStage2VerifyCLI/python (0.01s)
+          verify_integration_test.go:244: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2VerifyCLI/node (0.02s)
+          verify_integration_test.go:244: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2VerifyCLI/static-only_strict_parity (0.01s)
+          verify_integration_test.go:269: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestVerifyCLIOutcomes (7.94s)
+      --- FAIL: TestVerifyCLIOutcomes/live_metadata (0.01s)
+          verify_integration_test.go:352: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestVerifyCLIOutcomes/fs_disclosure (0.03s)
+          --- FAIL: TestVerifyCLIOutcomes/fs_disclosure/plain-text (0.01s)
+              verify_integration_test.go:373: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestVerifyCLIOutcomes/fs_disclosure/base64 (0.01s)
+              verify_integration_test.go:373: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestVerifyCLIOutcomes/fixture_error (0.01s)
+          verify_integration_test.go:395: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestVerifyCLIOutcomes/contract_suite (1.67s)
+          verify_integration_test.go:424: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestVerifyCLIOutcomes/fs_suite (1.74s)
+          verify_integration_test.go:424: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestNodeVerifyCLIOutcomes (3.36s)
+      --- FAIL: TestNodeVerifyCLIOutcomes/live_metadata (0.01s)
+          verify_integration_test.go:486: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeVerifyCLIOutcomes/fs_disclosure (0.02s)
+          --- FAIL: TestNodeVerifyCLIOutcomes/fs_disclosure/plain-text (0.01s)
+              verify_integration_test.go:507: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestNodeVerifyCLIOutcomes/fs_disclosure/base64 (0.01s)
+              verify_integration_test.go:507: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeVerifyCLIOutcomes/fixture_error (0.01s)
+          verify_integration_test.go:529: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeVerifyCLIOutcomes/patched_contract (2.58s)
+          verify_integration_test.go:542: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestNodeVerifyCLIOutcomes/filesystem (0.01s)
+          verify_integration_test.go:560: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  --- FAIL: TestStage2OracleCLI (11.33s)
+      --- FAIL: TestStage2OracleCLI/cmd_suite (1.55s)
+          --- FAIL: TestStage2OracleCLI/cmd_suite/normal (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestStage2OracleCLI/cmd_suite/patched (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2OracleCLI/fs_mut_suite (1.41s)
+          --- FAIL: TestStage2OracleCLI/fs_mut_suite/normal (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestStage2OracleCLI/fs_mut_suite/patched (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+          verify_integration_test.go:640: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2OracleCLI/resource_suite (1.38s)
+          --- FAIL: TestStage2OracleCLI/resource_suite/normal (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestStage2OracleCLI/resource_suite/patched (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/python:3.12-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2OracleCLI/node/cmd_suite (2.04s)
+          --- FAIL: TestStage2OracleCLI/node/cmd_suite/normal (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestStage2OracleCLI/node/cmd_suite/patched (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2OracleCLI/node/fs_mut_suite (2.09s)
+          --- FAIL: TestStage2OracleCLI/node/fs_mut_suite/normal (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestStage2OracleCLI/node/fs_mut_suite/patched (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+          verify_integration_test.go:640: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+      --- FAIL: TestStage2OracleCLI/node/resource_suite (2.17s)
+          --- FAIL: TestStage2OracleCLI/node/resource_suite/normal (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+          --- FAIL: TestStage2OracleCLI/node/resource_suite/patched (0.01s)
+              verify_integration_test.go:613: fixture image requires local rootless Podman and preloaded docker.io/library/node:22-alpine: sandbox: query runtime info: run Podman: exit status 1
+  FAIL
+  FAIL	github.com/Timatoot/telltale/cmd/telltale	53.534s
+  FAIL
+  ```
+
+  </details>
+
+  <details>
+  <summary>Supplemental command output</summary>
+
+  ```text
+  $ go test -race -count=1 -v -run '^TestValidateCorpusFindings$' ./cmd/telltale
+  === RUN   TestValidateCorpusFindings
+  === PAUSE TestValidateCorpusFindings
+  === CONT  TestValidateCorpusFindings
+  === RUN   TestValidateCorpusFindings/valid_empty
+  === RUN   TestValidateCorpusFindings/valid_true_positive
+  === RUN   TestValidateCorpusFindings/valid_suspected_false_positive
+  === RUN   TestValidateCorpusFindings/proven_false_positive_rejected
+  === RUN   TestValidateCorpusFindings/stale_review_rejected
+  === RUN   TestValidateCorpusFindings/unreviewed_finding_rejected
+  === RUN   TestValidateCorpusFindings/duplicate_review_rejected
+  === RUN   TestValidateCorpusFindings/invalid_disposition_rejected
+  === RUN   TestValidateCorpusFindings/blank_rationale_rejected
+  === RUN   TestValidateCorpusFindings/missing_rule_or_fingerprint_rejected
+  --- PASS: TestValidateCorpusFindings (0.00s)
+      --- PASS: TestValidateCorpusFindings/valid_empty (0.00s)
+      --- PASS: TestValidateCorpusFindings/valid_true_positive (0.00s)
+      --- PASS: TestValidateCorpusFindings/valid_suspected_false_positive (0.00s)
+      --- PASS: TestValidateCorpusFindings/proven_false_positive_rejected (0.00s)
+      --- PASS: TestValidateCorpusFindings/stale_review_rejected (0.00s)
+      --- PASS: TestValidateCorpusFindings/unreviewed_finding_rejected (0.00s)
+      --- PASS: TestValidateCorpusFindings/duplicate_review_rejected (0.00s)
+      --- PASS: TestValidateCorpusFindings/invalid_disposition_rejected (0.00s)
+      --- PASS: TestValidateCorpusFindings/blank_rationale_rejected (0.00s)
+      --- PASS: TestValidateCorpusFindings/missing_rule_or_fingerprint_rejected (0.00s)
+  PASS
+  ok  	github.com/Timatoot/telltale/cmd/telltale	1.018s
+
+  $ go test -tags=integration -race -count=1 -v -run '^TestStage2FixtureStatic$' ./internal/verify
+  === RUN   TestStage2FixtureStatic
+  === RUN   TestStage2FixtureStatic/cmd_suite
+  === RUN   TestStage2FixtureStatic/fs_mut_suite
+  === RUN   TestStage2FixtureStatic/resource_suite
+  === RUN   TestStage2FixtureStatic/target_env_suite
+  === RUN   TestStage2FixtureStatic/node/cmd_suite
+  === RUN   TestStage2FixtureStatic/node/fs_mut_suite
+  === RUN   TestStage2FixtureStatic/node/resource_suite
+  === RUN   TestStage2FixtureStatic/node/target_env_suite
+  --- PASS: TestStage2FixtureStatic (5.22s)
+      --- PASS: TestStage2FixtureStatic/cmd_suite (0.26s)
+      --- PASS: TestStage2FixtureStatic/fs_mut_suite (0.26s)
+      --- PASS: TestStage2FixtureStatic/resource_suite (0.25s)
+      --- PASS: TestStage2FixtureStatic/target_env_suite (0.21s)
+      --- PASS: TestStage2FixtureStatic/node/cmd_suite (1.07s)
+      --- PASS: TestStage2FixtureStatic/node/fs_mut_suite (1.06s)
+      --- PASS: TestStage2FixtureStatic/node/resource_suite (1.12s)
+      --- PASS: TestStage2FixtureStatic/node/target_env_suite (0.99s)
+  PASS
+  ok  	github.com/Timatoot/telltale/internal/verify	6.240s
+
+  $ go test -tags=integration -race -count=1 -v -run '^TestStage2VerifyCLI$/^invalid_target_environment$' ./cmd/telltale
+  === RUN   TestStage2VerifyCLI
+  === RUN   TestStage2VerifyCLI/invalid_target_environment
+  === RUN   TestStage2VerifyCLI/invalid_target_environment/LD_PRELOAD=synthetic
+  === RUN   TestStage2VerifyCLI/invalid_target_environment/API_KEY
+  --- PASS: TestStage2VerifyCLI (0.68s)
+      --- PASS: TestStage2VerifyCLI/invalid_target_environment (0.01s)
+          --- PASS: TestStage2VerifyCLI/invalid_target_environment/LD_PRELOAD=synthetic (0.00s)
+          --- PASS: TestStage2VerifyCLI/invalid_target_environment/API_KEY (0.00s)
+  PASS
+  ok  	github.com/Timatoot/telltale/cmd/telltale	1.694s
+
+  $ podman info --format '{{.Host.Security.Rootless}}'
+  time="2026-12-06T06:08:15-05:00" level=warning msg="\"/\" is not a shared mount, this could cause issues or missing mounts with rootless containers"
+  time="2026-12-06T06:08:15-05:00" level=error msg="running `/usr/sbin/newuidmap 13 0 1000 1 1 524288 65536`: newuidmap: write to uid_map failed: Operation not permitted\n"
+  Error: cannot set up namespace using "/usr/sbin/newuidmap": exit status 1
+  ```
+
+  </details>

@@ -1,6 +1,8 @@
 # `telltale` — Architecture Overview & Index
 
-> **Implementation status:** Stage 1 (Slices 1–12) is implemented: Canonical JSON `1.2`, bounded read-only `tsconfig.json` alias ingestion, Phase 2 static extraction upgrades (TS/JS `const`/Zod/bound methods/aliases, Python bound methods/constants, MCP resources), static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in Opengrep cross-file analysis with manifest-checked taint traces and fallback attribution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule static evaluation with resource attribution, shared `internal/audit` static pipeline + offline `cmd/telltale-sweep`, and the v3 static fixture/corpus acceptance gate. **v3** is the active target architecture across Stage 1 (Static Hunting Core + `cmd/telltale-sweep`) and Stage 2 (Dynamic Verification + Expanded Corpus). Every v3 addition below is tagged with *(Stage 1)* or *(Stage 2)*.
+> **Implementation status:** Both v3 stages are implemented. Stage 1 provides the shared static audit pipeline and offline sweep, including Tool, Resource, and HTTP/SSE extraction and bounded cross-file analysis. Stage 2 adds isolated stdio verification for resource reads, filesystem mutation, and command and code injection, plus literal target environment configuration and the expanded offline corpus.
+>
+> The final v3 release gate awaits live rootless Podman acceptance. The subsystem entries retain the stage labels to identify feature provenance. [Slice 10 verification](PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate)
 
 ---
 
@@ -13,7 +15,7 @@ To keep every boundary contract readable and maintainable, detailed contracts li
 | [static-pipeline.md](architecture/static-pipeline.md) | Repository snapshot boundary, bounded `tsconfig.json` aliases *(Stage 1)*, Tree-sitter extraction (Tools, Resources, HTTP/SSE), Opengrep boundary (single-file + `--interfile`), Go-side bounded call-chain propagation *(Stage 1)*, and static rule/sanitizer precision contracts. |
 | [dynamic-verify.md](architecture/dynamic-verify.md) | Rootless Podman fail-closed isolation, `--target-env` & `{workspace}` claims *(Stage 2)*, disposable `/restricted` & `/restricted-mut` mounts, MCP `stdio` wire protocol (`tools/*` + `resources/*`), bounded `argsynth`, verification state machine, and all verifier oracles. |
 | [contracts-and-reporting.md](architecture/contracts-and-reporting.md) | Canonical JSON `1.1` → `1.2` schema contract, `telltale` CLI surface, `cmd/telltale-sweep` batch triage contract *(Stage 1)*, tool/resource/transport IDs & fingerprints, and Terminal/JSON/SARIF/HTML sanitization & atomic publication. |
-| [test-matrix.md](architecture/test-matrix.md) | Required edge-case test matrix with implemented v1/v2 test evidence and planned v3 Stage 1 / Stage 2 test coverage. |
+| [test-matrix.md](architecture/test-matrix.md) | Implemented v1/v2 and v3 edge-case tests and release-gate evidence. |
 
 ---
 

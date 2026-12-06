@@ -1,7 +1,7 @@
 # telltale — Agent Operating Map
 
 ## Purpose & Architecture
-- **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python, TypeScript, and JavaScript MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`stdio` only) to emit terminal, Canonical JSON (`1.2`), SARIF `2.1.0`, and standalone HTML reports. **v2** + **v3 Stage 1 (Slices 1–12)** are implemented: Schema `1.2`, bounded `tsconfig.json` ingestion, TS/JS `const`/Zod/bound-method/alias extraction, Python bound methods/constants & cross-language MCP resource extraction, static HTTP/SSE transport extraction + `TRANSPORT-*` rules, opt-in Opengrep interfile analysis with fallback attribution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule evaluation with resource report wiring, shared `internal/audit` static pipeline + offline `cmd/telltale-sweep` with unannotated-sink ranking, and the v3 static fixture/corpus acceptance gate. Remaining **v3** work is Stage 2 (Dynamic Verification + Expanded Corpus).
+- **What:** Go (`github.com/Timatoot/telltale`) grey-box CLI security scanner for Python, TypeScript, and JavaScript MCP servers using Tree-sitter, Opengrep, and rootless Podman verification (`stdio` only) to emit terminal, Canonical JSON (`1.2`), SARIF `2.1.0`, and standalone HTML reports. Both v3 stages are implemented. Stage 1 provides offline static tool, resource, transport, and helper analysis with `telltale-sweep`. Stage 2 adds `--target-env`, stdio resource reads, command/code and filesystem mutation verification, and a 14-repository static corpus. Live rootless Podman acceptance remains open in [Slice 10](docs/PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate).
 - **Core boundary:** Static packages (`internal/ingest`, `internal/extract`, `internal/opengrep`, `internal/rules`) and `cmd/telltale-sweep` must treat target repositories as untrusted bytes with zero target code execution; all slice sorting, fingerprinting, and report generation must remain deterministic.
 - **Authoritative docs (read on demand, not upfront):**
   - `docs/SPEC.md` — v3 target scope/non-goals, all 18 finding IDs (9 frozen v1/v2 + 9 additive v3) with severities and CWE mappings (§3), exit codes (`0`/`1`/`2`/`3`), and Stage 1 / Stage 2 acceptance criteria
@@ -9,7 +9,7 @@
     - `docs/architecture/static-pipeline.md` — snapshot boundary, bounded `tsconfig.json` aliases, Tree-sitter extraction (Tools/Resources/HTTP-SSE), Opengrep (`--interfile`), Go call-chain propagation, and rule/sanitizer contracts
     - `docs/architecture/dynamic-verify.md` — Rootless Podman isolation, `--target-env` & `{workspace}` claims, MCP `stdio` wire protocol (`tools/*` + `resources/*`), `argsynth`, and all verifier oracles
     - `docs/architecture/contracts-and-reporting.md` — Canonical JSON `1.1` → `1.2` schema, CLI flags (`telltale` & `telltale-sweep`), IDs/fingerprints, sanitization, and atomic publication
-    - `docs/architecture/test-matrix.md` — required edge-case test matrix with implemented v1/v2 evidence and planned v3 Stage 1 / Stage 2 cases
+    - `docs/architecture/test-matrix.md` — required edge-case tests and release-gate evidence for v1/v2 and v3
   - `testdata/fixtures/README.md` — fixture catalog, host prerequisites, and preloaded local test images
 
 ## Exact Commands (Use These, Never Guess)

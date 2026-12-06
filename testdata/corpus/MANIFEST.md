@@ -1,6 +1,6 @@
 # Held-out Python, TypeScript, and JavaScript MCP server corpus
 
-Each directory contains the upstream GitHub source archive at the linked commit, including its license. The five Python projects and five TS/JS projects were selected before scanning to cover different tool domains and registration patterns. The TS/JS shortlist was confirmed for Slice 11 before its first audit. The acceptance test reads the snapshots offline. It requires the local Opengrep binary and runs through the static audit path.
+Each directory contains the upstream GitHub source snapshot at the linked commit, including its license. The original five Python and five TS/JS projects cover different tool domains and registration patterns. Stage 2 adds two projects in each language group. The acceptance test reads the snapshots offline through the static audit path and requires local Opengrep.
 
 | Directory | Upstream repository | License | Scanned languages | Pinned commit |
 | --- | --- | --- | --- | --- |
@@ -14,6 +14,10 @@ Each directory contains the upstream GitHub source archive at the linked commit,
 | `screenshotone-mcp` | [screenshotone/mcp](https://github.com/screenshotone/mcp) | [MIT](screenshotone-mcp/LICENSE) | JavaScript, TypeScript | [`449c30ea13fdc4f169e592fcf05c46899e3dfc46`](https://github.com/screenshotone/mcp/tree/449c30ea13fdc4f169e592fcf05c46899e3dfc46) |
 | `mcp-fetch` | [kazuph/mcp-fetch](https://github.com/kazuph/mcp-fetch) | [MIT](mcp-fetch/LICENSE) | TypeScript | [`681857f8d03f1e7f087f341f50a4c7bb222bfc64`](https://github.com/kazuph/mcp-fetch/tree/681857f8d03f1e7f087f341f50a4c7bb222bfc64) |
 | `mcp-osascript` | [m0rvayne/mcp-osascript](https://github.com/m0rvayne/mcp-osascript) | [MIT](mcp-osascript/LICENSE) | JavaScript | [`8eb073156998520b6e8531fba07acc20afa40e4d`](https://github.com/m0rvayne/mcp-osascript/tree/8eb073156998520b6e8531fba07acc20afa40e4d) |
+| `arxiv-mcp-server` | [blazickjp/arxiv-mcp-server](https://github.com/blazickjp/arxiv-mcp-server) | [Apache-2.0](arxiv-mcp-server/LICENSE) | Python | [`aeb82ecf0e3d6e44d6d1b0341aaef35be5d19df1`](https://github.com/blazickjp/arxiv-mcp-server/tree/aeb82ecf0e3d6e44d6d1b0341aaef35be5d19df1) |
+| `duckduckgo-mcp-server` | [nickclyde/duckduckgo-mcp-server](https://github.com/nickclyde/duckduckgo-mcp-server) | [MIT](duckduckgo-mcp-server/LICENSE) | Python | [`0d1d9790c2342fddb4c84a366b003b4465de4a21`](https://github.com/nickclyde/duckduckgo-mcp-server/tree/0d1d9790c2342fddb4c84a366b003b4465de4a21) |
+| `google-calendar-mcp` | [nspady/google-calendar-mcp](https://github.com/nspady/google-calendar-mcp) | [MIT](google-calendar-mcp/LICENSE) | JavaScript, TypeScript | [`29a7090d17175745c2b3a9aa10d0ff464432f3ca`](https://github.com/nspady/google-calendar-mcp/tree/29a7090d17175745c2b3a9aa10d0ff464432f3ca) |
+| `unsplash-smart-mcp-server` | [drumnation/unsplash-smart-mcp-server](https://github.com/drumnation/unsplash-smart-mcp-server) | [MIT](unsplash-smart-mcp-server/LICENSE) | JavaScript, TypeScript | [`b9764df4b9ec91bb829d24fe853f29a5959087a6`](https://github.com/drumnation/unsplash-smart-mcp-server/tree/b9764df4b9ec91bb829d24fe853f29a5959087a6) |
 
 ## Snapshot provenance
 
@@ -26,6 +30,15 @@ The TS/JS directories preserve the regular-file contents of the GitHub source ar
 | `screenshotone-mcp` | `1b92fff5bc4a90daaa1a58adf3694c4a029e9ef60a49810edac38ea329bda5b9` |
 | `mcp-fetch` | `074f33582c499f8987bf7271e4a4c861f3c13d621d7d5ddf9d4e933cf52c9fdb` |
 | `mcp-osascript` | `2d202cab56e85c305c770efe351444e1e908a986ca9cc86b91ee9a4dbf852c38` |
+
+The four Stage 2 archives were fetched from GitHub codeload by full commit, and each archive's PAX commit comment matched its pin. The hashes below cover the compressed archives before extraction. All retained regular files, including licenses, are byte-identical to the archives. There were no `.git`, `node_modules`, or `.venv` entries. The arXiv archive's `.agents/plugins/marketplace.json` was excluded as ignored agent marketplace metadata. Corpus audits execute only the scanner and its local static analysis tools.
+
+| Directory | Pinned source archive SHA-256 |
+| --- | --- |
+| `arxiv-mcp-server` | `f7ec403cf908da4583af4ba68eb113beec2f658686a34ab271b6af133a13e6b8` |
+| `duckduckgo-mcp-server` | `fd01e5ce918a0c39cd252ff7d8e4aad0c7d92c00b17c4cb8163767c1b48306c9` |
+| `google-calendar-mcp` | `492b919470224a72a9b0a0625f21f3efd77749425cf2b8f91bc6f712e132b432` |
+| `unsplash-smart-mcp-server` | `3326ee6ac1cdfbc146f0e26b6d767739893d9e611b8c2dc9eeb2d2ac00cea4cb` |
 
 ## Historical v2 baseline and review
 
@@ -69,3 +82,15 @@ The same ten pins, licenses, and source bytes were reviewed offline with Opengre
 The sole retained finding is `TRANSPORT-UNAUTH-EXPOSED` on Airtable's optional HTTP branch in `src/main.ts:36–61`. Express registers `/mcp` without authentication and calls `app.listen(port, callback)`, which uses the unspecified bind address. The source's localhost log message is informational. The separate default stdio branch retains its existing transport ID. The Stage 1 repair replaces the earlier medium DNS-rebinding finding with a suspected high finding for the wildcard listener. [Node listener semantics](https://nodejs.org/docs/latest-v22.x/api/net.html#serverlistenport-host-backlog-callback)
 
 `expectations.json` now also pins resource IDs, transport IDs, and unresolved-description counts. `TestHeldOutCorpus` checks these alongside every existing language/file/tool/gap and one-to-one finding-review assertion. Unchanged Airtable/Qdrant gaps reflect the pinned patterns and the documented static bounds; this re-baseline does not extend extraction to imported metadata or runtime-generated wrappers.
+## v3 Stage 2 / Slice 10 expansion
+
+Stage 1 highlighted the need for production resource registrations, explicit HTTP transports, and helper wiring beyond local handlers. The four new pins cover those patterns along with FastMCP in both Python and TypeScript. Each CLI scanned the 14 repositories offline with Opengrep 2.0.0 and produced byte-identical per-repository Canonical JSON reports. The corpus covers 357 scanned files, 78 tools, two resources, and 14 transports.
+
+| Directory | Files | Tools | Resources | Transports | Reviewed coverage |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `arxiv-mcp-server` | 84 | 19 | 0 | 2 | `src/arxiv_mcp_server/server.py` has explicit stdio and Streamable HTTP paths. It lists tool definitions imported from other modules and delegates execution across modules. All 19 handler joins are unresolved. |
+| `duckduckgo-mcp-server` | 4 | 2 | 0 | 0 | The Python FastMCP decorators expose both tools. `mcp.run(transport=args.transport)` selects stdio, SSE, or Streamable HTTP at runtime, so the static scan emits no transport ID for that call. |
+| `google-calendar-mcp` | 124 | 2 | 1 | 2 | `src/server.ts` registers `calendar://accounts`; separate modules own the stdio and Streamable HTTP transports. The computed registry has two unresolved registrations and six unresolved descriptions. Tree-sitter reports three syntax diagnostics in upstream auth and event-handler tests, pinned by path, engine, and reason. |
+| `unsplash-smart-mcp-server` | 24 | 2 | 0 | 1 | `src/server.ts` registers two TypeScript FastMCP tools over stdio and delegates to the Unsplash client, attribution, and metadata modules. |
+
+Manual triage rechecked both findings against the pinned source. Airtable's HTTP finding remains a true positive. The arXiv transport finding is a suspected false positive because its session manager receives explicit host and origin protections through a local helper. The corpus has zero `proven` false positives. These reviews apply to reported findings; the inventories and documented coverage gaps bound what the audit examined.

@@ -19,22 +19,23 @@ import (
 func TestHeldOutCorpus(t *testing.T) {
 	const corpus = "../../testdata/corpus"
 	var expectations map[string]struct {
-		Languages               []string          `json:"languages"`
-		FilesScanned            int               `json:"files_scanned"`
-		ToolIDs                 []string          `json:"tool_ids"`
-		UnresolvedRegistrations int               `json:"unresolved_registrations"`
-		Findings                []reviewedFinding `json:"findings"`
-		ResourceIDs             []string          `json:"resource_ids"`
-		TransportIDs            []string          `json:"transport_ids"`
-		UnresolvedDescriptions  int               `json:"unresolved_descriptions"`
+		Languages               []string           `json:"languages"`
+		FilesScanned            int                `json:"files_scanned"`
+		ToolIDs                 []string           `json:"tool_ids"`
+		UnresolvedRegistrations int                `json:"unresolved_registrations"`
+		Findings                []reviewedFinding  `json:"findings"`
+		ResourceIDs             []string           `json:"resource_ids"`
+		TransportIDs            []string           `json:"transport_ids"`
+		UnresolvedDescriptions  int                `json:"unresolved_descriptions"`
+		ParseErrors             []model.ParseError `json:"parse_errors"`
 	}
 	if err := json.Unmarshal(readStaticFile(t, corpus, "expectations.json"), &expectations); err != nil {
 		t.Fatal(err)
 	}
-	if len(expectations) < 10 {
-		t.Fatalf("expectations cover %d repositories, want at least 10", len(expectations))
+	if len(expectations) < 14 {
+		t.Fatalf("expectations cover %d repositories, want at least 14", len(expectations))
 	}
-	var pythonRepos, tsjsRepos int
+	var pythonRepos, tsjsRepos, httpRepos, resourceRepos int
 	entries, err := os.ReadDir(corpus)
 	if err != nil {
 		t.Fatal(err)
@@ -105,10 +106,13 @@ func TestHeldOutCorpus(t *testing.T) {
 			if want.ToolIDs == nil || !slices.Equal(ids, want.ToolIDs) {
 				t.Fatalf("tool IDs %v, want %v", ids, want.ToolIDs)
 			}
-			if len(report.Coverage.ParseErrors) > 0 || len(report.Coverage.FilesSkipped) > 0 ||
+			if !slices.Equal(report.Coverage.ParseErrors, want.ParseErrors) {
+				t.Errorf("parse errors %+v, want %+v", report.Coverage.ParseErrors, want.ParseErrors)
+			}
+			if len(report.Coverage.FilesSkipped) > 0 ||
 				report.Coverage.ToolsDiscovered != len(report.Inventory) ||
 				len(report.Coverage.UnresolvedRegistrations) != want.UnresolvedRegistrations ||
-				report.Summary.CoverageComplete != (want.UnresolvedRegistrations == 0) {
+				report.Summary.CoverageComplete != (want.UnresolvedRegistrations == 0 && len(want.ParseErrors) == 0) {
 				t.Fatalf("coverage regression: tools=%d (discovered=%d); unresolved_reg=%d (want %d), complete=%t; errors=%v, skipped=%v",
 					len(report.Inventory), report.Coverage.ToolsDiscovered,
 					len(report.Coverage.UnresolvedRegistrations), want.UnresolvedRegistrations,
@@ -120,6 +124,14 @@ func TestHeldOutCorpus(t *testing.T) {
 			}
 			for _, transport := range report.Transports {
 				transports = append(transports, transport.TransportID)
+			}
+			if len(resources) > 0 {
+				resourceRepos++
+			}
+			if slices.ContainsFunc(report.Transports, func(transport model.TransportFact) bool {
+				return transport.Kind == "streamable_http" || transport.Kind == "sse"
+			}) {
+				httpRepos++
 			}
 			if want.ResourceIDs == nil || want.TransportIDs == nil ||
 				!slices.Equal(resources, want.ResourceIDs) || !slices.Equal(transports, want.TransportIDs) ||
@@ -135,7 +147,10 @@ func TestHeldOutCorpus(t *testing.T) {
 	for repo := range expectations {
 		t.Errorf("missing vendored repository %s", repo)
 	}
-	if pythonRepos < 5 || tsjsRepos < 5 {
-		t.Errorf("audited %d Python and %d TS/JS repositories, want at least 5 of each", pythonRepos, tsjsRepos)
+	if pythonRepos < 7 || tsjsRepos < 7 {
+		t.Errorf("audited %d Python and %d TS/JS repositories, want at least 7 of each", pythonRepos, tsjsRepos)
+	}
+	if httpRepos < 2 || resourceRepos == 0 {
+		t.Errorf("audited %d repositories with HTTP/SSE and %d with resources, want at least 2 and 1", httpRepos, resourceRepos)
 	}
 }
