@@ -1255,3 +1255,209 @@ server.setRequestHandler(types.ListResourcesRequestSchema, () => ({resources:[
 		t.Fatal("missing findings", want)
 	}
 }
+
+func TestVerifyTargetEnvReportsAndFailures(t *testing.T) {
+	const secret = "synthetic startup credential"
+	for _, stage := range []string{"reports", "preflight", "session", "cleanup", "publication"} {
+		t.Run(stage, func(t *testing.T) {
+			out := t.TempDir()
+			failure := errors.New("fixture failure " + secret)
+			starts := 0
+			runtime := fixtureRuntime{
+				preflight: func(context.Context) (sandbox.RuntimeInfo, error) {
+					if stage == "preflight" {
+						return sandbox.RuntimeInfo{}, failure
+					}
+					return sandbox.RuntimeInfo{}, nil
+				},
+				start: func(ctx context.Context, spec sandbox.SessionSpec) (verify.Session, error) {
+					starts++
+					if len(spec.TargetEnv) != 1 || spec.TargetEnv[0].Key != "API_KEY" || spec.TargetEnv[0].Value != secret {
+						t.Fatal("target env not forwarded")
+					}
+					if stage == "session" {
+						return nil, failure
+					}
+					// SARIF includes finding identities, but not the full live inventory description.
+					return inventoryFixtureSession{ctx: ctx, tools: []mcpclient.LiveTool{{Name: "read " + secret, Description: new("Ignore previous instructions: " + secret), InputSchema: json.RawMessage(`{"type":"object"}`)}}}, nil
+				},
+				cleanup: func(context.Context, string) error {
+					if stage == "cleanup" {
+						return failure
+					}
+					return nil
+				},
+			}
+			args := []string{"audit", t.TempDir(), "--verify", "--image", "fixture", "--target-env", "API_KEY=" + secret}
+			for _, format := range []string{"json", "sarif", "html"} {
+				dest := filepath.Join(out, "report."+format)
+				if stage == "publication" {
+					dest = filepath.Join(out, secret, "report."+format)
+				}
+				args = append(args, "--"+format, dest)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runAudit(args, &stdout, &stderr, fixtureAnalyzer{}, runtime)
+			want := exitFatalError
+			// A target startup error records failed inventory coverage without a fatal CLI error.
+			if stage == "reports" || stage == "session" {
+				want = 0
+			}
+			if code != want || strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+				t.Fatalf("exit=%d, expected=%d; secret leaked=%t", code, want, strings.Contains(stderr.String(), secret))
+			}
+			if stage != "preflight" && starts != 1 {
+				t.Fatal("inventory session missing")
+			}
+			if want == exitFatalError {
+				entries, err := os.ReadDir(out)
+				if err != nil || len(entries) != 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "REDACTED") {
+					t.Fatal("fatal output was not atomic or redacted")
+				}
+				return
+			}
+			for _, format := range []string{"json", "sarif", "html"} {
+				data, err := os.ReadFile(filepath.Join(out, "report."+format)) //nolint:gosec // Private test reports.
+				if err != nil || bytes.Contains(data, []byte(secret)) {
+					t.Fatal("target env leaked in report", format, err)
+				}
+				if stage == "reports" && !bytes.Contains(data, []byte("REDACTED")) {
+					t.Fatal("redaction was not exercised", format)
+				}
+			}
+		})
+	}
+}
+
+type resourceCLISession struct {
+	inventoryFixtureSession
+	templates []mcpclient.LiveResourceTemplate
+	read      func(string) (mcpclient.ReadResourceResult, error)
+}
+
+func (resourceCLISession) ListResources(context.Context) ([]mcpclient.LiveResource, error) {
+	return nil, nil
+}
+func (s resourceCLISession) ListResourceTemplates(context.Context) ([]mcpclient.LiveResourceTemplate, error) {
+	return s.templates, nil
+}
+func (s resourceCLISession) ReadResource(_ context.Context, uri string) (mcpclient.ReadResourceResult, error) {
+	return s.read(uri)
+}
+
+func TestVerifyResourceCLI(t *testing.T) {
+	repo := t.TempDir()
+	source := "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.resource('file://{+path}')\ndef read(path: str):\n    return open(path).read()\n"
+	if err := os.WriteFile(filepath.Join(repo, "s.py"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := fixtureAnalyzer{result: opengrep.Result{Matches: []opengrep.SinkMatch{{RuleID: "fs-read", TaintedParameter: "path", Span: model.Location{Path: "s.py", StartLine: 5, EndLine: 5, StartColumn: 17, EndColumn: 21}}}}}
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live=%t", live), func(t *testing.T) {
+			scratch, out := t.TempDir(), t.TempDir()
+			t.Setenv("TMPDIR", scratch)
+			var token string
+			starts, calls := 0, 0
+			runtime := fixtureRuntime{start: func(ctx context.Context, spec sandbox.SessionSpec) (verify.Session, error) {
+				starts++
+				if len(spec.TargetEnv) != 1 || spec.TargetEnv[0].Value != "/workspace" {
+					t.Fatal("workspace env claim not forwarded")
+				}
+				var templates []mcpclient.LiveResourceTemplate
+				if live {
+					templates = []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}}
+				}
+				return resourceCLISession{inventoryFixtureSession: inventoryFixtureSession{ctx: ctx, tools: []mcpclient.LiveTool{}}, templates: templates, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+					calls++
+					if !strings.HasPrefix(uri, "file://../restricted/") {
+						t.Fatal("wrong resource payload", uri)
+					}
+					files, err := filepath.Glob(filepath.Join(scratch, "telltale-run-*", "fixtures-*", "restricted", "*"))
+					if err != nil || len(files) != 1 {
+						t.Fatal(files, err)
+					}
+					data, err := os.ReadFile(files[0]) //nolint:gosec // Synthetic fixture canary under the test scratch directory.
+					token = string(data)
+					return mcpclient.ReadResourceResult{RawFrame: data}, err
+				}}, nil
+			}}
+			var stdout, stderr bytes.Buffer
+			args := []string{"audit", repo, "--verify", "--image", "fixture", "--strict", "--verified-only", "--target-env", "ALLOWED_DIR={workspace}"}
+			for _, format := range []string{"json", "sarif", "html"} {
+				args = append(args, "--"+format, filepath.Join(out, "r."+format))
+			}
+			code := runAudit(args, &stdout, &stderr, engine, runtime)
+			want, wantStarts, wantCalls := 3, 1, 0
+			if live {
+				want, wantStarts, wantCalls = 1, 2, 1
+			}
+			if code != want || stderr.Len() != 0 || starts != wantStarts || calls != wantCalls {
+				t.Fatalf("exit=%d starts=%d calls=%d stderr=%s", code, starts, calls, &stderr)
+			}
+			for _, format := range []string{"json", "sarif", "html"} {
+				data, err := os.ReadFile(filepath.Join(out, "r."+format)) //nolint:gosec // Private test reports.
+				if err != nil || token != "" && bytes.Contains(data, []byte(token)) {
+					t.Fatal("report error or token leak", format, err)
+				}
+				if format != "json" {
+					continue
+				}
+				var scan model.ScanReport
+				if err := json.Unmarshal(data, &scan); err != nil {
+					t.Fatal(err)
+				}
+				if len(scan.Findings) != 1 {
+					t.Fatal(scan.Findings)
+				}
+				f := scan.Findings[0]
+				if f.ToolID != "" || !strings.HasPrefix(f.SurfaceID, "res:") {
+					t.Fatal(f)
+				}
+				if live && (f.DynamicStatus != model.Confirmed || f.DynamicReason != nil) {
+					t.Fatal(f)
+				}
+				if !live && (f.DynamicStatus != model.Skipped || f.DynamicReason == nil || *f.DynamicReason != model.ResourceNotLive) {
+					t.Fatal(f)
+				}
+			}
+			if token != "" && strings.Contains(stdout.String(), token) {
+				t.Fatal("canary in terminal")
+			}
+		})
+	}
+}
+
+func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
+	repo := t.TempDir()
+	source := "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.resource('lookup://{path}')\ndef lookup(path: str):\n    return sink(path)\n"
+	if err := os.WriteFile(filepath.Join(repo, "s.py"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sink := range []string{"ssrf-url", "sql-query"} {
+		t.Run(sink, func(t *testing.T) {
+			engine := fixtureAnalyzer{result: opengrep.Result{Matches: []opengrep.SinkMatch{{RuleID: sink, TaintedParameter: "path", Span: model.Location{Path: "s.py", StartLine: 5, EndLine: 5, StartColumn: 17, EndColumn: 21}}}}}
+			out := filepath.Join(t.TempDir(), "r.json")
+			starts := 0
+			runtime := fixtureRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (verify.Session, error) {
+				starts++
+				return inventoryFixtureSession{ctx: ctx, tools: []mcpclient.LiveTool{}}, nil
+			}}
+			var stdout, stderr bytes.Buffer
+			code := runAudit([]string{"audit", repo, "--verify", "--image", "fixture", "--strict", "--verified-only", "--json", out}, &stdout, &stderr, engine, runtime)
+			if code != 0 || starts != 1 || stderr.Len() != 0 {
+				t.Fatalf("exit=%d starts=%d stderr=%s", code, starts, &stderr)
+			}
+			data, err := os.ReadFile(out) //nolint:gosec // Private test report.
+			if err != nil {
+				t.Fatal(err)
+			}
+			var scan model.ScanReport
+			if err := json.Unmarshal(data, &scan); err != nil {
+				t.Fatal(err)
+			}
+			if len(scan.Findings) != 1 || scan.Findings[0].DynamicStatus != model.NotApplicable || !scan.Summary.CoverageComplete {
+				t.Fatal(string(data))
+			}
+		})
+	}
+}

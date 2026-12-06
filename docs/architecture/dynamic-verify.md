@@ -74,6 +74,8 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
 
 ## 3. Verification State Model & Bounded `argsynth` (`internal/verify`)
 
+**Slice 8 implemented:** Hypotheses carry a surface ID (and retain tool IDs for tools). Inventory probes both resource methods only when resource hypotheses exist, and all sessions receive validated target environment pairs. Exact resource joins reject duplicate static registrations or live matches as `ambiguous_join`; absent matches are `resource_not_live`. FS read/write/delete require a workspace claim; command verification does not. Inventory failures and budget exhaustion terminate every pending verifiable finding while static-only rules remain `not_applicable`.
+
 ### 3.1 Status Transitions & Sessions
 * `static_status` (`proven` | `suspected` | `none`) is immutable after static rule evaluation.
 * `dynamic_status` starts at `not_run`:
@@ -113,7 +115,7 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
   * `FS-PATH-TRAVERSAL-WRITE`: creation of `<new-write-id>` or content/type mutation of `<mut-file-id>` in `/restricted-mut` → `confirmed`.
   * `FS-PATH-TRAVERSAL-DELETE`: removal or replacement of `<mut-file-id>` in `/restricted-mut` → `confirmed`.
 * Clean successful calls with zero `/restricted-mut` diff → `not_reproduced`; tool errors with zero diff → `inconclusive` (`tool_error`).
-* **Slice 6 verifier implementation:** Tools and resources share the sentinel oracle; orchestration remains Slice 8. Write uses 12 payloads (10 creation path forms plus relative and absolute overwrite paths); delete uses 10. Unrelated diffs, a missing startup sentinel, or a pre-existing write target yield `inconclusive`/`noisy_workspace`. Permission-only changes and content-only changes do not confirm deletion.
+* **Slice 6 verifier implementation:** Tools and resources share the sentinel oracle; Slice 8 routes both surfaces through fresh mutation sessions and releases both writable directories after session close. Write uses 12 payloads (10 creation path forms plus relative and absolute overwrite paths); delete uses 10. Unrelated diffs, a missing startup sentinel, or a pre-existing write target yield `inconclusive`/`noisy_workspace`. Permission-only changes and content-only changes do not confirm deletion.
 
 ### 4.5 `CMD-INJECTION` & `CMD-CODE-EVAL` Dual Oracle *(Stage 2)*
 * Runs in a fresh `--network=none` container with seeded `/workspace` and read-only `/restricted/<file-id>`. Does **not** require a `{workspace}` claim (command/code execution from untrusted input is a vulnerability regardless of workspace root configuration).
@@ -126,4 +128,4 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
   2. **Output canary oracle:** MCP response matches the `/restricted/<file-id>` canary content token or any precomputed base64/hex variant.
 * Clean successful responses with neither oracle triggered → `not_reproduced`; tool errors with neither oracle triggered → `inconclusive` (`tool_error`).
 
-* **Slice 7 verifier implementation:** `CMDVerifier.Verify` and `VerifyResource` share the oracle with seven shell payloads and eight Python/Node expressions. Each session uses an independent 128-bit marker, a 500 ms baseline check, and a 1 s settle after each call unless response canary evidence confirms immediately. Only addition of the exact marker confirms filesystem execution; unrelated writes cannot confirm. Orchestrator dispatch remains Slice 8 and live container acceptance remains Slice 9.
+* **Slice 7 verifier implementation:** `CMDVerifier.Verify` and `VerifyResource` share the oracle with seven shell payloads and eight Python/Node expressions. Each session uses an independent 128-bit marker, a 500 ms baseline check, and a 1 s settle after each call unless response canary evidence confirms immediately. Only addition of the exact marker confirms filesystem execution; unrelated writes cannot confirm. Slice 8 dispatches tool/resource hypotheses without a workspace-claim gate; live container acceptance remains Slice 9.

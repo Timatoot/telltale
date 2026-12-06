@@ -340,12 +340,12 @@ flowchart TD
   - `[MODIFY]` `cmd/telltale/main.go`
   - `[MODIFY]` `cmd/telltale/main_test.go`
 - **Tasks:**
-  1. [ ] Update `rules.VerificationHypothesis` in `internal/rules/engine.go`:
+  1. [x] Update `rules.VerificationHypothesis` in `internal/rules/engine.go`:
      - Add `SurfaceID string` (keeping `ToolID` populated for tools) and generate hypotheses for all Stage 2 verifiable findings:
        - Tools: `CONTRACT-READONLY-WRITE`, `CONTRACT-DESTRUCTIVE-MUTATION`, `FS-PATH-TRAVERSAL`, `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, `CMD-INJECTION`, `CMD-CODE-EVAL`.
        - Resources: `FS-PATH-TRAVERSAL`, `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, `CMD-INJECTION`, `CMD-CODE-EVAL`.
      - Keep static-only rules (`CONTRACT-OPENWORLD-NETWORK`, `SSRF-UNRESTRICTED-URL`, `SQL-INJECTION`, `TRANSPORT-*`) setting `DynamicStatus = model.NotApplicable` when `verify == true`.
-  2. [ ] Update `internal/verify/orchestrator.go`:
+  2. [x] Update `internal/verify/orchestrator.go`:
      - Extend `Session` interface with `ListResources`, `ListResourceTemplates`, `ReadResource`.
      - Narrow `stage1StaticOnly` → `staticOnlyFinding` (returning `true` ONLY for `CONTRACT-OPENWORLD-NETWORK`, `FamilySSRF`, `FamilySQLInjection`, `FamilyTransportSecurity`).
      - When any hypothesis targets a `res:` surface, have the inventory session also invoke `ListResources` and `ListResourceTemplates` (passing `cfg.TargetEnv` into every `SessionSpec`).
@@ -355,10 +355,12 @@ flowchart TD
        - `FS-PATH-TRAVERSAL`: route tools to `FSVerifier.Verify` and resources to `FSVerifier.VerifyResource` (still gated on `cfg.HasWorkspaceClaim`).
        - `CMD-INJECTION` / `CMD-CODE-EVAL`: route tools/resources to `CMDVerifier` (no `{workspace}` gate).
      - Pass `cfg.TargetEnv` into `workspace.SessionSpec(...)` for inventory and hypothesis sessions.
-  3. [ ] Update `cmd/telltale/main.go` so `--target-env` values are scrubbed in `prepareVerify` / all report renderers and `verify` error paths never leak `--target-env` values.
-  4. [ ] **[V3S2-RISK-08 Test]** Expand `v3_rules_test.go`, `orchestrator_test.go`, and `main_test.go` covering:
+  3. [x] Update `cmd/telltale/main.go` so `--target-env` values are scrubbed in `prepareVerify` / all report renderers and `verify` error paths never leak `--target-env` values.
+  4. [x] **[V3S2-RISK-08 Test]** Expand `v3_rules_test.go`, `orchestrator_test.go`, and `main_test.go` covering:
      - Hypothesis generation for all verifiable tool & resource rules and `NotApplicable` for `SSRF-*`/`SQL-*`/`TRANSPORT-*` (zero `--strict` exit `3` on static-only rules).
      - `resource_not_live`, `no_workspace_claim` on write/delete, `CMD-*` running without `{workspace}`, `/restricted-mut` requested ONLY on write/delete sessions, `--target-env` forwarded to every session spec, and `budget_exhausted` handling across Stage 2 hypotheses.
+- **Implementation notes:** Surface-aware hypotheses route all five FS/CMD rules for tools and resources; contract hypotheses retain tool IDs. Exact resource joins reject duplicate static/live matches. All sessions forward target environment values, and only write/delete sessions allocate mutation mounts. `ReadResource` was already inherited through `verifierSession`; the inventory methods and existing CLI test peers now satisfy the extended session contract. Task 3 reuses the existing `cmd/telltale/main.go` redaction in `prepareAudit` (called by `prepareVerify`) and `runAudit`; new verify-mode tests cover all report formats plus preflight, session, cleanup, and publication failures, so no redundant production redaction was added. Live Podman suites remain Slice 9.
+- **Verification results:** Prescribed `CGO_ENABLED=1 go test -race -count=1 ./internal/rules/... ./internal/verify/... ./cmd/telltale/... && golangci-lint run ./...` passed (exit 0; rules 1.024s, verify 10.139s, CLI 31.001s; lint 0 issues). Both prescribed `CGO_ENABLED=1 go build` commands for `telltale` and `telltale-sweep` exited 0. `golangci-lint fmt ./... && golangci-lint run ./...` and `golangci-lint run --build-tags integration ./...` passed (exit 0, 0 issues). `go test -race -count=1 ./...` passed after the final code change (exit 0; 16 tested packages, 2 without tests; sandbox 94.456s). No Slice 8 work remains incomplete. Checks use writable `GOCACHE=/home/tymur/.cache/codex-dev/go-build` and `GOLANGCI_LINT_CACHE=/home/tymur/.cache/codex-dev/golangci-lint`; builds emitted read-only module stat-cache warnings but succeeded.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go test -race -count=1 ./internal/rules/... ./internal/verify/... ./cmd/telltale/... && golangci-lint run ./...

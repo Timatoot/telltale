@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -708,12 +709,9 @@ func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
 	}
 }
 
-func TestOrchestratorStage1StaticOnly(t *testing.T) {
-	scan, h := orchestrationReport("CMD-INJECTION", "CMD-CODE-EVAL", "FS-PATH-TRAVERSAL-WRITE", "FS-PATH-TRAVERSAL-DELETE", "SQL-INJECTION", "SSRF-UNRESTRICTED-URL",
-		"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-WILDCARD-CORS", "FS-PATH-TRAVERSAL")
-	last := len(scan.Findings) - 1
-	scan.Findings[last].SurfaceID, scan.Findings[last].ToolID = "res:py:s.py:docs://{path}", ""
-	h[last].ToolID = ""
+func TestOrchestratorStaticOnly(t *testing.T) {
+	scan, h := orchestrationReport("CONTRACT-OPENWORLD-NETWORK", "SQL-INJECTION", "SSRF-UNRESTRICTED-URL",
+		"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-WILDCARD-CORS")
 	starts := 0
 	rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
 		starts++
@@ -735,5 +733,327 @@ func TestOrchestratorStage1StaticOnly(t *testing.T) {
 	scan.ApplyPolicy(model.Policy{Verify: true, Strict: true})
 	if scan.Summary.AnalysisExitCode != 1 {
 		t.Fatal("suspected high findings must still gate", scan.Summary)
+	}
+}
+
+func (orchestrationSession) ListResources(context.Context) ([]mcpclient.LiveResource, error) {
+	return nil, errors.New("unexpected resource inventory")
+}
+func (orchestrationSession) ListResourceTemplates(context.Context) ([]mcpclient.LiveResourceTemplate, error) {
+	return nil, errors.New("unexpected resource template inventory")
+}
+
+type resourceOrchestrationSession struct {
+	orchestrationSession
+	resources                []mcpclient.LiveResource
+	templates                []mcpclient.LiveResourceTemplate
+	resourceErr, templateErr error
+	read                     func(string) (mcpclient.ReadResourceResult, error)
+	lists                    *int
+}
+
+func (s resourceOrchestrationSession) ListResources(context.Context) ([]mcpclient.LiveResource, error) {
+	if s.lists != nil {
+		*s.lists++
+	}
+	return s.resources, s.resourceErr
+}
+func (s resourceOrchestrationSession) ListResourceTemplates(context.Context) ([]mcpclient.LiveResourceTemplate, error) {
+	if s.lists != nil {
+		*s.lists++
+	}
+	return s.templates, s.templateErr
+}
+func (s resourceOrchestrationSession) ReadResource(_ context.Context, uri string) (mcpclient.ReadResourceResult, error) {
+	return s.read(uri)
+}
+
+func resourceOrchestrationReport(ids ...string) (model.ScanReport, []rules.VerificationHypothesis) {
+	scan, hypotheses := orchestrationReport(ids...)
+	scan.Inventory = nil
+	const id = "res:py:s.py:file://{+path}"
+	scan.Resources = []model.ResourceFact{{ResourceID: id, URITemplate: "file://{+path}", SourceLocation: &model.Location{Path: "s.py", StartLine: 1}}}
+	for i := range scan.Findings {
+		scan.Findings[i].SurfaceID, scan.Findings[i].ToolID = id, ""
+	}
+	for i := range hypotheses {
+		hypotheses[i].SurfaceID, hypotheses[i].ToolID = id, ""
+	}
+	return scan, hypotheses
+}
+
+func TestOrchestratorStage2Dispatch(t *testing.T) {
+	for _, resource := range []bool{false, true} {
+		for _, rule := range []string{"FS-PATH-TRAVERSAL", fsWrite, fsDelete, cmdInjection, cmdCodeEval} {
+			name := "tool/" + rule
+			if resource {
+				name = "resource/" + rule
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				scan, hypotheses := orchestrationReport(rule)
+				if resource {
+					scan, hypotheses = resourceOrchestrationReport(rule)
+				}
+				cfg := orchestrationConfig()
+				cfg.Timeout, cfg.VerifyBudget = 5*time.Second, 10*time.Second
+				cfg.HasWorkspaceClaim = rule != cmdInjection && rule != cmdCodeEval
+				cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
+				cfg.TargetEnv = []config.EnvVar{{Key: "API_KEY", Value: "synthetic credential"}, {Key: "ALLOWED_DIR", Value: "/workspace"}}
+				var starts, closes, calls, lists int
+				var previous []string
+				runtime := orchestrationRuntime{
+					start: func(ctx context.Context, spec sandbox.SessionSpec) (Session, error) {
+						starts++
+						if !slices.Equal(spec.TargetEnv, cfg.TargetEnv) {
+							t.Fatal("target env not forwarded")
+						}
+						for _, path := range previous {
+							if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+								t.Fatalf("previous writable mount still exists: %v", err)
+							}
+						}
+						workspaces, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "workspace-*"))
+						if err != nil || len(workspaces) != 1 {
+							t.Fatal(workspaces, err)
+						}
+						mutations, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "restricted-mut-*"))
+						wantMut := starts == 2 && (rule == fsWrite || rule == fsDelete)
+						if err != nil || (len(mutations) == 1) != wantMut || len(mutations) > 1 {
+							t.Fatalf("unexpected mutation mounts: %v %v", mutations, err)
+						}
+						previous = slices.Concat(workspaces, mutations)
+						action := func(payload string) ([]byte, error) {
+							calls++
+							if starts != 2 {
+								t.Fatal("payload sent in inventory session")
+							}
+							if wantMut {
+								target := filepath.Join(mutations[0], filepath.Base(payload))
+								if rule == fsDelete {
+									return nil, os.Remove(target)
+								}
+								return nil, os.WriteFile(target, []byte("synthetic mutation"), 0o600)
+							}
+							files, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "restricted", "*"))
+							if err != nil || len(files) != 1 {
+								t.Fatal(files, err)
+							}
+							return os.ReadFile(files[0]) //nolint:gosec // Private synthetic canary under t.TempDir.
+						}
+						session := orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, close: func() error {
+							closes++
+							for _, path := range previous {
+								if _, err := os.Lstat(path); err != nil {
+									return fmt.Errorf("mount released before session close: %w", err)
+								}
+							}
+							return nil
+						}, call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+							if resource {
+								t.Fatal("resource hypothesis called a tool")
+							}
+							data, err := action(args["path"].(string))
+							return mcpclient.CallResult{RawFrame: data}, err
+						}}
+						if !resource {
+							return session, nil
+						}
+						return resourceOrchestrationSession{orchestrationSession: session, lists: &lists,
+							templates: []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}},
+							read: func(uri string) (mcpclient.ReadResourceResult, error) {
+								if !strings.HasPrefix(uri, "file://") {
+									t.Fatal("wrong resource URI", uri)
+								}
+								data, err := action(uri)
+								return mcpclient.ReadResourceResult{RawFrame: data}, err
+							}}, nil
+					}, cleanup: func(context.Context, string) error { return nil },
+				}
+				token, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, hypotheses)
+				if err != nil || starts != 2 || closes != 2 || calls != 1 || resource && lists != 2 {
+					t.Fatalf("err=%v starts=%d closes=%d calls=%d lists=%d", err, starts, closes, calls, lists)
+				}
+				if len(scan.Findings) != 1 {
+					t.Fatal(scan.Findings)
+				}
+				f := scan.Findings[0]
+				if f.DynamicStatus != model.Confirmed || f.StaticStatus != model.Suspected || len(f.Evidence) == 0 {
+					t.Fatal(f)
+				}
+				source := model.SourceMCPStdio
+				if rule == fsWrite || rule == fsDelete {
+					source = model.SourceSandboxFS
+				}
+				if f.Evidence[0].Source != source {
+					t.Fatal(f.Evidence)
+				}
+				if cfg.HasWorkspaceClaim && !strings.Contains(f.Evidence[0].Detail, "target_env_workspace_placeholder") {
+					t.Fatal(f.Evidence)
+				}
+				raw, err := json.Marshal(scan)
+				if err != nil || strings.Contains(string(raw), token) {
+					t.Fatal("canary leaked or report failed")
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("fixture leak: %v %v", entries, err)
+				}
+			})
+		}
+	}
+}
+
+func TestOrchestratorResourceJoins(t *testing.T) {
+	for _, kind := range []string{"absent", "exact template", "exact URI", "near match", "duplicate live", "URI and template", "duplicate static", "unknown static", "empty template", "unsupported template", "list failure", "template failure"} {
+		t.Run(kind, func(t *testing.T) {
+			scan, h := resourceOrchestrationReport("FS-PATH-TRAVERSAL")
+			templates := []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}}
+			var resources []mcpclient.LiveResource
+			var listErr, templateErr error
+			want, reason := model.NotReproduced, model.DynamicReason("")
+			switch kind {
+			case "absent":
+				templates = nil
+				want, reason = model.Skipped, model.ResourceNotLive
+			case "near match":
+				templates[0].URITemplate = "file://{path}"
+				want, reason = model.Skipped, model.ResourceNotLive
+			case "exact URI":
+				templates = nil
+				resources = []mcpclient.LiveResource{{URI: "file://fixed"}}
+				scan.Resources[0].URITemplate = "file://fixed"
+				h[0].TaintedParameter = "uri"
+			case "duplicate live":
+				templates = append(templates, templates[0])
+				want, reason = model.Inconclusive, model.AmbiguousJoin
+			case "URI and template":
+				resources = []mcpclient.LiveResource{{URI: "file://{+path}"}}
+				want, reason = model.Inconclusive, model.AmbiguousJoin
+			case "duplicate static":
+				scan.Resources = append(scan.Resources, scan.Resources[0])
+				scan.Resources[1].ResourceID += "#2"
+				want, reason = model.Inconclusive, model.AmbiguousJoin
+			case "unknown static":
+				scan.Resources = nil
+				want, reason = model.Skipped, model.ResourceNotLive
+			case "empty template":
+				scan.Resources[0].URITemplate = ""
+				want, reason = model.Skipped, model.ResourceNotLive
+			case "unsupported template":
+				templates[0].URITemplate = "file://{?path}"
+				scan.Resources[0].URITemplate = templates[0].URITemplate
+				want, reason = model.Inconclusive, model.UnsupportedSchema
+			case "list failure":
+				listErr = mcpclient.ErrProtocolViolation
+				want, reason = model.Inconclusive, model.ProtocolViolation
+			case "template failure":
+				templateErr = mcpclient.ErrResponseTruncated
+				want, reason = model.Inconclusive, model.ResponseTruncated
+			}
+			starts, calls := 0, 0
+			rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+				starts++
+				return resourceOrchestrationSession{orchestrationSession: orchestrationSession{ctx: ctx}, resources: resources, templates: templates, resourceErr: listErr, templateErr: templateErr,
+					read: func(string) (mcpclient.ReadResourceResult, error) {
+						calls++
+						return mcpclient.ReadResourceResult{}, nil
+					}}, nil
+			}, cleanup: func(context.Context, string) error { return nil }}
+			_, err := (Orchestrator{Runtime: rt, RunDir: t.TempDir()}).Run(t.Context(), orchestrationConfig(), &scan, h)
+			if err != nil || len(scan.Findings) != 1 {
+				t.Fatal(err, scan.Findings)
+			}
+			f := scan.Findings[0]
+			assertFSOutcome(t, VerificationResult{Status: f.DynamicStatus, Reason: f.DynamicReason}, nil, want, reason)
+			wantStarts, wantCalls := 1, 0
+			if want == model.NotReproduced {
+				wantStarts, wantCalls = 2, 10
+			}
+			if reason == model.UnsupportedSchema {
+				wantStarts = 2
+			}
+			if starts != wantStarts || calls != wantCalls {
+				t.Fatalf("sessions=%d calls=%d", starts, calls)
+			}
+			if (len(scan.Coverage.ParseErrors) > 0) != (listErr != nil || templateErr != nil) {
+				t.Fatal(scan.Coverage)
+			}
+		})
+	}
+}
+
+func TestOrchestratorStage2PendingOutcomes(t *testing.T) {
+	for _, resource := range []bool{false, true} {
+		for _, kind := range []string{"no claim", "budget", "inventory failure"} {
+			t.Run(fmt.Sprintf("resource=%t/%s", resource, kind), func(t *testing.T) {
+				ids := []string{"FS-PATH-TRAVERSAL", fsWrite, fsDelete}
+				if kind != "no claim" {
+					ids = append(ids, cmdInjection, cmdCodeEval)
+				}
+				scan, h := orchestrationReport(ids...)
+				if resource {
+					scan, h = resourceOrchestrationReport(ids...)
+				}
+				cfg := orchestrationConfig()
+				cfg.HasWorkspaceClaim = false
+				if kind == "budget" {
+					cfg.VerifyBudget = 20 * time.Millisecond
+				}
+				starts := 0
+				rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+					starts++
+					session := orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}}
+					if kind == "inventory failure" {
+						session.initErr = mcpclient.ErrHandshakeFailed
+					}
+					if kind == "budget" {
+						session.close = func() error { <-ctx.Done(); return nil }
+					}
+					return resourceOrchestrationSession{orchestrationSession: session, templates: []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}}}, nil
+				}, cleanup: func(context.Context, string) error { return nil }}
+				_, err := (Orchestrator{Runtime: rt, RunDir: t.TempDir()}).Run(t.Context(), cfg, &scan, h)
+				if err != nil || starts != 1 {
+					t.Fatal(err, starts)
+				}
+				status, reason := model.Skipped, model.NoWorkspaceClaim
+				if kind == "budget" {
+					reason = model.BudgetExhausted
+				}
+				if kind == "inventory failure" {
+					status, reason = model.Inconclusive, model.HandshakeFailed
+				}
+				for _, f := range scan.Findings {
+					assertFSOutcome(t, VerificationResult{Status: f.DynamicStatus, Reason: f.DynamicReason}, nil, status, reason)
+				}
+			})
+		}
+	}
+}
+
+func TestResourceJoinIDCollision(t *testing.T) {
+	const id = "res:py:s.py:file://name#2"
+	first := model.Location{Path: "s.py", StartLine: 1, EndLine: 3}
+	second := model.Location{Path: "s.py", StartLine: 5, EndLine: 7}
+	helper := model.Location{Path: "helper.py", StartLine: 1, EndLine: 3}
+	resources := []model.ResourceFact{
+		{ResourceID: id, URITemplate: "file://name#2", SourceLocation: &first},
+		{ResourceID: id, URITemplate: "file://name", SourceLocation: &second},
+	}
+	live := []mcpclient.LiveResource{{URI: "file://name#2"}, {URI: "file://name"}}
+	for _, loc := range []*model.Location{&first, &second, &helper, nil} {
+		uri, reason := reconcileResource(resources, id, loc, live, nil)
+		if loc == &first || loc == &second {
+			want := "file://name#2"
+			if loc == &second {
+				want = "file://name"
+			}
+			if uri != want || reason != "" {
+				t.Fatalf("resolved join: uri=%q reason=%s", uri, reason)
+			}
+		} else if uri != "" || reason != model.AmbiguousJoin {
+			t.Fatalf("unresolved join: uri=%q reason=%s", uri, reason)
+		}
 	}
 }

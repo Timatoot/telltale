@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -17,6 +18,8 @@ import (
 type Session interface {
 	verifierSession
 	ListTools(context.Context) ([]mcpclient.LiveTool, error)
+	ListResources(context.Context) ([]mcpclient.LiveResource, error)
+	ListResourceTemplates(context.Context) ([]mcpclient.LiveResourceTemplate, error)
 	Close() error
 }
 
@@ -93,7 +96,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 	}()
 	for i := range scan.Findings {
-		if stage1StaticOnly(scan.Findings[i]) {
+		if staticOnlyFinding(scan.Findings[i]) {
 			terminal(&scan.Findings[i], VerificationResult{Status: model.NotApplicable})
 		}
 	}
@@ -105,9 +108,12 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	if err != nil {
 		return "", err
 	}
-	live, invEvidence, inventoryErr := o.inventory(ctx, cfg, fixtures)
+	needsResources := slices.ContainsFunc(hypotheses, func(h rules.VerificationHypothesis) bool {
+		return strings.HasPrefix(h.SurfaceID, "res:")
+	})
+	live, invEvidence, inventoryErr := o.inventory(ctx, cfg, fixtures, needsResources)
 	if inventoryErr == nil {
-		inventoryErr = (InventoryReconciler{}).Reconcile(ctx, scan, live)
+		inventoryErr = (InventoryReconciler{}).Reconcile(ctx, scan, live.tools)
 	}
 	if inventoryErr != nil {
 		var fatal *sandbox.FatalError
@@ -139,10 +145,10 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 		scan.Sort()
 	}
-	byName := make(map[string]mcpclient.LiveTool, len(live))
+	byName := make(map[string]mcpclient.LiveTool, len(live.tools))
 	byToolID := make(map[string][]model.ToolFact, len(scan.Inventory))
 	counts := make(map[string]int)
-	for _, t := range live {
+	for _, t := range live.tools {
 		byName[t.Name] = t
 	}
 	for _, t := range scan.Inventory {
@@ -153,14 +159,15 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 			}
 		}
 	}
-	type key struct{ rule, tool, fingerprint string }
+	type key struct{ rule, surface, fingerprint string }
 	findings := make(map[key][]int)
 	for i, f := range scan.Findings {
-		findings[key{f.ID, f.ToolID, f.Fingerprint}] = append(findings[key{f.ID, f.ToolID, f.Fingerprint}], i)
+		k := key{f.ID, cmp.Or(f.SurfaceID, f.ToolID), f.Fingerprint}
+		findings[k] = append(findings[k], i)
 	}
 	canary := canaryVariants(token)
 	for _, h := range hypotheses {
-		indices := findings[key{h.RuleID, h.ToolID, h.Fingerprint}]
+		indices := findings[key{h.RuleID, cmp.Or(h.SurfaceID, h.ToolID), h.Fingerprint}]
 		pending := false
 		var loc *model.Location
 		for _, i := range indices {
@@ -175,6 +182,21 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		var outcome VerificationResult
 		name := resolveToolName(byToolID, h.ToolID, loc)
 		tool, found := byName[name]
+		isResource := strings.HasPrefix(h.SurfaceID, "res:")
+		var uriTemplate string
+		var joinReason model.DynamicReason
+		if isResource {
+			uriTemplate, joinReason = reconcileResource(scan.Resources, h.SurfaceID, loc, live.resources, live.templates)
+		} else {
+			switch {
+			case name == "":
+				joinReason = model.ToolNotLive
+			case counts[name] > 1:
+				joinReason = model.AmbiguousJoin
+			case !found:
+				joinReason = model.ToolNotLive
+			}
+		}
 		switch {
 		case errors.Is(parentCtx.Err(), context.Canceled):
 			return token, parentCtx.Err()
@@ -182,16 +204,14 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 			outcome = skipped(model.BudgetExhausted)
 		case ctx.Err() != nil:
 			outcome = verificationFailure(ctx, ctx.Err())
-		case name == "":
-			outcome = skipped(model.ToolNotLive)
-		case counts[name] > 1:
+		case joinReason == model.AmbiguousJoin:
 			outcome = inconclusive(model.AmbiguousJoin)
-		case !found:
-			outcome = skipped(model.ToolNotLive)
-		case h.RuleID == "FS-PATH-TRAVERSAL" && !cfg.HasWorkspaceClaim:
+		case joinReason != "":
+			outcome = skipped(joinReason)
+		case (h.RuleID == "FS-PATH-TRAVERSAL" || h.RuleID == fsWrite || h.RuleID == fsDelete) && !cfg.HasWorkspaceClaim:
 			outcome = skipped(model.NoWorkspaceClaim)
 		default:
-			outcome, err = o.hypothesis(ctx, cfg, fixtures, h, tool, canary)
+			outcome, err = o.hypothesis(ctx, cfg, fixtures, h, tool, uriTemplate, canary)
 			if err != nil {
 				return token, err
 			}
@@ -206,17 +226,14 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	return token, nil
 }
 
-// These findings have no Stage 1 oracle. Classify them before inventory
-// or budget failures can turn a deferred verifier into a strict coverage gap.
-func stage1StaticOnly(f model.Finding) bool {
-	if strings.HasPrefix(f.SurfaceID, "res:") {
-		return true
-	}
+// Classify static-only rules before inventory or budget failures can turn them
+// into strict verification coverage gaps.
+func staticOnlyFinding(f model.Finding) bool {
 	switch f.Family {
-	case model.FamilyCommandInjection, model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity:
+	case model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity:
 		return true
 	default:
-		return f.ID == "CONTRACT-OPENWORLD-NETWORK" || f.ID == "FS-PATH-TRAVERSAL-WRITE" || f.ID == "FS-PATH-TRAVERSAL-DELETE"
+		return f.ID == "CONTRACT-OPENWORLD-NETWORK"
 	}
 }
 
@@ -302,27 +319,39 @@ type fixtureError struct{ error }
 
 func (e *fixtureError) Unwrap() error { return e.error }
 
-func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager) (live []mcpclient.LiveTool, evidence []model.EvidenceItem, err error) {
+type liveInventory struct {
+	tools     []mcpclient.LiveTool
+	resources []mcpclient.LiveResource
+	templates []mcpclient.LiveResourceTemplate
+}
+
+func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, needsResources bool) (live liveInventory, evidence []model.EvidenceItem, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	if ctx.Err() != nil {
-		return nil, nil, ctx.Err()
+		return live, nil, ctx.Err()
 	}
 	workspace, err := fixtures.NewWorkspace()
 	if err != nil {
-		return nil, nil, &fixtureError{err}
+		return live, nil, &fixtureError{err}
 	}
-	s, err := o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv))
+	s, err := o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
 	defer func() {
 		if closeErr := o.finishSession(s, workspace, err); invalidatesInventory(closeErr) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
 	if err != nil {
-		return nil, nil, err
+		return live, nil, err
 	}
 	if err = s.Initialize(ctx); err == nil {
-		live, err = s.ListTools(ctx)
+		live.tools, err = s.ListTools(ctx)
+		if err == nil && needsResources {
+			live.resources, err = s.ListResources(ctx)
+		}
+		if err == nil && needsResources {
+			live.templates, err = s.ListResourceTemplates(ctx)
+		}
 		if err == nil {
 			evidence = s.Evidence()
 		}
@@ -330,10 +359,14 @@ func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures
 	return live, evidence, err
 }
 
-func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis, tool mcpclient.LiveTool, canary canaryMatcher) (result VerificationResult, err error) {
+func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis, tool mcpclient.LiveTool, uriTemplate string, canary canaryMatcher) (result VerificationResult, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	workspace, err := fixtures.NewWorkspace()
+	newWorkspace := fixtures.NewWorkspace
+	if h.RuleID == fsWrite || h.RuleID == fsDelete {
+		newWorkspace = fixtures.NewMutationWorkspace
+	}
+	workspace, err := newWorkspace()
 	if err != nil {
 		return result, err
 	}
@@ -353,7 +386,7 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 	if err != nil {
 		return verificationFailure(ctx, err), nil
 	}
-	s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv))
+	s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
 	if err != nil {
 		var fatal *sandbox.FatalError
 		if errors.As(err, &fatal) {
@@ -363,7 +396,20 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 	}
 	switch h.RuleID {
 	case "FS-PATH-TRAVERSAL":
+		if uriTemplate != "" {
+			return (FSVerifier{}).VerifyResource(s, cfg, fixtures, uriTemplate, h.TaintedParameter)
+		}
 		return (FSVerifier{}).Verify(s, cfg, fixtures, tool, h.TaintedParameter)
+	case fsWrite, fsDelete:
+		if uriTemplate != "" {
+			return (FSMutVerifier{}).VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
+		}
+		return (FSMutVerifier{}).Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
+	case cmdInjection, cmdCodeEval:
+		if uriTemplate != "" {
+			return (CMDVerifier{}).VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
+		}
+		return (CMDVerifier{}).Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
 	default:
 		return (ContractVerifier{}).Verify(s, workspace, seeded, h.RuleID, tool, canary), nil
 	}

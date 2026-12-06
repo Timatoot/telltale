@@ -55,8 +55,8 @@ var catalog = map[string]rule{
 }
 
 type VerificationHypothesis struct {
-	RuleID, ToolID, Fingerprint string
-	TaintedParameter            string // Present only for filesystem reads.
+	RuleID, SurfaceID, ToolID, Fingerprint string
+	TaintedParameter                       string // Present for tainted filesystem and command inputs.
 }
 
 type Result struct {
@@ -88,7 +88,7 @@ func staticFinding(id string, toolID string, loc *model.Location, fingerprint st
 }
 
 func (r *Result) addHypothesis(f model.Finding, param string) {
-	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param})
+	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param})
 }
 
 // Evaluate evaluates tool-only inventories.
@@ -133,7 +133,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
 	report.Sort()
 	slices.SortFunc(r.Hypotheses, func(a, b VerificationHypothesis) int {
-		return cmp.Or(cmp.Compare(a.ToolID, b.ToolID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint))
+		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint))
 	})
 	return r
 }
@@ -224,10 +224,13 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: declared, RedactedExcerpt: m.TaintedParameter},
 		model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: detail, RedactedExcerpt: m.NormalizedCallee})
 	f.SurfaceID = surfaceID
-	if tool != nil && ruleID == traversal {
+	switch ruleID {
+	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval:
 		r.addHypothesis(f, m.TaintedParameter)
-	} else if verify {
-		f.DynamicStatus = model.NotApplicable
+	default:
+		if verify {
+			f.DynamicStatus = model.NotApplicable
+		}
 	}
 	r.Findings = append(r.Findings, f)
 }

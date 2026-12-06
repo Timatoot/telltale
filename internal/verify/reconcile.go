@@ -15,6 +15,46 @@ import (
 // InventoryReconciler joins one complete tools/list response to the static report.
 type InventoryReconciler struct{}
 
+// Resource joins use exact advertised URI/template text. Duplicate static
+// registrations or live matches cannot identify a unique handler to exercise.
+func reconcileResource(static []model.ResourceFact, surfaceID string, loc *model.Location, live []mcpclient.LiveResource, templates []mcpclient.LiveResourceTemplate) (string, model.DynamicReason) {
+	var candidates []model.ResourceFact
+	for _, resource := range static {
+		if resource.ResourceID == surfaceID {
+			candidates = append(candidates, resource)
+		}
+	}
+	if len(candidates) > 1 && loc != nil {
+		candidates = slices.DeleteFunc(candidates, func(r model.ResourceFact) bool {
+			return r.SourceLocation == nil || !locationContains(*r.SourceLocation, *loc)
+		})
+		if len(candidates) != 1 {
+			return "", model.AmbiguousJoin
+		}
+	}
+	if len(candidates) > 1 {
+		return "", model.AmbiguousJoin
+	}
+	if len(candidates) == 0 || candidates[0].URITemplate == "" {
+		return "", model.ResourceNotLive
+	}
+	uri := candidates[0].URITemplate
+	count := 0
+	for _, resource := range static {
+		if resource.URITemplate == uri {
+			count++
+		}
+	}
+	matched, found, ambiguous := matchLiveResource(uri, live, templates)
+	if count > 1 || ambiguous {
+		return "", model.AmbiguousJoin
+	}
+	if !found {
+		return "", model.ResourceNotLive
+	}
+	return matched, ""
+}
+
 // Reconcile publishes the inventory, coverage and finding updates together.
 // The caller applies policy after the remaining verification outcomes are known.
 func (InventoryReconciler) Reconcile(ctx context.Context, scan *model.ScanReport, live []mcpclient.LiveTool) error {
