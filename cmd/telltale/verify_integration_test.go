@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"html/template"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -268,17 +269,25 @@ func TestStage2VerifyCLI(t *testing.T) {
 	t.Run("static-only strict parity", func(t *testing.T) {
 		tag := dynamicfixture.Build(t, "resource_suite", "normal")
 		for _, tc := range []struct {
-			repo, prefix string
-			count        int
+			name, repo, prefix, lang string
+			count                    int
 		}{
-			{"v3_ssrf_vuln", "SSRF-", 3},
-			{"v3_sql_vuln", "SQL-", 3},
-			{"v3_transport_vuln", "TRANSPORT-", 4},
+			{"v3_ssrf_vuln/python", "v3_ssrf_vuln", "SSRF-", "python", 1},
+			{"v3_ssrf_vuln/typescript", "v3_ssrf_vuln", "SSRF-", "typescript", 1},
+			{"v3_ssrf_vuln/javascript", "v3_ssrf_vuln", "SSRF-", "javascript", 1},
+			{"v3_sql_vuln/python", "v3_sql_vuln", "SQL-", "python", 1},
+			{"v3_sql_vuln/typescript", "v3_sql_vuln", "SQL-", "typescript", 1},
+			{"v3_sql_vuln/javascript", "v3_sql_vuln", "SQL-", "javascript", 1},
+			{"v3_transport_vuln", "v3_transport_vuln", "TRANSPORT-", "", 4},
 		} {
-			t.Run(tc.repo, func(t *testing.T) {
-				obs := observeAudit(t, exe, fixtures+tc.repo, tag, "python3 /app/server.py", 0, "--strict", "--fail-on", "critical")
+			t.Run(tc.name, func(t *testing.T) {
+				flags := []string{"--strict", "--fail-on", "critical"}
+				if tc.lang != "" {
+					flags = append(flags, "--lang", tc.lang)
+				}
+				obs := observeAudit(t, exe, fixtures+tc.repo, tag, "python3 /app/server.py", 0, flags...)
 				if !obs.report.Summary.CoverageComplete || len(obs.report.Findings) != tc.count {
-					t.Fatalf("expected complete coverage and %d findings, got %d", tc.count, len(obs.report.Findings))
+					t.Fatalf("expected complete coverage and %d findings, got %d (complete=%t)", tc.count, len(obs.report.Findings), obs.report.Summary.CoverageComplete)
 				}
 				for _, f := range obs.report.Findings {
 					if !strings.HasPrefix(f.ID, tc.prefix) || f.DynamicStatus != model.NotApplicable || f.DynamicReason != nil {
@@ -317,19 +326,21 @@ func checkDynamicOutputs(t *testing.T, r model.ScanReport, rawSARIF []byte, term
 		if f.DynamicReason != nil {
 			reason = string(*f.DynamicReason)
 		}
+		surface := f.Surface()
 		sr := sarif.Runs[0].Results[i]
 		gotReason, present := sr.Properties["dynamic_reason"]
 		if sr.RuleID != f.ID || sr.PartialFingerprints["telltale/v1"] != f.Fingerprint || sr.Properties["dynamic_status"] != status || gotReason != reason || present != (f.DynamicReason != nil) {
-			t.Fatalf("SARIF mismatch for %s", f.ToolID)
+			t.Fatalf("SARIF mismatch for %s", surface)
 		}
 		if reason != "" {
 			status += " (" + reason + ")"
 		}
 		terminalStatus := "dynamic_status=" + status + "\n"
 		htmlStatus := "Dynamic: " + status + "</p>"
+		htmlSurface := strings.ReplaceAll(template.HTMLEscapeString(surface), "+", "&#43;")
 		article, _, closed := strings.Cut(articles[i], "</article>")
-		if !closed || !strings.Contains(article, "<code>"+f.ID+"</code>") || !strings.Contains(article, f.ToolID) || !strings.Contains(article, htmlStatus) || !strings.Contains(blocks[i], f.ID) || !strings.Contains(blocks[i], f.ToolID) || !strings.Contains(blocks[i], terminalStatus) {
-			t.Fatalf("terminal/HTML mismatch for %s", f.ToolID)
+		if !closed || !strings.Contains(article, "<code>"+f.ID+"</code>") || !strings.Contains(article, htmlSurface) || !strings.Contains(article, htmlStatus) || !strings.Contains(blocks[i], f.ID) || !strings.Contains(blocks[i], surface) || !strings.Contains(blocks[i], terminalStatus) {
+			t.Fatalf("terminal/HTML mismatch for %s", surface)
 		}
 	}
 }
@@ -604,7 +615,7 @@ func TestStage2OracleCLI(t *testing.T) {
 		for _, suite := range []struct {
 			name  string
 			count int
-		}{{"cmd_suite", 3}, {"fs_mut_suite", 2}, {"resource_suite", 2}} {
+		}{{"cmd_suite", 3}, {"fs_mut_suite", 2}, {"resource_suite", 2}, {"resource_exec_mut_suite", 4}} {
 			t.Run(lang.prefix+suite.name, func(t *testing.T) {
 				repo := "../../testdata/fixtures/dynamic/" + lang.prefix + suite.name
 				baseline := staticFingerprints(t, exe, repo, suite.count)
@@ -614,7 +625,7 @@ func TestStage2OracleCLI(t *testing.T) {
 						run := lang.run
 						flags := []string{"--strict", "--verified-only"}
 						switch suite.name {
-						case "fs_mut_suite":
+						case "fs_mut_suite", "resource_exec_mut_suite":
 							flags = append(flags, "--target-env", "ALLOWED_DIR={workspace}")
 						case "resource_suite":
 							run += " {workspace}"

@@ -71,7 +71,7 @@ Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or foll
   * `--image <local-oci-ref>`
   * `--run-cmd <command>` (shell-free tokenizer below; `{workspace}` claims FS boundary)
   * `--target-env <KEY=VALUE>` *(Stage 2, repeatable)*: literal container env pair; rejects bare keys and blocked loader/runtime/proxy keys; `{workspace}` in value claims FS boundary
-  * `--timeout <duration>` (default `30s`, positive Go duration)
+  * `--timeout <duration>` (default `30s`, positive Go duration; set at least `15s` when verifying patched FS-mutation or CMD targets to cover per-payload 1s settle windows)
   * `--verify-budget <duration>` (default `10m`, positive Go duration)
 
 **`--run-cmd` shell-free tokenization:**

@@ -1,8 +1,8 @@
 # telltale — v3 Product Specification
 
-> **Implementation status:** Both v3 stages are implemented. Stage 1 delivers schema `1.2`, expanded Python and TS/JS tool and resource extraction, static HTTP/SSE analysis, all 18 rules, bounded TypeScript alias and helper analysis, opt-in Opengrep interfile analysis, and offline `telltale-sweep`. Stage 2 adds literal `--target-env` with `{workspace}` claims, rootless Podman verification for command and code injection, filesystem mutation, and `resources/read`, and a 14-repository offline corpus.
+> **Implementation status:** Both v3 stages are implemented and verified end-to-end. Stage 1 delivers schema `1.2`, expanded Python and TS/JS tool and resource extraction, static HTTP/SSE analysis, all 18 rules, bounded TypeScript alias and helper analysis, opt-in Opengrep interfile analysis, and offline `telltale-sweep`. Stage 2 adds literal `--target-env` with `{workspace}` claims, rootless Podman verification for command and code injection, filesystem mutation, and `resources/read` (read, write, delete, and command/code execution), and a 14-repository offline corpus.
 >
-> The final v3 release gate awaits live rootless Podman acceptance. [Slice 10 verification](PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate)
+> The full v3 release gate—including all offline static acceptance checks and live Rootless Podman integration suites across Python and Node.js—has passed. [Slice 10 verification](PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate)
 
 ---
 

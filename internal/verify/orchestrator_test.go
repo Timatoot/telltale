@@ -1131,3 +1131,58 @@ func TestOrchestratorBlindCMDDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestOrchestratorInventoryListChangedRouting(t *testing.T) {
+	scan, hypotheses := resourceOrchestrationReport("FS-PATH-TRAVERSAL")
+	toolLoc := model.Location{Path: "s.py", StartLine: 1, EndLine: 2}
+	scan.Inventory = []model.ToolFact{{
+		ToolID: "py:s.py:act", Name: "act", SourceLocation: &toolLoc,
+		DeclaredDescription: new("Original"), DescriptionResolved: true,
+	}}
+	toolEv := model.EvidenceItem{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: "notifications/tools/list_changed"}
+	resEv := model.EvidenceItem{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: "notifications/resources/list_changed"}
+	starts := 0
+	rt := orchestrationRuntime{
+		start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+			starts++
+			session := orchestrationSession{
+				ctx: ctx,
+				tools: []mcpclient.LiveTool{{
+					Name:        "act",
+					Description: new("Drifted"),
+					InputSchema: json.RawMessage(fsSchema),
+				}},
+			}
+			if starts == 1 {
+				session.evidence = []model.EvidenceItem{toolEv, resEv}
+			}
+			return resourceOrchestrationSession{
+				orchestrationSession: session,
+				templates:            []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}},
+				read:                 func(string) (mcpclient.ReadResourceResult, error) { return mcpclient.ReadResourceResult{}, nil },
+			}, nil
+		},
+		cleanup: func(context.Context, string) error { return nil },
+	}
+	if _, err := (Orchestrator{Runtime: rt, RunDir: t.TempDir()}).Run(t.Context(), orchestrationConfig(), &scan, hypotheses); err != nil {
+		t.Fatal(err)
+	}
+	var sawPoison, sawResource bool
+	for _, f := range scan.Findings {
+		switch {
+		case f.Family == model.FamilyPoisoning:
+			sawPoison = true
+			if !slices.Contains(f.Evidence, toolEv) || slices.Contains(f.Evidence, resEv) {
+				t.Fatalf("poison finding evidence mismatch: %+v", f.Evidence)
+			}
+		case strings.HasPrefix(f.SurfaceID, "res:"):
+			sawResource = true
+			if !slices.Contains(f.Evidence, resEv) || slices.Contains(f.Evidence, toolEv) {
+				t.Fatalf("resource finding evidence mismatch: %+v", f.Evidence)
+			}
+		}
+	}
+	if !sawPoison || !sawResource {
+		t.Fatalf("expected both poison and resource findings, got %+v", scan.Findings)
+	}
+}

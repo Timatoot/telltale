@@ -133,10 +133,18 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		scan.Coverage.ParseErrors = append(scan.Coverage.ParseErrors, model.ParseError{Engine: "mcp", Reason: string(*outcome.Reason)})
 		return token, nil
 	}
-	if len(invEvidence) > 0 {
+	var toolInvEvidence, resourceInvEvidence []model.EvidenceItem
+	for _, ev := range invEvidence {
+		if ev.Detail == "notifications/resources/list_changed" {
+			resourceInvEvidence = append(resourceInvEvidence, ev)
+		} else {
+			toolInvEvidence = append(toolInvEvidence, ev)
+		}
+	}
+	if len(toolInvEvidence) > 0 {
 		for i := range scan.Findings {
 			if scan.Findings[i].Family == model.FamilyPoisoning && scan.Findings[i].DynamicStatus != model.NotRun {
-				for _, ev := range invEvidence {
+				for _, ev := range toolInvEvidence {
 					if !slices.Contains(scan.Findings[i].Evidence, ev) {
 						scan.Findings[i].Evidence = append(scan.Findings[i].Evidence, ev)
 					}
@@ -228,6 +236,22 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 		for _, i := range indices {
 			terminal(&scan.Findings[i], outcome)
+		}
+	}
+	if len(resourceInvEvidence) > 0 {
+		attached := false
+		for i := range scan.Findings {
+			if strings.HasPrefix(scan.Findings[i].SurfaceID, "res:") && scan.Findings[i].DynamicStatus != model.NotRun {
+				for _, ev := range resourceInvEvidence {
+					if !slices.Contains(scan.Findings[i].Evidence, ev) {
+						scan.Findings[i].Evidence = append(scan.Findings[i].Evidence, ev)
+						attached = true
+					}
+				}
+			}
+		}
+		if attached {
+			scan.Sort()
 		}
 	}
 	return token, nil

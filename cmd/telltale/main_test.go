@@ -893,6 +893,7 @@ func TestTargetEnvCLIReports(t *testing.T) {
 		wantCode    int
 	}{
 		{"redact projected fields", value, 1},
+		{"allow common non-secret startup values", "info", 1},
 		{"reject secret in a JSON key before publication", "schema_version", exitFatalError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -901,7 +902,7 @@ func TestTargetEnvCLIReports(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = root.Close() }()
-			args := []string{"audit", repo, "--target-env", "API_KEY=" + tc.value, "--target-env", "ALLOWED_DIR={workspace}", "--fail-on", "medium"}
+			args := []string{"audit", repo, "--target-env", "API_KEY=" + tc.value, "--target-env", "ALLOWED_DIR={workspace}", "--target-env", "MODE=none", "--target-env", "HOST=localhost", "--fail-on", "medium"}
 			for _, format := range []string{"json", "sarif", "html"} {
 				args = append(args, "--"+format, filepath.Join(root.Name(), "report."+format))
 			}
@@ -927,8 +928,11 @@ func TestTargetEnvCLIReports(t *testing.T) {
 				outputs = append(outputs, data)
 			}
 			for _, data := range outputs {
-				if bytes.Contains(data, []byte(value)) || !bytes.Contains(data, []byte("REDACTED")) || !bytes.Contains(data, []byte("{workspace}")) {
-					t.Fatal("report missed target environment redaction or mangled workspace placeholder")
+				if tc.value == value && (bytes.Contains(data, []byte(value)) || !bytes.Contains(data, []byte("REDACTED"))) {
+					t.Fatal("report missed target environment redaction")
+				}
+				if !bytes.Contains(data, []byte("{workspace}")) {
+					t.Fatal("report mangled workspace placeholder")
 				}
 			}
 		})

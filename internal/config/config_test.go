@@ -217,6 +217,31 @@ func TestParseTargetEnv(t *testing.T) {
 			t.Fatalf("env=%v claim=%q redacted=%q", cfg.TargetEnv, cfg.WorkspaceClaimSource, cfg.RedactedTargetEnvValues())
 		}
 	})
+
+	t.Run("common non-secret config values excluded while secret-like values protected", func(t *testing.T) {
+		args := []string{
+			"audit", "./repo",
+			"--target-env=LOG_LEVEL=info",
+			"--target-env=MODE=none",
+			"--target-env=FORMAT=json",
+			"--target-env=SEVERITY=high",
+			"--target-env=PORT=8080",
+			"--target-env=HOST=localhost",
+			"--target-env=ENV=production",
+			"--target-env=SHORT_KEY=sk-1234",
+			"--target-env=API_KEY=sk-12345",
+			"--target-env=MIXED=Secr3tKey",
+			"--target-env=LONG_LOWER=supersecretvalue",
+		}
+		cfg, err := Parse(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sk-12345", "Secr3tKey", "supersecretvalue"}
+		if got := cfg.RedactedTargetEnvValues(); !slices.Equal(got, want) {
+			t.Fatalf("redaction values = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestParseTargetEnvLimits(t *testing.T) {

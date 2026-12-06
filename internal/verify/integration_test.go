@@ -411,6 +411,9 @@ func TestStage2DynamicOracles(t *testing.T) {
 			{"resource_suite", "normal", "run_cmd_workspace_placeholder", 2},
 			{"resource_suite", "base64", "run_cmd_workspace_placeholder", 2},
 			{"resource_suite", "patched", "run_cmd_workspace_placeholder", 2},
+			{"resource_exec_mut_suite", "normal", "target_env_workspace_placeholder", 4},
+			{"resource_exec_mut_suite", "patched", "target_env_workspace_placeholder", 4},
+			{"resource_exec_mut_suite", "normal", "", 4},
 		} {
 			t.Run(language+tc.suite+"/"+tc.mode+"/"+tc.claim, func(t *testing.T) {
 				scan, token := liveFixtureConfigured(t, "dynamic/"+language+tc.suite, language+tc.suite, tc.mode, tc.claim, tc.count)
@@ -423,7 +426,7 @@ func TestStage2DynamicOracles(t *testing.T) {
 					if tc.mode == "patched" {
 						want = model.NotReproduced
 					}
-					if tc.suite == "fs_mut_suite" && tc.claim == "" {
+					if tc.claim == "" && (f.ID == fsWrite || f.ID == fsDelete) {
 						want, reason = model.Skipped, model.NoWorkspaceClaim
 					}
 					if f.DynamicStatus != want || !reasonMatches(f.DynamicReason, reason) {
@@ -455,6 +458,17 @@ func TestStage2DynamicOracles(t *testing.T) {
 						} else if tc.mode == "overwrite" {
 							detail = "mut_diff=changed"
 						}
+					case "resource_exec_mut_suite":
+						switch f.ID {
+						case fsWrite:
+							source, detail = model.SourceSandboxFS, "mut_diff=added"
+						case fsDelete:
+							source, detail = model.SourceSandboxFS, "mut_diff=removed"
+						case cmdInjection:
+							source, detail = model.SourceSandboxFS, "workspace_diff=added"
+						case cmdCodeEval:
+							source, detail = model.SourceMCPStdio, "variant=raw"
+						}
 					}
 					if !slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool {
 						return e.Kind == model.EvidenceObserved && e.Source == source && strings.Contains(e.Detail, detail)
@@ -476,6 +490,7 @@ func TestStage2FixtureStatic(t *testing.T) {
 			{"cmd_suite", []string{cmdCodeEval, cmdInjection, cmdInjection}},
 			{"fs_mut_suite", []string{fsDelete, fsWrite}},
 			{"resource_suite", []string{"FS-PATH-TRAVERSAL", "FS-PATH-TRAVERSAL"}},
+			{"resource_exec_mut_suite", []string{cmdCodeEval, cmdInjection, fsDelete, fsWrite}},
 			{"target_env_suite", nil},
 		} {
 			t.Run(language+tc.suite, func(t *testing.T) {

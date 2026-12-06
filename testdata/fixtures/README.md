@@ -58,6 +58,7 @@ The following Stage 2 suites have both Python and Node.js versions under `dynami
 | Suite | Expected observations |
 | --- | --- |
 | `resource_suite` | Two traversal handlers use simple and reserved URI templates, with `normal` text, `base64` blob, and `patched` confined-reader modes. The MCP `2025-11-25` peers list a fixed catalog summary and a catalog item template. Reads return fixed text or base64-encoded bytes. Unknown items return a resource-not-found error. |
+| `resource_exec_mut_suite` | Four reserved-template `resources/read` handlers covering `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, blind `CMD-INJECTION`, and `CMD-CODE-EVAL`, with `normal` (vulnerable) and `patched` (confined/argv-array/data-return) modes. |
 | `cmd_suite` | Shell output, blind shell execution, and code evaluation produce three static findings. The `patched` mode uses argv execution and returns expression input as data. Verification requires no workspace claim. |
 | `fs_mut_suite` | Write and delete handlers accept a workspace root through argv or `ALLOWED_DIR`. Modes cover creation (`normal`), existing-file overwrite (`overwrite`), and component-aware confinement (`patched`). |
 | `target_env_suite` | Both `API_KEY` and `ALLOWED_DIR=/workspace` are required to boot. The CLI integration test uses a synthetic key to exercise redaction via a live tool description and passes `ALLOWED_DIR={workspace}` to exercise substitution. |

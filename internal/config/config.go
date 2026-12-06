@@ -211,11 +211,15 @@ func forbiddenTargetEnvKey(key string) bool {
 	return false
 }
 
-// RedactedTargetEnvValues returns non-trivial supplied and expanded values to scrub.
+// RedactedTargetEnvValues returns secret-like supplied and expanded values to scrub.
+// Values shorter than 8 bytes, literal workspace placeholders/paths, and plain
+// lowercase ASCII words shorter than 16 bytes (such as "info", "none", "json",
+// "localhost", or "production") are excluded so ordinary startup config cannot
+// collide with report schema keys, enum literals, or markup.
 func (cfg Config) RedactedTargetEnvValues() []string {
 	var values []string
 	add := func(value string) {
-		if len(value) >= 4 && value != workspaceMountPath && value != workspacePlaceholder && value != "true" && value != "false" && !slices.Contains(values, value) {
+		if isProtectedTargetEnvValue(value) && !slices.Contains(values, value) {
 			values = append(values, value)
 		}
 	}
@@ -226,6 +230,21 @@ func (cfg Config) RedactedTargetEnvValues() []string {
 		add(value)
 	}
 	return values
+}
+
+func isProtectedTargetEnvValue(value string) bool {
+	if len(value) < 8 || value == workspaceMountPath || value == workspacePlaceholder {
+		return false
+	}
+	if len(value) >= 16 {
+		return true
+	}
+	for i := range len(value) {
+		if value[i] < 'a' || value[i] > 'z' {
+			return true
+		}
+	}
+	return false
 }
 
 func ParseLanguages(raw string) ([]string, error) {

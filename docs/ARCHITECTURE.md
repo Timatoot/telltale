@@ -1,8 +1,8 @@
 # `telltale` — Architecture Overview & Index
 
-> **Implementation status:** Both v3 stages are implemented. Stage 1 provides the shared static audit pipeline and offline sweep, including Tool, Resource, and HTTP/SSE extraction and bounded cross-file analysis. Stage 2 adds isolated stdio verification for resource reads, filesystem mutation, and command and code injection, plus literal target environment configuration and the expanded offline corpus.
+> **Implementation status:** Both v3 stages are implemented and verified end-to-end. Stage 1 provides the shared static audit pipeline and offline sweep, including Tool, Resource, and HTTP/SSE extraction and bounded cross-file analysis. Stage 2 adds isolated stdio verification for resource reads, filesystem mutation, and command and code injection, plus literal target environment configuration and the expanded offline corpus.
 >
-> The final v3 release gate awaits live rootless Podman acceptance. The subsystem entries retain the stage labels to identify feature provenance. [Slice 10 verification](PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate)
+> The full v3 release gate—including live Rootless Podman integration suites—has passed. The subsystem entries retain the stage labels to identify feature provenance. [Slice 10 verification](PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate)
 
 ---
 

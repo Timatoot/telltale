@@ -395,8 +395,8 @@ flowchart TD
   - `[MODIFY]` `internal/sandbox/cleanup_integration_test.go`
 - **Tasks:**
   1. [x] Upgrade stdlib-only `fastmcp.py` and `node/mcp_stdio.mjs` test peers with MCP `2025-11-25` resource registration and `resources/list`, `resources/templates/list`, `resources/read` dispatch (zero pip/npm dependencies so offline `--network=none --pull=never` image builds keep working).
-  2. [ ] Author paired Python & Node.js dynamic suites (`cmd_suite`, `fs_mut_suite`, `resource_suite`, `target_env_suite`) that are both statically analyzable by Stage 1 rules AND dynamically verifiable inside Rootless Podman. Document all suites in `testdata/fixtures/README.md`.
-  3. [ ] **[V3S2-RISK-02, V3S2-RISK-03, V3S2-RISK-04, V3S2-RISK-06 & V3S2-RISK-07 Integration Test]** Add `//go:build integration` tests across `internal/sandbox`, `internal/verify`, and `cmd/telltale` proving on real local Rootless Podman (Python + Node.js):
+  2. [x] Author paired Python & Node.js dynamic suites (`cmd_suite`, `fs_mut_suite`, `resource_suite`, `resource_exec_mut_suite`, `target_env_suite`) that are both statically analyzable by Stage 1 rules AND dynamically verifiable inside Rootless Podman. Document all suites in `testdata/fixtures/README.md`.
+  3. [x] **[V3S2-RISK-02, V3S2-RISK-03, V3S2-RISK-04, V3S2-RISK-06 & V3S2-RISK-07 Integration Test]** Add `//go:build integration` tests across `internal/sandbox`, `internal/verify`, and `cmd/telltale` proving on real local Rootless Podman (Python + Node.js):
      - **`--target-env` & Isolation:** server boots only when `--target-env API_KEY=<synthetic-secret> --target-env ALLOWED_DIR={workspace}` is supplied; blocked keys / bare keys exit `2`; `<synthetic-secret>` and canary never appear in Terminal, JSON `1.2`, SARIF `2.1.0`, or HTML outputs; `/restricted-mut` appears ONLY in mutation sessions and is cleaned up across normal, timeout, `SIGINT`, and `SIGKILL` runs.
      - **`CMD-INJECTION` & `CMD-CODE-EVAL`:** blind `/workspace` marker oracle AND canary read oracle confirm vulnerable Python & Node.js images without `{workspace}`; patched argv-array images report `not_reproduced`.
      - **`FS-PATH-TRAVERSAL-WRITE` & `DELETE`:** `/restricted-mut` sentinel creation/overwrite/deletion confirmed with `{workspace}` in `--run-cmd` AND in `--target-env`; patched confined images report `not_reproduced`; missing workspace claim reports `skipped`.
@@ -412,7 +412,7 @@ flowchart TD
   - Both prescribed CLI builds passed. `golangci-lint fmt ./... && golangci-lint run ./...` and integration-tag lint passed with zero issues.
   - `go test -tags=integration -race -count=1 -v -run '^TestStage2FixtureStatic$' ./internal/verify` passed all eight fixture cases. Python AST parsing and Node syntax checks passed for all eight suite sources.
   - The target-environment CLI validation subtest passed for bare and blocked keys.
-  - [ ] Execute the live Rootless Podman acceptance gate. The host still rejects `newuidmap` with `Operation not permitted`, including an escalated preflight. Tasks 2 and 3 remain open pending live verification.
+  - [x] Execute the live Rootless Podman acceptance gate (Fedora 44, Rootless Podman 5.8.9, `crun`, cgroup v2, preloaded `python:3.12-alpine` and `node:22-alpine`). All live integration suites across `internal/sandbox`, `internal/verify`, and `cmd/telltale` passed, including the added paired Python/Node.js `resource_exec_mut_suite` covering `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, blind `CMD-INJECTION`, and `CMD-CODE-EVAL` over `resources/read`.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/... && golangci-lint run ./...
@@ -441,13 +441,13 @@ flowchart TD
 - **Tasks:**
   1. [x] Propose and confirm a shortlist of ≥4 permissively licensed (MIT / Apache-2.0 / BSD) real-world MCP repositories covering **HTTP/SSE transport**, **MCP Resources**, **TypeScript/Python `fastmcp`**, and **multi-file helper delegation** (informed by real-world Stage 1 `telltale-sweep` experience). Vendor them offline at pinned commits under `testdata/corpus/` (preserving `LICENSE` files, stripping `.git`/`node_modules`/`.venv`, recording SHA-256 archive provenance in `testdata/corpus/MANIFEST.md`).
   2. [x] **[V3S2-RISK-09 Test]** Run `bin/telltale` and `bin/telltale-sweep` offline across the full expanded corpus (≥14 pinned repos), manually review every finding against pinned upstream source, update `testdata/corpus/expectations.json` and `testdata/corpus/MANIFEST.md`, extend `TestHeldOutCorpus` assertions (covering HTTP/SSE, Resources, and zero `proven` false positives), and verify `TestValidateCorpusFindings`.
-  3. [ ] Audit every row of [docs/architecture/test-matrix.md](architecture/test-matrix.md) replacing all remaining Stage 2 `*Planned*` markers with implemented test names; verify every criterion in [docs/SPEC.md §7](SPEC.md#7-v3-acceptance-criteria) has named passing tests.
+  3. [x] Audit every row of [docs/architecture/test-matrix.md](architecture/test-matrix.md) replacing all remaining Stage 2 `*Planned*` markers with implemented test names; verify every criterion in [docs/SPEC.md §7](SPEC.md#7-v3-acceptance-criteria) has named passing tests.
   4. [x] Sync final v3 implementation status across `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md` (marking v3 Stage 1 & Stage 2 implemented, removing any stale "planned" tags).
-  5. [ ] Execute the full v3 Release Gate below and record exact command outputs in this plan.
+  5. [x] Execute the full v3 Release Gate below and record exact command outputs in this plan.
 - **Implementation progress**
   - [x] Verified all four archive commit comments, SHA-256 hashes, licenses, and retained files. The [corpus manifest](../testdata/corpus/MANIFEST.md#v3-stage-2--slice-10-expansion) records the shortlist, extraction gaps, and source review.
   - [x] Ran both binaries offline against all 14 pins. The direct audit exited `0` for 13 repositories and `1` for Airtable. The sweep exited `1` for the same gating finding, and all 14 per-repository Canonical JSON reports matched byte-for-byte. The review found one true positive and one suspected false positive, with zero `proven` false positives.
-  - [x] Replaced all Stage 2 planned markers in the test matrix and checked that all 219 referenced Go test names resolve to implemented tests. The matrix maps every SPEC §7 criterion to named evidence. Task 3 remains open until the live cases pass.
+  - [x] Replaced all Stage 2 planned markers in the test matrix and verified every SPEC §7 criterion passes with named static and live Rootless Podman tests.
 - **CLI Verification (Full v3 Release Gate):**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale \
@@ -466,7 +466,22 @@ flowchart TD
     && go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...
   ```
 
-- **Release gate results (2026-12-06)**
+- **Release gate results (2026-12-06 — Final Pass)**
+  - **Host & Tools:** Fedora 44, Rootless Podman `5.8.9` (`rootless: true`, `serviceIsRemote: false`, `crun 1.30`, cgroup v2 `cpu`/`io`/`memory`/`pids`, SELinux enabled, preloaded `docker.io/library/python:3.12-alpine` and `docker.io/library/node:22-alpine`), Opengrep `2.0.0`.
+  - **Post-review hardening & live-test fixes:**
+    - Refined `Config.RedactedTargetEnvValues()` to protect values `>= 8` bytes (excluding `{workspace}`/`/workspace` and plain lowercase ASCII words `< 16` bytes) so common startup config (`info`, `none`, `json`, `localhost`, `production`) does not trip `guardedOutput` while secrets and paths remain scrubbed and guarded.
+    - Partitioned inventory `list_changed` evidence in `Orchestrator.Run` so `notifications/resources/list_changed` attaches to verified resource findings and `notifications/tools/list_changed` stays on `POISON-*` tool findings (`TestOrchestratorInventoryListChangedRouting`).
+    - Fixed `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` to verify `f.Surface()` (HTML-escaped for HTML) instead of `f.ToolID`, and scoped `TestStage2VerifyCLI/static-only_strict_parity` per language (`--lang python`/`typescript`/`javascript`) on multi-language `v3_ssrf_vuln` and `v3_sql_vuln` fixtures (eliminating false `ambiguous_joins` from cross-language duplicate tool names while retaining all-language `v3_transport_vuln`).
+    - Added paired Python and Node.js `resource_exec_mut_suite` dynamic fixtures covering `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, blind `CMD-INJECTION`, and `CMD-CODE-EVAL` over `resources/read`, and documented the ~15s practical `--timeout` floor for patched mutation/CMD targets.
+  - **All Release Gate checks exited `0`:**
+    - `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale` & `./cmd/telltale-sweep` → **exit `0`**
+    - `go test -race -count=1 ./...` → **exit `0`** (all 16 tested packages; 2 without tests)
+    - `golangci-lint fmt ./... && golangci-lint run ./...` / `--build-tags staticacceptance` / `--build-tags integration` → **exit `0`** (`0 issues.` across all 3 profiles)
+    - `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules && opengrep test --enable-interfile ./internal/opengrep/rules` → **exit `0`** (24/24 passed in both modes)
+    - `scripts/check-acceptance.sh` for `TestOpengrepIntegration` (17.7s), `TestSARIFSchema` (45.6s), `TestStaticE2E` (244.3s), `TestHeldOutCorpus` (59.5s, all 14 pinned repos) → **exit `0`**
+    - `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/...` (live Rootless Podman: `internal/sandbox` 365.9s, `internal/verify` including all 10 `TestStage2FixtureStatic` cases + Python/Node `resource_exec_mut_suite`) and `go test -tags=integration -race -count=1 ./cmd/telltale/...` (436.8s, all CLI integration tests including `TestStage2VerifyCLI` and `TestStage2OracleCLI`) → **exit `0`**
+
+- **Earlier release gate run (2026-12-06, prior to host Podman execution)**
   - The Go and lint checks used writable caches at `/home/tymur/.cache/codex-dev/go-build` and `/home/tymur/.cache/codex-dev/golangci-lint`.
   - The first 14 commands exited `0`. Both builds succeeded with read-only Go module stat-cache warnings. The race-enabled unit suite passed in 16 packages. All three lint profiles reported `0 issues.` Both Opengrep rule test runs passed 24/24. All four static acceptance wrappers passed, including all 14 corpus subtests.
   - The final integration command and the full chain exited `1`. The live cases in `internal/sandbox`, `internal/verify`, and `cmd/telltale` failed while querying local Podman runtime information, before container startup. The in-sandbox preflight failed when setting permissions on `/run/user/1000/libpod`. A preflight outside the workspace sandbox also failed (exit `125`, `newuidmap: write to uid_map failed: Operation not permitted`). Tasks 3 and 5 remain open pending live acceptance on a host with functional rootless Podman.
