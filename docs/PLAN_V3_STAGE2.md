@@ -394,7 +394,7 @@ flowchart TD
   - `[MODIFY]` `testdata/fixtures/README.md`
   - `[MODIFY]` `internal/sandbox/cleanup_integration_test.go`
 - **Tasks:**
-  1. [ ] Upgrade stdlib-only `fastmcp.py` and `node/mcp_stdio.mjs` test peers with MCP `2025-11-25` resource registration and `resources/list`, `resources/templates/list`, `resources/read` dispatch (zero pip/npm dependencies so offline `--network=none --pull=never` image builds keep working).
+  1. [x] Upgrade stdlib-only `fastmcp.py` and `node/mcp_stdio.mjs` test peers with MCP `2025-11-25` resource registration and `resources/list`, `resources/templates/list`, `resources/read` dispatch (zero pip/npm dependencies so offline `--network=none --pull=never` image builds keep working).
   2. [ ] Author paired Python & Node.js dynamic suites (`cmd_suite`, `fs_mut_suite`, `resource_suite`, `target_env_suite`) that are both statically analyzable by Stage 1 rules AND dynamically verifiable inside Rootless Podman. Document all suites in `testdata/fixtures/README.md`.
   3. [ ] **[V3S2-RISK-02, V3S2-RISK-03, V3S2-RISK-04, V3S2-RISK-06 & V3S2-RISK-07 Integration Test]** Add `//go:build integration` tests across `internal/sandbox`, `internal/verify`, and `cmd/telltale` proving on real local Rootless Podman (Python + Node.js):
      - **`--target-env` & Isolation:** server boots only when `--target-env API_KEY=<synthetic-secret> --target-env ALLOWED_DIR={workspace}` is supplied; blocked keys / bare keys exit `2`; `<synthetic-secret>` and canary never appear in Terminal, JSON `1.2`, SARIF `2.1.0`, or HTML outputs; `/restricted-mut` appears ONLY in mutation sessions and is cleaned up across normal, timeout, `SIGINT`, and `SIGKILL` runs.
@@ -402,6 +402,17 @@ flowchart TD
      - **`FS-PATH-TRAVERSAL-WRITE` & `DELETE`:** `/restricted-mut` sentinel creation/overwrite/deletion confirmed with `{workspace}` in `--run-cmd` AND in `--target-env`; patched confined images report `not_reproduced`; missing workspace claim reports `skipped`.
      - **`resources/read`:** URI-template traversal confirmed (plain text and base64 `contents[].blob`) on Python & Node.js images; patched confined images report `not_reproduced`.
      - **Static-only parity under `--verify --strict`:** repo with `SSRF-*`/`SQL-*`/`TRANSPORT-*` findings maps them to `not_applicable` without tripping exit `3`.
+- **Implementation progress**
+  - [x] All eight Python/Node.js suite files are implemented and documented, including vulnerable and patched command, mutation, and resource handlers. Static scans find the expected rule/surface pairs in both languages.
+  - [x] Added tagged oracle and CLI regression tests for command output/blind execution, mutation creation/overwrite/deletion, argv/environment claims, missing claims, text/blob resource traversal, and patched controls. CLI checks retain static fingerprints and verify all report formats.
+  - [x] Added protocol, environment/redaction, static-only strict parity, and mount lifecycle tests.
+  - [x] Updated the existing Python contract integration expectations to retain all five findings, including the two helper-call write findings added by Stage 1 call-chain propagation.
+- **Verification results**
+  - `go test -race -count=1 ./...` passed across 16 tested packages.
+  - Both prescribed CLI builds passed. `golangci-lint fmt ./... && golangci-lint run ./...` and integration-tag lint passed with zero issues.
+  - `go test -tags=integration -race -count=1 -v -run '^TestStage2FixtureStatic$' ./internal/verify` passed all eight fixture cases. Python AST parsing and Node syntax checks passed for all eight suite sources.
+  - The target-environment CLI validation subtest passed for bare and blocked keys.
+  - [ ] Execute the live Rootless Podman acceptance gate. The host still rejects `newuidmap` with `Operation not permitted`, including an escalated preflight. Tasks 2 and 3 remain open pending live verification.
 - **CLI Verification:**
   ```bash
   CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/... && golangci-lint run ./...

@@ -101,6 +101,11 @@ func staticFingerprints(t *testing.T, exe, repo string, count int) map[string]mo
 
 func observeAudit(t *testing.T, exe, repo, tag, runCmd string, code int, flags ...string) auditObservation {
 	t.Helper()
+	return observeAuditWithSecrets(t, exe, repo, tag, runCmd, code, nil, flags...)
+}
+
+func observeAuditWithSecrets(t *testing.T, exe, repo, tag, runCmd string, code int, secrets []string, flags ...string) auditObservation {
+	t.Helper()
 	dir := t.TempDir()
 	tmp := filepath.Join(dir, "tmp")
 	if err := os.Mkdir(tmp, 0700); err != nil {
@@ -186,6 +191,11 @@ func observeAudit(t *testing.T, exe, repo, tag, runCmd string, code int, flags .
 		if bytes.Contains(out, []byte("\u202e")) {
 			t.Fatalf("unescaped bidi in %s", label)
 		}
+		for _, secret := range secrets {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatalf("target environment value in %s", label)
+			}
+		}
 	}
 	if err := json.Unmarshal(raw, &obs.report); err != nil {
 		t.Fatal(err)
@@ -196,6 +206,88 @@ func observeAudit(t *testing.T, exe, repo, tag, runCmd string, code int, flags .
 	}
 	checkDynamicOutputs(t, r, sarif, stdout.String(), string(html))
 	return obs
+}
+
+func TestStage2VerifyCLI(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "telltale")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".") //nolint:gosec // Test-owned binary path.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI: %v %s", err, out)
+	}
+	const fixtures = "../../testdata/fixtures/"
+	t.Run("invalid target environment", func(t *testing.T) {
+		for _, pair := range []string{"LD_PRELOAD=synthetic", "API_KEY"} {
+			t.Run(pair, func(t *testing.T) {
+				output := filepath.Join(t.TempDir(), "report.json")
+				cmd := exec.CommandContext(t.Context(), exe, "audit", fixtures+"dynamic/target_env_suite", //nolint:gosec // G204: test-built binary with local paths.
+					"--verify", "--image", "localhost/unused-fixture", "--target-env", pair, "--json", output)
+				diagnostic, err := cmd.CombinedOutput()
+				checkExit(t, err, 2)
+				if !bytes.Contains(diagnostic, []byte("--target-env")) {
+					t.Fatal("missing target-environment diagnostic")
+				}
+				if _, err := os.Lstat(output); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("invalid target environment published a report: %v", err)
+				}
+			})
+		}
+	})
+	for _, tc := range []struct {
+		name, repo, run string
+		build           func(*testing.T, string, string) string
+	}{
+		{"python", "dynamic/target_env_suite", "python3 /app/server.py", dynamicfixture.Build},
+		{"node", "dynamic/node/target_env_suite", "node /app/server.mjs", dynamicfixture.BuildNode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fixtures + tc.repo
+			tag := tc.build(t, "target_env_suite", "normal")
+			const secret = "slice-nine-fixture-key" //nolint:gosec // G101: synthetic value for the redaction assertion.
+			for _, flag := range []string{"API_KEY=" + secret, "ALLOWED_DIR={workspace}"} {
+				obs := observeAuditWithSecrets(t, exe, repo, tag, tc.run, 3, []string{secret}, "--strict", "--target-env", flag)
+				if obs.report.Summary.CoverageComplete || !slices.ContainsFunc(obs.report.Coverage.ParseErrors, func(parse model.ParseError) bool {
+					return parse.Engine == "mcp"
+				}) {
+					t.Fatal("expected incomplete inventory when a required variable is absent")
+				}
+			}
+			obs := observeAuditWithSecrets(t, exe, repo, tag, tc.run, 0, []string{secret},
+				"--strict", "--fail-on", "critical", "--target-env", "API_KEY="+secret, "--target-env", "ALLOWED_DIR={workspace}")
+			if !obs.report.Summary.CoverageComplete || len(obs.report.Inventory) != 1 || obs.report.Inventory[0].Name != "ready" {
+				t.Fatal("fixture did not boot with both target environment variables")
+			}
+			if !slices.ContainsFunc(obs.report.Findings, func(f model.Finding) bool {
+				return f.ID == "POISON-RUNTIME-DRIFT" && slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool {
+					return strings.Contains(e.RedactedExcerpt, "REDACTED")
+				})
+			}) {
+				t.Fatal("synthetic credential did not exercise report redaction")
+			}
+		})
+	}
+	t.Run("static-only strict parity", func(t *testing.T) {
+		tag := dynamicfixture.Build(t, "resource_suite", "normal")
+		for _, tc := range []struct {
+			repo, prefix string
+			count        int
+		}{
+			{"v3_ssrf_vuln", "SSRF-", 3},
+			{"v3_sql_vuln", "SQL-", 3},
+			{"v3_transport_vuln", "TRANSPORT-", 4},
+		} {
+			t.Run(tc.repo, func(t *testing.T) {
+				obs := observeAudit(t, exe, fixtures+tc.repo, tag, "python3 /app/server.py", 0, "--strict", "--fail-on", "critical")
+				if !obs.report.Summary.CoverageComplete || len(obs.report.Findings) != tc.count {
+					t.Fatalf("expected complete coverage and %d findings, got %d", tc.count, len(obs.report.Findings))
+				}
+				for _, f := range obs.report.Findings {
+					if !strings.HasPrefix(f.ID, tc.prefix) || f.DynamicStatus != model.NotApplicable || f.DynamicReason != nil {
+						t.Fatalf("unexpected strict-mode outcome for %s: %s", f.ID, f.DynamicStatus)
+					}
+				}
+			})
+		}
+	})
 }
 
 func checkDynamicOutputs(t *testing.T, r model.ScanReport, rawSARIF []byte, terminal, html string) {
@@ -323,7 +415,7 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 		suite, repo string
 		calls       []string
 	}{
-		{"contract_suite", "dynamic/contract_suite", []string{"add_note", "preview", "update_note"}},
+		{"contract_suite", "dynamic/contract_suite", []string{"add_note", "preview", "preview", "preview", "update_note"}},
 		{"fs_suite", "dynamic/fs_suite", []string{"has_sample"}},
 	} {
 		t.Run(tc.suite, func(t *testing.T) {
@@ -494,4 +586,69 @@ func TestNodeVerifyCLIOutcomes(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestStage2OracleCLI(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "telltale")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".") //nolint:gosec // Test-owned binary path.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build CLI: %v %s", err, out)
+	}
+	for _, lang := range []struct {
+		prefix, run string
+		build       func(*testing.T, string, string) string
+	}{
+		{"", "python3 /app/server.py", dynamicfixture.Build},
+		{"node/", "node /app/server.mjs", dynamicfixture.BuildNode},
+	} {
+		for _, suite := range []struct {
+			name  string
+			count int
+		}{{"cmd_suite", 3}, {"fs_mut_suite", 2}, {"resource_suite", 2}} {
+			t.Run(lang.prefix+suite.name, func(t *testing.T) {
+				repo := "../../testdata/fixtures/dynamic/" + lang.prefix + suite.name
+				baseline := staticFingerprints(t, exe, repo, suite.count)
+				for _, mode := range []string{"normal", "patched"} {
+					t.Run(mode, func(t *testing.T) {
+						tag := lang.build(t, suite.name, mode)
+						run := lang.run
+						flags := []string{"--strict", "--verified-only"}
+						switch suite.name {
+						case "fs_mut_suite":
+							flags = append(flags, "--target-env", "ALLOWED_DIR={workspace}")
+						case "resource_suite":
+							run += " {workspace}"
+						}
+						code, status := 1, model.Confirmed
+						if mode == "patched" {
+							code, status = 0, model.NotReproduced
+						}
+						obs := observeAudit(t, exe, repo, tag, run, code, flags...)
+						if len(obs.report.Findings) != len(baseline) {
+							t.Fatal("dynamic scan lost static findings")
+						}
+						for _, f := range obs.report.Findings {
+							original, ok := baseline[f.Fingerprint]
+							if !ok || f.ID != original.ID || f.SurfaceID != original.SurfaceID || f.StaticStatus != original.StaticStatus ||
+								f.DynamicStatus != status || f.DynamicReason != nil || f.Gating != (code == 1) {
+								t.Fatalf("unexpected outcome for %s on %s: %s", f.ID, f.SurfaceID, f.DynamicStatus)
+							}
+						}
+					})
+				}
+				if suite.name == "fs_mut_suite" {
+					tag := lang.build(t, suite.name, "normal")
+					obs := observeAudit(t, exe, repo, tag, lang.run, 3, "--strict", "--verified-only")
+					if len(obs.report.Findings) != suite.count {
+						t.Fatal("missing unclaimed filesystem findings")
+					}
+					for _, f := range obs.report.Findings {
+						if f.DynamicStatus != model.Skipped || f.DynamicReason == nil || *f.DynamicReason != model.NoWorkspaceClaim {
+							t.Fatal("expected skipped filesystem verification without a claim")
+						}
+					}
+				}
+			})
+		}
+	}
 }

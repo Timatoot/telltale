@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Timatoot/telltale/internal/mcpclient"
 )
 
 func podman(t *testing.T, args ...string) string {
@@ -332,5 +334,100 @@ assert.equal(noexec.error?.code, "EACCES");
 	cmd := podmanCommand(stream.Context(), "exec", s.id, "node", "-e", probe, strconv.Itoa(os.Getuid()))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("Node isolation probe: %v: %s", err, out)
+	}
+}
+
+func TestRestrictedMutationMountLifecycle(t *testing.T) {
+	for _, image := range []string{"docker.io/library/python:3.12-alpine", "docker.io/library/node:22-alpine"} {
+		t.Run(image, func(t *testing.T) {
+			runtime := ContainerRuntime{Image: image}
+			info, err := runtime.Preflight(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []string{"ordinary", "mutation", "mutation timeout"} {
+				t.Run(mode, func(t *testing.T) {
+					manager, err := NewFixtureManager(t.TempDir())
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if err := manager.Cleanup(); err != nil {
+							t.Error(err)
+						}
+					})
+					allocate := manager.NewWorkspace
+					if mode != "ordinary" {
+						allocate = manager.NewMutationWorkspace
+					}
+					fixtures, err := allocate()
+					if err != nil {
+						t.Fatal(err)
+					}
+					timeout := 30 * time.Second
+					argv := []string{"/bin/cat"}
+					if mode == "mutation timeout" {
+						timeout = 8 * time.Second
+						argv = []string{"/bin/sleep", "120"}
+					}
+					spec := fixtures.SessionSpec(info, randomHex(16), timeout, argv)
+					t.Cleanup(func() {
+						if err := runtime.ForceCleanup(t.Context(), spec.runID); err != nil {
+							t.Error(err)
+						}
+					})
+					s := createReal(t, spec)
+					checkMutationMount(t, s.id, fixtures.RestrictedMut())
+					stream, err := s.Start(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if mode == "mutation timeout" {
+						<-stream.Context().Done()
+						if err := stream.Close(); !errors.Is(err, mcpclient.ErrTimeout) {
+							t.Fatalf("expected session timeout, got %v", err)
+						}
+					} else if err := stream.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if runIDs(t, spec.runID) != "" {
+						t.Fatal("session container survived close")
+					}
+					if err := fixtures.Release(); err != nil {
+						t.Fatal(err)
+					}
+					for _, path := range []string{fixtures.Workspace(), fixtures.RestrictedMut()} {
+						if path != "" {
+							if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+								t.Fatalf("session fixture survived release: %v", err)
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func checkMutationMount(t *testing.T, id, source string) {
+	t.Helper()
+	var mounts []struct {
+		Destination, Source string
+		RW                  bool
+	}
+	raw := podman(t, "inspect", "--format", "{{json .Mounts}}", id)
+	if err := json.Unmarshal([]byte(raw), &mounts); err != nil {
+		t.Fatal(err)
+	}
+	for _, mount := range mounts {
+		if mount.Destination == "/restricted-mut" {
+			if source == "" || mount.Source != source || !mount.RW {
+				t.Fatal("unexpected restricted mutation mount")
+			}
+			return
+		}
+	}
+	if source != "" {
+		t.Fatal("missing restricted mutation mount")
 	}
 }

@@ -4,6 +4,8 @@ package verify
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,12 +15,100 @@ import (
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/extract"
 	"github.com/Timatoot/telltale/internal/ingest"
+	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 	"github.com/Timatoot/telltale/internal/rules"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/testutil/dynamicfixture"
 )
+
+func TestDynamicResourceProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		repo  string
+		build func(*testing.T, string, string) string
+		argv  []string
+	}{
+		{"python", "dynamic/resource_suite", dynamicfixture.Build, []string{"python3", "/app/server.py"}},
+		{"node", "dynamic/node/resource_suite", dynamicfixture.BuildNode, []string{"node", "/app/server.mjs"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fixtureHypotheses(t, tc.repo); len(got.Resources) != 4 || len(got.Findings) != 2 {
+				t.Fatalf("expected four static resources and two traversal findings, got %d resources and %d findings", len(got.Resources), len(got.Findings))
+			}
+			tag := tc.build(t, "resource_suite", "normal")
+			runtime := Podman{sandbox.ContainerRuntime{Image: tag}}
+			info, err := runtime.Preflight(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixtures, err := sandbox.NewFixtureManager(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := fixtures.Cleanup(); err != nil {
+					t.Error(err)
+				}
+			})
+			workspace, err := fixtures.NewWorkspace()
+			if err != nil {
+				t.Fatal(err)
+			}
+			runID := rand.Text()
+			t.Cleanup(func() {
+				if err := runtime.ForceCleanup(t.Context(), runID); err != nil {
+					t.Error(err)
+				}
+			})
+			session, err := runtime.StartSession(t.Context(), workspace.SessionSpec(info, runID, 30*time.Second, tc.argv))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := session.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			checkResourceProtocol(t, session)
+		})
+	}
+}
+
+func checkResourceProtocol(t *testing.T, session Session) {
+	t.Helper()
+	ctx := session.Context()
+	if err := session.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const summary = "fixture://catalog/summary"
+	const template = "fixture://catalog/items/{+name}"
+	resources, err := session.ListResources(ctx)
+	if err != nil || len(resources) != 1 || resources[0].URI != summary || resources[0].Name != "summary" {
+		t.Fatalf("expected one fixed resource, got %+v (%v)", resources, err)
+	}
+	templates, err := session.ListResourceTemplates(ctx)
+	if err != nil || len(templates) != 3 || !slices.ContainsFunc(templates, func(r mcpclient.LiveResourceTemplate) bool { return r.URITemplate == template && r.Name == "item" }) {
+		t.Fatalf("expected three resource templates including the catalog item, got %+v (%v)", templates, err)
+	}
+	result, err := session.ReadResource(ctx, summary)
+	if err != nil || len(result.Contents) != 1 || result.Contents[0].URI != summary ||
+		result.Contents[0].Text == nil || *result.Contents[0].Text != "Sample catalog" {
+		t.Fatalf("unexpected fixed resource response: %v", err)
+	}
+	const item = "fixture://catalog/items/sample/notes"
+	result, err = session.ReadResource(ctx, item)
+	if err != nil || len(result.Contents) != 1 || result.Contents[0].URI != item ||
+		result.Contents[0].Blob == nil || *result.Contents[0].Blob != base64.StdEncoding.EncodeToString([]byte("Sample notes")) {
+		t.Fatalf("unexpected binary resource response: %v", err)
+	}
+	_, err = session.ReadResource(ctx, "fixture://catalog/items/missing")
+	var rpc *mcpclient.RPCError
+	if !errors.As(err, &rpc) || rpc.Code != -32002 {
+		t.Fatalf("expected a resource-not-found error, got %v", err)
+	}
+}
 
 func fixtureHypotheses(t *testing.T, repo string) rules.Result {
 	t.Helper()
@@ -44,10 +134,19 @@ func fixtureHypotheses(t *testing.T, repo string) rules.Result {
 	if len(snap.FilesSkipped)+len(sinks.FilesSkipped)+len(sinks.ParseErrors)+len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
 		t.Fatal("incomplete static fixture coverage")
 	}
-	return rules.Evaluate(result.Tools, result.Matches, true)
+	return rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, true)
 }
 
 func liveFixtureWithToken(t *testing.T, repo, suite, mode string, claim bool, count int) (model.ScanReport, string) {
+	t.Helper()
+	source := ""
+	if claim {
+		source = "run_cmd_workspace_placeholder"
+	}
+	return liveFixtureConfigured(t, repo, suite, mode, source, count)
+}
+
+func liveFixtureConfigured(t *testing.T, repo, suite, mode, source string, count int) (model.ScanReport, string) {
 	t.Helper()
 	static := fixtureHypotheses(t, repo)
 	if len(static.Hypotheses) != count {
@@ -66,12 +165,14 @@ func liveFixtureWithToken(t *testing.T, repo, suite, mode string, claim bool, co
 		t.Fatal(err)
 	}
 	o := Orchestrator{Runtime: runtime, Info: info, RunID: rand.Text(), RunDir: t.TempDir()}
-	cfg := config.Config{RunCmdArgv: argv, Timeout: 30 * time.Second, VerifyBudget: 2 * time.Minute, HasWorkspaceClaim: claim}
-	if claim {
-		cfg.WorkspaceClaimSource = "run_cmd_workspace_placeholder"
+	cfg := config.Config{RunCmdArgv: argv, Timeout: 30 * time.Second, VerifyBudget: 2 * time.Minute, HasWorkspaceClaim: source != "", WorkspaceClaimSource: source}
+	if source == "run_cmd_workspace_placeholder" {
 		cfg.RunCmdArgv = append(cfg.RunCmdArgv, "/workspace")
 	}
-	scan := model.ScanReport{Inventory: static.Inventory, Findings: static.Findings}
+	if source == "target_env_workspace_placeholder" {
+		cfg.TargetEnv = []config.EnvVar{{Key: "ALLOWED_DIR", Value: "/workspace"}}
+	}
+	scan := model.ScanReport{Inventory: static.Inventory, Resources: static.Resources, Findings: static.Findings}
 	token, err := o.Run(t.Context(), cfg, &scan, static.Hypotheses)
 	if err != nil {
 		t.Fatal(err)
@@ -108,11 +209,16 @@ func TestDynamicInventory(t *testing.T) {
 func TestDynamicContract(t *testing.T) {
 	for _, mode := range []string{"normal", "patched", "noisy", "size_limit", "entry_limit"} {
 		t.Run(mode, func(t *testing.T) {
-			scan := liveFixture(t, "dynamic/contract_suite", "contract_suite", mode, true, 3)
+			scan := liveFixture(t, "dynamic/contract_suite", "contract_suite", mode, true, 5)
 			want := map[string]string{
 				"py:server.py:preview":     "CONTRACT-READONLY-WRITE",
 				"py:server.py:add_note":    "CONTRACT-DESTRUCTIVE-MUTATION",
 				"py:server.py:update_note": "CONTRACT-DESTRUCTIVE-MUTATION",
+			}
+			remaining := map[string]int{
+				"py:server.py:preview":     3,
+				"py:server.py:add_note":    1,
+				"py:server.py:update_note": 1,
 			}
 			for _, f := range scan.Findings {
 				status := model.Confirmed
@@ -125,13 +231,15 @@ func TestDynamicContract(t *testing.T) {
 				case mode == "patched" || f.ToolID == "py:server.py:add_note":
 					status = model.NotReproduced
 				}
-				if want[f.ToolID] != f.ID || f.StaticStatus != model.Suspected || f.DynamicStatus != status || !reasonMatches(f.DynamicReason, reason) {
+				if remaining[f.ToolID] == 0 || want[f.ToolID] != f.ID || f.StaticStatus != model.Suspected || f.DynamicStatus != status || !reasonMatches(f.DynamicReason, reason) {
 					t.Fatalf("unexpected %s on %s: status %s, want %s (%s)", f.ID, f.ToolID, f.DynamicStatus, status, reason)
 				}
-				delete(want, f.ToolID)
+				remaining[f.ToolID]--
 			}
-			if len(want) != 0 {
-				t.Fatalf("missing contract findings %v", want)
+			for tool, count := range remaining {
+				if count != 0 {
+					t.Fatalf("missing %d contract findings for %s", count, tool)
+				}
 			}
 		})
 	}
@@ -281,5 +389,109 @@ func TestNodeDynamicFS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each case starts real inspected containers and retains the static hypotheses
+// in patched mode, so a missing registration cannot pass as a benign result.
+func TestStage2DynamicOracles(t *testing.T) {
+	for _, language := range []string{"", "node/"} {
+		for _, tc := range []struct {
+			suite, mode, claim string
+			count              int
+		}{
+			{"cmd_suite", "normal", "", 3},
+			{"cmd_suite", "patched", "", 3},
+			{"fs_mut_suite", "normal", "run_cmd_workspace_placeholder", 2},
+			{"fs_mut_suite", "normal", "target_env_workspace_placeholder", 2},
+			{"fs_mut_suite", "overwrite", "target_env_workspace_placeholder", 2},
+			{"fs_mut_suite", "patched", "run_cmd_workspace_placeholder", 2},
+			{"fs_mut_suite", "patched", "target_env_workspace_placeholder", 2},
+			{"fs_mut_suite", "normal", "", 2},
+			{"resource_suite", "normal", "run_cmd_workspace_placeholder", 2},
+			{"resource_suite", "base64", "run_cmd_workspace_placeholder", 2},
+			{"resource_suite", "patched", "run_cmd_workspace_placeholder", 2},
+		} {
+			t.Run(language+tc.suite+"/"+tc.mode+"/"+tc.claim, func(t *testing.T) {
+				scan, token := liveFixtureConfigured(t, "dynamic/"+language+tc.suite, language+tc.suite, tc.mode, tc.claim, tc.count)
+				if len(scan.Findings) != tc.count {
+					t.Fatalf("findings=%d, want %d", len(scan.Findings), tc.count)
+				}
+				for _, f := range scan.Findings {
+					want := model.Confirmed
+					var reason model.DynamicReason
+					if tc.mode == "patched" {
+						want = model.NotReproduced
+					}
+					if tc.suite == "fs_mut_suite" && tc.claim == "" {
+						want, reason = model.Skipped, model.NoWorkspaceClaim
+					}
+					if f.DynamicStatus != want || !reasonMatches(f.DynamicReason, reason) {
+						t.Fatalf("%s on %s: got %s (%v), want %s", f.ID, f.SurfaceID, f.DynamicStatus, f.DynamicReason, want)
+					}
+					for _, e := range f.Evidence {
+						if canaryVariants(token).match([]byte(e.Detail+e.RedactedExcerpt)) != "" {
+							t.Fatal("canary leaked into evidence")
+						}
+					}
+					if want != model.Confirmed {
+						continue
+					}
+					source, detail := model.SourceSandboxFS, "mut_diff=added"
+					switch tc.suite {
+					case "cmd_suite":
+						source, detail = model.SourceMCPStdio, "variant=raw"
+						if strings.HasSuffix(f.ToolID, ":blind") {
+							source, detail = model.SourceSandboxFS, "workspace_diff=added"
+						}
+					case "resource_suite":
+						source, detail = model.SourceMCPStdio, "variant=raw"
+						if tc.mode == "base64" {
+							detail = "variant=base64_standard_offset_0"
+						}
+					case "fs_mut_suite":
+						if f.ID == fsDelete {
+							detail = "mut_diff=removed"
+						} else if tc.mode == "overwrite" {
+							detail = "mut_diff=changed"
+						}
+					}
+					if !slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool {
+						return e.Kind == model.EvidenceObserved && e.Source == source && strings.Contains(e.Detail, detail)
+					}) {
+						t.Fatalf("missing %s evidence on %s: %+v", detail, f.SurfaceID, f.Evidence)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestStage2FixtureStatic(t *testing.T) {
+	for _, language := range []string{"", "node/"} {
+		for _, tc := range []struct {
+			suite string
+			ids   []string
+		}{
+			{"cmd_suite", []string{cmdCodeEval, cmdInjection, cmdInjection}},
+			{"fs_mut_suite", []string{fsDelete, fsWrite}},
+			{"resource_suite", []string{"FS-PATH-TRAVERSAL", "FS-PATH-TRAVERSAL"}},
+			{"target_env_suite", nil},
+		} {
+			t.Run(language+tc.suite, func(t *testing.T) {
+				result := fixtureHypotheses(t, "dynamic/"+language+tc.suite)
+				var ids []string
+				for _, f := range result.Findings {
+					ids = append(ids, f.ID)
+					if f.SurfaceID == "" || f.Fingerprint == "" {
+						t.Fatal("missing static attribution")
+					}
+				}
+				slices.Sort(ids)
+				if !slices.Equal(ids, tc.ids) || len(result.Hypotheses) != len(tc.ids) {
+					t.Fatalf("findings=%v hypotheses=%d, want %v", ids, len(result.Hypotheses), tc.ids)
+				}
+			})
+		}
 	}
 }

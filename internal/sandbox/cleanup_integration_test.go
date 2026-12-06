@@ -310,6 +310,51 @@ func TestAuditCleanup(t *testing.T) {
 			a.finish(t, true)
 		})
 	}
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGKILL} {
+		t.Run("mutation mount "+sig.String(), func(t *testing.T) {
+			for _, image := range []string{base, "docker.io/library/node:22-alpine"} {
+				t.Run(image, func(t *testing.T) {
+					a := startAudit(t, exe, base, "hold", 90*time.Second)
+					a.release(t, "snapshot")
+					a.running(t)
+					checkMutationMount(t, runIDs(t, a.label), "")
+
+					// Attach an inert, inspected mutation session to the same run.
+					// This tests the guard while the real audit owns the run label.
+					runtime := ContainerRuntime{Image: image}
+					info, err := runtime.Preflight(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					manager, err := NewFixtureManager(a.dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					fixtures, err := manager.NewMutationWorkspace()
+					if err != nil {
+						t.Fatal(err)
+					}
+					spec := fixtures.SessionSpec(info, a.label, 90*time.Second, []string{"/bin/sleep", "120"})
+					s := createReal(t, spec)
+					checkMutationMount(t, s.id, fixtures.RestrictedMut())
+					podman(t, "start", s.id)
+					if podman(t, "inspect", "--format", "{{.State.Status}}", s.id) != "running" {
+						t.Fatal("mutation container did not start")
+					}
+
+					a.signal(t, sig)
+					if sig == syscall.SIGKILL {
+						a.finish(t, true)
+					} else {
+						a.finishInterrupted(t)
+					}
+					if _, err := os.Lstat(fixtures.RestrictedMut()); !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("mutation fixture survived owner exit: %v", err)
+					}
+				})
+			}
+		})
+	}
 	for _, name := range []string{"normal", "timeout", "budget", "SIGINT", "double SIGINT", "concurrent"} {
 		t.Run(name, func(t *testing.T) {
 			timeout := 90 * time.Second

@@ -53,6 +53,19 @@ Rule-specific positive and negative line annotations live beside their [Opengrep
 
 A patched-image control uses the same static source and finding fingerprint as its positive control, so the test can distinguish a successful clean call from a missing hypothesis.
 
+The following Stage 2 suites have both Python and Node.js versions under `dynamic/` and `dynamic/node/`.
+
+| Suite | Expected observations |
+| --- | --- |
+| `resource_suite` | Two traversal handlers use simple and reserved URI templates, with `normal` text, `base64` blob, and `patched` confined-reader modes. The MCP `2025-11-25` peers list a fixed catalog summary and a catalog item template. Reads return fixed text or base64-encoded bytes. Unknown items return a resource-not-found error. |
+| `cmd_suite` | Shell output, blind shell execution, and code evaluation produce three static findings. The `patched` mode uses argv execution and returns expression input as data. Verification requires no workspace claim. |
+| `fs_mut_suite` | Write and delete handlers accept a workspace root through argv or `ALLOWED_DIR`. Modes cover creation (`normal`), existing-file overwrite (`overwrite`), and component-aware confinement (`patched`). |
+| `target_env_suite` | Both `API_KEY` and `ALLOWED_DIR=/workspace` are required to boot. The CLI integration test uses a synthetic key to exercise redaction via a live tool description and passes `ALLOWED_DIR={workspace}` to exercise substitution. |
+
+The command and filesystem suites execute only inside inspected Rootless Podman containers. `TestStage2FixtureStatic` checks their source attribution without executing target code. `TestStage2DynamicOracles` checks distinct oracle evidence, and `TestStage2OracleCLI` checks report parity and preserved fingerprints for vulnerable and patched images.
+
+The sandbox integration tests use inert local containers to inspect ordinary and mutation mount layouts and check cleanup after a normal close, a timeout, `SIGINT`, and `SIGKILL`.
+
 The integration harness requires the following on the test host.
 
 - Linux with a C compiler and the Go toolchain specified in [go.mod](../../go.mod). Opengrep 2.x must be on `PATH`. The cleanup and CLI verification integration tests also invoke `/usr/bin/python3` on the host.
