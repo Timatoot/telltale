@@ -344,7 +344,7 @@ func checkDynamicOutputs(t *testing.T, r model.ScanReport, rawSARIF []byte, term
 			status += " (" + reason + ")"
 		}
 		terminalStatus := "dynamic_status=" + status + "\n"
-		htmlStatus := "Dynamic: " + status + "</p>"
+		htmlStatus := `<span class="badge status-` + string(f.DynamicStatus) + `">Dynamic: ` + status + `</span></p>`
 		htmlSurface := strings.ReplaceAll(template.HTMLEscapeString(surface), "+", "&#43;")
 		article, _, closed := strings.Cut(articles[i], "</article>")
 		if !closed || !strings.Contains(article, "<code>"+f.ID+"</code>") || !strings.Contains(article, htmlSurface) || !strings.Contains(article, htmlStatus) || !strings.Contains(blocks[i], f.ID) || !strings.Contains(blocks[i], surface) || !strings.Contains(blocks[i], terminalStatus) {

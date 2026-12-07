@@ -191,14 +191,24 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 	if spec == "" || strings.HasPrefix(spec, ".") || path.IsAbs(spec) || strings.ContainsAny(spec, ":\\\x00") {
 		return
 	}
-	pkg, rest, _ := strings.Cut(spec, "/")
+	pkg, rest, hasSlash := strings.Cut(spec, "/")
+	var scope string
 	if strings.HasPrefix(pkg, "@") {
-		pkg, _, _ = strings.Cut(rest, "/")
-	}
-	for segment := range strings.FieldsFuncSeq(pkg, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
-		if segment == "mcp" && (f.wrapperLine == 0 || line < f.wrapperLine) {
-			f.wrapperLine = line
+		if !hasSlash {
 			return
+		}
+		scope = strings.TrimPrefix(pkg, "@")
+		pkg, _, _ = strings.Cut(rest, "/")
+		if pkg == "" {
+			return
+		}
+	}
+	for _, part := range []string{scope, pkg} {
+		for segment := range strings.FieldsFuncSeq(part, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+			if segment == "mcp" && (f.wrapperLine == 0 || line < f.wrapperLine) {
+				f.wrapperLine = line
+				return
+			}
 		}
 	}
 }

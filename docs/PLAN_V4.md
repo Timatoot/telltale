@@ -255,9 +255,9 @@ flowchart TD
      - `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
      - `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
   4. [x] Spot-check `--interfile` on `testdata/corpus/arxiv-mcp-server` and `testdata/corpus/airtable-mcp-server` confirming zero `SemgrepWarning` entries in `coverage.parse_errors`, clean path-free entries in `coverage.analysis_limits.engine_warnings`, and exit `0` under `--strict` where no real coverage gaps exist. [Spot-check results](architecture/test-matrix.md#v4-interfile-spot-checks)
-  5. [ ] Run local Rootless Podman integration suite (if preloaded base images are available):
+  5. [x] Run local Rootless Podman integration suite (if preloaded base images are available):
      - `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-     - Pending because the local Podman runtime directory was read-only during the image prerequisite check.
+     - Passed across `internal/sandbox`, `internal/verify`, and `cmd/telltale` on Rootless Podman 5.8.9 after updating `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` for the v4 HTML status badge markup. [Gate results](architecture/test-matrix.md#v4-release-gate)
 
 ---
 

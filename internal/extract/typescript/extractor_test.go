@@ -416,13 +416,16 @@ func TestV4TypeScriptMCPIndicators(t *testing.T) {
 		{"wrapper", "import '@cyanheads/mcp-ts-core';\nimport 'mcp-framework';", []model.UnresolvedRegistration{
 			{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"},
 		}},
+		{"scoped wrapper", "import '@mcp/core';", []model.UnresolvedRegistration{
+			{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"},
+		}},
 		{"manual", "const methods = ['tools/list', \"tools/call\"];", []model.UnresolvedRegistration{
 			{Path: "app.js", Line: 1, Reason: "manual_jsonrpc_mcp_dispatch"},
 		}},
 		{"commonjs", "require('@modelcontextprotocol/sdk/types.js');", []model.UnresolvedRegistration{
 			{Path: "app.js", Line: 1, Reason: "mcp_sdk_no_tools_extracted"},
 		}},
-		{"lookalikes", "import './mcp-framework.js';\nimport '@mcp/utility';\nimport 'mcputils';\nimport 'utility/mcp';\n' tools/list ';\n\"tools/call\";\nobject.addTool({});", nil},
+		{"lookalikes", "import './mcp-framework.js';\nimport '@mcputils/core';\nimport '@mcp';\nimport 'mcputils';\nimport 'utility/mcp';\n' tools/list ';\n\"tools/call\";\nobject.addTool({});", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := extractSource(t, "app.js", tc.source)

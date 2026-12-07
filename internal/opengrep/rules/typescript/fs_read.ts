@@ -308,6 +308,18 @@ function constantLookup(key: string) {
 }
 
 
+function multiArgLookup(tenant: string, key: string) {
+    const row = db.prepare("SELECT value FROM records WHERE tenant = ? AND id = ?").get(tenant, key);
+    // ok: fs-read
+    fs.readFileSync(row.value);
+    const direct = db.get("SELECT value FROM records WHERE tenant = ? AND id = ?", tenant, key);
+    // ok: fs-read
+    fs.readFileSync(direct.value);
+    // ruleid: fs-read
+    fs.readFileSync(key);
+}
+
+
 function strictFilenames(name: string) {
     // ok: fs-read
     fs.readFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, ""));

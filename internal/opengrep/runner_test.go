@@ -220,6 +220,7 @@ func TestInterfileEngineWarnings(t *testing.T) {
     {"type":"SemgrepWarning","level":"warn","message":"SemgrepWarning:\n interfile preprocess: 2 scan target(s) absent from the interfile graph for Typescript under /tmp/snapshot; the taint rules do not run on them"},
     {"type":"SemgrepWarning","level":"warn","path":"/home/fixture/private.ts","message":"SemgrepWarning:\n interfile preprocess: 2 scan target(s) absent from the interfile graph for TypeScript under /home/fixture/private"},
     {"type":"SemgrepWarning","level":"warn","message":"1 Python target absent from the interfile graph"},
+    {"type":"SemgrepWarning","level":"warn","message":"SemgrepWarning:\n 4 TypeScript targets under /home/fixture/my repo absent from the interfile graph: src/a.test.ts; their interfile taint rules did not run on them"},
     {"type":"SemgrepWarning","level":"warn","message":"rule rules.python.fs-read: the interfile search stopped at depth 3 with calls beyond it, so a longer chain of calls from a source to a sink is not followed"},
     {"type":["SemgrepWarning",["private source text"]],"level":"warn","message":"SemgrepWarning:\n rule rules.typescript.fs-read: the interfile search stopped at depth 3 with calls beyond it"},
     {"type":"SemgrepWarning","level":"warn","message":"rule rules.private-secret: the interfile search stopped at depth 4"},
@@ -244,6 +245,7 @@ exit 3`)
 			{Engine: "opengrep", Kind: "interfile_depth_limit", RuleID: "fs-read", Detail: "interfile search stopped at depth 3"},
 			{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "1 Python target(s) absent from interfile graph"},
 			{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "2 TypeScript target(s) absent from interfile graph"},
+			{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "4 TypeScript target(s) absent from interfile graph"},
 			{Engine: "opengrep", Kind: "semgrep_warning", Detail: "engine warning"},
 		},
 		ParseErrors: []model.ParseError{

@@ -123,3 +123,11 @@ function dynamicLookup(key: string, table: string) {
     // ruleid: cmd-exec
     run(row.value);
 }
+
+function multiArgLookup(tenant: string, key: string) {
+    const row = db.prepare("SELECT value FROM records WHERE tenant = ? AND id = ?").get(tenant, key);
+    // ok: cmd-exec
+    run(row.value);
+    // ruleid: cmd-exec
+    run(key);
+}

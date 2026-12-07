@@ -241,3 +241,41 @@ def strict_filenames(name):
     open(re.sub(r"[^A-Za-z0-9-]+", "/", name), "w")
     # ruleid: fs-write-taint
     open(re.sub(r"[^A-Za-z0-9-]+", "-", name, count=1), "w")
+
+
+HOME_REPORTS = Path.home() / ".librecrawl" / "reports"
+BAD_ENV_ROOT = Path(os.environ.get("REPORTS_DIR", "/"))
+
+
+def param_reuse_and_module_root(path):
+    path = (HOME_REPORTS / path).resolve()
+    if not path.is_relative_to(HOME_REPORTS.resolve()):
+        log("blocked")
+        return "denied"
+    helper(path=path)
+    # ok: fs-write-taint
+    open(path, "w")
+
+
+def two_step_resolve_write(name):
+    p = REPORTS_DIR / name
+    p = p.resolve()
+    if not p.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ok: fs-write-taint
+    p.write_text("fixture")
+
+
+def conditional_exit_and_unsafe_root(name, strict):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        if strict:
+            return
+    # ruleid: fs-write-taint
+    open(path, "w")
+
+    bad = (BAD_ENV_ROOT / name).resolve()
+    if not bad.is_relative_to(BAD_ENV_ROOT.resolve()):
+        return
+    # ruleid: fs-write-taint
+    open(bad, "w")

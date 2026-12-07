@@ -242,6 +242,14 @@ def constant_lookup(key):
     open(key)
 
 
+def multi_arg_lookup(tenant, key):
+    row = db.fetchrow("SELECT value FROM records WHERE tenant = $1 AND id = $2", tenant, key)
+    # ok: fs-read
+    open(row["value"])
+    # ruleid: fs-read
+    open(key)
+
+
 def nested_containment(name):
     path = (REPORTS_DIR / name).resolve()
     if not path.is_relative_to(REPORTS_DIR.resolve()):
@@ -382,3 +390,151 @@ def local_root_rebound(name, other, replace):
         return
     # ruleid: fs-read
     open(path)
+
+
+HOME_REPORTS = Path.home() / ".librecrawl" / "reports"
+ENV_REPORTS = Path(os.environ.get("REPORTS_DIR", "/var/lib/reports"))
+DERIVED_REPORTS = HOME_REPORTS / "nested"
+PARENT_REPORTS = Path(__file__).parent.parent / "reports"
+BAD_ENV_ROOT = Path(os.environ.get("REPORTS_DIR", "/"))
+BAD_DOTDOT_ROOT = Path.home() / ".."
+BAD_SLASH_ROOT = Path("/")
+
+
+def param_reuse_and_kwargs(path):
+    path = (REPORTS_DIR / path).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        log("blocked")
+        return "denied"
+    helper(path=path, msg=f"path={path}")
+    # ok: fs-read
+    return open(path)
+
+
+def two_step_resolve(name):
+    p = REPORTS_DIR / name
+    p = p.resolve()
+    if not p.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ok: fs-read
+    return open(p)
+
+
+def module_non_literal_roots(name):
+    p1 = (HOME_REPORTS / name).resolve()
+    if not p1.is_relative_to(HOME_REPORTS.resolve()):
+        return
+    # ok: fs-read
+    open(p1)
+
+    p2 = (ENV_REPORTS / name).resolve()
+    if not p2.is_relative_to(ENV_REPORTS.resolve()):
+        return
+    # ok: fs-read
+    open(p2)
+
+    p3 = (DERIVED_REPORTS / name).resolve()
+    if not p3.is_relative_to(DERIVED_REPORTS.resolve()):
+        return
+    # ok: fs-read
+    open(p3)
+
+    p4 = (PARENT_REPORTS / name).resolve()
+    if not p4.is_relative_to(PARENT_REPORTS.resolve()):
+        return
+    # ok: fs-read
+    open(p4)
+
+
+def rebound_inside_with_inverted(name, other):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        log("blocked")
+        return
+    # ok: fs-read
+    with open(path) as stream:
+        path = Path(other)
+        # ruleid: fs-read
+        open(path)
+
+
+def conditional_exit_inside_guard(name, strict):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        if strict:
+            return
+    # ruleid: fs-read
+    open(path)
+
+
+def unsafe_module_roots(name):
+    p1 = (BAD_ENV_ROOT / name).resolve()
+    if not p1.is_relative_to(BAD_ENV_ROOT.resolve()):
+        return
+    # ruleid: fs-read
+    open(p1)
+
+    p2 = (BAD_DOTDOT_ROOT / name).resolve()
+    if not p2.is_relative_to(BAD_DOTDOT_ROOT.resolve()):
+        return
+    # ruleid: fs-read
+    open(p2)
+
+    p3 = (BAD_SLASH_ROOT / name).resolve()
+    if not p3.is_relative_to(BAD_SLASH_ROOT.resolve()):
+        return
+    # ruleid: fs-read
+    open(p3)
+
+
+def param_unresolved(path):
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-read
+    open(path)
+
+
+def param_conditional_resolve(path, flag):
+    if flag:
+        path = Path(path).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-read
+    open(path)
+
+
+def rebound_between_resolve_and_guard(name, other):
+    path = (REPORTS_DIR / name).resolve()
+    path = Path(other)
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-read
+    open(path)
+
+
+def rebound_via_walrus_and_as(name, other):
+    p1 = (REPORTS_DIR / name).resolve()
+    if not p1.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    if (p1 := Path(other)):
+        # ruleid: fs-read
+        open(p1)
+
+    p2 = (REPORTS_DIR / name).resolve()
+    if not p2.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    with pick(other) as p2:
+        # ruleid: fs-read
+        open(p2)
+
+
+def nested_outer_param_root(other):
+    root = Path(other)
+
+    def inner(name):
+        path = (root / name).resolve()
+        if not path.is_relative_to(root.resolve()):
+            return
+        # ruleid: fs-read
+        open(path)
+    return inner

@@ -534,18 +534,70 @@ func (f *sourceFile) namedServer(name string, env *scope) serverKind {
 }
 
 func (f *sourceFile) serverType(n *sitter.Node, env *scope) serverKind {
-	if n != nil && n.Kind() == "type" {
-		n = onlyChild(n)
-	}
-	if n == nil || n.EndByte()-n.StartByte() > 1024 {
+	return f.serverTypeDepth(n, env, 0)
+}
+
+func (f *sourceFile) serverTypeDepth(n *sitter.Node, env *scope, depth int) serverKind {
+	if n == nil || depth > maxDepth || n.EndByte()-n.StartByte() > 1024 {
 		return unknownServer
 	}
 	switch n.Kind() {
+	case "type", "parenthesized_expression":
+		return f.serverTypeDepth(onlyChild(n), env, depth+1)
 	case "identifier", "attribute":
 		return f.namedServer(f.text(n), env)
 	case "string":
 		if name := f.literal(n); name != nil {
 			return f.namedServer(*name, env)
+		}
+	case "generic_type", "subscript":
+		var head *sitter.Node
+		var items iter.Seq[*sitter.Node]
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+			items = children(n.NamedChild(1))
+		} else {
+			head = n.ChildByFieldName("value")
+			items = children(n)
+		}
+		if head == nil {
+			return unknownServer
+		}
+		switch env.resolve(f.text(head)) {
+		case "typing.Annotated", "typing_extensions.Annotated", "typing.Optional", "typing_extensions.Optional":
+			for item := range items {
+				if item.StartByte() == head.StartByte() {
+					continue
+				}
+				return f.serverTypeDepth(item, env, depth+1)
+			}
+		case "typing.Union", "typing_extensions.Union":
+			var args []*sitter.Node
+			for item := range items {
+				if item.StartByte() == head.StartByte() {
+					continue
+				}
+				args = append(args, item)
+			}
+			if len(args) == 2 {
+				if isNoneType(args[0]) {
+					return f.serverTypeDepth(args[1], env, depth+1)
+				}
+				if isNoneType(args[1]) {
+					return f.serverTypeDepth(args[0], env, depth+1)
+				}
+			}
+		}
+	case "binary_operator":
+		if op := n.ChildByFieldName("operator"); op == nil || f.text(op) != "|" {
+			return unknownServer
+		}
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		if isNoneType(left) {
+			return f.serverTypeDepth(right, env, depth+1)
+		}
+		if isNoneType(right) {
+			return f.serverTypeDepth(left, env, depth+1)
 		}
 	}
 	return unknownServer

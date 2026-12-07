@@ -252,7 +252,7 @@ var (
 	depthWarning = regexp.MustCompile(`^rule ([A-Za-z0-9_.-]+): (?:the )?interfile search stopped at depth ` + warningNumber + `(?: |$)`)
 	graphWarning = regexp.MustCompile(`^(?:interfile preprocess: )?` + warningNumber +
 		` (?:scan target\(s\) absent from the interfile graph for ` + warningLanguage + `\b|` +
-		warningLanguage + ` target(?:s|\(s\))? absent from (?:the )?interfile graph\b)`)
+		warningLanguage + ` target(?:s|\(s\))? (?:under [^\r\n]+? )?absent from (?:the )?interfile graph\b)`)
 )
 
 var warningLanguages = map[string]string{

@@ -463,7 +463,8 @@ class FastMCPSink:
 }
 
 func TestV4PythonTypedServersAndFactories(t *testing.T) {
-	r := extract(t, map[string]string{"app.py": `from mcp.server.fastmcp import FastMCP as MCP
+	r := extract(t, map[string]string{"app.py": `from typing import Optional, Union
+from mcp.server.fastmcp import FastMCP as MCP
 from mcp.server import lowlevel
 import mcp.server
 from mcp.types import Tool
@@ -479,6 +480,18 @@ def install(server: "Custom"):
 
 def install_default(server: MCP = None):
     server.add_tool(echo, name="typed_sdk")
+
+def install_optional(server: Optional[MCP] = None):
+    if server is not None:
+        server.add_tool(echo, name="typed_optional")
+
+def install_pipe(server: MCP | None = None):
+    if server is not None:
+        server.add_tool(echo, name="typed_pipe")
+
+def install_union(server: Union[None, MCP] = None):
+    if server is not None:
+        server.add_tool(echo, name="typed_union")
 
 def inferred():
     return MCP()
@@ -515,7 +528,7 @@ def configure(server: lowlevel.Server):
 	for _, tool := range r.Tools {
 		names = append(names, tool.Name)
 	}
-	if !reflect.DeepEqual(names, []string{"typed_subclass", "typed_sdk", "from_factory", "low_factory", "typed_low"}) ||
+	if !reflect.DeepEqual(names, []string{"typed_subclass", "typed_sdk", "typed_optional", "typed_pipe", "typed_union", "from_factory", "low_factory", "typed_low"}) ||
 		len(r.UnresolvedRegistrations)+len(r.ParseErrors) != 0 {
 		t.Fatalf("extraction: %+v", r)
 	}

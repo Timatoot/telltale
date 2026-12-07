@@ -148,3 +148,11 @@ def dynamic_lookup(key, table):
     row = db.execute(f"SELECT value FROM {table} WHERE id = ?", (key,)).fetchone()
     # ruleid: cmd-exec
     os.system(row["value"])
+
+
+def multi_arg_fetch(tenant, key):
+    row = db.fetchrow("SELECT value FROM records WHERE tenant = $1 AND id = $2", tenant, key)
+    # ok: cmd-exec
+    os.system(row["value"])
+    # ruleid: cmd-exec
+    os.system(key)

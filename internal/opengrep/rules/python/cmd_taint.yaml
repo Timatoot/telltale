@@ -57,7 +57,7 @@ rules:
     pattern-sanitizers:
       # A bound lookup key does not taint the returned DB row.
       - patterns:
-          - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
@@ -214,7 +214,7 @@ rules:
     pattern-sanitizers:
       # A bound lookup key does not taint the returned DB row.
       - patterns:
-          - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$

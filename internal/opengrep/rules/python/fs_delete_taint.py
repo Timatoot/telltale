@@ -209,3 +209,41 @@ def strict_filenames(name):
     os.remove(re.sub(r"[^A-Za-z0-9-]+", "/", name))
     # ruleid: fs-delete-taint
     os.remove(re.sub(r"[^A-Za-z0-9-]+", "-", name, count=1))
+
+
+HOME_REPORTS = Path.home() / ".librecrawl" / "reports"
+BAD_ENV_ROOT = Path(os.environ.get("REPORTS_DIR", "/"))
+
+
+def param_reuse_and_module_root(path):
+    path = (HOME_REPORTS / path).resolve()
+    if not path.is_relative_to(HOME_REPORTS.resolve()):
+        log("blocked")
+        return "denied"
+    helper(path=path)
+    # ok: fs-delete-taint
+    path.unlink()
+
+
+def two_step_resolve_delete(name):
+    p = REPORTS_DIR / name
+    p = p.resolve()
+    if not p.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ok: fs-delete-taint
+    os.remove(p)
+
+
+def conditional_exit_and_unsafe_root(name, strict):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        if strict:
+            return
+    # ruleid: fs-delete-taint
+    os.remove(path)
+
+    bad = (BAD_ENV_ROOT / name).resolve()
+    if not bad.is_relative_to(BAD_ENV_ROOT.resolve()):
+        return
+    # ruleid: fs-delete-taint
+    os.remove(bad)

@@ -24,7 +24,7 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 // Match the trailing fields from the end so payload text can contain spaces
 // and even strings that look like oracle fields.
 var observedTelemetry = regexp.MustCompile(`^(?:boundary_claim=(?P<boundary_claim>[^ ]+) )?payload=(.*) (?:` +
-	`variant=(?P<variant>[^ ]+) content_path=(?P<content_path>[^ ]+)|` +
+	`variant=(?P<variant>[^ ]+) content_path=(?P<content_path>[^ ]+(?: \(concatenated\))?)|` +
 	`marker=(?P<marker>[^ ]+) workspace_diff=(?P<workspace_diff>[^ ]+)|` +
 	`mut_diff=(?P<mut_diff>[^ ]+))$`)
 

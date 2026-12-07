@@ -75,7 +75,7 @@ The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.
 | `TestSARIFSchema` | The acceptance wrapper exited `0`, including all 13 v3 fixture cases. |
 | `TestStaticE2E` | The acceptance wrapper exited `0`, including schema determinism, exit policy, and sweep checks. |
 | `TestHeldOutCorpus` | The standalone retry exited `0` with all 14 repositories passing. The first run alongside other gates exited `1` after an Opengrep timeout on arXiv's `src/arxiv_mcp_server/tools/download.py`. |
-| Live Rootless Podman integration | Pending. The local image check could not initialize Podman because its runtime directory was read-only in the verification environment. |
+| Live Rootless Podman integration | Exit `0` across `./internal/sandbox/...`, `./internal/verify/...`, and `./cmd/telltale/...` with `-tags=integration -race -count=1` on Rootless Podman 5.8.9 (after updating `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` for v4 HTML status badges; zero newly leaked containers). |
 
 ### v4 interfile spot checks
 
