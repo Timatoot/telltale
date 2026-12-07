@@ -208,6 +208,57 @@ exit `+code)
 	}
 }
 
+func TestInterfileEngineWarnings(t *testing.T) {
+	a := analyzer(t)
+	a.Interfile = true
+	s := snapshot(t, a)
+	fake(t, `while IFS= read -r line; do printf '%s\n' "$line"; done <<'JSON'
+{
+  "results": [],
+  "paths": {"scanned": ["read.py", "benign.py", "ts_nosem.ts"]},
+  "errors": [
+    {"type":"SemgrepWarning","level":"warn","message":"SemgrepWarning:\n interfile preprocess: 2 scan target(s) absent from the interfile graph for Typescript under /tmp/snapshot; the taint rules do not run on them"},
+    {"type":"SemgrepWarning","level":"warn","path":"/home/fixture/private.ts","message":"SemgrepWarning:\n interfile preprocess: 2 scan target(s) absent from the interfile graph for TypeScript under /home/fixture/private"},
+    {"type":"SemgrepWarning","level":"warn","message":"1 Python target absent from the interfile graph"},
+    {"type":"SemgrepWarning","level":"warn","message":"rule rules.python.fs-read: the interfile search stopped at depth 3 with calls beyond it, so a longer chain of calls from a source to a sink is not followed"},
+    {"type":["SemgrepWarning",["private source text"]],"level":"warn","message":"SemgrepWarning:\n rule rules.typescript.fs-read: the interfile search stopped at depth 3 with calls beyond it"},
+    {"type":"SemgrepWarning","level":"warn","message":"rule rules.private-secret: the interfile search stopped at depth 4"},
+    {"type":"SemgrepWarning","level":"warn","message":"interfile preprocess: 2 scan target(s) absent from the interfile graph for UnsafeLanguage under /tmp/snapshot"},
+    {"type":"SemgrepWarning","level":"warn","message":"rule rules.fs-read: the interfile search stopped at depth 12345678901"},
+    {"type":"SemgrepWarning","level":"warn","message":"another warning with private source text and /tmp/snapshot"},
+    {"type":"SemgrepWarning","level":"error","message":"rule rules.fs-read: the interfile search stopped at depth 3"},
+    {"type":"Timeout","level":"warn","path":"read.py","message":"rule rules.fs-read: the interfile search stopped at depth 3"},
+    {"type":"Timeout","level":"warn","path":"read.py","message":"duplicate timeout"},
+    {"type":["PartialParsing",["private source text"]],"level":"error","path":"benign.py"},
+    {"type":"OutOfMemory","level":"error"}
+  ],
+  "skipped_rules":[{}]
+}
+JSON
+exit 3`)
+	t.Setenv("EXPECT_INTERFILE", "1")
+	got, err := a.Analyze(t.Context(), s)
+	want := Result{
+		EngineWarnings: []model.EngineWarning{
+			{Engine: "opengrep", Kind: "interfile_depth_limit", Detail: "interfile search stopped at depth 4"},
+			{Engine: "opengrep", Kind: "interfile_depth_limit", RuleID: "fs-read", Detail: "interfile search stopped at depth 3"},
+			{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "1 Python target(s) absent from interfile graph"},
+			{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "2 TypeScript target(s) absent from interfile graph"},
+			{Engine: "opengrep", Kind: "semgrep_warning", Detail: "engine warning"},
+		},
+		ParseErrors: []model.ParseError{
+			{Engine: "opengrep", Reason: "OutOfMemory"},
+			{Engine: "opengrep", Reason: "SemgrepWarning"},
+			{Engine: "opengrep", Reason: "skipped_rules"},
+			{Path: "benign.py", Engine: "opengrep", Reason: "PartialParsing"},
+			{Path: "read.py", Engine: "opengrep", Reason: "Timeout"},
+		},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, err %v; want %+v", got, err, want)
+	}
+}
+
 func TestAnalysisFailures(t *testing.T) {
 	for _, tc := range []struct{ name, body, reason string }{
 		{"fatal exit", `echo '{}' ; exit 5`, "exit status 5"},

@@ -105,5 +105,12 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 	for _, h := range r.Coverage.AnalysisLimits.CrossFileHelperCalls {
 		fmt.Fprintf(&out, "analysis_limits: %s calls into %s\n", h.ToolID, h.CalleeModule)
 	}
+	for _, w := range r.Coverage.AnalysisLimits.EngineWarnings {
+		if w.RuleID == "" {
+			fmt.Fprintf(&out, "analysis_limits: %s: %s\n", w.Engine, w.Detail)
+			continue
+		}
+		fmt.Fprintf(&out, "analysis_limits: %s (%s): %s\n", w.Engine, w.RuleID, w.Detail)
+	}
 	return guardedOutput(out.Bytes(), secrets, nil)
 }

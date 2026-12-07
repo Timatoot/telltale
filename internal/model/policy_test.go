@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestPolicySeverity(t *testing.T) {
 	levels := []Severity{Info, Low, Medium, High, Critical}
@@ -74,5 +77,38 @@ func TestPolicyStrictCoverage(t *testing.T) {
 				t.Fatalf("gate must take precedence over strict coverage: %+v", r.Summary)
 			}
 		})
+	}
+}
+
+func TestEngineWarningsAndStrictCoverage(t *testing.T) {
+	depth := EngineWarning{Engine: "opengrep", Kind: "interfile_depth_limit", RuleID: "fs-read", Detail: "interfile search stopped at depth 3"}
+	graph := EngineWarning{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "2 TypeScript target(s) absent from interfile graph"}
+	r := ScanReport{Coverage: Coverage{
+		AnalysisLimits: AnalysisLimits{EngineWarnings: []EngineWarning{graph, depth, graph, depth}},
+	}}
+	r.Sort()
+	if want := []EngineWarning{depth, graph}; !slices.Equal(r.Coverage.AnalysisLimits.EngineWarnings, want) {
+		t.Fatalf("engine warnings = %+v, want %+v", r.Coverage.AnalysisLimits.EngineWarnings, want)
+	}
+	r.ApplyPolicy(Policy{Strict: true})
+	if !r.Summary.CoverageComplete || r.Summary.AnalysisExitCode != 0 {
+		t.Fatalf("warnings changed the strict policy result: %+v", r.Summary)
+	}
+
+	partial := ParseError{Path: "app.py", Engine: "opengrep", Reason: "PartialParsing"}
+	timeout := ParseError{Path: "app.py", Engine: "opengrep", Reason: "Timeout"}
+	treeSitter := ParseError{Path: "app.py", Engine: "tree-sitter", Reason: "syntax_error"}
+	engineError := ParseError{Engine: "opengrep", Reason: "SemgrepWarning"}
+	for _, e := range []ParseError{partial, timeout, treeSitter, engineError} {
+		r.Coverage.ParseErrors = []ParseError{e}
+		r.ApplyPolicy(Policy{Strict: true})
+		if r.Summary.CoverageComplete || r.Summary.AnalysisExitCode != 3 {
+			t.Errorf("%+v did not fail strict policy: %+v", e, r.Summary)
+		}
+	}
+	r.Coverage.ParseErrors = []ParseError{treeSitter, partial, timeout, partial, engineError}
+	r.Sort()
+	if want := []ParseError{engineError, partial, timeout, treeSitter}; !slices.Equal(r.Coverage.ParseErrors, want) {
+		t.Fatalf("parse errors = %+v, want %+v", r.Coverage.ParseErrors, want)
 	}
 }

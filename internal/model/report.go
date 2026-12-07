@@ -191,7 +191,14 @@ type UnresolvedDescription struct {
 	Field  string `json:"field"`
 }
 type AnalysisLimits struct {
-	CrossFileHelperCalls []HelperCall `json:"cross_file_helper_calls"`
+	CrossFileHelperCalls []HelperCall    `json:"cross_file_helper_calls"`
+	EngineWarnings       []EngineWarning `json:"engine_warnings,omitempty"`
+}
+type EngineWarning struct {
+	Engine string `json:"engine"`
+	Kind   string `json:"kind"`
+	RuleID string `json:"rule_id,omitempty"`
+	Detail string `json:"detail"`
 }
 type HelperCall struct {
 	ToolID       string `json:"tool_id"`
@@ -323,9 +330,7 @@ func (r *ScanReport) Sort() {
 	slices.SortFunc(c.FilesSkipped, func(a, b SkippedFile) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))
 	})
-	slices.SortFunc(c.ParseErrors, func(a, b ParseError) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Engine, b.Engine), cmp.Compare(a.Reason, b.Reason))
-	})
+	c.ParseErrors = SortParseErrors(c.ParseErrors)
 	slices.SortFunc(c.UnresolvedRegistrations, func(a, b UnresolvedRegistration) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
@@ -335,6 +340,7 @@ func (r *ScanReport) Sort() {
 	slices.SortFunc(c.AnalysisLimits.CrossFileHelperCalls, func(a, b HelperCall) int {
 		return cmp.Or(cmp.Compare(a.ToolID, b.ToolID), cmp.Compare(a.CalleeModule, b.CalleeModule))
 	})
+	c.AnalysisLimits.EngineWarnings = SortEngineWarnings(c.AnalysisLimits.EngineWarnings)
 	if c.RuntimeCoverage != nil {
 		slices.Sort(c.StaticOnlyTools)
 		slices.Sort(c.RuntimeOnlyTools)
@@ -360,6 +366,22 @@ func (r *ScanReport) Sort() {
 	order(r.Findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Fingerprint, b.Fingerprint))
 	})
+}
+
+// SortParseErrors sorts and compacts an owned slice of parse errors.
+func SortParseErrors(items []ParseError) []ParseError {
+	slices.SortFunc(items, func(a, b ParseError) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Engine, b.Engine), cmp.Compare(a.Reason, b.Reason))
+	})
+	return slices.Compact(items)
+}
+
+// SortEngineWarnings sorts and compacts an owned slice of informational warnings.
+func SortEngineWarnings(items []EngineWarning) []EngineWarning {
+	slices.SortFunc(items, func(a, b EngineWarning) int {
+		return cmp.Or(cmp.Compare(a.Engine, b.Engine), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Detail, b.Detail))
+	})
+	return slices.Compact(items)
 }
 
 func sortSinks(sinks []Sink) {

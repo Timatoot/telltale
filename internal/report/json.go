@@ -236,6 +236,13 @@ func (p *presentation) coverage(c model.Coverage, mode string) model.Coverage {
 		v.CalleeModule = p.ident(v.CalleeModule)
 		return v
 	})
+	c.AnalysisLimits.EngineWarnings = project(c.AnalysisLimits.EngineWarnings, func(v model.EngineWarning) model.EngineWarning {
+		v.Engine = p.ident(v.Engine)
+		v.Kind = p.ident(v.Kind)
+		v.RuleID = p.ident(v.RuleID)
+		v.Detail = p.text(v.Detail)
+		return v
+	})
 	if mode == "verify" {
 		var runtime model.RuntimeCoverage
 		if c.RuntimeCoverage != nil {

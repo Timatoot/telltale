@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -35,9 +36,10 @@ func (m SinkMatch) Category() string {
 }
 
 type Result struct {
-	Matches      []SinkMatch
-	FilesSkipped []model.SkippedFile
-	ParseErrors  []model.ParseError
+	Matches        []SinkMatch
+	FilesSkipped   []model.SkippedFile
+	ParseErrors    []model.ParseError
+	EngineWarnings []model.EngineWarning
 }
 
 type position struct{ Line, Col int }
@@ -181,8 +183,10 @@ type scanOutput struct {
 		}
 	}]
 	Errors records[struct {
-		Path string
-		Type json.RawMessage
+		Path    string
+		Type    json.RawMessage
+		Level   string
+		Message string
 	}]
 	Paths struct {
 		Scanned records[string]
@@ -225,6 +229,56 @@ var knownRuleIDs = map[string]bool{
 }
 
 func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
+
+func normalizeRuleID(id string) (string, bool) {
+	for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
+		if suffix, ok := strings.CutPrefix(id, prefix); ok {
+			id = suffix
+			break
+		}
+	}
+	if _, known := knownRuleIDs[id]; !known {
+		return "", false
+	}
+	return id, true
+}
+
+const (
+	warningNumber   = `(0|[1-9][0-9]{0,9})`
+	warningLanguage = `([A-Za-z]+)`
+)
+
+var (
+	depthWarning = regexp.MustCompile(`^rule ([A-Za-z0-9_.-]+): (?:the )?interfile search stopped at depth ` + warningNumber + `(?: |$)`)
+	graphWarning = regexp.MustCompile(`^(?:interfile preprocess: )?` + warningNumber +
+		` (?:scan target\(s\) absent from the interfile graph for ` + warningLanguage + `\b|` +
+		warningLanguage + ` target(?:s|\(s\))? absent from (?:the )?interfile graph\b)`)
+)
+
+var warningLanguages = map[string]string{
+	model.LangPython:     "Python",
+	model.LangTypeScript: "TypeScript",
+	model.LangJavaScript: "JavaScript",
+}
+
+// Rebuild warning details from bounded numbers and known IDs and languages.
+// The message and diagnostic path can contain snapshot paths or source text.
+func classifyWarning(message string) model.EngineWarning {
+	const engine = string(model.SourceOpengrep)
+	message = strings.TrimSpace(strings.TrimPrefix(message, "SemgrepWarning:"))
+	if m := depthWarning.FindStringSubmatch(message); m != nil {
+		rule, _ := normalizeRuleID(m[1])
+		return model.EngineWarning{Engine: engine, Kind: "interfile_depth_limit", RuleID: rule,
+			Detail: "interfile search stopped at depth " + m[2]}
+	}
+	if m := graphWarning.FindStringSubmatch(message); m != nil {
+		if lang, known := warningLanguages[strings.ToLower(cmp.Or(m[2], m[3]))]; known {
+			return model.EngineWarning{Engine: engine, Kind: "interfile_graph_excluded",
+				Detail: m[1] + " " + lang + " target(s) absent from interfile graph"}
+		}
+	}
+	return model.EngineWarning{Engine: engine, Kind: "semgrep_warning", Detail: "engine warning"}
+}
 
 func validSpan(start, end position) bool {
 	return start.Line >= 1 && start.Col >= 1 && end.Col >= 1 &&
@@ -306,23 +360,22 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		}
 	}
 	for _, diag := range out.Errors {
-		// A process-wide diagnostic has no file. Keep it as incomplete coverage.
+		kind := errorKind(diag.Type)
+		if diag.Level == "warn" && kind == "SemgrepWarning" {
+			result.EngineWarnings = append(result.EngineWarnings, classifyWarning(diag.Message))
+			continue
+		}
+		// Process-wide errors can have no file.
 		rel, _ := repoRel(diag.Path)
-		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: rel, Engine: "opengrep", Reason: errorKind(diag.Type)})
+		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: rel, Engine: "opengrep", Reason: kind})
 	}
 	for _, hit := range out.Results {
 		rel, ok := repoRel(hit.Path)
 		if !ok {
 			return Result{}, errors.New("match outside target manifest")
 		}
-		id := hit.CheckID
-		for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
-			if suffix, ok := strings.CutPrefix(id, prefix); ok {
-				id = suffix
-				break
-			}
-		}
-		if _, known := knownRuleIDs[id]; !known {
+		id, known := normalizeRuleID(hit.CheckID)
+		if !known {
 			return Result{}, fmt.Errorf("unexpected rule ID %q", hit.CheckID)
 		}
 		if !validSpan(hit.Start, hit.End) {
@@ -352,8 +405,7 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 			compareLocations(a.TaintTrace, b.TaintTrace),
 		)
 	})
-	slices.SortFunc(result.ParseErrors, func(a, b model.ParseError) int {
-		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))
-	})
+	result.ParseErrors = model.SortParseErrors(result.ParseErrors)
+	result.EngineWarnings = model.SortEngineWarnings(result.EngineWarnings)
 	return result, nil
 }

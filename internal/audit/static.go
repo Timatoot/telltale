@@ -89,7 +89,10 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 			ParseErrors:             slices.Concat(result.ParseErrors, sinks.ParseErrors),
 			UnresolvedDescriptions:  result.UnresolvedDescriptions,
 			UnresolvedRegistrations: result.UnresolvedRegistrations,
-			AnalysisLimits:          model.AnalysisLimits{CrossFileHelperCalls: result.CrossFileHelperCalls},
+			AnalysisLimits: model.AnalysisLimits{
+				CrossFileHelperCalls: result.CrossFileHelperCalls,
+				EngineWarnings:       sinks.EngineWarnings,
+			},
 		},
 	}
 	if !cfg.Verify {

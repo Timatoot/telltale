@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,10 +17,6 @@ func emptyReport() model.ScanReport {
 
 func TestJSONSchema(t *testing.T) {
 	r := emptyReport()
-	data, err := RenderJSON(&r, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	const want = `{
 	"schema_version":"1.2","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null,"interfile_enabled":false},
 	"target":{"repo_name":"repo","mode":"static","languages":[],"image":null},
@@ -29,21 +24,26 @@ func TestJSONSchema(t *testing.T) {
 	"inventory":[],"resources":[],"transports":[],"findings":[],
 	"summary":{"counts_by_severity":{},"counts_by_static_status":{},"counts_by_dynamic_status":{},"gating_count":0,"coverage_complete":true,"policy_passed":true,"analysis_exit_code":0}
 	}`
-	var got, expected map[string]any
-	if err := json.Unmarshal(data, &got); err != nil {
+	var baseline bytes.Buffer
+	if err := json.Indent(&baseline, []byte(want), "", "  "); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(want), &expected); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, expected) {
-		t.Fatalf("unexpected schema: %s", data)
+	baseline.WriteByte('\n')
+	for _, warnings := range [][]model.EngineWarning{nil, {}} {
+		r.Coverage.AnalysisLimits.EngineWarnings = warnings
+		data, err := RenderJSON(&r, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(data, baseline.Bytes()) {
+			t.Fatalf("unexpected schema: %s", data)
+		}
 	}
 	r.Target.Mode = "verify"
 	r.Inventory = []model.ToolFact{{ToolID: "live:reader", Name: "reader"}}
 	r.Resources = []model.ResourceFact{{ResourceID: "live-res:file://{p}"}}
 	r.Findings = []model.Finding{{ID: "POISON-RUNTIME-DRIFT", Origin: "runtime", StaticStatus: model.None, DynamicStatus: model.Confirmed}}
-	data, err = RenderJSON(&r, "")
+	data, err := RenderJSON(&r, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +61,29 @@ func TestJSONSchema(t *testing.T) {
 		if !bytes.Contains(data, []byte(`"`+field+`": null`)) {
 			t.Errorf("missing explicit null for %s", field)
 		}
+	}
+}
+
+func TestJSONEngineWarnings(t *testing.T) {
+	const hostile = "\x1b\u202e fixture-warning-secret"
+	const clean = "<U+001B><U+202E> [REDACTED]"
+	depth := model.EngineWarning{Engine: "opengrep", Kind: "interfile_depth_limit", RuleID: "fs-read", Detail: "interfile search stopped at depth 3"}
+	graph := model.EngineWarning{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "2 TypeScript target(s) absent from interfile graph"}
+	unsanitized := model.EngineWarning{Engine: hostile, Kind: hostile, RuleID: hostile, Detail: hostile}
+	r := emptyReport()
+	r.Tool.InterfileEnabled = true
+	r.Coverage.AnalysisLimits.EngineWarnings = []model.EngineWarning{graph, depth, graph, unsanitized}
+	raw, err := RenderJSON(&r, "fixture-warning-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.ScanReport
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []model.EngineWarning{{Engine: clean, Kind: clean, RuleID: clean, Detail: clean}, depth, graph}
+	if !slices.Equal(got.Coverage.AnalysisLimits.EngineWarnings, want) || bytes.Count(raw, []byte(`"rule_id":`)) != 2 {
+		t.Fatalf("unexpected warnings: %s", raw)
 	}
 }
 

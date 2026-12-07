@@ -122,18 +122,18 @@ flowchart TD
   - `[MODIFY]` `internal/report/terminal.go`
   - `[MODIFY]` `internal/report/reporters_test.go`
 - **Tasks:**
-  1. [ ] Add `EngineWarning{Engine, Kind, RuleID, Detail}` and `EngineWarnings []EngineWarning` (`json:"engine_warnings,omitempty"`) to `model.AnalysisLimits` in `internal/model/report.go`.
-  2. [ ] Update `ScanReport.Sort()` in `internal/model/report.go` to sort and compact `c.AnalysisLimits.EngineWarnings` and compact duplicate `c.ParseErrors`.
-  3. [ ] Update `internal/opengrep/parser.go`:
+  1. [x] Add `EngineWarning{Engine, Kind, RuleID, Detail}` and `EngineWarnings []EngineWarning` (`json:"engine_warnings,omitempty"`) to `model.AnalysisLimits` in `internal/model/report.go`.
+  2. [x] Update `ScanReport.Sort()` in `internal/model/report.go` to sort and compact `c.AnalysisLimits.EngineWarnings` and compact duplicate `c.ParseErrors`.
+  3. [x] Update `internal/opengrep/parser.go`:
      - Decode `Level string` and `Message string` on `scanOutput.Errors`, and add `EngineWarnings []model.EngineWarning` to `opengrep.Result`.
      - Route `diag.Level == "warn" && errorKind(diag.Type) == "SemgrepWarning"` into `result.EngineWarnings` without ever echoing host/snapshot paths or raw source text:
        - `interfile_depth_limit`: parse rule ID (normalized against `knownRuleIDs`) and depth `N` → `Detail: "interfile search stopped at depth " + N`.
        - `interfile_graph_excluded`: parse `<N> <Lang> target(s)` → `Detail: "<N> <Lang> target(s) absent from interfile graph"` (zero paths).
        - Fallback for other `level == "warn"` `SemgrepWarning`: `{Engine: "opengrep", Kind: "semgrep_warning", Detail: "engine warning"}`.
      - Sort and deduplicate `result.EngineWarnings` and `result.ParseErrors`. Keep real errors (`SyntaxError`, `PartialParsing`, `Timeout`, `OutOfMemory`, `skipped_rules`, etc.) in `result.ParseErrors`.
-  4. [ ] Wire `sinks.EngineWarnings` into `scan.Coverage.AnalysisLimits.EngineWarnings` in `internal/audit/static.go`.
-  5. [ ] Sanitize `EngineWarnings` in `internal/report/json.go` (`presentation.coverage`) and print them under `analysis_limits:` in `internal/report/terminal.go`.
-  6. [ ] **[V4-RISK-02 Test]** Add unit tests in `opengrep/runner_test.go`, `model/policy_test.go`, `report/json_test.go`, and `report/reporters_test.go` verifying:
+  4. [x] Wire `sinks.EngineWarnings` into `scan.Coverage.AnalysisLimits.EngineWarnings` in `internal/audit/static.go`.
+  5. [x] Sanitize `EngineWarnings` in `internal/report/json.go` (`presentation.coverage`) and print them under `analysis_limits:` in `internal/report/terminal.go`.
+  6. [x] **[V4-RISK-02 Test]** Add unit tests in `opengrep/runner_test.go`, `model/policy_test.go`, `report/json_test.go`, and `report/reporters_test.go` verifying:
      - Depth-limit and absent-from-graph `SemgrepWarning` entries route to `analysis_limits.engine_warnings`, are deduplicated, contain zero host/snapshot paths, and do **not** flip `coverage_complete` or trigger `--strict` exit `3`.
      - Non-interfile empty reports remain byte-identical (`engine_warnings` omitted via `omitempty`).
      - Real errors (`Timeout`, `PartialParsing`, `level: "error"`) remain in `parse_errors` and still fail `--strict`.

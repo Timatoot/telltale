@@ -114,6 +114,25 @@ func TestReporterBoundaries(t *testing.T) {
 	}
 }
 
+func TestTerminalEngineWarnings(t *testing.T) {
+	depth := model.EngineWarning{Engine: "opengrep", Kind: "interfile_depth_limit", RuleID: "fs-read", Detail: "interfile search stopped at depth 3"}
+	graph := model.EngineWarning{Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "2 TypeScript target(s) absent from interfile graph"}
+	r := emptyReport()
+	r.Coverage.AnalysisLimits.EngineWarnings = []model.EngineWarning{graph, depth, graph, {
+		Engine: "opengrep", Kind: "semgrep_warning", Detail: "engine warning\n\x1b\u202e " + testCanary,
+	}}
+	data, err := RenderTerminal(&r, testCanary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "analysis_limits: opengrep (fs-read): interfile search stopped at depth 3\n" +
+		"analysis_limits: opengrep: 2 TypeScript target(s) absent from interfile graph\n" +
+		"analysis_limits: opengrep: engine warning<U+000A><U+001B><U+202E> [REDACTED]\n"
+	if !strings.Contains(string(data), "Coverage complete: true\n"+want) || strings.Count(string(data), "analysis_limits:") != 3 {
+		t.Fatalf("unexpected terminal report: %s", data)
+	}
+}
+
 func TestTargetEnvRedactionAcrossReportFields(t *testing.T) {
 	const (
 		value     = "synthetic+<\"&'> value"
