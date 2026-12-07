@@ -1,6 +1,6 @@
 # Required Edge-Case Test Matrix
 
-This matrix maps security boundaries and edge cases to their implemented tests across v1, v2, and both v3 stages.
+This matrix maps security boundaries and edge cases to their implemented tests across v1–v4.
 
 Slice 12 checkpoint results are recorded in the [Stage 1 plan](../PLAN_V3_STAGE1.md#slice-12-comprehensive-v3-static-fixture-suite-corpus-uplift-re-baseline--stage-1-hunting-checkpoint-gate). The [Stage 2 plan](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate) records the release-gate results and live Podman status.
 
@@ -51,12 +51,39 @@ V3S1-RISK-02 and V3S1-RISK-03 are covered by the bounded ingestion and extractio
 
 All static acceptance checks and live Rootless Podman integration suites above passed on Fedora 44 with Rootless Podman 5.8.9 (`crun`, cgroup v2) and Opengrep 2.0.0. See [Slice 10 release gate results](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate).
 
-## v4 planned edge-case coverage (`PLAN_V4.md`)
+## v4 edge-case coverage
 
-| Risk | Required cases *(v4 planned)* | Status |
+| Risk | Required cases | Implemented test evidence |
 | :--- | :--- | :--- |
-| **V4-RISK-01** | Python `self.<attr>` server fields (`self._mcp.add_tool`), typed `FastMCP`/`Server` params, same-file factories; TS `McpServer.server`, `.bind(...)` registration aliases, same-file factories; zero-surface blind-spot gaps (`transport_without_surfaces`, `mcp_sdk_no_tools_extracted`, `unsupported_mcp_framework`, `manual_jsonrpc_mcp_dispatch`, `unresolved_server_receiver`); empty/non-MCP repos and helper files in multi-file MCP repos stay `coverage_complete: true` | Planned ([Slice 1](../PLAN_V4.md#slice-1-coverage-blind-spot-detection--sdk-extraction-upgrades)) |
-| **V4-RISK-02** | Opengrep `--interfile` `level: "warn"` `SemgrepWarning` depth limits and absent-from-graph warnings routed to `analysis_limits.engine_warnings` (`omitempty`), deduplicated, zero host/snapshot paths, non-gating under `--strict`; non-interfile JSON byte-identical; real errors (`Timeout`, `PartialParsing`, `level: "error"`) remain in `parse_errors` | Planned ([Slice 2](../PLAN_V4.md#slice-2-opengrep---interfile-warning-classification--deduplication)) |
-| **V4-RISK-03** | Python `Path.is_relative_to($ROOT)` / `is_relative_to($ROOT.resolve())` on non-literal/imported roots + intervening statements / `try:` / `with` blocks (vs. tainted `$ROOT` param, literal `"/"`, unresolved/reassigned paths, `else:` branch); Python `re.sub` and TS/JS global `.replace` filename allowlists (vs. missing `.strip(".")`, blocklists `r"\.\."`, missing `/g`, separator-allowing patterns/replacements) | Planned ([Slice 3](../PLAN_V4.md#slice-3-static-analysis-precision--sanitizer-improvements-python--tsjs-parity)) |
-| **V4-RISK-04** | Python & TS/JS parameterized `SELECT` lookup sanitizer (`exact: true` on `$PARAMS`) stops `--interfile` row over-tainting across non-SQL taint rules while preserving direct parameter sinks and `SQL-INJECTION` | Planned ([Slice 3](../PLAN_V4.md#slice-3-static-analysis-precision--sanitizer-improvements-python--tsjs-parity)) |
-| **V4-RISK-05** | `telltale --version`/`-version`/`version` and `telltale-sweep --version`/`-version` (exit `0`, extra args exit `2`); HTML status badges, structured observed-evidence payload/telemetry rendering with XSS escaping and canary/`--target-env` redaction; `Session.start` post-exit `removeSession` retry and `cleanup_guard` bounded backoff | Planned ([Slice 4](../PLAN_V4.md#slice-4-cli---version-html-report-readability--container-cleanup-hardening)) |
+| **V4-RISK-01** | Python server fields, typed server parameters and factories. TS/JS underlying low-level servers, bound registration methods and factories. Zero-surface coverage gaps, with empty, non-MCP and multi-file controls. | `TestV4ServerFields`, `TestV4PythonTypedServersAndFactories`, `TestV4PythonMCPIndicators`, `TestV4BoundUnderlyingServer`, `TestV4TypeScriptFactories`, `TestV4TypeScriptMCPIndicators`, `TestV4ZeroSurfaceCoverage` |
+| **V4-RISK-02** | Path-free, deduplicated depth and graph warnings, omitted empty warning lists, strict exit `0` for warning-only coverage and continued strict failure on engine errors. | `TestInterfileEngineWarnings`, `TestEngineWarningsAndStrictCoverage`, `TestJSONEngineWarnings`, `TestJSONSchema`, `TestTerminalEngineWarnings`, `TestHTMLBadgesAndEngineWarnings` |
+| **V4-RISK-03** | Python resolved containment with local/imported roots and guarded nested uses. Python and TS/JS strict filename allowlists with controls for unresolved or reassigned paths, unsafe roots, blocklists, missing global replacement or edge-dot stripping, and path separators. | Annotated cases in `python/fs_read.py`, `python/fs_write_taint.py`, `python/fs_delete_taint.py`, `typescript/fs_read.ts`, `typescript/fs_read.js`, `typescript/fs_write_taint.ts`, and `typescript/fs_delete_taint.ts`. [Embedded rule fixtures](../../internal/opengrep/rules/) |
+| **V4-RISK-04** | Constant parameterized `SELECT` lookup arguments limit row over-tainting across non-SQL rules. Direct parameter sinks and dynamic SQL still match. | `TestOpengrepIntegration/interfile_SELECT_lookup`, annotated `fs_read`, `fs_write_taint`, `fs_delete_taint`, `cmd_taint`, `ssrf_taint` and `sql_taint` cases. [Embedded rule fixtures](../../internal/opengrep/rules/) |
+| **V4-RISK-05** | Version aliases and extra-argument rejection. HTML status badges, structured evidence, XSS escaping and secret redaction. Removal after canceled attach exits, creation-failure retry and guard backoff. | `TestParseVersionQuery`, `TestRunVersion` in both commands, `TestHTMLObservedTelemetry`, `TestHTMLObservedTelemetryRedactionAndEscaping`, `TestHTMLBadgesAndEngineWarnings`, `TestStartRetriesRemovalAfterCanceledAttachExits`, `TestCreateSessionRetriesCleanup`, `TestGuardContainerCleanupBackoff` |
+
+## v4 release gate
+
+The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0 and check-jsonschema 0.40.0. The Go build and linter caches were redirected to writable directories. [Slice 5 commands](../PLAN_V4.md#slice-5-docs-sync--final-v4-release-gate)
+
+| Check | Result |
+| --- | --- |
+| CGo builds and `--version` for both binaries | Exit `0`. The binaries printed `telltale dev` and `telltale-sweep dev`. |
+| `go test -race -count=1 ./...` | Exit `0`, with 16 test packages passing and two packages containing no tests. |
+| `golangci-lint fmt ./... && golangci-lint run ./...` | Exit `0`, zero issues. |
+| Opengrep rule validation and tests | Exit `0`. All 24 embedded rules validated and all 24 rule test groups passed. |
+| `TestOpengrepIntegration` | The acceptance wrapper exited `0`, including the interfile `SELECT` lookup regression. |
+| `TestSARIFSchema` | The acceptance wrapper exited `0`, including all 13 v3 fixture cases. |
+| `TestStaticE2E` | The acceptance wrapper exited `0`, including schema determinism, exit policy, and sweep checks. |
+| `TestHeldOutCorpus` | The standalone retry exited `0` with all 14 repositories passing. The first run alongside other gates exited `1` after an Opengrep timeout on arXiv's `src/arxiv_mcp_server/tools/download.py`. |
+| Live Rootless Podman integration | Pending. The local image check could not initialize Podman because its runtime directory was read-only in the verification environment. |
+
+### v4 interfile spot checks
+
+Both vendored repositories were audited with `--interfile --strict --json` using default policy. JSON and process exit codes agreed. Both reports had empty `coverage.parse_errors` and path-free, deduplicated `coverage.analysis_limits.engine_warnings`.
+
+| Vendored repository | Engine warnings | Coverage gaps | Strict exit |
+| --- | --- | --- | --- |
+| `arxiv-mcp-server` | 5 depth-limit warnings | 19 `dynamic_listing` gaps | `3` |
+| `airtable-mcp-server` | 1 depth-limit warning | 15 `unresolved_input_schema` gaps | `1` with one gating finding |
+
+`TestEngineWarningsAndStrictCoverage` covers strict exit `0` with only informational depth and graph warnings.

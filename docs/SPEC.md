@@ -1,10 +1,10 @@
-# telltale — v3 Product Specification
+# telltale — Product Specification
 
 > **Implementation status:** Both v3 stages are implemented and verified end-to-end. Stage 1 delivers schema `1.2`, expanded Python and TS/JS tool and resource extraction, static HTTP/SSE analysis, all 18 rules, bounded TypeScript alias and helper analysis, opt-in Opengrep interfile analysis, and offline `telltale-sweep`. Stage 2 adds literal `--target-env` with `{workspace}` claims, rootless Podman verification for command and code injection, filesystem mutation, and `resources/read` (read, write, delete, and command/code execution), and a 14-repository offline corpus.
 >
 > The full v3 release gate—including all offline static acceptance checks and live Rootless Podman integration suites across Python and Node.js—has passed. [Slice 10 verification](PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate)
 >
-> **v4 planned stabilization:** Follow-up precision, coverage blind-spot, `--interfile` warning classification, `--version`, HTML readability, and cleanup hardening updates are tracked in [PLAN_V4.md](PLAN_V4.md) and tagged *(v4 planned)* below until verified.
+> **v4 stabilization** improves MCP coverage detection, static analysis precision, `--interfile` warning classification, HTML readability, and cleanup retries. It adds version queries to both binaries. [v4 release-gate evidence](architecture/test-matrix.md#v4-release-gate)
 
 ---
 
@@ -23,7 +23,7 @@
 ## 2. Primary User Flows
 
 ### Flow A: Default Static Audit (Safe by Default)
-1. User runs `telltale audit <repo-path>` with optional CLI flags (`--json`, `--sarif`, `--html`, `--no-color`, `--lang`, `--include-build`, `--interfile`, `--fail-on`, `--verified-only`, `--strict`), or `telltale --version` *(v4 planned)* to print build version metadata and exit `0`.
+1. User runs `telltale audit <repo-path>` with optional CLI flags (`--json`, `--sarif`, `--html`, `--no-color`, `--lang`, `--include-build`, `--interfile`, `--fail-on`, `--verified-only`, `--strict`), or uses `--version`, `-version`, or `version` as the sole argument to print `telltale <version>` and exit `0`. A version query with extra arguments exits `2`.
 2. `telltale` inspects the repository without importing, building, or executing any target code, and without invoking `git` or trusting `.gitignore`, `.semgrepignore`, `package.json`, or executable build scripts.
 3. Ingestion copies in-budget regular source files for the selected languages (`.py`, `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`, excluding `.d.*ts` declarations and well-known dependency/cache directories) into a private per-run snapshot directory, plus bounded read-only `tsconfig.json` path alias metadata (`compilerOptions.baseUrl` / `paths` only, Stage 1). Every later static stage reads only that snapshot (see [static-pipeline.md](architecture/static-pipeline.md#1-repository-snapshot-boundary-internalingest)).
 4. Opengrep scans the snapshot directory (`--project-root`) using embedded Python and TypeScript/JavaScript rules (single-file by default; `--enable-interfile` only when `--interfile` is explicitly passed) and returns sink spans and taint evidence.
@@ -41,7 +41,7 @@
 ### Flow C: Local Batch Advisory Sweep (`telltale-sweep`, Stage 1)
 1. Researcher prepares a local directory or manifest of pinned repository checkouts (fetched/pinned externally; `telltale-sweep` never invokes `git` or accesses the network).
    Relative paths in either manifest format resolve from the manifest directory.
-2. User runs `telltale-sweep <repos-dir-or-manifest> [flags]` (`--workers`, `--lang`, `--interfile`, `--per-repo-timeout`, `--json`, `--out-dir`), or `telltale-sweep --version` *(v4 planned)* to print build version metadata and exit `0`.
+2. User runs `telltale-sweep <repos-dir-or-manifest> [flags]` (`--workers`, `--lang`, `--interfile`, `--per-repo-timeout`, `--json`, `--out-dir`), or uses `--version` or `-version` as the sole argument to print `telltale-sweep <version>` and exit `0`. A version query with extra arguments exits `2`.
 3. `telltale-sweep` runs isolated static audits in parallel across targets and emits a ranked triage table and aggregated JSON summarizing:
    * Findings ranked by severity and family.
    * High-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on repos with zero findings.
@@ -53,12 +53,12 @@
 
 ### Supported Languages & MCP Surfaces
 * **Python (`.py`):**
-  * Tools: `FastMCP` / `MCPServer` (`@server.tool(...)`, `server.add_tool(...)`, `server.tool(...)`, subclasses, class/bound methods `self.tool(...)`, plus *(v4 planned)* class instance server fields `self._mcp.add_tool(...)`, typed `FastMCP`/`Server` parameters, and same-file factory returns), and low-level `Server` (`@server.list_tools()` / `@server.call_tool()`).
+  * Tools: `FastMCP` / `MCPServer` (`@server.tool(...)`, `server.add_tool(...)`, `server.tool(...)`, subclasses, class/bound methods `self.tool(...)`), and low-level `Server` (`@server.list_tools()` / `@server.call_tool()`). v4 resolves class instance server fields, typed server parameters, and same-file server factory returns.
   * Resources *(Stage 1)*: `@server.resource("scheme://{param}")`, `server.add_resource(...)`, low-level `@server.list_resources()` / `@server.read_resource()`.
   * HTTP/SSE transports *(Stage 1, static-only)*: FastMCP `run(transport="sse" | "streamable-http")`, `SseServerTransport`, `StreamableHTTPSessionManager`, FastAPI / Starlette / uvicorn host binding, auth dependencies/middleware, Host/Origin checks, and `CORSMiddleware`.
 * **TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) & JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`):**
   * Tools: `@modelcontextprotocol/sdk` `McpServer.registerTool(...)`, overloaded `McpServer.tool(...)`, low-level `Server.setRequestHandler(ListToolsRequestSchema / CallToolRequestSchema, ...)`, and community `fastmcp` `server.addTool(...)`.
-  * Stage 1 extraction upgrades: same-file `const`/local variable resolution for `ListToolsRequestSchema` tool arrays (`const TOOLS = [...]`, `{ tools }`), Zod schemas, and descriptions; Zod object spreads (`{ ...shared }`), `.extend()`, `.merge()`; class/bound-method registrations (`this.server.tool(...)`, `.bind(this)`); plus *(v4 planned)* `McpServer.server` low-level property resolution, `.bind(...)` registration method aliases, and same-file factory returns.
+  * Stage 1 resolves same-file constants and locals for `ListToolsRequestSchema` tool arrays, Zod schemas, and descriptions. It recognizes Zod object spreads, `.extend()`, `.merge()`, and registrations using class or bound methods. v4 resolves the `McpServer.server` low-level property, `.bind(...)` registration method aliases, and same-file server factory returns.
   * Resources *(Stage 1)*: `McpServer.registerResource(...)` / `.resource(...)`, `fastmcp` `addResource` / `addResourceTemplate`, low-level `ListResourcesRequestSchema` / `ListResourceTemplatesRequestSchema` / `ReadResourceRequestSchema`.
   * HTTP/SSE transports *(Stage 1, static-only)*: `StreamableHTTPServerTransport`, `SSEServerTransport`, Express / Fastify / Hono / `http.createServer` host binding, auth middleware, Host/Origin validation, and CORS configuration.
 * **Intra-Repo Imports & Cross-File Taint:**
@@ -127,8 +127,8 @@ Runtime-discovered POISON findings reuse the same rule ID and severity with `ori
   * Never collapse severity, confidence, static status, dynamic status, and coverage into a single opaque trust score.
   * Dynamic outcomes can only *add* proof (`confirmed`). `not_reproduced`, `inconclusive`, and `skipped` never downgrade a finding or remove it from the policy gate.
   * Never label a legitimate unannotated dangerous capability as a confirmed vulnerability without tainted input or a contract violation.
-  * `coverage_complete` is `false` on parse errors, unresolved registrations/resources, files skipped by budget/type/engine, or ambiguous inventory joins. *(v4 planned)* Repositories with zero discovered tools and zero discovered resources also emit an `unresolved_registrations` gap (flipping `coverage_complete` to `false`) whenever MCP indicators are present (`transport_without_surfaces`, `mcp_sdk_no_tools_extracted`, `unsupported_mcp_framework`, `manual_jsonrpc_mcp_dispatch`, or `unresolved_server_receiver`), while empty/non-MCP repositories remain `coverage_complete: true`.
-  * Helper calls exceeding the Go call-chain depth cap (> 4) remain recorded in `analysis_limits.cross_file_helper_calls` and do not flip `coverage_complete`. *(v4 planned)* Informational Opengrep `--interfile` `level: "warn"` `SemgrepWarning` diagnostics (interfile call-depth limits and targets absent from the interfile graph) are similarly sanitized (zero host/snapshot paths), deduplicated, and recorded in `analysis_limits.engine_warnings` (`omitempty`) without flipping `coverage_complete`.
+  * `coverage_complete` is `false` on parse errors, unresolved registrations/resources, files skipped by budget/type/engine, or ambiguous inventory joins. If extraction finds no tools, resources, or existing registration gaps, v4 records `transport_without_surfaces` for a detected transport or promotes MCP indicators (`mcp_sdk_no_tools_extracted`, `unsupported_mcp_framework`, `manual_jsonrpc_mcp_dispatch`) to `unresolved_registrations`. `unresolved_server_receiver` is an extraction gap at a registration call and applies even when other surfaces were resolved. Empty/non-MCP repositories with no other gaps have complete coverage.
+  * Helper calls exceeding the Go call-chain depth cap (> 4) are recorded in `analysis_limits.cross_file_helper_calls`. Opengrep `level: "warn"` `SemgrepWarning` diagnostics are recorded in the optional `analysis_limits.engine_warnings` field as deduplicated, path-free records. Both lists are informational. Real engine errors count as coverage gaps.
   * Well-known dependency/cache directories (`node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`), `.git`, `.d.*ts` declarations, and shadowed build directories (`dist`, `build`, `out` when sibling source exists and `--include-build` is unset) are excluded silently.
 * **Canary Hygiene:** Independent `crypto/rand` canary filename (`≥ 128` bits), content token (`≥ 256` bits), and Stage 2 command-injection marker ID (`≥ 128` bits). Content tokens never appear in outgoing tool/resource inputs or output artifacts (including base64/hex variants). All temporary fixtures are destroyed on exit.
 * **Safe, Deterministic Reporting:** Size-bound untrusted text; escape control/bidi/zero-width codepoints as `<U+XXXX>` in terminal, HTML, and SARIF; never emit raw ANSI; render HTML strictly via `html/template`; never use SARIF `message.markdown`; emit only repo-relative POSIX paths with no host paths, usernames, or timestamps in Canonical JSON.
