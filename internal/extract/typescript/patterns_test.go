@@ -142,7 +142,7 @@ new Other().addTool({name:"fake"});
 	for _, g := range r.UnresolvedRegistrations {
 		reasons = append(reasons, g.Reason)
 	}
-	if !slices.Equal(reasons, []string{"computed_name", "loop_registration", "loop_registration", "loop_registration", "loop_registration", "spread_arguments"}) {
+	if !slices.Equal(reasons, []string{"computed_name", "loop_registration", "loop_registration", "loop_registration", "loop_registration", "spread_arguments", "unresolved_server_receiver"}) {
 		t.Fatalf("%v", reasons)
 	}
 }

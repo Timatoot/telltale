@@ -14,6 +14,7 @@ type Result struct {
 	ParseErrors             []model.ParseError
 	UnresolvedDescriptions  []model.UnresolvedDescription
 	UnresolvedRegistrations []model.UnresolvedRegistration
+	MCPIndicators           []model.UnresolvedRegistration
 	CrossFileHelperCalls    []model.HelperCall
 }
 
@@ -26,5 +27,6 @@ func (r *Result) Merge(part Result) {
 	r.ParseErrors = append(r.ParseErrors, part.ParseErrors...)
 	r.UnresolvedDescriptions = append(r.UnresolvedDescriptions, part.UnresolvedDescriptions...)
 	r.UnresolvedRegistrations = append(r.UnresolvedRegistrations, part.UnresolvedRegistrations...)
+	r.MCPIndicators = append(r.MCPIndicators, part.MCPIndicators...)
 	r.CrossFileHelperCalls = append(r.CrossFileHelperCalls, part.CrossFileHelperCalls...)
 }

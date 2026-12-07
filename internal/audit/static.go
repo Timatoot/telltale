@@ -2,14 +2,17 @@
 package audit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/extract"
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
@@ -68,6 +71,7 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	if err != nil {
 		return Result{}, err
 	}
+	promoteZeroSurfaceCoverage(&result)
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
@@ -93,6 +97,25 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	}
 	owned = false // The caller closes the snapshot after rendering.
 	return Result{Report: scan, Snapshot: snap, Hypotheses: eval.Hypotheses}, nil
+}
+
+func promoteZeroSurfaceCoverage(result *facts.Result) {
+	if len(result.Tools) != 0 || len(result.Resources) != 0 || len(result.UnresolvedRegistrations) != 0 {
+		return
+	}
+	if len(result.Transports) != 0 {
+		loc := result.Transports[0].Location
+		result.UnresolvedRegistrations = []model.UnresolvedRegistration{{
+			Path: loc.Path, Line: loc.StartLine, Reason: "transport_without_surfaces",
+		}}
+		return
+	}
+	slices.SortFunc(result.MCPIndicators, func(a, b model.UnresolvedRegistration) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Reason, b.Reason), cmp.Compare(a.Line, b.Line))
+	})
+	result.UnresolvedRegistrations = slices.CompactFunc(result.MCPIndicators, func(a, b model.UnresolvedRegistration) bool {
+		return a.Path == b.Path && a.Reason == b.Reason
+	})
 }
 
 func Policy(cfg config.Config) model.Policy {

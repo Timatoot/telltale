@@ -18,6 +18,8 @@ func (f *sourceFile) transportNode(n *sitter.Node, env *scope) uintptr {
 			return b.fn.node.ChildByFieldName("body").Id()
 		}
 		return b.transportNode
+	case "attribute":
+		return f.serverField(n, env).transportNode
 	case "call":
 		return n.Id()
 	}
@@ -50,6 +52,12 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	if fn.Kind() == "attribute" {
 		receiver = f.transportNode(fn.ChildByFieldName("object"), env)
 		method = f.text(fn.ChildByFieldName("attribute"))
+		switch method {
+		case "run", "sse_app", "streamable_http_app":
+			if f.serverValue(fn.ChildByFieldName("object"), env).qualified == serverInstance {
+				name = serverInstance + "." + method
+			}
+		}
 	}
 	kind := ""
 	switch {

@@ -3,6 +3,7 @@ package python
 import (
 	"context"
 	"slices"
+	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -48,12 +49,58 @@ type moduleSummary struct {
 	resources      []resourceRegistration
 	tools          []registration
 	registrations  []model.UnresolvedRegistration
+	indicators     []model.UnresolvedRegistration
 	sinkSpanGap    bool
 	taintPaths     map[string]bool
 }
 
 type symbol struct {
 	file, name string
+}
+
+func (f *sourceFile) recordSDKImport(n *sitter.Node) {
+	if f.sdkLine != 0 {
+		return
+	}
+	if module := n.ChildByFieldName("module_name"); module != nil {
+		if sdkModuleName(f.text(module)) {
+			f.sdkLine = int(n.StartPosition().Row) + 1
+		}
+		return
+	}
+	for child := range children(n) {
+		if child.Kind() == "aliased_import" {
+			child = child.ChildByFieldName("name")
+		}
+		if sdkModuleName(f.text(child)) {
+			f.sdkLine = int(n.StartPosition().Row) + 1
+			return
+		}
+	}
+}
+
+func sdkModuleName(name string) bool {
+	pkg, _, _ := strings.Cut(name, ".")
+	return pkg == "mcp" || pkg == "fastmcp"
+}
+
+func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
+	if f.listLine != 0 && f.callLine != 0 {
+		return
+	}
+	if value := f.literal(n); value != nil {
+		line := int(n.StartPosition().Row) + 1
+		switch {
+		case *value == "tools/list" && f.listLine == 0:
+			f.listLine = line
+		case *value == "tools/call" && f.callLine == 0:
+			f.callLine = line
+		}
+	}
+}
+
+func (f *sourceFile) recordIndicator(line int, reason string) {
+	f.indicators = append(f.indicators, model.UnresolvedRegistration{Path: f.path, Line: line, Reason: reason})
 }
 
 type export struct {
@@ -171,7 +218,7 @@ func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSumm
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
 func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary) (Result, bool) {
-	result := Result{Transports: f.transportFacts, UnresolvedRegistrations: f.registrations}
+	result := Result{Transports: f.transportFacts, UnresolvedRegistrations: f.registrations, MCPIndicators: f.indicators}
 	if !f.linkResources(ctx, modules, &result) {
 		return Result{}, false
 	}

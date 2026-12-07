@@ -410,3 +410,134 @@ func slicesContainsGap(gaps []model.UnresolvedDescription, want model.Unresolved
 	}
 	return false
 }
+
+func TestV4ServerFields(t *testing.T) {
+	r := extract(t, map[string]string{"app.py": `from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.resources import FunctionResource
+
+class FastMCPSink:
+    declared: FastMCP
+
+    def install(self):
+        self._mcp.add_tool(self.echo, name="literal")
+        self._mcp.add_tool(self.echo, name=dynamic_name())
+        self.declared.add_tool(self.echo, name="class_annotation")
+
+        @self._mcp.tool()
+        def nested(message: str):
+            return message
+
+        self._mcp.add_resource(FunctionResource.from_function(self.echo, uri="test://echo"))
+        self._mcp.run(transport="sse")
+        self._mcp = object()
+        self._mcp.add_tool(self.echo, name="not_a_tool")
+
+    def __init__(self):
+        self._mcp: FastMCP = FastMCP(host="localhost")
+
+    def echo(self, message: str):
+        return message
+`})
+	names := make([]string, 0, len(r.Tools))
+	for _, tool := range r.Tools {
+		names = append(names, tool.Name)
+		if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "message" {
+			t.Fatalf("tool parameters: %+v", tool)
+		}
+	}
+	if !reflect.DeepEqual(names, []string{"literal", "", "class_annotation", "nested"}) || len(r.ParseErrors) != 0 {
+		t.Fatalf("extraction: %+v", r)
+	}
+	wantGaps := []model.UnresolvedRegistration{
+		{Path: "app.py", Line: 9, Reason: "computed_name"},
+		{Path: "app.py", Line: 19, Reason: "unresolved_server_receiver"},
+	}
+	if !reflect.DeepEqual(r.UnresolvedRegistrations, wantGaps) {
+		t.Fatalf("registration gaps: %+v", r.UnresolvedRegistrations)
+	}
+	if len(r.Resources) != 1 || r.Resources[0].URITemplate != "test://echo" ||
+		len(r.Transports) != 1 || r.Transports[0].Kind != "sse" ||
+		r.Transports[0].BindHost == nil || *r.Transports[0].BindHost != "localhost" {
+		t.Fatalf("resources or transports: %+v", r)
+	}
+}
+
+func TestV4PythonTypedServersAndFactories(t *testing.T) {
+	r := extract(t, map[string]string{"app.py": `from mcp.server.fastmcp import FastMCP as MCP
+from mcp.server import lowlevel
+import mcp.server
+from mcp.types import Tool
+
+class Custom(MCP):
+    pass
+
+def echo(text: str):
+    return text
+
+def install(server: "Custom"):
+    server.add_tool(echo, name="typed_subclass")
+
+def install_default(server: MCP = None):
+    server.add_tool(echo, name="typed_sdk")
+
+def inferred():
+    return MCP()
+
+def annotated() -> mcp.server.Server:
+    return external_server()
+
+def returns_low() -> lowlevel.Server:
+    return lowlevel.Server("test")
+
+inferred().add_tool(echo, name="from_factory")
+app = annotated()
+
+@app.list_tools()
+async def list_tools():
+    return [Tool(name="low_factory", inputSchema={"type": "object"})]
+
+@app.call_tool()
+async def call_tool(name, arguments):
+    if name == "low_factory":
+        return []
+
+def configure(server: lowlevel.Server):
+    @server.list_tools()
+    async def list_typed():
+        return [Tool(name="typed_low", inputSchema={"type": "object"})]
+
+    @server.call_tool()
+    async def call_typed(name, arguments):
+        if name == "typed_low":
+            return []
+`})
+	var names []string
+	for _, tool := range r.Tools {
+		names = append(names, tool.Name)
+	}
+	if !reflect.DeepEqual(names, []string{"typed_subclass", "typed_sdk", "from_factory", "low_factory", "typed_low"}) ||
+		len(r.UnresolvedRegistrations)+len(r.ParseErrors) != 0 {
+		t.Fatalf("extraction: %+v", r)
+	}
+}
+
+func TestV4PythonMCPIndicators(t *testing.T) {
+	r := extract(t, map[string]string{
+		"helper.py":  "from mcp.types import Tool\n",
+		"manual.py":  "'tools/list'\n\"tools/call\"\n' tools/call '\n",
+		"partial.py": "'tools/list'\n# 'tools/call'\n",
+		"plain.py":   "import mcputils\nother.add_tool(fn)\n",
+		"unknown.py": "other.add_tool(fn)\nfrom fastmcp import FastMCP\n",
+	})
+	want := []model.UnresolvedRegistration{
+		{Path: "helper.py", Line: 1, Reason: "mcp_sdk_no_tools_extracted"},
+		{Path: "manual.py", Line: 2, Reason: "manual_jsonrpc_mcp_dispatch"},
+		{Path: "unknown.py", Line: 2, Reason: "mcp_sdk_no_tools_extracted"},
+	}
+	if !reflect.DeepEqual(r.MCPIndicators, want) ||
+		!reflect.DeepEqual(r.UnresolvedRegistrations, []model.UnresolvedRegistration{
+			{Path: "unknown.py", Line: 1, Reason: "unresolved_server_receiver"},
+		}) || len(r.Tools)+len(r.ParseErrors) != 0 {
+		t.Fatalf("coverage evidence: %+v", r)
+	}
+}

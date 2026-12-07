@@ -22,21 +22,138 @@ type registration struct {
 	gap      string
 }
 
-func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
-	fn := call.ChildByFieldName("function")
-	if kind(fn) != "member_expression" {
+type factoryReturn struct {
+	definingScope      *scope
+	hoistedConstructor *sitter.Node
+	annotation         role
+	inferred           role
+	sawReturn          bool
+}
+
+// Only analyze a single return of a direct constructor before the normal walk
+// has seen the function's local bindings. Check the body shape once at hoist time.
+func hoistedConstructor(fn *sitter.Node) *sitter.Node {
+	if first(fn.ChildByFieldName("parameters")) != nil {
+		return nil
+	}
+	stmt := onlyArgument(fn.ChildByFieldName("body"))
+	if kind(stmt) != "return_statement" {
+		return nil
+	}
+	value := unwrapExpr(first(stmt))
+	if kind(value) != "new_expression" {
+		return nil
+	}
+	expr := value.ChildByFieldName("constructor")
+	if kind(expr) == "identifier" || (kind(expr) == "member_expression" && kind(expr.ChildByFieldName("object")) == "identifier") {
+		return expr
+	}
+	return nil
+}
+
+func (f *sourceFile) startFactory(fn *sitter.Node, env *scope) {
+	f.remaining -= 32
+	f.factories[fn.Id()] = factoryReturn{annotation: f.typeAnnotationRole(fn.ChildByFieldName("return_type"), env)}
+}
+
+func (f *sourceFile) factoryReturnValue(fn, value *sitter.Node, env *scope) {
+	summary := f.factories[fn.Id()]
+	if summary.annotation != unknown {
 		return
 	}
-	method := f.text(fn.ChildByFieldName("property"))
+	var ctor role
+	switch f.value(value, env).role {
+	case server:
+		ctor = constructor
+	case lowServer:
+		ctor = lowConstructor
+	case fastServer:
+		ctor = fastConstructor
+	}
+	if !summary.sawReturn {
+		summary.inferred, summary.sawReturn = ctor, true
+	} else if summary.inferred != ctor {
+		summary.inferred = unknown
+	}
+	f.factories[fn.Id()] = summary
+}
+
+func (f *sourceFile) factoryRole(fn *sitter.Node) role {
+	if fn == nil {
+		return unknown
+	}
+	summary := f.factories[fn.Id()]
+	if summary.annotation != unknown {
+		return summary.annotation
+	}
+	if env := summary.definingScope; env != nil {
+		// A hoisted declaration can be called before its body is visited.
+		if ctor := f.typeAnnotationRole(fn.ChildByFieldName("return_type"), env); ctor != unknown {
+			return ctor
+		}
+		return f.reference(summary.hoistedConstructor, env).role
+	}
+	return summary.inferred
+}
+
+func registrationReceiver(method string, receiver role) bool {
+	switch receiver {
+	case server:
+		return method == "registerTool" || method == "tool" || method == "registerResource" || method == "resource"
+	case fastServer:
+		return method == "addTool" || method == "addResource" || method == "addResourceTemplate"
+	case lowServer:
+		return method == "setRequestHandler"
+	}
+	return false
+}
+
+func (f *sourceFile) boundRegistration(fn, arg *sitter.Node, env *scope, depth int) binding {
+	method := unwrapExpr(fn.ChildByFieldName("object"))
+	if kind(method) != "member_expression" || arg == nil {
+		return binding{}
+	}
+	obj := unwrapExpr(method.ChildByFieldName("object"))
+	name := f.text(method.ChildByFieldName("property"))
+	if kind(obj) == "this" && kind(unwrapExpr(arg)) == "this" {
+		return binding{handler: env.lookupField(name).handler}
+	}
+	receiver := f.valueDepth(obj, env, depth+1)
+	if !registrationReceiver(name, receiver.role) {
+		return binding{}
+	}
+	bound := f.valueDepth(arg, env, depth+1)
+	if receiver.instance != 0 && receiver.instance == bound.instance && receiver.role == bound.role {
+		return binding{boundRole: receiver.role, instance: receiver.instance, boundMethod: name}
+	}
+	return binding{}
+}
+
+func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
+	fn := unwrapExpr(call.ChildByFieldName("function"))
+	var method string
+	var receiver binding
+	switch kind(fn) {
+	case "identifier":
+		receiver, _ = env.lookup(f.text(fn))
+		method = receiver.boundMethod
+		receiver.role = receiver.boundRole
+	case "member_expression":
+		method = f.text(fn.ChildByFieldName("property"))
+	default:
+		return
+	}
 	switch method {
 	case "registerTool", "tool", "addTool", "setRequestHandler", "registerResource", "resource", "addResource", "addResourceTemplate":
 	default:
 		return
 	}
-	receiver := f.value(fn.ChildByFieldName("object"), env)
-	official := receiver.role == server && (method == "registerTool" || method == "tool" || method == "registerResource" || method == "resource")
-	fast := receiver.role == fastServer && (method == "addTool" || method == "addResource" || method == "addResourceTemplate")
-	low := receiver.role == lowServer && method == "setRequestHandler"
+	if kind(fn) == "member_expression" {
+		receiver = f.value(fn.ChildByFieldName("object"), env)
+	}
+	recognized := registrationReceiver(method, receiver.role)
+	fast := recognized && receiver.role == fastServer
+	low := recognized && receiver.role == lowServer
 	args := call.ChildByFieldName("arguments")
 	if kind(args) != "arguments" {
 		return
@@ -49,11 +166,15 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 		f.resourceLists[receiver.instance] = true
 	}
 	switch {
-	case !official && !fast && !low:
-		if reg.request != listSchema && !resourceRequest(reg.request) {
+	case !recognized:
+		switch {
+		case (method == "registerTool" || method == "addTool") && receiver.role != server && receiver.role != fastServer && receiver.role != lowServer:
+			reg.gap = "unresolved_server_receiver"
+		case reg.request == listSchema || resourceRequest(reg.request):
+			reg.gap = "unresolved_listing"
+		default:
 			return
 		}
-		reg.gap = "unresolved_listing"
 	case f.inRegistrationLoop(call):
 		reg.gap = "loop_registration"
 	default:
@@ -98,6 +219,9 @@ func (f *sourceFile) extractRegistration(reg registration) {
 	call := reg.call
 	args := call.ChildByFieldName("arguments")
 	if reg.gap != "" {
+		if reg.gap == "unresolved_server_receiver" && f.sdkLine == 0 {
+			return
+		}
 		if resourceMethod(reg.method) || resourceRequest(reg.request) {
 			f.appendResource(call, nil, nil, resourceTarget{listed: resourceRequest(reg.request)})
 			return

@@ -1056,6 +1056,7 @@ func TestStaticPerFileParseErrorAndEngineSkip(t *testing.T) {
 }
 
 func TestTransportAuditCLI(t *testing.T) {
+	vulnerableGap := []model.UnresolvedRegistration{{Path: "server.py", Line: 6, Reason: "transport_without_surfaces"}}
 	t.Run("vulnerable fixture gates and renders all formats", func(t *testing.T) {
 		out := t.TempDir()
 		var stdout, stderr bytes.Buffer
@@ -1081,7 +1082,8 @@ func TestTransportAuditCLI(t *testing.T) {
 		if err := json.Unmarshal(rawJSON, &scan); err != nil {
 			t.Fatal(err)
 		}
-		if scan.Coverage.TransportsDiscovered != 2 || len(scan.Transports) != 2 || scan.Summary.GatingCount != 1 || !scan.Summary.CoverageComplete {
+		if scan.Coverage.TransportsDiscovered != 2 || len(scan.Transports) != 2 || scan.Summary.GatingCount != 1 ||
+			scan.Summary.CoverageComplete || !slices.Equal(scan.Coverage.UnresolvedRegistrations, vulnerableGap) {
 			t.Fatalf("unexpected report: %s", rawJSON)
 		}
 		var ids []string
@@ -1102,14 +1104,14 @@ func TestTransportAuditCLI(t *testing.T) {
 		}
 	})
 
-	t.Run("benign fixture passes strict audit", func(t *testing.T) {
+	t.Run("benign fixture reports incomplete coverage under strict audit", func(t *testing.T) {
 		out := t.TempDir()
 		var stdout, stderr bytes.Buffer
 		code := runAudit([]string{
 			"audit", "../../testdata/fixtures/v3_transport_benign", "--strict", "--no-color",
 			"--json", filepath.Join(out, "r.json"),
 		}, &stdout, &stderr, fixtureAnalyzer{}, fixtureRuntime{})
-		if code != 0 || stderr.Len() != 0 {
+		if code != 3 || stderr.Len() != 0 {
 			t.Fatalf("exit=%d stderr=%q", code, &stderr)
 		}
 		data, err := os.ReadFile(filepath.Join(out, "r.json")) //nolint:gosec // Private report path in test TempDir.
@@ -1120,7 +1122,9 @@ func TestTransportAuditCLI(t *testing.T) {
 		if err := json.Unmarshal(data, &scan); err != nil {
 			t.Fatal(err)
 		}
-		if scan.Coverage.TransportsDiscovered != 2 || len(scan.Findings) != 0 || !scan.Summary.CoverageComplete {
+		wantGap := []model.UnresolvedRegistration{{Path: "server.py", Line: 10, Reason: "transport_without_surfaces"}}
+		if scan.Coverage.TransportsDiscovered != 2 || len(scan.Findings) != 0 || scan.Summary.CoverageComplete ||
+			!scan.Summary.PolicyPassed || !slices.Equal(scan.Coverage.UnresolvedRegistrations, wantGap) {
 			t.Fatalf("unexpected benign report: %s", data)
 		}
 	})
@@ -1137,7 +1141,7 @@ func TestTransportAuditCLI(t *testing.T) {
 			"--strict", "--fail-on", "critical", "--no-color",
 			"--json", filepath.Join(out, "r.json"),
 		}, &stdout, &stderr, fixtureAnalyzer{}, runtime)
-		if code != 0 || stderr.Len() != 0 {
+		if code != 3 || stderr.Len() != 0 {
 			t.Fatalf("exit=%d stderr=%q", code, &stderr)
 		}
 		data, err := os.ReadFile(filepath.Join(out, "r.json")) //nolint:gosec // Private report path in test TempDir.
@@ -1150,6 +1154,9 @@ func TestTransportAuditCLI(t *testing.T) {
 		}
 		if len(scan.Findings) != 4 {
 			t.Fatalf("findings = %d, want 4", len(scan.Findings))
+		}
+		if scan.Summary.CoverageComplete || !slices.Equal(scan.Coverage.UnresolvedRegistrations, vulnerableGap) {
+			t.Fatalf("unexpected coverage: %+v", scan.Coverage)
 		}
 		for _, f := range scan.Findings {
 			if f.DynamicStatus != model.NotApplicable {

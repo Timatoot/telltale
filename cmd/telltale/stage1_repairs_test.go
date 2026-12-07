@@ -265,11 +265,20 @@ uvicorn.run(api, host="0.0.0.0")
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
 			writeStaticFile(t, repo, tc.file, []byte(tc.source))
-			r, _ := audit(t, repo, tc.exit, "--strict")
-			if !r.Summary.CoverageComplete || len(r.Transports) != 1 {
+			code := tc.exit
+			if code == 0 {
+				code = 3
+			}
+			r, _ := audit(t, repo, code, "--strict")
+			if r.Summary.CoverageComplete || len(r.Transports) != 1 {
 				t.Fatal(r)
 			}
 			tr := r.Transports[0]
+			wantGaps := []model.UnresolvedRegistration{{Path: tc.file, Line: tr.Location.StartLine, Reason: "transport_without_surfaces"}}
+			if !slices.Equal(r.Coverage.UnresolvedRegistrations, wantGaps) ||
+				len(r.Coverage.FilesSkipped)+len(r.Coverage.ParseErrors) != 0 {
+				t.Fatalf("coverage: %+v", r.Coverage)
+			}
 			if tr.AuthDetected != tc.auth || (tc.host == "" && tr.BindHost != nil) ||
 				(tc.host != "" && (tr.BindHost == nil || *tr.BindHost != tc.host)) {
 				t.Fatal(tr)

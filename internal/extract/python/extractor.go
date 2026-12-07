@@ -131,7 +131,11 @@ type sourceFile struct {
 	resourceIDs     facts.ResourceIDs
 	methodWrites    map[uintptr]map[string]bool
 	unstable        map[string]bool
-	serverClasses   map[uintptr]bool
+	serverClasses   map[uintptr]serverKind
+	lowInstances    map[uintptr]*lowServer
+	sdkLine         int
+	listLine        int
+	callLine        int
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -181,7 +185,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.graphs = make(map[uintptr]*facts.FunctionSummary)
 	f.locations = make(map[model.Location]*facts.FunctionSummary)
 	f.lowHandlers = make(map[uintptr]lowHandler)
-	f.serverClasses = make(map[uintptr]bool)
+	f.serverClasses = make(map[uintptr]serverKind)
+	f.lowInstances = make(map[uintptr]*lowServer)
 	f.resourceLists = make(map[uintptr]bool)
 	f.methodWrites = make(map[uintptr]map[string]bool)
 	f.unstable = make(map[string]bool)
@@ -191,6 +196,12 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	global := &scope{names: make(map[string]binding)}
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
+	}
+	if f.sdkLine != 0 {
+		f.recordIndicator(f.sdkLine, "mcp_sdk_no_tools_extracted")
+	}
+	if f.listLine != 0 && f.callLine != 0 {
+		f.recordIndicator(max(f.listLine, f.callLine), "manual_jsonrpc_mcp_dispatch")
 	}
 	f.transportFacts = f.transports.Finish(ctx, model.LangPython, &f.remaining)
 	if ctx.Err() != nil {
@@ -227,16 +238,21 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if target.Kind() == "identifier" {
 				env.names[f.text(target)] = binding{}
 			}
+			f.setServerField(target, env, binding{})
 		}
 	case "augmented_assignment":
-		if left := n.ChildByFieldName("left"); left.Kind() == "identifier" {
-			env.names[f.text(left)] = binding{}
-		}
-	case "assignment":
 		left := n.ChildByFieldName("left")
 		if left.Kind() == "identifier" {
-			var b binding
-			right := n.ChildByFieldName("right")
+			env.names[f.text(left)] = binding{}
+		}
+		f.setServerField(left, env, binding{})
+	case "assignment":
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		if left.Kind() == "attribute" {
+			f.setServerField(left, env, f.fieldAssignment(n, env))
+		}
+		if left.Kind() == "identifier" {
+			b := f.serverValue(right, env)
 			if env.parent == nil && moduleStatement(n.Parent()) && !f.unstable[f.text(left)] {
 				if right != nil && right.Kind() == "identifier" {
 					prev := env.lookup(f.text(right))
@@ -261,18 +277,6 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					b.slot, b.owner = slot, owner
 				}
 			}
-			if right != nil && right.Kind() == "call" {
-				fnNode := right.ChildByFieldName("function")
-				constructor := env.resolve(f.text(fnNode))
-				switch {
-				case isConstructor(constructor):
-					b.qualified = serverInstance
-				case fnNode != nil && fnNode.Kind() == "identifier" && env.lookup(f.text(fnNode)).subclass:
-					b.qualified = serverInstance
-				case constructor == "mcp.server.Server" || constructor == "mcp.server.lowlevel.Server" || constructor == "mcp.server.lowlevel.server.Server":
-					b.low = &lowServer{branches: make(map[string]*sitter.Node), resources: new(resourceDispatch)}
-				}
-			}
 			b.transportNode = f.transportNode(right, env)
 			b.header = f.headerName(right, env)
 			env.names[f.text(left)] = b
@@ -289,6 +293,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state.loop) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
 		}
+	case "string":
+		f.recordDispatchLiteral(n)
 	case "identifier":
 		if key := env.lookup(f.text(n)).header; key != "" {
 			f.headerGuard(n, state.body, key, env)
@@ -300,6 +306,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			return "resource_limit"
 		}
 	case "return_statement":
+		if state.factory != nil {
+			state.factory.observeReturn(f.serverValue(firstChild(n), env).serverKind())
+		}
 		if state.low.resource && state.low.list {
 			f.resourceLists[state.body] = true
 			if !f.resourceReturn(n, env, state) {
@@ -324,25 +333,27 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					b.transportNode = method.ChildByFieldName("body").Id()
 				}
 			}
-			b.subclass = f.isServerSubclass(n, env)
-			if b.subclass {
-				f.serverClasses[n.Id()] = true
-			}
+			b.subclass = f.serverSubclass(n, env)
+			f.serverClasses[n.Id()] = b.subclass
 		case "function_definition":
 			f.transportDependencies(n, env)
 			b.fn = f.function(n, env)
+			b.fn.annotation = f.serverType(n.ChildByFieldName("return_type"), env)
+			state.factory = b.fn
 			b.export = env.parent == nil && moduleStatement(n)
 		}
 		env.names[f.text(n.ChildByFieldName("name"))] = b
 		env = &scope{parent: env, names: make(map[string]binding)}
 		if n.Kind() == "class_definition" {
 			env.methods = f.indexMethods(n)
+			env.fields = f.indexServerFields(n, env)
 		}
 		if params := n.ChildByFieldName("parameters"); params != nil {
 			graph := f.graph(n)
 			keywordOnly := false
 			receiverClass := f.methodClass(n)
 			first := firstChild(params)
+			signature := env.parent
 			for param := range children(params) {
 				switch param.Kind() {
 				case "positional_separator":
@@ -367,18 +378,24 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					variadic := pattern.Kind() == "list_splat_pattern" || pattern.Kind() == "dictionary_splat_pattern"
 					keywordOnly = keywordOnly || variadic
 					graph.Params = append(graph.Params, facts.Formal{Name: ident, Span: *f.location(param), NoPositional: keywordOnly, NoKeyword: variadic})
-					env.names[ident] = binding{parameter: true, owner: graph, slot: facts.Slot{Position: len(graph.Params)}}
+					b := f.serverBinding(f.serverType(param.ChildByFieldName("type"), signature), param)
+					b.parameter, b.owner, b.slot = true, graph, facts.Slot{Position: len(graph.Params)}
+					env.names[ident] = b
 				}
 			}
 			if receiverClass != nil {
 				if first != nil &&
 					first.Kind() != "list_splat_pattern" && first.Kind() != "dictionary_splat_pattern" {
 					if ident := parameterName(first); ident != nil {
-						receiver := binding{receiver: env.parent}
-						if f.serverClasses[receiverClass.Id()] {
-							receiver.qualified = serverInstance
+						b := f.serverBinding(f.serverClasses[receiverClass.Id()], first)
+						b.receiver = env.parent
+						b.receiverFields = make(map[string]binding)
+						if f.text(n.ChildByFieldName("name")) == "__init__" {
+							b.receiverBase = env.parent.initialFields
+						} else {
+							b.receiverBase = env.parent.fields
 						}
-						env.names[f.text(ident)] = receiver
+						env.names[f.text(ident)] = b
 					}
 				}
 			}
@@ -409,29 +426,33 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 // Bind imported symbols to qualified names and invalidate a binding on
 // reassignment. An unrelated object with a .tool method is not an MCP server.
 type scope struct {
-	methods map[string]*sitter.Node
-	names   map[string]binding
-	parent  *scope
+	methods       map[string]*sitter.Node
+	names         map[string]binding
+	fields        map[string]binding
+	initialFields map[string]binding
+	parent        *scope
 }
 
 const serverInstance = "<MCP instance>"
 
 type binding struct {
-	slot          facts.Slot
-	owner         *facts.FunctionSummary
-	parameter     bool
-	header        string
-	transportNode uintptr
-	constant      *string
-	constDepth    int
-	receiver      *scope
-	export        bool
-	imported      symbol
-	qualified     string
-	fn            *functionDef
-	low           *lowServer
-	dispatch      *lowServer
-	subclass      bool
+	slot           facts.Slot
+	owner          *facts.FunctionSummary
+	parameter      bool
+	header         string
+	transportNode  uintptr
+	constant       *string
+	constDepth     int
+	receiver       *scope
+	receiverBase   map[string]binding
+	receiverFields map[string]binding
+	export         bool
+	imported       symbol
+	qualified      string
+	fn             *functionDef
+	low            *lowServer
+	dispatch       *lowServer
+	subclass       serverKind
 }
 
 func (s *scope) lookup(name string) binding {
@@ -458,21 +479,123 @@ func isConstructor(name string) bool {
 		(strings.HasPrefix(name, "mcp.") || strings.HasPrefix(name, "fastmcp."))
 }
 
-func (f *sourceFile) isServerSubclass(n *sitter.Node, env *scope) bool {
-	for base := range children(n.ChildByFieldName("superclasses")) {
-		switch base.Kind() {
-		case "identifier":
-			name := f.text(base)
-			if isConstructor(env.resolve(name)) || env.lookup(name).subclass {
-				return true
+type serverKind uint8
+
+const (
+	unknownServer serverKind = iota
+	fastServer
+	lowLevelServer
+)
+
+func serverConstructor(name string) serverKind {
+	if isConstructor(name) {
+		return fastServer
+	}
+	switch name {
+	case "mcp.server.Server", "mcp.server.lowlevel.Server", "mcp.server.lowlevel.server.Server":
+		return lowLevelServer
+	}
+	return unknownServer
+}
+
+func (b binding) serverKind() serverKind {
+	if b.low != nil {
+		return lowLevelServer
+	}
+	if b.qualified == serverInstance {
+		return fastServer
+	}
+	return unknownServer
+}
+
+func (f *sourceFile) serverBinding(kind serverKind, site *sitter.Node) binding {
+	switch kind {
+	case fastServer:
+		return binding{qualified: serverInstance}
+	case lowLevelServer:
+		low := f.lowInstances[site.Id()]
+		if low == nil {
+			if !f.allowExpansion(128) {
+				return binding{}
 			}
-		case "attribute":
-			if isConstructor(env.resolve(f.text(base))) {
-				return true
-			}
+			low = &lowServer{branches: make(map[string]*sitter.Node), resources: new(resourceDispatch)}
+			f.lowInstances[site.Id()] = low
+		}
+		return binding{low: low}
+	}
+	return binding{}
+}
+
+func (f *sourceFile) namedServer(name string, env *scope) serverKind {
+	if b := env.lookup(name); b.subclass != unknownServer {
+		return b.subclass
+	}
+	return serverConstructor(env.resolve(name))
+}
+
+func (f *sourceFile) serverType(n *sitter.Node, env *scope) serverKind {
+	if n != nil && n.Kind() == "type" {
+		n = onlyChild(n)
+	}
+	if n == nil || n.EndByte()-n.StartByte() > 1024 {
+		return unknownServer
+	}
+	switch n.Kind() {
+	case "identifier", "attribute":
+		return f.namedServer(f.text(n), env)
+	case "string":
+		if name := f.literal(n); name != nil {
+			return f.namedServer(*name, env)
 		}
 	}
-	return false
+	return unknownServer
+}
+
+func (f *sourceFile) serverSubclass(n *sitter.Node, env *scope) serverKind {
+	for base := range children(n.ChildByFieldName("superclasses")) {
+		if kind := f.serverType(base, env); kind != unknownServer {
+			return kind
+		}
+	}
+	return unknownServer
+}
+
+func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = onlyChild(n)
+	}
+	if n == nil {
+		return binding{}
+	}
+	switch n.Kind() {
+	case "identifier":
+		b := env.lookup(f.text(n))
+		return binding{qualified: b.serverName(), low: b.low, transportNode: b.transportNode}
+	case "attribute":
+		b := f.serverField(n, env)
+		return binding{qualified: b.serverName(), low: b.low, transportNode: b.transportNode}
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn == nil || fn.EndByte()-fn.StartByte() > 1024 {
+			break
+		}
+		name := f.text(fn)
+		kind := f.namedServer(name, env)
+		if def := env.lookup(name).fn; kind == unknownServer && def != nil {
+			kind = def.returnKind()
+		}
+		b := f.serverBinding(kind, n)
+		b.transportNode = n.Id()
+		return b
+	}
+	return binding{}
+}
+
+func (b binding) serverName() string {
+	if b.qualified == serverInstance {
+		return serverInstance
+	}
+	return ""
 }
 
 func (f *sourceFile) methodClass(fn *sitter.Node) *sitter.Node {
@@ -814,16 +937,15 @@ func (f *sourceFile) literal(n *sitter.Node) *string {
 	start := n.NamedChild(0)
 	end := n.NamedChild(n.NamedChildCount() - 1)
 	prefix := strings.TrimRight(strings.ToLower(f.text(start)), "'\"")
-	body := strings.ReplaceAll(string(f.data[start.EndByte():end.StartByte()]), "\r\n", "\n")
-	body = strings.ReplaceAll(body, "\r", "\n")
-	switch prefix {
-	case "r":
-		return &body
-	case "", "u":
-		return decodeEscapes(body)
-	default:
+	if prefix != "" && prefix != "u" && prefix != "r" {
 		return nil
 	}
+	body := strings.ReplaceAll(string(f.data[start.EndByte():end.StartByte()]), "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	if prefix == "r" {
+		return &body
+	}
+	return decodeEscapes(body)
 }
 
 func decodeEscapes(s string) *string {

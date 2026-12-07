@@ -77,25 +77,25 @@ flowchart TD
   - `[MODIFY]` `internal/audit/static.go`
   - `[MODIFY]` `internal/audit/static_test.go`
 - **Tasks:**
-  1. [ ] Add `MCPIndicators []model.UnresolvedRegistration` to `facts.Result` in `internal/extract/facts/result.go` and merge it in `Result.Merge`.
-  2. [ ] Extend Python extraction (`internal/extract/python/`):
+  1. [x] Add `MCPIndicators []model.UnresolvedRegistration` to `facts.Result` in `internal/extract/facts/result.go` and merge it in `Result.Merge`.
+  2. [x] Extend Python extraction (`internal/extract/python/`):
      - Track `self.<attr> = FastMCP(...)` / `Server(...)` / server-subclass assignments (including typed annotations `self._mcp: FastMCP = ...` and class-body annotated attributes) in class scopes, invalidating on non-server reassignment.
      - Resolve `self.<attr>` receivers in `decorator()`, `addTool()`, `addResource()`, and `transportCall()` (`self._mcp.add_tool(...)`, `@self._mcp.tool()`, `self._mcp.run(...)`).
      - Inspect Python function/method parameter type annotations for `FastMCP`, `MCPServer`, server subclasses, and `mcp.server.Server` / `lowlevel.Server`.
      - Track same-file factory functions returning `FastMCP(...)` / `Server(...)` (or annotated `-> FastMCP` / `-> Server`).
      - Emit `UnresolvedRegistration{Reason: "unresolved_server_receiver"}` when a file importing an MCP SDK calls `.add_tool(...)` on an unrecognized receiver.
      - Record per-file `MCPIndicators`: `mcp_sdk_no_tools_extracted` on `mcp.*`/`fastmcp.*` imports; `manual_jsonrpc_mcp_dispatch` when a file contains both `"tools/list"` and `"tools/call"` string literals.
-  3. [ ] Extend TypeScript/JavaScript extraction (`internal/extract/typescript/`):
+  3. [x] Extend TypeScript/JavaScript extraction (`internal/extract/typescript/`):
      - Assign stable `instance` IDs to `McpServer` bindings (`role == server`) and map `member(server, "server")` → `binding{role: lowServer, instance: module.instance}`.
      - Add `boundMethod string` to `binding`, recognize `<serverExpr>.<method>.bind(...)` in `base()` / `valueDepth()`, and allow direct identifier calls in `registrationCall()` when bound to a registration method (`setHandler(ListToolsRequestSchema, ...)`).
      - Track same-file factory functions returning `McpServer` / `Server` / `FastMCP` (via return type annotation or returned `new ...` expression).
      - Emit `UnresolvedRegistration{Reason: "unresolved_server_receiver"}` when a file importing `@modelcontextprotocol/sdk*` or `fastmcp` calls `.registerTool(...)` / `.addTool(...)` on an unrecognized receiver.
      - Record per-file `MCPIndicators`: `mcp_sdk_no_tools_extracted` on official/fastmcp imports; `unsupported_mcp_framework` on external MCP wrapper packages (e.g., `@cyanheads/mcp-ts-core`, `mcp-framework`, external packages with an `mcp` package-name segment); `manual_jsonrpc_mcp_dispatch` when both `"tools/list"` and `"tools/call"` string literals appear in the same file.
-  4. [ ] Add repo-level zero-surface blind-spot promotion in `internal/audit/static.go`:
+  4. [x] Add repo-level zero-surface blind-spot promotion in `internal/audit/static.go`:
      - When `len(result.Tools) == 0 && len(result.Resources) == 0 && len(result.UnresolvedRegistrations) == 0`:
        - If `len(result.Transports) > 0`, append `UnresolvedRegistration{Path: result.Transports[0].Location.Path, Line: result.Transports[0].Location.StartLine, Reason: "transport_without_surfaces"}`.
        - Else if `len(result.MCPIndicators) > 0`, deterministically sort, deduplicate by `(Path, Reason)`, and promote into `UnresolvedRegistrations`.
-  5. [ ] **[V4-RISK-01 Test]** Add unit tests in `python/extractor_test.go`, `typescript/extractor_test.go`, and `audit/static_test.go` covering:
+  5. [x] **[V4-RISK-01 Test]** Add unit tests in `python/extractor_test.go`, `typescript/extractor_test.go`, and `audit/static_test.go` covering:
      - Python `FastMCPSink` (`self._mcp = FastMCP(...)` + `self._mcp.add_tool(...)`, static and dynamic args), typed `mcp: FastMCP` helper param, same-file factory, and hand-rolled JSON-RPC `"tools/list"`/`"tools/call"`.
      - TS `server.server.setRequestHandler.bind(server.server)`, `server.registerTool(...)` via factory/unrecognized receiver, `@cyanheads/mcp-ts-core` wrapper import, and hand-rolled JSON-RPC.
      - Transport-only repo (`transport_without_surfaces`) flipping `coverage_complete: false`.

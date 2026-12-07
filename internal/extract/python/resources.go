@@ -55,11 +55,12 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 		args = callee.ChildByFieldName("arguments")
 		callee = callee.ChildByFieldName("function")
 	}
-	if callee.Kind() != "attribute" || env.lookup(f.text(callee.ChildByFieldName("object"))).qualified != serverInstance {
+	if callee.Kind() != "attribute" {
 		return true
 	}
 	method := f.text(callee.ChildByFieldName("attribute"))
-	if (factory && method != "resource") || (!factory && method != "add_resource") {
+	if (factory && method != "resource") || (!factory && method != "add_resource") ||
+		f.serverValue(callee.ChildByFieldName("object"), env).qualified != serverInstance {
 		return true
 	}
 	first := firstChild(args)

@@ -163,6 +163,7 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	if file := f.resolvePath(*spec); file != "" {
 		return binding{ref: importRef{file: file}}
 	}
+	f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
 	b := binding{role: moduleRole(spec)}
 	switch strings.TrimPrefix(*spec, "node:") {
 	case "fs", "fs/promises", "child_process", "http", "https", "url", "vm", "net", "tls":
@@ -177,6 +178,60 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 		b.qualified = *spec
 	}
 	return b
+}
+
+func (f *sourceFile) recordMCPImport(spec string, line int) {
+	if spec == "@modelcontextprotocol/sdk" || strings.HasPrefix(spec, "@modelcontextprotocol/sdk/") ||
+		spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") {
+		if f.sdkLine == 0 || line < f.sdkLine {
+			f.sdkLine = line
+		}
+		return
+	}
+	if spec == "" || strings.HasPrefix(spec, ".") || path.IsAbs(spec) || strings.ContainsAny(spec, ":\\\x00") {
+		return
+	}
+	pkg, rest, _ := strings.Cut(spec, "/")
+	if strings.HasPrefix(pkg, "@") {
+		pkg, _, _ = strings.Cut(rest, "/")
+	}
+	for segment := range strings.FieldsFuncSeq(pkg, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+		if segment == "mcp" && (f.wrapperLine == 0 || line < f.wrapperLine) {
+			f.wrapperLine = line
+			return
+		}
+	}
+}
+
+func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
+	if f.listLine != 0 && f.callLine != 0 {
+		return
+	}
+	if value := f.literal(n); value != nil {
+		line := int(n.StartPosition().Row) + 1
+		switch {
+		case *value == "tools/list" && f.listLine == 0:
+			f.listLine = line
+		case *value == "tools/call" && f.callLine == 0:
+			f.callLine = line
+		}
+	}
+}
+
+func (f *sourceFile) finishMCPIndicators() {
+	if f.sdkLine != 0 {
+		f.addMCPIndicator(f.sdkLine, "mcp_sdk_no_tools_extracted")
+	}
+	if f.wrapperLine != 0 {
+		f.addMCPIndicator(f.wrapperLine, "unsupported_mcp_framework")
+	}
+	if f.listLine != 0 && f.callLine != 0 {
+		f.addMCPIndicator(max(f.listLine, f.callLine), "manual_jsonrpc_mcp_dispatch")
+	}
+}
+
+func (f *sourceFile) addMCPIndicator(line int, reason string) {
+	f.result.MCPIndicators = append(f.result.MCPIndicators, model.UnresolvedRegistration{Path: f.path, Line: line, Reason: reason})
 }
 
 func (b binding) importMember(name string) binding {

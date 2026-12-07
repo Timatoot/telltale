@@ -285,9 +285,17 @@ func TestStage2VerifyCLI(t *testing.T) {
 				if tc.lang != "" {
 					flags = append(flags, "--lang", tc.lang)
 				}
-				obs := observeAudit(t, exe, fixtures+tc.repo, tag, "python3 /app/server.py", 0, flags...)
-				if !obs.report.Summary.CoverageComplete || len(obs.report.Findings) != tc.count {
-					t.Fatalf("expected complete coverage and %d findings, got %d (complete=%t)", tc.count, len(obs.report.Findings), obs.report.Summary.CoverageComplete)
+				code := 0
+				var wantGaps []model.UnresolvedRegistration
+				if tc.repo == "v3_transport_vuln" {
+					code = 3
+					wantGaps = []model.UnresolvedRegistration{{Path: "server.py", Line: 6, Reason: "transport_without_surfaces"}}
+				}
+				obs := observeAudit(t, exe, fixtures+tc.repo, tag, "python3 /app/server.py", code, flags...)
+				if obs.report.Summary.CoverageComplete != (len(wantGaps) == 0) ||
+					!slices.Equal(obs.report.Coverage.UnresolvedRegistrations, wantGaps) || len(obs.report.Findings) != tc.count {
+					t.Fatalf("expected %d findings and coverage gaps %+v, got %d findings and coverage %+v",
+						tc.count, wantGaps, len(obs.report.Findings), obs.report.Coverage)
 				}
 				for _, f := range obs.report.Findings {
 					if !strings.HasPrefix(f.ID, tc.prefix) || f.DynamicStatus != model.NotApplicable || f.DynamicReason != nil {

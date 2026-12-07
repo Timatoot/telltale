@@ -195,7 +195,12 @@ other.add_tool(inventory)
 app = other
 app.add_tool(dispatch)
 `})
-	if len(result.Tools)+len(result.UnresolvedRegistrations)+len(result.ParseErrors) != 0 {
+	if len(result.Tools)+len(result.ParseErrors) != 0 ||
+		!slices.Equal(result.UnresolvedRegistrations, []model.UnresolvedRegistration{
+			{Path: "negative.py", Line: 11, Reason: "unresolved_server_receiver"},
+			{Path: "negative.py", Line: 12, Reason: "unresolved_server_receiver"},
+			{Path: "negative.py", Line: 14, Reason: "unresolved_server_receiver"},
+		}) {
 		t.Fatalf("%+v", result)
 	}
 }
@@ -703,7 +708,10 @@ class Unrelated:
 		}
 	}
 	if r.Tools[0].SourceLocation.StartLine != 7 || r.Tools[0].DeclaredDescription == nil || *r.Tools[0].DeclaredDescription != "Find a record." ||
-		!slices.Equal(r.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "app.py", Line: 16, Reason: "unresolved_handler"}}) {
+		!slices.Equal(r.UnresolvedRegistrations, []model.UnresolvedRegistration{
+			{Path: "app.py", Line: 16, Reason: "unresolved_handler"},
+			{Path: "app.py", Line: 21, Reason: "unresolved_server_receiver"},
+		}) {
 		t.Fatalf("%+v", r)
 	}
 }

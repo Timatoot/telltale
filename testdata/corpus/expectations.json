@@ -315,7 +315,7 @@
       "ts:src/server.ts:get_attributions",
       "ts:src/server.ts:stock_photo"
     ],
-    "unresolved_registrations": 0,
+    "unresolved_registrations": 2,
     "findings": [],
     "unresolved_descriptions": 0,
     "resource_ids": [],

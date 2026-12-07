@@ -167,6 +167,11 @@ type sourceFile struct {
 	mutated             map[uintptr]bool
 	writes              []*sitter.Node
 	registrations       []registration
+	factories           map[uintptr]factoryReturn
+	sdkLine             int
+	wrapperLine         int
+	listLine            int
+	callLine            int
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -217,9 +222,11 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.constRefs = make(map[uintptr]*sitter.Node)
 	f.zodCalls = make(map[uintptr]bool)
 	f.mutated = make(map[uintptr]bool)
+	f.factories = make(map[uintptr]factoryReturn)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
+	f.finishMCPIndicators()
 	for _, write := range f.writes {
 		if ctx.Err() != nil {
 			return "timeout"
@@ -355,6 +362,8 @@ const (
 )
 
 type binding struct {
+	boundMethod    string
+	boundRole      role
 	header         string
 	transportNode  uintptr
 	constant       *sitter.Node
@@ -457,6 +466,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.bindImport(stmt, env)
 			case "function_declaration":
 				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{handler: stmt}
+				f.factories[stmt.Id()] = factoryReturn{definingScope: env, hoistedConstructor: hoistedConstructor(stmt)}
 			case "lexical_declaration", "variable_declaration":
 				for decl := range children(stmt) {
 					name := decl.ChildByFieldName("name")
@@ -543,9 +553,21 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.observeCall(n, env, owner)
 	case "switch_statement", "if_statement":
 		f.dispatch(n, owner, env)
+	case "return_statement":
+		if owner != nil {
+			f.factoryReturnValue(owner, first(n), env)
+		}
+	case "string":
+		f.recordDispatchLiteral(n)
 	case "call_expression":
 		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")
+		if kind(fn) == "import" || (kind(fn) == "identifier" && f.text(fn) == "require") {
+			_, shadowed := env.lookup("require")
+			if kind(fn) == "import" || !shadowed {
+				f.moduleBinding(onlyArgument(n.ChildByFieldName("arguments")))
+			}
+		}
 		if kind(fn) == "member_expression" {
 			obj := fn.ChildByFieldName("object")
 			if f.reference(obj, env).role == zod {
@@ -576,6 +598,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if n.Kind() == "function_expression" {
 				f.bindPattern(env, n.ChildByFieldName("name"), binding{handler: n}, 0)
 			}
+			if isFunction(n) {
+				f.startFactory(n, env.parent)
+			}
 			for param := range children(n.ChildByFieldName("parameters")) {
 				f.bindPattern(env, param, f.parameterTypeBinding(param, env), 0)
 			}
@@ -583,6 +608,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if isFunction(n) {
 				owner = n
 				f.bindInputs(env, n)
+				if n.Kind() == "arrow_function" {
+					if expr := n.ChildByFieldName("body"); kind(expr) != "statement_block" {
+						f.factoryReturnValue(n, expr, env)
+					}
+				}
 			}
 		}
 	}
@@ -645,6 +675,8 @@ func member(module binding, name string) binding {
 		return binding{graphOwner: module.reqArgsOwner, graphSlot: facts.Slot{Position: 1, Field: name, Request: true}}
 	}
 	switch {
+	case module.role == server && name == "server":
+		return binding{role: lowServer, instance: module.instance}
 	case module.role == sdkModule && name == "ResourceTemplate":
 		return binding{role: resourceTemplate}
 	case module.role == schemaModule && name == "ListResourcesRequestSchema":
@@ -701,11 +733,11 @@ func memberTypeRole(modRole role, name string) role {
 func serverRoleBinding(ctor role, id uintptr) binding {
 	switch ctor {
 	case constructor:
-		return binding{role: server}
+		return binding{role: server, instance: id}
 	case lowConstructor:
 		return binding{role: lowServer, instance: id}
 	case fastConstructor:
-		return binding{role: fastServer}
+		return binding{role: fastServer, instance: id}
 	default:
 		return binding{}
 	}
@@ -938,14 +970,7 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 	n = unwrapExpr(n)
 	switch kind(n) {
 	case "new_expression":
-		switch f.reference(n.ChildByFieldName("constructor"), env).role {
-		case lowConstructor:
-			return binding{role: lowServer, instance: n.Id()}
-		case fastConstructor:
-			return binding{role: fastServer}
-		case constructor:
-			return binding{role: server}
-		}
+		return serverRoleBinding(f.referenceDepth(n.ChildByFieldName("constructor"), env, depth+1).role, n.Id())
 	case "function_expression", "arrow_function", "method_definition", "function_declaration":
 		return binding{handler: n}
 	case "binary_expression":
@@ -955,7 +980,7 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 			}
 		}
 	default:
-		return f.reference(n, env)
+		return f.referenceDepth(n, env, depth)
 	}
 	return binding{}
 }
@@ -975,13 +1000,17 @@ func (f *sourceFile) referenceDepth(n *sitter.Node, env *scope, depth int) bindi
 		if kind(objNode) == "this" {
 			return env.lookupField(prop)
 		}
-		obj := f.referenceDepth(objNode, env, depth+1)
+		obj := f.valueDepth(objNode, env, depth+1)
 		return member(obj, prop)
 	}
-	return f.base(n, env)
+	return f.baseDepth(n, env, depth)
 }
 
 func (f *sourceFile) base(n *sitter.Node, env *scope) binding {
+	return f.baseDepth(n, env, 0)
+}
+
+func (f *sourceFile) baseDepth(n *sitter.Node, env *scope, depth int) binding {
 	n = unwrapExpr(n)
 	switch kind(n) {
 	case "identifier", "shorthand_property_identifier":
@@ -990,17 +1019,17 @@ func (f *sourceFile) base(n *sitter.Node, env *scope) binding {
 	case "call_expression":
 		fn := unwrapExpr(n.ChildByFieldName("function"))
 		if kind(fn) == "member_expression" && f.text(fn.ChildByFieldName("property")) == "bind" {
-			method := unwrapExpr(fn.ChildByFieldName("object"))
-			args := n.ChildByFieldName("arguments")
-			if kind(method) == "member_expression" && kind(unwrapExpr(method.ChildByFieldName("object"))) == "this" {
-				if kind(unwrapExpr(onlyArgument(args))) == "this" {
-					return binding{handler: env.lookupField(f.text(method.ChildByFieldName("property"))).handler}
-				}
-			}
+			return f.boundRegistration(fn, onlyArgument(n.ChildByFieldName("arguments")), env, depth)
 		}
 		if kind(fn) == "identifier" && f.text(fn) == "require" {
 			if _, shadowed := env.lookup("require"); !shadowed {
 				return f.moduleBinding(onlyArgument(n.ChildByFieldName("arguments")))
+			}
+		}
+		if kind(fn) == "identifier" {
+			b, _ := env.lookup(f.text(fn))
+			if ctor := f.factoryRole(b.handler); ctor != unknown {
+				return serverRoleBinding(ctor, n.Id())
 			}
 		}
 	}

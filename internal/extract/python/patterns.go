@@ -15,9 +15,10 @@ import (
 // These associations live only while the file's tree is open. The inventory
 // is emitted in registration order, independently of the handlers' locations.
 type walkState struct {
-	loop bool
-	body uintptr
-	low  lowHandler
+	loop    bool
+	body    uintptr
+	low     lowHandler
+	factory *functionDef
 }
 
 type lowServer struct {
@@ -47,8 +48,26 @@ type handlerUse struct {
 }
 
 type functionDef struct {
-	node   *sitter.Node
-	params []model.Parameter
+	node       *sitter.Node
+	params     []model.Parameter
+	annotation serverKind
+	inferred   serverKind
+	sawReturn  bool
+}
+
+func (d *functionDef) observeReturn(kind serverKind) {
+	if !d.sawReturn {
+		d.inferred, d.sawReturn = kind, true
+	} else if d.inferred != kind {
+		d.inferred = unknownServer
+	}
+}
+
+func (d *functionDef) returnKind() serverKind {
+	if d.annotation != unknownServer {
+		return d.annotation
+	}
+	return d.inferred
 }
 
 // Resolve annotation imports where the signature is defined. A later add_tool
@@ -74,7 +93,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		return true
 	}
 	if expr.Kind() == "attribute" {
-		receiver := env.lookup(f.text(expr.ChildByFieldName("object")))
+		receiver := f.serverValue(expr.ChildByFieldName("object"), env)
 		method := f.text(expr.ChildByFieldName("attribute"))
 		if method == "tool" && receiver.qualified == serverInstance {
 			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
@@ -88,7 +107,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	if attr.Kind() != "attribute" {
 		return true
 	}
-	receiver := env.lookup(f.text(attr.ChildByFieldName("object")))
+	receiver := f.serverValue(attr.ChildByFieldName("object"), env)
 	method := f.text(attr.ChildByFieldName("attribute"))
 	if method == "tool" && receiver.qualified == serverInstance {
 		return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
@@ -145,7 +164,7 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 		args = callee.ChildByFieldName("arguments")
 		callee = callee.ChildByFieldName("function")
 	}
-	if callee.Kind() != "attribute" || env.lookup(f.text(callee.ChildByFieldName("object"))).qualified != serverInstance {
+	if callee.Kind() != "attribute" {
 		return true
 	}
 	method := f.text(callee.ChildByFieldName("attribute"))
@@ -157,6 +176,14 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 		}
 	default:
 		return true
+	}
+	receiver := f.serverValue(callee.ChildByFieldName("object"), env)
+	if receiver.qualified != serverInstance {
+		if method == "add_tool" && receiver.low == nil && f.sdkLine != 0 {
+			f.allowExpansion(64 + len(f.path))
+			f.registrationGap(call, "unresolved_server_receiver")
+		}
+		return f.remaining >= 0
 	}
 	if !factory {
 		ref = f.keyword(args, "fn")
@@ -456,7 +483,7 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 	parent := body.Parent()
 	if parent.Kind() == "function_definition" {
 		h := f.lowHandlers[parent.Id()]
-		return walkState{body: body.Id(), low: h, loop: h.loop}, env
+		return walkState{body: body.Id(), low: h, loop: h.loop, factory: state.factory}, env
 	}
 	h := state.low
 	if h.server == nil || h.list {
@@ -602,6 +629,7 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 			}
 		}
 	case "import_statement", "import_from_statement":
+		f.recordSDKImport(n)
 		if module {
 			for item := range children(n) {
 				if mod := n.ChildByFieldName("module_name"); mod != nil && mod.Id() == item.Id() {
@@ -688,6 +716,101 @@ func (f *sourceFile) indexMethods(class *sitter.Node) map[string]*sitter.Node {
 		delete(methods, name)
 	}
 	return methods
+}
+
+func (f *sourceFile) serverField(n *sitter.Node, env *scope) binding {
+	obj := n.ChildByFieldName("object")
+	if obj == nil || obj.Kind() != "identifier" {
+		return binding{}
+	}
+	receiver := env.lookup(f.text(obj))
+	name := f.text(n.ChildByFieldName("attribute"))
+	if b, written := receiver.receiverFields[name]; written {
+		return b
+	}
+	return receiver.receiverBase[name]
+}
+
+func (f *sourceFile) setServerField(target *sitter.Node, env *scope, b binding) {
+	obj := target.ChildByFieldName("object")
+	if obj != nil && obj.Kind() == "identifier" {
+		if fields := env.lookup(f.text(obj)).receiverFields; fields != nil {
+			fields[f.text(target.ChildByFieldName("attribute"))] = b
+		}
+	}
+}
+
+func (f *sourceFile) fieldAssignment(n *sitter.Node, env *scope) binding {
+	if right := n.ChildByFieldName("right"); right != nil {
+		return f.serverValue(right, env)
+	}
+	return f.serverBinding(f.serverType(n.ChildByFieldName("type"), env), n)
+}
+
+// Instance methods can use class declarations and straight-line initializer
+// writes even when the method is declared before __init__ in the source.
+func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[string]binding {
+	env.initialFields = make(map[string]binding)
+	var initializer *sitter.Node
+	for stmt := range children(class.ChildByFieldName("body")) {
+		switch stmt.Kind() {
+		case "expression_statement":
+			assignment := firstChild(stmt)
+			if assignment != nil && assignment.Kind() == "assignment" {
+				left := assignment.ChildByFieldName("left")
+				if left.Kind() == "identifier" {
+					env.initialFields[f.text(left)] = f.fieldAssignment(assignment, env)
+				}
+			}
+		case "function_definition", "decorated_definition":
+			fn := stmt
+			if stmt.Kind() == "decorated_definition" {
+				fn = stmt.ChildByFieldName("definition")
+			}
+			if f.text(fn.ChildByFieldName("name")) == "__init__" && f.methodClass(fn) != nil {
+				initializer = fn
+			}
+		}
+	}
+	if initializer == nil {
+		return env.initialFields
+	}
+	params := initializer.ChildByFieldName("parameters")
+	first := firstChild(params)
+	if first == nil || parameterName(first) == nil {
+		return env.initialFields
+	}
+	initEnv := &scope{parent: env, names: make(map[string]binding)}
+	fields := maps.Clone(env.initialFields)
+	for param := range children(params) {
+		if name := parameterName(param); name != nil {
+			initEnv.names[f.text(name)] = f.serverBinding(f.serverType(param.ChildByFieldName("type"), env), param)
+		}
+	}
+	initEnv.names[f.text(parameterName(first))] = binding{receiverFields: fields}
+	for stmt := range children(initializer.ChildByFieldName("body")) {
+		if stmt.Kind() == "expression_statement" {
+			n := firstChild(stmt)
+			switch n.Kind() {
+			case "assignment", "augmented_assignment":
+				left := n.ChildByFieldName("left")
+				b := f.fieldAssignment(n, initEnv)
+				if n.Kind() == "augmented_assignment" {
+					b = binding{}
+				}
+				if left.Kind() == "identifier" {
+					initEnv.names[f.text(left)] = b
+				} else {
+					f.setServerField(left, initEnv, b)
+				}
+			}
+		} else if stmt.Kind() == "delete_statement" {
+			for target := range children(stmt) {
+				f.setServerField(target, initEnv, binding{})
+			}
+		}
+	}
+	return fields
 }
 
 func (f *sourceFile) handler(ref *sitter.Node, env *scope) (*functionDef, symbol) {

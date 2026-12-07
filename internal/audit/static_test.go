@@ -62,3 +62,88 @@ func TestSharedStaticPipeline(t *testing.T) {
 		t.Fatalf("remaining snapshots %v, err %v, preflight calls %d", dirs, err, analyzer.starts)
 	}
 }
+
+func TestV4ZeroSurfaceCoverage(t *testing.T) {
+	p, err := Preflight(t.Context(), &stubAnalyzer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		gaps     []model.UnresolvedRegistration
+		surfaces int
+	}{
+		{name: "empty"},
+		{name: "non-MCP", files: map[string]string{"app.py": "def hello(): return 'hello'\n"}},
+		{
+			name: "transport takes precedence over an SDK import",
+			files: map[string]string{"app.py": "from mcp.server.fastmcp import FastMCP\n" +
+				"app = FastMCP('local')\napp.run(transport='stdio')\n"},
+			gaps: []model.UnresolvedRegistration{{Path: "app.py", Line: 3, Reason: "transport_without_surfaces"}},
+		},
+		{
+			name: "promote file indicators across languages",
+			files: map[string]string{
+				"z.py": "import mcp.types\nimport fastmcp\n",
+				"a.ts": "import '@cyanheads/mcp-ts-core';\nimport 'mcp-framework';\n" +
+					"const methods = ['tools/list', 'tools/call'];\n",
+			},
+			gaps: []model.UnresolvedRegistration{
+				{Path: "a.ts", Line: 3, Reason: "manual_jsonrpc_mcp_dispatch"},
+				{Path: "a.ts", Line: 1, Reason: "unsupported_mcp_framework"},
+				{Path: "z.py", Line: 1, Reason: "mcp_sdk_no_tools_extracted"},
+			},
+		},
+		{
+			name: "tool suppresses indicators from helper files",
+			files: map[string]string{
+				"app.py":    "from mcp.server.fastmcp import FastMCP\napp = FastMCP('local')\n@app.tool()\ndef hello(): return 'hello'\n",
+				"helper.py": "from mcp.types import Tool\n",
+			},
+			surfaces: 1,
+		},
+		{
+			name: "resource suppresses indicators",
+			files: map[string]string{
+				"app.py": "from mcp.server.fastmcp import FastMCP\napp = FastMCP('local')\n@app.resource('note://hello')\ndef hello(): return 'hello'\n",
+			},
+			surfaces: 1,
+		},
+		{
+			name: "explicit gap takes precedence over indicators",
+			files: map[string]string{
+				"app.js":    "import '@modelcontextprotocol/sdk/types.js';\nunknownServer.registerTool('hello', {}, () => 1);",
+				"manual.py": "'tools/list'\n'tools/call'\n",
+			},
+			gaps: []model.UnresolvedRegistration{{Path: "app.js", Line: 2, Reason: "unresolved_server_receiver"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for path, source := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, path), []byte(source), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := config.Config{RepoPath: dir, Strict: true, FailOn: "critical"}
+			result, err := p.Scan(t.Context(), cfg, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := result.Snapshot.Close(); err != nil {
+				t.Fatal(err)
+			}
+			r := result.Report
+			wantExit := 0
+			if len(tc.gaps) > 0 {
+				wantExit = 3
+			}
+			if r.Summary.CoverageComplete != (wantExit == 0) || r.Summary.AnalysisExitCode != wantExit ||
+				r.Coverage.ToolsDiscovered+r.Coverage.ResourcesDiscovered != tc.surfaces ||
+				!slices.Equal(r.Coverage.UnresolvedRegistrations, tc.gaps) || len(r.Coverage.ParseErrors) != 0 {
+				t.Fatalf("coverage: %+v; summary: %+v", r.Coverage, r.Summary)
+			}
+		})
+	}
+}

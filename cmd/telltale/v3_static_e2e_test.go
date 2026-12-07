@@ -62,13 +62,23 @@ func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string
 				if control == "vuln" {
 					code = 1
 				}
+				var wantGaps []model.UnresolvedRegistration
+				if family == "transport" {
+					line := 6
+					if control == "benign" {
+						line, code = 10, 3
+					}
+					wantGaps = []model.UnresolvedRegistration{{Path: "server.py", Line: line, Reason: "transport_without_surfaces"}}
+				}
 				scan, first := audit(t, copyStaticFixture(t, fixture), code, "--strict")
 				scans[fixture] = scan
 				_, second := audit(t, copyStaticFixture(t, fixture), code, "--strict")
 				if !bytes.Equal(first, second) {
 					t.Fatal("canonical JSON changed across checkout paths")
 				}
-				if !scan.Summary.CoverageComplete || len(scan.Coverage.ParseErrors)+len(scan.Coverage.FilesSkipped) != 0 {
+				if scan.Summary.CoverageComplete != (len(wantGaps) == 0) ||
+					!slices.Equal(scan.Coverage.UnresolvedRegistrations, wantGaps) ||
+					len(scan.Coverage.ParseErrors)+len(scan.Coverage.FilesSkipped) != 0 {
 					t.Fatalf("coverage: %+v", scan.Coverage)
 				}
 				files, tools := 3, len(cases[family])*3
@@ -201,11 +211,13 @@ func testV3Sweep(t *testing.T, fixtures []string, scans map[string]model.ScanRep
 		previous = raw
 		var result struct {
 			Repositories []struct {
-				Repository  string                 `json:"repository"`
-				Counts      map[model.Severity]int `json:"counts_by_severity"`
-				Unannotated int                    `json:"unannotated_sinks"`
-				Error       string                 `json:"error"`
-				ReportFile  string                 `json:"report_file"`
+				Repository       string                 `json:"repository"`
+				Counts           map[model.Severity]int `json:"counts_by_severity"`
+				Unannotated      int                    `json:"unannotated_sinks"`
+				Unresolved       int                    `json:"unresolved_registrations"`
+				CoverageComplete bool                   `json:"coverage_complete"`
+				Error            string                 `json:"error"`
+				ReportFile       string                 `json:"report_file"`
 			} `json:"repositories"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
@@ -218,7 +230,8 @@ func testV3Sweep(t *testing.T, fixtures []string, scans map[string]model.ScanRep
 		lastHigh, lastMedium, lastSinks := int(^uint(0)>>1), int(^uint(0)>>1), int(^uint(0)>>1)
 		for _, row := range result.Repositories {
 			scan, ok := scans[row.Repository]
-			if !ok || seen[row.Repository] || row.Error != "" || !maps.Equal(row.Counts, scan.Summary.CountsBySeverity) {
+			if !ok || seen[row.Repository] || row.Error != "" || !maps.Equal(row.Counts, scan.Summary.CountsBySeverity) ||
+				row.CoverageComplete != scan.Summary.CoverageComplete || row.Unresolved != len(scan.Coverage.UnresolvedRegistrations) {
 				t.Fatalf("row: %+v", row)
 			}
 			seen[row.Repository] = true
@@ -230,6 +243,10 @@ func testV3Sweep(t *testing.T, fixtures []string, scans map[string]model.ScanRep
 			var saved model.ScanReport
 			if err := json.Unmarshal(readStaticFile(t, reports, row.ReportFile), &saved); err != nil {
 				t.Fatal(err)
+			}
+			// Sweep applies the default policy without strict coverage gating.
+			if scan.Summary.AnalysisExitCode == 3 {
+				scan.Summary.AnalysisExitCode = 0
 			}
 			a, _ := json.Marshal(scan)
 			b, _ := json.Marshal(saved)

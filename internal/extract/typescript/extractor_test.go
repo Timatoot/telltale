@@ -159,8 +159,10 @@ function helper(s) { s.tool("shadow",()=>1); }
 { const s = new Other(); s.registerTool("shadow", {}, ()=>0); }
 const unrelated = new McpServerFromElsewhere(); unrelated.tool("other",()=>0);
 `)
-		clean(t, r)
-		if len(r.Tools) != 1 || r.Tools[0].Name != "real" {
+		if len(r.Tools) != 1 || r.Tools[0].Name != "real" || len(r.ParseErrors)+len(r.UnresolvedDescriptions) != 0 ||
+			!slices.Equal(r.UnresolvedRegistrations, []model.UnresolvedRegistration{
+				{Path: "app.js", Line: 4, Reason: "unresolved_server_receiver"},
+			}) {
 			t.Fatalf("%s: %+v", decl, r)
 		}
 	}
@@ -333,5 +335,101 @@ s.registerTool("extended", { inputSchema: z.object({ a: z.string() }).extend({ b
 			{Path: "spread.ts", Line: 5, Reason: "unresolved_input_schema"},
 		}) {
 		t.Fatalf("spread/extended: %+v", spread)
+	}
+}
+
+func TestV4BoundUnderlyingServer(t *testing.T) {
+	src := setup + `import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+const other = new MCP({});
+const low = s.server;
+const setHandler = s.server.setRequestHandler.bind(low);
+const setOther = other.server.setRequestHandler.bind(other.server);
+setHandler(ListToolsRequestSchema, () => ({tools: [{name: "echo", inputSchema: {type: "object"}}]}));
+setOther(ListToolsRequestSchema, () => ({tools: [{name: "echo", inputSchema: {type: "object"}}]}));
+setHandler(CallToolRequestSchema, (request) => {
+  if (request.params.name === "echo") return "first";
+});
+other.server.setRequestHandler(CallToolRequestSchema, (request) => {
+  if (request.params.name === "echo") return "second";
+});
+const mismatched = s.server.setRequestHandler.bind(other.server);
+mismatched(ListToolsRequestSchema, () => ({tools: [{name: "unbound", inputSchema: {type: "object"}}]}));
+`
+	r := extractSource(t, "app.ts", src)
+	clean(t, r)
+	if len(r.Tools) != 2 || r.Tools[0].Name != "echo" || r.Tools[1].Name != "echo" ||
+		r.Tools[0].SourceLocation.StartLine != 12 || r.Tools[1].SourceLocation.StartLine != 15 {
+		t.Fatalf("listing and dispatcher pairs: %+v", r.Tools)
+	}
+}
+
+func TestV4TypeScriptFactories(t *testing.T) {
+	src := `import { McpServer as MCP } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { FastMCP } from "fastmcp";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+function makeServer() {
+  const settings = {name: "local", version: "1"};
+  return new MCP(settings);
+}
+const buildFast = () => new FastMCP({});
+function annotated(): Server {
+  return otherFactory();
+}
+const srv = makeServer();
+srv.registerTool("from_factory", {}, () => "hello");
+buildFast().addTool({name: "from_arrow", execute: () => "hi"});
+const low = annotated();
+low.setRequestHandler(ListToolsRequestSchema, () => ({tools: [{name: "from_annotation", inputSchema: {type: "object"}}]}));
+low.setRequestHandler(CallToolRequestSchema, (request) => {
+  if (request.params.name === "from_annotation") return "hi";
+});
+const hoisted = build();
+hoisted.registerTool("hoisted", {}, () => "hi");
+function build() { return new MCP({}); }
+
+function shadowed(MCP) { return new MCP({}); }
+shadowed(Other).registerTool("not_sdk", {}, () => "hi");
+otherFactory().registerTool("unknown", {}, () => "hi");
+`
+	r := extractSource(t, "app.ts", src)
+	var names []string
+	for _, tool := range r.Tools {
+		names = append(names, tool.Name)
+	}
+	if !slices.Equal(names, []string{"from_factory", "from_arrow", "from_annotation", "hoisted"}) || len(r.ParseErrors) != 0 {
+		t.Fatalf("extraction: %+v", r)
+	}
+	if !slices.Equal(r.UnresolvedRegistrations, []model.UnresolvedRegistration{
+		{Path: "app.ts", Line: 26, Reason: "unresolved_server_receiver"},
+		{Path: "app.ts", Line: 27, Reason: "unresolved_server_receiver"},
+	}) {
+		t.Fatalf("registration gaps: %+v", r.UnresolvedRegistrations)
+	}
+}
+
+func TestV4TypeScriptMCPIndicators(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		want         []model.UnresolvedRegistration
+	}{
+		{"wrapper", "import '@cyanheads/mcp-ts-core';\nimport 'mcp-framework';", []model.UnresolvedRegistration{
+			{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"},
+		}},
+		{"manual", "const methods = ['tools/list', \"tools/call\"];", []model.UnresolvedRegistration{
+			{Path: "app.js", Line: 1, Reason: "manual_jsonrpc_mcp_dispatch"},
+		}},
+		{"commonjs", "require('@modelcontextprotocol/sdk/types.js');", []model.UnresolvedRegistration{
+			{Path: "app.js", Line: 1, Reason: "mcp_sdk_no_tools_extracted"},
+		}},
+		{"lookalikes", "import './mcp-framework.js';\nimport '@mcp/utility';\nimport 'mcputils';\nimport 'utility/mcp';\n' tools/list ';\n\"tools/call\";\nobject.addTool({});", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := extractSource(t, "app.js", tc.source)
+			clean(t, r)
+			if len(r.Tools) != 0 || !slices.Equal(r.MCPIndicators, tc.want) {
+				t.Fatalf("coverage evidence: %+v", r)
+			}
+		})
 	}
 }
