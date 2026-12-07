@@ -18,6 +18,7 @@ import (
 	"github.com/Timatoot/telltale/internal/report"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/verify"
+	"github.com/Timatoot/telltale/internal/version"
 )
 
 const (
@@ -40,6 +41,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runAudit(args []string, stdout, stderr io.Writer, analyzer audit.Analyzer, runtime verify.Runtime) int {
 	cfg, err := config.Parse(args)
+	if err == nil && cfg.VersionOnly {
+		_, err = fmt.Fprintln(stdout, "telltale", version.Version)
+		if err == nil {
+			return exitPass
+		}
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "telltale: %s\n", report.Sanitize(err.Error(), "", 4096))
 		return exitFatalError

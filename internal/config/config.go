@@ -35,6 +35,7 @@ type EnvVar struct {
 
 // Config holds the validated runtime configuration parsed strictly from CLI flags.
 type Config struct {
+	VersionOnly          bool
 	RepoPath             string
 	Languages            []string
 	IncludeBuild         bool
@@ -59,8 +60,26 @@ type Config struct {
 	originalTargetEnvValues []string
 }
 
-// Parse validates CLI arguments for the `audit` subcommand and returns a validated Config.
+// ParseVersionQuery recognizes the leading version flags and, optionally, the version subcommand.
+func ParseVersionQuery(args []string, allowSubcommand bool) (bool, error) {
+	if len(args) == 0 {
+		return false, nil
+	}
+	arg := args[0]
+	if arg != "--version" && arg != "-version" && (!allowSubcommand || arg != "version") {
+		return false, nil
+	}
+	if len(args) != 1 {
+		return false, errors.New("version query must be the sole argument")
+	}
+	return true, nil
+}
+
+// Parse validates CLI arguments for a version query or the audit subcommand.
 func Parse(args []string) (Config, error) {
+	if showVersion, err := ParseVersionQuery(args, true); showVersion || err != nil {
+		return Config{VersionOnly: showVersion}, err
+	}
 	if len(args) == 0 {
 		return Config{}, errors.New(`missing subcommand: expected "audit <repo-path> [flags]"`)
 	}

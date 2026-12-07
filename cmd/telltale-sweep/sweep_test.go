@@ -21,7 +21,34 @@ import (
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/internal/version"
 )
+
+func TestRunVersion(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"--version", "-version"} {
+		t.Run(arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			analyzer := &fakeAnalyzer{failPreflight: true}
+			if code := run(t.Context(), []string{arg}, &stdout, &stderr, analyzer); code != 0 ||
+				stdout.String() != "telltale-sweep "+version.Version+"\n" || stderr.Len() != 0 {
+				t.Fatalf("version: exit=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+			}
+			stdout.Reset()
+			if code := run(t.Context(), []string{arg, "extra"}, &stdout, &stderr, analyzer); code != 2 ||
+				stdout.Len() != 0 || !strings.Contains(stderr.String(), "sole argument") {
+				t.Fatalf("extra argument: exit=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+			}
+			if analyzer.starts.Load() != 0 {
+				t.Fatal("version query ran audit preflight")
+			}
+		})
+	}
+	cfg, err := parse([]string{"version"})
+	if err != nil || cfg.audit.VersionOnly || cfg.targets != "version" {
+		t.Errorf("version target path parsed as %+v, %v", cfg, err)
+	}
+}
 
 type fakeAnalyzer struct {
 	starts, calls atomic.Int32

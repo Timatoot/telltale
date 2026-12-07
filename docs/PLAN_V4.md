@@ -204,20 +204,20 @@ flowchart TD
   - `[MODIFY]` `cmd/telltale/cleanup_guard.go`
   - `[MODIFY]` `cmd/telltale/cleanup_guard_test.go`
 - **Tasks:**
-  1. [ ] **Add `--version` to `telltale` and `telltale-sweep`:**
+  1. [x] **Add `--version` to `telltale` and `telltale-sweep`:**
      - Accept `--version`, `-version`, and `version` as sole arg on `telltale` (`telltale <version.Version>\n`, exit `0`).
      - Accept `--version` and `-version` as sole arg on `telltale-sweep` (`telltale-sweep <version.Version>\n`, exit `0`).
      - Reject unexpected extra arguments alongside `--version` with exit `2`.
-  2. [ ] **Improve HTML report readability (`internal/report/html.go` + `templates/report.html.tmpl`):**
+  2. [x] **Improve HTML report readability (`internal/report/html.go` + `templates/report.html.tmpl`):**
      - Keep zero external assets, zero JavaScript, strict `html/template` auto-escaping (never cast untrusted strings to `template.HTML`), and zero Canonical JSON `1.2` schema changes.
      - Add distinct, accessible CSS pills/badges for severity (`critical`/`high`/`medium`/`low`/`info`), `gates policy`, and `Static:` / `Dynamic:` statuses (`confirmed`/`proven`, `suspected`, `not_reproduced`, `inconclusive`/`skipped`, `not_run`/`not_applicable`) while preserving readable plain-text labels (`Static: ...`, `Dynamic: ...`).
      - Add a pure-Go `formatEvidence(model.EvidenceItem)` template helper that parses verifier key/value telemetry (`boundary_claim=`, `payload=`, `variant=`, `content_path=`, `marker=`, `workspace_diff=`, `mut_diff=`) — handling payloads with spaces, quotes, semicolons, and `=` — and renders `payload` in a dedicated `<pre><code>` block with oracle metadata in a clean `<dl>` key/value list.
      - Render `coverage.analysis_limits.engine_warnings` cleanly under `Analysis limits`.
-  3. [ ] **Harden Podman cleanup against pre-start cancellation races:**
+  3. [x] **Harden Podman cleanup against pre-start cancellation races:**
      - In `internal/sandbox/runtime.go` (`Session.start` cleanup goroutine): if `removeSession(ctx, s.id)` returns an error after `<-ctx.Done()` (e.g., transient Podman container lock contention while `podman start` is exiting), retry `removeSession(ctx, s.id)` once after `<-stream.exited`.
      - In `internal/sandbox/runtime.go` (`CreateSession` failure path): retry `ForceCleanup` once after a `250ms` pause if the initial attempt fails.
      - In `cmd/telltale/cleanup_guard.go` (`serveGuard`): add bounded backoff (`250ms`, `500ms`, skipped/scaled when `settle < 100ms` so unit tests stay fast) between failed `cleanup` retries.
-  4. [ ] **[V4-RISK-05 Test]** Add unit tests covering:
+  4. [x] **[V4-RISK-05 Test]** Add unit tests covering:
      - `telltale --version`, `telltale -version`, `telltale version`, `telltale-sweep --version`, and extra-arg rejection (exit `2`).
      - HTML structured telemetry parsing (FS read, FS write/delete, CMD canary, CMD marker), XSS escaping on hostile payloads, canary/`--target-env` redaction guard, status badges, and `engine_warnings` rendering.
      - `Session.start` post-`exited` `removeSession` retry when initial removal fails during cancellation, plus `serveGuard` retry backoff.

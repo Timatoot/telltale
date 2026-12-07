@@ -8,6 +8,23 @@ import (
 	"time"
 )
 
+func TestParseVersionQuery(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"--version", "-version", "version"} {
+		cfg, err := Parse([]string{arg})
+		if err != nil || !cfg.VersionOnly {
+			t.Errorf("Parse(%q) = %+v, %v", arg, cfg, err)
+		}
+		if _, err := Parse([]string{arg, "extra"}); err == nil {
+			t.Errorf("Parse accepted extra argument after %q", arg)
+		}
+	}
+	cfg, err := Parse([]string{"audit", "version"})
+	if err != nil || cfg.VersionOnly || cfg.RepoPath != "version" {
+		t.Errorf("version repository path parsed as %+v, %v", cfg, err)
+	}
+}
+
 func TestParseValidCombinations(t *testing.T) {
 	t.Parallel()
 

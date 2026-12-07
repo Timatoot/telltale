@@ -134,7 +134,10 @@ func serveGuard(owner io.Reader, reply io.Writer, cleanup func(context.Context, 
 			time.Sleep(settle)
 		}
 		var cleanupErr error
-		for range 3 {
+		for attempt := range 3 {
+			if attempt > 0 && settle >= 100*time.Millisecond {
+				time.Sleep(time.Duration(attempt) * 250 * time.Millisecond)
+			}
 			cleanupErr = cleanup(context.Background(), id)
 			if cleanupErr == nil {
 				break

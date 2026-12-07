@@ -21,7 +21,26 @@ import (
 	"github.com/Timatoot/telltale/internal/opengrep"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/verify"
+	"github.com/Timatoot/telltale/internal/version"
 )
+
+func TestRunVersion(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"--version", "-version", "version"} {
+		t.Run(arg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{arg}, &stdout, &stderr); code != exitPass ||
+				stdout.String() != "telltale "+version.Version+"\n" || stderr.Len() != 0 {
+				t.Fatalf("version: exit=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+			}
+			stdout.Reset()
+			if code := run([]string{arg, "extra"}, &stdout, &stderr); code != exitFatalError ||
+				stdout.Len() != 0 || !strings.Contains(stderr.String(), "sole argument") {
+				t.Fatalf("extra argument: exit=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+			}
+		})
+	}
+}
 
 func TestRunEmptyTempDirPassAndJSONArtifact(t *testing.T) {
 	t.Parallel()

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,6 +55,9 @@ func fakeSessionCLI(dir string, args []string) int {
 		if err := root.WriteFile(containerID, []byte("run-1"), 0o600); err != nil {
 			return 2
 		}
+		if _, err := root.Stat("fail-create"); err == nil {
+			return 1
+		}
 		fmt.Println(containerID)
 	case slices.Equal(args, []string{"container", "inspect", "--", containerID}):
 		return emit("inspection")
@@ -62,6 +67,9 @@ func fakeSessionCLI(dir string, args []string) int {
 		}
 		return emit("state")
 	case slices.Equal(args, []string{"start", "--attach", "--interactive", "--", containerID}):
+		if _, err := root.Stat("start-lock"); err == nil {
+			return fakeLockedStart(root)
+		}
 		if _, err := root.Stat("fast-crash"); err == nil {
 			time.Sleep(30 * time.Millisecond)
 			return 1
@@ -91,6 +99,9 @@ func fakeSessionCLI(dir string, args []string) int {
 			return 1
 		}
 	case slices.Equal(args, []string{"ps", "--all", "--no-trunc", "--filter", "label=telltale.run=run-1", "--format", "{{.ID}}"}):
+		if err := root.Remove("fail-list-once"); err == nil {
+			return 1
+		}
 		for _, id := range []string{containerID, imageID} {
 			label, err := root.ReadFile(id)
 			if errors.Is(err, fs.ErrNotExist) {
@@ -104,6 +115,19 @@ func fakeSessionCLI(dir string, args []string) int {
 			}
 		}
 	case slices.Equal(args, []string{"rm", "--force", "--time", "0", "--ignore", "--", containerID}):
+		if lock, err := root.Open("start-lock"); err == nil {
+			defer func() { _ = lock.Close() }()
+			err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				if err := root.WriteFile("removal-blocked", []byte("locked"), 0o600); err != nil {
+					return 2
+				}
+				return 1
+			}
+			if err != nil {
+				return 2
+			}
+		}
 		for {
 			_, err := root.Stat("hold-removal")
 			if os.IsNotExist(err) {
@@ -120,6 +144,26 @@ func fakeSessionCLI(dir string, args []string) int {
 	default:
 		return 2
 	}
+	return 0
+}
+
+func fakeLockedStart(root *os.Root) int {
+	lock, err := root.Open("start-lock")
+	if err != nil {
+		return 2
+	}
+	defer func() { _ = lock.Close() }()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return 2
+	}
+	if err := root.WriteFile("start-lock-ready", []byte("ready"), 0o600); err != nil {
+		return 2
+	}
+	<-ctx.Done()
+	// Hold the lock until WaitDelay terminates this synthetic attach process.
+	time.Sleep(10 * time.Second)
 	return 0
 }
 
@@ -236,6 +280,66 @@ func TestInspectFailureRemovesBeforeStart(t *testing.T) {
 	log := commands(t, dir)
 	if strings.Contains(log, "start --attach") || !strings.Contains(log, "rm --force --time 0 --ignore -- "+containerID) {
 		t.Fatal(log)
+	}
+}
+
+func TestCreateSessionRetriesCleanup(t *testing.T) {
+	spec, dir := sessionFixture(t)
+	writeFixture(t, filepath.Join(dir, "fail-create"), "")
+	writeFixture(t, filepath.Join(dir, "fail-list-once"), "")
+	writeFixture(t, filepath.Join(dir, imageID), "run-10")
+	session, err := (ContainerRuntime{}).CreateSession(t.Context(), spec)
+	requireFatal(t, err)
+	if session != nil || !strings.Contains(err.Error(), "create container failed") || strings.Contains(err.Error(), "list run containers") {
+		t.Fatalf("expected original create failure after successful cleanup, got %v", err)
+	}
+	if log := commands(t, dir); strings.Count(log, "ps --all ") != 2 || strings.Count(log, "rm --force ") != 1 {
+		t.Fatalf("expected one cleanup retry: %s", log)
+	}
+	root := fixtureRoot(t, dir)
+	if _, err := root.Stat(containerID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("created container still present: %v", err)
+	}
+	if _, err := root.Stat(imageID); err != nil {
+		t.Fatalf("unrelated run was affected: %v", err)
+	}
+}
+
+func TestStartRetriesRemovalAfterCanceledAttachExits(t *testing.T) {
+	spec, dir := sessionFixture(t)
+	writeFixture(t, filepath.Join(dir, "start-lock"), "")
+	writeFixture(t, filepath.Join(dir, "state"), `{"Status":"created"}`)
+	s, err := (ContainerRuntime{}).CreateSession(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.start(ctx, dir)
+		done <- err
+	}()
+	awaitFile(t, filepath.Join(dir, "start-lock-ready"), "ready")
+	cancel()
+	select {
+	case err := <-done:
+		var fatal *FatalError
+		if !errors.Is(err, context.Canceled) || errors.As(err, &fatal) {
+			t.Fatalf("expected cancellation after successful cleanup, got %v", err)
+		}
+	case <-time.After(25 * time.Second):
+		t.Fatal("canceled start did not finish teardown")
+	}
+	root := fixtureRoot(t, dir)
+	if _, err := root.Stat("removal-blocked"); err != nil {
+		t.Fatalf("first removal did not encounter the start lock: %v", err)
+	}
+	if _, err := root.Stat(containerID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("container still present after attach exited: %v", err)
+	}
+	if log := commands(t, dir); strings.Count(log, "rm --force ") != 2 {
+		t.Fatalf("expected one session removal retry: %s", log)
 	}
 }
 

@@ -28,6 +28,10 @@ type sweepConfig struct {
 
 func parse(args []string) (sweepConfig, error) {
 	var cfg sweepConfig
+	if showVersion, err := config.ParseVersionQuery(args, false); showVersion || err != nil {
+		cfg.audit.VersionOnly = showVersion
+		return cfg, err
+	}
 	fs := flag.NewFlagSet("telltale-sweep", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.IntVar(&cfg.workers, "workers", min(runtime.NumCPU(), 4), "Parallel local audits")

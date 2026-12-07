@@ -133,6 +133,126 @@ func TestTerminalEngineWarnings(t *testing.T) {
 	}
 }
 
+func TestHTMLObservedTelemetry(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		source  model.EvidenceSource
+		prefix  string
+		payload string
+		suffix  string
+		want    []string
+	}{
+		{"FS read", model.SourceMCPStdio, "boundary_claim=run_cmd_workspace_placeholder ", "sample=report.txt",
+			" variant=raw content_path=content[0].text",
+			[]string{"boundary claim=run_cmd_workspace_placeholder", "variant=raw", "content path=content[0].text"}},
+		{"FS write", model.SourceSandboxFS, "boundary_claim=target_env_workspace_placeholder ", "sample='report file.txt'",
+			" mut_diff=added", []string{"boundary claim=target_env_workspace_placeholder", "mut diff=added"}},
+		{"FS delete", model.SourceSandboxFS, "boundary_claim=run_cmd_workspace_placeholder ", "sample=report.txt",
+			" mut_diff=removed", []string{"mut diff=removed"}},
+		{"CMD canary", model.SourceMCPStdio, "", `display "variant=demo content_path=example; x=y"`,
+			" variant=raw content_path=raw_frame", []string{"variant=raw", "content path=raw_frame"}},
+		{"CMD marker", model.SourceSandboxFS, "", `display 'marker=fake workspace_diff=removed'; x=y`,
+			" marker=fixture-marker workspace_diff=added", []string{"marker=fixture-marker", "workspace diff=added"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := reporterFixture()
+			r.Findings[0].Evidence = []model.EvidenceItem{
+				{Kind: model.EvidenceObserved, Source: tc.source, Detail: tc.prefix + "payload=" + tc.payload + tc.suffix},
+				{Kind: model.EvidenceObserved, Source: tc.source, Detail: "payload=unstructured legacy detail"},
+				{Kind: model.EvidenceObserved, Source: tc.source, Detail: "legacy detail mentions payload=sample variant=raw content_path=raw_frame"},
+			}
+			page, err := RenderHTML(&r, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			display := html.UnescapeString(string(page))
+			if !strings.Contains(display, "<pre><code>"+tc.payload+"</code></pre>") ||
+				!strings.Contains(display, `<dl class="oracle">`) ||
+				!strings.Contains(display, "payload=unstructured legacy detail") ||
+				!strings.Contains(display, "legacy detail mentions payload=sample variant=raw content_path=raw_frame") ||
+				strings.Count(display, "<pre><code>") != 1 {
+				t.Fatal("expected structured telemetry and plain legacy evidence")
+			}
+			for _, field := range tc.want {
+				label, value, _ := strings.Cut(field, "=")
+				if !strings.Contains(display, "<dt>"+label+"</dt><dd><code>"+value+"</code></dd>") {
+					t.Errorf("missing %s", field)
+				}
+			}
+		})
+	}
+}
+
+func TestHTMLObservedTelemetryRedactionAndEscaping(t *testing.T) {
+	const envValue = `synthetic+<"&'> value`
+	r, _ := reporterFixture()
+	r.Findings[0].Evidence = []model.EvidenceItem{{
+		Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
+		Detail: "payload=</code></pre><img data-label='sample'>\u202e " + testCanary + " " + envValue +
+			" variant=raw content_path=raw_frame",
+	}}
+	out, err := RenderHTMLWithSecrets(&r, RedactionSecrets{Canary: testCanary, Extra: []string{envValue}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(out)
+	if strings.Contains(page, "<img") || strings.ContainsRune(page, '\u202e') {
+		t.Fatal("telemetry was not escaped")
+	}
+	display := html.UnescapeString(page)
+	if strings.Contains(display, testCanary) || strings.Contains(display, envValue) {
+		t.Fatal("telemetry leaked a protected value")
+	}
+	if !strings.Contains(display, "<pre><code></code></pre><img data-label='sample'><U+202E> [REDACTED] [REDACTED]</code></pre>") {
+		t.Fatal("missing escaped and redacted payload")
+	}
+}
+
+func TestHTMLBadgesAndEngineWarnings(t *testing.T) {
+	r := emptyReport()
+	r.Findings = []model.Finding{
+		{Severity: model.Critical, StaticStatus: model.Proven, DynamicStatus: model.Confirmed, Gating: true},
+		{Severity: model.High, StaticStatus: model.Suspected, DynamicStatus: model.NotReproduced},
+		{Severity: model.Medium, StaticStatus: model.Suspected, DynamicStatus: model.Inconclusive},
+		{Severity: model.Low, StaticStatus: model.None, DynamicStatus: model.Skipped},
+		{Severity: model.Info, StaticStatus: model.None, DynamicStatus: model.NotRun},
+		{Severity: model.Info, StaticStatus: model.None, DynamicStatus: model.NotApplicable},
+	}
+	r.Coverage.AnalysisLimits.EngineWarnings = []model.EngineWarning{
+		{Engine: "opengrep", RuleID: "fs-read", Detail: "interfile search stopped at depth 3"},
+		{Engine: "opengrep", Detail: "unindexed <em>graph</em> " + testCanary},
+	}
+	out, err := RenderHTML(&r, testCanary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(out)
+	for _, f := range r.Findings {
+		for _, want := range []string{
+			"badge severity-" + string(f.Severity) + `">` + string(f.Severity),
+			"badge status-" + string(f.StaticStatus) + `">Static: ` + string(f.StaticStatus),
+			"badge status-" + string(f.DynamicStatus) + `">Dynamic: ` + string(f.DynamicStatus),
+		} {
+			if !strings.Contains(page, want) {
+				t.Errorf("missing badge %q", want)
+			}
+		}
+	}
+	for _, want := range []string{
+		`<span class="badge badge-policy">gates policy</span>`,
+		"<h3>Analysis limits</h3>",
+		"<li>opengrep (<code>fs-read</code>): interfile search stopped at depth 3</li>",
+		"<li>opengrep: unindexed &lt;em&gt;graph&lt;/em&gt; [REDACTED]</li>",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing HTML %q", want)
+		}
+	}
+	if strings.Contains(page, testCanary) {
+		t.Fatal("warning leaked canary")
+	}
+}
+
 func TestTargetEnvRedactionAcrossReportFields(t *testing.T) {
 	const (
 		value     = "synthetic+<\"&'> value"

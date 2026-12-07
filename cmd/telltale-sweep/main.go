@@ -13,6 +13,7 @@ import (
 	"github.com/Timatoot/telltale/internal/audit"
 	"github.com/Timatoot/telltale/internal/opengrep"
 	"github.com/Timatoot/telltale/internal/report"
+	"github.com/Timatoot/telltale/internal/version"
 )
 
 func main() {
@@ -27,7 +28,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, analyzer 
 	cfg, err := parse(args)
 	if err == nil {
 		var code int
-		code, err = sweep(ctx, cfg, stdout, analyzer)
+		if cfg.audit.VersionOnly {
+			err = report.WriteConsole(ctx, stdout, []byte("telltale-sweep "+version.Version+"\n"))
+		} else {
+			code, err = sweep(ctx, cfg, stdout, analyzer)
+		}
 		if err == nil {
 			return code
 		}

@@ -268,6 +268,29 @@ func TestGuardOwnerGoneBeforeReadiness(t *testing.T) {
 	}
 }
 
+func TestGuardContainerCleanupBackoff(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	var attempts []time.Time
+	cleanup := func(context.Context, string) error {
+		attempts = append(attempts, time.Now())
+		if len(attempts) < 3 {
+			return errors.New("transient cleanup failure")
+		}
+		return nil
+	}
+	if err := serveGuard(strings.NewReader("AD"), io.Discard, cleanup, 100*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if len(attempts) != 3 {
+		t.Fatalf("cleanup attempts = %d, want 3", len(attempts))
+	}
+	for i, want := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond} {
+		if got := attempts[i+1].Sub(attempts[i]); got < want {
+			t.Errorf("retry %d delay = %s, want at least %s", i+1, got, want)
+		}
+	}
+}
+
 type signalAnalyzer struct{ fixtureAnalyzer }
 
 func (signalAnalyzer) Analyze(ctx context.Context, snap *ingest.Snapshot) (opengrep.Result, error) {

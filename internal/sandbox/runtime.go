@@ -93,6 +93,10 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 		}
 		cleanupErr := r.ForceCleanup(ctx, s.runID)
 		if cleanupErr != nil {
+			time.Sleep(250 * time.Millisecond)
+			cleanupErr = r.ForceCleanup(ctx, s.runID)
+		}
+		if cleanupErr != nil {
 			return nil, errors.Join(failure, &FatalError{cleanupErr})
 		}
 		return nil, failure
@@ -224,14 +228,20 @@ func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSessio
 		close(stream.exited)
 	}()
 	go func() {
+		canceled := false
 		select {
 		case <-stream.exited:
 		case <-ctx.Done():
+			canceled = true
 		}
 		// Stop the container as soon as a limit trips, even if the local
 		// attach process is still handling its cancellation signal.
 		cleanupErr := removeSession(ctx, s.id)
 		<-stream.exited
+		if canceled && cleanupErr != nil {
+			// The attach process may have held the container lock.
+			cleanupErr = removeSession(ctx, s.id)
+		}
 		watchErr := joinWatch()
 		if watchErr != nil && !errors.Is(watchErr, ErrResourceLimit) && !errors.Is(watchErr, ErrUnstableWorkspace) {
 			watchErr = &FatalError{fmt.Errorf("workspace watchdog: %w", watchErr)}
