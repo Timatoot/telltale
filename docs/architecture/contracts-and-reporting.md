@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Stage 1 (Slices 1–12) implements the `1.2` report format, identity contracts, resource/transport extraction and CLI report wiring, Opengrep `--interfile` execution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule static evaluation, the shared `internal/audit` pipeline, offline `cmd/telltale-sweep` batch reporting and ranking, and the v3 static fixture/corpus acceptance gate.
+> Stage 1 (Slices 1–12) implements the `1.2` report format, identity contracts, resource/transport extraction and CLI report wiring, Opengrep `--interfile` execution, embedded Python & TS/JS v3 taint rules, Go-side bounded call-chain propagation, full 18-rule static evaluation, the shared `internal/audit` pipeline, offline `cmd/telltale-sweep` batch reporting and ranking, and the v3 static fixture/corpus acceptance gate. Items marked *(v4 planned)* are specified in [PLAN_V4.md](../PLAN_V4.md).
 
 ---
 
@@ -22,7 +22,7 @@ Top-level object fields:
   * `tools_discovered` (`int`), `resources_discovered` (`int`, *(Stage 1)*), `transports_discovered` (`int`, *(Stage 1)*)
   * `unresolved_registrations` (`path`, `line`, `reason`), `unresolved_descriptions` (`tool_id`, `field`)
   * `static_only_tools`, `runtime_only_tools`, `ambiguous_joins` (verify mode only)
-  * `analysis_limits`: `cross_file_helper_calls` (`tool_id`, `callee_module`; informational, does not affect `coverage_complete`).
+  * `analysis_limits`: `cross_file_helper_calls` (`tool_id`, `callee_module`; informational, does not affect `coverage_complete`), plus *(v4 planned)* optional additive `engine_warnings` (`omitempty`; `{engine, kind, rule_id (omitempty), detail}` for sanitized, deduplicated informational Opengrep `--interfile` depth/graph warnings; omitted when empty so default JSON stays byte-identical, does not affect `coverage_complete`).
 * **`inventory`** (`array` of `ToolFact`):
   * `tool_id`, `name`, `source_location` (resolved handler span; null for runtime-only tools)
   * `declared_description`, `description_resolved`, `live_description` (verify mode)
@@ -59,6 +59,7 @@ Empty arrays encode as `[]` and empty maps as `{}`. Static reports omit the thre
 
 ### 2.1 `telltale audit` (`cmd/telltale`)
 Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or follow `<repo-path>`. Artifact destinations must be distinct after resolving parent symlinks.
+* *(v4 planned)* **Version query:** `telltale --version`, `telltale -version`, or `telltale version` (as the sole argument) prints `telltale <version>\n` to `stdout` and exits `0`; unexpected extra arguments exit `2`.
 
 * **Scope & analysis flags:**
   * `--lang <all|csv>` (default `all`: `python`/`py`, `typescript`/`ts`, `javascript`/`js`)
@@ -83,7 +84,7 @@ Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or foll
 ### 2.2 Batch Hunting CLI (`cmd/telltale-sweep`, *(Stage 1)*)
 A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 
-* **Command:** `telltale-sweep <targets-dir-or-manifest> [flags]`
+* **Command:** `telltale-sweep <targets-dir-or-manifest> [flags]` (or *(v4 planned)* `telltale-sweep --version` / `-version` as the sole argument to print `telltale-sweep <version>\n` to `stdout` and exit `0`; unexpected extra arguments exit `2`).
   * Accepts either a directory whose immediate subdirectories are local repository checkouts, or a newline-delimited manifest or JSON array of local repository paths. Relative entries resolve from the manifest directory. Duplicate paths are scanned once. Input is limited to 4,096 targets, 1 MiB per manifest, and 65,536 immediate directory entries.
   * Strictly offline: never invokes `git`, never accesses the network, never executes target code, never runs containers.
 * **Flags:**
@@ -119,7 +120,7 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 
 ## 4. Reporting, Sanitization & Atomic Publication (`internal/report`, `cmd/telltale`)
 
-* **Formats:** Terminal summary, Canonical JSON (`1.1` → `1.2`), SARIF `2.1.0` (UTF-8 byte columns converted to Unicode code-point columns using the snapshot; `message.text` only — never `message.markdown`), and Standalone HTML (`html/template`, zero external assets, zero JavaScript, never casting untrusted strings to `template.HTML`).
+* **Formats:** Terminal summary, Canonical JSON (`1.1` → `1.2`), SARIF `2.1.0` (UTF-8 byte columns converted to Unicode code-point columns using the snapshot; `message.text` only — never `message.markdown`), and Standalone HTML (`html/template`, zero external assets, zero JavaScript, never casting untrusted strings to `template.HTML`; *(v4 planned)* styled severity/status pills for `Static`/`Dynamic` states, structured observed-evidence cards separating monospace exploit payloads from oracle key/value telemetry, and `analysis_limits.engine_warnings` display).
 * **Sanitization & redaction:**
   * Control, bidi, and zero-width codepoints rendered as visible `<U+XXXX>` escapes across terminal, HTML, and SARIF; raw ANSI from target data never emitted.
   * Reporters scrub high-entropy secrets, canary content tokens and their base64/hex variants, and non-trivial `--target-env` values. If a canary or protected environment value survives into rendered bytes, reporting aborts with exit `2` before publication.

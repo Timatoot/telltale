@@ -2,7 +2,7 @@
 
 This document specifies Stage 5 of [ARCHITECTURE.md](../ARCHITECTURE.md): fail-closed Rootless Podman isolation, target environment handling, MCP `stdio` wire protocol, bounded argument synthesis, verification state transitions, and all host-side positive oracles.
 
-> **Status tags:** Features marked *(Stage 2)* are target v3 Stage 2 contracts; unmarked contracts are implemented in v2. HTTP/SSE and SSRF remain strictly static-only (`not_applicable` under `--verify`).
+> **Status tags:** Features marked *(Stage 2)* are implemented v3 Stage 2 contracts; unmarked contracts were implemented in v2; features marked *(v4 planned)* are specified in [PLAN_V4.md](../PLAN_V4.md). HTTP/SSE and SSRF remain strictly static-only (`not_applicable` under `--verify`).
 
 ---
 
@@ -51,7 +51,7 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
 * **Mutation fixture lifecycle (Slice 3 implemented)** uses `NewMutationWorkspace` to allocate both writable directories, an independent 128-bit random sentinel filename, and a separate 128-bit random write-target filename. The sentinel contains deterministic non-secret text. `Release` removes both writable directories after container removal, and run cleanup removes leftovers.
 * **Writable mount watchdog** samples each writable directory independently with limits of 256 MiB and 10,000 entries. Sampling continues through container teardown. Mutation mount inspection requires exactly three binds with the expected sources and permissions. Ordinary sessions require exactly two binds.
 * **Host-side reads:** All `/workspace` and `/restricted-mut` snapshotting and watchdog sampling use `os.Root` and non-following `Lstat` so hostile container symlinks cannot escape temp directories.
-* **Independent cleanup guard:** Starts in its own session before verify preflight, owns the run ID and private temp parent, arms container cleanup after Podman preflight, and reconciles this run's `telltale.run=<run-id>` containers on owner death (`SIGKILL`/crash) before removing host temp dirs. Orderly teardown runs under `context.WithoutCancel` (10s timeout) and never touches concurrent `telltale` runs.
+* **Independent cleanup guard:** Starts in its own session before verify preflight, owns the run ID and private temp parent, arms container cleanup after Podman preflight, and reconciles this run's `telltale.run=<run-id>` containers on owner death (`SIGKILL`/crash) before removing host temp dirs. Orderly teardown runs under `context.WithoutCancel` (10s timeout) and never touches concurrent `telltale` runs. *(v4 planned)* To eliminate transient container-lock races on pre-start or mid-start cancellation, `Session.start` retries `removeSession` after `podman start` exits if the initial removal fails, `CreateSession` retries `ForceCleanup` once on error after a brief pause, and `cleanup_guard` applies bounded backoff between failed retries.
 
 ---
 
