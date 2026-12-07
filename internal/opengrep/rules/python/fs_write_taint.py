@@ -1,10 +1,13 @@
 import aiofiles
 import io
 import os
+import re
 import shutil
 import tarfile
 import zipfile
 from pathlib import Path
+
+from fixtures import FIXED_REPORTS, REPORTS_DIR
 
 
 def write(name, data):
@@ -157,3 +160,84 @@ def rebound_inside_with(name, other):
             path = Path(other)
             # ruleid: fs-write-taint
             open(path, "w")
+
+
+
+def constant_lookup(key):
+    query = "SELECT value FROM records WHERE id = ?"
+    row = db.execute(query, (key,)).fetchone()
+    # ok: fs-write-taint
+    open(row["value"], "w")
+    # ruleid: fs-write-taint
+    open(key, "w")
+
+
+def nested_containment(name):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        raise ValueError("outside")
+    note("checked")
+    try:
+        with transaction():
+            if ready():
+                # ok: fs-write-taint
+                open(path, "w")
+    except OSError:
+        pass
+
+
+def nested_commonpath(name):
+    path = os.path.realpath(os.path.join(FIXED_REPORTS, name))
+    if os.path.commonpath([FIXED_REPORTS, path]) != FIXED_REPORTS:
+        return
+    note("checked")
+    with transaction():
+        # ok: fs-write-taint
+        open(path, "w")
+
+
+def untrusted_containment(name, root):
+    path = Path(name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError("outside")
+    # ruleid: fs-write-taint
+    open(path, "w")
+
+
+def unchecked_containment(name, other, replace):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    if replace:
+        path = Path(other)
+    # ruleid: fs-write-taint
+    open(path, "w")
+
+
+def root_and_unresolved_paths(name):
+    path = Path(name).resolve()
+    if not path.is_relative_to(Path("/")):
+        return
+    # ruleid: fs-write-taint
+    open(path, "w")
+
+    path = Path(name)
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-write-taint
+    open(path, "w")
+
+
+def strict_filenames(name):
+    # ok: fs-write-taint
+    open(re.sub(r"[^A-Za-z0-9.-]+", "-", name).strip("-."), "w")
+    # ok: fs-write-taint
+    open(re.compile(r"[^A-Za-z0-9_]+").sub("_", name), "w")
+    # ruleid: fs-write-taint
+    open(re.sub(r"[^A-Za-z0-9.-]+", "-", name), "w")
+    # ruleid: fs-write-taint
+    open(re.sub(r"[^A-Za-z0-9/-]+", "-", name), "w")
+    # ruleid: fs-write-taint
+    open(re.sub(r"[^A-Za-z0-9-]+", "/", name), "w")
+    # ruleid: fs-write-taint
+    open(re.sub(r"[^A-Za-z0-9-]+", "-", name, count=1), "w")

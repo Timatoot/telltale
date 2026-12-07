@@ -123,3 +123,28 @@ def multi_quoted(first, second):
     os.system(f"echo {shlex.quote(first)} {second}")
     # ruleid: cmd-exec
     os.system(first + " " + shlex.quote(second))
+
+
+
+def constant_lookup(key):
+    query = "SELECT value FROM records WHERE id = ?"
+    row = db.execute(query, (key,)).fetchone()
+    # ok: cmd-exec
+    os.system(row["value"])
+    # ruleid: cmd-exec
+    os.system(key)
+
+
+
+def constant_fetch(key):
+    row = db.fetchrow("WITH items AS (SELECT value, id FROM records) SELECT value FROM items WHERE id = $1", key)
+    # ok: cmd-eval
+    eval(row["value"])
+    # ruleid: cmd-eval
+    eval(key)
+
+
+def dynamic_lookup(key, table):
+    row = db.execute(f"SELECT value FROM {table} WHERE id = ?", (key,)).fetchone()
+    # ruleid: cmd-exec
+    os.system(row["value"])

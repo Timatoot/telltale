@@ -272,6 +272,22 @@ rules:
               regex: ^(?:get|post|put|patch|delete|head|options|request|got)$
             - focus: $INPUT
       sanitizers:
+        # A bound lookup key does not taint the returned DB row.
+        - any:
+            - pattern: $DB.prepare($SQL).get($PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all($PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true
         # The authority must end before the first tainted path, query or fragment.
         - all:
             - pattern: $BASE + $TAIL

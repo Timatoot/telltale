@@ -1,6 +1,9 @@
 import io
 import os
+import re
 from pathlib import Path
+
+from fixtures import FIXED_REPORTS, REPORTS_DIR
 
 
 @mcp.tool()
@@ -227,3 +230,155 @@ def parent_traversal_root_bypass(name):
     if candidate.is_relative_to(root):
         # ruleid: fs-read
         return candidate.read_text()
+
+
+
+def constant_lookup(key):
+    query = "SELECT value FROM records WHERE id = ?"
+    row = db.execute(query, (key,)).fetchone()
+    # ok: fs-read
+    open(row["value"])
+    # ruleid: fs-read
+    open(key)
+
+
+def nested_containment(name):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        raise ValueError("outside")
+    note("checked")
+    try:
+        with transaction():
+            if ready():
+                # ok: fs-read
+                open(path)
+    except OSError:
+        pass
+
+
+def nested_commonpath(name):
+    path = os.path.realpath(os.path.join(FIXED_REPORTS, name))
+    if os.path.commonpath([FIXED_REPORTS, path]) != FIXED_REPORTS:
+        return
+    note("checked")
+    with transaction():
+        # ok: fs-read
+        open(path)
+
+
+def untrusted_containment(name, root):
+    path = Path(name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError("outside")
+    # ruleid: fs-read
+    open(path)
+
+
+def unchecked_containment(name, other, replace):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    if replace:
+        path = Path(other)
+    # ruleid: fs-read
+    open(path)
+
+
+def root_and_unresolved_paths(name):
+    path = Path(name).resolve()
+    if not path.is_relative_to(Path("/")):
+        return
+    # ruleid: fs-read
+    open(path)
+
+    path = Path(name)
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-read
+    open(path)
+
+
+def strict_filenames(name):
+    # ok: fs-read
+    open(re.sub(r"[^A-Za-z0-9.-]+", "-", name).strip("-."))
+    # ok: fs-read
+    open(re.compile(r"[^A-Za-z0-9_]+").sub("_", name))
+    # ruleid: fs-read
+    open(re.sub(r"[^A-Za-z0-9.-]+", "-", name))
+    # ruleid: fs-read
+    open(re.sub(r"[^A-Za-z0-9/-]+", "-", name))
+    # ruleid: fs-read
+    open(re.sub(r"[^A-Za-z0-9-]+", "/", name))
+    # ruleid: fs-read
+    open(re.sub(r"[^A-Za-z0-9-]+", "-", name, count=1))
+    # ruleid: fs-read
+    open(re.sub(r"\.\.", "-", name))
+    # ruleid: fs-read
+    open(re.sub(r"[^\\w-]+", "-", name))
+    # ok: fs-read
+    open(re.compile(r"[^A-Za-z0-9._-]+").sub("-", name).lstrip(".").rstrip(".-"))
+
+
+def local_non_literal_root(name):
+    root = Path(__file__).resolve().parent / "reports"
+    path = (root / name).resolve()
+    note("resolved")
+    if not path.is_relative_to(root.resolve()):
+        return
+    # ok: fs-read
+    open(path)
+
+
+def resolved_commonpath_root(name):
+    path = (REPORTS_DIR / name).resolve()
+    if os.path.commonpath([path, REPORTS_DIR.resolve()]) != str(REPORTS_DIR.resolve()):
+        return
+    # ok: fs-read
+    open(path)
+
+
+def rejected_else(name):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    else:
+        # ruleid: fs-read
+        open(path)
+
+
+def partly_resolved(name, other):
+    path = Path(name).resolve() / other
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-read
+    open(path)
+
+
+def tuple_rebound(name, other):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    path, unused = Path(other), None
+    # ruleid: fs-read
+    open(path)
+
+
+def imported_root_shadowed(name, other, override):
+    if override:
+        REPORTS_DIR = Path(other).resolve()
+    path = Path(name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-read
+    open(path)
+
+
+def local_root_rebound(name, other, replace):
+    root = Path("/fixture/reports").resolve()
+    if replace:
+        root = Path(other).resolve()
+    path = Path(name).resolve()
+    if not path.is_relative_to(root):
+        return
+    # ruleid: fs-read
+    open(path)

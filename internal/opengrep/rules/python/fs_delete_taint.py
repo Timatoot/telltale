@@ -1,6 +1,9 @@
 import os
+import re
 import shutil
 from pathlib import Path
+
+from fixtures import FIXED_REPORTS, REPORTS_DIR
 
 
 class Cleanup:
@@ -125,3 +128,84 @@ def realpath_commonpath(name):
         raise ValueError()
     # ok: fs-delete-taint
     os.remove(path)
+
+
+
+def constant_lookup(key):
+    query = "SELECT value FROM records WHERE id = ?"
+    row = db.execute(query, (key,)).fetchone()
+    # ok: fs-delete-taint
+    os.remove(row["value"])
+    # ruleid: fs-delete-taint
+    os.remove(key)
+
+
+def nested_containment(name):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        raise ValueError("outside")
+    note("checked")
+    try:
+        with transaction():
+            if ready():
+                # ok: fs-delete-taint
+                os.remove(path)
+    except OSError:
+        pass
+
+
+def nested_commonpath(name):
+    path = os.path.realpath(os.path.join(FIXED_REPORTS, name))
+    if os.path.commonpath([FIXED_REPORTS, path]) != FIXED_REPORTS:
+        return
+    note("checked")
+    with transaction():
+        # ok: fs-delete-taint
+        os.remove(path)
+
+
+def untrusted_containment(name, root):
+    path = Path(name).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError("outside")
+    # ruleid: fs-delete-taint
+    os.remove(path)
+
+
+def unchecked_containment(name, other, replace):
+    path = (REPORTS_DIR / name).resolve()
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    if replace:
+        path = Path(other)
+    # ruleid: fs-delete-taint
+    os.remove(path)
+
+
+def root_and_unresolved_paths(name):
+    path = Path(name).resolve()
+    if not path.is_relative_to(Path("/")):
+        return
+    # ruleid: fs-delete-taint
+    os.remove(path)
+
+    path = Path(name)
+    if not path.is_relative_to(REPORTS_DIR.resolve()):
+        return
+    # ruleid: fs-delete-taint
+    os.remove(path)
+
+
+def strict_filenames(name):
+    # ok: fs-delete-taint
+    os.remove(re.sub(r"[^A-Za-z0-9.-]+", "-", name).strip("-."))
+    # ok: fs-delete-taint
+    os.remove(re.compile(r"[^A-Za-z0-9_]+").sub("_", name))
+    # ruleid: fs-delete-taint
+    os.remove(re.sub(r"[^A-Za-z0-9.-]+", "-", name))
+    # ruleid: fs-delete-taint
+    os.remove(re.sub(r"[^A-Za-z0-9/-]+", "-", name))
+    # ruleid: fs-delete-taint
+    os.remove(re.sub(r"[^A-Za-z0-9-]+", "/", name))
+    # ruleid: fs-delete-taint
+    os.remove(re.sub(r"[^A-Za-z0-9-]+", "-", name, count=1))

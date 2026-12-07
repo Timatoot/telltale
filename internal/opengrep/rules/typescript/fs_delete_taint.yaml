@@ -182,6 +182,44 @@ rules:
               regex: ^(?:unlink|rm|rmdir|remove|emptyDir)(?:Sync)?$
             - focus: $INPUT
       sanitizers:
+        # A bound lookup key does not taint the returned DB row.
+        - any:
+            - pattern: $DB.prepare($SQL).get($PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all($PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true
+        # Global replacement with a dot-free filename allowlist.
+        - pattern: $VAL.replace($PAT, $REPL)
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\[w-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+          exact: true
+        # A dot-allowing class also needs global removal of leading and trailing dots.
+        - pattern: $VAL.replace($PAT, $REPL).replace($TRIM, "")
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_.]|\\[w.-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+            - metavariable: $TRIM
+              regex: ^/\^(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\|(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\$/g$
+          exact: true
         # Only the resolved value at the guarded use is confined to the literal root.
         - all:
             - any:

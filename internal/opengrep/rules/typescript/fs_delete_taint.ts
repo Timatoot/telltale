@@ -111,3 +111,31 @@ function namedBraceFree(name: string, other: string) {
     // ruleid: fs-delete-taint
     disk.unlink(resolved);
 }
+
+
+function constantLookup(key: string) {
+    const sql = "SELECT value FROM records WHERE id = ?";
+    const row = db.prepare(sql).get(key);
+    // ok: fs-delete-taint
+    fs.unlinkSync(row.value);
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(key);
+}
+
+
+function strictFilenames(name: string) {
+    // ok: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^A-Za-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, ""));
+    // ok: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^\w-]+/g, "-"));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^A-Za-z0-9.-]+/g, "-"));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^A-Za-z0-9-]+/, "-"));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^A-Za-z0-9\/-]+/g, "-"));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^A-Za-z0-9-]+/g, "/"));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(name.replace(/[^A-Za-z0-9-]+/g, "$&"));
+}

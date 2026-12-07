@@ -296,3 +296,31 @@ function resourceWrongOperand(name: string, other: string) {
     // ruleid: fs-read
     return { contents: [{ uri: "file://fixture", text: fs.readFileSync(other, "utf8") }] };
 }
+
+
+function constantLookup(key: string) {
+    const sql = "SELECT value FROM records WHERE id = ?";
+    const row = db.prepare(sql).get(key);
+    // ok: fs-read
+    fs.readFileSync(row.value);
+    // ruleid: fs-read
+    fs.readFileSync(key);
+}
+
+
+function strictFilenames(name: string) {
+    // ok: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, ""));
+    // ok: fs-read
+    fs.readFileSync(name.replace(/[^\w-]+/g, "-"));
+    // ruleid: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-"));
+    // ruleid: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9-]+/, "-"));
+    // ruleid: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9\/-]+/g, "-"));
+    // ruleid: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9-]+/g, "/"));
+    // ruleid: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9-]+/g, "$&"));
+}

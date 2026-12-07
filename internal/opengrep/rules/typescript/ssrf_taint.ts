@@ -217,3 +217,13 @@ function reboundTemplateBase(value: string, host: string) {
     // ruleid: ssrf-url
     fetch(`${base}/search?q=${value}`);
 }
+
+
+function constantLookup(key: string) {
+    const sql = "SELECT value FROM records WHERE id = ?";
+    const row = db.prepare(sql).get(key);
+    // ok: ssrf-url
+    axios.get(row.value);
+    // ruleid: ssrf-url
+    axios.get(key);
+}

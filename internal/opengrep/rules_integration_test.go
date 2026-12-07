@@ -224,6 +224,70 @@ func TestOpengrepIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("interfile SELECT lookup", func(t *testing.T) {
+		repo := t.TempDir()
+		const state = `import sqlite3
+
+db = sqlite3.connect(":memory:")
+LOOKUP = "SELECT path FROM sessions WHERE id = ?"
+
+def get_session(session_id):
+    return db.execute(LOOKUP, (session_id,)).fetchone()
+
+def get_dynamic_session(session_id):
+    return db.execute("SELECT path FROM sessions WHERE id = " + session_id).fetchone()
+`
+		const server = `from pathlib import Path
+from state import get_session, get_dynamic_session
+
+def remove_saved_path(session_id):
+    row = get_session(session_id)
+    Path(row["path"]).unlink()
+    Path(session_id).unlink()
+
+def remove_dynamic_path(session_id):
+    row = get_dynamic_session(session_id)
+    Path(row["path"]).unlink()
+`
+		for name, source := range map[string]string{"state.py": state, "server.py": server} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := analyzer(t)
+		a.Interfile = true
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("interfile scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		var deletions, sqlQueries []int
+		for _, match := range res.Matches {
+			if match.RuleID == "fs-delete-taint" && match.Span.Path == "server.py" {
+				deletions = append(deletions, match.Span.StartLine)
+			}
+			if match.RuleID == "sql-query" && match.Span.Path == "state.py" {
+				sqlQueries = append(sqlQueries, match.Span.StartLine)
+			}
+		}
+		// Interfile analysis can report multiple sources for one sink. Assert which
+		// lines report findings so the lookup-only line must remain absent.
+		if got := slices.Compact(deletions); !slices.Equal(got, []int{7, 11}) {
+			t.Errorf("deletion findings at %v, want [7 11]", got)
+		}
+		if got := slices.Compact(sqlQueries); !slices.Equal(got, []int{10}) {
+			t.Errorf("SQL findings at %v, want [10]", got)
+		}
+	})
+
 	t.Run("symlinked RunDir", func(t *testing.T) {
 		realDir := t.TempDir()
 		linkDir := filepath.Join(t.TempDir(), "run-link")

@@ -98,3 +98,28 @@ function numericCommand(id: string) {
     // ok: cmd-exec
     run(`echo ${parseInt(id, 10)} ${Number(id)}`);
 }
+
+
+function constantLookup(key: string) {
+    const sql = "SELECT value FROM records WHERE id = ?";
+    const row = db.prepare(sql).get(key);
+    // ok: cmd-exec
+    run(row.value);
+    // ruleid: cmd-exec
+    run(key);
+}
+
+
+function constantQuery(key: string) {
+    const result = db.query("SELECT value FROM records WHERE id = $1", [key]);
+    // ok: cmd-eval
+    vm.runInNewContext(result.rows[0].value);
+    // ruleid: cmd-eval
+    vm.runInNewContext(key);
+}
+
+function dynamicLookup(key: string, table: string) {
+    const row = db.get("SELECT value FROM " + table + " WHERE id = ?", key);
+    // ruleid: cmd-exec
+    run(row.value);
+}

@@ -123,3 +123,31 @@ function namedBraceFreeWrite(name: string, other: string) {
     // ruleid: fs-write-taint
     fs.writeFileSync(resolved, "");
 }
+
+
+function constantLookup(key: string) {
+    const sql = "SELECT value FROM records WHERE id = ?";
+    const row = db.prepare(sql).get(key);
+    // ok: fs-write-taint
+    fs.writeFileSync(row.value, "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(key, "");
+}
+
+
+function strictFilenames(name: string) {
+    // ok: fs-write-taint
+    fs.writeFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, ""), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(name.replace(/[^\w-]+/g, "-"), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-"), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(name.replace(/[^A-Za-z0-9-]+/, "-"), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(name.replace(/[^A-Za-z0-9\/-]+/g, "-"), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(name.replace(/[^A-Za-z0-9-]+/g, "/"), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(name.replace(/[^A-Za-z0-9-]+/g, "$&"), "");
+}

@@ -69,3 +69,18 @@ function cjsVariants(args, callback) {
     // ok: fs-read
     letFS.openSync(args.path, callback);
 }
+
+function safeFilename(name) {
+    // ok: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, ""));
+    // ruleid: fs-read
+    fs.readFileSync(name.replace(/[^A-Za-z0-9.-]+/g, "-").replace(/^[-]+|[-]+$/g, ""));
+}
+
+function lookupFilename(key) {
+    const row = db.all("SELECT path FROM records WHERE id = ?", [key])[0];
+    // ok: fs-read
+    fs.readFileSync(row.path);
+    // ruleid: fs-read
+    fs.readFileSync(key);
+}

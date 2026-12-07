@@ -104,6 +104,21 @@ rules:
               - pattern: urllib.request.urlretrieve(..., url=$INPUT, ...)
           - focus-metavariable: $INPUT
     pattern-sanitizers:
+      # A bound lookup key does not taint the returned DB row.
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
       # A literal authority is complete only after a path, query or fragment delimiter.
       - patterns:
           - pattern: $BASE + $TAIL

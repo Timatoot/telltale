@@ -161,19 +161,19 @@ flowchart TD
   - `[MODIFY]` `internal/opengrep/rules/typescript/ssrf_taint.yaml` (+ rule test `.ts`)
   - `[MODIFY]` `internal/opengrep/rules_integration_test.go`
 - **Tasks:**
-  1. [ ] **Python `Path.is_relative_to(...)` & `os.path.commonpath(...)` confinement** (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`):
+  1. [x] **Python `Path.is_relative_to(...)` & `os.path.commonpath(...)` confinement** (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`):
      - Support `$PATH = $CANDIDATE.resolve()` and `os.path.realpath($CANDIDATE)` checked against `$ROOT` or `$ROOT.resolve()` (including non-literal / imported constants like `REPORTS_DIR.resolve()`).
      - Support intervening statements (`...`) and nested `try:` / `with` / `if` blocks after early-exit guards (`if not $PATH.is_relative_to(...): return/raise`) via `pattern-inside`.
      - Preserve security exclusions: reject when `$ROOT` is a function parameter, literal `"/"` / `Path("/")`, `$PATH` is not `.resolve()`d before the check, `$PATH` is reassigned after the check, or sink is in an `else:` branch.
-  2. [ ] **Python parameterized `SELECT` DB-lookup sanitizer** (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`, `cmd_taint.yaml`, `ssrf_taint.yaml` — explicitly **not** `sql_taint.yaml`):
+  2. [x] **Python parameterized `SELECT` DB-lookup sanitizer** (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`, `cmd_taint.yaml`, `ssrf_taint.yaml` — explicitly **not** `sql_taint.yaml`):
      - Add `exact: true` sanitizer focusing only `$PARAMS` in `$DB.execute($SQL, $PARAMS, ...)` (plus `.fetch`/`.fetchone`/`.fetchall`/`.fetchrow`) when `$SQL` matches `(?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b` with `constant-propagation: true`.
-  3. [ ] **Python strict filename-allowlist sanitizer** (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`):
+  3. [x] **Python strict filename-allowlist sanitizer** (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`):
      - Recognize `re.sub($PAT, $REPL, $VAL, ...)` (and `re.compile($PAT).sub(...)`) for dot-free negated char classes permitting only `[A-Za-z0-9_\w-]` with safe literal `$REPL` (no `/`, `\`, `.`).
      - Recognize `re.sub($PAT, $REPL, $VAL, ...).strip($STRIP)` (and `.lstrip(...).rstrip(...)`) for dot-allowing negated char classes permitting only `[A-Za-z0-9._\w-]` with safe `$REPL` and literal `$STRIP` containing `.` (matches `re.sub(r"[^A-Za-z0-9.-]+", "-", host).strip("-.")`).
-  4. [ ] **TypeScript/JS parity sanitizers**:
+  4. [x] **TypeScript/JS parity sanitizers**:
      - Parameterized `SELECT` lookup sanitizer (all 5 non-SQL TS/JS taint rules) focusing `$PARAMS` in `$DB.prepare($SQL).get($PARAMS, ...)` / `.all(...)` and `$DB.get`/`all`/`query`/`execute` when `$SQL` is a constant `SELECT` literal.
      - Filename-allowlist `.replace(...)` sanitizer (`fs_read.yaml`, `fs_write_taint.yaml`, `fs_delete_taint.yaml`): global `/g` dot-free allowlist and dot-allowing allowlist chained with edge dot strip (`/^[.-]+|[.-]+$/g`).
-  5. [ ] **[V4-RISK-03 & V4-RISK-04 Test]** Add positive (must still fire) and negative (must be sanitized) test cases to embedded Opengrep rule test files and `rules_integration_test.go`, including:
+  5. [x] **[V4-RISK-03 & V4-RISK-04 Test]** Add positive (must still fire) and negative (must be sanitized) test cases to embedded Opengrep rule test files and `rules_integration_test.go`, including:
      - Two-file `--enable-interfile` regression test mirroring `sitewalk`'s `state.py` (`get_session` parameterized `SELECT`) → `server.py` (`Path(row["path"]).unlink()`), verifying `session_id` DB lookup does not fire while direct `Path(session_id).unlink()` still fires.
      - `is_relative_to(REPORTS_DIR.resolve())` with intervening statements and `try:`/`with` blocks (safe) vs. tainted `$ROOT` param, `"/"`, missing `.resolve()`, reassigned path, and `else:` branch (vulnerable).
      - `re.sub(r"[^A-Za-z0-9.-]+", "-", host).strip("-.")` and JS `.replace(...)` allowlists (safe) vs. missing `.strip(".")`, blocklist `r"\.\."`, missing `/g`, and `/`-allowing char class/replacement (vulnerable).

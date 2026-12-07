@@ -183,6 +183,22 @@ rules:
           where:
             - focus: $INPUT
       sanitizers:
+        # A bound lookup key does not taint the returned DB row.
+        - any:
+            - pattern: $DB.prepare($SQL).get($PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all($PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true
         - pattern: Number(...)
           exact: true
         - pattern: parseInt(..., 10)
@@ -421,3 +437,20 @@ rules:
                       regex: ^Script$
           where:
             - focus: $INPUT
+      sanitizers:
+        # A bound lookup key does not taint the returned DB row.
+        - any:
+            - pattern: $DB.prepare($SQL).get($PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all($PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true

@@ -169,3 +169,13 @@ def rebound_constant_base(value, host):
     base = host
     # ruleid: ssrf-url
     requests.get(f"{base}/search?q={value}")
+
+
+
+def constant_lookup(key):
+    query = "SELECT value FROM records WHERE id = ?"
+    row = db.execute(query, (key,)).fetchone()
+    # ok: ssrf-url
+    requests.get(row["value"])
+    # ruleid: ssrf-url
+    requests.get(key)
