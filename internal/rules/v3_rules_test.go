@@ -3,6 +3,7 @@ package rules
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -129,6 +130,120 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScalarNonStringTypes(t *testing.T) {
+	for _, tc := range []struct {
+		types []string
+		want  bool
+	}{
+		{[]string{
+			"int", "float", "bool", "builtins.int", "builtins.float", "builtins.bool",
+			"number", "integer", "boolean", "bigint",
+			"Optional[int]", "typing.Optional[float]", "typing_extensions.Optional[bool]",
+			"int | None", "int | float | None", "number | undefined", "boolean | null",
+			"Union[int, NoneType]", "typing.Union[int, float]", "typing_extensions.Union[bool, Optional[float]]",
+			"Annotated[int, Field(description='a, ] | b')]",
+			"Optional[typing.Annotated[Union[int, float], Field(values=[1, 2])]]",
+			"\tint |\n float ", strings.Repeat("Optional[", 8) + "int" + strings.Repeat("]", 8),
+		}, true},
+		{[]string{
+			"", "str", "string", "Any", "unknown", "object", "CrawlID", "Literal[1]",
+			"list[int]", "dict[str, int]", "int | str", "Union[int, str]", "number | string",
+			"Optional[Union[float, str]]", "Annotated[str, Field()]", "None", "null | undefined",
+			"Optional[None]", "typing.typing_extensions.Optional[int]", "builtins.number",
+			"int |", "| int", "number || undefined", "Union[int,, bool]", "Optional[int, str]",
+			"Optional[int", "Optional[int]]", "Annotated[int]", "Annotated[int,]", "Annotated[int, Field(])]",
+			strings.Repeat("Optional[", 9) + "int" + strings.Repeat("]", 9),
+			strings.Repeat(" ", maxScalarTypeBytes) + "int",
+		}, false},
+	} {
+		for _, typ := range tc.types {
+			if got := isScalarNonStringType(typ); got != tc.want {
+				t.Errorf("isScalarNonStringType(%.100q) = %t, want %t", typ, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestScalarParameterTaintFiltering(t *testing.T) {
+	loc := model.Location{Path: "app.py", StartLine: 1, EndLine: 20}
+	const toolID = "py:app.py:lookup"
+	arg := model.Parameter{Name: "value"}
+	tool := model.ToolFact{
+		ToolID: toolID, Name: "lookup", SourceLocation: &loc,
+		Annotations: model.Annotations{ReadOnlyHint: new(true)},
+	}
+	var hits []opengrep.SinkMatch
+	for i, sink := range []string{"fs-read", "fs-write-taint", "fs-delete-taint", "cmd-exec", "cmd-eval", "sql-query", "ssrf-url", "fs-write"} {
+		call := model.Location{Path: loc.Path, StartLine: i + 2, EndLine: i + 2}
+		hits = append(hits, opengrep.SinkMatch{
+			ToolID: toolID, HandlerSpan: loc, RuleID: sink, NormalizedCallee: "sink",
+			Span: call, CallSpan: call, TaintedParameter: arg.Name,
+		})
+	}
+	for _, tc := range []struct {
+		typ       string
+		uncertain bool
+		suppress  bool
+	}{
+		{typ: "int", suppress: true},
+		{typ: "float", suppress: true},
+		{typ: "bool", suppress: true},
+		{typ: "Optional[int]", suppress: true},
+		{typ: "int | None", suppress: true},
+		{typ: "Annotated[int, Field(...)]", suppress: true},
+		{typ: "integer", suppress: true},
+		{typ: "number", suppress: true},
+		{typ: "boolean", suppress: true},
+		{typ: "bigint", suppress: true},
+		{typ: "number", uncertain: true},
+		{typ: "str"}, {typ: ""}, {typ: "Any"}, {typ: "int | str"},
+		{typ: "Union[int, str]"}, {typ: "number | string"}, {typ: "CrawlID"},
+	} {
+		arg.DeclaredType, arg.TypeUncertain = tc.typ, tc.uncertain
+		tool.Parameters = []model.Parameter{arg}
+		got := Evaluate([]model.ToolFact{tool}, hits, true)
+		wantFindings := []string{readOnly, ssrf}
+		wantHypotheses := []string{readOnly}
+		if !tc.suppress {
+			wantFindings = append(wantFindings, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, sqlInjection)
+			wantHypotheses = append(wantHypotheses, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval)
+		}
+		var findings, hypotheses []string
+		for _, f := range got.Findings {
+			findings = append(findings, f.ID)
+		}
+		for _, h := range got.Hypotheses {
+			hypotheses = append(hypotheses, h.RuleID)
+		}
+		slices.Sort(findings)
+		slices.Sort(hypotheses)
+		slices.Sort(wantFindings)
+		slices.Sort(wantHypotheses)
+		if !slices.Equal(findings, wantFindings) || !slices.Equal(hypotheses, wantHypotheses) || len(got.Inventory[0].InferredSinks) != len(hits) {
+			t.Errorf("type %q (uncertain=%t): findings %v, hypotheses %v, sinks %v", tc.typ, tc.uncertain, findings, hypotheses, got.Inventory[0].InferredSinks)
+		}
+	}
+}
+
+func TestScalarFilteringPreservesOtherParametersAndOrdinals(t *testing.T) {
+	handler := model.Location{Path: "app.py", StartLine: 1, EndLine: 8}
+	tool := model.ToolFact{ToolID: "py:app.py:lookup", Name: "lookup", SourceLocation: &handler}
+	hits := []opengrep.SinkMatch{
+		{ToolID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-read", NormalizedCallee: "open", TaintedParameter: "id"},
+		{ToolID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-read", NormalizedCallee: "open", TaintedParameter: "path"},
+	}
+	for i := range hits {
+		hits[i].Span = model.Location{Path: handler.Path, StartLine: i + 2, EndLine: i + 2}
+		hits[i].CallSpan = hits[i].Span
+	}
+	tool.Parameters = []model.Parameter{{Name: "id", DeclaredType: "int"}, {Name: "path", DeclaredType: "str"}}
+	want := model.TaintSinkFingerprint(traversal, handler.Path, tool.Name, "path", "open", 2)
+	got := Evaluate([]model.ToolFact{tool}, hits, true)
+	if len(got.Findings) != 1 || len(got.Hypotheses) != 1 || got.Findings[0].Fingerprint != want || got.Hypotheses[0].Fingerprint != want {
+		t.Fatalf("findings %+v, hypotheses %+v", got.Findings, got.Hypotheses)
 	}
 }
 

@@ -122,7 +122,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		if name == nil && f.keyword(args, "name") == nil {
 			name = new(f.text(fn.ChildByFieldName("name")))
 		}
-		return f.recordResource(dec, fn, name, f.metadataLiteral(uri, env), symbol{}, nil, loop)
+		return f.recordResource(dec, f.function(fn, env), name, f.metadataLiteral(uri, env), symbol{}, nil, loop)
 	}
 	if receiver.low == nil {
 		return true

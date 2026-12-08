@@ -16,6 +16,16 @@ type zodCall struct {
 	receiver    *sitter.Node
 	trail       constTrail
 	description *sitter.Node
+	transformed bool
+}
+
+func isZodCoercedScalar(method string) bool {
+	switch method {
+	case "number", "boolean", "bigint":
+		return true
+	default:
+		return false
+	}
 }
 
 func (f *sourceFile) zodCall(n *sitter.Node, trail constTrail) zodCall {
@@ -48,7 +58,9 @@ func (f *sourceFile) zodCall(n *sitter.Node, trail constTrail) zodCall {
 					call.description = n
 				}
 			}
-		case "optional", "nullable", "nullish", "default", "catch", "readonly", "brand", "refine", "superRefine", "transform",
+		case "transform":
+			call.transformed = true
+		case "optional", "nullable", "nullish", "default", "catch", "readonly", "brand", "refine", "superRefine",
 			"min", "max", "length", "regex", "trim", "toLowerCase", "toUpperCase", "nonempty",
 			"email", "url", "uuid", "cuid", "cuid2", "ulid", "emoji", "ip", "cidr", "datetime", "date", "time", "duration", "base64",
 			"startsWith", "endsWith", "includes",
@@ -154,6 +166,7 @@ func (f *sourceFile) schemaFields(tool *model.ToolFact, obj fields, zodObject bo
 				continue
 			}
 			p.DeclaredType, desc = call.typ, call.description
+			p.TypeUncertain = call.transformed
 		}
 		f.remaining -= 48 + len(name)
 		p.Description, p.DescriptionResolved = f.description(tool, "param:"+name+".description", desc, opaque)

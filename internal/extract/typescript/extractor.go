@@ -346,6 +346,7 @@ const (
 	constructor
 	server
 	zod
+	zodCoerce
 	lowModule
 	fastModule
 	schemaModule
@@ -570,10 +571,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		if kind(fn) == "member_expression" {
 			obj := fn.ChildByFieldName("object")
-			if f.reference(obj, env).role == zod {
+			receiver := f.reference(obj, env).role
+			method := f.text(fn.ChildByFieldName("property"))
+			if receiver == zod || (receiver == zodCoerce && isZodCoercedScalar(method)) {
 				f.zodCalls[n.Id()] = true
 			}
-			switch f.text(fn.ChildByFieldName("property")) {
+			switch method {
 			case "assign":
 				if kind(obj) == "identifier" && f.text(obj) == "Object" {
 					if _, shadowed := env.lookup("Object"); !shadowed {
@@ -697,6 +700,8 @@ func member(module binding, name string) binding {
 		return binding{role: callSchema}
 	case module.role == zod && name == "z":
 		return binding{role: zod}
+	case module.role == zod && name == "coerce":
+		return binding{role: zodCoerce}
 	default:
 		field := module.importMember(name)
 		if module.graphOwner != 0 && module.graphSlot.Field == "" {

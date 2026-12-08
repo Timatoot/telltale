@@ -239,6 +239,8 @@ type ToolFact struct {
 	InferredSinks         []Sink      `json:"inferred_sinks"`
 }
 type Parameter struct {
+	// DeclaredType is still available for reporting if validation can change the type.
+	TypeUncertain       bool    `json:"-"`
 	Name                string  `json:"name"`
 	DeclaredType        string  `json:"declared_type"`
 	Description         *string `json:"description"`
@@ -246,12 +248,13 @@ type Parameter struct {
 }
 
 type ResourceFact struct {
-	ResourceID     string    `json:"resource_id"`
-	Name           string    `json:"name"`
-	URITemplate    string    `json:"uri_template"`
-	SourceLocation *Location `json:"source_location"`
-	Parameters     []string  `json:"parameters"`
-	InferredSinks  []Sink    `json:"inferred_sinks"`
+	ParameterTypes map[string]string `json:"-"`
+	ResourceID     string            `json:"resource_id"`
+	Name           string            `json:"name"`
+	URITemplate    string            `json:"uri_template"`
+	SourceLocation *Location         `json:"source_location"`
+	Parameters     []string          `json:"parameters"`
+	InferredSinks  []Sink            `json:"inferred_sinks"`
 }
 
 type TransportFact struct {

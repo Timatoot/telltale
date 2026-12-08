@@ -12,6 +12,8 @@ import (
 	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/internal/rules"
 )
 
 const setup = "import { McpServer as MCP } from '@modelcontextprotocol/sdk/server/mcp.js';\nimport { z } from 'zod';\nconst s = new MCP({});\n"
@@ -142,6 +144,48 @@ s.tool("collision",{readOnlyHint:z.boolean()},()=>true);
 	collision := r.Tools[2]
 	if collision.Annotations.ReadOnlyHint != nil || len(collision.Parameters) != 1 || collision.Parameters[0].Name != "readOnlyHint" {
 		t.Fatalf("%+v", collision)
+	}
+}
+
+func TestScalarSchemaParameterTaintFiltering(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema, typ string
+		findings          int
+	}{
+		{name: "number", schema: "{value:z.number()}", typ: "number"},
+		{name: "wrapped", schema: "{value:z.number().int().optional().nullable().default(1)}", typ: "number"},
+		{name: "boolean", schema: "{value:z.boolean()}", typ: "boolean"},
+		{name: "bigint", schema: "{value:z.bigint()}", typ: "bigint"},
+		{name: "coerced number", schema: "{value:z.coerce.number().optional()}", typ: "number"},
+		{name: "coerced boolean", schema: "{value:z.coerce.boolean()}", typ: "boolean"},
+		{name: "coerced bigint", schema: "{value:z.coerce.bigint()}", typ: "bigint"},
+		{name: "JSON Schema", schema: "{type:'object',properties:{value:{type:'integer'}}}", typ: "integer"},
+		{name: "string", schema: "{value:z.string()}", typ: "string", findings: 3},
+		{name: "transform", schema: "{value:z.number().transform(n => String(n))}", typ: "number", findings: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := extractSource(t, "app.ts", setup+"s.registerTool('lookup',{inputSchema:"+tc.schema+"},()=>1);")
+			clean(t, r)
+			if len(r.Tools) != 1 || r.Tools[0].ParametersIncomplete || len(r.Tools[0].Parameters) != 1 {
+				t.Fatalf("extraction %+v", r)
+			}
+			tool := r.Tools[0]
+			param := tool.Parameters[0]
+			if param.Name != "value" || param.DeclaredType != tc.typ {
+				t.Fatalf("parameter %+v, want value of type %s", param, tc.typ)
+			}
+			var hits []opengrep.SinkMatch
+			for _, sink := range []string{"fs-read", "cmd-exec", "sql-query"} {
+				hits = append(hits, opengrep.SinkMatch{
+					RuleID: sink, ToolID: tool.ToolID, TaintedParameter: param.Name,
+					Span: *tool.SourceLocation, CallSpan: *tool.SourceLocation, HandlerSpan: *tool.SourceLocation,
+				})
+			}
+			got := rules.Evaluate(r.Tools, hits, true)
+			if len(got.Findings) != tc.findings || len(got.Hypotheses) != min(tc.findings, 2) || len(got.Inventory[0].InferredSinks) != len(hits) {
+				t.Fatalf("findings %+v, hypotheses %+v, sinks %+v", got.Findings, got.Hypotheses, got.Inventory[0].InferredSinks)
+			}
+		})
 	}
 }
 

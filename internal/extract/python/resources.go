@@ -2,6 +2,7 @@ package python
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -23,7 +24,7 @@ type resourceRegistration struct {
 	listed   *resourceDispatch
 }
 
-func (f *sourceFile) recordResource(site, fn *sitter.Node, name, uri *string, imported symbol, listed *resourceDispatch, loop bool) bool {
+func (f *sourceFile) recordResource(site *sitter.Node, fn *functionDef, name, uri *string, imported symbol, listed *resourceDispatch, loop bool) bool {
 	if !f.allowRegistration() {
 		return false
 	}
@@ -35,13 +36,35 @@ func (f *sourceFile) recordResource(site, fn *sitter.Node, name, uri *string, im
 		f.registrationGap(site, "unresolved_resource")
 	}
 	if fn != nil {
-		loc = f.location(fn)
+		loc = f.location(fn.node)
 	}
 	r := f.resourceIDs.New(model.LangPython, f.path, name, uri, loc, listed != nil)
 	if !f.allowExpansion(len(r.ResourceID) + len(r.Parameters)*32) {
 		return false
 	}
+	if fn != nil && !f.setResourceParameterTypes(&r, fn.params) {
+		return false
+	}
 	f.resources = append(f.resources, resourceRegistration{r, imported, listed})
+	return true
+}
+
+func (f *moduleSummary) setResourceParameterTypes(r *model.ResourceFact, params []model.Parameter) bool {
+	for _, param := range params {
+		if param.DeclaredType == "" || param.TypeUncertain {
+			continue
+		}
+		if _, found := slices.BinarySearch(r.Parameters, param.Name); !found {
+			continue
+		}
+		if !f.allowExpansion(32 + len(param.Name) + len(param.DeclaredType)) {
+			return false
+		}
+		if r.ParameterTypes == nil {
+			r.ParameterTypes = make(map[string]string)
+		}
+		r.ParameterTypes[param.Name] = param.DeclaredType
+	}
 	return true
 }
 
@@ -108,17 +131,13 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 		}
 	}
 	fn, imported := f.handler(ref, env)
-	var node *sitter.Node
-	if fn != nil {
-		node = fn.node
-		if name == nil && f.keyword(args, "name") == nil {
-			name = new(f.text(node.ChildByFieldName("name")))
-		}
+	if fn != nil && name == nil && f.keyword(args, "name") == nil {
+		name = new(f.text(fn.node.ChildByFieldName("name")))
 	}
 	if uri != nil && fn == nil && imported.name == "" && (!descriptor || ref != nil) {
 		f.registrationGap(call, "unresolved_resource")
 	}
-	return f.recordResource(call, node, name, uri, imported, nil, loop)
+	return f.recordResource(call, fn, name, uri, imported, nil, loop)
 }
 
 func (f *sourceFile) resourceURI(n *sitter.Node, env *scope) *string {
@@ -243,6 +262,9 @@ func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*m
 		case reg.imported.name != "":
 			if fn := resolveHandler(modules, reg.imported); fn != nil {
 				handler = fn.location
+				if !f.setResourceParameterTypes(&r, fn.params) {
+					return false
+				}
 			}
 		case reg.listed != nil && r.URITemplate != "":
 			if reg.listed.readers == 1 {

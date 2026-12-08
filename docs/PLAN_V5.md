@@ -148,25 +148,27 @@ flowchart TD
   - `[MODIFY]` `internal/rules/engine.go`
   - `[MODIFY]` `internal/rules/v3_rules_test.go`
   - `[MODIFY]` `internal/model/report.go`
+  - `[MODIFY]` `internal/extract/python/patterns.go`
   - `[MODIFY]` `internal/extract/python/resources.go`
   - `[MODIFY]` `internal/extract/python/resources_test.go`
+  - `[MODIFY]` `internal/extract/typescript/extractor.go`
   - `[MODIFY]` `internal/extract/typescript/schema.go`
   - `[MODIFY]` `internal/extract/typescript/extractor_test.go`
 - **Tasks:**
-  1. [ ] **Implement strict fail-safe scalar type classifier (`internal/rules/scalar.go`):**
+  1. [x] **Implement strict fail-safe scalar type classifier (`internal/rules/scalar.go`):**
      - Implement `isScalarNonStringType(declaredType string) bool` with bounded recursion depth (≤ 8):
        - Base scalar types: Python `int`, `float`, `bool` (plus `builtins.`-prefixed forms); TS/JS/Zod/JSON-Schema `number`, `integer`, `boolean`, `bigint`.
        - Bounded nullable/wrapper forms: `Optional[T]`, `typing.Optional[T]`, `typing_extensions.Optional[T]`, `Union[T1, T2, ...]`, `typing.Union[...]`, `typing_extensions.Union[...]`, and `|`-separated unions (`int | None`, `number | undefined`, `int | float | None`) return `true` **only** if at least one member is a base scalar type and **every** member is either a base scalar type or a null/none marker (`None`, `NoneType`, `null`, `undefined`).
        - Return `false` on empty string, `str`, `string`, `Any`, `unknown`, `object`, mixed unions (`int | str`, `Union[int, str]`, `number | string`), `Literal[...]`, container types (`list[int]`, `dict[str, int]`), or any unrecognized/custom type.
-  2. [ ] **Ensure complete parameter type metadata for tools and resources:**
+  2. [x] **Ensure complete parameter type metadata for tools and resources:**
      - In `internal/extract/typescript/schema.go`: recognize `z.coerce.number()`, `z.coerce.boolean()`, `z.coerce.bigint()` (in addition to `z.number()`, `z.boolean()`, `z.bigint()`, and their `.optional()`/`.nullable()`/`.int()`/`.default()` chains) so `DeclaredType` is populated as `"number"` / `"boolean"` / `"bigint"`.
      - In `internal/model/report.go`: add non-serialized `ParameterTypes map[string]string` (`json:"-"`) to `ResourceFact` (preserving Schema `1.2` JSON byte-for-byte).
      - In `internal/extract/python/resources.go`: populate `ResourceFact.ParameterTypes` from typed resource handler parameters (e.g., `@mcp.resource("crawl://{crawl_id}") def read_crawl(crawl_id: int)`).
-  3. [ ] **Filter scalar non-string parameters in `internal/rules/engine.go` (`evalTaint`):**
+  3. [x] **Filter scalar non-string parameters in `internal/rules/engine.go` (`evalTaint`):**
      - Pass the surface's parameter type lookup into `evalSinks` / `evalTaint` (from `tool.Parameters` for tools and `res.ParameterTypes` for resources).
      - When `ruleID` is one of `FS-PATH-TRAVERSAL`, `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, `CMD-INJECTION`, `CMD-CODE-EVAL`, or `SQL-INJECTION`, and `isScalarNonStringType(paramType(m.TaintedParameter))` is `true`: skip emitting the finding and verification hypothesis (keep `inferred_sinks` and `CONTRACT-*` evaluation unchanged).
      - Do **not** suppress `SSRF-UNRESTRICTED-URL` on scalar parameters.
-  4. [ ] **[V5-RISK-03 Test]** Add unit tests covering:
+  4. [x] **[V5-RISK-03 Test]** Add unit tests covering:
      - Python `int`, `float`, `bool`, `Optional[int]`, `int | None`, `Annotated[int, Field(...)]`, and JSON-Schema `"integer"`/`"number"`/`"boolean"` suppressing `FS-*`, `CMD-*`, `SQL-*` findings while still emitting `SSRF-UNRESTRICTED-URL`.
      - TypeScript Zod `z.number()`, `z.number().int().optional()`, `z.boolean()`, `z.coerce.number()`, `z.bigint()`, and JSON Schema `"integer"` suppressing `FS-*`, `CMD-*`, `SQL-*`.
      - Python typed resource parameter `crawl_id: int` suppressing `FS-PATH-TRAVERSAL` while `path: str` or untyped `path` still fires.

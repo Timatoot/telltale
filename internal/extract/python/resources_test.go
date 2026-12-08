@@ -1,6 +1,9 @@
 package python
 
 import (
+	"bytes"
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/internal/rules"
 )
 
 func TestResources(t *testing.T) {
@@ -39,6 +43,80 @@ other.resource("nope")(read)
 	if r.Resources[0].SourceLocation.StartLine != 6 || r.Resources[0].Name != "read" || r.Resources[1].Name != "rows" ||
 		r.Resources[1].SourceLocation.Path != "helpers.py" || r.Resources[2].SourceLocation.Path != "helpers.py" {
 		t.Fatalf("%+v", r.Resources)
+	}
+}
+
+func TestResourceScalarParameterTaintFiltering(t *testing.T) {
+	files := map[string]string{
+		"app.py": server + `from helpers import typed
+@app.resource("crawl://{crawl_id}")
+def crawl(crawl_id: int):
+    return open(crawl_id)
+@app.resource("typed://{path}")
+def typed_path(path: str):
+    return open(path)
+@app.resource("untyped://{path}")
+def untyped_path(path):
+    return open(path)
+app.add_resource(fn=typed, uri="imported://{crawl_id}")
+`,
+		"helpers.py": `from typing import Annotated as A, Optional
+def typed(crawl_id: A[Optional[int], "crawl identifier"], unrelated: str = ""):
+    return open(crawl_id)
+`,
+	}
+	snap, _ := snapshot(t, files)
+	var hits []opengrep.SinkMatch
+	for path, src := range files {
+		for i, line := range strings.Split(src, "\n") {
+			if before, arg, found := strings.Cut(line, "open("); found {
+				arg = strings.TrimSuffix(arg, ")")
+				start := len(before) + len("open(") + 1
+				hits = append(hits, opengrep.SinkMatch{RuleID: "fs-read", TaintedParameter: arg, Span: model.Location{
+					Path: path, StartLine: i + 1, EndLine: i + 1, StartColumn: start, EndColumn: start + len(arg),
+				}})
+			}
+		}
+	}
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || len(r.Matches) != 4 || len(r.Resources) != 4 {
+		t.Fatalf("extraction %+v, error %v", r, err)
+	}
+	wantTypes := []map[string]string{{"crawl_id": "int"}, {"path": "str"}, nil, {"crawl_id": "Optional[int]"}}
+	for i, resource := range r.Resources {
+		if !maps.Equal(resource.ParameterTypes, wantTypes[i]) {
+			t.Fatalf("%s: parameter types %v, want %v", resource.ResourceID, resource.ParameterTypes, wantTypes[i])
+		}
+		withTypes, err := json.Marshal(resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resource.ParameterTypes = nil
+		withoutTypes, err := json.Marshal(resource)
+		if err != nil || !bytes.Equal(withTypes, withoutTypes) {
+			t.Fatalf("resource serialization changed with type metadata: %s and %s, error %v", withTypes, withoutTypes, err)
+		}
+	}
+	got := rules.EvaluateSurfaces(nil, r.Resources, r.Matches, true)
+	if len(got.Findings) != 2 || len(got.Hypotheses) != 2 {
+		t.Fatalf("findings %+v, hypotheses %+v", got.Findings, got.Hypotheses)
+	}
+	wantSurfaces := []string{"res:py:app.py:typed://{path}", "res:py:app.py:untyped://{path}"}
+	var surfaces []string
+	for _, f := range got.Findings {
+		if f.ID != "FS-PATH-TRAVERSAL" {
+			t.Fatalf("unexpected finding %+v", f)
+		}
+		surfaces = append(surfaces, f.SurfaceID)
+	}
+	slices.Sort(surfaces)
+	if !slices.Equal(surfaces, wantSurfaces) {
+		t.Fatalf("findings on %v, want %v", surfaces, wantSurfaces)
+	}
+	for _, resource := range got.Resources {
+		if len(resource.InferredSinks) != 1 {
+			t.Fatalf("lost sink evidence on %s: %v", resource.ResourceID, resource.InferredSinks)
+		}
 	}
 }
 

@@ -119,7 +119,16 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		t.InferredSinks = nil
 		if t.SourceLocation != nil {
 			r.Findings = append(r.Findings, staticPoison(*t)...)
-			t.InferredSinks = r.evalSinks(t.ToolID, t.Name, t, byHandler[handler{t.ToolID, *t.SourceLocation}], verify)
+			hits := byHandler[handler{t.ToolID, *t.SourceLocation}]
+			if len(hits) > 0 {
+				paramTypes := make(map[string]string, len(t.Parameters))
+				for _, param := range t.Parameters {
+					if !param.TypeUncertain {
+						paramTypes[param.Name] = param.DeclaredType
+					}
+				}
+				t.InferredSinks = r.evalSinks(t.ToolID, t.Name, t, paramTypes, hits, verify)
+			}
 		}
 	}
 	for i := range r.Resources {
@@ -127,7 +136,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		res.Parameters = slices.Clone(res.Parameters)
 		res.InferredSinks = nil
 		if res.SourceLocation != nil {
-			res.InferredSinks = r.evalSinks(res.ResourceID, res.ResourceID, nil, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
+			res.InferredSinks = r.evalSinks(res.ResourceID, res.ResourceID, nil, res.ParameterTypes, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
 		}
 	}
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
@@ -140,7 +149,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 
 // Structural rules share the legacy contract ordinal. Each taint rule counts
 // distinct calls independently, within the file used in its fingerprint.
-func (r *Result) evalSinks(id, name string, tool *model.ToolFact, hits []opengrep.SinkMatch, verify bool) []model.Sink {
+func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map[string]string, hits []opengrep.SinkMatch, verify bool) []model.Sink {
 	type group struct {
 		path, callee, taintID string
 		propagated            bool
@@ -173,7 +182,7 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, hits []opengre
 		}
 		first := len(r.Findings)
 		if taintID != "" {
-			r.evalTaint(taintID, id, name, tool, m, ordinal, verify)
+			r.evalTaint(taintID, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify)
 		} else if tool != nil {
 			r.evalContract(*tool, sink, ordinal, verify)
 		}
@@ -205,10 +214,16 @@ var taintFindingIDs = map[string]string{
 	"cmd-exec": cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "sql-query": sqlInjection,
 }
 
-func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, m opengrep.SinkMatch, ordinal int, verify bool) {
+func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool) {
 	// An unresolved parameter is still an inferred sink in the inventory.
 	if m.TaintedParameter == "" {
 		return
+	}
+	switch ruleID {
+	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, sqlInjection:
+		if isScalarNonStringType(paramType) {
+			return
+		}
 	}
 	fp := model.TaintSinkFingerprint(ruleID, m.Span.Path, name, m.TaintedParameter, m.NormalizedCallee, ordinal)
 	declared := "Resource parameter"
