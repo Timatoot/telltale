@@ -191,12 +191,12 @@ flowchart TD
   - `[MODIFY]` `internal/extract/python/patterns_test.go`
   - `[MODIFY]` `internal/extract/python/extractor_test.go`
 - **Tasks:**
-  1. [ ] **Extract and export pure-Go `toolDescriptor` summaries for `mcp.types.Tool(...)` assignments (`extractor.go`, `imports.go`, `patterns.go`):**
+  1. [x] **Extract and export pure-Go `toolDescriptor` summaries for `mcp.types.Tool(...)` assignments (`extractor.go`, `imports.go`, `patterns.go`):**
      - Define a pure-Go `toolDescriptor` struct (no Tree-sitter nodes) capturing: `name *string`, `declaredDescription *string`, `descriptionResolved bool`, `annotations model.ToolAnnotations`, `declaredTitle *string`, `titleOpaque bool`, `annotationTitleOpaque bool`, `parameters []model.Parameter`, `parametersIncomplete bool`, `gaps []string`, `nameReason string`, `schemaGap bool`, `location *model.Location`, and `metadataBytes int`.
      - Factor `parseToolCall(entry, env)` out of `listReturn` so inline `types.Tool(...)` calls and variable assignments `search_tool = types.Tool(...)` share identical metadata, annotation, and `inputSchema` extraction logic.
      - Track `binding.tool *toolDescriptor` on single-assignment local and module-level bindings (respecting `f.unstable` invalidation and `f.allowExpansion` memory budgets).
      - Add `tool *toolDescriptor` to `export` in `imports.go`, populate it in `summarizeExports`, and add `resolveToolDescriptor(modules, ref)` following `maxReExports = 4` barrel re-exports (e.g., `server.py` → `tools/__init__.py` → `tools/search.py`) with cycle detection.
-  2. [ ] **Resolve local & imported `types.Tool` variables in `listReturn` and link dispatch branches (`patterns.go`, `imports.go`):**
+  2. [x] **Resolve local & imported `types.Tool` variables in `listReturn` and link dispatch branches (`patterns.go`, `imports.go`):**
      - In `listReturn`, when a list/tuple element is an identifier (or simple imported module attribute):
        - Local `toolDescriptor`: materialize the named `registration` immediately and register it in `f.listings` for `@server.call_tool()` dispatch binding.
        - Imported `symbol`: record a deferred `listedImport{ref, location, serverIndex, loop}` on `moduleSummary` to resolve in `moduleSummary.link(...)`.
@@ -204,9 +204,9 @@ flowchart TD
      - In `moduleSummary.link(...)`, resolve each `listedImport` via `resolveToolDescriptor(modules, ref)`:
        - On resolution: charge `allowExpansion(desc.metadataBytes)`, materialize the named `registration` (handling `loop_registration` / `computed_name` / `unresolved_input_schema` gaps identically to inline `types.Tool(...)`), bind to the matching `dispatchSummary` branch (or record `unresolved_dispatch`), and run normal call-chain propagation and sink joining.
        - On failure (unresolved symbol, cycle, depth > 4, non-Tool binding): emit **only** `UnresolvedRegistration{Path: f.path, Line: item.line, Reason: "dynamic_listing"}`—do **not** append a `?N` placeholder tool.
-  3. [ ] **Stop emitting `?N` placeholder tools for remaining `dynamic_listing` gaps (`patterns.go`):**
+  3. [x] **Stop emitting `?N` placeholder tools for remaining `dynamic_listing` gaps (`patterns.go`):**
      - When `listReturn` encounters a non-list/non-tuple return expression (`return build_listing()`) or an unresolvable list element, call `f.registrationGap(site, "dynamic_listing")` only—do **not** append an anonymous `f.newTool(nil, ..., "dynamic_listing")` entry to `f.tools`.
-  4. [ ] **[V5-RISK-04 Test]** Update and expand unit tests in `patterns_test.go` and `extractor_test.go`:
+  4. [x] **[V5-RISK-04 Test]** Update and expand unit tests in `patterns_test.go` and `extractor_test.go`:
      - Update `TestOpaqueListingsAndIndependentServers` (and any other `dynamic_listing` assertion) to expect `dynamic_listing` in `UnresolvedRegistrations` with zero `?N` placeholder tools.
      - Add tests for: same-file `tool_var = T(name="foo", ...)` returned in `@srv.list_tools()`; cross-file + `__init__.py` barrel re-exported `T(...)` bound to `@srv.call_tool()` dispatch with cross-file sink propagation; reassigned variable invalidated to `dynamic_listing` (0 placeholders); re-export cycle / depth > 4 bounded to `dynamic_listing` (0 placeholders); truly dynamic `return build_listing()` (0 placeholders, 1 `dynamic_listing`).
 - **CLI Verification:**

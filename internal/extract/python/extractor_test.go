@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
 func snapshot(t *testing.T, files map[string]string) (*ingest.Snapshot, string) {
@@ -48,6 +50,132 @@ func extract(t *testing.T, files map[string]string) Result {
 		t.Fatal(err)
 	}
 	return result
+}
+
+func TestImportedListedToolDispatch(t *testing.T) {
+	snap, _ := snapshot(t, map[string]string{
+		"pkg/server.py": lowServerImports + `from .tools import exported as read_tool
+from .tools import descriptors as impl
+from .helper import load
+@srv.list_tools()
+def listing():
+    return [read_tool, T(name="read", inputSchema={}), impl.other_tool]
+@srv.call_tool()
+def dispatch(name, args):
+    if name == "read":
+        return load(args["path"])
+    elif name == "other":
+        return load("fixed")
+`,
+		"pkg/tools/__init__.py": "from .descriptors import read_tool as exported\n",
+		"pkg/tools/descriptors.py": `import mcp.types as types
+read_tool = types.Tool(name="read", description="Read note", inputSchema={"properties": {"path": {"type": "string"}}})
+other_tool = types.Tool(name="other", inputSchema={})
+`,
+		"pkg/helper.py": "def load(p):\n    return open(p)\n",
+	})
+	sink := model.Location{Path: "pkg/helper.py", StartLine: 2, EndLine: 2, StartColumn: 17, EndColumn: 18}
+	result, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{RuleID: "fs-read", Span: sink, TaintedParameter: "p"}})
+	ids := []string{"py:pkg/server.py:read", "py:pkg/server.py:read#2", "py:pkg/server.py:other"}
+	if err != nil || !slices.Equal(toolIDs(result.Tools), ids) ||
+		len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+		t.Fatalf("extraction = %+v, error = %v", result, err)
+	}
+	first := result.Tools[0]
+	if first.SourceLocation.Path != "pkg/server.py" || first.SourceLocation.StartLine != 13 ||
+		first.DeclarationLocation == nil || first.DeclarationLocation.StartLine != 9 ||
+		derefStr(first.DeclaredDescription) != "Read note" || len(first.Parameters) != 1 || first.Parameters[0].Name != "path" {
+		t.Fatalf("first tool = %+v", first)
+	}
+	if len(result.Matches) != 1 {
+		t.Fatalf("matches = %+v", result.Matches)
+	}
+	m := result.Matches[0]
+	if m.ToolID != ids[0] || m.TaintedParameter != "path" || m.Span != sink || m.HandlerSpan != *first.SourceLocation ||
+		!slices.Equal(m.CallChain, []string{"dispatch(path)", "pkg/helper.py:load(p)", "open"}) {
+		t.Fatalf("match = %+v", m)
+	}
+}
+
+func TestListedToolImportLimits(t *testing.T) {
+	result := extract(t, map[string]string{
+		"pkg/server.py": lowServerImports + `from .a import tool as within
+from .extra import tool as beyond
+from .cycle import tool as cyclic
+from .impl import fn, changed
+from .bad import tool as rebound
+@srv.list_tools()
+def listing():
+    return [within, beyond, cyclic, fn, changed, rebound]
+@srv.call_tool()
+def dispatch(name, args):
+    if name == "known": return []
+`,
+		"pkg/extra.py": "from .a import tool\n",
+		"pkg/a.py":     "from .b import tool\n",
+		"pkg/b.py":     "from .c import tool\n",
+		"pkg/c.py":     "from .d import tool\n",
+		"pkg/d.py":     "from .impl import tool\n",
+		"pkg/cycle.py": "from .other import tool\n",
+		"pkg/other.py": "from .cycle import tool\n",
+		"pkg/bad.py":   "from .impl import fn as tool\nfrom .impl import tool\n",
+		"pkg/impl.py": `from mcp.types import Tool
+tool = Tool(name="known", inputSchema={})
+def fn(): pass
+changed = Tool(name="first", inputSchema={})
+changed = Tool(name="second", inputSchema={})
+`,
+	})
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:pkg/server.py:known"}) || len(result.ParseErrors) != 0 ||
+		len(result.UnresolvedRegistrations) != 5 {
+		t.Fatalf("extraction = %+v", result)
+	}
+	want := model.UnresolvedRegistration{Path: "pkg/server.py", Line: 11, Reason: "dynamic_listing"}
+	for _, gap := range result.UnresolvedRegistrations {
+		if gap != want {
+			t.Errorf("gap = %+v, want %+v", gap, want)
+		}
+	}
+}
+
+func TestImportedListedToolExpansionBudget(t *testing.T) {
+	result := extract(t, map[string]string{
+		"server.py": lowServerImports + "from descriptors import tool\n@srv.list_tools()\ndef listing(): return [" +
+			strings.Repeat("tool,", 20) + "]\n",
+		"descriptors.py": `from mcp.types import Tool
+tool = Tool(name="large", inputSchema={}, description="` + strings.Repeat("x", 8192) + `")`,
+	})
+	want := []model.ParseError{{Path: "server.py", Engine: "tree-sitter", Reason: "resource_limit"}}
+	if len(result.Tools)+len(result.UnresolvedRegistrations) != 0 || !slices.Equal(result.ParseErrors, want) {
+		t.Fatalf("extraction = %+v", result)
+	}
+}
+
+func TestImportedListedToolGaps(t *testing.T) {
+	result := extract(t, map[string]string{
+		"server.py": lowServerImports + `from descriptors import computed, named
+@srv.list_tools()
+def listing(): return [computed, named]
+for _ in servers:
+    @srv.list_tools()
+    def loop_listing(): return [named]
+`,
+		"descriptors.py": `from mcp.types import Tool
+computed = Tool(name=get_name(), description=get_description(), inputSchema=get_schema())
+named = Tool(name="name", inputSchema={})
+`,
+	})
+	want := []model.UnresolvedRegistration{
+		{Path: "server.py", Line: 6, Reason: "computed_name"},
+		{Path: "server.py", Line: 6, Reason: "unresolved_input_schema"},
+		{Path: "server.py", Line: 6, Reason: "unresolved_dispatch"},
+		{Path: "server.py", Line: 9, Reason: "loop_registration"},
+	}
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:?1", "py:server.py:name", "py:server.py:?2"}) ||
+		len(result.ParseErrors) != 0 || !slices.Equal(result.UnresolvedRegistrations, want) ||
+		!slices.Equal(result.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: "py:server.py:?1", Field: "description"}}) {
+		t.Fatalf("extraction = %+v", result)
+	}
 }
 
 func TestDecoratorsAndSourceLocations(t *testing.T) {

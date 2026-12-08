@@ -140,9 +140,100 @@ def dynamic():
 		{Path: "s.py", Line: 14, Reason: "dynamic_listing"},
 		{Path: "s.py", Line: 8, Reason: "unresolved_dispatch"},
 	}
-	if !slices.Equal(toolIDs(result.Tools), []string{"py:s.py:listed", "py:s.py:?1"}) ||
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:s.py:listed"}) ||
 		!slices.Equal(result.UnresolvedRegistrations, want) {
 		t.Fatalf("%+v", result)
+	}
+}
+
+func TestLocalListedToolDescriptors(t *testing.T) {
+	result := extract(t, map[string]string{"s.py": lowServerImports + `from mcp.types import ToolAnnotations as A
+title = "Read note"
+module_tool = T(name="foo", description=title, title="Note", annotations=A(title="Read", readOnlyHint=True),
+                inputSchema={"properties": {"note": {"type": "string", "description": "Note name"}}})
+unused_tool = T(name="unused")
+@srv.list_tools()
+def listing():
+    local_tool = T(name="foo", description=title, title="Note", annotations=A(title="Read", readOnlyHint=True),
+                   inputSchema={"properties": {"note": {"type": "string", "description": "Note name"}}})
+    return (module_tool, local_tool)
+@srv.call_tool()
+def dispatch(name, args):
+    if name == "foo": return []
+`})
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:s.py:foo", "py:s.py:foo#2"}) ||
+		len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions)+len(result.ParseErrors) != 0 {
+		t.Fatalf("extraction = %+v", result)
+	}
+	for _, tool := range result.Tools {
+		if tool.DeclarationLocation == nil || tool.DeclarationLocation.StartLine != 13 || tool.SourceLocation.StartLine != 16 ||
+			!tool.DescriptionResolved || derefStr(tool.DeclaredDescription) != "Read note" || derefStr(tool.DeclaredTitle) != "Note" ||
+			derefStr(tool.Annotations.Title) != "Read" || tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint ||
+			tool.ParametersIncomplete || !reflect.DeepEqual(tool.Parameters, []model.Parameter{
+			{Name: "note", DeclaredType: "string", Description: new("Note name"), DescriptionResolved: true},
+		}) {
+			t.Fatalf("tool = %+v", tool)
+		}
+	}
+}
+
+func TestUnresolvedListedToolVariables(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string
+		line   int
+	}{
+		{"module reassignment", `tool = T(name="foo", inputSchema={})
+@srv.list_tools()
+def listing(): return [tool]
+tool = build_tool()
+`, 6},
+		{"local reassignment", `@srv.list_tools()
+def listing():
+    tool = T(name="foo", inputSchema={})
+    if change:
+        tool = T(name="bar", inputSchema={})
+    return [tool]
+`, 9},
+		{"local shadowing", `tool = T(name="foo", inputSchema={})
+@srv.list_tools()
+def listing(tool): return [tool]
+`, 6},
+		{"nonlocal reassignment", `def setup():
+    tool = T(name="foo", inputSchema={})
+    @srv.list_tools()
+    def listing(): return [tool]
+    def replace():
+        nonlocal tool
+        tool = build_tool()
+    replace()
+`, 7},
+		{"dynamic return", `@srv.list_tools()
+def listing(): return build_listing()
+`, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := extract(t, map[string]string{"s.py": lowServerImports + tc.source})
+			want := []model.UnresolvedRegistration{{Path: "s.py", Line: tc.line, Reason: "dynamic_listing"}}
+			if len(result.Tools)+len(result.ParseErrors) != 0 || !slices.Equal(result.UnresolvedRegistrations, want) {
+				t.Fatalf("extraction = %+v, want coverage %v", result, want)
+			}
+		})
+	}
+}
+
+func TestListedToolDeclaredAfterCallback(t *testing.T) {
+	result := extract(t, map[string]string{"s.py": lowServerImports + `@srv.list_tools()
+def listing(): return later, T(name="late", inputSchema={})
+later = T(name="late", description="Later declaration", inputSchema={})
+@srv.call_tool()
+def dispatch(name, args):
+    if name == "late": return []
+`})
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:s.py:late", "py:s.py:late#2"}) ||
+		len(result.UnresolvedRegistrations)+len(result.ParseErrors) != 0 ||
+		derefStr(result.Tools[0].DeclaredDescription) != "Later declaration" || result.Tools[0].SourceLocation.StartLine != 9 {
+		t.Fatalf("extraction = %+v", result)
 	}
 }
 

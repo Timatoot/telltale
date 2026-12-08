@@ -22,6 +22,7 @@ type walkState struct {
 }
 
 type lowServer struct {
+	index       int
 	branches    map[string]*sitter.Node
 	dispatchers int
 	resources   *resourceDispatch
@@ -37,9 +38,8 @@ type lowHandler struct {
 }
 
 type listedTool struct {
-	index       int
-	server      *lowServer
-	declaration *sitter.Node
+	index  int
+	server int
 }
 
 type handlerUse struct {
@@ -278,9 +278,8 @@ func (f *sourceFile) registrationDescription(site, args *sitter.Node) *sitter.No
 	return keywordSplat(args)
 }
 
-// Even a single unknown expression in a returned list creates an inventory
-// entry, location, ID and coverage record. Charge their fixed cost as well
-// as repeated path bytes against the existing per-file expansion limit.
+// Charge fixed registration bookkeeping and repeated path bytes against the
+// per-file expansion limit, including entries that only emit coverage gaps.
 func (f *sourceFile) allowRegistration() bool {
 	const recordBytes = 256
 	return f.allowExpansion(recordBytes + len(f.path))
@@ -370,53 +369,151 @@ func (f *sourceFile) location(n *sitter.Node) *model.Location {
 // function (logging, temporaries, nested functions) do not declare entries.
 func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) bool {
 	seq := firstChild(n)
-	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple") {
+	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple" && seq.Kind() != "expression_list") {
 		if !f.allowRegistration() {
 			return false
 		}
-		f.tools = append(f.tools, f.newTool(nil, n, n, "dynamic_listing"))
+		f.registrationGap(n, "dynamic_listing")
 		return true
 	}
 	for entry := range children(seq) {
 		if !f.allowRegistration() {
 			return false
 		}
-		if entry.Kind() != "call" || env.resolve(f.text(entry.ChildByFieldName("function"))) != "mcp.types.Tool" {
-			f.tools = append(f.tools, f.newTool(nil, entry, entry, "dynamic_listing"))
+		desc := f.parseToolCall(entry, env)
+		var site *model.Location
+		if desc != nil {
+			site = desc.location
+		} else {
+			b := f.listedBinding(entry, env)
+			desc = b.tool
+			if desc == nil && b.imported.file != "" {
+				f.listedImports = append(f.listedImports, listedImport{
+					ref: b.imported, location: f.location(entry), serverIndex: state.low.server.index, loop: state.loop, before: len(f.tools),
+				})
+				continue
+			}
+			if desc != nil {
+				site = f.location(entry)
+			}
+		}
+		if desc == nil {
+			f.registrationGap(entry, "dynamic_listing")
 			continue
 		}
-		args := entry.ChildByFieldName("arguments")
-		name := f.metadataLiteral(f.keyword(args, "name"), env)
-		reason := ""
-		if name == nil {
-			reason = "computed_name"
+		if !f.allowExpansion(desc.metadataBytes) {
+			return false
 		}
-		if state.loop {
-			name, reason = nil, "loop_registration"
-		}
-		tool := f.newTool(name, entry, entry, reason)
-		desc := f.keyword(args, "description")
-		if desc == nil {
-			desc = keywordSplat(args)
-		} else if desc.Kind() == "none" {
-			desc = nil
-		}
-		tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
-		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
-		schema := f.keyword(args, "inputSchema")
-		if schema == nil {
-			schema = keywordSplat(args)
-		}
-		tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema)
-		if tool.ParametersIncomplete {
-			f.registrationGap(entry, "unresolved_input_schema")
-		}
-		if name != nil {
-			f.listings = append(f.listings, listedTool{len(f.tools), state.low.server, entry})
+		tool := desc.registration(site, state.loop, &f.registrations)
+		if tool.name != nil {
+			f.listings = append(f.listings, listedTool{len(f.tools), state.low.server.index})
 		}
 		f.tools = append(f.tools, tool)
 	}
 	return true
+}
+
+func (f *sourceFile) parseToolCall(call *sitter.Node, env *scope) *toolDescriptor {
+	if call == nil || call.Kind() != "call" || env.resolve(f.text(call.ChildByFieldName("function"))) != "mcp.types.Tool" {
+		return nil
+	}
+	args := call.ChildByFieldName("arguments")
+	tool := registration{name: f.metadataLiteral(f.keyword(args, "name"), env)}
+	desc := f.keyword(args, "description")
+	if desc == nil {
+		desc = keywordSplat(args)
+	} else if desc.Kind() == "none" {
+		desc = nil
+	}
+	tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
+	tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
+	schema := f.keyword(args, "inputSchema")
+	if schema == nil {
+		schema = keywordSplat(args)
+	}
+	tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema)
+	d := &toolDescriptor{
+		name: tool.name, declaredDescription: tool.DeclaredDescription, descriptionResolved: tool.DescriptionResolved,
+		annotations: tool.Annotations, declaredTitle: tool.DeclaredTitle, titleOpaque: tool.TitleOpaque,
+		annotationTitleOpaque: tool.AnnotationTitleOpaque, parameters: tool.Parameters,
+		parametersIncomplete: tool.ParametersIncomplete, gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
+		location: f.location(call),
+	}
+	if d.name == nil {
+		d.nameReason = "computed_name"
+	}
+	for _, value := range []*string{d.name, d.declaredDescription, d.declaredTitle, d.annotations.Title} {
+		if value != nil {
+			d.metadataBytes += len(*value)
+		}
+	}
+	for _, p := range d.parameters {
+		d.metadataBytes += 64 + len(p.Name) + len(p.DeclaredType)
+		if p.Description != nil {
+			d.metadataBytes += len(*p.Description)
+		}
+	}
+	for _, gap := range d.gaps {
+		d.metadataBytes += 16 + len(gap)
+	}
+	return d
+}
+
+func (f *sourceFile) bindToolAssignment(b *binding, assignment, value *sitter.Node, env *scope, name string) bool {
+	if value == nil || value.Kind() != "call" || env.writes[name] {
+		return true
+	}
+	module := env.parent == nil && moduleStatement(assignment.Parent())
+	block := assignment.Parent().Parent()
+	local := block.Kind() == "block" && block.Parent().Kind() == "function_definition"
+	if !module && !local {
+		return true
+	}
+	if desc := f.parseToolCall(value, env); desc != nil {
+		b.tool, b.export = desc, module
+		return f.allowRegistration() && f.allowExpansion(desc.metadataBytes)
+	}
+	return true
+}
+
+func (f *sourceFile) listedBinding(entry *sitter.Node, env *scope) binding {
+	switch entry.Kind() {
+	case "identifier":
+		return f.lookupListing(env, f.text(entry))
+	case "attribute":
+		obj := f.text(entry.ChildByFieldName("object"))
+		root, rest, dotted := strings.Cut(obj, ".")
+		if mod := f.lookupListing(env, root).qualified; mod != "" {
+			if !f.allowExpansion(len(mod) + len(rest)) {
+				return binding{}
+			}
+			if dotted {
+				mod += "." + rest
+			}
+			return binding{imported: f.symbol(mod, f.text(entry.ChildByFieldName("attribute")))}
+		}
+	}
+	return binding{}
+}
+
+func (f *sourceFile) lookupListing(s *scope, name string) binding {
+	for ; s != nil; s = s.parent {
+		reassigned, local := s.writes[name]
+		if reassigned {
+			return binding{}
+		}
+		if b, ok := s.names[name]; ok {
+			return b
+		}
+		if local {
+			if s.parent == nil {
+				// The callback can reference a module descriptor declared later.
+				return binding{imported: symbol{file: f.path, name: name}}
+			}
+			return binding{}
+		}
+	}
+	return binding{}
 }
 
 // An opaque expression or dictionary expansion does not establish the set
@@ -558,20 +655,30 @@ func (s *lowServer) recordBranch(name string, body *sitter.Node) {
 }
 
 func (f *sourceFile) finishHandlers(ctx context.Context) bool {
+	f.dispatches = make([]dispatchSummary, len(f.lowInstances))
+	for _, server := range f.lowInstances {
+		if ctx.Err() != nil {
+			return false
+		}
+		summary := dispatchSummary{dispatchers: server.dispatchers}
+		if len(server.branches) != 0 {
+			summary.branches = make(map[string]dispatchBranch, len(server.branches))
+		}
+		for name, body := range server.branches {
+			if ctx.Err() != nil || !f.allowExpansion(64+len(name)+len(f.path)) {
+				return false
+			}
+			if body != nil {
+				summary.branches[name] = dispatchBranch{location: f.location(body), body: f.bodySummary(body.Id())}
+			}
+		}
+		f.dispatches[server.index] = summary
+	}
 	for _, listing := range f.listings {
 		if ctx.Err() != nil {
 			return false
 		}
-		tool := &f.tools[listing.index]
-		branch := listing.server.branches[tool.Name]
-		if branch == nil || listing.server.dispatchers != 1 {
-			f.registrationGap(listing.declaration, "unresolved_dispatch")
-			continue
-		}
-		tool.DeclarationLocation = tool.SourceLocation
-		tool.SourceLocation = f.location(branch)
-		tool.dispatch = true
-		f.handlers = append(f.handlers, handlerUse{listing.index, branch.Id()})
+		f.dispatches[listing.server].bind(&f.tools[listing.index], &f.registrations)
 	}
 	for _, h := range f.handlers {
 		if ctx.Err() != nil {
@@ -582,8 +689,8 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 	return true
 }
 
-// A constant must have a single unconditional module assignment. Index writes
-// before extracting metadata so later rebindings invalidate earlier uses.
+// Index writes before extracting metadata so rebindings invalidate earlier
+// uses. Tool descriptor variables also track writes within their own scope.
 func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[string]bool, depth int, module bool) string {
 	if depth > maxDepth {
 		return "depth_exceeded"
@@ -592,55 +699,61 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		return "timeout"
 	}
 	record := func(name string) {
-		if seen[name] {
+		_, repeated := seen[name]
+		if repeated && module {
 			f.unstable[name] = true
 		}
-		seen[name] = true
+		seen[name] = repeated
 	}
 	switch n.Kind() {
 	case "class_definition", "function_definition":
-		if module {
-			record(f.text(n.ChildByFieldName("name")))
-		}
+		record(f.text(n.ChildByFieldName("name")))
+		fallthrough
+	case "lambda":
 		module = false
+		seen = make(map[string]bool)
+		f.localWrites[n.Id()] = seen
 	case "as_pattern":
-		if module {
-			if alias := n.ChildByFieldName("alias"); alias != nil {
-				record(f.text(alias))
-			}
+		if alias := n.ChildByFieldName("alias"); alias != nil {
+			record(f.text(alias))
 		}
 	case "global_statement":
 		for name := range children(n) {
-			f.unstable[f.text(name)] = true
+			ident := f.text(name)
+			f.unstable[ident], seen[ident] = true, true
+		}
+	case "nonlocal_statement":
+		for name := range children(n) {
+			ident := f.text(name)
+			// Enclosing scopes may still have writes ahead in this walk.
+			for outer := n.Parent(); outer != nil; outer = outer.Parent() {
+				if outer.Kind() == "function_definition" {
+					f.localWrites[outer.Id()][ident] = true
+				}
+			}
 		}
 	case "assignment", "augmented_assignment", "for_statement", "named_expression":
 		f.recordMethodWrite(n.ChildByFieldName("left"))
-		if module {
-			target := n.ChildByFieldName("left")
-			if target == nil {
-				target = n.ChildByFieldName("name")
-			}
-			f.eachTarget(target, record, 0)
+		target := n.ChildByFieldName("left")
+		if target == nil {
+			target = n.ChildByFieldName("name")
 		}
+		f.eachTarget(target, record, 0)
 	case "delete_statement":
-		if module {
-			for target := range children(n) {
-				f.eachTarget(target, record, 0)
-			}
+		for target := range children(n) {
+			f.eachTarget(target, record, 0)
 		}
 	case "import_statement", "import_from_statement":
 		f.recordSDKImport(n)
-		if module {
-			for item := range children(n) {
-				if mod := n.ChildByFieldName("module_name"); mod != nil && mod.Id() == item.Id() {
-					continue
-				}
-				if item.Kind() == "aliased_import" {
-					record(f.text(item.ChildByFieldName("alias")))
-				} else if item.Kind() == "dotted_name" {
-					first, _, _ := strings.Cut(f.text(item), ".")
-					record(first)
-				}
+		for item := range children(n) {
+			if mod := n.ChildByFieldName("module_name"); mod != nil && mod.Id() == item.Id() {
+				continue
+			}
+			if item.Kind() == "aliased_import" {
+				record(f.text(item.ChildByFieldName("alias")))
+			} else if item.Kind() == "dotted_name" {
+				first, _, _ := strings.Cut(f.text(item), ".")
+				record(first)
 			}
 		}
 	}

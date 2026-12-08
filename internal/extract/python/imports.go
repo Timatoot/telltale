@@ -48,6 +48,8 @@ type moduleSummary struct {
 	exports        map[string]export
 	resources      []resourceRegistration
 	tools          []registration
+	listedImports  []listedImport
+	dispatches     []dispatchSummary
 	registrations  []model.UnresolvedRegistration
 	indicators     []facts.MCPIndicator
 	sinkSpanGap    bool
@@ -106,13 +108,50 @@ func (f *sourceFile) recordIndicator(line int, reason string) {
 }
 
 type export struct {
-	fn  *functionSummary
-	ref symbol
+	fn       *functionSummary
+	tool     *toolDescriptor
+	ref      symbol
+	unstable bool
 }
 
 type bodySummary struct {
 	sinks []opengrep.SinkMatch
 	graph *facts.FunctionSummary
+}
+
+type toolDescriptor struct {
+	name                  *string
+	declaredDescription   *string
+	descriptionResolved   bool
+	annotations           model.Annotations
+	declaredTitle         *string
+	titleOpaque           bool
+	annotationTitleOpaque bool
+	parameters            []model.Parameter
+	parametersIncomplete  bool
+	gaps                  []string
+	nameReason            string
+	schemaGap             bool
+	location              *model.Location
+	metadataBytes         int
+}
+
+type listedImport struct {
+	ref         symbol
+	location    *model.Location
+	serverIndex int
+	loop        bool
+	before      int // Index of the next non-deferred registration.
+}
+
+type dispatchSummary struct {
+	dispatchers int
+	branches    map[string]dispatchBranch
+}
+
+type dispatchBranch struct {
+	location *model.Location
+	body     bodySummary
 }
 
 type functionSummary struct {
@@ -169,8 +208,8 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.imported.file != "" {
-				f.exports[name] = export{ref: b.imported}
+			if b.tool != nil || b.imported.file != "" {
+				f.exports[name] = export{tool: b.tool, ref: b.imported, unstable: f.unstable[name]}
 			}
 			continue
 		}
@@ -201,6 +240,14 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 }
 
 func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSummary {
+	return resolveExport(modules, ref, false).fn
+}
+
+func resolveToolDescriptor(modules map[string]*moduleSummary, ref symbol) *toolDescriptor {
+	return resolveExport(modules, ref, true).tool
+}
+
+func resolveExport(modules map[string]*moduleSummary, ref symbol, descriptor bool) export {
 	var visited [maxReExports + 1]symbol
 	for i := range visited {
 		m := modules[ref.file]
@@ -209,12 +256,54 @@ func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSumm
 		}
 		visited[i] = ref
 		e := m.exports[ref.name]
-		if e.fn != nil {
-			return e.fn
+		if descriptor && e.unstable {
+			break
+		}
+		if e.ref.file == "" {
+			return e
 		}
 		ref = e.ref
 	}
-	return nil
+	return export{}
+}
+
+func listingGap(gaps *[]model.UnresolvedRegistration, site *model.Location, reason string) {
+	*gaps = append(*gaps, model.UnresolvedRegistration{Path: site.Path, Line: site.StartLine, Reason: reason})
+}
+
+func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]model.UnresolvedRegistration) registration {
+	name, reason := d.name, d.nameReason
+	if loop {
+		name, reason = nil, "loop_registration"
+	}
+	t := registration{
+		ToolFact: model.ToolFact{
+			SourceLocation: site, DeclaredDescription: d.declaredDescription, DescriptionResolved: d.descriptionResolved,
+			Annotations: d.annotations, DeclaredTitle: d.declaredTitle, TitleOpaque: d.titleOpaque,
+			AnnotationTitleOpaque: d.annotationTitleOpaque, Parameters: slices.Clone(d.parameters), ParametersIncomplete: d.parametersIncomplete,
+		},
+		name: name, gaps: d.gaps,
+	}
+	if name != nil {
+		t.Name = *name
+	}
+	if reason != "" {
+		listingGap(gaps, site, reason)
+	}
+	if d.schemaGap {
+		listingGap(gaps, site, "unresolved_input_schema")
+	}
+	return t
+}
+
+func (s dispatchSummary) bind(t *registration, gaps *[]model.UnresolvedRegistration) {
+	branch, ok := s.branches[t.Name]
+	if !ok || s.dispatchers != 1 {
+		listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
+		return
+	}
+	t.DeclarationLocation, t.SourceLocation = t.SourceLocation, branch.location
+	t.dispatch, t.body = true, branch.body
 }
 
 // Assign final IDs in declaration order after imported names are known. All
@@ -226,12 +315,31 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	}
 	ordinals := make(map[string]int)
 	unknown := 0
-	for i := range f.tools {
+	for i, j := 0, 0; i < len(f.tools) || j < len(f.listedImports); {
 		if ctx.Err() != nil {
 			return Result{}, false
 		}
-		t := &f.tools[i]
-		if t.imported.name != "" && !f.bindHandler(t, resolveHandler(modules, t.imported), &result) {
+		var t registration
+		if j < len(f.listedImports) && f.listedImports[j].before == i {
+			item := f.listedImports[j]
+			j++
+			desc := resolveToolDescriptor(modules, item.ref)
+			if desc == nil {
+				listingGap(&result.UnresolvedRegistrations, item.location, "dynamic_listing")
+				continue
+			}
+			if !f.allowExpansion(desc.metadataBytes) {
+				return Result{}, false
+			}
+			t = desc.registration(item.location, item.loop, &result.UnresolvedRegistrations)
+			if t.name != nil {
+				f.dispatches[item.serverIndex].bind(&t, &result.UnresolvedRegistrations)
+			}
+		} else {
+			t = f.tools[i]
+			i++
+		}
+		if t.imported.name != "" && !f.bindHandler(&t, resolveHandler(modules, t.imported), &result) {
 			return Result{}, false
 		}
 		if t.name == nil {
@@ -256,7 +364,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 		if f.remaining < 0 {
 			return Result{}, false
 		}
-		if !f.joinSinks(ctx, &result, t, params) {
+		if !f.joinSinks(ctx, &result, &t, params) {
 			return Result{}, false
 		}
 		result.Tools = append(result.Tools, t.ToolFact)

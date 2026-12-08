@@ -131,6 +131,7 @@ type sourceFile struct {
 	resourceIDs     facts.ResourceIDs
 	methodWrites    map[uintptr]map[string]bool
 	unstable        map[string]bool
+	localWrites     map[uintptr]map[string]bool
 	serverClasses   map[uintptr]serverKind
 	lowInstances    map[uintptr]*lowServer
 	sdkLine         int
@@ -190,10 +191,13 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.resourceLists = make(map[uintptr]bool)
 	f.methodWrites = make(map[uintptr]map[string]bool)
 	f.unstable = make(map[string]bool)
-	if reason := f.indexWrites(ctx, root, make(map[string]bool), 0, true); reason != "" {
+	f.localWrites = make(map[uintptr]map[string]bool)
+	globalWrites := make(map[string]bool)
+	if reason := f.indexWrites(ctx, root, globalWrites, 0, true); reason != "" {
 		return reason
 	}
-	global := &scope{names: make(map[string]binding)}
+	maps.Copy(globalWrites, f.unstable)
+	global := &scope{names: make(map[string]binding), writes: globalWrites}
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
 	}
@@ -279,6 +283,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			b.transportNode = f.transportNode(right, env)
 			b.header = f.headerName(right, env)
+			if !f.bindToolAssignment(&b, n, right, env, f.text(left)) {
+				return "resource_limit"
+			}
 			env.names[f.text(left)] = b
 		}
 	case "for_statement":
@@ -321,7 +328,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		state, env = f.enterBlock(n, state, env)
 	case "lambda":
 		state = walkState{}
-		env = &scope{parent: env, names: make(map[string]binding)}
+		env = &scope{parent: env, names: make(map[string]binding), writes: f.localWrites[n.Id()]}
 	case "class_definition", "function_definition":
 		state = walkState{}
 		var b binding
@@ -343,7 +350,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			b.export = env.parent == nil && moduleStatement(n)
 		}
 		env.names[f.text(n.ChildByFieldName("name"))] = b
-		env = &scope{parent: env, names: make(map[string]binding)}
+		env = &scope{parent: env, names: make(map[string]binding), writes: f.localWrites[n.Id()]}
 		if n.Kind() == "class_definition" {
 			env.methods = f.indexMethods(n)
 			env.fields = f.indexServerFields(n, env)
@@ -428,6 +435,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 type scope struct {
 	methods       map[string]*sitter.Node
 	names         map[string]binding
+	writes        map[string]bool
 	fields        map[string]binding
 	initialFields map[string]binding
 	parent        *scope
@@ -447,6 +455,7 @@ type binding struct {
 	receiverBase   map[string]binding
 	receiverFields map[string]binding
 	export         bool
+	tool           *toolDescriptor
 	imported       symbol
 	qualified      string
 	fn             *functionDef
@@ -518,7 +527,7 @@ func (f *sourceFile) serverBinding(kind serverKind, site *sitter.Node) binding {
 			if !f.allowExpansion(128) {
 				return binding{}
 			}
-			low = &lowServer{branches: make(map[string]*sitter.Node), resources: new(resourceDispatch)}
+			low = &lowServer{index: len(f.lowInstances), branches: make(map[string]*sitter.Node), resources: new(resourceDispatch)}
 			f.lowInstances[site.Id()] = low
 		}
 		return binding{low: low}
