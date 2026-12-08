@@ -142,22 +142,22 @@ flowchart TD
   - `[MODIFY]` `internal/extract/typescript/extractor_test.go`
   - `[MODIFY]` `internal/extract/typescript/const_resolution_test.go`
 - **Tasks:**
-  1. [ ] **Export pure-Go `schemaSummary` values for module-level Zod & JSON-Schema constants (`schema_export.go`, `imports.go`):**
+  1. [x] **Export pure-Go `schemaSummary` values for module-level Zod & JSON-Schema constants (`schema_export.go`, `imports.go`):**
      - Define CST-free `schemaSummary`: `params []model.Parameter`, `complete bool`, `unresolvedDescriptions []string`, `metadataBytes int`, `zodObject bool` (plus raw field map vs. Zod object distinction so `.extend()` / `.merge()` / `{ ...spread }` stay sound).
      - Recognize `zodToJsonSchema(arg, ...)` (and `z.toJSONSchema(arg)`) as transparent schema wrappers delegating to `arg`, plus `<schema>.shape` property access (extracting the field map of a Zod object schema).
      - Record module-level immutable `const` schemas (including `export const FooSchema = z.object({...})` and `export const fooInputSchema = { type: "object", properties: {...} }`) in `moduleSummary.schemaExports` (and re-export chains up to `maxReExports = 4` with cycle detection and `m.remaining` budget charging).
      - Respect mutation invalidation (`f.mutated`): mutated exported schemas are never published.
      - Defer imported schema references (including `zodToJsonSchema(ImportedSchema)` and `ImportedSchema.shape` and `{ ...importedFields }`) to `moduleSummary.link(...)`, resolving them before `joinBody`/`propagate` so resolved imported schemas populate `tool.Parameters`, clear `unresolved_input_schema`, and participate in `POISON-*` parameter-description checks!
-  2. [ ] **Support `McpServer.tool(...)` overload disambiguation with imported schemas (`schema.go`, `imports.go`):**
+  2. [x] **Support `McpServer.tool(...)` overload disambiguation with imported schemas (`schema.go`, `imports.go`):**
      - When `server.tool(name, desc, importedSchema, handler)` or `server.tool(name, importedSchema, handler)` passes an imported identifier in the schema position, defer overload resolution to `link(...)` rather than immediately emitting `ambiguous_overload` + `unresolved_input_schema`.
-  3. [ ] **Implement Handler AST parameter fallback when schema remains unresolved (`sinks.go`, `imports.go`):**
+  3. [x] **Implement Handler AST parameter fallback when schema remains unresolved (`sinks.go`, `imports.go`):**
      - During `parse()`, summarize each candidate handler function's pure-Go AST input parameters (`handlerASTParams []model.Parameter`):
        - From first formal parameter destructuring (`async ({ url, port = 80, ...rest }: { url: string; port?: number }) => ...`): collect destructured property keys and any inline TypeScript primitive type annotation (`string`, `number`, `boolean`, `bigint`, nullable unions) — setting `TypeUncertain: true` whenever the type is missing/complex/alias so v5 scalar filtering fails open safely.
        - When the first formal parameter is a plain identifier (`async (args) => ...`) or low-level request (`async (req) => ...` reading `req.params.arguments.url` / `const { url } = req.params.arguments`): collect directly accessed literal member/destructured keys inside the handler (or dispatch branch) as fallback parameter names with empty `DeclaredType` (`TypeUncertain: true`).
      - In `moduleSummary.link(...)`: if a tool has `t.ParametersIncomplete` (i.e., `unresolved_input_schema` was recorded after same-file and cross-file schema resolution) and `body != nil`, merge missing parameters from `handlerASTParams` into `t.Parameters` (deduplicated by name, preserving any already-extracted schema params).
      - **Honesty invariant:** Keep `t.ParametersIncomplete = true` and retain `unresolved_input_schema` in `UnresolvedRegistrations` so `--strict` stays honest and `--verify` live reconciliation continues suppressing parameter-name drift.
      - Recompute `params` map from the merged `t.Parameters` before `joinBody` and `propagate` so taint matches and helper chains now attribute cleanly!
-  4. [ ] **[V6-RISK-02 Test]** Add unit tests covering:
+  4. [x] **[V6-RISK-02 Test]** Add unit tests covering:
      - Imported Zod schema (`import { auditSchema } from './schemas'`), barrel re-exported schema (depth 3), `auditSchema.shape`, `zodToJsonSchema(auditSchema)`, and imported JSON Schema (`properties`) — all resolve cleanly with zero `unresolved_input_schema`, full `DeclaredType` (preserving v5 scalar filtering), and `POISON-*` parameter descriptions.
      - Re-export cycle / depth > 4 / mutated exported schema falls back cleanly without hanging or leaking AST nodes.
      - Opaque schema (`dynamicSchema()`) with `async ({ url, count }: { url: string; count: number }) => execSync(url)` recovers `url` + `count` via handler AST fallback, attributes `CMD-INJECTION` on `url`, suppresses scalar `count: number`, AND retains `unresolved_input_schema` + `ParametersIncomplete = true`.

@@ -3,6 +3,7 @@ package typescript
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -40,6 +41,16 @@ func unwrapExpr(n *sitter.Node) *sitter.Node {
 	return n
 }
 
+type astParamAccess struct {
+	name string
+	span model.Location
+}
+
+type tsParamType struct {
+	declaredType string
+	certain      bool
+}
+
 type handlerBody struct {
 	graph            facts.FunctionSummary
 	location         *model.Location
@@ -47,6 +58,9 @@ type handlerBody struct {
 	resourceBranches facts.ResourceBranches
 	calls            []callEvidence // in source order, excluding nested functions
 	interfile        []interfileHit
+	astParams        []model.Parameter
+	astAccesses      map[string]bool
+	reqAstAccesses   []astParamAccess
 }
 
 type interfileHit struct {
@@ -620,6 +634,11 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 			bind(name, "")
 		}
 		if kind(param) == "object_pattern" {
+			var inlineTypes map[string]tsParamType
+			if pos == 1 {
+				inlineTypes = f.extractInlineObjectTypes(formal)
+			}
+			seenKeys := make(map[string]bool)
 			for field := range children(param) {
 				key := f.pairPatternKey(field)
 				local := field
@@ -631,6 +650,20 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 				}
 				if key != "" && (kind(local) == "shorthand_property_identifier_pattern" || kind(local) == "identifier") {
 					bind(f.text(local), key)
+				}
+				if pos == 1 && key != "" && !seenKeys[key] {
+					seenKeys[key] = true
+					astParam := model.Parameter{
+						Name:                key,
+						TypeUncertain:       true,
+						DescriptionResolved: false,
+					}
+					if t, ok := inlineTypes[key]; ok && t.certain {
+						astParam.DeclaredType = t.declaredType
+						astParam.TypeUncertain = false
+					}
+					f.remaining -= 48 + len(astParam.Name) + len(astParam.DeclaredType)
+					body.astParams = append(body.astParams, astParam)
 				}
 			}
 		}
@@ -833,4 +866,234 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		out.InterfileAttributed = true
 		m.result.Matches = append(m.result.Matches, out)
 	}
+}
+
+func unwrapTSType(n *sitter.Node) *sitter.Node {
+	for depth := 0; depth < 8 && kind(n) == "parenthesized_type"; depth++ {
+		n = first(n)
+	}
+	return n
+}
+
+func (f *sourceFile) extractInlineObjectTypes(formal *sitter.Node) map[string]tsParamType {
+	typeAnn := formal.ChildByFieldName("type")
+	if kind(typeAnn) != "type_annotation" {
+		return nil
+	}
+	objType := unwrapTSType(first(typeAnn))
+	if kind(objType) != "object_type" {
+		return nil
+	}
+	out := make(map[string]tsParamType)
+	for prop := range children(objType) {
+		if prop.Kind() != "property_signature" {
+			continue
+		}
+		nameNode := prop.ChildByFieldName("name")
+		var name string
+		switch kind(nameNode) {
+		case "property_identifier":
+			name = f.text(nameNode)
+		case "string":
+			if s := f.literal(nameNode); s != nil {
+				name = *s
+			}
+		}
+		if name == "" {
+			continue
+		}
+		out[name] = f.extractTSParamType(prop.ChildByFieldName("type"), 0)
+	}
+	return out
+}
+
+func (f *sourceFile) extractTSParamType(n *sitter.Node, depth int) tsParamType {
+	if depth > 8 || n == nil {
+		return tsParamType{}
+	}
+	if n.Kind() == "type_annotation" {
+		n = first(n)
+	}
+	n = unwrapTSType(n)
+	switch kind(n) {
+	case "predefined_type":
+		switch f.text(n) {
+		case "string", "number", "boolean", "bigint":
+			return tsParamType{declaredType: f.text(n), certain: true}
+		}
+		return tsParamType{}
+	case "union_type":
+		var members []string
+		hasPrimitive := false
+		var collect func(*sitter.Node, int) bool
+		collect = func(cur *sitter.Node, d int) bool {
+			if d > 8 || cur == nil {
+				return false
+			}
+			cur = unwrapTSType(cur)
+			if cur.Kind() == "union_type" {
+				for child := range children(cur) {
+					if !collect(child, d+1) {
+						return false
+					}
+				}
+				return true
+			}
+			switch cur.Kind() {
+			case "predefined_type", "literal_type":
+				txt := f.text(cur)
+				switch txt {
+				case "string", "number", "boolean", "bigint":
+					hasPrimitive = true
+				case "null", "undefined":
+				default:
+					return false
+				}
+				if !slices.Contains(members, txt) {
+					members = append(members, txt)
+				}
+				return true
+			default:
+				return false
+			}
+		}
+		if !collect(n, depth) || !hasPrimitive {
+			return tsParamType{}
+		}
+		return tsParamType{declaredType: strings.Join(members, " | "), certain: true}
+	default:
+		return tsParamType{}
+	}
+}
+
+func (f *sourceFile) observeASTParamAccess(n *sitter.Node, env *scope, owner *sitter.Node) {
+	if owner == nil || n == nil {
+		return
+	}
+	bodyNode := owner.ChildByFieldName("body")
+	if bodyNode == nil || n.StartByte() < bodyNode.StartByte() {
+		return
+	}
+	if kind(n.Parent()) == "call_expression" && n.Parent().ChildByFieldName("function") != nil && n.Parent().ChildByFieldName("function").Id() == n.Id() {
+		return
+	}
+	var obj *sitter.Node
+	var key string
+	switch n.Kind() {
+	case "member_expression":
+		obj = n.ChildByFieldName("object")
+		prop := n.ChildByFieldName("property")
+		if kind(prop) == "property_identifier" {
+			key = f.text(prop)
+		}
+	case "subscript_expression":
+		obj = n.ChildByFieldName("object")
+		if k := f.literal(n.ChildByFieldName("index")); k != nil {
+			key = *k
+		}
+	}
+	if key == "" {
+		return
+	}
+	v := f.value(unwrapExpr(obj), env)
+	switch {
+	case v.reqArgsOwner == owner.Id():
+		body := f.body(owner)
+		f.remaining -= 32 + len(key)
+		body.reqAstAccesses = append(body.reqAstAccesses, astParamAccess{name: key, span: *f.location(n)})
+	case v.paramOwner == owner.Id() && v.public == "":
+		body := f.body(owner)
+		if body.astAccesses == nil {
+			body.astAccesses = make(map[string]bool)
+		}
+		if !body.astAccesses[key] {
+			f.remaining -= 32 + len(key)
+			body.astAccesses[key] = true
+		}
+	}
+}
+
+func (f *sourceFile) observeASTDestructure(pattern *sitter.Node, b binding, owner *sitter.Node) {
+	isReq := b.reqArgsOwner == owner.Id()
+	isHigh := b.paramOwner == owner.Id() && b.public == ""
+	if !isReq && !isHigh {
+		return
+	}
+	body := f.body(owner)
+	for field := range children(pattern) {
+		key := f.pairPatternKey(field)
+		if key == "" {
+			continue
+		}
+		if isReq {
+			f.remaining -= 32 + len(key)
+			body.reqAstAccesses = append(body.reqAstAccesses, astParamAccess{name: key, span: *f.location(field)})
+		} else {
+			if body.astAccesses == nil {
+				body.astAccesses = make(map[string]bool)
+			}
+			if !body.astAccesses[key] {
+				f.remaining -= 32 + len(key)
+				body.astAccesses[key] = true
+			}
+		}
+	}
+}
+
+func (m *moduleSummary) mergeHandlerASTParams(t *model.ToolFact, body *handlerBody, branch *model.Location) {
+	if body == nil {
+		return
+	}
+	existing := make(map[string]bool, len(t.Parameters))
+	for _, p := range t.Parameters {
+		existing[p.Name] = true
+	}
+	var added []model.Parameter
+	if branch == nil {
+		for _, p := range body.astParams {
+			if existing[p.Name] {
+				continue
+			}
+			existing[p.Name] = true
+			added = append(added, p)
+		}
+		for _, name := range slices.Sorted(maps.Keys(body.astAccesses)) {
+			if existing[name] {
+				continue
+			}
+			existing[name] = true
+			added = append(added, model.Parameter{
+				Name:                name,
+				TypeUncertain:       true,
+				DescriptionResolved: false,
+			})
+		}
+	} else {
+		seen := make(map[string]bool)
+		for _, acc := range body.reqAstAccesses {
+			if !existing[acc.name] && !seen[acc.name] && facts.Encloses(*branch, acc.span) {
+				seen[acc.name] = true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(seen)) {
+			added = append(added, model.Parameter{
+				Name:                name,
+				TypeUncertain:       true,
+				DescriptionResolved: false,
+			})
+		}
+	}
+	if len(added) == 0 {
+		return
+	}
+	for _, p := range added {
+		m.remaining -= 48 + len(p.Name) + len(p.DeclaredType)
+		if m.remaining < 0 {
+			return
+		}
+	}
+	t.Parameters = append(t.Parameters, added...)
+	slices.SortFunc(t.Parameters, func(a, b model.Parameter) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
 }

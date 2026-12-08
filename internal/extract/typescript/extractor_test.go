@@ -482,3 +482,156 @@ func TestV4TypeScriptMCPIndicators(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlerASTParameterFallback(t *testing.T) {
+	src := setup + `import { execSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { runImported } from "./worker.js";
+
+s.registerTool("destructured", { inputSchema: dynamicSchema() }, async ({ url, count, flag, raw, ...rest }: { url: string; count: number; flag?: boolean | null; raw: CustomAlias }) => {
+  execSync(url);
+  execSync(count);
+  execSync(flag);
+  execSync(raw);
+});
+
+s.registerTool("plain_args", { inputSchema: dynamicSchema() }, async (args) => {
+  args.toString();
+  fs.writeFileSync(args.path, "x");
+  fs.writeFileSync(args["alt"], "y");
+  const { dest } = args;
+  fs.writeFileSync(dest, "z");
+});
+
+s.registerTool("imported_handler", { inputSchema: dynamicSchema() }, runImported);
+
+const low = new Server({});
+low.setRequestHandler(types.ListToolsRequestSchema, () => ({
+  tools: [
+    { name: "low_read", inputSchema: dynamicSchema() },
+    { name: "low_other", inputSchema: dynamicSchema() },
+  ],
+}));
+low.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  if (req.params.name === "low_read") {
+    return fs.readFileSync(req.params.arguments.path);
+  }
+  if (req.params.name === "low_other") {
+    return fs.readFileSync(req.params.arguments.other);
+  }
+});`
+
+	workerSrc := `import * as fs from "node:fs";
+export async function runImported(args) {
+  return fs.readFileSync(args.file);
+}`
+
+	r := scan(t, map[string]string{"app.ts": src, "worker.ts": workerSrc},
+		opengrep.SinkMatch{RuleID: "cmd-exec", Span: sourceSpan(t, "app.ts", src, "execSync(url)", "url"), TaintedParameter: "{url count flag raw}"},
+		opengrep.SinkMatch{RuleID: "cmd-exec", Span: sourceSpan(t, "app.ts", src, "execSync(count)", "count"), TaintedParameter: "{url count flag raw}"},
+		opengrep.SinkMatch{RuleID: "cmd-exec", Span: sourceSpan(t, "app.ts", src, "execSync(flag)", "flag"), TaintedParameter: "{url count flag raw}"},
+		opengrep.SinkMatch{RuleID: "cmd-exec", Span: sourceSpan(t, "app.ts", src, "execSync(raw)", "raw"), TaintedParameter: "{url count flag raw}"},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: sourceSpan(t, "app.ts", src, "args.path", "args.path"), TaintedParameter: "args"},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: sourceSpan(t, "app.ts", src, `args["alt"]`, `args["alt"]`), TaintedParameter: "args"},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: sourceSpan(t, "app.ts", src, "writeFileSync(dest", "dest"), TaintedParameter: "args"},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sourceSpan(t, "app.ts", src, "req.params.arguments.path", "req.params.arguments.path"), TaintedParameter: "req"},
+		opengrep.SinkMatch{RuleID: "fs-read", Span: sourceSpan(t, "worker.ts", workerSrc, "args.file", "args.file"), TaintedParameter: "args"},
+	)
+
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 5 {
+		t.Fatalf("tools=%+v parseErrors=%+v", r.Tools, r.ParseErrors)
+	}
+
+	// Honesty invariant: every opaque-schema tool retains ParametersIncomplete=true and unresolved_input_schema.
+	if len(r.UnresolvedRegistrations) != 5 {
+		t.Fatalf("unresolved=%+v", r.UnresolvedRegistrations)
+	}
+	for _, gap := range r.UnresolvedRegistrations {
+		if gap.Reason != "unresolved_input_schema" {
+			t.Fatalf("unexpected gap %+v", gap)
+		}
+	}
+
+	byName := make(map[string]model.ToolFact, len(r.Tools))
+	for _, tool := range r.Tools {
+		if !tool.ParametersIncomplete {
+			t.Fatalf("expected ParametersIncomplete=true for %s", tool.Name)
+		}
+		for _, p := range tool.Parameters {
+			if p.DescriptionResolved {
+				t.Fatalf("fallback param %s.%s must leave DescriptionResolved=false", tool.Name, p.Name)
+			}
+		}
+		byName[tool.Name] = tool
+	}
+
+	destruct := byName["destructured"]
+	wantDestruct := []model.Parameter{
+		{Name: "count", DeclaredType: "number", TypeUncertain: false},
+		{Name: "flag", DeclaredType: "boolean | null", TypeUncertain: false},
+		{Name: "raw", DeclaredType: "", TypeUncertain: true},
+		{Name: "url", DeclaredType: "string", TypeUncertain: false},
+	}
+	if !reflect.DeepEqual(destruct.Parameters, wantDestruct) {
+		t.Fatalf("destructured params=%+v, want %+v", destruct.Parameters, wantDestruct)
+	}
+
+	plain := byName["plain_args"]
+	wantPlain := []model.Parameter{
+		{Name: "alt", TypeUncertain: true},
+		{Name: "dest", TypeUncertain: true},
+		{Name: "path", TypeUncertain: true},
+	}
+	if !reflect.DeepEqual(plain.Parameters, wantPlain) {
+		t.Fatalf("plain_args params=%+v, want %+v", plain.Parameters, wantPlain)
+	}
+
+	imp := byName["imported_handler"]
+	if !reflect.DeepEqual(imp.Parameters, []model.Parameter{{Name: "file", TypeUncertain: true}}) {
+		t.Fatalf("imported_handler params=%+v", imp.Parameters)
+	}
+
+	lowRead := byName["low_read"]
+	if !reflect.DeepEqual(lowRead.Parameters, []model.Parameter{{Name: "path", TypeUncertain: true}}) {
+		t.Fatalf("low_read params=%+v", lowRead.Parameters)
+	}
+	lowOther := byName["low_other"]
+	if !reflect.DeepEqual(lowOther.Parameters, []model.Parameter{{Name: "other", TypeUncertain: true}}) {
+		t.Fatalf("low_other params=%+v", lowOther.Parameters)
+	}
+
+	evalRes := rules.Evaluate(r.Tools, r.Matches, false)
+	var cmdParams, writeParams, readTools []string
+	for _, f := range evalRes.Findings {
+		switch f.ID {
+		case "CMD-INJECTION":
+			for _, ev := range f.Evidence {
+				if ev.Detail == "Tool parameter" {
+					cmdParams = append(cmdParams, ev.RedactedExcerpt)
+				}
+			}
+		case "FS-PATH-TRAVERSAL-WRITE":
+			for _, ev := range f.Evidence {
+				if ev.Detail == "Tool parameter" {
+					writeParams = append(writeParams, ev.RedactedExcerpt)
+				}
+			}
+		case "FS-PATH-TRAVERSAL":
+			readTools = append(readTools, f.ToolID)
+		}
+	}
+	slices.Sort(cmdParams)
+	slices.Sort(writeParams)
+	slices.Sort(readTools)
+	if !slices.Equal(cmdParams, []string{"raw", "url"}) {
+		t.Fatalf("cmdParams=%v, want [raw url]", cmdParams)
+	}
+	if !slices.Equal(writeParams, []string{"alt", "dest", "path"}) {
+		t.Fatalf("writeParams=%v, want [alt dest path]", writeParams)
+	}
+	if !slices.Equal(readTools, []string{"ts:app.ts:imported_handler", "ts:app.ts:low_read"}) {
+		t.Fatalf("readTools=%v", readTools)
+	}
+}

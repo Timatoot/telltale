@@ -35,8 +35,10 @@ type moduleSummary struct {
 	enrichedSinks   map[sinkKey]enrichedSink
 	remaining       int
 	exports         map[string]handlerRef
+	schemaExports   map[string]*schemaExpr
 	stars           []string
 	targets         map[int]handlerRef
+	pendingSchemas  map[int]pendingSchema
 	listings        map[int]dispatchKey
 	dispatchers     map[uintptr]handlerRef
 	taintGaps       map[string]bool
@@ -299,9 +301,16 @@ func (f *sourceFile) handlerReference(b binding) handlerRef {
 }
 
 func (f *sourceFile) storeExport(name string, b binding) {
+	f.storeExportWithNode(name, b.constant, b)
+}
+
+func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b binding) {
 	f.remaining -= 64 + len(name)
 	if f.remaining >= 0 {
 		f.exports[name] = f.handlerReference(b)
+		if !b.mutable && (node != nil || b.ref.file != "") {
+			f.exportSchemaCandidates[name] = schemaExportCandidate{node: node, imported: b.ref}
+		}
 	}
 }
 
@@ -331,7 +340,7 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				}
 			}
 		case value != nil:
-			f.storeExport("default", f.value(value, env))
+			f.storeExportWithNode("default", value, f.value(value, env))
 		case kind(first(stmt)) == "export_clause":
 			module := f.moduleBinding(source)
 			for spec := range children(first(stmt)) {
@@ -425,12 +434,13 @@ func (f *sourceFile) commonJSExport(n *sitter.Node, env *scope) {
 	if key == "" {
 		f.exportsDetached = true
 		clear(f.exports)
+		clear(f.exportSchemaCandidates)
 		for name, field := range f.object(value).values {
-			f.storeExport(name, f.value(field, env))
+			f.storeExportWithNode(name, field, f.value(field, env))
 		}
-		f.storeExport("default", f.value(value, env))
+		f.storeExportWithNode("default", value, f.value(value, env))
 	}
-	f.storeExport(key, f.value(value, env))
+	f.storeExportWithNode(key, value, f.value(value, env))
 }
 
 // Four re-export edges are allowed. Charge each lookup to the registering
@@ -482,6 +492,12 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
 			return false
 		}
 		t := &m.result.Tools[i]
+		if pending, ok := m.pendingSchemas[i]; ok {
+			m.resolvePendingSchema(index, t, pending)
+			if m.remaining < 0 {
+				return false
+			}
+		}
 		ref, exists := m.targets[i]
 		key, low := m.listings[i]
 		if low {
@@ -504,6 +520,12 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
 		if body == nil {
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
 			continue
+		}
+		if t.ParametersIncomplete {
+			m.mergeHandlerASTParams(t, body, branch)
+			if m.remaining < 0 {
+				return false
+			}
 		}
 		params := make(map[string]bool, len(t.Parameters))
 		for _, p := range t.Parameters {

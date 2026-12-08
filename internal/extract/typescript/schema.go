@@ -129,8 +129,17 @@ func (f *sourceFile) parameterCall(spec *sitter.Node) zodCall {
 }
 
 func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node) {
-	obj, zodObject := f.shape(n, constTrail{}, 0)
-	f.schemaFields(tool, obj, zodObject)
+	expr := f.buildSchemaExpr(n, constTrail{}, 0, false)
+	if expr != nil && expr.hasImport() {
+		f.pendingSchemas[len(f.result.Tools)] = pendingSchema{expr: expr, mode: pendingDirect}
+		return
+	}
+	if expr != nil && isValidToolSchemaKind(expr.summary.kind) {
+		f.applySchemaSummary(tool, expr.summary)
+		return
+	}
+	tool.ParametersIncomplete = true
+	f.gap(tool, "unresolved_input_schema")
 }
 
 func (f *sourceFile) schemaFields(tool *model.ToolFact, obj fields, zodObject bool) {
@@ -206,15 +215,48 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 	case 2:
 		// Without a known first object the leading argument could instead
 		// be a dynamic description followed by a schema or annotations.
-		obj, schema := f.shape(args[0], constTrail{}, 0)
-		if obj.values == nil && !schema && !hasDescription {
+		expr := f.buildSchemaExpr(args[0], constTrail{}, 0, false)
+		if expr != nil && expr.hasImport() {
+			if hasDescription {
+				f.annotations(tool, args[1], false)
+				f.pendingSchemas[len(f.result.Tools)] = pendingSchema{expr: expr, mode: pendingDirect}
+			} else {
+				f.pendingSchemas[len(f.result.Tools)] = pendingSchema{
+					expr:        expr,
+					mode:        pendingOverloadTwo,
+					annotations: f.summarizeAnnotations(args[1]),
+				}
+			}
+			return
+		}
+		if expr != nil && isValidToolSchemaKind(expr.summary.kind) {
+			f.applySchemaSummary(tool, expr.summary)
+			f.annotations(tool, args[1], false)
+			return
+		}
+		if !hasDescription {
 			f.ambiguous(tool, true)
 			return
 		}
-		f.schemaFields(tool, obj, schema)
+		tool.ParametersIncomplete = true
+		f.gap(tool, "unresolved_input_schema")
 		f.annotations(tool, args[1], false)
 	case 1:
 		n := args[0]
+		expr := f.buildSchemaExpr(n, constTrail{}, 0, false)
+		if expr != nil && expr.hasImport() {
+			f.pendingSchemas[len(f.result.Tools)] = pendingSchema{
+				expr:        expr,
+				mode:        pendingOverloadOne,
+				mayDescribe: !hasDescription && kind(unwrapExpr(n)) != "object",
+			}
+			return
+		}
+		if expr != nil && (expr.summary.kind == schemaZodObject || expr.summary.kind == schemaJSONSchema ||
+			(expr.summary.kind == schemaRawShape && kind(unwrapExpr(f.constantValue(n))) != "object")) {
+			f.applySchemaSummary(tool, expr.summary)
+			return
+		}
 		obj, schema := f.shape(n, constTrail{}, 0)
 		if schema || kind(unwrapExpr(obj.values["properties"])) == "object" {
 			f.schemaFields(tool, obj, schema)

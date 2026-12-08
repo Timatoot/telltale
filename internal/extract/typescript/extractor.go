@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -75,11 +76,13 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			return facts.Result{}, err
 		}
 		summary := &moduleSummary{
-			remaining:   max(64<<10, 8*len(data)),
-			exports:     make(map[string]handlerRef),
-			targets:     make(map[int]handlerRef),
-			listings:    make(map[int]dispatchKey),
-			dispatchers: make(map[uintptr]handlerRef),
+			remaining:      max(64<<10, 8*len(data)),
+			exports:        make(map[string]handlerRef),
+			schemaExports:  make(map[string]*schemaExpr),
+			targets:        make(map[int]handlerRef),
+			pendingSchemas: make(map[int]pendingSchema),
+			listings:       make(map[int]dispatchKey),
+			dispatchers:    make(map[uintptr]handlerRef),
 		}
 		f := sourceFile{
 			moduleSummary: summary, path: filename, lang: lang, data: data,
@@ -153,25 +156,29 @@ type sourceFile struct {
 	exportsDetached   bool
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
-	transportMiddleware map[transportRoute]uintptr
-	nodeListeners       map[uintptr]bool
-	expressApps         map[uintptr]bool
-	transports          facts.TransportIndex
-	transportActions    []func()
-	urlGuardChecks      []func()
-	resourceIDs         facts.ResourceIDs
-	resourceTemplates   map[uintptr]bool
-	resourceLists       map[uintptr]bool
-	constRefs           map[uintptr]*sitter.Node
-	zodCalls            map[uintptr]bool
-	mutated             map[uintptr]bool
-	writes              []*sitter.Node
-	registrations       []registration
-	factories           map[uintptr]factoryReturn
-	sdkLine             int
-	wrapperLines        map[string]int
-	listLine            int
-	callLine            int
+	transportMiddleware    map[transportRoute]uintptr
+	nodeListeners          map[uintptr]bool
+	expressApps            map[uintptr]bool
+	transports             facts.TransportIndex
+	transportActions       []func()
+	urlGuardChecks         []func()
+	resourceIDs            facts.ResourceIDs
+	resourceTemplates      map[uintptr]bool
+	resourceLists          map[uintptr]bool
+	constRefs              map[uintptr]*sitter.Node
+	importRefs             map[uintptr]importRef
+	zodCalls               map[uintptr]bool
+	zodToJsonSchemaCalls   map[uintptr]bool
+	mutated                map[uintptr]bool
+	mutatedImports         map[importRef]bool
+	writes                 []*sitter.Node
+	exportSchemaCandidates map[string]schemaExportCandidate
+	registrations          []registration
+	factories              map[uintptr]factoryReturn
+	sdkLine                int
+	wrapperLines           map[string]int
+	listLine               int
+	callLine               int
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -220,8 +227,12 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.resourceLists = make(map[uintptr]bool)
 	f.resourceReaders = make(map[uintptr]handlerRef)
 	f.constRefs = make(map[uintptr]*sitter.Node)
+	f.importRefs = make(map[uintptr]importRef)
 	f.zodCalls = make(map[uintptr]bool)
+	f.zodToJsonSchemaCalls = make(map[uintptr]bool)
 	f.mutated = make(map[uintptr]bool)
+	f.mutatedImports = make(map[importRef]bool)
+	f.exportSchemaCandidates = make(map[string]schemaExportCandidate)
 	f.factories = make(map[uintptr]factoryReturn)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
@@ -232,6 +243,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 			return "timeout"
 		}
 		f.invalidateConstant(write)
+	}
+	f.materializeSchemaExports()
+	if f.remaining < 0 {
+		return "resource_limit"
 	}
 	for _, actions := range [][]func(){f.transportActions, f.urlGuardChecks} {
 		for _, apply := range actions {
@@ -347,6 +362,8 @@ const (
 	server
 	zod
 	zodCoerce
+	zodToJsonSchemaModule
+	zodToJsonSchemaFn
 	lowModule
 	fastModule
 	schemaModule
@@ -382,6 +399,7 @@ type binding struct {
 	reqNameOwner   uintptr
 	reqURIOwner    uintptr
 	reqArgsOwner   uintptr
+	mutable        bool
 }
 
 type scope struct {
@@ -491,12 +509,19 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		b.transportNode = f.transportNode(value, env)
 		b.header = f.headerName(value, env, owner)
 		b.constant = nil
-		if kind(name) == "identifier" && kind(n.Parent().ChildByFieldName("kind")) == "const" {
+		b.mutable = kind(n.Parent().ChildByFieldName("kind")) != "const"
+		if !b.mutable && kind(name) == "identifier" {
 			b.constant = value
 		}
 		f.bindPattern(env, name, b, 0)
+		if owner != nil && kind(name) == "object_pattern" {
+			f.observeASTDestructure(name, b, owner)
+		}
 	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
+		if b.ref.file != "" && !b.mutable {
+			f.importRefs[n.Id()] = b.ref
+		}
 		if b.header != "" && owner != nil {
 			f.headerGuard(n, owner, b.header, env)
 		}
@@ -528,6 +553,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)
 			value.constant = nil
 		}
+		value.mutable = true
 		if isField {
 			env.setField(f.text(left.ChildByFieldName("property")), value)
 		}
@@ -543,6 +569,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 	case "member_expression", "subscript_expression":
+		if n.Kind() == "member_expression" {
+			if b := f.reference(n, env); b.ref.file != "" && !b.mutable {
+				f.importRefs[n.Id()] = b.ref
+			}
+		}
+		f.observeASTParamAccess(n, env, owner)
 		if key := f.headerName(n, env, owner); key != "" {
 			f.headerGuard(n, owner, key, env)
 		}
@@ -563,10 +595,23 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "call_expression":
 		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")
+		fnExpr := unwrapExpr(fn)
+		if fnRef := f.reference(fnExpr, env); fnRef.role == zodToJsonSchemaFn || fnRef.role == zodToJsonSchemaModule {
+			f.zodToJsonSchemaCalls[n.Id()] = true
+		} else if kind(fnExpr) == "identifier" && f.text(fnExpr) == "zodToJsonSchema" {
+			if _, declared := env.lookup("zodToJsonSchema"); !declared {
+				f.zodToJsonSchemaCalls[n.Id()] = true
+			}
+		}
 		if kind(fn) == "import" || (kind(fn) == "identifier" && f.text(fn) == "require") {
 			_, shadowed := env.lookup("require")
 			if kind(fn) == "import" || !shadowed {
 				f.moduleBinding(onlyArgument(n.ChildByFieldName("arguments")))
+			}
+			if kind(fn) == "identifier" && !shadowed {
+				if b := f.reference(n, env); b.ref.file != "" {
+					f.importRefs[n.Id()] = b.ref
+				}
 			}
 		}
 		if kind(fn) == "member_expression" {
@@ -655,6 +700,12 @@ func moduleRole(name *string) role {
 			return fastModule
 		case "zod", "zod/v3", "zod/v4":
 			return zod
+		case "zod-to-json-schema":
+			return zodToJsonSchemaModule
+		default:
+			if strings.HasPrefix(*name, "zod-to-json-schema/") {
+				return zodToJsonSchemaModule
+			}
 		}
 	}
 	return unknown
@@ -702,6 +753,8 @@ func member(module binding, name string) binding {
 		return binding{role: zod}
 	case module.role == zod && name == "coerce":
 		return binding{role: zodCoerce}
+	case module.role == zodToJsonSchemaModule && name == "zodToJsonSchema":
+		return binding{role: zodToJsonSchemaFn}
 	default:
 		field := module.importMember(name)
 		if module.graphOwner != 0 && module.graphSlot.Field == "" {
@@ -893,7 +946,11 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 			}
 			b := module
 			b.ref.name = "default"
-			if b.role != zod {
+			switch b.role {
+			case zod:
+			case zodToJsonSchemaModule:
+				b.role = zodToJsonSchemaFn
+			default:
 				b.role = unknown
 			}
 			env.names[f.text(item)] = b
@@ -980,7 +1037,7 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 		return binding{handler: n}
 	case "binary_expression":
 		if op := f.text(n.ChildByFieldName("operator")); op == "??" || op == "||" {
-			if left := f.valueDepth(n.ChildByFieldName("left"), env, depth+1); left.reqArgsOwner != 0 || left.reqParamsOwner != 0 {
+			if left := f.valueDepth(n.ChildByFieldName("left"), env, depth+1); left.reqArgsOwner != 0 || left.reqParamsOwner != 0 || (left.paramOwner != 0 && left.public == "") {
 				return left
 			}
 		}
@@ -1085,6 +1142,11 @@ func (f *sourceFile) recordWrite(n *sitter.Node) {
 }
 
 func (f *sourceFile) invalidateConstant(n *sitter.Node) {
+	if n != nil && f.constRefs[n.Id()] == nil {
+		if ref := f.importRefs[n.Id()]; ref.file != "" {
+			f.mutatedImports[ref] = true
+		}
+	}
 	for i := 0; i < maxConstDepth && n != nil; i++ {
 		value := f.constRefs[n.Id()]
 		if value == nil || f.mutated[value.Id()] {
