@@ -49,7 +49,7 @@ type moduleSummary struct {
 	resources      []resourceRegistration
 	tools          []registration
 	registrations  []model.UnresolvedRegistration
-	indicators     []model.UnresolvedRegistration
+	indicators     []facts.MCPIndicator
 	sinkSpanGap    bool
 	taintPaths     map[string]bool
 }
@@ -100,7 +100,9 @@ func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
 }
 
 func (f *sourceFile) recordIndicator(line int, reason string) {
-	f.indicators = append(f.indicators, model.UnresolvedRegistration{Path: f.path, Line: line, Reason: reason})
+	f.indicators = append(f.indicators, facts.MCPIndicator{
+		Registration: model.UnresolvedRegistration{Path: f.path, Line: line, Reason: reason},
+	})
 }
 
 type export struct {

@@ -6,6 +6,18 @@ import (
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
+const (
+	MCPNoTools              = "mcp_sdk_no_tools_extracted"
+	MCPUnsupportedFramework = "unsupported_mcp_framework"
+	MCPManualDispatch       = "manual_jsonrpc_mcp_dispatch"
+)
+
+// MCPIndicator carries extraction evidence for zero-surface coverage promotion.
+type MCPIndicator struct {
+	Registration model.UnresolvedRegistration
+	Key          string // normalized external package name for unsupported frameworks
+}
+
 type Result struct {
 	Matches                 []opengrep.SinkMatch
 	Transports              []model.TransportFact
@@ -14,7 +26,7 @@ type Result struct {
 	ParseErrors             []model.ParseError
 	UnresolvedDescriptions  []model.UnresolvedDescription
 	UnresolvedRegistrations []model.UnresolvedRegistration
-	MCPIndicators           []model.UnresolvedRegistration
+	MCPIndicators           []MCPIndicator
 	CrossFileHelperCalls    []model.HelperCall
 }
 

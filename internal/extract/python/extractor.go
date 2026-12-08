@@ -198,10 +198,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		return reason
 	}
 	if f.sdkLine != 0 {
-		f.recordIndicator(f.sdkLine, "mcp_sdk_no_tools_extracted")
+		f.recordIndicator(f.sdkLine, facts.MCPNoTools)
 	}
 	if f.listLine != 0 && f.callLine != 0 {
-		f.recordIndicator(max(f.listLine, f.callLine), "manual_jsonrpc_mcp_dispatch")
+		f.recordIndicator(max(f.listLine, f.callLine), facts.MCPManualDispatch)
 	}
 	f.transportFacts = f.transports.Finish(ctx, model.LangPython, &f.remaining)
 	if ctx.Err() != nil {

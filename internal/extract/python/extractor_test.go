@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 )
@@ -542,10 +543,10 @@ func TestV4PythonMCPIndicators(t *testing.T) {
 		"plain.py":   "import mcputils\nother.add_tool(fn)\n",
 		"unknown.py": "other.add_tool(fn)\nfrom fastmcp import FastMCP\n",
 	})
-	want := []model.UnresolvedRegistration{
-		{Path: "helper.py", Line: 1, Reason: "mcp_sdk_no_tools_extracted"},
-		{Path: "manual.py", Line: 2, Reason: "manual_jsonrpc_mcp_dispatch"},
-		{Path: "unknown.py", Line: 2, Reason: "mcp_sdk_no_tools_extracted"},
+	want := []facts.MCPIndicator{
+		{Registration: model.UnresolvedRegistration{Path: "helper.py", Line: 1, Reason: "mcp_sdk_no_tools_extracted"}},
+		{Registration: model.UnresolvedRegistration{Path: "manual.py", Line: 2, Reason: "manual_jsonrpc_mcp_dispatch"}},
+		{Registration: model.UnresolvedRegistration{Path: "unknown.py", Line: 2, Reason: "mcp_sdk_no_tools_extracted"}},
 	}
 	if !reflect.DeepEqual(r.MCPIndicators, want) ||
 		!reflect.DeepEqual(r.UnresolvedRegistrations, []model.UnresolvedRegistration{

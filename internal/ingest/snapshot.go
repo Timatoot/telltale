@@ -60,6 +60,14 @@ func LanguageForPath(rel string) (string, bool) {
 	}
 }
 
+func isTestSource(name, lang string) bool {
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if lang == model.LangPython {
+		return strings.HasPrefix(stem, "test_") || strings.HasSuffix(stem, "_test")
+	}
+	return strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec")
+}
+
 type Snapshot struct {
 	root         *os.Root
 	Files        []string          // sorted repo-relative POSIX paths
@@ -295,7 +303,7 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		}
 		if info.IsDir() {
 			switch name {
-			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache":
+			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache", "tests", "test", "__tests__":
 				continue
 			case "dist", "build", "out":
 				if !w.opts.IncludeBuild && !inBuild {
@@ -353,7 +361,7 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 		}
 	default:
 		lang, ok := LanguageForPath(name)
-		if !ok || !w.opts.includes(lang) {
+		if !ok || !w.opts.includes(lang) || isTestSource(name, lang) {
 			return nil, "", nil
 		}
 		w.candidates++

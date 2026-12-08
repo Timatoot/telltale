@@ -109,6 +109,40 @@ func TestSnapshotCandidateLanguages(t *testing.T) {
 	}
 }
 
+func TestSnapshotExcludesTestSources(t *testing.T) {
+	repo := tempRoot(t)
+	excluded := []string{
+		"tests/ignored.py", "test/ignored.ts", "__tests__/ignored.js", "src/tests/ignored.ts", "src/__tests__/ignored.js",
+		"pkg/test/ignored.py", "test_server.py", "pkg/server_test.py",
+		"foo.test.ts", "bar.spec.js", "pkg/view.test.tsx", "pkg/main.spec.mts",
+		"pkg/main.test.cts", "pkg/view.spec.jsx", "pkg/main.test.mjs", "pkg/main.spec.cjs",
+	}
+	for _, name := range excluded {
+		write(t, repo, name, nil)
+	}
+	write(t, repo, "oversize.spec.ts", make([]byte, maxFileBytes+1))
+	write(t, repo, "src/tests/tsconfig.json", []byte(`{"compilerOptions":{"baseUrl":"."}}`))
+	if err := repo.Symlink("ignored.py", "tests/link.py"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"Tests/server.py", "attest.py", "contest.py", "latest.ts", "pkg/foo.TEST.ts", "pkg/foo.test.helper.ts",
+		"pkg/foo.test.py", "pkg/test_server.ts", "pkg/test_server/server.py", "scripts/lint-mcp.ts", "scripts/server.py",
+	}
+	for _, name := range want {
+		write(t, repo, name, nil)
+	}
+	s := snapshot(t, repo)
+	if !slices.Equal(s.Files, want) || len(s.FilesSkipped)+len(s.TSConfigs) != 0 {
+		t.Fatalf("files %v, want %v; skips %v; configs %v", s.Files, want, s.FilesSkipped, s.TSConfigs)
+	}
+	for _, name := range append(excluded, "oversize.spec.ts") {
+		if _, err := s.Root().Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("excluded path %q in snapshot: %v", name, err)
+		}
+	}
+}
+
 func TestDeferredBuildDirectories(t *testing.T) {
 	repo := tempRoot(t)
 	files := []string{

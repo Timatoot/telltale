@@ -169,7 +169,7 @@ type sourceFile struct {
 	registrations       []registration
 	factories           map[uintptr]factoryReturn
 	sdkLine             int
-	wrapperLine         int
+	wrapperLines        map[string]int
 	listLine            int
 	callLine            int
 }

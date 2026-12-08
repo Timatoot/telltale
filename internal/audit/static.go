@@ -71,7 +71,16 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	if err != nil {
 		return Result{}, err
 	}
+	result.UnresolvedRegistrations = slices.DeleteFunc(result.UnresolvedRegistrations, func(gap model.UnresolvedRegistration) bool {
+		return isScriptsPath(gap.Path)
+	})
+	result.MCPIndicators = slices.DeleteFunc(result.MCPIndicators, func(indicator facts.MCPIndicator) bool {
+		return isScriptsPath(indicator.Registration.Path)
+	})
 	promoteZeroSurfaceCoverage(&result)
+	slices.SortFunc(result.UnresolvedRegistrations, func(a, b model.UnresolvedRegistration) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
+	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
@@ -102,6 +111,10 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	return Result{Report: scan, Snapshot: snap, Hypotheses: eval.Hypotheses}, nil
 }
 
+func isScriptsPath(p string) bool {
+	return strings.HasPrefix(p, "scripts/") || strings.Contains(p, "/scripts/")
+}
+
 func promoteZeroSurfaceCoverage(result *facts.Result) {
 	if len(result.Tools) != 0 || len(result.Resources) != 0 || len(result.UnresolvedRegistrations) != 0 {
 		return
@@ -113,12 +126,26 @@ func promoteZeroSurfaceCoverage(result *facts.Result) {
 		}}
 		return
 	}
-	slices.SortFunc(result.MCPIndicators, func(a, b model.UnresolvedRegistration) int {
-		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Reason, b.Reason), cmp.Compare(a.Line, b.Line))
+	slices.SortFunc(result.MCPIndicators, func(a, b facts.MCPIndicator) int {
+		x, y := a.Registration, b.Registration
+		return cmp.Or(cmp.Compare(x.Reason, y.Reason), cmp.Compare(a.Key, b.Key), cmp.Compare(x.Path, y.Path), cmp.Compare(x.Line, y.Line))
 	})
-	result.UnresolvedRegistrations = slices.CompactFunc(result.MCPIndicators, func(a, b model.UnresolvedRegistration) bool {
-		return a.Path == b.Path && a.Reason == b.Reason
+	result.MCPIndicators = slices.CompactFunc(result.MCPIndicators, func(a, b facts.MCPIndicator) bool {
+		if a.Registration.Reason != b.Registration.Reason {
+			return false
+		}
+		switch a.Registration.Reason {
+		case facts.MCPUnsupportedFramework:
+			return a.Key == b.Key
+		case facts.MCPNoTools:
+			return true
+		default:
+			return a.Registration.Path == b.Registration.Path
+		}
 	})
+	for _, indicator := range result.MCPIndicators {
+		result.UnresolvedRegistrations = append(result.UnresolvedRegistrations, indicator.Registration)
+	}
 }
 
 func Policy(cfg config.Config) model.Policy {

@@ -3,7 +3,9 @@ package typescript
 import (
 	"context"
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -192,6 +194,7 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 		return
 	}
 	pkg, rest, hasSlash := strings.Cut(spec, "/")
+	key := pkg
 	var scope string
 	if strings.HasPrefix(pkg, "@") {
 		if !hasSlash {
@@ -202,13 +205,25 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 		if pkg == "" {
 			return
 		}
+		key = spec[:len(key)+1+len(pkg)]
 	}
 	for _, part := range []string{scope, pkg} {
 		for segment := range strings.FieldsFuncSeq(part, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
-			if segment == "mcp" && (f.wrapperLine == 0 || line < f.wrapperLine) {
-				f.wrapperLine = line
-				return
+			if segment != "mcp" {
+				continue
 			}
+			if f.wrapperLines == nil {
+				f.wrapperLines = make(map[string]int)
+			}
+			previous := f.wrapperLines[key]
+			if previous == 0 {
+				f.remaining -= 64 + len(key)
+			}
+			if previous == 0 || line < previous {
+				// Retain the package name without keeping the subpath's backing string.
+				f.wrapperLines[strings.Clone(key)] = line
+			}
+			return
 		}
 	}
 }
@@ -230,18 +245,21 @@ func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
 
 func (f *sourceFile) finishMCPIndicators() {
 	if f.sdkLine != 0 {
-		f.addMCPIndicator(f.sdkLine, "mcp_sdk_no_tools_extracted")
+		f.addMCPIndicator(f.sdkLine, facts.MCPNoTools, "")
 	}
-	if f.wrapperLine != 0 {
-		f.addMCPIndicator(f.wrapperLine, "unsupported_mcp_framework")
+	for _, key := range slices.Sorted(maps.Keys(f.wrapperLines)) {
+		f.addMCPIndicator(f.wrapperLines[key], facts.MCPUnsupportedFramework, key)
 	}
 	if f.listLine != 0 && f.callLine != 0 {
-		f.addMCPIndicator(max(f.listLine, f.callLine), "manual_jsonrpc_mcp_dispatch")
+		f.addMCPIndicator(max(f.listLine, f.callLine), facts.MCPManualDispatch, "")
 	}
 }
 
-func (f *sourceFile) addMCPIndicator(line int, reason string) {
-	f.result.MCPIndicators = append(f.result.MCPIndicators, model.UnresolvedRegistration{Path: f.path, Line: line, Reason: reason})
+func (f *sourceFile) addMCPIndicator(line int, reason, key string) {
+	f.result.MCPIndicators = append(f.result.MCPIndicators, facts.MCPIndicator{
+		Registration: model.UnresolvedRegistration{Path: f.path, Line: line, Reason: reason},
+		Key:          key,
+	})
 }
 
 func (b binding) importMember(name string) binding {

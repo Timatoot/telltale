@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/extract"
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 )
@@ -411,19 +412,20 @@ otherFactory().registerTool("unknown", {}, () => "hi");
 func TestV4TypeScriptMCPIndicators(t *testing.T) {
 	for _, tc := range []struct {
 		name, source string
-		want         []model.UnresolvedRegistration
+		want         []facts.MCPIndicator
 	}{
-		{"wrapper", "import '@cyanheads/mcp-ts-core';\nimport 'mcp-framework';", []model.UnresolvedRegistration{
-			{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"},
+		{"wrappers and subpaths", "require('@cyanheads/mcp-ts-core/helpers');\nimport '@cyanheads/mcp-ts-core';\nimport 'mcp-framework/tools';\nimport 'mcp-framework';", []facts.MCPIndicator{
+			{Registration: model.UnresolvedRegistration{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"}, Key: "@cyanheads/mcp-ts-core"},
+			{Registration: model.UnresolvedRegistration{Path: "app.js", Line: 3, Reason: "unsupported_mcp_framework"}, Key: "mcp-framework"},
 		}},
-		{"scoped wrapper", "import '@mcp/core';", []model.UnresolvedRegistration{
-			{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"},
+		{"scoped wrapper", "import '@mcp/core';", []facts.MCPIndicator{
+			{Registration: model.UnresolvedRegistration{Path: "app.js", Line: 1, Reason: "unsupported_mcp_framework"}, Key: "@mcp/core"},
 		}},
-		{"manual", "const methods = ['tools/list', \"tools/call\"];", []model.UnresolvedRegistration{
-			{Path: "app.js", Line: 1, Reason: "manual_jsonrpc_mcp_dispatch"},
+		{"manual", "const methods = ['tools/list', \"tools/call\"];", []facts.MCPIndicator{
+			{Registration: model.UnresolvedRegistration{Path: "app.js", Line: 1, Reason: "manual_jsonrpc_mcp_dispatch"}},
 		}},
-		{"commonjs", "require('@modelcontextprotocol/sdk/types.js');", []model.UnresolvedRegistration{
-			{Path: "app.js", Line: 1, Reason: "mcp_sdk_no_tools_extracted"},
+		{"commonjs", "require('@modelcontextprotocol/sdk/types.js');", []facts.MCPIndicator{
+			{Registration: model.UnresolvedRegistration{Path: "app.js", Line: 1, Reason: "mcp_sdk_no_tools_extracted"}},
 		}},
 		{"lookalikes", "import './mcp-framework.js';\nimport '@mcputils/core';\nimport '@mcp';\nimport 'mcputils';\nimport 'utility/mcp';\n' tools/list ';\n\"tools/call\";\nobject.addTool({});", nil},
 	} {

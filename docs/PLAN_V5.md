@@ -105,21 +105,22 @@ flowchart TD
   - `[MODIFY]` `internal/extract/typescript/imports.go`
   - `[MODIFY]` `internal/extract/typescript/extractor_test.go`
   - `[MODIFY]` `internal/extract/python/extractor.go`
+  - `[MODIFY]` `internal/extract/python/extractor_test.go`
   - `[MODIFY]` `internal/extract/python/imports.go`
   - `[MODIFY]` `internal/audit/static.go`
   - `[MODIFY]` `internal/audit/static_test.go`
 - **Tasks:**
-  1. [ ] **Exclude test directories and test source files at snapshot ingest (`internal/ingest/snapshot.go`):**
+  1. [x] **Exclude test directories and test source files at snapshot ingest (`internal/ingest/snapshot.go`):**
      - In `walker.walk`, skip directories named `tests`, `test`, or `__tests__` at any depth (alongside `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`).
      - In `walker.openOrCopy` (for regular source files matching `LanguageForPath`), skip test files matching exact conventions:
        - Python: `test_*.py` or `*_test.py` (basename only, case-sensitive).
        - TypeScript/JavaScript: `*.test.<ext>` or `*.spec.<ext>` where `<ext>` is a supported JS/TS source extension (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`).
      - Do **not** emit `FilesSkipped` entries for excluded test dirs/files (matching `node_modules`/`.venv` exclusion behavior, so `coverage_complete` stays `true`).
      - Do **not** skip `scripts/` during ingest.
-  2. [ ] **Exclude `scripts/` paths from registration/coverage diagnostics only (`internal/audit/static.go`):**
+  2. [x] **Exclude `scripts/` paths from registration/coverage diagnostics only (`internal/audit/static.go`):**
      - Add helper `isScriptsPath(p string) bool` matching repo-relative POSIX paths where any directory segment equals `"scripts"` (e.g., `scripts/lint-mcp.ts`, `packages/foo/scripts/check.py`).
      - Before `promoteZeroSurfaceCoverage`, filter `isScriptsPath` entries out of `result.UnresolvedRegistrations` and `result.MCPIndicators`. Extracted `Tools`, `Resources`, `Transports`, and `Findings` from `scripts/` remain intact so repositories whose server entrypoint lives under `scripts/` still audit normally.
-  3. [ ] **Deduplicate zero-surface `MCPIndicators` (`internal/extract/facts/result.go`, `typescript/imports.go`, `python/imports.go`, `audit/static.go`):**
+  3. [x] **Deduplicate zero-surface `MCPIndicators` (`internal/extract/facts/result.go`, `typescript/imports.go`, `python/imports.go`, `audit/static.go`):**
      - Represent `facts.Result.MCPIndicators` using an internal struct `facts.MCPIndicator{Registration model.UnresolvedRegistration, Key string}` (zero Canonical JSON `1.2` schema change).
      - In `internal/extract/typescript/imports.go`: record the normalized external package name (e.g. `@cyanheads/mcp-ts-core`, `mcp-framework`) as `Key` for `unsupported_mcp_framework` (tracking earliest line per distinct wrapper package per file).
      - In `internal/audit/static.go` (`promoteZeroSurfaceCoverage`):
@@ -128,7 +129,7 @@ flowchart TD
        - Deduplicate `mcp_sdk_no_tools_extracted` to 1 representative entry per repository (earliest sorted `Path`, `Line`).
        - Keep `manual_jsonrpc_mcp_dispatch` deduplicated by `(Path, Reason)`.
        - Re-sort final `result.UnresolvedRegistrations` deterministically by `(Path, Line, Reason)`.
-  4. [ ] **[V5-RISK-02 Test]** Add unit tests covering:
+  4. [x] **[V5-RISK-02 Test]** Add unit tests covering:
      - `snapshot_test.go`: excludes `tests/`, `test/`, `__tests__/`, `src/tests/`, `src/__tests__/`, `foo.test.ts`, `bar.spec.js`, `test_server.py`, `server_test.py`; preserves `latest.ts`, `contest.py`, `attest.py`, `scripts/server.py`, and `scripts/lint-mcp.ts`.
      - `audit/static_test.go`: `scripts/lint-mcp.ts` unresolved registrations and indicators are filtered out while real tools in `scripts/mcp_server.py` still produce inventory and findings; 50 files importing `@cyanheads/mcp-ts-core` collapse to 1 `unsupported_mcp_framework` entry; importing both `@cyanheads/mcp-ts-core` and `mcp-framework` produces 2 entries (1 each); 10 files importing `mcp.types` with 0 tools collapse to 1 `mcp_sdk_no_tools_extracted` entry.
 - **CLI Verification:**
