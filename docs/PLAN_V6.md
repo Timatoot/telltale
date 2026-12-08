@@ -338,23 +338,23 @@ flowchart TD
   - `[MODIFY]` `docs/architecture/dynamic-verify.md`
   - `[MODIFY]` `docs/architecture/test-matrix.md`
 - **Tasks:**
-  1. [ ] **Add positive & negative synthetic fixtures and end-to-end static tests:**
+  1. [x] **Add positive & negative synthetic fixtures and end-to-end static tests:**
      - Exercise every new v6 feature through the real Opengrep + Tree-sitter + rules + reporters pipeline (`TestStaticE2E` / `v6_static_e2e_test.go`), confirming deterministic JSON, SARIF schema compliance, HTML XSS neutralization, and zero false positives on benign controls.
-  2. [ ] **Re-baseline the 14 vendored OSS corpus repositories (`TestHeldOutCorpus`):**
+  2. [x] **Re-baseline the 14 vendored OSS corpus repositories (`TestHeldOutCorpus`):**
      - Run `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` and inspect every diff across all 14 pinned repos (notably checking whether `arxiv-mcp-server`'s 19 `unresolved_dispatch` links resolve via Slice 4's Python router support, and whether any new findings surface — source-reviewing every finding to confirm zero `proven` false positives).
      - Update `testdata/corpus/expectations.json` and document the v6 re-baseline in `testdata/corpus/MANIFEST.md`.
-  3. [ ] **Sync authoritative documentation:**
+  3. [x] **Sync authoritative documentation:**
      - Promote *(v6 planned)* tags across `AGENTS.md`, `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/cross-file-discovery.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/dynamic-verify.md`, and `docs/architecture/test-matrix.md` to implemented status, reconcile any contract details adjusted during Slices 1–5, and record exact v6 release-gate evidence in `docs/architecture/test-matrix.md`.
-  4. [ ] **Build both binaries and run the complete v6 release gate:**
-     - [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-     - [ ] `go test -race -count=1 ./...`
-     - [ ] `golangci-lint fmt ./... && golangci-lint run ./...`
-     - [ ] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-     - [ ] `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration`
-     - [ ] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-     - [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-     - [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-     - [ ] `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
+  4. [x] **Build both binaries and run the complete v6 release gate:**
+     - [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+     - [x] `go test -race -count=1 ./...`
+     - [x] `golangci-lint fmt ./... && golangci-lint run ./...`
+     - [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+     - [x] `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration`
+     - [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+     - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+     - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+     - [x] `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
 
 ---
 

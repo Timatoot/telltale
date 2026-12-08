@@ -37,9 +37,22 @@ Each new family pair contains `server.py`, `src/index.ts`, and an equivalent Jav
 
 `v3_callchain_alias` has two tainted delegating tools (Python imported helper and TypeScript `@/core/exec` alias) and two constant-argument controls. Exactly two `CMD-INJECTION` findings retain helper locations and `call-chain` evidence in both default and `--interfile` scans. Its four source files are scanned; `tsconfig.json` is metadata only.
 
-`TestStaticE2E/v3` checks exact rule/surface pairs, benign exit `0`, strict coverage, byte-identical Canonical JSON across checkout roots, and interfile deduplication. Its `sweep` subtest scans all 13 directories with worker counts 1 and 4, checks identical ranked summaries, unannotated-sink reconnaissance, and per-repository reports. `TestSARIFSchema` validates CLI-generated SARIF for all 13 directories against the vendored schema offline.
+`TestStaticE2E/v3` checks exact rule/surface pairs, benign exit `0`, strict coverage, byte-identical Canonical JSON across checkout roots, and interfile deduplication. Its `sweep` subtest scans all 13 directories with worker counts 1 and 4, checks identical ranked summaries, unannotated-sink reconnaissance, and per-repository reports. `TestSARIFSchema` validates CLI-generated SARIF for all 13 v3 directories and all 8 v6 directories against the vendored schema offline.
 
-Rule-specific positive and negative line annotations live beside their [Opengrep rules](../../internal/opengrep/rules/). The ten offline, pinned repositories have a separate [corpus manifest](../corpus/MANIFEST.md).
+### v6 fixture pairs
+
+These synthetic fixtures exercise v6 zero-surface partial-repo `unattributed_leads`, cross-file TypeScript/JavaScript schema resolution and handler AST fallback, TS/JS and Python bounded server propagation with cross-file `const`/`Enum` names, and TS/JS and Python `ListTools`/`CallTool` static routers and bounded static-array registration loops.
+
+| Directory pair | Positive fixture | Negative / benign control |
+| --- | --- | --- |
+| `v6_leads_partial` / `v6_leads_non_mcp` | Zero-surface partial repo importing a custom MCP wrapper: emits 3 non-gating `unattributed_leads` (`cmd-exec`, `fs-read`, `sql-query`) while excluding `scripts/helper.ts` and structural `execFileSync`; exit `0` (strict `3`), zero `findings[]`, zero SARIF results. | Complete non-MCP TypeScript utility library: `coverage_complete: true`, zero findings, zero leads (`unattributed_leads` omitted from JSON), strict exit `0`. |
+| `v6_ts_schemas_vuln` / `v6_ts_schemas_benign` | Barrel-re-exported Zod `.shape` schema (with `POISON-*` parameter descriptions and scalar `count: number` suppression), imported JSON Schema, `zodToJsonSchema(...)`, and opaque-schema handler AST fallback (`destructured` + `args.dest`): 7 findings across 5 tools while retaining `unresolved_input_schema` for the two opaque tools. | Same imported schema, `zodToJsonSchema`, and opaque AST fallback patterns with argv execution, scalar-only sink, confined writes, and loopback-guarded fetch: zero findings. |
+| `v6_server_prop_vuln` / `v6_server_prop_benign` | Polyglot TS + Python exported server singletons, cross-file factory returns, untyped helper chains, `{ server }` options passing, constructor injection (`this.server` / `self.server`), and cross-file `const`/`as const`/TS `enum`/Python `Enum` names: 7 tools, 7 findings, strict coverage complete. | Unrelated non-MCP `FakeHttpServer`/`FakeServer` helpers alongside benign official-SDK tools: non-MCP receivers emit zero tools and zero findings, strict exit `0`. |
+| `v6_routers_vuln` / `v6_routers_benign` | Polyglot TS + Python imported/spread tool arrays, `Record`/`Map`/`dict` lookup tables, `match-case` Enum dispatch, delegated routers, and static-array `for..of`/`.forEach`/`for t in TOOLS:` unrolling: 10 tools, 8 findings, strict coverage complete. | Safe argv-array router handlers plus dynamic `getDynamicTools()` / `get_dynamic_tools()` loops: zero findings and two `loop_registration` coverage gaps (strict exit `3`). |
+
+`TestStaticE2E/v6` validates all 8 directories, checkout-independent JSON determinism, HTML XSS/bidi neutralization across v6 metadata, and `telltale-sweep` default `--interfile=auto` escalation and `Findings > Leads > Unannotated sinks` ranking across worker counts 1 and 4.
+
+Rule-specific positive and negative line annotations live beside their [Opengrep rules](../../internal/opengrep/rules/). The 14 offline, pinned repositories have a separate [corpus manifest](../corpus/MANIFEST.md).
 
 ## Container integration
 

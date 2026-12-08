@@ -1,6 +1,6 @@
 # Cross-File Discovery, Indirection & Partial-Repo Leads — Architecture & Contracts
 
-> **Implementation status:** *(v6 planned)* — Design specification for [PLAN_V6.md](../PLAN_V6.md). All contracts below preserve Schema `1.2` additive compatibility, zero target code execution, strict CST-free cross-module summaries, and deterministic output.
+> **Implementation status:** Implemented and verified in v6 ([PLAN_V6.md](../PLAN_V6.md), [v6 release-gate evidence](test-matrix.md#v6-release-gate)). All contracts below preserve Schema `1.2` additive compatibility, zero target code execution, strict CST-free cross-module summaries, and deterministic output.
 
 This document specifies the v6 static discovery upgrades across `internal/extract/typescript`, `internal/extract/python`, `internal/extract/facts`, and `internal/audit`:
 

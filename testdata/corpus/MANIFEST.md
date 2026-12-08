@@ -116,3 +116,19 @@ The offline audit of the same 14 pins with Opengrep 2.0.0 scans 180 files, down 
 arXiv's [`list_tools()` entries](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L85-L108) resolve through [`tools/__init__.py`](arxiv-mcp-server/src/arxiv_mcp_server/tools/__init__.py) to their descriptors. The 19 `dynamic_listing` gaps disappear. All 19 dispatch links remain unresolved because the literal branches sit inside a `try` block in [`call_tool()`](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L126-L180) and the extractor requires direct branches. Three schemas with computed spreads also remain unresolved (`get_paper_latex`, `get_paper_latex_section`, and `read_paper_section`).
 
 The two reviewed transport findings retain their fingerprints and dispositions. The re-baseline adds zero findings and zero `proven` false positives. [Corpus expectations](expectations.json)
+
+## v6 / Slice 6 re-baseline
+
+The offline audit of the same 14 pins with Opengrep 2.0.0 still scans 180 files, inventories 78 tools, two resources, and 14 transports with zero parse errors and zero skipped files, and cuts total `unresolved_registrations` across the corpus from 65 to **31** (−34, −52%). Complete-coverage repositories increase from 7 to **8**.
+
+| Repository | Unresolved registrations v5 → v6 | Reviewed uplift & findings |
+| --- | ---: | --- |
+| `airtable-mcp-server` | 15 → 0 | Cross-file Zod schema resolution (Slice 2) resolves all 15 imported spreads (`...baseId`, `...tableId`, `...recordId`) from [`src/tools/schemas.ts`](airtable-mcp-server/src/tools/schemas.ts). Coverage flips to complete; the reviewed `TRANSPORT-UNAUTH-EXPOSED` finding is preserved unchanged. |
+| `arxiv-mcp-server` | 22 → 3 | Python router dispatch extraction (Slice 4) resolves all 19 `if`/`elif` branches inside `try:` in [`call_tool()`](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L127-L180), leaving only the 3 computed-spread input schemas at lines 102, 104, and 106. Joining the 19 handlers surfaces 3 new `suspected` findings (zero `proven` false positives), all source-reviewed below. |
+
+Source review of the 3 newly surfaced `arxiv-mcp-server` findings:
+
+- **`CONTRACT-READONLY-WRITE` (`true_positive`, `citation_graph`):** [`citation_graph.py:56-58`](arxiv-mcp-server/src/arxiv_mcp_server/tools/citation_graph.py#L56-L58) explicitly declares `ToolAnnotations(readOnlyHint=True, openWorldHint=True)` while `handle_citation_graph` invokes `_save_cached_graph`, writing JSON cache files to disk at [`citation_graph.py:291`](arxiv-mcp-server/src/arxiv_mcp_server/tools/citation_graph.py#L291).
+- **`FS-PATH-TRAVERSAL` (`false_positive`, `suspected`, `get_paper_outline` and `search_paper_text`):** Both handlers call `_load_paper(paper_id)` at [`paper_outline.py:987-1015`](arxiv-mcp-server/src/arxiv_mcp_server/tools/paper_outline.py#L987-L1015), which passes `paper_id` through `resolve_stored_stem` ([`list_papers.py:125-166`](arxiv-mcp-server/src/arxiv_mcp_server/tools/list_papers.py#L125-L166)). That helper validates `_ARXIV_ID_RE` (forbidding `..` and leading `/`) and returns only stems matched against existing `.md` files in `STORAGE_PATH` before reading at line 1009.
+
+All 12 other vendored repositories preserve identical inventories, coverage counts, and zero findings. Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)

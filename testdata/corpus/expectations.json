@@ -23,7 +23,7 @@
       "ts:src/tools/update-table.ts:update_table",
       "ts:src/tools/upload-attachment.ts:upload_attachment"
     ],
-    "unresolved_registrations": 15,
+    "unresolved_registrations": 0,
     "findings": [
       {
         "rule_id": "TRANSPORT-UNAUTH-EXPOSED",
@@ -79,8 +79,26 @@
       "py:src/arxiv_mcp_server/server.py:unwatch_topic",
       "py:src/arxiv_mcp_server/server.py:watch_topic"
     ],
-    "unresolved_registrations": 22,
+    "unresolved_registrations": 3,
     "findings": [
+      {
+        "rule_id": "CONTRACT-READONLY-WRITE",
+        "fingerprint": "334a39c5a6faf5b4822b3e7cf649d0d6a56efe78c1cce6ab16f9a382511f1b9c",
+        "disposition": "true_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/tools/citation_graph.py:56-58 declares ToolAnnotations(readOnlyHint=True, openWorldHint=True) for citation_graph, while handle_citation_graph calls _save_cached_graph (lines 516, 539, 553) which writes JSON cache files to disk at line 291."
+      },
+      {
+        "rule_id": "FS-PATH-TRAVERSAL",
+        "fingerprint": "1dcb5a5a9c623b4bde30cfb034ae69b2e62c037270b6b5f6e65ea393402a0b5b",
+        "disposition": "false_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/tools/paper_outline.py:987-1015 passes paper_id from get_paper_outline through resolve_stored_stem (list_papers.py:125-166), which validates the ID against _ARXIV_ID_RE (no '..' or leading '/') and only returns stems matched against existing .md files under STORAGE_PATH before reading at line 1009."
+      },
+      {
+        "rule_id": "FS-PATH-TRAVERSAL",
+        "fingerprint": "2dc972c14d08ac992f0d3823dc80794f0a2dde8120f16e46ea8145bbf1df4e2c",
+        "disposition": "false_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/tools/paper_outline.py:987-1015 passes paper_id from search_paper_text through resolve_stored_stem (list_papers.py:125-166), which validates the ID against _ARXIV_ID_RE (no '..' or leading '/') and only returns stems matched against existing .md files under STORAGE_PATH before reading at line 1009."
+      },
       {
         "rule_id": "TRANSPORT-DNS-REBINDING",
         "fingerprint": "aa16397c90f52d1f52a02462ef2b74e67de88d328e9388cf81a56c5f5c2a58eb",
