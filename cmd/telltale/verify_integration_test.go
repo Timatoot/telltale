@@ -652,6 +652,20 @@ func TestStage2OracleCLI(t *testing.T) {
 								f.DynamicStatus != status || f.DynamicReason != nil || f.Gating != (code == 1) {
 								t.Fatalf("unexpected outcome for %s on %s: %s", f.ID, f.SurfaceID, f.DynamicStatus)
 							}
+							if mode == "normal" && (f.ID == "FS-PATH-TRAVERSAL-WRITE" || f.ID == "FS-PATH-TRAVERSAL-DELETE") {
+								var sawMutPayload bool
+								for _, ev := range f.Evidence {
+									if ev.Kind == model.EvidenceObserved && ev.Source == model.SourceSandboxFS {
+										if strings.Contains(ev.Detail, "[REDACTED]") || !strings.Contains(ev.Detail, "payload=../restricted-mut/") {
+											t.Fatalf("unexpected mutation oracle evidence for %s on %s: %q", f.ID, f.SurfaceID, ev.Detail)
+										}
+										sawMutPayload = true
+									}
+								}
+								if !sawMutPayload {
+									t.Fatalf("missing observed mutation oracle evidence for %s on %s", f.ID, f.SurfaceID)
+								}
+							}
 						}
 					})
 				}

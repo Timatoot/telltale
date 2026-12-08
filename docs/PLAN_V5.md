@@ -243,7 +243,7 @@ flowchart TD
      - `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
      - `./bin/telltale --help && ./bin/telltale audit --help && ./bin/telltale-sweep --help` (all exit `0` with usage on `stdout`).
      - `./bin/telltale --version && ./bin/telltale-sweep --version` (both exit `0` with version on `stdout`).
-  4. [ ] **Run full unit, lint, Opengrep rule, offline static acceptance, and Rootless Podman integration gates:**
+  4. [x] **Run full unit, lint, Opengrep rule, offline static acceptance, and Rootless Podman integration gates:**
      - [x] `go test -race -count=1 ./...`
      - [x] `golangci-lint fmt ./... && golangci-lint run ./...`
      - [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
@@ -251,8 +251,8 @@ flowchart TD
      - [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
      - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
      - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-     - [ ] `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-       - Pending. The integration-tagged packages compile. Live isolation preflight requires a writable Rootless Podman runtime directory. [Release-gate evidence](architecture/test-matrix.md#v5-release-gate)
+     - [x] `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
+       - Passed on Rootless Podman 5.8.9 across all three packages with zero leaked containers. [Release-gate evidence](architecture/test-matrix.md#v5-release-gate)
 
 ---
 
@@ -261,4 +261,4 @@ flowchart TD
 - [ ] Re-run `telltale-sweep` on `git-mcp-server` and `sqlite-graph-memory`: confirm `tests/` and `scripts/lint-mcp.ts` no longer pollute coverage, and `git-mcp-server` emits **1** `unsupported_mcp_framework` entry instead of 114.
 - [ ] Re-run `telltale audit` (default + `--interfile`) on `adityaarsharma/sitewalk`: confirm `crawl_id: int` no longer produces the 6 High `FS-PATH-TRAVERSAL-WRITE` false positives.
 - [ ] Re-run `telltale audit` on `shinpr__mcp-local-rag`: confirm whether its 2 parse errors were in test files (now excluded) or remain in production files.
-- [ ] Re-run dynamic verification on `fs_mut_suite` and `resource_exec_mut_suite`: confirm oracle evidence consistently renders `payload=../restricted-mut/<hex>` without intermittent `payload=..[REDACTED]`.
+- [x] Re-run dynamic verification on `fs_mut_suite` and `resource_exec_mut_suite`: confirm oracle evidence consistently renders `payload=../restricted-mut/<hex>` without intermittent `payload=..[REDACTED]`.
