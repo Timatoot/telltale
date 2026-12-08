@@ -1,6 +1,6 @@
 # Required Edge-Case Test Matrix
 
-This matrix maps security boundaries and edge cases to their implemented tests across v1–v4.
+This matrix maps security boundaries and edge cases to their implemented tests across v1–v4 (plus planned v5 risk coverage).
 
 Slice 12 checkpoint results are recorded in the [Stage 1 plan](../PLAN_V3_STAGE1.md#slice-12-comprehensive-v3-static-fixture-suite-corpus-uplift-re-baseline--stage-1-hunting-checkpoint-gate). The [Stage 2 plan](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate) records the release-gate results and live Podman status.
 
@@ -87,3 +87,12 @@ Both vendored repositories were audited with `--interfile --strict --json` using
 | `airtable-mcp-server` | 1 depth-limit warning | 15 `unresolved_input_schema` gaps | `1` with one gating finding |
 
 `TestEngineWarningsAndStrictCoverage` covers strict exit `0` with only informational depth and graph warnings.
+
+## v5 edge-case coverage *(planned)*
+
+| Risk | Required cases | Planned test evidence |
+| :--- | :--- | :--- |
+| **V5-RISK-01** | `--help`/`-h` exit `0` to `stdout` across `telltale`, `telltale audit`, and `telltale-sweep`; invalid flags/missing subcommand still exit `2`; high-entropy 32-hex sandbox fixture paths (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`) preserved while canary content tokens, arbitrary 32-hex secrets, and base64 tokens with `/` stay redacted. | Planned (Slice 1) |
+| **V5-RISK-02** | Silent ingest exclusion of `tests`/`test`/`__tests__` dirs and `*.test.*`/`*.spec.*`/`test_*.py`/`*_test.py` files without skipping `latest.ts`/`contest.py`/`attest.py` or `scripts/`; `scripts/` filtered from `unresolved_registrations`/`MCPIndicators` while keeping real tools/findings in `scripts/`; `unsupported_mcp_framework` deduped per distinct framework package and `mcp_sdk_no_tools_extracted` deduped per repo. | Planned (Slice 2) |
+| **V5-RISK-03** | Scalar non-string parameter suppression (`int`/`float`/`bool`/`number`/`integer`/`boolean`/`bigint`, `Optional`/nullable/scalar-only unions, `z.coerce.*`, typed Python resources) across `FS-*`, `CMD-*`, and `SQL-*`; negative controls keeping `SSRF-UNRESTRICTED-URL`, mixed unions (`int \| str`), `Any`/`unknown`, custom types, `inferred_sinks`, and `CONTRACT-*`. | Planned (Slice 3) |
+| **V5-RISK-04** | Python `list_tools()` resolving local and same-repo imported `mcp.types.Tool(...)` variables (including `__init__.py` barrel re-exports ≤ 4 hops) and binding to `@server.call_tool()` dispatch with sink propagation; mutation invalidation, cycle/depth caps, and truly dynamic listings emitting only `dynamic_listing` with zero `?N` placeholder tools. | Planned (Slice 4) |

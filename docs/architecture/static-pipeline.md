@@ -2,7 +2,7 @@
 
 This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHITECTURE.md](../ARCHITECTURE.md)): repository ingestion, Tree-sitter extraction, Opengrep sink/taint analysis, Go-side bounded call-chain propagation, and deterministic static rule evaluation.
 
-> The pipeline includes the v3 Stage 1 contracts and the v4 extraction, coverage, warning classification, and sanitizer updates. [v4 release-gate evidence](test-matrix.md#v4-release-gate)
+> The pipeline includes the v3 Stage 1 contracts, the v4 extraction, coverage, warning classification, and sanitizer updates ([v4 release-gate evidence](test-matrix.md#v4-release-gate)), and planned v5 test/script filtering, indicator deduplication, scalar taint filtering, and Python `list_tools()` variable resolution ([v5 plan](../PLAN_V5.md)).
 
 ---
 
@@ -13,8 +13,10 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * `typescript`: `.ts`, `.tsx`, `.mts`, `.cts` (excluding `.d.ts`, `.d.mts`, `.d.cts`)
   * `javascript`: `.js`, `.jsx`, `.mjs`, `.cjs`
   * Non-candidate files (`.d.*ts`, `.json`, `.md`, binaries) are ignored without appearing in `files_skipped`. Arbitrary JS filenames such as `*.min.js` are **not** excluded by name heuristic so targets cannot evade scanning.
-* **Always-excluded directories & ignore files (never walked/copied, never in `files_skipped`):**
-  * Directories: `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`.
+* **Always-excluded directories, test files & ignore files (never walked/copied, never in `files_skipped`):**
+  * Directories: `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`; *(v5 planned)* test directories `tests`, `test`, `__tests__` at any depth.
+  * Test source files *(v5 planned)*: `test_*.py`, `*_test.py`, and `*.test.<ext>` / `*.spec.<ext>` for supported JS/TS extensions (exact basename patterns so production files such as `latest.ts`, `contest.py`, or `attest.py` are preserved).
+  * `scripts/` is **not** excluded at ingest so repositories whose real MCP server entrypoint lives under `scripts/` remain audited (see §2.4 for coverage-diagnostic filtering).
   * Target ignore files: `.gitignore`, `.semgrepignore`.
   * `telltale` never reads or honors repository `package.json`, `.gitignore`, or `.semgrepignore`.
 * **Deferred compiled build directories (`dist`, `build`, `out`):**
@@ -44,7 +46,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * CST traversal never executes target code.
 
 ### 2.1 Tool Extraction
-* **Python:** `FastMCP` / `MCPServer` (`@server.tool(...)`, `server.add_tool(...)`, `server.tool(...)`, subclasses, and *(Stage 1)* bound/class methods such as `self.tool(...)` and `server.add_tool(self.method)`) and low-level `Server` (`@server.list_tools()` / `@server.call_tool()`). v4 resolves class instance server fields such as `self._mcp`, typed server parameters, and same-file server factory returns. The extractor resolves string literals, docstrings, `typing.Annotated` / `pydantic.Field(description=...)`, and `ToolAnnotations`.
+* **Python:** `FastMCP` / `MCPServer` (`@server.tool(...)`, `server.add_tool(...)`, `server.tool(...)`, subclasses, and *(Stage 1)* bound/class methods such as `self.tool(...)` and `server.add_tool(self.method)`) and low-level `Server` (`@server.list_tools()` / `@server.call_tool()`). v4 resolves class instance server fields such as `self._mcp`, typed server parameters, and same-file server factory returns. *(v5 planned)* `@server.list_tools()` resolves local and same-repo imported `mcp.types.Tool(...)` variables (including bounded re-exports up to depth 4, respecting mutation invalidation and expansion budgets) and links them to `@server.call_tool()` dispatch branches; genuinely unresolved/dynamic listings emit only a `dynamic_listing` `unresolved_registrations` entry without synthetic `?N` placeholder tools. The extractor resolves string literals, docstrings, `typing.Annotated` / `pydantic.Field(description=...)`, and `ToolAnnotations`.
 * **TypeScript & JavaScript:**
   * `@modelcontextprotocol/sdk` `McpServer.registerTool(...)`, overloaded `McpServer.tool(...)`, low-level `Server.setRequestHandler(ListToolsRequestSchema / CallToolRequestSchema, ...)`, and community `fastmcp` `server.addTool(...)`.
   * *(Stage 1)* **Same-file constant & local variable resolution:** resolves immutable same-file `const` / module-level declarations (up to depth 4, cycle-checked) for:
@@ -69,10 +71,15 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
 * Express and Node HTTP(S) TCP listeners with an omitted host use the wildcard bind, recorded as `::`. Explicit dynamic hosts remain unresolved. Framework defaults for other listeners are preserved.
 * A custom authentication header guard must reject the request before it delegates downstream. Express middleware applies to subsequent routes at the mounted literal path and its subpaths on segment boundaries.
 
-### 2.4 Zero-Surface Coverage Blind-Spot Detection *(v4)*
+### 2.4 Zero-Surface Coverage Blind-Spot Detection *(v4 + v5 planned)*
 * Files importing an official MCP SDK or `fastmcp` record `unresolved_server_receiver` if they call `.add_tool(...)`, `.registerTool(...)`, or `.addTool(...)` on an unrecognized receiver.
-* Extractors record per-file indicators for MCP SDK imports (`mcp_sdk_no_tools_extracted`), TS/JS external MCP wrapper imports such as `@cyanheads/mcp-ts-core` (`unsupported_mcp_framework`), and files containing both `"tools/list"` and `"tools/call"` literals (`manual_jsonrpc_mcp_dispatch`).
-* When a repository has no tools, resources, or existing registration gaps, the shared audit pipeline emits `transport_without_surfaces` at the first detected transport. If there are no transports, it promotes MCP indicators to `unresolved_registrations`, keeping the earliest line per path and reason. Either type of gap sets `coverage_complete` to `false`. Empty or non-MCP repositories retain complete coverage when there are no coverage gaps.
+* Extractors record per-file indicators for MCP SDK imports (`mcp_sdk_no_tools_extracted`), TS/JS external MCP wrapper imports such as `@cyanheads/mcp-ts-core` (`unsupported_mcp_framework`, carrying the normalized external package name internally), and files containing both `"tools/list"` and `"tools/call"` literals (`manual_jsonrpc_mcp_dispatch`).
+* *(v5 planned)* Before zero-surface promotion, the shared audit pipeline filters paths containing a `scripts/` directory segment out of `unresolved_registrations` and `MCPIndicators` so utility/lint scripts do not pollute coverage, while preserving any extracted tools, resources, transports, and findings from `scripts/`.
+* When a repository has no tools, resources, or existing registration gaps, the shared audit pipeline emits `transport_without_surfaces` at the first detected transport. If there are no transports, it promotes MCP indicators to `unresolved_registrations`:
+  * *(v5 planned)* `unsupported_mcp_framework` is deduplicated to **one representative entry per distinct framework package** (earliest sorted `path`, `line`).
+  * *(v5 planned)* `mcp_sdk_no_tools_extracted` is deduplicated to **one representative entry per repository** (earliest sorted `path`, `line`).
+  * `manual_jsonrpc_mcp_dispatch` is deduplicated by `(path, reason)` keeping the earliest line.
+* Either type of gap sets `coverage_complete` to `false`. Empty or non-MCP repositories retain complete coverage when there are no coverage gaps.
 
 ---
 
@@ -128,6 +135,7 @@ Every v3 rule enforces strict positive/negative precision to keep false positive
   * For **component-aware confinement**, Python recognizes `Path.resolve()` plus `is_relative_to(root)` or a resolved candidate checked by `os.path.commonpath`. v4 recognizes unshadowed module-level or imported roots (excluding unsafe path literals such as `"/"` or `".."`), resolved roots, parameter-name reuse after resolution, multi-statement early-exit guards, and intervening statements or nested blocks after early-exit guards. Parameter roots, local dynamic roots, filesystem/traversal roots, unresolved or post-resolve reassigned candidates, conditional exits, and rejecting-guard `else:` branches remain outside the sanitizer. Node recognizes `path.resolve()` plus a non-escaping `path.relative(root, resolved)` check or `resolved === root || resolved.startsWith(root + path.sep)`.
   * v4 recognizes **filename allowlists** using strict negated character classes with safe literal replacements in Python `re.sub` or compiled regex `.sub`, and global TS/JS `.replace`. If the class permits dots, the recognized pattern also removes them from both edges. Blocklists and separator-permitting classes or replacements leave taint intact.
 * For **parameterized `SELECT` lookups** (v4), Python and TS/JS `FS-*`, `CMD-*`, and `SSRF-*` rules focus an `exact: true` sanitizer on the bind-parameter arguments of supported DB calls with constant `SELECT` or `WITH … SELECT` queries. This limits lookup-key taint in returned rows under `--interfile`. Direct uses of the lookup key remain tainted, and `SQL-INJECTION` is evaluated independently.
+* **Scalar non-string parameter filtering *(v5 planned)*:** In `internal/rules`, taint findings and verification hypotheses for `FS-PATH-TRAVERSAL`, `FS-PATH-TRAVERSAL-WRITE`, `FS-PATH-TRAVERSAL-DELETE`, `CMD-INJECTION`, `CMD-CODE-EVAL`, and `SQL-INJECTION` are suppressed when the tainted tool or typed Python resource parameter has a strictly scalar non-string declared type: Python `int`, `float`, `bool` (plus `builtins.*` and `Annotated[...]`), TS/JS/Zod/JSON-Schema `number`, `integer`, `boolean`, `bigint` (including `z.coerce.*`), or bounded nullable/scalar-only unions (`Optional[int]`, `int | None`, `Union[int, float]`, `number | undefined`). Mixed unions (`int | str`, `number | string`), `Any`/`unknown`, missing/custom types, `SSRF-UNRESTRICTED-URL`, `inferred_sinks`, and `CONTRACT-*` remain unaffected.
 * **`CMD-INJECTION` & `CMD-CODE-EVAL` *(Stage 1)*:**
   * **`CMD-INJECTION` sinks:** Python `subprocess.*(..., shell=True)`, `os.system`, `os.popen`, `asyncio.create_subprocess_shell`, or explicit shell binary argv `["sh"|"bash"|"/bin/sh", "-c", tainted]`; TS/JS `child_process.exec`/`execSync`, `spawn`/`spawnSync`/`execFile` with `{ shell: true }`, `execa` shell mode (`execaCommand`, `{ shell: true }`), `shelljs.exec`, or explicit `["sh"|"bash", "-c", tainted]`.
   * **Excluded (benign):** Safe argv-array calls without shell (`subprocess.run(["git", "show", ref])`, `execFile("git", ["show", ref])`) do **not** fire `CMD-INJECTION` (unless invoking a shell `-c`).

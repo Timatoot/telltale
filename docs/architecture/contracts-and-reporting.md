@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence. [v4 release-gate evidence](test-matrix.md#v4-release-gate)
+> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). Planned v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 plan](../PLAN_V5.md)).
 
 ---
 
@@ -61,6 +61,7 @@ Empty arrays encode as `[]` and empty maps as `{}`. Static reports omit the thre
 Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or follow `<repo-path>`. Artifact destinations must be distinct after resolving parent symlinks.
 
 * A **version query** (v4) takes `--version`, `-version`, or `version` as the sole argument. It prints `telltale <version>\n` to `stdout` and exits `0` before dependency preflight. Extra arguments exit `2`.
+* A **help query** *(v5 planned)* (`telltale --help`, `telltale -h`, `telltale -help`, `telltale help`, or `telltale audit --help` / `-h`) prints CLI usage to `stdout` and exits `0` before dependency preflight. Missing subcommands, unknown subcommands, and invalid flags still write diagnostics to `stderr` and exit `2`.
 
 * **Scope & analysis flags:**
   * `--lang <all|csv>` (default `all`: `python`/`py`, `typescript`/`ts`, `javascript`/`js`)
@@ -89,6 +90,7 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
   * Accepts either a directory whose immediate subdirectories are local repository checkouts, or a newline-delimited manifest or JSON array of local repository paths. Relative entries resolve from the manifest directory. Duplicate paths are scanned once. Input is limited to 4,096 targets, 1 MiB per manifest, and 65,536 immediate directory entries.
   * Strictly offline: never invokes `git`, never accesses the network, never executes target code, never runs containers.
 * A **version query** (v4) takes `--version` or `-version` as the sole argument. It prints `telltale-sweep <version>\n` to `stdout` and exits `0` before dependency preflight. Extra arguments exit `2`.
+* A **help query** *(v5 planned)* (`telltale-sweep --help` / `-h` / `-help`) prints CLI usage to `stdout` and exits `0` before dependency preflight.
 * **Flags:**
   * `--workers <n>` (default `min(runtime.NumCPU(), 4)`, bounded `[1, 32]`)
   * `--per-repo-timeout <duration>` (default `2m`)
@@ -105,7 +107,7 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 
 ## 3. Identity & Fingerprints (`internal/model`)
 
-* **Tool IDs (v1/v2 preserved):** `<lang>:<repo-relative path>:<registered name>` (`py:`, `ts:`, `js:`), `#<n>` (n ≥ 2) for duplicate names in the same file ordered by byte offset, `?<n>` for unresolved names, `live:<name>` for runtime-only tools.
+* **Tool IDs (v1/v2 preserved):** `<lang>:<repo-relative path>:<registered name>` (`py:`, `ts:`, `js:`), `#<n>` (n ≥ 2) for duplicate names in the same file ordered by byte offset, `?<n>` for tools with computed or loop-registered names (unresolved `dynamic_listing` returns emit only a registration gap without synthetic `?<n>` tools *(v5 planned)*), `live:<name>` for runtime-only tools.
 * **Resource IDs *(Stage 1)*:** `res:<lang>:<repo-relative path>:<uri-template-or-name>` (`#<n>` for duplicates, `?<n>` for unresolved, `live-res:<uri>` for runtime-only).
 * **Transport IDs *(Stage 1)*:** `transport:<lang>:<repo-relative path>:<kind>#<n>`.
 * In static resource and transport IDs, encode a literal `%` in the path as `%25` and a literal `:` as `%3A`. For example, `src/a:b.ts` with URI `file://{p}` produces `res:ts:src/a%3Ab.ts:file://{p}`. Decode the path exactly once for validation. The URI or name suffix retains its own syntax, and legacy tool IDs retain their v1/v2 encoding.
@@ -126,5 +128,5 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 * The v4 HTML report has badges for severity, policy gating, and the labeled `Static:` and `Dynamic:` statuses. Recognized observed telemetry displays its payload in a code block and its metadata in a description list. Other evidence keeps its plain-text detail. The terminal and HTML reports show engine warnings under analysis limits. The HTML report passes untrusted text to `html/template` as plain strings for auto-escaping and uses embedded CSS with zero JavaScript or external assets.
 * **Sanitization & redaction:**
   * Control, bidi, and zero-width codepoints rendered as visible `<U+XXXX>` escapes across terminal, HTML, and SARIF; raw ANSI from target data never emitted.
-  * Reporters scrub high-entropy secrets, canary content tokens and their base64/hex variants, and non-trivial `--target-env` values. If a canary or protected environment value survives into rendered bytes, reporting aborts with exit `2` before publication.
+  * Reporters scrub high-entropy secrets, canary content tokens and their base64/hex variants, and non-trivial `--target-env` values. Heuristic token redaction exempts telltale's exact non-secret sandbox fixture path tokens (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`, including `../` and `/workspace/../` prefixes) *(v5 planned)* so oracle payloads are not intermittently clobbered while exact canary content tokens, `--target-env` values, and general base64/hex secrets remain scrubbed. If a canary or protected environment value survives into rendered bytes, reporting aborts with exit `2` before publication.
 * **Atomic publication & rollback:** Every output file is staged to a temp file in its destination directory (under directory `flock`), existing files are backed up via hardlink, all targets are renamed into place, and terminal output is written. Any error or `SIGINT`/`SIGTERM` (including `EPIPE` on closed stdout) rolls back published files and restores backups so fatal runs leave zero partial artifacts.
