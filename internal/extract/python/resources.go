@@ -13,39 +13,50 @@ import (
 
 // Unlike lowServer's tool branch index, this summary survives CST teardown.
 type resourceDispatch struct {
-	branches   facts.ResourceBranches
-	readers    int
-	hasListing bool
+	branches        facts.ResourceBranches
+	pendingBranches []pendingResourceBranch
+	readers         int
+	hasListing      bool
 }
 
 type resourceRegistration struct {
-	fact     model.ResourceFact
-	imported symbol
-	listed   *resourceDispatch
+	fact         model.ResourceFact
+	imported     symbol
+	listed       *resourceDispatch
+	listedServer serverInstanceKey
+	provisional  bool
+	readerOnly   bool
+	pendingName  *constExpr
+	pendingURI   *constExpr
 }
 
-func (f *sourceFile) recordResource(site *sitter.Node, fn *functionDef, name, uri *string, imported symbol, listed *resourceDispatch, loop bool) bool {
+func (f *sourceFile) recordResourceFull(site *sitter.Node, fn *functionDef, name, uri *string, pendingName, pendingURI *constExpr, imported symbol, listed *resourceDispatch, listedServer serverInstanceKey, provisional, readerOnly, loop bool) bool {
 	if !f.allowRegistration() {
 		return false
 	}
 	loc := f.location(site)
 	if loop {
 		name, uri = nil, nil
+		pendingName, pendingURI = nil, nil
 	}
-	if uri == nil || *uri == "" {
+	if (uri == nil || *uri == "") && pendingURI == nil {
 		f.registrationGap(site, "unresolved_resource")
 	}
 	if fn != nil {
 		loc = f.location(fn.node)
 	}
-	r := f.resourceIDs.New(model.LangPython, f.path, name, uri, loc, listed != nil)
+	r := f.resourceIDs.New(model.LangPython, f.path, name, uri, loc, listed != nil || listedServer != (serverInstanceKey{}))
 	if !f.allowExpansion(len(r.ResourceID) + len(r.Parameters)*32) {
 		return false
 	}
 	if fn != nil && !f.setResourceParameterTypes(&r, fn.params) {
 		return false
 	}
-	f.resources = append(f.resources, resourceRegistration{r, imported, listed})
+	f.resources = append(f.resources, resourceRegistration{
+		fact: r, imported: imported, listed: listed, listedServer: listedServer,
+		provisional: provisional, readerOnly: readerOnly,
+		pendingName: pendingName, pendingURI: pendingURI,
+	})
 	return true
 }
 
@@ -82,8 +93,12 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 		return true
 	}
 	method := f.text(callee.ChildByFieldName("attribute"))
-	if (factory && method != "resource") || (!factory && method != "add_resource") ||
-		f.serverValue(callee.ChildByFieldName("object"), env).qualified != serverInstance {
+	if (factory && method != "resource") || (!factory && method != "add_resource") {
+		return true
+	}
+	receiver := f.serverValue(callee.ChildByFieldName("object"), env)
+	deferred := receiver.qualified != serverInstance && receiver.low == nil && receiver.origin.kind != originNone
+	if receiver.qualified != serverInstance && !deferred {
 		return true
 	}
 	first := firstChild(args)
@@ -106,8 +121,14 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 			}
 		}
 	}
-	name := f.metadataLiteral(f.keyword(args, "name"), env)
-	uri := f.resourceURI(f.keyword(args, "uri"), env)
+	nameNode := f.keyword(args, "name")
+	name := f.metadataLiteral(nameNode, env)
+	uriNode := f.keyword(args, "uri")
+	var uri *string
+	var pendingURI *constExpr
+	if uriNode != nil {
+		uri, pendingURI = f.resourceURIExpr(uriNode, env)
+	}
 	ref := factoryRef
 	if !factory {
 		ref = f.keyword(args, "fn")
@@ -116,60 +137,97 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 		}
 	}
 	if first != nil && first.Kind() != "keyword_argument" && first.Kind() != "dictionary_splat" && first.Kind() != "list_splat" {
-		if firstURI := f.resourceURI(first, env); firstURI != nil {
-			if uri == nil {
-				uri = firstURI
-			}
-			if !factory && ref == nil {
-				if second := nthChild(args, 1); second != nil &&
-					second.Kind() != "keyword_argument" && second.Kind() != "dictionary_splat" && second.Kind() != "list_splat" {
+		second := nthChild(args, 1)
+		hasSecondPos := second != nil && second.Kind() != "keyword_argument" && second.Kind() != "dictionary_splat" && second.Kind() != "list_splat"
+		if uriNode == nil {
+			firstURI, firstPending := f.resourceURIExpr(first, env)
+			if firstURI != nil || (firstPending != nil && (ref != nil || hasSecondPos || first.Kind() == "call")) {
+				uri, pendingURI = firstURI, firstPending
+				if !factory && ref == nil && hasSecondPos {
 					ref = second
 				}
+			} else if !factory && ref == nil {
+				ref = first
 			}
 		} else if !factory && ref == nil {
 			ref = first
 		}
 	}
+	var pendingName *constExpr
+	if name == nil && nameNode != nil {
+		pendingName = f.buildConstExpr(nameNode, env)
+	}
 	fn, imported := f.handler(ref, env)
-	if fn != nil && name == nil && f.keyword(args, "name") == nil {
+	if fn != nil && name == nil && pendingName == nil && nameNode == nil {
 		name = new(f.text(fn.node.ChildByFieldName("name")))
 	}
-	if uri != nil && fn == nil && imported.name == "" && (!descriptor || ref != nil) {
+	if deferred {
+		savedRes := f.resources
+		savedReg := f.registrations
+		f.resources = nil
+		f.registrations = nil
+		ok := f.recordResourceFull(call, fn, name, uri, pendingName, pendingURI, imported, nil, serverInstanceKey{}, false, false, loop)
+		staged := f.resources
+		f.resources = savedRes
+		f.registrations = savedReg
+		if !ok {
+			return false
+		}
+		for _, r := range staged {
+			f.deferredResources = append(f.deferredResources, deferredResourceReg{origin: receiver.origin, reg: r})
+		}
+		return true
+	}
+	if (uri != nil || pendingURI != nil) && fn == nil && imported.name == "" && (!descriptor || ref != nil) {
 		f.registrationGap(call, "unresolved_resource")
 	}
-	return f.recordResource(call, fn, name, uri, imported, nil, loop)
+	return f.recordResourceFull(call, fn, name, uri, pendingName, pendingURI, imported, nil, serverInstanceKey{}, false, false, loop)
 }
 
-func (f *sourceFile) resourceURI(n *sitter.Node, env *scope) *string {
+func (f *sourceFile) resourceURIExpr(n *sitter.Node, env *scope) (*string, *constExpr) {
 	if n != nil && n.Kind() == "call" && env.resolve(f.text(n.ChildByFieldName("function"))) == "pydantic.AnyUrl" {
 		if arg := onlyChild(n.ChildByFieldName("arguments")); arg != nil {
 			n = arg
 		}
 	}
-	return f.metadataLiteral(n, env)
+	if s := f.metadataLiteral(n, env); s != nil {
+		return s, nil
+	}
+	return nil, f.buildConstExpr(n, env)
 }
 
 func (f *sourceFile) resourceReturn(stmt *sitter.Node, env *scope, state walkState) bool {
 	seq := firstChild(stmt)
 	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple") {
-		return f.recordResource(stmt, nil, nil, nil, symbol{}, state.low.server.resources, state.loop)
+		return f.recordResourceFull(stmt, nil, nil, nil, nil, nil, symbol{}, state.low.server.resources, state.low.server.key, state.low.server.provisional, false, state.loop)
 	}
 	for entry := range children(seq) {
 		var name, uri *string
+		var pendingName, pendingURI *constExpr
 		if entry.Kind() == "call" {
 			ctor := env.resolve(f.text(entry.ChildByFieldName("function")))
 			args := entry.ChildByFieldName("arguments")
+			var uriNode *sitter.Node
 			switch ctor {
 			case "mcp.types.Resource":
-				uri = f.resourceURI(f.keyword(args, "uri"), env)
+				uriNode = f.keyword(args, "uri")
+				uri, pendingURI = f.resourceURIExpr(uriNode, env)
 			case "mcp.types.ResourceTemplate":
-				uri = f.metadataLiteral(f.keyword(args, "uriTemplate"), env)
+				uriNode = f.keyword(args, "uriTemplate")
+				uri = f.metadataLiteral(uriNode, env)
+				if uri == nil && uriNode != nil {
+					pendingURI = f.buildConstExpr(uriNode, env)
+				}
 			}
 			if ctor == "mcp.types.Resource" || ctor == "mcp.types.ResourceTemplate" {
-				name = f.metadataLiteral(f.keyword(args, "name"), env)
+				nameNode := f.keyword(args, "name")
+				name = f.metadataLiteral(nameNode, env)
+				if name == nil && nameNode != nil {
+					pendingName = f.buildConstExpr(nameNode, env)
+				}
 			}
 		}
-		if !f.recordResource(entry, nil, name, uri, symbol{}, state.low.server.resources, state.loop) {
+		if !f.recordResourceFull(entry, nil, name, uri, pendingName, pendingURI, symbol{}, state.low.server.resources, state.low.server.key, state.low.server.provisional, false, state.loop) {
 			return false
 		}
 	}
@@ -178,8 +236,12 @@ func (f *sourceFile) resourceReturn(stmt *sitter.Node, env *scope, state walkSta
 
 func (f *sourceFile) resourceBranch(clause, body *sitter.Node, h lowHandler, env *scope) {
 	if clause.Kind() == "case_clause" {
-		if v := f.dispatchName(clause, h, env); v != nil {
+		if v, expr := f.dispatchCaseValue(clause, h, env); v != nil {
 			h.server.resources.branches.Add(*v, false, f.location(body))
+		} else if expr != nil {
+			h.server.resources.pendingBranches = append(h.server.resources.pendingBranches, pendingResourceBranch{
+				expr: expr, prefix: false, location: f.location(body),
+			})
 		}
 		return
 	}
@@ -202,7 +264,7 @@ func (f *sourceFile) resourceBranch(clause, body *sitter.Node, h lowHandler, env
 			return
 		}
 		receiver, value = cond.Child(0), cond.Child(2)
-		if receiver.Kind() == "string" {
+		if f.isDispatchParam(value, h, env) {
 			receiver, value = value, receiver
 		}
 	case "call":
@@ -215,18 +277,15 @@ func (f *sourceFile) resourceBranch(clause, body *sitter.Node, h lowHandler, env
 	default:
 		return
 	}
-	if receiver.Kind() == "call" && f.text(receiver.ChildByFieldName("function")) == "str" && !env.hasName("str") {
-		arg := onlyChild(receiver.ChildByFieldName("arguments"))
-		if arg == nil {
-			return
-		}
-		receiver = arg
-	}
-	if receiver == nil || receiver.Kind() != "identifier" || env.lookup(f.text(receiver)).dispatch != h.server {
+	if !f.isDispatchParam(receiver, h, env) {
 		return
 	}
-	if v := f.literal(value); v != nil {
+	if v := f.metadataLiteral(value, env); v != nil {
 		h.server.resources.branches.Add(*v, prefix, f.location(body))
+	} else if expr := f.buildConstExpr(value, env); expr != nil {
+		h.server.resources.pendingBranches = append(h.server.resources.pendingBranches, pendingResourceBranch{
+			expr: expr, prefix: prefix, location: f.location(body),
+		})
 	}
 }
 
@@ -243,7 +302,7 @@ func (f *sourceFile) finishResourceCoverage() bool {
 	for _, fn := range f.resourceReaders {
 		h := f.lowHandlers[fn.Id()]
 		if (h.list && !f.resourceLists[h.body]) || (!h.list && !h.server.resources.hasListing) {
-			if !f.recordResource(fn, nil, nil, nil, symbol{}, h.server.resources, false) {
+			if !f.recordResourceFull(fn, nil, nil, nil, nil, nil, symbol{}, h.server.resources, h.server.key, h.server.provisional, !h.list, false) {
 				return false
 			}
 		}
@@ -251,13 +310,17 @@ func (f *sourceFile) finishResourceCoverage() bool {
 	return true
 }
 
-func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*moduleSummary, result *Result) bool {
+func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*moduleSummary, globalResources map[serverInstanceKey]*resourceDispatch, result *Result) bool {
 	for _, reg := range f.resources {
 		if ctx.Err() != nil {
 			return false
 		}
 		r := reg.fact
 		var handler *model.Location
+		rd := globalResources[reg.listedServer]
+		if rd == nil {
+			rd = reg.listed
+		}
 		switch {
 		case reg.imported.name != "":
 			if fn := resolveHandler(modules, reg.imported); fn != nil {
@@ -266,9 +329,9 @@ func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*m
 					return false
 				}
 			}
-		case reg.listed != nil && r.URITemplate != "":
-			if reg.listed.readers == 1 {
-				handler = reg.listed.branches.Lookup(r.URITemplate, &f.remaining)
+		case rd != nil && r.URITemplate != "":
+			if rd.readers == 1 {
+				handler = rd.branches.Lookup(r.URITemplate, &f.remaining)
 			}
 		default:
 			handler = r.SourceLocation
@@ -284,7 +347,7 @@ func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*m
 				params[key] = true
 			}
 			var branch *model.Location
-			if reg.listed != nil {
+			if rd != nil {
 				branch = handler
 			}
 			if mod := modules[handler.Path]; mod != nil {

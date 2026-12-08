@@ -27,7 +27,7 @@ func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope
 	if outerTitle := f.keyword(args, "title"); outerTitle != nil {
 		if outerTitle.Kind() != "none" {
 			var ok bool
-			declaredTitle, ok = f.description(tool, "title", outerTitle)
+			declaredTitle, ok = f.description(tool, "title", outerTitle, env)
 			titleOpaque = !ok
 		}
 	} else if outerSplat {
@@ -46,14 +46,14 @@ func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope
 		annotationTitleOpaque = true
 	case dictTitle != nil && dictTitle.Kind() != "none":
 		var ok bool
-		hints.Title, ok = f.description(tool, "annotation:title", dictTitle)
+		hints.Title, ok = f.description(tool, "annotation:title", dictTitle, env)
 		annotationTitleOpaque = !ok
 	case !dictComplete:
 		annotationTitleOpaque = true
 	case nested != nil:
 		if title := f.keyword(nested, "title"); title != nil && title.Kind() != "none" {
 			var ok bool
-			hints.Title, ok = f.description(tool, "annotation:title", title)
+			hints.Title, ok = f.description(tool, "annotation:title", title, env)
 			annotationTitleOpaque = !ok
 		}
 	}

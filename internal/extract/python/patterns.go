@@ -22,10 +22,18 @@ type walkState struct {
 }
 
 type lowServer struct {
-	index       int
-	branches    map[string]*sitter.Node
-	dispatchers int
-	resources   *resourceDispatch
+	key             serverInstanceKey
+	provisional     bool
+	origin          serverOrigin
+	branches        map[string]*sitter.Node
+	pendingBranches []pendingLowBranch
+	dispatchers     int
+	resources       *resourceDispatch
+}
+
+type pendingLowBranch struct {
+	expr *constExpr
+	body *sitter.Node
 }
 
 type lowHandler struct {
@@ -38,8 +46,9 @@ type lowHandler struct {
 }
 
 type listedTool struct {
-	index  int
-	server int
+	index       int
+	server      serverInstanceKey
+	provisional bool
 }
 
 type handlerUse struct {
@@ -48,6 +57,7 @@ type handlerUse struct {
 }
 
 type functionDef struct {
+	id         uint64
 	node       *sitter.Node
 	params     []model.Parameter
 	annotation serverKind
@@ -73,7 +83,7 @@ func (d *functionDef) returnKind() serverKind {
 // Resolve annotation imports where the signature is defined. A later add_tool
 // call can be in another scope or follow a reassignment of the import.
 func (f *sourceFile) function(fn *sitter.Node, env *scope) *functionDef {
-	def := &functionDef{node: fn}
+	def := &functionDef{id: f.fnID(fn), node: fn}
 	for param := range children(fn.ChildByFieldName("parameters")) {
 		if ident := parameterName(param); ident != nil {
 			if f.isContextParam(param, env) {
@@ -83,6 +93,38 @@ func (f *sourceFile) function(fn *sitter.Node, env *scope) *functionDef {
 		}
 	}
 	return def
+}
+
+func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, origin serverOrigin, fallbackGap string) bool {
+	savedTools := f.tools
+	savedReg := f.registrations
+	savedHandlers := f.handlers
+	f.tools = nil
+	f.registrations = nil
+	f.handlers = nil
+	ok := f.registerFunction(site, span, fn, imported, args, env, loop)
+	stagedTools := f.tools
+	stagedHandlers := f.handlers
+	f.tools = savedTools
+	f.registrations = savedReg
+	f.handlers = savedHandlers
+	if !ok {
+		return false
+	}
+	var bodyID uintptr
+	if len(stagedHandlers) > 0 {
+		bodyID = stagedHandlers[0].body
+	}
+	for _, t := range stagedTools {
+		f.deferredTools = append(f.deferredTools, deferredToolReg{
+			origin:        origin,
+			fallbackGap:   fallbackGap,
+			site:          *f.location(site),
+			reg:           t,
+			handlerBodyID: bodyID,
+		})
+	}
+	return true
 }
 
 func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
@@ -95,8 +137,13 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	if expr.Kind() == "attribute" {
 		receiver := f.serverValue(expr.ChildByFieldName("object"), env)
 		method := f.text(expr.ChildByFieldName("attribute"))
-		if method == "tool" && receiver.qualified == serverInstance {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+		if method == "tool" {
+			if receiver.qualified == serverInstance {
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+			}
+			if receiver.low == nil && receiver.origin.kind != originNone {
+				return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, "")
+			}
 		}
 		return true
 	}
@@ -109,25 +156,64 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	}
 	receiver := f.serverValue(attr.ChildByFieldName("object"), env)
 	method := f.text(attr.ChildByFieldName("attribute"))
-	if method == "tool" && receiver.qualified == serverInstance {
-		return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
-	}
-	if method == "resource" && receiver.qualified == serverInstance {
-		args := expr.ChildByFieldName("arguments")
-		uri := f.keyword(args, "uri")
-		if uri == nil {
-			uri = firstChild(args)
+	if method == "tool" {
+		if receiver.qualified == serverInstance {
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
 		}
-		name := f.metadataLiteral(f.keyword(args, "name"), env)
-		if name == nil && f.keyword(args, "name") == nil {
-			name = new(f.text(fn.ChildByFieldName("name")))
+		if receiver.low == nil && receiver.origin.kind != originNone {
+			return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, "")
 		}
-		return f.recordResource(dec, f.function(fn, env), name, f.metadataLiteral(uri, env), symbol{}, nil, loop)
-	}
-	if receiver.low == nil {
 		return true
 	}
-	h := lowHandler{server: receiver.low, body: fn.ChildByFieldName("body").Id(), loop: loop}
+	if method == "resource" && (receiver.qualified == serverInstance || (receiver.low == nil && receiver.origin.kind != originNone)) {
+		args := expr.ChildByFieldName("arguments")
+		uriNode := f.keyword(args, "uri")
+		if uriNode == nil {
+			uriNode = firstChild(args)
+		}
+		nameNode := f.keyword(args, "name")
+		name := f.metadataLiteral(nameNode, env)
+		var pendingName, pendingURI *constExpr
+		if name == nil && nameNode != nil {
+			pendingName = f.buildConstExpr(nameNode, env)
+		}
+		if name == nil && pendingName == nil && nameNode == nil {
+			name = new(f.text(fn.ChildByFieldName("name")))
+		}
+		uri := f.metadataLiteral(uriNode, env)
+		if uri == nil && uriNode != nil {
+			pendingURI = f.buildConstExpr(uriNode, env)
+		}
+		if receiver.qualified == serverInstance {
+			return f.recordResourceFull(dec, f.function(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
+		}
+		savedRes := f.resources
+		savedReg := f.registrations
+		f.resources = nil
+		f.registrations = nil
+		ok := f.recordResourceFull(dec, f.function(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
+		staged := f.resources
+		f.resources = savedRes
+		f.registrations = savedReg
+		if !ok {
+			return false
+		}
+		for _, r := range staged {
+			f.deferredResources = append(f.deferredResources, deferredResourceReg{origin: receiver.origin, reg: r})
+		}
+		return true
+	}
+	srv := receiver.low
+	if srv == nil && receiver.qualified != serverInstance && receiver.origin.kind != originNone {
+		switch method {
+		case "list_resources", "list_resource_templates", "read_resource", "list_tools", "call_tool":
+			srv = f.provisionalServer(receiver.origin)
+		}
+	}
+	if srv == nil {
+		return true
+	}
+	h := lowHandler{server: srv, body: fn.ChildByFieldName("body").Id(), loop: loop}
 	switch method {
 	case "list_resources", "list_resource_templates":
 		h.resource, h.list = true, true
@@ -178,7 +264,8 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 		return true
 	}
 	receiver := f.serverValue(callee.ChildByFieldName("object"), env)
-	if receiver.qualified != serverInstance {
+	deferred := receiver.qualified != serverInstance && receiver.low == nil && receiver.origin.kind != originNone
+	if receiver.qualified != serverInstance && !deferred {
 		if method == "add_tool" && receiver.low == nil && f.sdkLine != 0 {
 			f.allowExpansion(64 + len(f.path))
 			f.registrationGap(call, "unresolved_server_receiver")
@@ -198,6 +285,13 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 	span := call
 	if fn != nil {
 		span = fn.node
+	}
+	if deferred {
+		fallbackGap := ""
+		if method == "add_tool" && f.sdkLine != 0 {
+			fallbackGap = "unresolved_server_receiver"
+		}
+		return f.deferFastTool(call, span, fn, imported, args, env, loop, receiver.origin, fallbackGap)
 	}
 	return f.registerFunction(call, span, fn, imported, args, env, loop)
 }
@@ -302,21 +396,26 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	}
 	explicit := f.registrationName(site, args)
 	hasName := explicit != nil && explicit.Kind() != "none"
+	var pendingName *constExpr
 	if hasName {
 		name = f.metadataLiteral(explicit, env)
 		if name == nil {
-			reason = "computed_name"
+			pendingName = f.buildConstExpr(explicit, env)
+			if pendingName == nil {
+				reason = "computed_name"
+			}
 		}
 	}
 	if loop {
-		name, reason = nil, "loop_registration"
+		name, pendingName, reason = nil, nil, "loop_registration"
 	}
 	tool := f.newTool(name, site, span, reason)
+	tool.pendingName = pendingName
 	if site.Kind() == "call" && fn != nil {
 		tool.DeclarationLocation = f.location(site)
 	}
 	tool.imported = imported
-	tool.inheritName = !hasName && !loop
+	tool.inheritName = !hasName && !loop && pendingName == nil
 	tool.ParametersIncomplete = fn == nil
 	desc := f.registrationDescription(site, args)
 	if desc != nil && desc.Kind() == "none" {
@@ -354,9 +453,17 @@ func (f *sourceFile) newTool(name *string, site, span *sitter.Node, reason strin
 }
 
 func (f *sourceFile) registrationGap(n *sitter.Node, reason string) {
-	f.registrations = append(f.registrations, model.UnresolvedRegistration{
+	gap := model.UnresolvedRegistration{
 		Path: f.path, Line: int(n.StartPosition().Row) + 1, Reason: reason,
-	})
+	}
+	if f.activeProvKey != (serverInstanceKey{}) {
+		if f.provisionalGaps == nil {
+			f.provisionalGaps = make(map[serverInstanceKey][]model.UnresolvedRegistration)
+		}
+		f.provisionalGaps[f.activeProvKey] = append(f.provisionalGaps[f.activeProvKey], gap)
+		return
+	}
+	f.registrations = append(f.registrations, gap)
 }
 
 func (f *sourceFile) location(n *sitter.Node) *model.Location {
@@ -368,6 +475,11 @@ func (f *sourceFile) location(n *sitter.Node) *model.Location {
 // Only returned descriptors advertise tools. Calls elsewhere in the listing
 // function (logging, temporaries, nested functions) do not declare entries.
 func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) bool {
+	if state.low.server != nil && state.low.server.provisional {
+		prev := f.activeProvKey
+		f.activeProvKey = state.low.server.key
+		defer func() { f.activeProvKey = prev }()
+	}
 	seq := firstChild(n)
 	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple" && seq.Kind() != "expression_list") {
 		if !f.allowRegistration() {
@@ -389,7 +501,7 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 			desc = b.tool
 			if desc == nil && b.imported.file != "" {
 				f.listedImports = append(f.listedImports, listedImport{
-					ref: b.imported, location: f.location(entry), serverIndex: state.low.server.index, loop: state.loop, before: len(f.tools),
+					ref: b.imported, location: f.location(entry), serverKey: state.low.server.key, provisional: state.low.server.provisional, loop: state.loop, before: len(f.tools),
 				})
 				continue
 			}
@@ -404,9 +516,22 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 		if !f.allowExpansion(desc.metadataBytes) {
 			return false
 		}
-		tool := desc.registration(site, state.loop, &f.registrations)
-		if tool.name != nil {
-			f.listings = append(f.listings, listedTool{len(f.tools), state.low.server.index})
+		var gaps []model.UnresolvedRegistration
+		tool := desc.registration(site, state.loop, &gaps)
+		for _, g := range gaps {
+			if f.activeProvKey != (serverInstanceKey{}) {
+				if f.provisionalGaps == nil {
+					f.provisionalGaps = make(map[serverInstanceKey][]model.UnresolvedRegistration)
+				}
+				f.provisionalGaps[f.activeProvKey] = append(f.provisionalGaps[f.activeProvKey], g)
+			} else {
+				f.registrations = append(f.registrations, g)
+			}
+		}
+		tool.listedServer = state.low.server.key
+		tool.provisional = state.low.server.provisional
+		if tool.name != nil || tool.pendingName != nil {
+			f.listings = append(f.listings, listedTool{len(f.tools), state.low.server.key, state.low.server.provisional})
 		}
 		f.tools = append(f.tools, tool)
 	}
@@ -418,7 +543,13 @@ func (f *sourceFile) parseToolCall(call *sitter.Node, env *scope) *toolDescripto
 		return nil
 	}
 	args := call.ChildByFieldName("arguments")
-	tool := registration{name: f.metadataLiteral(f.keyword(args, "name"), env)}
+	nameNode := f.keyword(args, "name")
+	name := f.metadataLiteral(nameNode, env)
+	var pendingName *constExpr
+	if name == nil && nameNode != nil {
+		pendingName = f.buildConstExpr(nameNode, env)
+	}
+	tool := registration{name: name}
 	desc := f.keyword(args, "description")
 	if desc == nil {
 		desc = keywordSplat(args)
@@ -431,15 +562,16 @@ func (f *sourceFile) parseToolCall(call *sitter.Node, env *scope) *toolDescripto
 	if schema == nil {
 		schema = keywordSplat(args)
 	}
-	tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema)
+	tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema, env)
 	d := &toolDescriptor{
 		name: tool.name, declaredDescription: tool.DeclaredDescription, descriptionResolved: tool.DescriptionResolved,
 		annotations: tool.Annotations, declaredTitle: tool.DeclaredTitle, titleOpaque: tool.TitleOpaque,
 		annotationTitleOpaque: tool.AnnotationTitleOpaque, parameters: tool.Parameters,
 		parametersIncomplete: tool.ParametersIncomplete, gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
-		location: f.location(call),
+		location:    f.location(call),
+		pendingName: pendingName, pendingDesc: tool.pendingDesc, pendingTitle: tool.pendingTitle, pendingAnnTitle: tool.pendingAnnTitle,
 	}
-	if d.name == nil {
+	if d.name == nil && d.pendingName == nil {
 		d.nameReason = "computed_name"
 	}
 	for _, value := range []*string{d.name, d.declaredDescription, d.declaredTitle, d.annotations.Title} {
@@ -537,7 +669,7 @@ func (f *sourceFile) literalKeys(dict *sitter.Node) (map[string]*sitter.Node, bo
 	return keys, complete
 }
 
-func (f *sourceFile) schemaParameters(tool *registration, schema *sitter.Node) ([]model.Parameter, bool) {
+func (f *sourceFile) schemaParameters(tool *registration, schema *sitter.Node, env *scope) ([]model.Parameter, bool) {
 	if schema == nil {
 		return nil, true
 	}
@@ -562,7 +694,7 @@ func (f *sourceFile) schemaParameters(tool *registration, schema *sitter.Node) (
 			case desc != nil && desc.Kind() == "none":
 				p.DescriptionResolved = true
 			case desc != nil:
-				p.Description, p.DescriptionResolved = f.description(tool, "param:"+key+".description", desc)
+				p.Description, p.DescriptionResolved = f.description(tool, "param:"+key+".description", desc, env)
 			case !specComplete || specFields["$ref"] != nil:
 				tool.gaps = append(tool.gaps, "param:"+key+".description")
 			default:
@@ -595,8 +727,12 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 		f.locations[*f.location(body)] = f.graphs[state.body]
 		return state, &scope{parent: env, names: make(map[string]binding)}
 	}
-	if name := f.dispatchName(parent, h, env); name != nil {
-		h.server.recordBranch(*name, body)
+	if name, expr := f.dispatchName(parent, h, env); name != nil || expr != nil {
+		if name != nil {
+			h.server.recordBranch(*name, body)
+		} else {
+			h.server.pendingBranches = append(h.server.pendingBranches, pendingLowBranch{expr: expr, body: body})
+		}
 		if owner := f.graphs[state.body]; owner != nil {
 			branch := &facts.FunctionSummary{Path: f.path, Name: owner.Name, Params: owner.Params}
 			f.graphs[body.Id()] = branch
@@ -611,9 +747,55 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 	return state, env
 }
 
-// Attribute only direct literal branches on the dispatch argument. Guarded
+func (f *sourceFile) isDispatchParam(receiver *sitter.Node, h lowHandler, env *scope) bool {
+	if receiver == nil {
+		return false
+	}
+	if receiver.Kind() == "call" && f.text(receiver.ChildByFieldName("function")) == "str" && !env.hasName("str") {
+		arg := onlyChild(receiver.ChildByFieldName("arguments"))
+		if arg == nil {
+			return false
+		}
+		receiver = arg
+	}
+	return receiver != nil && receiver.Kind() == "identifier" && env.lookup(f.text(receiver)).dispatch == h.server
+}
+
+func (f *sourceFile) dispatchCaseValue(clause *sitter.Node, h lowHandler, env *scope) (*string, *constExpr) {
+	parent := clause.Parent()
+	match := parent.Parent()
+	// Exact arity also excludes guards, tuple subjects and sequence patterns.
+	if match.Kind() != "match_statement" || match.ChildCount() != 4 || clause.ChildCount() != 4 {
+		return nil, nil
+	}
+	if match.Parent().Id() != h.body || !f.isDispatchParam(match.ChildByFieldName("subject"), h, env) {
+		return nil, nil
+	}
+	value := firstChild(firstChild(clause))
+	if value == nil {
+		return nil, nil
+	}
+	if value.Kind() == "dotted_name" {
+		ce := f.dottedConstExpr(value, env)
+		if ce == nil {
+			return nil, nil
+		}
+		if !exprHasImport(ce) {
+			if s := evalLocalConstString(ce, &f.remaining, 0); s != nil {
+				return s, nil
+			}
+		}
+		return nil, ce
+	}
+	if s := f.metadataLiteral(value, env); s != nil {
+		return s, nil
+	}
+	return nil, f.buildConstExpr(value, env)
+}
+
+// Attribute only direct literal/constant branches on the dispatch argument. Guarded
 // patterns and opaque lookups retain the listing and an unresolved_dispatch gap.
-func (f *sourceFile) dispatchName(clause *sitter.Node, h lowHandler, env *scope) *string {
+func (f *sourceFile) dispatchName(clause *sitter.Node, h lowHandler, env *scope) (*string, *constExpr) {
 	var arg, value *sitter.Node
 	parent := clause.Parent()
 	switch clause.Kind() {
@@ -623,27 +805,24 @@ func (f *sourceFile) dispatchName(clause *sitter.Node, h lowHandler, env *scope)
 		}
 		cond := clause.ChildByFieldName("condition")
 		if cond.Kind() != "comparison_operator" || cond.ChildCount() != 3 || cond.Child(1).Kind() != "==" {
-			return nil
+			return nil, nil
 		}
 		arg, value = cond.Child(0), cond.Child(2)
-		if arg.Kind() == "string" {
+		if f.isDispatchParam(value, h, env) {
 			arg, value = value, arg
 		}
 	case "case_clause":
-		match := parent.Parent()
-		// Exact arity also excludes guards, tuple subjects and sequence patterns.
-		if match.Kind() != "match_statement" || match.ChildCount() != 4 || clause.ChildCount() != 4 {
-			return nil
-		}
-		parent = match.Parent()
-		arg, value = match.ChildByFieldName("subject"), firstChild(firstChild(clause))
+		return f.dispatchCaseValue(clause, h, env)
 	default:
-		return nil
+		return nil, nil
 	}
-	if parent.Id() != h.body || arg.Kind() != "identifier" || env.lookup(f.text(arg)).dispatch != h.server {
-		return nil
+	if parent.Id() != h.body || !f.isDispatchParam(arg, h, env) {
+		return nil, nil
 	}
-	return f.literal(value)
+	if s := f.metadataLiteral(value, env); s != nil {
+		return s, nil
+	}
+	return nil, f.buildConstExpr(value, env)
 }
 
 func (s *lowServer) recordBranch(name string, body *sitter.Node) {
@@ -655,16 +834,33 @@ func (s *lowServer) recordBranch(name string, body *sitter.Node) {
 }
 
 func (f *sourceFile) finishHandlers(ctx context.Context) bool {
-	f.dispatches = make([]dispatchSummary, len(f.lowInstances))
-	for _, server := range f.lowInstances {
+	if f.dispatches == nil {
+		f.dispatches = make(map[serverInstanceKey]*dispatchSummary)
+	}
+	if f.resourceDispatches == nil {
+		f.resourceDispatches = make(map[serverInstanceKey]*resourceDispatch)
+	}
+	if f.provisionalLows == nil {
+		f.provisionalLows = make(map[serverInstanceKey]*provisionalLowSummary)
+	}
+	var lowKeys []uintptr
+	for k := range f.lowInstances {
+		lowKeys = append(lowKeys, k)
+	}
+	slices.SortFunc(lowKeys, func(a, b uintptr) int {
+		return cmpInstanceKey(f.lowInstances[a].key, f.lowInstances[b].key)
+	})
+	for _, k := range lowKeys {
+		server := f.lowInstances[k]
 		if ctx.Err() != nil {
 			return false
 		}
-		summary := dispatchSummary{dispatchers: server.dispatchers}
+		summary := &dispatchSummary{dispatchers: server.dispatchers}
 		if len(server.branches) != 0 {
 			summary.branches = make(map[string]dispatchBranch, len(server.branches))
 		}
-		for name, body := range server.branches {
+		for _, name := range slices.Sorted(maps.Keys(server.branches)) {
+			body := server.branches[name]
 			if ctx.Err() != nil || !f.allowExpansion(64+len(name)+len(f.path)) {
 				return false
 			}
@@ -672,13 +868,27 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 				summary.branches[name] = dispatchBranch{location: f.location(body), body: f.bodySummary(body.Id())}
 			}
 		}
-		f.dispatches[server.index] = summary
-	}
-	for _, listing := range f.listings {
-		if ctx.Err() != nil {
-			return false
+		for _, pb := range server.pendingBranches {
+			if ctx.Err() != nil || !f.allowExpansion(64+len(f.path)) {
+				return false
+			}
+			if pb.body != nil {
+				summary.pendingBranches = append(summary.pendingBranches, pendingBranch{
+					expr: pb.expr, location: f.location(pb.body), body: f.bodySummary(pb.body.Id()),
+				})
+			}
 		}
-		f.dispatches[listing.server].bind(&f.tools[listing.index], &f.registrations)
+		if server.provisional {
+			f.provisionalLows[server.key] = &provisionalLowSummary{
+				origin:           server.origin,
+				dispatch:         summary,
+				resourceDispatch: server.resources,
+				registrations:    f.provisionalGaps[server.key],
+			}
+		} else {
+			f.dispatches[server.key] = summary
+			f.resourceDispatches[server.key] = server.resources
+		}
 	}
 	for _, h := range f.handlers {
 		if ctx.Err() != nil {
@@ -686,6 +896,54 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		}
 		f.tools[h.index].body = f.bodySummary(h.body)
 	}
+	for i := range f.deferredTools {
+		if ctx.Err() != nil {
+			return false
+		}
+		if id := f.deferredTools[i].handlerBodyID; id != 0 {
+			f.deferredTools[i].reg.body = f.bodySummary(id)
+		}
+	}
+	// Partition provisional low-level tools, listedImports, and resources into provisionalLows.
+	var concreteTools []registration
+	provToolCounts := make(map[serverInstanceKey]int)
+	for _, t := range f.tools {
+		if t.provisional {
+			if prov := f.provisionalLows[t.listedServer]; prov != nil {
+				prov.tools = append(prov.tools, t)
+				provToolCounts[t.listedServer]++
+			}
+		} else {
+			concreteTools = append(concreteTools, t)
+		}
+	}
+	f.tools = concreteTools
+
+	var concreteListed []listedImport
+	for _, li := range f.listedImports {
+		if li.provisional {
+			if prov := f.provisionalLows[li.serverKey]; prov != nil {
+				li.before = len(prov.tools)
+				prov.listedImports = append(prov.listedImports, li)
+			}
+		} else {
+			li.before = min(li.before, len(concreteTools))
+			concreteListed = append(concreteListed, li)
+		}
+	}
+	f.listedImports = concreteListed
+
+	var concreteRes []resourceRegistration
+	for _, r := range f.resources {
+		if r.provisional {
+			if prov := f.provisionalLows[r.listedServer]; prov != nil {
+				prov.resources = append(prov.resources, r)
+			}
+		} else {
+			concreteRes = append(concreteRes, r)
+		}
+	}
+	f.resources = concreteRes
 	return true
 }
 
@@ -713,6 +971,13 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		module = false
 		seen = make(map[string]bool)
 		f.localWrites[n.Id()] = seen
+		if n.Kind() == "function_definition" || n.Kind() == "lambda" {
+			for param := range children(n.ChildByFieldName("parameters")) {
+				if ident := parameterName(param); ident != nil {
+					seen[f.text(ident)] = false
+				}
+			}
+		}
 	case "as_pattern":
 		if alias := n.ChildByFieldName("alias"); alias != nil {
 			record(f.text(alias))
@@ -739,9 +1004,54 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 			target = n.ChildByFieldName("name")
 		}
 		f.eachTarget(target, record, 0)
+		if target != nil && (target.Kind() == "subscript" || target.Kind() == "attribute") {
+			if root := f.rootIdentifier(target); root != "" {
+				if _, local := seen[root]; module || !local {
+					f.unstable[root] = true
+				} else {
+					seen[root] = true
+				}
+			}
+		}
 	case "delete_statement":
 		for target := range children(n) {
 			f.eachTarget(target, record, 0)
+			if target.Kind() == "subscript" || target.Kind() == "attribute" {
+				if root := f.rootIdentifier(target); root != "" {
+					if _, local := seen[root]; module || !local {
+						f.unstable[root] = true
+					} else {
+						seen[root] = true
+					}
+				}
+			}
+		}
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" {
+			switch f.text(fn.ChildByFieldName("attribute")) {
+			case "update", "pop", "popitem", "clear", "setdefault", "append", "extend", "insert", "remove":
+				if root := f.rootIdentifier(fn.ChildByFieldName("object")); root != "" {
+					if _, local := seen[root]; module || !local {
+						f.unstable[root] = true
+					} else {
+						seen[root] = true
+					}
+				}
+			}
+		} else if fn != nil && fn.Kind() == "identifier" {
+			switch f.text(fn) {
+			case "setattr", "delattr":
+				if arg := firstChild(n.ChildByFieldName("arguments")); arg != nil {
+					if root := f.rootIdentifier(arg); root != "" {
+						if _, local := seen[root]; module || !local {
+							f.unstable[root] = true
+						} else {
+							seen[root] = true
+						}
+					}
+				}
+			}
 		}
 	case "import_statement", "import_from_statement":
 		f.recordSDKImport(n)
@@ -783,14 +1093,31 @@ func (f *sourceFile) metadataLiteral(n *sitter.Node, env *scope) *string {
 	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
 		n = firstChild(n)
 	}
-	if n != nil && n.Kind() == "identifier" {
-		v := env.lookup(f.text(n)).constant
-		if v != nil {
-			f.allowExpansion(len(*v))
-		}
-		return v
+	if n == nil {
+		return nil
 	}
-	return f.literal(n)
+	if n.Kind() == "identifier" {
+		b := env.lookup(f.text(n))
+		if b.constant != nil {
+			f.allowExpansion(len(*b.constant))
+			return b.constant
+		}
+		if b.constVal != nil && !exprHasImport(b.constVal) {
+			return evalLocalConstString(b.constVal, &f.remaining, 0)
+		}
+		return nil
+	}
+	if s := f.literal(n); s != nil {
+		return s
+	}
+	switch n.Kind() {
+	case "attribute", "subscript", "call":
+		ce := f.buildConstExpr(n, env)
+		if ce != nil && !exprHasImport(ce) {
+			return evalLocalConstString(ce, &f.remaining, 0)
+		}
+	}
+	return nil
 }
 
 func (f *sourceFile) toolDescription(t *registration, n *sitter.Node, env *scope) (*string, bool) {
@@ -799,6 +1126,10 @@ func (f *sourceFile) toolDescription(t *registration, n *sitter.Node, env *scope
 	}
 	v := f.metadataLiteral(n, env)
 	if v == nil {
+		if ce := f.buildConstExpr(n, env); ce != nil {
+			t.pendingDesc = ce
+			return nil, false
+		}
 		t.gaps = append(t.gaps, "description")
 	}
 	return v, v != nil
@@ -863,6 +1194,7 @@ func (f *sourceFile) fieldAssignment(n *sitter.Node, env *scope) binding {
 // Instance methods can use class declarations and straight-line initializer
 // writes even when the method is declared before __init__ in the source.
 func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[string]binding {
+	clsID := f.classID(class)
 	env.initialFields = make(map[string]binding)
 	var initializer *sitter.Node
 	for stmt := range children(class.ChildByFieldName("body")) {
@@ -872,7 +1204,13 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 			if assignment != nil && assignment.Kind() == "assignment" {
 				left := assignment.ChildByFieldName("left")
 				if left.Kind() == "identifier" {
-					env.initialFields[f.text(left)] = f.fieldAssignment(assignment, env)
+					propName := f.text(left)
+					b := f.fieldAssignment(assignment, env)
+					if b.serverKind() == unknownServer && b.origin.kind != originNone {
+						f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
+						b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
+					}
+					env.initialFields[propName] = b
 				}
 			}
 		case "function_definition", "decorated_definition":
@@ -888,6 +1226,9 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 	if initializer == nil {
 		return env.initialFields
 	}
+	ctorFnID := f.fnID(initializer)
+	f.classCtors[clsID] = ctorFnID
+	f.recordFunctionParams(ctorFnID, initializer, true)
 	params := initializer.ChildByFieldName("parameters")
 	first := firstChild(params)
 	if first == nil || parameterName(first) == nil {
@@ -895,9 +1236,24 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 	}
 	initEnv := &scope{parent: env, names: make(map[string]binding)}
 	fields := maps.Clone(env.initialFields)
+	paramPos := 0
 	for param := range children(params) {
+		switch param.Kind() {
+		case "positional_separator", "keyword_separator":
+			continue
+		}
 		if name := parameterName(param); name != nil {
-			initEnv.names[f.text(name)] = f.serverBinding(f.serverType(param.ChildByFieldName("type"), env), param)
+			ident := f.text(name)
+			if param.Id() == first.Id() {
+				initEnv.names[ident] = binding{receiverFields: fields}
+				continue
+			}
+			pb := f.serverBinding(f.serverType(param.ChildByFieldName("type"), env), param)
+			if pb.serverKind() == unknownServer {
+				pb.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: paramPos}
+			}
+			initEnv.names[ident] = pb
+			paramPos++
 		}
 	}
 	initEnv.names[f.text(parameterName(first))] = binding{receiverFields: fields}
@@ -914,6 +1270,14 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 				if left.Kind() == "identifier" {
 					initEnv.names[f.text(left)] = b
 				} else {
+					if left.Kind() == "attribute" {
+						obj := left.ChildByFieldName("object")
+						attrName := f.text(left.ChildByFieldName("attribute"))
+						if obj != nil && obj.Kind() == "identifier" && f.text(obj) == f.text(parameterName(first)) && b.serverKind() == unknownServer && b.origin.kind != originNone {
+							f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: attrName, origin: b.origin})
+							b.origin = serverOrigin{kind: originClassField, classID: clsID, field: attrName}
+						}
+					}
 					f.setServerField(left, initEnv, b)
 				}
 			}

@@ -3,6 +3,7 @@
 package facts
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -87,6 +88,18 @@ func (b *ResourceBranches) Add(value string, prefix bool, loc *model.Location) {
 		loc = nil
 	}
 	(*dest)[value] = loc
+}
+
+func (b *ResourceBranches) MergeFrom(other *ResourceBranches) {
+	if other == nil {
+		return
+	}
+	for _, k := range slices.Sorted(maps.Keys(other.exact)) {
+		b.Add(k, false, other.exact[k])
+	}
+	for _, k := range slices.Sorted(maps.Keys(other.prefixes)) {
+		b.Add(k, true, other.prefixes[k])
+	}
 }
 
 func (b *ResourceBranches) Lookup(uri string, remaining *int) *model.Location {

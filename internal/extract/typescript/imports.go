@@ -30,19 +30,40 @@ type enrichedSink struct {
 }
 
 type moduleSummary struct {
-	resourceTargets []resourceTarget
-	resourceReaders map[uintptr]handlerRef
-	enrichedSinks   map[sinkKey]enrichedSink
-	remaining       int
-	exports         map[string]handlerRef
-	schemaExports   map[string]*schemaExpr
-	stars           []string
-	targets         map[int]handlerRef
-	pendingSchemas  map[int]pendingSchema
-	listings        map[int]dispatchKey
-	dispatchers     map[uintptr]handlerRef
-	taintGaps       map[string]bool
-	result          facts.Result
+	path                  string
+	lang                  string
+	resourceTargets       []resourceTarget
+	resourceReaders       map[serverInstanceKey]handlerRef
+	resourceLists         map[serverInstanceKey]bool
+	enrichedSinks         map[sinkKey]enrichedSink
+	remaining             int
+	exports               map[string]handlerRef
+	schemaExports         map[string]*schemaExpr
+	constExports          map[string]*constExpr
+	serverExports         map[string]serverExport
+	serverCallEdges       []serverCallEdge
+	fieldAssignEdges      []fieldAssignEdge
+	fnReturnOrigins       map[uint64]serverOrigin
+	fnReturnConflict      map[uint64]bool
+	fnDeclaredRoles       map[uint64]role
+	classCtors            map[uint64]uint64
+	typedParamSlots       map[serverInstanceKey]propParamSlot
+	deferredRegs          []deferredRegistration
+	deferredReadPending   []deferredReadResEntry
+	pendingDescs          []pendingDesc
+	pendingToolNames      map[int]*constExpr
+	unresolvedToolNames   map[int]bool
+	bodiesList            []*handlerBody
+	materializedTools     bool
+	materializedResources bool
+	fallbackResourceIDs   facts.ResourceIDs
+	stars                 []string
+	targets               map[int]handlerRef
+	pendingSchemas        map[int]pendingSchema
+	listings              map[int]dispatchKey
+	dispatchers           map[serverInstanceKey]handlerRef
+	taintGaps             map[string]bool
+	result                facts.Result
 }
 
 type importRef struct{ file, name string }
@@ -288,6 +309,7 @@ func (f *sourceFile) body(n *sitter.Node) *handlerBody {
 		}
 		b = &handlerBody{location: f.location(n), graph: facts.FunctionSummary{Path: f.path, Name: label}}
 		f.bodies[n.Id()] = b
+		f.bodiesList = append(f.bodiesList, b)
 		f.remaining -= 96
 	}
 	return b
@@ -308,8 +330,11 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 	f.remaining -= 64 + len(name)
 	if f.remaining >= 0 {
 		f.exports[name] = f.handlerReference(b)
+		f.storeServerExport(name, b)
 		if !b.mutable && (node != nil || b.ref.file != "") {
-			f.exportSchemaCandidates[name] = schemaExportCandidate{node: node, imported: b.ref}
+			cand := schemaExportCandidate{node: node, imported: b.ref}
+			f.exportSchemaCandidates[name] = cand
+			f.exportConstCandidates[name] = cand
 		}
 	}
 }
@@ -334,6 +359,8 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				}
 				b, _ := env.lookup(f.text(name))
 				f.storeExport(key, b)
+			} else if decl.Kind() == "class_declaration" && hasToken(stmt, "default") {
+				f.storeExport("default", binding{classID: f.classID(decl)})
 			} else {
 				for d := range children(decl) {
 					f.exportPattern(d.ChildByFieldName("name"), env, 0)
@@ -435,6 +462,8 @@ func (f *sourceFile) commonJSExport(n *sitter.Node, env *scope) {
 		f.exportsDetached = true
 		clear(f.exports)
 		clear(f.exportSchemaCandidates)
+		clear(f.exportConstCandidates)
+		clear(f.serverExports)
 		for name, field := range f.object(value).values {
 			f.storeExportWithNode(name, field, f.value(field, env))
 		}
@@ -483,8 +512,8 @@ func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []impor
 	return found, true
 }
 
-func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
-	if !m.linkResources(ctx, index) {
+func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispatchers, globalReaders map[serverInstanceKey]handlerRef, globalLists map[serverInstanceKey]bool) bool {
+	if !m.linkResources(ctx, index, globalReaders, globalLists) {
 		return false
 	}
 	for i := range m.result.Tools {
@@ -501,7 +530,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
 		ref, exists := m.targets[i]
 		key, low := m.listings[i]
 		if low {
-			ref = m.dispatchers[key.instance]
+			ref = globalDispatchers[key.instance]
 		} else if !exists {
 			continue
 		}

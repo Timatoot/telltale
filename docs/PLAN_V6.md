@@ -189,21 +189,21 @@ flowchart TD
   - `[MODIFY]` `internal/extract/python/extractor_test.go`
   - `[MODIFY]` `internal/extract/python/patterns_test.go`
 - **Tasks:**
-  1. [ ] **Cross-file immutable string constants, object-property constants, and `enum` / `Enum` resolution (TS/JS & Python):**
+  1. [x] **Cross-file immutable string constants, object-property constants, and `enum` / `Enum` resolution (TS/JS & Python):**
      - **TS/JS:** Record pure-Go exported literal constants (`string`), frozen/unmutated object-literal property maps (`const TOOL_NAMES = { AUDIT: "audit" } as const`, `export const AUDIT_TOOL = { name: "audit", ... }`), and TypeScript string `enum` declarations (`enum ToolName { Audit = "audit" }`) in `moduleSummary.constExports` (following re-exports up to depth 4, cycle-checked, mutation-invalidated).
      - Resolve same-file and imported `TOOL_NAMES.AUDIT`, `ToolName.Audit`, `AUDIT_TOOL.name`, and `TOOL_NAME` for tool names, resource URIs/names, descriptions, titles, and dispatch case labels.
      - **Python:** Extend `moduleSummary.exports` with pure-Go immutable string constants, `Enum`/`StrEnum` class string attributes (`class ToolName(str, Enum): AUDIT = "audit"`), and dict/dataclass/SimpleNamespace string fields (respecting `f.unstable` invalidation, depth ≤ 4). Resolve them in `@mcp.tool(name=...)`, `add_tool`, `types.Tool(name=...)`, `@server.call_tool()` branches, and resources.
-  2. [ ] **Exported server singletons & cross-file server factory returns (TS/JS & Python):**
+  2. [x] **Exported server singletons & cross-file server factory returns (TS/JS & Python):**
      - **TS/JS:** Export `serverRole` (`server` / `lowServer` / `fastServer` + `instanceKey`) for module-level server singletons (`export const server = new McpServer(...)`) and exported factory functions (`export function createServer() { return new McpServer(...); }`). Resolve imported singletons (`import { server } from './server'`) and imported factory calls (`const srv = createServer()`) during a pre-link propagation pass over pure-Go module summaries (depth ≤ 4, cycle-checked).
      - **Python:** Export `serverKind` (`fastmcp` / `lowServer`) for module-level server singletons (`mcp = FastMCP(...)`, `server = Server(...)`) and cross-file factory functions (`def create_server(): return FastMCP(...)`), resolving `from .server import mcp` and `mcp = create_server()`.
-  3. [ ] **Bounded helper server-passing, options-object passing & constructor injection (TS/JS & Python):**
+  3. [x] **Bounded helper server-passing, options-object passing & constructor injection (TS/JS & Python):**
      - During `parse()`, capture **deferred candidate registrations** inside functions/methods whose receiver is a parameter (`server.tool(...)`, `opts.server.registerTool(...)`, `this.server.tool(...)`, `@mcp.tool()`, `self.server.add_tool(...)`) even when the parameter lacks a type annotation — without emitting false `unresolved_server_receiver` on unrelated helpers.
      - Also capture pure-Go **server-call edges**: calls `registerTools(server)`, `registerTools({ server })`, `new ToolRegistrar(server)`, and forwarding calls inside helper functions (`registerSubTools(server)`).
      - Before `link()`, run a deterministic bounded fixed-point / BFS server-role propagation pass (max depth **4**, cycle-safe, bounded by `m.remaining`) from known server instances/singletons/factories across local and imported helper calls and class constructors:
        - Propagate `(role, instanceID)` into positional params, destructured object-property params (`{ server }`), options-object field reads (`ctx.server`), and constructor-assigned class fields (`this.server` / `self.server`).
        - Materialize deferred tool/resource/request-handler registrations on propagated receivers (preserving distinct `instanceID` per low-level `Server` so `ListTools` and `CallTool` registered in different helper modules for the same `server` still link!).
        - Suppress false `unresolved_server_receiver` gaps once a receiver is resolved via propagation.
-  4. [ ] **[V6-RISK-03 Test]** Add unit tests (TS/JS + Python) covering:
+  4. [x] **[V6-RISK-03 Test]** Add unit tests (TS/JS + Python) covering:
      - Exported server singleton imported across 2 files (`server.ts` → `tools/a.ts`; `server.py` → `tools/a.py`) registering tools with sink attribution.
      - Cross-file `createServer()` factory return feeding `registerAllTools(server)` → `registerAuthTools(server)` (depth 3) with untyped JS/Python params.
      - Options-object passing `registerTools({ server, db })` and constructor injection `new GitTools(server)` → `this.server.registerTool(...)` / `self.server.add_tool(...)`.

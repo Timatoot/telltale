@@ -22,6 +22,7 @@ const (
 type schemaSummary struct {
 	kind                   schemaKind
 	params                 []model.Parameter
+	paramDescExprs         map[string]*constExpr
 	complete               bool
 	unresolvedDescriptions []string
 	metadataBytes          int
@@ -64,6 +65,7 @@ type schemaObjectPart struct {
 	opaqueSpread bool
 	name         string
 	param        *model.Parameter
+	descExpr     *constExpr
 	fieldRef     *schemaFieldRef
 	opaqueField  bool
 }
@@ -79,11 +81,14 @@ const (
 type annotationSummary struct {
 	annotations model.Annotations
 	titleOpaque bool
+	titleExpr   *constExpr
 	unresolved  []string
 }
 
 type pendingSchema struct {
 	expr        *schemaExpr
+	descExpr    *constExpr
+	secondExpr  *schemaExpr
 	mode        pendingSchemaMode
 	mayDescribe bool
 	annotations *annotationSummary
@@ -100,7 +105,7 @@ func (e *schemaExpr) hasImport() bool {
 	}
 	switch e.kind {
 	case schemaExprLiteral:
-		return false
+		return len(e.summary.paramDescExprs) > 0
 	case schemaExprImport:
 		return true
 	case schemaExprShape, schemaExprToJSON, schemaExprZodObj, schemaExprZodModifier:
@@ -164,20 +169,23 @@ func (f *sourceFile) fieldImportRef(spec *sitter.Node) *schemaFieldRef {
 	var descNode *sitter.Node
 	transformed := false
 	cur := spec
+	makeRef := func(ref importRef) *schemaFieldRef {
+		fr := &schemaFieldRef{ref: ref, transformed: transformed}
+		if descNode != nil {
+			fr.hasDescOverride = true
+			val := f.constString(descNode)
+			if val == nil {
+				fr.descUnresolved = true
+			} else {
+				fr.descOverride = val
+			}
+		}
+		return fr
+	}
 	for depth := 0; depth < maxDepth; depth++ {
 		resolved, ref, _ := f.resolveConstOrImport(cur, constTrail{})
 		if ref.file != "" {
-			fr := &schemaFieldRef{ref: ref, transformed: transformed}
-			if descNode != nil {
-				fr.hasDescOverride = true
-				val := f.literal(f.constantValue(descNode))
-				if val == nil {
-					fr.descUnresolved = true
-				} else {
-					fr.descOverride = val
-				}
-			}
-			return fr
+			return makeRef(ref)
 		}
 		cur = resolved
 		if cur == nil {
@@ -185,33 +193,13 @@ func (f *sourceFile) fieldImportRef(spec *sitter.Node) *schemaFieldRef {
 		}
 		if kind(cur) == "member_expression" {
 			if ref := f.importRefs[cur.Id()]; ref.file != "" && !f.mutatedImports[ref] {
-				fr := &schemaFieldRef{ref: ref, transformed: transformed}
-				if descNode != nil {
-					fr.hasDescOverride = true
-					val := f.literal(f.constantValue(descNode))
-					if val == nil {
-						fr.descUnresolved = true
-					} else {
-						fr.descOverride = val
-					}
-				}
-				return fr
+				return makeRef(ref)
 			}
 			return nil
 		}
 		if kind(cur) == "call_expression" {
 			if ref := f.importRefs[cur.Id()]; ref.file != "" && !f.mutatedImports[ref] {
-				fr := &schemaFieldRef{ref: ref, transformed: transformed}
-				if descNode != nil {
-					fr.hasDescOverride = true
-					val := f.literal(f.constantValue(descNode))
-					if val == nil {
-						fr.descUnresolved = true
-					} else {
-						fr.descOverride = val
-					}
-				}
-				return fr
+				return makeRef(ref)
 			}
 			fn := unwrapExpr(cur.ChildByFieldName("function"))
 			if kind(fn) != "member_expression" || f.zodCalls[cur.Id()] {
@@ -404,28 +392,32 @@ func (f *sourceFile) buildZodCallExpr(n *sitter.Node, trail constTrail, depth in
 	if forExport {
 		call := f.parameterCall(n)
 		if call.typ != "" && call.typ != "object" {
-			p := f.paramFromZodCall("", call)
-			summary := finalizeSchemaSummary(schemaZodField, map[string]model.Parameter{"": p}, true, &f.remaining)
+			p, descExpr := f.paramFromZodCall("", call)
+			var descExprs map[string]*constExpr
+			if descExpr != nil {
+				descExprs = map[string]*constExpr{"": descExpr}
+			}
+			summary := finalizeSchemaSummary(schemaZodField, map[string]model.Parameter{"": p}, descExprs, true, &f.remaining)
 			return &schemaExpr{kind: schemaExprLiteral, summary: summary}
 		}
 	}
 	return nil
 }
 
-func (f *sourceFile) paramFromZodCall(name string, call zodCall) model.Parameter {
+func (f *sourceFile) paramFromZodCall(name string, call zodCall) (model.Parameter, *constExpr) {
 	p := model.Parameter{
 		Name:          name,
 		DeclaredType:  call.typ,
 		TypeUncertain: call.transformed,
 	}
-	val := f.literal(f.constantValue(call.description))
+	val := f.constString(call.description)
 	if val == nil && call.description != nil {
 		p.DescriptionResolved = false
-	} else {
-		p.Description = val
-		p.DescriptionResolved = true
+		return p, f.buildConstExpr(call.description, constTrail{}, 0, false)
 	}
-	return p
+	p.Description = val
+	p.DescriptionResolved = true
+	return p, nil
 }
 
 func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) *schemaExpr {
@@ -451,6 +443,7 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 			rawObj.values["$ref"] == nil && rawObj.values["oneOf"] == nil &&
 			rawObj.values["anyOf"] == nil && rawObj.values["allOf"] == nil
 		paramsMap := make(map[string]model.Parameter, len(props.values))
+		var paramDescExprs map[string]*constExpr
 		for _, name := range slices.Sorted(maps.Keys(props.values)) {
 			if f.remaining < 0 {
 				return nil
@@ -462,9 +455,17 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 			if typ := f.literal(attrs.values["type"]); typ != nil {
 				p.DeclaredType = *typ
 			}
-			val := f.literal(f.constantValue(descNode))
+			val := f.constString(descNode)
 			if val == nil && (opaque || descNode != nil) {
 				p.DescriptionResolved = false
+				if descNode != nil {
+					if expr := f.buildConstExpr(descNode, constTrail{}, 0, false); expr != nil {
+						if paramDescExprs == nil {
+							paramDescExprs = make(map[string]*constExpr)
+						}
+						paramDescExprs[name] = expr
+					}
+				}
 			} else {
 				p.Description = val
 				p.DescriptionResolved = true
@@ -472,7 +473,7 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 			f.remaining -= 48 + len(name)
 			paramsMap[name] = p
 		}
-		summary := finalizeSchemaSummary(schemaJSONSchema, paramsMap, complete, &f.remaining)
+		summary := finalizeSchemaSummary(schemaJSONSchema, paramsMap, paramDescExprs, complete, &f.remaining)
 		return &schemaExpr{kind: schemaExprLiteral, summary: summary}
 	}
 
@@ -520,9 +521,9 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 		}
 		call := f.parameterCall(val)
 		if call.typ != "" {
-			p := f.paramFromZodCall(name, call)
+			p, descExpr := f.paramFromZodCall(name, call)
 			f.remaining -= 48 + len(name)
-			parts = append(parts, schemaObjectPart{name: name, param: &p})
+			parts = append(parts, schemaObjectPart{name: name, param: &p, descExpr: descExpr})
 		} else if fr := f.fieldImportRef(val); fr != nil {
 			hasImport = true
 			f.remaining -= 48 + len(name)
@@ -546,6 +547,7 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 
 func foldSchemaObjectParts(parts []schemaObjectPart, resolvePart func(schemaObjectPart) (schemaSummary, bool), remaining *int) (schemaSummary, bool) {
 	paramsMap := make(map[string]model.Parameter)
+	var descExprs map[string]*constExpr
 	complete := true
 	for _, part := range parts {
 		if *remaining < 0 {
@@ -554,6 +556,7 @@ func foldSchemaObjectParts(parts []schemaObjectPart, resolvePart func(schemaObje
 		switch {
 		case part.opaqueSpread:
 			clear(paramsMap)
+			clear(descExprs)
 			complete = false
 		case part.spread != nil:
 			var sp schemaSummary
@@ -566,29 +569,50 @@ func foldSchemaObjectParts(parts []schemaObjectPart, resolvePart func(schemaObje
 			if ok && sp.kind == schemaRawShape {
 				if !sp.complete {
 					clear(paramsMap)
+					clear(descExprs)
 					complete = false
 				}
 				for _, p := range sp.params {
 					paramsMap[p.Name] = p
+					if expr := sp.paramDescExprs[p.Name]; expr != nil {
+						if descExprs == nil {
+							descExprs = make(map[string]*constExpr)
+						}
+						descExprs[p.Name] = expr
+					} else {
+						delete(descExprs, p.Name)
+					}
 				}
 			} else {
 				clear(paramsMap)
+				clear(descExprs)
 				complete = false
 			}
 		case part.opaqueField:
 			delete(paramsMap, part.name)
+			delete(descExprs, part.name)
 			complete = false
 		case part.param != nil:
 			paramsMap[part.name] = *part.param
+			if part.descExpr != nil {
+				if descExprs == nil {
+					descExprs = make(map[string]*constExpr)
+				}
+				descExprs[part.name] = part.descExpr
+			} else {
+				delete(descExprs, part.name)
+			}
 		case part.fieldRef != nil:
 			if resolvePart == nil {
 				delete(paramsMap, part.name)
+				delete(descExprs, part.name)
 				complete = false
 				continue
 			}
 			resolved, ok := resolvePart(part)
 			if !ok {
 				delete(paramsMap, part.name)
+				delete(descExprs, part.name)
 				complete = false
 				continue
 			}
@@ -597,15 +621,25 @@ func foldSchemaObjectParts(parts []schemaObjectPart, resolvePart func(schemaObje
 			case schemaZodField:
 				if len(resolved.params) != 1 {
 					delete(paramsMap, part.name)
+					delete(descExprs, part.name)
 					complete = false
 					continue
 				}
 				p = resolved.params[0]
 				p.Name = part.name
+				if !part.fieldRef.hasDescOverride {
+					if expr := resolved.paramDescExprs[""]; expr != nil {
+						if descExprs == nil {
+							descExprs = make(map[string]*constExpr)
+						}
+						descExprs[part.name] = expr
+					}
+				}
 			case schemaZodObject:
 				p = model.Parameter{Name: part.name, DeclaredType: "object", DescriptionResolved: true}
 			default:
 				delete(paramsMap, part.name)
+				delete(descExprs, part.name)
 				complete = false
 				continue
 			}
@@ -613,6 +647,7 @@ func foldSchemaObjectParts(parts []schemaObjectPart, resolvePart func(schemaObje
 				p.TypeUncertain = true
 			}
 			if part.fieldRef.hasDescOverride {
+				delete(descExprs, part.name)
 				if part.fieldRef.descUnresolved {
 					p.Description = nil
 					p.DescriptionResolved = false
@@ -624,14 +659,15 @@ func foldSchemaObjectParts(parts []schemaObjectPart, resolvePart func(schemaObje
 			paramsMap[part.name] = p
 		}
 	}
-	return finalizeSchemaSummary(schemaRawShape, paramsMap, complete, remaining), true
+	return finalizeSchemaSummary(schemaRawShape, paramsMap, descExprs, complete, remaining), true
 }
 
-func finalizeSchemaSummary(kind schemaKind, paramsMap map[string]model.Parameter, complete bool, remaining *int) schemaSummary {
+func finalizeSchemaSummary(kind schemaKind, paramsMap map[string]model.Parameter, descExprs map[string]*constExpr, complete bool, remaining *int) schemaSummary {
 	summary := schemaSummary{
-		kind:      kind,
-		complete:  complete,
-		zodObject: kind == schemaZodObject,
+		kind:           kind,
+		paramDescExprs: descExprs,
+		complete:       complete,
+		zodObject:      kind == schemaZodObject,
 	}
 	if len(paramsMap) == 0 {
 		return summary
@@ -659,23 +695,39 @@ func finalizeSchemaSummary(kind schemaKind, paramsMap map[string]model.Parameter
 func cloneSchemaSummary(s schemaSummary) schemaSummary {
 	out := s
 	out.params = slices.Clone(s.params)
+	out.paramDescExprs = maps.Clone(s.paramDescExprs)
 	out.unresolvedDescriptions = slices.Clone(s.unresolvedDescriptions)
 	return out
 }
 
 func overlaySchemaSummary(base, other schemaSummary) schemaSummary {
 	paramsMap := make(map[string]model.Parameter, len(base.params)+len(other.params))
+	var descExprs map[string]*constExpr
 	if other.complete {
 		for _, p := range base.params {
 			paramsMap[p.Name] = p
+			if expr := base.paramDescExprs[p.Name]; expr != nil {
+				if descExprs == nil {
+					descExprs = make(map[string]*constExpr)
+				}
+				descExprs[p.Name] = expr
+			}
 		}
 	}
 	for _, p := range other.params {
 		paramsMap[p.Name] = p
+		if expr := other.paramDescExprs[p.Name]; expr != nil {
+			if descExprs == nil {
+				descExprs = make(map[string]*constExpr)
+			}
+			descExprs[p.Name] = expr
+		} else {
+			delete(descExprs, p.Name)
+		}
 	}
 	complete := base.complete && other.complete
 	dummy := 1 << 20
-	return finalizeSchemaSummary(schemaZodObject, paramsMap, complete, &dummy)
+	return finalizeSchemaSummary(schemaZodObject, paramsMap, descExprs, complete, &dummy)
 }
 
 func (f *sourceFile) materializeSchemaExports() {
@@ -820,7 +872,7 @@ func isValidToolSchemaKind(k schemaKind) bool {
 	return k == schemaRawShape || k == schemaZodObject || k == schemaJSONSchema
 }
 
-func (m *moduleSummary) applySchemaSummary(tool *model.ToolFact, summary schemaSummary) {
+func (m *moduleSummary) applySchemaSummary(index moduleIndex, tool *model.ToolFact, summary schemaSummary) {
 	m.remaining -= summary.metadataBytes
 	if m.remaining < 0 {
 		return
@@ -829,6 +881,14 @@ func (m *moduleSummary) applySchemaSummary(tool *model.ToolFact, summary schemaS
 		m.remaining -= 48 + len(p.Name)
 		if m.remaining < 0 {
 			return
+		}
+		if !p.DescriptionResolved && index != nil {
+			if expr := summary.paramDescExprs[p.Name]; expr != nil {
+				if s := m.evalConstString(index, expr); s != nil {
+					p.Description = s
+					p.DescriptionResolved = true
+				}
+			}
 		}
 		tool.Parameters = append(tool.Parameters, p)
 		if !p.DescriptionResolved {
@@ -871,22 +931,59 @@ func (m *moduleSummary) ambiguousTool(tool *model.ToolFact, mayDescribe bool) {
 }
 
 func (m *moduleSummary) resolvePendingSchema(index moduleIndex, tool *model.ToolFact, p pendingSchema) {
-	summary, ok := m.evalSchema(index, p.expr, nil, 0)
+	var summary schemaSummary
+	var ok bool
+	if p.expr != nil {
+		summary, ok = m.evalSchema(index, p.expr, nil, 0)
+	}
 	valid := ok && isValidToolSchemaKind(summary.kind)
 	if valid && p.mode != pendingDirect && summary.kind == schemaRawShape && len(summary.params) == 0 && !summary.complete {
 		valid = false
 	}
 	if valid {
-		m.applySchemaSummary(tool, summary)
+		m.applySchemaSummary(index, tool, summary)
 		if p.mode == pendingOverloadTwo && p.annotations != nil {
 			tool.Annotations = p.annotations.annotations
 			tool.AnnotationTitleOpaque = p.annotations.titleOpaque
+			if p.annotations.titleExpr != nil {
+				if s := m.evalConstString(index, p.annotations.titleExpr); s != nil {
+					tool.Annotations.Title = s
+					tool.AnnotationTitleOpaque = false
+				} else {
+					tool.AnnotationTitleOpaque = true
+					m.remaining -= 64 + len(tool.ToolID) + len("annotation:title")
+					m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: "annotation:title"})
+				}
+			}
 			for _, field := range p.annotations.unresolved {
 				m.remaining -= 64 + len(tool.ToolID) + len(field)
 				m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: field})
 			}
 		}
 		return
+	}
+	if p.descExpr != nil {
+		if desc := m.evalConstString(index, p.descExpr); desc != nil {
+			tool.DeclaredDescription = desc
+			tool.DescriptionResolved = true
+			if p.mode == pendingOverloadTwo {
+				if p.secondExpr != nil {
+					secSummary, secOK := m.evalSchema(index, p.secondExpr, nil, 0)
+					if secOK && isValidToolSchemaKind(secSummary.kind) {
+						m.applySchemaSummary(index, tool, secSummary)
+						return
+					}
+				}
+				tool.ParametersIncomplete = true
+				m.remaining -= 64 + len(tool.DeclarationLocation.Path)
+				m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+					Path:   tool.DeclarationLocation.Path,
+					Line:   tool.DeclarationLocation.StartLine,
+					Reason: "unresolved_input_schema",
+				})
+			}
+			return
+		}
 	}
 	switch p.mode {
 	case pendingDirect:
@@ -910,10 +1007,17 @@ func (f *sourceFile) summarizeAnnotations(n *sitter.Node) *annotationSummary {
 		return summary
 	}
 	obj := f.object(n)
-	title := f.literal(f.constantValue(obj.values["title"]))
+	title := f.constString(obj.values["title"])
 	if title == nil && (!obj.complete || obj.values["title"] != nil) {
-		summary.titleOpaque = true
-		summary.unresolved = append(summary.unresolved, "annotation:title")
+		if obj.values["title"] != nil {
+			if expr := f.buildConstExpr(obj.values["title"], constTrail{}, 0, false); expr != nil {
+				summary.titleExpr = expr
+			}
+		}
+		if summary.titleExpr == nil {
+			summary.titleOpaque = true
+			summary.unresolved = append(summary.unresolved, "annotation:title")
+		}
 	} else {
 		summary.annotations.Title = title
 	}

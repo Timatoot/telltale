@@ -846,3 +846,151 @@ func TestInstanceFieldShadowsMethod(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestV6CrossFileConstsEnumsAndNegativeControls(t *testing.T) {
+	t.Run("const Enum StrEnum dict dataclass SimpleNamespace across tools dispatch and resources", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"consts.py": `from enum import Enum, StrEnum
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+PLAIN_NAME = "plain_tool"
+
+class ToolName(str, Enum):
+    AUDIT = "audit_tool"
+
+class ActionName(StrEnum):
+    RUN = "run_tool"
+
+NAMES = {
+    "ping": "ping_tool",
+    "desc": "Ping description",
+    "res_name": "guide_doc",
+    "res_uri": "doc://guide",
+}
+
+@dataclass
+class ToolMeta:
+    name: str = "dc_tool"
+    title: str = "DC Title"
+
+CFG = ToolMeta()
+NS = SimpleNamespace(tool="ns_tool", title="NS Title")
+`,
+			"barrel.py": `from consts import PLAIN_NAME, ToolName, ActionName, NAMES, CFG, NS`,
+			"app.py": `from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel import Server
+from mcp.types import Tool, Resource
+import barrel
+from barrel import PLAIN_NAME, ToolName, ActionName, NAMES, CFG, NS
+
+mcp = FastMCP("demo")
+
+@mcp.tool(name=PLAIN_NAME, description=NAMES["desc"], title=CFG.title)
+def fn_plain(): pass
+
+def fn_add():
+    """Add tool."""
+    pass
+mcp.add_tool(fn_add, name=barrel.NS.tool, title=NS.title)
+
+@mcp.tool(name=CFG.name)
+def fn_dc(): pass
+
+@mcp.resource(NAMES.get("res_uri"), name=NAMES["res_name"])
+def read_doc(): return "ok"
+
+low = Server("low")
+
+@low.list_tools()
+async def list_tools():
+    return [
+        Tool(name=ToolName.AUDIT, inputSchema={"type": "object"}),
+        Tool(name=ActionName.RUN.value, inputSchema={"type": "object"}),
+        Tool(name=NAMES.get("ping"), inputSchema={"type": "object"}),
+    ]
+
+@low.call_tool()
+async def call_tool(name, arguments):
+    if ToolName.AUDIT == name:
+        return "audited"
+    match name:
+        case ActionName.RUN:
+            return "ran"
+        case barrel.NAMES:
+            return "ignored"
+    if name == NAMES["ping"]:
+        return "ponged"
+`,
+		})
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations)+len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("gaps=%+v descs=%+v parse=%+v", r.UnresolvedRegistrations, r.UnresolvedDescriptions, r.ParseErrors)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		want := []string{"plain_tool", "ns_tool", "dc_tool", "audit_tool", "run_tool", "ping_tool"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("names=%v, want %v", names, want)
+		}
+		if *r.Tools[0].DeclaredDescription != "Ping description" || *r.Tools[0].DeclaredTitle != "DC Title" || *r.Tools[1].DeclaredTitle != "NS Title" {
+			t.Fatalf("metadata=%+v %+v", r.Tools[0], r.Tools[1])
+		}
+		if len(r.Resources) != 1 || r.Resources[0].Name != "guide_doc" || r.Resources[0].URITemplate != "doc://guide" {
+			t.Fatalf("resources=%+v", r.Resources)
+		}
+	})
+
+	t.Run("mutated const dict enum and bare match capture negative controls", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"muts.py": `from enum import Enum
+class MutEnum(str, Enum):
+    BAD = "stale_enum"
+MutEnum.BAD = "changed"
+
+MUT_DICT = {"k": "stale_dict"}
+MUT_DICT["k"] = "changed"
+
+UPD_DICT = {"k": "stale_upd"}
+UPD_DICT.update({"k": "changed"})
+`,
+			"app.py": server + lowServerImports + `from muts import MutEnum, MUT_DICT, UPD_DICT
+
+@app.tool(name=MutEnum.BAD)
+def t1(): pass
+@app.tool(name=MUT_DICT["k"])
+def t2(): pass
+@app.tool(name=UPD_DICT.get("k"))
+def t3(): pass
+
+@srv.list_tools()
+async def listing():
+    return [T(name="capture_target", inputSchema={"type": "object"})]
+
+@srv.call_tool()
+async def dispatch(name, arguments):
+    match name:
+        case SOME_VAR:
+            return "must_not_match_bare_capture"
+`,
+		})
+		if len(r.ParseErrors) != 0 {
+			t.Fatalf("parseErrors=%+v", r.ParseErrors)
+		}
+		for _, tool := range r.Tools {
+			if tool.Name == "stale_enum" || tool.Name == "stale_dict" || tool.Name == "stale_upd" {
+				t.Fatalf("mutated constant resolved: %+v", tool)
+			}
+		}
+		var reasons []string
+		for _, g := range r.UnresolvedRegistrations {
+			reasons = append(reasons, g.Reason)
+		}
+		slices.Sort(reasons)
+		wantGaps := []string{"computed_name", "computed_name", "computed_name", "unresolved_dispatch"}
+		if !slices.Equal(reasons, wantGaps) {
+			t.Fatalf("gaps=%+v, want %v", r.UnresolvedRegistrations, wantGaps)
+		}
+	})
+}

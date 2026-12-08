@@ -55,6 +55,7 @@ type handlerBody struct {
 	graph            facts.FunctionSummary
 	location         *model.Location
 	branches         map[string]*model.Location
+	pendingBranches  []pendingBranch
 	resourceBranches facts.ResourceBranches
 	calls            []callEvidence // in source order, excluding nested functions
 	interfile        []interfileHit

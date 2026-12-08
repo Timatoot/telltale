@@ -12,7 +12,10 @@ import (
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
-const maxReExports = 4
+const (
+	maxReExports  = 4
+	maxConstDepth = 4
+)
 
 type sinkKey struct {
 	ruleID string
@@ -38,22 +41,36 @@ type interfileCandidate struct {
 // Only these Go values survive the per-file parse. Neither a source buffer nor
 // a Tree-sitter node, cursor or scope is needed to link a registration.
 type moduleSummary struct {
-	locations      map[model.Location]*facts.FunctionSummary
-	branchOwners   map[*facts.FunctionSummary]*facts.FunctionSummary
-	enrichedSinks  map[sinkKey]enrichedSink
-	interfile      map[*facts.FunctionSummary][]interfileCandidate
-	transportFacts []model.TransportFact
-	path           string
-	remaining      int
-	exports        map[string]export
-	resources      []resourceRegistration
-	tools          []registration
-	listedImports  []listedImport
-	dispatches     []dispatchSummary
-	registrations  []model.UnresolvedRegistration
-	indicators     []facts.MCPIndicator
-	sinkSpanGap    bool
-	taintPaths     map[string]bool
+	locations             map[model.Location]*facts.FunctionSummary
+	branchOwners          map[*facts.FunctionSummary]*facts.FunctionSummary
+	enrichedSinks         map[sinkKey]enrichedSink
+	interfile             map[*facts.FunctionSummary][]interfileCandidate
+	transportFacts        []model.TransportFact
+	path                  string
+	remaining             int
+	exports               map[string]export
+	resources             []resourceRegistration
+	tools                 []registration
+	listedImports         []listedImport
+	dispatches            map[serverInstanceKey]*dispatchSummary
+	resourceDispatches    map[serverInstanceKey]*resourceDispatch
+	provisionalLows       map[serverInstanceKey]*provisionalLowSummary
+	deferredTools         []deferredToolReg
+	deferredResources     []deferredResourceReg
+	serverCallEdges       []serverCallEdge
+	fieldAssignEdges      []fieldAssignEdge
+	fnReturnOrigins       map[uint64]serverOrigin
+	fnReturnConflict      map[uint64]bool
+	fnDeclaredKinds       map[uint64]serverKind
+	fnParamNames          map[uint64][]string
+	classCtors            map[uint64]uint64
+	typedParamSlots       map[serverInstanceKey]propParamSlot
+	materializedTools     bool
+	materializedResources bool
+	registrations         []model.UnresolvedRegistration
+	indicators            []facts.MCPIndicator
+	sinkSpanGap           bool
+	taintPaths            map[string]bool
 }
 
 type symbol struct {
@@ -110,6 +127,10 @@ func (f *sourceFile) recordIndicator(line int, reason string) {
 type export struct {
 	fn       *functionSummary
 	tool     *toolDescriptor
+	constVal *constExpr
+	origin   serverOrigin
+	classID  uint64
+	ctorFnID uint64
 	ref      symbol
 	unstable bool
 }
@@ -134,19 +155,25 @@ type toolDescriptor struct {
 	schemaGap             bool
 	location              *model.Location
 	metadataBytes         int
+	pendingName           *constExpr
+	pendingDesc           *constExpr
+	pendingTitle          *constExpr
+	pendingAnnTitle       *constExpr
 }
 
 type listedImport struct {
 	ref         symbol
 	location    *model.Location
-	serverIndex int
+	serverKey   serverInstanceKey
+	provisional bool
 	loop        bool
 	before      int // Index of the next non-deferred registration.
 }
 
 type dispatchSummary struct {
-	dispatchers int
-	branches    map[string]dispatchBranch
+	dispatchers     int
+	branches        map[string]dispatchBranch
+	pendingBranches []pendingBranch
 }
 
 type dispatchBranch struct {
@@ -155,6 +182,7 @@ type dispatchBranch struct {
 }
 
 type functionSummary struct {
+	id            uint64
 	name          string
 	location      *model.Location
 	params        []model.Parameter
@@ -172,6 +200,12 @@ type registration struct {
 	imported                symbol
 	inheritName, inheritDoc bool
 	body                    bodySummary
+	listedServer            serverInstanceKey
+	provisional             bool
+	pendingName             *constExpr
+	pendingDesc             *constExpr
+	pendingTitle            *constExpr
+	pendingAnnTitle         *constExpr
 }
 
 func (f *moduleSummary) allowExpansion(size int) bool {
@@ -208,8 +242,16 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.tool != nil || b.imported.file != "" {
-				f.exports[name] = export{tool: b.tool, ref: b.imported, unstable: f.unstable[name]}
+			if b.tool != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 {
+				f.exports[name] = export{
+					tool:     b.tool,
+					constVal: b.constVal,
+					origin:   b.origin,
+					classID:  b.classID,
+					ctorFnID: b.ctorFnID,
+					ref:      b.imported,
+					unstable: f.unstable[name],
+				}
 			}
 			continue
 		}
@@ -217,7 +259,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 		expr := docstring(def.node)
 		doc := f.literal(expr)
 		fn := &functionSummary{
-			name: name, location: f.location(def.node), params: def.params, doc: doc, docResolved: expr == nil || doc != nil,
+			id: def.id, name: name, location: f.location(def.node), params: def.params, doc: doc, docResolved: expr == nil || doc != nil,
 			body: f.bodySummary(def.node.ChildByFieldName("body").Id()),
 		}
 		// Charge the actual metadata that can fan out to multiple tools.
@@ -273,8 +315,9 @@ func listingGap(gaps *[]model.UnresolvedRegistration, site *model.Location, reas
 
 func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]model.UnresolvedRegistration) registration {
 	name, reason := d.name, d.nameReason
+	pendingName := d.pendingName
 	if loop {
-		name, reason = nil, "loop_registration"
+		name, pendingName, reason = nil, nil, "loop_registration"
 	}
 	t := registration{
 		ToolFact: model.ToolFact{
@@ -283,6 +326,7 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 			AnnotationTitleOpaque: d.annotationTitleOpaque, Parameters: slices.Clone(d.parameters), ParametersIncomplete: d.parametersIncomplete,
 		},
 		name: name, gaps: d.gaps,
+		pendingName: pendingName, pendingDesc: d.pendingDesc, pendingTitle: d.pendingTitle, pendingAnnTitle: d.pendingAnnTitle,
 	}
 	if name != nil {
 		t.Name = *name
@@ -298,7 +342,7 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 
 func (s dispatchSummary) bind(t *registration, gaps *[]model.UnresolvedRegistration) {
 	branch, ok := s.branches[t.Name]
-	if !ok || s.dispatchers != 1 {
+	if !ok || branch.location == nil || s.dispatchers != 1 {
 		listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
 		return
 	}
@@ -308,9 +352,9 @@ func (s dispatchSummary) bind(t *registration, gaps *[]model.UnresolvedRegistrat
 
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
-func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary) (Result, bool) {
+func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary, globalDispatches map[serverInstanceKey]*dispatchSummary, globalResources map[serverInstanceKey]*resourceDispatch) (Result, bool) {
 	result := Result{Transports: f.transportFacts, UnresolvedRegistrations: f.registrations, MCPIndicators: f.indicators}
-	if !f.linkResources(ctx, modules, &result) {
+	if !f.linkResources(ctx, modules, globalResources, &result) {
 		return Result{}, false
 	}
 	ordinals := make(map[string]int)
@@ -331,13 +375,25 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			if !f.allowExpansion(desc.metadataBytes) {
 				return Result{}, false
 			}
-			t = desc.registration(item.location, item.loop, &result.UnresolvedRegistrations)
+			resolvedDesc := f.resolveDescriptorConsts(modules, desc)
+			t = resolvedDesc.registration(item.location, item.loop, &result.UnresolvedRegistrations)
 			if t.name != nil {
-				f.dispatches[item.serverIndex].bind(&t, &result.UnresolvedRegistrations)
+				if ds := globalDispatches[item.serverKey]; ds != nil {
+					ds.bind(&t, &result.UnresolvedRegistrations)
+				} else {
+					listingGap(&result.UnresolvedRegistrations, t.SourceLocation, "unresolved_dispatch")
+				}
 			}
 		} else {
 			t = f.tools[i]
 			i++
+			if t.listedServer != (serverInstanceKey{}) && t.name != nil {
+				if ds := globalDispatches[t.listedServer]; ds != nil {
+					ds.bind(&t, &result.UnresolvedRegistrations)
+				} else {
+					listingGap(&result.UnresolvedRegistrations, t.SourceLocation, "unresolved_dispatch")
+				}
+			}
 		}
 		if t.imported.name != "" && !f.bindHandler(&t, resolveHandler(modules, t.imported), &result) {
 			return Result{}, false
@@ -368,6 +424,9 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			return Result{}, false
 		}
 		result.Tools = append(result.Tools, t.ToolFact)
+	}
+	if f.materializedTools && len(result.Tools) > 0 {
+		recomputeLinkedToolIDs(f.path, &result)
 	}
 	if f.sinkSpanGap {
 		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: f.path, Engine: "opengrep", Reason: "unresolved_sink_span"})

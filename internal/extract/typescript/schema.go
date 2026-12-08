@@ -135,7 +135,7 @@ func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node) {
 		return
 	}
 	if expr != nil && isValidToolSchemaKind(expr.summary.kind) {
-		f.applySchemaSummary(tool, expr.summary)
+		f.applySchemaSummary(nil, tool, expr.summary)
 		return
 	}
 	tool.ParametersIncomplete = true
@@ -201,10 +201,12 @@ func (f *sourceFile) ambiguous(tool *model.ToolFact, mayDescribe bool) {
 // Check the values first: a Zod parameter may itself be named readOnlyHint.
 func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 	firstKind := ""
+	var firstLit *string
 	if len(args) > 0 {
 		firstKind = kind(f.constantValue(args[0]))
+		firstLit = f.constString(args[0])
 	}
-	hasDescription := len(args) > 0 && (len(args) == 3 || firstKind == "string" || firstKind == "template_string")
+	hasDescription := len(args) > 0 && (len(args) == 3 || firstKind == "string" || firstKind == "template_string" || firstLit != nil)
 	if hasDescription {
 		tool.DeclaredDescription, tool.DescriptionResolved = f.description(tool, "description", args[0], false)
 		args = args[1:]
@@ -216,13 +218,21 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 		// Without a known first object the leading argument could instead
 		// be a dynamic description followed by a schema or annotations.
 		expr := f.buildSchemaExpr(args[0], constTrail{}, 0, false)
-		if expr != nil && expr.hasImport() {
+		var descExpr *constExpr
+		if !hasDescription {
+			if ce := f.buildConstExpr(args[0], constTrail{}, 0, false); ce != nil && (ce.kind == constExprImport || ce.kind == constExprMember) {
+				descExpr = ce
+			}
+		}
+		if (expr != nil && expr.hasImport()) || descExpr != nil {
 			if hasDescription {
 				f.annotations(tool, args[1], false)
 				f.pendingSchemas[len(f.result.Tools)] = pendingSchema{expr: expr, mode: pendingDirect}
 			} else {
 				f.pendingSchemas[len(f.result.Tools)] = pendingSchema{
 					expr:        expr,
+					descExpr:    descExpr,
+					secondExpr:  f.buildSchemaExpr(args[1], constTrail{}, 0, false),
 					mode:        pendingOverloadTwo,
 					annotations: f.summarizeAnnotations(args[1]),
 				}
@@ -230,7 +240,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 			return
 		}
 		if expr != nil && isValidToolSchemaKind(expr.summary.kind) {
-			f.applySchemaSummary(tool, expr.summary)
+			f.applySchemaSummary(nil, tool, expr.summary)
 			f.annotations(tool, args[1], false)
 			return
 		}
@@ -244,9 +254,16 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 	case 1:
 		n := args[0]
 		expr := f.buildSchemaExpr(n, constTrail{}, 0, false)
-		if expr != nil && expr.hasImport() {
+		var descExpr *constExpr
+		if !hasDescription {
+			if ce := f.buildConstExpr(n, constTrail{}, 0, false); ce != nil && (ce.kind == constExprImport || ce.kind == constExprMember) {
+				descExpr = ce
+			}
+		}
+		if (expr != nil && expr.hasImport()) || descExpr != nil {
 			f.pendingSchemas[len(f.result.Tools)] = pendingSchema{
 				expr:        expr,
+				descExpr:    descExpr,
 				mode:        pendingOverloadOne,
 				mayDescribe: !hasDescription && kind(unwrapExpr(n)) != "object",
 			}
@@ -254,7 +271,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 		}
 		if expr != nil && (expr.summary.kind == schemaZodObject || expr.summary.kind == schemaJSONSchema ||
 			(expr.summary.kind == schemaRawShape && kind(unwrapExpr(f.constantValue(n))) != "object")) {
-			f.applySchemaSummary(tool, expr.summary)
+			f.applySchemaSummary(nil, tool, expr.summary)
 			return
 		}
 		obj, schema := f.shape(n, constTrail{}, 0)

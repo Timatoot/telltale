@@ -14,6 +14,7 @@ import (
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/internal/rules"
 )
 
 func snapshot(t *testing.T, files map[string]string) (*ingest.Snapshot, string) {
@@ -682,4 +683,220 @@ func TestV4PythonMCPIndicators(t *testing.T) {
 		}) || len(r.Tools)+len(r.ParseErrors) != 0 {
 		t.Fatalf("coverage evidence: %+v", r)
 	}
+}
+
+func TestV6ServerPropagationPython(t *testing.T) {
+	t.Run("exported singleton across files with sink attribution", func(t *testing.T) {
+		snap, _ := snapshot(t, map[string]string{
+			"server.py": "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP('demo')\n",
+			"tools/a.py": `import subprocess
+from server import mcp
+
+@mcp.tool()
+def run_cmd(cmd: str):
+    """Run command."""
+    return subprocess.run(cmd, shell=True)
+`,
+		})
+		sink := model.Location{Path: "tools/a.py", StartLine: 7, EndLine: 7, StartColumn: 27, EndColumn: 30}
+		res, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{
+			RuleID:           "cmd-exec",
+			Span:             sink,
+			TaintedParameter: "cmd",
+		}})
+		if err != nil || len(res.ParseErrors)+len(res.UnresolvedRegistrations)+len(res.UnresolvedDescriptions) != 0 {
+			t.Fatalf("extraction=%+v err=%v", res, err)
+		}
+		if len(res.Tools) != 1 || res.Tools[0].ToolID != "py:tools/a.py:run_cmd" {
+			t.Fatalf("tools=%+v", res.Tools)
+		}
+		evalRes := rules.Evaluate(res.Tools, res.Matches, false)
+		if len(evalRes.Findings) != 1 || evalRes.Findings[0].ID != "CMD-INJECTION" || evalRes.Findings[0].ToolID != "py:tools/a.py:run_cmd" {
+			t.Fatalf("findings=%+v", evalRes.Findings)
+		}
+	})
+
+	t.Run("cross-file factory chained helpers and split low-level server", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"factory.py": `from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel import Server
+
+def create_server():
+    return FastMCP("demo")
+
+def create_low():
+    return Server("low")
+`,
+			"all_tools.py": `from auth_tools import register_auth
+def register_all(srv):
+    register_auth(srv)
+`,
+			"auth_tools.py": `def register_auth(mcp):
+    @mcp.tool()
+    def auth_check(token: str):
+        """Auth check."""
+        return token
+`,
+			"low_list.py": `from mcp.types import Tool
+def register_list(srv):
+    @srv.list_tools()
+    async def list_tools():
+        return [Tool(name="low_ping", inputSchema={"type": "object", "properties": {"host": {"type": "string"}}})]
+`,
+			"low_call.py": `def register_call(srv):
+    @srv.call_tool()
+    async def call_tool(name, arguments):
+        if name == "low_ping":
+            return arguments["host"]
+`,
+			"app.py": `from factory import create_server, create_low
+from all_tools import register_all
+from low_list import register_list
+from low_call import register_call
+
+app = create_server()
+register_all(app)
+
+low = create_low()
+register_list(low)
+register_call(low)
+`,
+		})
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations)+len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("gaps=%+v parseErrors=%+v", r.UnresolvedRegistrations, r.ParseErrors)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"auth_check", "low_ping"}) {
+			t.Fatalf("names=%v", names)
+		}
+	})
+
+	t.Run("keyword options dict SimpleNamespace and constructor injection", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"git_tools.py": `from mcp.server.fastmcp import FastMCP
+class GitTools:
+    def __init__(self, srv):
+        self.server = srv
+    def register(self):
+        self.server.add_tool(self.git_log)
+    def git_log(self, repo: str):
+        """Git log."""
+        return repo
+
+def kw_tool(q: str):
+    """KW tool."""
+    return q
+
+def register_kw(db, server):
+    server.add_tool(kw_tool)
+
+def dict_tool(q: str):
+    """Dict tool."""
+    return q
+def dict_get_tool(q: str):
+    """Dict get tool."""
+    return q
+
+def register_dict(opts):
+    opts["server"].add_tool(dict_tool)
+    opts.get("server").add_tool(dict_get_tool)
+
+def register_ns(ctx):
+    @ctx.server.tool()
+    def ns_tool(x: str):
+        """NS tool."""
+        return x
+`,
+			"app.py": `from types import SimpleNamespace
+from mcp.server.fastmcp import FastMCP
+from git_tools import GitTools, register_kw, register_dict, register_ns
+
+mcp = FastMCP("app")
+gt = GitTools(srv=mcp)
+gt.register()
+register_kw({}, server=mcp)
+register_dict({"server": mcp})
+register_ns(SimpleNamespace(server=mcp))
+`,
+		})
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations)+len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("gaps=%+v descs=%+v parse=%+v", r.UnresolvedRegistrations, r.UnresolvedDescriptions, r.ParseErrors)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"dict_get_tool", "dict_tool", "git_log", "kw_tool", "ns_tool"}) {
+			t.Fatalf("names=%v", names)
+		}
+	})
+
+	t.Run("negative controls V6-RISK-03", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"http_app.py": `from fastapi import FastAPI
+def setup_http(server):
+    server.get("/health")
+    server.tool("not_mcp")
+app = FastAPI()
+setup_http(app)
+class Unrelated:
+    def tool(self, name): pass
+u = Unrelated()
+u.tool("not_mcp_either")
+`,
+			"depth.py": `from mcp.server.fastmcp import FastMCP
+root = FastMCP("d")
+def d1(s): d2(s)
+def d2(s): d3(s)
+def d3(s): d4(s)
+def d4(s):
+    @s.tool()
+    def depth4_ok():
+        """Depth 4."""
+        return "ok"
+    d5(s)
+def d5(s):
+    @s.tool()
+    def depth5_stop():
+        """Depth 5."""
+        return "stop"
+d1(root)
+`,
+			"isolated.py": `from mcp.server.lowlevel import Server
+from mcp.types import Tool
+srv_a = Server("a")
+srv_b = Server("b")
+def reg_list(s):
+    @s.list_tools()
+    async def list_t():
+        return [Tool(name="isolated_tool", inputSchema={"type": "object"})]
+def reg_call(s):
+    @s.call_tool()
+    async def call_t(name, arguments):
+        if name == "isolated_tool":
+            return []
+reg_list(srv_a)
+reg_call(srv_b)
+`,
+		})
+		if len(r.ParseErrors) != 0 {
+			t.Fatalf("parseErrors=%+v", r.ParseErrors)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		if !slices.Contains(names, "depth4_ok") || slices.Contains(names, "depth5_stop") ||
+			slices.Contains(names, "not_mcp") || slices.Contains(names, "not_mcp_either") {
+			t.Fatalf("unexpected tools: %v", names)
+		}
+		if len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("gaps=%+v", r.UnresolvedRegistrations)
+		}
+	})
 }

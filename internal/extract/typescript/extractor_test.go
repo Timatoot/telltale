@@ -635,3 +635,296 @@ export async function runImported(args) {
 		t.Fatalf("readTools=%v", readTools)
 	}
 }
+
+func TestV6ServerPropagationAndCrossFileConstsTS(t *testing.T) {
+	t.Run("exported singleton across files with sink attribution", func(t *testing.T) {
+		serverSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export const server = new McpServer({ name: "demo", version: "1.0.0" });
+`
+		toolSrc := `import { z } from "zod";
+import { execSync } from "node:child_process";
+import { server } from "../server.js";
+
+server.registerTool("run_cmd", {
+  description: "Run command",
+  inputSchema: { cmd: z.string() },
+}, async ({ cmd }) => {
+  return execSync(cmd);
+});
+`
+		r := scan(t, map[string]string{
+			"server.ts":  serverSrc,
+			"tools/a.ts": toolSrc,
+		}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "tools/a.ts", toolSrc, "execSync(cmd)", "cmd"),
+			TaintedParameter: "{ cmd }",
+		})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].ToolID != "ts:tools/a.ts:run_cmd" {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		evalRes := rules.Evaluate(r.Tools, r.Matches, false)
+		if len(evalRes.Findings) != 1 || evalRes.Findings[0].ID != "CMD-INJECTION" || evalRes.Findings[0].ToolID != "ts:tools/a.ts:run_cmd" {
+			t.Fatalf("findings=%+v", evalRes.Findings)
+		}
+	})
+
+	t.Run("cross-file factory chained helpers and split low-level server", func(t *testing.T) {
+		files := map[string]string{
+			"factory.js": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+export function createServer() {
+  return new McpServer({ name: "js", version: "1.0.0" });
+}
+export function createLowServer() {
+  return new Server({ name: "low", version: "1.0.0" });
+}
+`,
+			"all_tools.js": `import { registerAuthTools } from "./auth_tools.js";
+export function registerAllTools(srv) {
+  registerAuthTools(srv);
+}
+`,
+			"auth_tools.js": `import { z } from "zod";
+export function registerAuthTools(s) {
+  s.registerTool("auth_check", { description: "Auth", inputSchema: { token: z.string() } }, async ({ token }) => token);
+}
+`,
+			"low_list.js": `import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+export function registerList(srv) {
+  srv.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: "low_ping", inputSchema: { type: "object", properties: { host: { type: "string" } } } }],
+  }));
+}
+`,
+			"low_call.js": `import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+export function registerCall(srv) {
+  srv.setRequestHandler(CallToolRequestSchema, async (req) => {
+    if (req.params.name === "low_ping") {
+      return req.params.arguments.host;
+    }
+  });
+}
+`,
+			"index.js": `import { createServer, createLowServer } from "./factory.js";
+import { registerAllTools } from "./all_tools.js";
+import { registerList } from "./low_list.js";
+import { registerCall } from "./low_call.js";
+
+const server = createServer();
+registerAllTools(server);
+
+const low = createLowServer();
+registerList(low);
+registerCall(low);
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"auth_check", "low_ping"}) {
+			t.Fatalf("names=%v", names)
+		}
+	})
+
+	t.Run("options object and constructor injection suppress unresolved_server_receiver", func(t *testing.T) {
+		files := map[string]string{
+			"git_tools.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export class GitTools {
+  private server: any;
+  constructor(srv: any) {
+    this.server = srv;
+  }
+  register() {
+    this.server.registerTool("git_log", { description: "Git log" }, async () => "log");
+  }
+}
+export function registerDestructured({ server, db }: any) {
+  server.registerTool("opts_destruct", { description: "Destructured" }, async () => "ok");
+}
+export function registerMember(opts: any) {
+  opts.server.registerTool("opts_member", { description: "Member" }, async () => "ok");
+}
+`,
+			"app.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { GitTools, registerDestructured, registerMember } from "./git_tools.js";
+
+const srv = new McpServer({ name: "app", version: "1.0.0" });
+const gt = new GitTools(srv);
+gt.register();
+const opts = { server: srv, db: {} };
+registerDestructured(opts);
+registerMember({ server: srv });
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"git_log", "opts_destruct", "opts_member"}) {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+	})
+
+	t.Run("cross-file const object-property and TS enum resolution", func(t *testing.T) {
+		files := map[string]string{
+			"consts.ts": `export const SINGLE_NAME = "single_tool";
+export const TOOL_NAMES = {
+  AUDIT: "audit_tool",
+  RES_URI: "doc://guide",
+  RES_NAME: "guide_doc",
+} as const;
+export const AUDIT_TOOL = {
+  name: "cfg_tool",
+  description: "Configured description",
+  title: "Configured Title",
+};
+export enum ToolName {
+  Run = "enum_run",
+}
+`,
+			"barrel.ts": `export { SINGLE_NAME, TOOL_NAMES, AUDIT_TOOL, ToolName } from "./consts.js";`,
+			"app.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { SINGLE_NAME, TOOL_NAMES, AUDIT_TOOL, ToolName } from "./barrel.js";
+
+const mcp = new McpServer({ name: "mcp", version: "1.0.0" });
+mcp.registerTool(SINGLE_NAME, { description: AUDIT_TOOL.description, title: AUDIT_TOOL.title }, async () => "ok");
+mcp.registerTool(AUDIT_TOOL.name, { description: "ok" }, async () => "ok");
+mcp.registerResource(TOOL_NAMES.RES_NAME, TOOL_NAMES.RES_URI, {}, async () => "doc");
+
+const low = new Server({ name: "low", version: "1.0.0" });
+low.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: [
+    { name: TOOL_NAMES.AUDIT, inputSchema: { type: "object" } },
+    { name: ToolName.Run, inputSchema: { type: "object" } },
+  ],
+}));
+low.setRequestHandler(CallToolRequestSchema, async (req) => {
+  switch (req.params.name) {
+    case TOOL_NAMES.AUDIT:
+      return "audited";
+    case ToolName.Run:
+      return "ran";
+  }
+});
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		if len(r.Tools) != 4 || len(r.Resources) != 1 {
+			t.Fatalf("tools=%+v resources=%+v", r.Tools, r.Resources)
+		}
+		if r.Tools[0].Name != "single_tool" || *r.Tools[0].DeclaredDescription != "Configured description" || *r.Tools[0].DeclaredTitle != "Configured Title" {
+			t.Fatalf("tool[0]=%+v", r.Tools[0])
+		}
+		if r.Tools[1].Name != "cfg_tool" || r.Tools[2].Name != "audit_tool" || r.Tools[3].Name != "enum_run" {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		if r.Resources[0].Name != "guide_doc" || r.Resources[0].URITemplate != "doc://guide" {
+			t.Fatalf("resource=%+v", r.Resources[0])
+		}
+		if r.Tools[2].SourceLocation.StartLine != 20 || r.Tools[3].SourceLocation.StartLine != 22 {
+			t.Fatalf("dispatch spans: %+v %+v", r.Tools[2].SourceLocation, r.Tools[3].SourceLocation)
+		}
+	})
+
+	t.Run("negative controls V6-RISK-03", func(t *testing.T) {
+		files := map[string]string{
+			"consts.ts": `export const MUT_NAMES = { A: "stale_a" };
+MUT_NAMES.A = "changed";
+export enum MutEnum { X = "stale_x" }
+MutEnum.X = "changed";
+`,
+			"http_app.ts": `import express from "express";
+import http from "node:http";
+export function setupExpress(server: any) {
+  server.get("/health", () => "ok");
+  server.tool("not_mcp", () => "no");
+}
+const app = express();
+setupExpress(app);
+const httpSrv = http.createServer();
+setupExpress(httpSrv);
+const foo = { tool: () => {} };
+foo.tool("not_mcp_either", () => "no");
+`,
+			"depth.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const root = new McpServer({ name: "d", version: "1.0.0" });
+function d1(s: any) { d2(s); }
+function d2(s: any) { d3(s); }
+function d3(s: any) { d4(s); }
+function d4(s: any) {
+  s.tool("depth4_ok", () => "ok");
+  d5(s);
+}
+function d5(s: any) {
+  s.tool("depth5_stop", () => "stop");
+}
+d1(root);
+`,
+			"isolated.ts": `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { MUT_NAMES, MutEnum } from "./consts.js";
+
+const srvA = new Server({ name: "a", version: "1.0.0" });
+const srvB = new Server({ name: "b", version: "1.0.0" });
+function regList(s: any) {
+  s.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: "isolated_tool", inputSchema: { type: "object" } }],
+  }));
+}
+function regCall(s: any) {
+  s.setRequestHandler(CallToolRequestSchema, async (req: any) => {
+    if (req.params.name === "isolated_tool") return "ok";
+  });
+}
+regList(srvA);
+regCall(srvB);
+
+const mcp = new (await import("@modelcontextprotocol/sdk/server/mcp.js")).McpServer({});
+`,
+			"mut_use.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { MUT_NAMES, MutEnum } from "./consts.js";
+const m = new McpServer({ name: "m", version: "1.0.0" });
+m.tool(MUT_NAMES.A, () => "x");
+m.tool(MutEnum.X, () => "y");
+`,
+		}
+		r := scan(t, files)
+		if len(r.ParseErrors) != 0 {
+			t.Fatalf("parseErrors=%+v", r.ParseErrors)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		// depth4_ok, isolated_tool (from srvA), and 2 unresolved computed names from MUT_NAMES.A & MutEnum.X
+		if !slices.Contains(names, "depth4_ok") || slices.Contains(names, "depth5_stop") ||
+			slices.Contains(names, "not_mcp") || slices.Contains(names, "not_mcp_either") ||
+			slices.Contains(names, "stale_a") || slices.Contains(names, "stale_x") {
+			t.Fatalf("unexpected tool names: %v", names)
+		}
+		var reasons []string
+		for _, g := range r.UnresolvedRegistrations {
+			reasons = append(reasons, g.Reason)
+		}
+		slices.Sort(reasons)
+		// 2 computed_name (MUT_NAMES.A, MutEnum.X) + 1 unresolved_dispatch (isolated_tool srvA != srvB)
+		if !slices.Equal(reasons, []string{"computed_name", "computed_name", "unresolved_dispatch"}) {
+			t.Fatalf("unexpected gaps: %+v", r.UnresolvedRegistrations)
+		}
+	})
+}

@@ -9,17 +9,24 @@ import (
 )
 
 type dispatchKey struct {
-	instance uintptr
+	instance serverInstanceKey
 	name     string
 }
 
 type registration struct {
-	call     *sitter.Node
-	method   string
-	instance uintptr
-	request  role
-	handler  binding
-	gap      string
+	call            *sitter.Node
+	method          string
+	instance        serverInstanceKey
+	request         role
+	handler         binding
+	gap             string
+	deferred        bool
+	deferredGap     string
+	origin          serverOrigin
+	expectedRole    role
+	fallbackGap     string
+	hasResourceList bool
+	isReadResource  bool
 }
 
 type factoryReturn struct {
@@ -53,16 +60,56 @@ func hoistedConstructor(fn *sitter.Node) *sitter.Node {
 
 func (f *sourceFile) startFactory(fn *sitter.Node, env *scope) {
 	f.remaining -= 32
-	f.factories[fn.Id()] = factoryReturn{annotation: f.typeAnnotationRole(fn.ChildByFieldName("return_type"), env)}
+	ann := f.typeAnnotationRole(fn.ChildByFieldName("return_type"), env)
+	f.factories[fn.Id()] = factoryReturn{annotation: ann}
+	if r := roleFromCtor(ann); r != unknown {
+		f.fnDeclaredRoles[f.fnID(fn)] = r
+	}
+}
+
+func roleFromCtor(ctor role) role {
+	switch ctor {
+	case constructor:
+		return server
+	case lowConstructor:
+		return lowServer
+	case fastConstructor:
+		return fastServer
+	default:
+		return unknown
+	}
 }
 
 func (f *sourceFile) factoryReturnValue(fn, value *sitter.Node, env *scope) {
+	id := f.fnID(fn)
+	valBinding := f.value(value, env)
+	if !f.fnReturnConflict[id] {
+		var retOrigin serverOrigin
+		switch {
+		case valBinding.role == server || valBinding.role == lowServer || valBinding.role == fastServer:
+			retOrigin = serverOrigin{kind: originConcrete, role: valBinding.role}
+		case valBinding.origin.kind == originConcrete || valBinding.origin.kind == originImport || valBinding.origin.kind == originFactoryCall:
+			retOrigin = valBinding.origin
+		}
+		if retOrigin.kind == originNone {
+			if _, exists := f.fnReturnOrigins[id]; exists {
+				delete(f.fnReturnOrigins, id)
+				f.fnReturnConflict[id] = true
+			}
+		} else if prev, exists := f.fnReturnOrigins[id]; !exists {
+			f.fnReturnOrigins[id] = retOrigin
+		} else if prev.kind != retOrigin.kind || prev.role != retOrigin.role || prev.ref != retOrigin.ref || prev.localFnID != retOrigin.localFnID {
+			delete(f.fnReturnOrigins, id)
+			f.fnReturnConflict[id] = true
+		}
+	}
+
 	summary := f.factories[fn.Id()]
 	if summary.annotation != unknown {
 		return
 	}
 	var ctor role
-	switch f.value(value, env).role {
+	switch valBinding.role {
 	case server:
 		ctor = constructor
 	case lowServer:
@@ -123,7 +170,7 @@ func (f *sourceFile) boundRegistration(fn, arg *sitter.Node, env *scope, depth i
 		return binding{}
 	}
 	bound := f.valueDepth(arg, env, depth+1)
-	if receiver.instance != 0 && receiver.instance == bound.instance && receiver.role == bound.role {
+	if receiver.instance != (serverInstanceKey{}) && receiver.instance == bound.instance && receiver.role == bound.role {
 		return binding{boundRole: receiver.role, instance: receiver.instance, boundMethod: name}
 	}
 	return binding{}
@@ -165,8 +212,36 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	if low && (reg.request == listResourcesSchema || reg.request == listTemplatesSchema) {
 		f.resourceLists[receiver.instance] = true
 	}
+	canDefer := !recognized && receiver.origin.kind != originNone &&
+		(method == "registerTool" || method == "tool" || method == "addTool" || resourceMethod(method) ||
+			(method == "setRequestHandler" && (reg.request == listSchema || reg.request == callSchema || resourceRequest(reg.request))))
+	if canDefer {
+		reg.deferred = true
+		reg.origin = receiver.origin
+		switch method {
+		case "setRequestHandler":
+			reg.expectedRole = lowServer
+			reg.hasResourceList = reg.request == listResourcesSchema || reg.request == listTemplatesSchema
+			reg.isReadResource = reg.request == readResourceSchema
+			if reg.request == listSchema || resourceRequest(reg.request) {
+				reg.fallbackGap = "unresolved_listing"
+			}
+		case "addTool", "addResource", "addResourceTemplate":
+			reg.expectedRole = fastServer
+			if method == "addTool" && f.sdkLine != 0 {
+				reg.fallbackGap = "unresolved_server_receiver"
+			}
+		default:
+			reg.expectedRole = server
+			if method == "registerTool" && f.sdkLine != 0 {
+				reg.fallbackGap = "unresolved_server_receiver"
+			}
+		}
+		fast = reg.expectedRole == fastServer
+		low = reg.expectedRole == lowServer
+	}
 	switch {
-	case !recognized:
+	case !recognized && !canDefer:
 		switch {
 		case (method == "registerTool" || method == "addTool") && receiver.role != server && receiver.role != fastServer && receiver.role != lowServer:
 			reg.gap = "unresolved_server_receiver"
@@ -176,13 +251,21 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 			return
 		}
 	case f.inRegistrationLoop(call):
-		reg.gap = "loop_registration"
+		if canDefer {
+			reg.deferredGap = "loop_registration"
+		} else {
+			reg.gap = "loop_registration"
+		}
 	default:
 		var handler *sitter.Node
 		count := 0
 		for arg := range children(args) {
 			if kind(arg) == "spread_element" {
-				reg.gap = "spread_arguments"
+				if canDefer {
+					reg.deferredGap = "spread_arguments"
+				} else {
+					reg.gap = "spread_arguments"
+				}
 				break
 			}
 			count++
@@ -227,8 +310,14 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			return
 		}
 		if reg.gap == "spread_arguments" && (reg.method == "tool" || reg.method == "registerTool") {
-			if name := f.literal(f.constantValue(first(args))); name != nil {
-				t := f.newTool(call, name)
+			nameNode := first(args)
+			name := f.constString(nameNode)
+			var nameExpr *constExpr
+			if name == nil && nameNode != nil {
+				nameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)
+			}
+			if name != nil || nameExpr != nil {
+				t := f.newToolExpr(call, nameNode, name)
 				t.ParametersIncomplete = true
 				f.annotations(&t, nil, true)
 				t.DeclaredDescription, t.DescriptionResolved = f.description(&t, "description", nil, true)
@@ -245,7 +334,8 @@ func (f *sourceFile) extractRegistration(reg registration) {
 		f.register(call, reg.method, reg.handler)
 	case "addTool":
 		obj := f.object(f.constantValue(first(args)))
-		t := f.newTool(call, f.literal(f.constantValue(obj.values["name"])))
+		nameNode := obj.values["name"]
+		t := f.newToolExpr(call, nameNode, f.constString(nameNode))
 		f.readConfig(&t, obj, "parameters", false)
 		f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
 		f.result.Tools = append(f.result.Tools, t)
@@ -286,7 +376,7 @@ func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string,
 	}
 }
 
-func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role role, instance uintptr) {
+func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role role, instance serverInstanceKey) {
 	if role == readResourceSchema {
 		ref := f.handlerReference(callback)
 		if _, exists := f.resourceReaders[instance]; exists {
@@ -349,7 +439,7 @@ func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role ro
 	}
 }
 
-func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr, role role) {
+func (f *sourceFile) listing(expr, call *sitter.Node, instance serverInstanceKey, role role) {
 	if resourceRequest(role) {
 		f.resourceListing(expr, call, instance, role)
 		return
@@ -369,10 +459,11 @@ func (f *sourceFile) listing(expr, call *sitter.Node, instance uintptr, role rol
 			continue
 		}
 		obj := f.object(item)
-		name := f.literal(f.constantValue(obj.values["name"]))
-		t := f.newTool(orig, name)
+		nameNode := obj.values["name"]
+		name := f.constString(nameNode)
+		t := f.newToolExpr(orig, nameNode, name)
 		f.readConfig(&t, obj, "inputSchema", true)
-		if name != nil {
+		if name != nil || f.pendingToolNames[len(f.result.Tools)] != nil {
 			f.listings[len(f.result.Tools)] = dispatchKey{instance, t.Name}
 		}
 		f.result.Tools = append(f.result.Tools, t)
@@ -436,8 +527,18 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 		return unknown
 	}
 	record := func(key role, prefix bool, value *sitter.Node, branch *model.Location) {
-		name := f.literal(value)
-		if name == nil || branch == nil {
+		if branch == nil {
+			return
+		}
+		name := f.constString(value)
+		if name == nil {
+			if value != nil {
+				if expr := f.buildConstExpr(value, constTrail{}, 0, false); expr != nil {
+					b := f.body(fn)
+					f.remaining -= 48
+					b.pendingBranches = append(b.pendingBranches, pendingBranch{key: key, prefix: prefix, expr: expr, branch: branch})
+				}
+			}
 			return
 		}
 		b := f.body(fn)

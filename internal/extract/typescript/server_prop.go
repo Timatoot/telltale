@@ -1,0 +1,1594 @@
+package typescript
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+const maxPropDepth = 4
+
+type serverInstanceKey struct {
+	file string
+	id   uint64
+}
+
+func cmpInstanceKey(a, b serverInstanceKey) int {
+	if a.file != b.file {
+		return cmp.Compare(a.file, b.file)
+	}
+	return cmp.Compare(a.id, b.id)
+}
+
+type constExprKind uint8
+
+const (
+	constExprString constExprKind = iota
+	constExprObject
+	constExprImport
+	constExprMember
+)
+
+type constExpr struct {
+	kind   constExprKind
+	str    string
+	fields map[string]*constExpr
+	ref    importRef
+	base   *constExpr
+	member string
+}
+
+type pendingDesc struct {
+	toolIdx int
+	field   string
+	expr    *constExpr
+}
+
+type pendingBranch struct {
+	key    role
+	prefix bool
+	expr   *constExpr
+	branch *model.Location
+}
+
+type serverOriginKind uint8
+
+const (
+	originNone serverOriginKind = iota
+	originConcrete
+	originImport
+	originFactoryCall
+	originParam
+	originParamProp
+	originClassField
+)
+
+type serverOrigin struct {
+	kind      serverOriginKind
+	role      role
+	instance  serverInstanceKey
+	ref       importRef
+	localFnID uint64
+	fnID      uint64
+	paramIdx  int
+	prop      string
+	classID   uint64
+	field     string
+	unwrapLow bool
+}
+
+type serverExport struct {
+	origin   serverOrigin
+	fnID     uint64
+	classID  uint64
+	ctorFnID uint64
+	imported importRef
+}
+
+type callArgOrigin struct {
+	paramIdx int
+	prop     string
+	origin   serverOrigin
+}
+
+type serverCallEdge struct {
+	localFnID  uint64
+	localClsID uint64
+	imported   importRef
+	isNew      bool
+	args       []callArgOrigin
+}
+
+type fieldAssignEdge struct {
+	classID uint64
+	field   string
+	origin  serverOrigin
+}
+
+type stagedModule struct {
+	tools                   []model.ToolFact
+	targets                 map[int]handlerRef
+	pendingSchemas          map[int]pendingSchema
+	listings                map[int]dispatchKey
+	dispatchers             map[serverInstanceKey]handlerRef
+	resources               []model.ResourceFact
+	resourceTargets         []resourceTarget
+	resourceReaders         map[serverInstanceKey]handlerRef
+	resourceLists           map[serverInstanceKey]bool
+	pendingDescs            []pendingDesc
+	pendingToolNames        map[int]*constExpr
+	unresolvedToolNames     map[int]bool
+	unresolvedRegistrations []model.UnresolvedRegistration
+	unresolvedDescriptions  []model.UnresolvedDescription
+}
+
+type deferredReadResEntry struct {
+	instance serverInstanceKey
+	site     model.Location
+}
+
+type deferredRegistration struct {
+	regOrder        int
+	origin          serverOrigin
+	expectedRole    role
+	fallbackGap     string
+	fallbackRes     bool
+	fallbackResList bool
+	isReadResource  bool
+	site            model.Location
+	staged          stagedModule
+}
+
+func (f *sourceFile) instanceKey(ptr uintptr) serverInstanceKey {
+	if ptr == 0 {
+		return serverInstanceKey{}
+	}
+	if f.instanceIDs == nil {
+		f.instanceIDs = make(map[uintptr]uint64)
+	}
+	if id, ok := f.instanceIDs[ptr]; ok {
+		return serverInstanceKey{file: f.path, id: id}
+	}
+	f.nextInstanceID++
+	f.instanceIDs[ptr] = f.nextInstanceID
+	return serverInstanceKey{file: f.path, id: f.nextInstanceID}
+}
+
+func (f *sourceFile) fnID(n *sitter.Node) uint64 {
+	if n == nil {
+		return 0
+	}
+	if f.fnIDs == nil {
+		f.fnIDs = make(map[uintptr]uint64)
+	}
+	if id, ok := f.fnIDs[n.Id()]; ok {
+		return id
+	}
+	f.nextFnID++
+	f.fnIDs[n.Id()] = f.nextFnID
+	return f.nextFnID
+}
+
+func (f *sourceFile) classID(n *sitter.Node) uint64 {
+	if n == nil {
+		return 0
+	}
+	if f.classIDs == nil {
+		f.classIDs = make(map[uintptr]uint64)
+	}
+	if id, ok := f.classIDs[n.Id()]; ok {
+		return id
+	}
+	f.nextClassID++
+	f.classIDs[n.Id()] = f.nextClassID
+	return f.nextClassID
+}
+
+func (f *sourceFile) unwrapConstObj(n *sitter.Node) *sitter.Node {
+	n = unwrapExpr(n)
+	for depth := 0; depth < maxConstDepth && kind(n) == "call_expression" && f.objectFreezeCalls[n.Id()]; depth++ {
+		arg := onlyArgument(n.ChildByFieldName("arguments"))
+		if arg == nil {
+			break
+		}
+		n = unwrapExpr(arg)
+	}
+	return n
+}
+
+func (f *sourceFile) enumMemberValue(enumNode *sitter.Node, prop string) *sitter.Node {
+	if kind(enumNode) != "enum_declaration" || f.mutated[enumNode.Id()] || prop == "" {
+		return nil
+	}
+	body := enumNode.ChildByFieldName("body")
+	if kind(body) != "enum_body" {
+		return nil
+	}
+	for member := range children(body) {
+		if member.Kind() != "enum_assignment" {
+			continue
+		}
+		nameNode := member.ChildByFieldName("name")
+		var memberName string
+		switch kind(nameNode) {
+		case "property_identifier":
+			memberName = f.text(nameNode)
+		case "string":
+			if s := f.literal(nameNode); s != nil {
+				memberName = *s
+			}
+		}
+		if memberName == prop {
+			return member.ChildByFieldName("value")
+		}
+	}
+	return nil
+}
+
+func (f *sourceFile) constString(n *sitter.Node) *string {
+	return f.constStringDepth(n, constTrail{}, 0)
+}
+
+func (f *sourceFile) constStringDepth(n *sitter.Node, trail constTrail, depth int) *string {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	n, trail = f.resolveConst(n, trail)
+	if n == nil {
+		return nil
+	}
+	if s := f.literal(n); s != nil {
+		return s
+	}
+	switch kind(n) {
+	case "member_expression", "subscript_expression":
+		var prop string
+		if kind(n) == "member_expression" {
+			prop = f.text(n.ChildByFieldName("property"))
+		} else {
+			idx := f.constStringDepth(n.ChildByFieldName("index"), trail, depth+1)
+			if idx == nil {
+				return nil
+			}
+			prop = *idx
+		}
+		if prop == "" {
+			return nil
+		}
+		objNode, nextTrail := f.resolveConst(n.ChildByFieldName("object"), trail)
+		if objNode == nil {
+			return nil
+		}
+		if kind(objNode) == "enum_declaration" {
+			val := f.enumMemberValue(objNode, prop)
+			if val == nil {
+				return nil
+			}
+			f.remaining -= int(val.EndByte() - val.StartByte())
+			if f.remaining < 0 {
+				return nil
+			}
+			return f.constStringDepth(val, nextTrail, depth+1)
+		}
+		objNode = f.unwrapConstObj(objNode)
+		if kind(objNode) != "object" || f.mutated[objNode.Id()] {
+			return nil
+		}
+		obj := f.object(objNode)
+		val := obj.values[prop]
+		if val == nil {
+			return nil
+		}
+		f.remaining -= int(val.EndByte() - val.StartByte())
+		if f.remaining < 0 {
+			return nil
+		}
+		return f.constStringDepth(val, nextTrail, depth+1)
+	}
+	return nil
+}
+
+func (f *sourceFile) isMutatedImport(ref importRef) bool {
+	if ref.file == "" {
+		return false
+	}
+	return f.mutatedImports[ref] || f.mutatedImports[importRef{file: ref.file, name: "*"}]
+}
+
+func (f *sourceFile) buildConstExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) *constExpr {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	resolved, ref, nextTrail := f.resolveConstOrImport(n, trail)
+	if ref.file != "" {
+		if f.isMutatedImport(ref) {
+			return nil
+		}
+		f.remaining -= 32 + len(ref.name)
+		return &constExpr{kind: constExprImport, ref: ref}
+	}
+	if resolved == nil {
+		return nil
+	}
+	if s := f.literal(resolved); s != nil {
+		f.remaining -= 32 + len(*s)
+		return &constExpr{kind: constExprString, str: *s}
+	}
+	if kind(resolved) == "enum_declaration" {
+		if f.mutated[resolved.Id()] {
+			return nil
+		}
+		body := resolved.ChildByFieldName("body")
+		if kind(body) != "enum_body" {
+			return nil
+		}
+		fields := make(map[string]*constExpr)
+		for member := range children(body) {
+			if member.Kind() != "enum_assignment" {
+				continue
+			}
+			nameNode := member.ChildByFieldName("name")
+			var memberName string
+			switch kind(nameNode) {
+			case "property_identifier":
+				memberName = f.text(nameNode)
+			case "string":
+				if s := f.literal(nameNode); s != nil {
+					memberName = *s
+				}
+			}
+			if memberName == "" {
+				continue
+			}
+			valExpr := f.buildConstExpr(member.ChildByFieldName("value"), nextTrail, depth+1, false)
+			if valExpr != nil {
+				f.remaining -= 32 + len(memberName)
+				fields[memberName] = valExpr
+			}
+		}
+		if len(fields) == 0 {
+			return nil
+		}
+		return &constExpr{kind: constExprObject, fields: fields}
+	}
+	unwrapped := f.unwrapConstObj(resolved)
+	if kind(unwrapped) == "object" {
+		if f.mutated[resolved.Id()] || f.mutated[unwrapped.Id()] {
+			return nil
+		}
+		obj := f.object(unwrapped)
+		fields := make(map[string]*constExpr)
+		for _, k := range slices.Sorted(maps.Keys(obj.values)) {
+			if f.remaining < 0 {
+				return nil
+			}
+			valExpr := f.buildConstExpr(obj.values[k], nextTrail, depth+1, false)
+			if valExpr != nil {
+				f.remaining -= 32 + len(k)
+				fields[k] = valExpr
+			}
+		}
+		if len(fields) == 0 {
+			return nil
+		}
+		return &constExpr{kind: constExprObject, fields: fields}
+	}
+	switch kind(resolved) {
+	case "member_expression", "subscript_expression":
+		if kind(resolved) == "member_expression" {
+			if ref := f.importRefs[resolved.Id()]; ref.file != "" {
+				if f.isMutatedImport(ref) {
+					return nil
+				}
+				f.remaining -= 32 + len(ref.name)
+				return &constExpr{kind: constExprImport, ref: ref}
+			}
+		}
+		var prop string
+		if kind(resolved) == "member_expression" {
+			prop = f.text(resolved.ChildByFieldName("property"))
+		} else if idx := f.constStringDepth(resolved.ChildByFieldName("index"), nextTrail, depth+1); idx != nil {
+			prop = *idx
+		}
+		if prop == "" {
+			return nil
+		}
+		base := f.buildConstExpr(resolved.ChildByFieldName("object"), nextTrail, depth+1, false)
+		if base == nil {
+			return nil
+		}
+		if base.kind == constExprObject {
+			return base.fields[prop]
+		}
+		if !forExport && base.kind != constExprImport && base.kind != constExprMember {
+			return nil
+		}
+		f.remaining -= 32 + len(prop)
+		return &constExpr{kind: constExprMember, base: base, member: prop}
+	}
+	return nil
+}
+
+func (f *sourceFile) materializeConstExports() {
+	for _, name := range slices.Sorted(maps.Keys(f.exportConstCandidates)) {
+		if f.remaining < 0 {
+			return
+		}
+		cand := f.exportConstCandidates[name]
+		if cand.node != nil && f.mutated[cand.node.Id()] {
+			continue
+		}
+		var expr *constExpr
+		if cand.node != nil {
+			expr = f.buildConstExpr(cand.node, constTrail{}, 0, true)
+		} else if cand.imported.file != "" && !f.isMutatedImport(cand.imported) {
+			expr = &constExpr{kind: constExprImport, ref: cand.imported}
+		}
+		if expr == nil {
+			continue
+		}
+		f.remaining -= 48 + len(name)
+		if f.remaining < 0 {
+			return
+		}
+		f.constExports[name] = expr
+	}
+}
+
+func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack []importRef, depth int) (*constExpr, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 || depth > 16 || expr == nil {
+		return nil, false
+	}
+	switch expr.kind {
+	case constExprString, constExprObject:
+		return expr, true
+	case constExprImport:
+		mod := index[expr.ref.file]
+		if mod == nil || len(stack) >= 5 {
+			return nil, false
+		}
+		if slices.Contains(stack, expr.ref) {
+			return nil, false
+		}
+		stack = append(stack, expr.ref)
+		if target, ok := mod.constExports[expr.ref.name]; ok {
+			return m.evalConstExpr(index, target, stack, depth+1)
+		}
+		if expr.ref.name == "default" || expr.ref.name == "" {
+			return nil, false
+		}
+		var found *constExpr
+		for _, file := range mod.stars {
+			res, ok := m.evalConstExpr(index, &constExpr{kind: constExprImport, ref: importRef{file: file, name: expr.ref.name}}, stack, depth+1)
+			if m.remaining < 0 {
+				return nil, false
+			}
+			if ok && res != nil {
+				if found != nil {
+					return nil, false
+				}
+				found = res
+			}
+		}
+		return found, found != nil
+	case constExprMember:
+		base, ok := m.evalConstExpr(index, expr.base, stack, depth+1)
+		if !ok || base == nil || base.kind != constExprObject {
+			return nil, false
+		}
+		member := base.fields[expr.member]
+		if member == nil {
+			return nil, false
+		}
+		return m.evalConstExpr(index, member, stack, depth+1)
+	default:
+		return nil, false
+	}
+}
+
+func (m *moduleSummary) evalConstString(index moduleIndex, expr *constExpr) *string {
+	res, ok := m.evalConstExpr(index, expr, nil, 0)
+	if !ok || res == nil || res.kind != constExprString {
+		return nil
+	}
+	m.remaining -= len(res.str)
+	if m.remaining < 0 {
+		return nil
+	}
+	s := res.str
+	return &s
+}
+
+func (f *sourceFile) storeServerExport(name string, b binding) {
+	if b.mutable {
+		return
+	}
+	var exp serverExport
+	switch {
+	case b.classID != 0:
+		exp.classID = b.classID
+		exp.ctorFnID = f.classCtors[b.classID]
+	case b.handler != nil:
+		exp.fnID = f.fnID(b.handler)
+	case b.origin.kind != originNone:
+		exp.origin = b.origin
+	case b.role == server || b.role == lowServer || b.role == fastServer:
+		exp.origin = serverOrigin{kind: originConcrete, role: b.role, instance: b.instance}
+	case b.ref.file != "":
+		exp.imported = b.ref
+	default:
+		return
+	}
+	f.remaining -= 48 + len(name)
+	if f.remaining >= 0 {
+		f.serverExports[name] = exp
+	}
+}
+
+func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, owner *sitter.Node) {
+	if call == nil || f.remaining < 0 {
+		return
+	}
+	isNew := call.Kind() == "new_expression"
+	var callee *sitter.Node
+	if isNew {
+		callee = call.ChildByFieldName("constructor")
+	} else {
+		callee = call.ChildByFieldName("function")
+	}
+	callee = unwrapExpr(callee)
+	target := f.reference(callee, env)
+	var edge serverCallEdge
+	edge.isNew = isNew
+	switch {
+	case isNew && target.classID != 0:
+		edge.localClsID = target.classID
+		edge.localFnID = f.classCtors[target.classID]
+	case !isNew && target.handler != nil:
+		edge.localFnID = f.fnID(target.handler)
+	case !isNew && isFunction(target.constant) && owner != nil && owner.EndByte() <= target.constant.StartByte():
+		edge.localFnID = f.fnID(target.constant)
+	case target.ref.file != "":
+		edge.imported = target.ref
+	default:
+		return
+	}
+	args := call.ChildByFieldName("arguments")
+	if kind(args) != "arguments" {
+		return
+	}
+	pos := 0
+	for arg := range children(args) {
+		if kind(arg) == "spread_element" {
+			break
+		}
+		ab := f.value(arg, env)
+		if ab.origin.kind != originNone {
+			edge.args = append(edge.args, callArgOrigin{paramIdx: pos, origin: ab.origin})
+		}
+		if len(ab.objOriginProps) > 0 {
+			for _, prop := range slices.Sorted(maps.Keys(ab.objOriginProps)) {
+				edge.args = append(edge.args, callArgOrigin{paramIdx: pos, prop: prop, origin: ab.objOriginProps[prop]})
+			}
+		}
+		pos++
+	}
+	if len(edge.args) == 0 {
+		return
+	}
+	f.remaining -= 32 + len(edge.args)*24
+	if f.remaining >= 0 {
+		f.serverCallEdges = append(f.serverCallEdges, edge)
+	}
+}
+
+func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
+	savedCounts := maps.Clone(f.counts)
+	savedUnnamed := f.unnamed
+	savedResIDs := f.resourceIDs
+	savedResult := f.result
+	savedTargets := f.targets
+	savedPendingSchemas := f.pendingSchemas
+	savedListings := f.listings
+	savedDispatchers := f.dispatchers
+	savedResourceTargets := f.resourceTargets
+	savedResourceReaders := f.resourceReaders
+	savedResourceLists := f.resourceLists
+	savedPendingDescs := f.pendingDescs
+	savedPendingToolNames := f.pendingToolNames
+	savedUnresolvedToolNames := f.unresolvedToolNames
+	savedBodiesList := f.bodiesList
+
+	f.counts = make(map[string]int)
+	f.unnamed = 0
+	f.resourceIDs = facts.ResourceIDs{}
+	f.result = facts.Result{}
+	f.targets = make(map[int]handlerRef)
+	f.pendingSchemas = make(map[int]pendingSchema)
+	f.listings = make(map[int]dispatchKey)
+	f.dispatchers = make(map[serverInstanceKey]handlerRef)
+	f.resourceTargets = nil
+	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
+	f.resourceLists = make(map[serverInstanceKey]bool)
+	f.pendingDescs = nil
+	f.pendingToolNames = make(map[int]*constExpr)
+	f.unresolvedToolNames = make(map[int]bool)
+
+	if reg.hasResourceList && reg.expectedRole == lowServer {
+		f.resourceLists[reg.instance] = true
+	}
+
+	regCopy := reg
+	regCopy.deferred = false
+	regCopy.gap = reg.deferredGap
+	f.extractRegistration(regCopy)
+
+	staged := stagedModule{
+		tools:                   f.result.Tools,
+		targets:                 f.targets,
+		pendingSchemas:          f.pendingSchemas,
+		listings:                f.listings,
+		dispatchers:             f.dispatchers,
+		resources:               f.result.Resources,
+		resourceTargets:         f.resourceTargets,
+		resourceReaders:         f.resourceReaders,
+		resourceLists:           f.resourceLists,
+		pendingDescs:            f.pendingDescs,
+		pendingToolNames:        f.pendingToolNames,
+		unresolvedToolNames:     f.unresolvedToolNames,
+		unresolvedRegistrations: f.result.UnresolvedRegistrations,
+		unresolvedDescriptions:  f.result.UnresolvedDescriptions,
+	}
+
+	newBodies := f.bodiesList[len(savedBodiesList):]
+	f.counts = savedCounts
+	f.unnamed = savedUnnamed
+	f.resourceIDs = savedResIDs
+	f.result = savedResult
+	f.targets = savedTargets
+	f.pendingSchemas = savedPendingSchemas
+	f.listings = savedListings
+	f.dispatchers = savedDispatchers
+	f.resourceTargets = savedResourceTargets
+	f.resourceReaders = savedResourceReaders
+	f.resourceLists = savedResourceLists
+	f.pendingDescs = savedPendingDescs
+	f.pendingToolNames = savedPendingToolNames
+	f.unresolvedToolNames = savedUnresolvedToolNames
+	savedBodiesList = append(savedBodiesList, newBodies...)
+	f.bodiesList = savedBodiesList
+
+	f.remaining -= 64
+	if f.remaining < 0 {
+		return
+	}
+	f.deferredRegs = append(f.deferredRegs, deferredRegistration{
+		regOrder:        regOrder,
+		origin:          reg.origin,
+		expectedRole:    reg.expectedRole,
+		fallbackGap:     reg.fallbackGap,
+		fallbackRes:     resourceMethod(reg.method) || resourceRequest(reg.request),
+		fallbackResList: resourceRequest(reg.request),
+		isReadResource:  reg.isReadResource,
+		site:            *f.location(reg.call),
+		staged:          staged,
+	})
+}
+
+type propResolvedServer struct {
+	role     role
+	instance serverInstanceKey
+	depth    int
+}
+
+type propParamSlot struct {
+	file     string
+	fnID     uint64
+	paramIdx int
+	prop     string
+}
+
+type propFieldSlot struct {
+	file    string
+	classID uint64
+	field   string
+}
+
+type propQueueItem struct {
+	isField bool
+	param   propParamSlot
+	field   propFieldSlot
+	val     propResolvedServer
+}
+
+func resolveServerExport(index moduleIndex, ref importRef, budget *int) (*moduleSummary, serverExport) {
+	var stack [maxPropDepth + 1]importRef
+	cur := ref
+	for i := range stack {
+		*budget -= 16
+		if *budget < 0 {
+			return nil, serverExport{}
+		}
+		mod := index[cur.file]
+		if mod == nil || slices.Contains(stack[:i], cur) {
+			return nil, serverExport{}
+		}
+		stack[i] = cur
+		if exp, ok := mod.serverExports[cur.name]; ok {
+			if exp.imported.file != "" {
+				cur = exp.imported
+				continue
+			}
+			return mod, exp
+		}
+		if cur.name == "default" || cur.name == "" {
+			return nil, serverExport{}
+		}
+		var foundMod *moduleSummary
+		var foundExp serverExport
+		for _, star := range mod.stars {
+			sm, se := resolveServerExport(index, importRef{file: star, name: cur.name}, budget)
+			if sm != nil {
+				if foundMod != nil {
+					return nil, serverExport{}
+				}
+				foundMod, foundExp = sm, se
+			}
+		}
+		return foundMod, foundExp
+	}
+	return nil, serverExport{}
+}
+
+func resolveFactoryRole(index moduleIndex, file string, fnID uint64, seen []propParamSlot, depth int, budget *int) role {
+	if depth > maxPropDepth {
+		return unknown
+	}
+	*budget -= 16
+	if *budget < 0 {
+		return unknown
+	}
+	mod := index[file]
+	if mod == nil {
+		return unknown
+	}
+	key := propParamSlot{file: file, fnID: fnID}
+	if slices.Contains(seen, key) {
+		return unknown
+	}
+	seen = append(seen, key)
+	if r, ok := mod.fnDeclaredRoles[fnID]; ok && r != unknown {
+		return r
+	}
+	ret, ok := mod.fnReturnOrigins[fnID]
+	if !ok {
+		return unknown
+	}
+	switch ret.kind {
+	case originConcrete:
+		return ret.role
+	case originFactoryCall:
+		if ret.localFnID != 0 {
+			return resolveFactoryRole(index, file, ret.localFnID, seen, depth+1, budget)
+		}
+		if ret.ref.file != "" {
+			tmod, exp := resolveServerExport(index, ret.ref, budget)
+			if tmod != nil && exp.fnID != 0 {
+				return resolveFactoryRole(index, tmod.path, exp.fnID, seen, depth+1, budget)
+			}
+		}
+	case originImport:
+		tmod, exp := resolveServerExport(index, ret.ref, budget)
+		if tmod != nil {
+			switch exp.origin.kind {
+			case originConcrete:
+				return exp.origin.role
+			case originFactoryCall:
+				if exp.origin.localFnID != 0 {
+					return resolveFactoryRole(index, tmod.path, exp.origin.localFnID, seen, depth+1, budget)
+				}
+				if exp.origin.ref.file != "" {
+					rmod, rexp := resolveServerExport(index, exp.origin.ref, budget)
+					if rmod != nil && rexp.fnID != 0 {
+						return resolveFactoryRole(index, rmod.path, rexp.fnID, seen, depth+1, budget)
+					}
+				}
+			}
+		}
+	}
+	return unknown
+}
+
+func propagateServers(ctx context.Context, files []string, index moduleIndex) {
+	paramBindings := make(map[propParamSlot][]propResolvedServer)
+	fieldBindings := make(map[propFieldSlot][]propResolvedServer)
+	type seenKey struct {
+		isField bool
+		param   propParamSlot
+		field   propFieldSlot
+		role    role
+		inst    serverInstanceKey
+	}
+	seen := make(map[seenKey]int)
+	var queue []propQueueItem
+
+	enqueueParam := func(slot propParamSlot, val propResolvedServer) {
+		if val.role == unknown || val.depth > maxPropDepth {
+			return
+		}
+		k := seenKey{param: slot, role: val.role, inst: val.instance}
+		if prevDepth, ok := seen[k]; ok {
+			if val.depth >= prevDepth {
+				return
+			}
+		}
+		if len(paramBindings[slot]) >= 32 {
+			return
+		}
+		seen[k] = val.depth
+		paramBindings[slot] = append(paramBindings[slot], val)
+		queue = append(queue, propQueueItem{param: slot, val: val})
+	}
+	enqueueField := func(slot propFieldSlot, val propResolvedServer) {
+		if val.role == unknown || val.depth > maxPropDepth {
+			return
+		}
+		k := seenKey{isField: true, field: slot, role: val.role, inst: val.instance}
+		if prevDepth, ok := seen[k]; ok {
+			if val.depth >= prevDepth {
+				return
+			}
+		}
+		if len(fieldBindings[slot]) >= 32 {
+			return
+		}
+		seen[k] = val.depth
+		fieldBindings[slot] = append(fieldBindings[slot], val)
+		queue = append(queue, propQueueItem{isField: true, field: slot, val: val})
+	}
+
+	var resolveStaticOrigin func(mod *moduleSummary, origin serverOrigin, seen []importRef, depth int) []propResolvedServer
+	resolveStaticOrigin = func(mod *moduleSummary, origin serverOrigin, seen []importRef, depth int) []propResolvedServer {
+		if depth > maxPropDepth || mod == nil {
+			return nil
+		}
+		applyUnwrap := func(r role, inst serverInstanceKey) (role, serverInstanceKey, bool) {
+			if origin.unwrapLow {
+				if r == server {
+					return lowServer, inst, true
+				}
+				return unknown, serverInstanceKey{}, false
+			}
+			return r, inst, r != unknown
+		}
+		switch origin.kind {
+		case originConcrete:
+			r, inst, ok := applyUnwrap(origin.role, origin.instance)
+			if ok {
+				return []propResolvedServer{{role: r, instance: inst, depth: 0}}
+			}
+		case originImport:
+			if slices.Contains(seen, origin.ref) {
+				return nil
+			}
+			seen = append(seen, origin.ref)
+			tmod, exp := resolveServerExport(index, origin.ref, &mod.remaining)
+			if tmod != nil && exp.origin.kind != originNone {
+				nested := resolveStaticOrigin(tmod, exp.origin, seen, depth+1)
+				var out []propResolvedServer
+				for _, v := range nested {
+					if r, inst, ok := applyUnwrap(v.role, v.instance); ok {
+						out = append(out, propResolvedServer{role: r, instance: inst, depth: 0})
+					}
+				}
+				return out
+			}
+		case originFactoryCall:
+			var r role
+			if origin.localFnID != 0 {
+				r = resolveFactoryRole(index, mod.path, origin.localFnID, nil, 0, &mod.remaining)
+			} else if origin.ref.file != "" {
+				tmod, exp := resolveServerExport(index, origin.ref, &mod.remaining)
+				if tmod != nil && exp.fnID != 0 {
+					r = resolveFactoryRole(index, tmod.path, exp.fnID, nil, 0, &mod.remaining)
+				}
+			}
+			r, inst, ok := applyUnwrap(r, origin.instance)
+			if ok {
+				return []propResolvedServer{{role: r, instance: inst, depth: 0}}
+			}
+		}
+		return nil
+	}
+
+	resolveCallTarget := func(mod *moduleSummary, edge serverCallEdge) (string, uint64) {
+		targetFile, targetFnID := mod.path, edge.localFnID
+		if targetFnID == 0 && edge.localClsID != 0 {
+			targetFnID = mod.classCtors[edge.localClsID]
+		}
+		if edge.imported.file != "" {
+			tmod, exp := resolveServerExport(index, edge.imported, &mod.remaining)
+			if tmod == nil {
+				return "", 0
+			}
+			targetFile = tmod.path
+			if edge.isNew {
+				targetFnID = exp.ctorFnID
+			} else {
+				targetFnID = exp.fnID
+			}
+		}
+		return targetFile, targetFnID
+	}
+
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil {
+			continue
+		}
+		for _, fe := range mod.fieldAssignEdges {
+			for _, v := range resolveStaticOrigin(mod, fe.origin, nil, 0) {
+				enqueueField(propFieldSlot{file: file, classID: fe.classID, field: fe.field}, v)
+			}
+		}
+		for _, ce := range mod.serverCallEdges {
+			targetFile, targetFnID := resolveCallTarget(mod, ce)
+			if targetFnID == 0 {
+				continue
+			}
+			for _, arg := range ce.args {
+				for _, v := range resolveStaticOrigin(mod, arg.origin, nil, 0) {
+					enqueueParam(propParamSlot{file: targetFile, fnID: targetFnID, paramIdx: arg.paramIdx, prop: arg.prop}, propResolvedServer{
+						role:     v.role,
+						instance: v.instance,
+						depth:    1,
+					})
+				}
+			}
+		}
+	}
+
+	// Build reverse indexes for BFS expansion.
+	paramToCalls := make(map[propParamSlot][]struct {
+		file string
+		edge serverCallEdge
+		arg  callArgOrigin
+	})
+	fieldToCalls := make(map[propFieldSlot][]struct {
+		file string
+		edge serverCallEdge
+		arg  callArgOrigin
+	})
+	paramToFields := make(map[propParamSlot][]struct {
+		file string
+		edge fieldAssignEdge
+	})
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil {
+			continue
+		}
+		for _, fe := range mod.fieldAssignEdges {
+			if fe.origin.kind == originParam || fe.origin.kind == originParamProp {
+				slot := propParamSlot{file: file, fnID: fe.origin.fnID, paramIdx: fe.origin.paramIdx, prop: fe.origin.prop}
+				paramToFields[slot] = append(paramToFields[slot], struct {
+					file string
+					edge fieldAssignEdge
+				}{file: file, edge: fe})
+			}
+		}
+		for _, ce := range mod.serverCallEdges {
+			for _, arg := range ce.args {
+				switch arg.origin.kind {
+				case originParam, originParamProp:
+					slot := propParamSlot{file: file, fnID: arg.origin.fnID, paramIdx: arg.origin.paramIdx, prop: arg.origin.prop}
+					paramToCalls[slot] = append(paramToCalls[slot], struct {
+						file string
+						edge serverCallEdge
+						arg  callArgOrigin
+					}{file: file, edge: ce, arg: arg})
+				case originClassField:
+					slot := propFieldSlot{file: file, classID: arg.origin.classID, field: arg.origin.field}
+					fieldToCalls[slot] = append(fieldToCalls[slot], struct {
+						file string
+						edge serverCallEdge
+						arg  callArgOrigin
+					}{file: file, edge: ce, arg: arg})
+				}
+			}
+		}
+	}
+
+	for head := 0; head < len(queue); head++ {
+		if ctx.Err() != nil {
+			return
+		}
+		item := queue[head]
+		if !item.isField {
+			// Also satisfy options-object reads or .server unwrap if applicable:
+			for _, fe := range paramToFields[item.param] {
+				mod := index[fe.file]
+				if mod == nil || mod.remaining < 0 {
+					continue
+				}
+				r, inst := item.val.role, item.val.instance
+				if fe.edge.origin.unwrapLow {
+					if r != server {
+						continue
+					}
+					r = lowServer
+				}
+				enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
+					role: r, instance: inst, depth: item.val.depth,
+				})
+			}
+			// If item.param.prop == "" and val.role == server, check prop == "server" fields/calls too.
+			var slotsToCheck []propParamSlot
+			slotsToCheck = append(slotsToCheck, item.param)
+			if item.param.prop == "" && item.val.role == server {
+				slotsToCheck = append(slotsToCheck, propParamSlot{file: item.param.file, fnID: item.param.fnID, paramIdx: item.param.paramIdx, prop: "server"})
+			}
+			for _, checkSlot := range slotsToCheck {
+				isLowUnwrap := checkSlot.prop == "server" && item.param.prop == ""
+				for _, fe := range paramToFields[checkSlot] {
+					if isLowUnwrap {
+						enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
+							role: lowServer, instance: item.val.instance, depth: item.val.depth,
+						})
+					}
+				}
+				for _, entry := range paramToCalls[checkSlot] {
+					mod := index[entry.file]
+					if mod == nil || mod.remaining < 0 {
+						continue
+					}
+					mod.remaining -= 16
+					targetFile, targetFnID := resolveCallTarget(mod, entry.edge)
+					if targetFnID == 0 {
+						continue
+					}
+					r, inst := item.val.role, item.val.instance
+					if isLowUnwrap || entry.arg.origin.unwrapLow {
+						if r != server {
+							continue
+						}
+						r = lowServer
+					}
+					enqueueParam(propParamSlot{file: targetFile, fnID: targetFnID, paramIdx: entry.arg.paramIdx, prop: entry.arg.prop}, propResolvedServer{
+						role:     r,
+						instance: inst,
+						depth:    item.val.depth + 1,
+					})
+				}
+			}
+		} else {
+			for _, entry := range fieldToCalls[item.field] {
+				mod := index[entry.file]
+				if mod == nil || mod.remaining < 0 {
+					continue
+				}
+				mod.remaining -= 16
+				targetFile, targetFnID := resolveCallTarget(mod, entry.edge)
+				if targetFnID == 0 {
+					continue
+				}
+				r, inst := item.val.role, item.val.instance
+				if entry.arg.origin.unwrapLow {
+					if r != server {
+						continue
+					}
+					r = lowServer
+				}
+				enqueueParam(propParamSlot{file: targetFile, fnID: targetFnID, paramIdx: entry.arg.paramIdx, prop: entry.arg.prop}, propResolvedServer{
+					role:     r,
+					instance: inst,
+					depth:    item.val.depth + 1,
+				})
+			}
+		}
+	}
+
+	resolveOriginBindings := func(mod *moduleSummary, origin serverOrigin) []propResolvedServer {
+		if res := resolveStaticOrigin(mod, origin, nil, 0); len(res) > 0 {
+			return res
+		}
+		var out []propResolvedServer
+		switch origin.kind {
+		case originParam:
+			out = paramBindings[propParamSlot{file: mod.path, fnID: origin.fnID, paramIdx: origin.paramIdx}]
+		case originParamProp:
+			out = append(out, paramBindings[propParamSlot{file: mod.path, fnID: origin.fnID, paramIdx: origin.paramIdx, prop: origin.prop}]...)
+			if origin.prop == "server" {
+				for _, v := range paramBindings[propParamSlot{file: mod.path, fnID: origin.fnID, paramIdx: origin.paramIdx}] {
+					if v.role == server {
+						out = append(out, propResolvedServer{role: lowServer, instance: v.instance, depth: v.depth})
+					}
+				}
+			}
+		case originClassField:
+			out = fieldBindings[propFieldSlot{file: mod.path, classID: origin.classID, field: origin.field}]
+		}
+		if !origin.unwrapLow {
+			return out
+		}
+		var unwrapped []propResolvedServer
+		for _, v := range out {
+			if v.role == server {
+				unwrapped = append(unwrapped, propResolvedServer{role: lowServer, instance: v.instance, depth: v.depth})
+			}
+		}
+		return unwrapped
+	}
+
+	// Materialize deferred registrations and update typed parameter aliases.
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil {
+			continue
+		}
+		// Remap typed parameter Server instances if a single concrete instance reaches that param.
+		for _, paramInst := range slices.SortedFunc(maps.Keys(mod.typedParamSlots), cmpInstanceKey) {
+			slot := mod.typedParamSlots[paramInst]
+			vals := paramBindings[slot]
+			var unique serverInstanceKey
+			ambig := false
+			for _, v := range vals {
+				if v.role != lowServer {
+					continue
+				}
+				if unique == (serverInstanceKey{}) {
+					unique = v.instance
+				} else if unique != v.instance {
+					ambig = true
+					break
+				}
+			}
+			if !ambig && unique != (serverInstanceKey{}) && unique != paramInst {
+				mod.remapInstanceKey(paramInst, unique)
+			}
+		}
+
+		addedFallbackGap := false
+		for _, def := range mod.deferredRegs {
+			if ctx.Err() != nil || mod.remaining < 0 {
+				return
+			}
+			resolved := resolveOriginBindings(mod, def.origin)
+			var matched []propResolvedServer
+			seenInst := make(map[serverInstanceKey]bool)
+			for _, v := range resolved {
+				if v.role == def.expectedRole && !seenInst[v.instance] {
+					seenInst[v.instance] = true
+					matched = append(matched, v)
+				}
+			}
+			if len(matched) == 0 {
+				if def.fallbackGap != "" {
+					if def.fallbackRes {
+						r := mod.fallbackResourceIDs.New(mod.lang, mod.path, nil, nil, &def.site, def.fallbackResList)
+						mod.remaining -= 256 + len(r.ResourceID) + 32*len(r.Parameters)
+						mod.result.Resources = append(mod.result.Resources, r)
+						mod.resourceTargets = append(mod.resourceTargets, resourceTarget{listed: def.fallbackResList})
+						mod.materializedResources = true
+					}
+					mod.remaining -= 64 + len(mod.path)
+					reason := def.fallbackGap
+					if def.fallbackRes {
+						reason = "unresolved_resource"
+					}
+					mod.result.UnresolvedRegistrations = append(mod.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+						Path: def.site.Path, Line: def.site.StartLine, Reason: reason,
+					})
+					addedFallbackGap = true
+				}
+				continue
+			}
+			if def.expectedRole != lowServer {
+				mod.commitStaged(def.staged, serverInstanceKey{}, false, def.site)
+			} else {
+				slices.SortFunc(matched, func(a, b propResolvedServer) int {
+					return cmpInstanceKey(a.instance, b.instance)
+				})
+				for _, m := range matched {
+					mod.commitStaged(def.staged, m.instance, def.isReadResource, def.site)
+				}
+			}
+		}
+		if addedFallbackGap {
+			slices.SortStableFunc(mod.result.UnresolvedRegistrations, func(a, b model.UnresolvedRegistration) int {
+				return cmp.Compare(a.Line, b.Line)
+			})
+		}
+	}
+}
+
+func (m *moduleSummary) remapInstanceKey(from, to serverInstanceKey) {
+	for idx, dk := range m.listings {
+		if dk.instance == from {
+			dk.instance = to
+			m.listings[idx] = dk
+		}
+	}
+	if ref, ok := m.dispatchers[from]; ok {
+		delete(m.dispatchers, from)
+		if _, dup := m.dispatchers[to]; dup {
+			m.dispatchers[to] = handlerRef{}
+		} else {
+			m.dispatchers[to] = ref
+		}
+	}
+	if ref, ok := m.resourceReaders[from]; ok {
+		delete(m.resourceReaders, from)
+		if _, dup := m.resourceReaders[to]; dup {
+			m.resourceReaders[to] = handlerRef{}
+		} else {
+			m.resourceReaders[to] = ref
+		}
+	}
+	if m.resourceLists[from] {
+		delete(m.resourceLists, from)
+		m.resourceLists[to] = true
+	}
+	for i := range m.resourceTargets {
+		if m.resourceTargets[i].instance == from {
+			m.resourceTargets[i].instance = to
+		}
+	}
+}
+
+func (m *moduleSummary) commitStaged(st stagedModule, inst serverInstanceKey, deferredReadRes bool, site model.Location) {
+	baseTool := len(m.result.Tools)
+	if len(st.tools) > 0 {
+		m.materializedTools = true
+	}
+	idMap := make(map[string]string, len(st.tools))
+	for i, t := range st.tools {
+		newIdx := baseTool + i
+		tmpID := fmt.Sprintf("__staged_%d__", newIdx)
+		if t.ToolID != "" {
+			idMap[t.ToolID] = tmpID
+		}
+		t.ToolID = tmpID
+		m.result.Tools = append(m.result.Tools, t)
+		if ref, ok := st.targets[i]; ok {
+			m.targets[newIdx] = ref
+		}
+		if ps, ok := st.pendingSchemas[i]; ok {
+			m.pendingSchemas[newIdx] = ps
+		}
+		if dk, ok := st.listings[i]; ok {
+			if inst != (serverInstanceKey{}) {
+				dk.instance = inst
+			}
+			m.listings[newIdx] = dk
+		}
+		if expr, ok := st.pendingToolNames[i]; ok {
+			if m.pendingToolNames == nil {
+				m.pendingToolNames = make(map[int]*constExpr)
+			}
+			m.pendingToolNames[newIdx] = expr
+		}
+		if st.unresolvedToolNames[i] {
+			if m.unresolvedToolNames == nil {
+				m.unresolvedToolNames = make(map[int]bool)
+			}
+			m.unresolvedToolNames[newIdx] = true
+		}
+	}
+	for _, pd := range st.pendingDescs {
+		pd.toolIdx += baseTool
+		m.pendingDescs = append(m.pendingDescs, pd)
+	}
+	for _, reg := range st.unresolvedRegistrations {
+		if deferredReadRes && reg.Reason == "unresolved_resource" {
+			continue
+		}
+		m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, reg)
+	}
+	for _, desc := range st.unresolvedDescriptions {
+		if tmpID, ok := idMap[desc.ToolID]; ok {
+			desc.ToolID = tmpID
+		}
+		m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, desc)
+	}
+	for _, ref := range st.dispatchers {
+		if _, dup := m.dispatchers[inst]; dup {
+			m.dispatchers[inst] = handlerRef{}
+		} else {
+			m.dispatchers[inst] = ref
+		}
+	}
+	if deferredReadRes {
+		m.deferredReadPending = append(m.deferredReadPending, deferredReadResEntry{instance: inst, site: site})
+	} else {
+		if len(st.resources) > 0 {
+			m.materializedResources = true
+		}
+		for i, r := range st.resources {
+			m.result.Resources = append(m.result.Resources, r)
+			rt := st.resourceTargets[i]
+			if (rt.listed || rt.readerOnly) && inst != (serverInstanceKey{}) {
+				rt.instance = inst
+			}
+			m.resourceTargets = append(m.resourceTargets, rt)
+		}
+	}
+	for _, ref := range st.resourceReaders {
+		if _, dup := m.resourceReaders[inst]; dup {
+			m.resourceReaders[inst] = handlerRef{}
+		} else {
+			m.resourceReaders[inst] = ref
+		}
+	}
+	if len(st.resourceLists) > 0 && inst != (serverInstanceKey{}) {
+		m.resourceLists[inst] = true
+	}
+}
+
+func buildGlobalDispatchMaps(files []string, index moduleIndex) (map[serverInstanceKey]handlerRef, map[serverInstanceKey]handlerRef, map[serverInstanceKey]bool) {
+	dispatchers := make(map[serverInstanceKey]handlerRef)
+	readers := make(map[serverInstanceKey]handlerRef)
+	lists := make(map[serverInstanceKey]bool)
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil {
+			continue
+		}
+		for _, k := range slices.SortedFunc(maps.Keys(mod.dispatchers), cmpInstanceKey) {
+			if _, dup := dispatchers[k]; dup {
+				dispatchers[k] = handlerRef{}
+			} else {
+				dispatchers[k] = mod.dispatchers[k]
+			}
+		}
+		for _, k := range slices.SortedFunc(maps.Keys(mod.resourceReaders), cmpInstanceKey) {
+			if _, dup := readers[k]; dup {
+				readers[k] = handlerRef{}
+			} else {
+				readers[k] = mod.resourceReaders[k]
+			}
+		}
+		for _, k := range slices.SortedFunc(maps.Keys(mod.resourceLists), cmpInstanceKey) {
+			if mod.resourceLists[k] {
+				lists[k] = true
+			}
+		}
+	}
+	return dispatchers, readers, lists
+}
+
+func (m *moduleSummary) pruneCrossFileReaderOnly(globalLists map[serverInstanceKey]bool) {
+	for _, entry := range m.deferredReadPending {
+		if !globalLists[entry.instance] {
+			site := entry.site
+			m.result.Resources = append(m.result.Resources, model.ResourceFact{SourceLocation: &site, Parameters: []string{"uri"}})
+			m.resourceTargets = append(m.resourceTargets, resourceTarget{readerOnly: true, instance: entry.instance})
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+				Path: site.Path, Line: site.StartLine, Reason: "unresolved_resource",
+			})
+			m.materializedResources = true
+		}
+	}
+	if len(m.resourceTargets) == 0 {
+		return
+	}
+	var keptRes []model.ResourceFact
+	var keptTargets []resourceTarget
+	removed := false
+	for i, rt := range m.resourceTargets {
+		if rt.readerOnly && globalLists[rt.instance] {
+			removed = true
+			continue
+		}
+		keptRes = append(keptRes, m.result.Resources[i])
+		keptTargets = append(keptTargets, rt)
+	}
+	if removed {
+		m.result.Resources = keptRes
+		m.resourceTargets = keptTargets
+		m.materializedResources = true
+	}
+}
+
+func (m *moduleSummary) resolvePendingConsts(index moduleIndex) {
+	for _, toolIdx := range slices.Sorted(maps.Keys(m.pendingToolNames)) {
+		if m.remaining < 0 {
+			return
+		}
+		t := &m.result.Tools[toolIdx]
+		if s := m.evalConstString(index, m.pendingToolNames[toolIdx]); s != nil {
+			t.Name = *s
+			m.unresolvedToolNames[toolIdx] = false
+			if dk, ok := m.listings[toolIdx]; ok {
+				dk.name = t.Name
+				m.listings[toolIdx] = dk
+			}
+		} else {
+			m.unresolvedToolNames[toolIdx] = true
+			m.remaining -= 64 + len(m.path)
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+				Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: "computed_name",
+			})
+		}
+	}
+	if m.materializedTools || len(m.pendingToolNames) > 0 {
+		m.recomputeToolIDs()
+	}
+
+	for _, pd := range m.pendingDescs {
+		if m.remaining < 0 {
+			return
+		}
+		t := &m.result.Tools[pd.toolIdx]
+		s := m.evalConstString(index, pd.expr)
+		if s == nil {
+			m.remaining -= 64 + len(t.ToolID) + len(pd.field)
+			m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
+				ToolID: t.ToolID, Field: pd.field,
+			})
+			continue
+		}
+		switch pd.field {
+		case "description":
+			t.DeclaredDescription = s
+			t.DescriptionResolved = true
+		case "title":
+			t.DeclaredTitle = s
+			t.TitleOpaque = false
+		case "annotation:title":
+			t.Annotations.Title = s
+			t.AnnotationTitleOpaque = false
+		default:
+			if pname, ok := strings.CutPrefix(pd.field, "param:"); ok {
+				if pname, ok = strings.CutSuffix(pname, ".description"); ok {
+					for k := range t.Parameters {
+						if t.Parameters[k].Name == pname {
+							t.Parameters[k].Description = s
+							t.Parameters[k].DescriptionResolved = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	resChanged := false
+	for i := range m.resourceTargets {
+		if m.remaining < 0 {
+			return
+		}
+		rt := &m.resourceTargets[i]
+		r := &m.result.Resources[i]
+		if rt.pendingNameExpr != nil {
+			if s := m.evalConstString(index, rt.pendingNameExpr); s != nil {
+				r.Name = *s
+				resChanged = true
+			}
+		}
+		if rt.pendingURIExpr != nil {
+			if s := m.evalConstString(index, rt.pendingURIExpr); s != nil && *s != "" {
+				r.URITemplate = *s
+				resChanged = true
+			} else {
+				m.remaining -= 64 + len(m.path)
+				m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+					Path: r.SourceLocation.Path, Line: r.SourceLocation.StartLine, Reason: "unresolved_resource",
+				})
+			}
+		}
+	}
+	if m.materializedResources || resChanged {
+		m.recomputeResourceIDs()
+	}
+
+	for _, b := range m.bodiesList {
+		if m.remaining < 0 {
+			return
+		}
+		for _, pb := range b.pendingBranches {
+			name := m.evalConstString(index, pb.expr)
+			if name == nil || pb.branch == nil {
+				continue
+			}
+			m.remaining -= 64 + len(*name)
+			if pb.key == readResourceSchema {
+				b.resourceBranches.Add(*name, pb.prefix, pb.branch)
+				continue
+			}
+			if b.branches == nil {
+				b.branches = make(map[string]*model.Location)
+			}
+			if _, dup := b.branches[*name]; dup {
+				b.branches[*name] = nil
+			} else {
+				b.branches[*name] = pb.branch
+			}
+		}
+	}
+}
+
+func (m *moduleSummary) recomputeToolIDs() {
+	if len(m.result.Tools) == 0 {
+		return
+	}
+	order := make([]int, len(m.result.Tools))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		la, lb := m.result.Tools[a].DeclarationLocation, m.result.Tools[b].DeclarationLocation
+		if la.StartLine != lb.StartLine {
+			return cmp.Compare(la.StartLine, lb.StartLine)
+		}
+		return cmp.Compare(la.StartColumn, lb.StartColumn)
+	})
+	counts := make(map[string]int)
+	unnamed := 0
+	idMap := make(map[string]string, len(m.result.Tools))
+	for _, idx := range order {
+		t := &m.result.Tools[idx]
+		oldID := t.ToolID
+		var namePtr *string
+		var ordinal int
+		if m.unresolvedToolNames[idx] {
+			unnamed++
+			ordinal = unnamed
+		} else {
+			name := t.Name
+			namePtr = &name
+			counts[name]++
+			ordinal = counts[name]
+		}
+		t.ToolID = model.ToolIDForLanguage(m.lang, m.path, namePtr, ordinal)
+		if oldID != "" && oldID != t.ToolID {
+			idMap[oldID] = t.ToolID
+		}
+	}
+	for i := range m.result.UnresolvedDescriptions {
+		if newID, ok := idMap[m.result.UnresolvedDescriptions[i].ToolID]; ok {
+			m.result.UnresolvedDescriptions[i].ToolID = newID
+		}
+	}
+}
+
+func (m *moduleSummary) recomputeResourceIDs() {
+	if len(m.result.Resources) == 0 {
+		return
+	}
+	order := make([]int, len(m.result.Resources))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		la, lb := m.result.Resources[a].SourceLocation, m.result.Resources[b].SourceLocation
+		if la.StartLine != lb.StartLine {
+			return cmp.Compare(la.StartLine, lb.StartLine)
+		}
+		return cmp.Compare(la.StartColumn, lb.StartColumn)
+	})
+	var ids facts.ResourceIDs
+	for _, idx := range order {
+		r := &m.result.Resources[idx]
+		rt := m.resourceTargets[idx]
+		var namePtr, uriPtr *string
+		if r.Name != "" {
+			name := r.Name
+			namePtr = &name
+		}
+		if r.URITemplate != "" {
+			uri := r.URITemplate
+			uriPtr = &uri
+		}
+		rebuilt := ids.New(m.lang, m.path, namePtr, uriPtr, r.SourceLocation, rt.listed || rt.readerOnly)
+		*r = rebuilt
+	}
+}

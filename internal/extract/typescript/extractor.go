@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -76,13 +77,24 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			return facts.Result{}, err
 		}
 		summary := &moduleSummary{
-			remaining:      max(64<<10, 8*len(data)),
-			exports:        make(map[string]handlerRef),
-			schemaExports:  make(map[string]*schemaExpr),
-			targets:        make(map[int]handlerRef),
-			pendingSchemas: make(map[int]pendingSchema),
-			listings:       make(map[int]dispatchKey),
-			dispatchers:    make(map[uintptr]handlerRef),
+			path:                filename,
+			lang:                lang,
+			remaining:           max(64<<10, 8*len(data)),
+			exports:             make(map[string]handlerRef),
+			schemaExports:       make(map[string]*schemaExpr),
+			constExports:        make(map[string]*constExpr),
+			serverExports:       make(map[string]serverExport),
+			fnReturnOrigins:     make(map[uint64]serverOrigin),
+			fnReturnConflict:    make(map[uint64]bool),
+			fnDeclaredRoles:     make(map[uint64]role),
+			classCtors:          make(map[uint64]uint64),
+			typedParamSlots:     make(map[serverInstanceKey]propParamSlot),
+			pendingToolNames:    make(map[int]*constExpr),
+			unresolvedToolNames: make(map[int]bool),
+			targets:             make(map[int]handlerRef),
+			pendingSchemas:      make(map[int]pendingSchema),
+			listings:            make(map[int]dispatchKey),
+			dispatchers:         make(map[serverInstanceKey]handlerRef),
 		}
 		f := sourceFile{
 			moduleSummary: summary, path: filename, lang: lang, data: data,
@@ -95,6 +107,14 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			modules[filename] = summary
 		}
 	}
+	propagateServers(ctx, files, modules)
+	globalDispatchers, globalReaders, globalLists := buildGlobalDispatchMaps(files, modules)
+	for _, filename := range files {
+		if m := modules[filename]; m != nil {
+			m.pruneCrossFileReaderOnly(globalLists)
+			m.resolvePendingConsts(modules)
+		}
+	}
 	var result facts.Result
 	taintGaps := make(map[string]bool)
 	for _, filename := range files {
@@ -103,7 +123,7 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 		}
 		reason := parseErrors[filename]
 		if m := modules[filename]; m != nil {
-			if m.link(ctx, modules) {
+			if m.link(ctx, modules, globalDispatchers, globalReaders, globalLists) {
 				result.Merge(m.result)
 				for path := range m.taintGaps {
 					taintGaps[path] = true
@@ -164,17 +184,25 @@ type sourceFile struct {
 	urlGuardChecks         []func()
 	resourceIDs            facts.ResourceIDs
 	resourceTemplates      map[uintptr]bool
-	resourceLists          map[uintptr]bool
+	resourceLists          map[serverInstanceKey]bool
 	constRefs              map[uintptr]*sitter.Node
 	importRefs             map[uintptr]importRef
 	zodCalls               map[uintptr]bool
 	zodToJsonSchemaCalls   map[uintptr]bool
+	objectFreezeCalls      map[uintptr]bool
 	mutated                map[uintptr]bool
 	mutatedImports         map[importRef]bool
 	writes                 []*sitter.Node
 	exportSchemaCandidates map[string]schemaExportCandidate
+	exportConstCandidates  map[string]schemaExportCandidate
 	registrations          []registration
 	factories              map[uintptr]factoryReturn
+	instanceIDs            map[uintptr]uint64
+	nextInstanceID         uint64
+	fnIDs                  map[uintptr]uint64
+	nextFnID               uint64
+	classIDs               map[uintptr]uint64
+	nextClassID            uint64
 	sdkLine                int
 	wrapperLines           map[string]int
 	listLine               int
@@ -224,15 +252,17 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	defer cursor.Close()
 	f.indexHits(root)
 	f.resourceTemplates = make(map[uintptr]bool)
-	f.resourceLists = make(map[uintptr]bool)
-	f.resourceReaders = make(map[uintptr]handlerRef)
+	f.resourceLists = make(map[serverInstanceKey]bool)
+	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
 	f.constRefs = make(map[uintptr]*sitter.Node)
 	f.importRefs = make(map[uintptr]importRef)
 	f.zodCalls = make(map[uintptr]bool)
 	f.zodToJsonSchemaCalls = make(map[uintptr]bool)
+	f.objectFreezeCalls = make(map[uintptr]bool)
 	f.mutated = make(map[uintptr]bool)
 	f.mutatedImports = make(map[importRef]bool)
 	f.exportSchemaCandidates = make(map[string]schemaExportCandidate)
+	f.exportConstCandidates = make(map[string]schemaExportCandidate)
 	f.factories = make(map[uintptr]factoryReturn)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
@@ -244,6 +274,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 		f.invalidateConstant(write)
 	}
+	f.materializeConstExports()
 	f.materializeSchemaExports()
 	if f.remaining < 0 {
 		return "resource_limit"
@@ -266,11 +297,15 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
-	for _, reg := range f.registrations {
+	for i, reg := range f.registrations {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
-		f.extractRegistration(reg)
+		if reg.deferred {
+			f.extractDeferred(reg, i)
+		} else {
+			f.extractRegistration(reg)
+		}
 		if f.remaining < 0 {
 			return "resource_limit"
 		}
@@ -388,7 +423,10 @@ type binding struct {
 	role           role
 	typeRole       role
 	handler        *sitter.Node
-	instance       uintptr
+	instance       serverInstanceKey
+	origin         serverOrigin
+	objOriginProps map[string]serverOrigin
+	classID        uint64
 	ref            importRef
 	qualified      string
 	graphOwner     uintptr
@@ -495,14 +533,18 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					}
 					f.bindPattern(env, name, b, 0)
 				}
+			case "enum_declaration":
+				if name := stmt.ChildByFieldName("name"); name != nil {
+					env.names[f.text(name)] = binding{constant: stmt}
+				}
 			case "class_declaration":
-				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{}
+				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{classID: f.classID(stmt)}
 			}
 		}
 	case "class_declaration", "class":
 		env = &scope{parent: env, names: make(map[string]binding), classFields: make(map[string]binding), ownReceiver: true}
 		env.staticReceiver = &scope{parent: env.parent, classFields: make(map[string]binding), ownReceiver: true}
-		f.scanClassFields(n.ChildByFieldName("body"), env)
+		f.scanClassFields(n, n.ChildByFieldName("body"), env)
 	case "variable_declarator":
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
 		b := f.value(value, env)
@@ -584,8 +626,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.resourceTemplates[n.Id()] = true
 		}
 		f.observeCall(n, env, owner)
-	case "switch_statement", "if_statement":
-		f.dispatch(n, owner, env)
+		f.observeServerCall(n, env, owner)
 	case "return_statement":
 		if owner != nil {
 			f.factoryReturnValue(owner, first(n), env)
@@ -622,6 +663,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.zodCalls[n.Id()] = true
 			}
 			switch method {
+			case "freeze":
+				if kind(obj) == "identifier" && f.text(obj) == "Object" {
+					if _, shadowed := env.lookup("Object"); !shadowed {
+						f.objectFreezeCalls[n.Id()] = true
+					}
+				}
 			case "assign":
 				if kind(obj) == "identifier" && f.text(obj) == "Object" {
 					if _, shadowed := env.lookup("Object"); !shadowed {
@@ -633,6 +680,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 		f.observeCall(n, env, owner)
+		f.observeServerCall(n, env, owner)
 		f.registrationCall(n, env)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
@@ -649,10 +697,26 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if isFunction(n) {
 				f.startFactory(n, env.parent)
 			}
-			for param := range children(n.ChildByFieldName("parameters")) {
-				f.bindPattern(env, param, f.parameterTypeBinding(param, env), 0)
+			fnID := uint64(0)
+			if isFunction(n) {
+				fnID = f.fnID(n)
 			}
-			f.bindPattern(env, n.ChildByFieldName("parameter"), binding{}, 0)
+			pos := 0
+			for param := range children(n.ChildByFieldName("parameters")) {
+				pb := f.parameterTypeBinding(param, env)
+				if pb.role == unknown && fnID != 0 {
+					pb.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: pos}
+				} else if pb.role == lowServer && fnID != 0 {
+					f.typedParamSlots[pb.instance] = propParamSlot{file: f.path, fnID: fnID, paramIdx: pos}
+				}
+				f.bindPattern(env, param, pb, 0)
+				pos++
+			}
+			var singleParamBinding binding
+			if fnID != 0 {
+				singleParamBinding.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: 0}
+			}
+			f.bindPattern(env, n.ChildByFieldName("parameter"), singleParamBinding, 0)
 			if isFunction(n) {
 				owner = n
 				f.bindInputs(env, n)
@@ -678,8 +742,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		c.GotoParent()
 	}
-	if n.Kind() == "program" {
+	switch n.Kind() {
+	case "program":
 		f.collectExports(n, env)
+	case "switch_statement", "if_statement":
+		f.dispatch(n, owner, env)
 	}
 	if f.remaining < 0 {
 		return "resource_limit"
@@ -730,7 +797,7 @@ func member(module binding, name string) binding {
 	}
 	switch {
 	case module.role == server && name == "server":
-		return binding{role: lowServer, instance: module.instance}
+		return binding{role: lowServer, instance: module.instance, origin: serverOrigin{kind: originConcrete, role: lowServer, instance: module.instance}}
 	case module.role == sdkModule && name == "ResourceTemplate":
 		return binding{role: resourceTemplate}
 	case module.role == schemaModule && name == "ListResourcesRequestSchema":
@@ -757,6 +824,24 @@ func member(module binding, name string) binding {
 		return binding{role: zodToJsonSchemaFn}
 	default:
 		field := module.importMember(name)
+		switch {
+		case field.ref.file != "" && field.ref.name != "" && field.ref.name != "*":
+			field.origin = serverOrigin{kind: originImport, ref: field.ref}
+		case module.origin.kind != originNone:
+			switch module.origin.kind {
+			case originParam:
+				field.origin = serverOrigin{kind: originParamProp, fnID: module.origin.fnID, paramIdx: module.origin.paramIdx, prop: name}
+			default:
+				if name == "server" && !module.origin.unwrapLow {
+					field.origin = module.origin
+					field.origin.unwrapLow = true
+				}
+			}
+		case module.objOriginProps != nil:
+			if propOrigin, ok := module.objOriginProps[name]; ok {
+				field.origin = propOrigin
+			}
+		}
 		if module.graphOwner != 0 && module.graphSlot.Field == "" {
 			field.graphOwner, field.graphSlot = module.graphOwner, module.graphSlot
 			field.graphSlot.Field = name
@@ -788,16 +873,22 @@ func memberTypeRole(modRole role, name string) role {
 	}
 }
 
-func serverRoleBinding(ctor role, id uintptr) binding {
+func serverRoleBinding(ctor role, id serverInstanceKey) binding {
+	var r role
 	switch ctor {
 	case constructor:
-		return binding{role: server, instance: id}
+		r = server
 	case lowConstructor:
-		return binding{role: lowServer, instance: id}
+		r = lowServer
 	case fastConstructor:
-		return binding{role: fastServer, instance: id}
+		r = fastServer
 	default:
 		return binding{}
+	}
+	return binding{
+		role:     r,
+		instance: id,
+		origin:   serverOrigin{kind: originConcrete, role: r, instance: id},
 	}
 }
 
@@ -828,13 +919,14 @@ func (f *sourceFile) parameterTypeBinding(param *sitter.Node, env *scope) bindin
 	if kind(param.ChildByFieldName("pattern")) != "identifier" {
 		return binding{}
 	}
-	return serverRoleBinding(f.typeAnnotationRole(param.ChildByFieldName("type"), env), param.Id())
+	return serverRoleBinding(f.typeAnnotationRole(param.ChildByFieldName("type"), env), f.instanceKey(param.Id()))
 }
 
-func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
+func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 	if kind(body) != "class_body" {
 		return
 	}
+	clsID := f.classID(classNode)
 	var constructor *sitter.Node
 	for m := range children(body) {
 		if m.Kind() != "method_definition" {
@@ -867,27 +959,43 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 		if hasToken(m, "static") {
 			receiver = env.staticReceiver
 		}
+		propName := f.text(name)
 		initializer := m.ChildByFieldName("value")
 		b := f.value(initializer, receiver)
 		if initializer == nil {
-			b = serverRoleBinding(f.typeAnnotationRole(m.ChildByFieldName("type"), env), m.Id())
+			b = serverRoleBinding(f.typeAnnotationRole(m.ChildByFieldName("type"), env), f.instanceKey(m.Id()))
 			if receiver == env && b.role != unknown {
-				typedFields[f.text(name)] = true
+				typedFields[propName] = true
 			}
+		} else if receiver == env && b.role == unknown && b.origin.kind != originNone {
+			f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
+			b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
 		}
-		receiver.setField(f.text(name), b)
+		receiver.setField(propName, b)
 	}
 	if constructor == nil {
 		return
 	}
+	ctorFnID := f.fnID(constructor)
+	f.classCtors[clsID] = ctorFnID
 	// Initializers run before the constructor body regardless of source order.
 	params := &scope{parent: env, names: make(map[string]binding)}
+	pos := 0
 	for param := range children(constructor.ChildByFieldName("parameters")) {
 		b := f.parameterTypeBinding(param, env)
+		if b.role == unknown {
+			b.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: pos}
+		}
 		f.bindPattern(params, param, b, 0)
 		if hasToken(param, "accessibility_modifier") || hasToken(param, "readonly") {
-			env.setField(f.text(param.ChildByFieldName("pattern")), b)
+			propName := f.text(param.ChildByFieldName("pattern"))
+			if b.role == unknown && b.origin.kind != originNone {
+				f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
+				b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
+			}
+			env.setField(propName, b)
 		}
+		pos++
 	}
 	for stmt := range children(constructor.ChildByFieldName("body")) {
 		if stmt.Kind() == "lexical_declaration" || stmt.Kind() == "variable_declaration" {
@@ -913,6 +1021,10 @@ func (f *sourceFile) scanClassFields(body *sitter.Node, env *scope) {
 			}
 			if b.role == unknown && b.handler == nil && typedFields[prop] {
 				continue
+			}
+			if b.role == unknown && b.origin.kind != originNone {
+				f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: prop, origin: b.origin})
+				b.origin = serverOrigin{kind: originClassField, classID: clsID, field: prop}
 			}
 			env.setField(prop, b)
 		}
@@ -952,6 +1064,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 				b.role = zodToJsonSchemaFn
 			default:
 				b.role = unknown
+				if b.ref.file != "" {
+					b.origin = serverOrigin{kind: originImport, ref: b.ref}
+				}
 			}
 			env.names[f.text(item)] = b
 		case "namespace_import":
@@ -1001,6 +1116,9 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 		if b.reqParamsOwner != 0 || b.reqNameOwner != 0 || b.reqURIOwner != 0 || b.reqArgsOwner != 0 {
 			defaultBinding = b
 		}
+		if b.origin.kind != originNone {
+			defaultBinding.origin = b.origin
+		}
 		f.bindPattern(env, n.ChildByFieldName("left"), defaultBinding, depth+1)
 	case "rest_pattern":
 		f.bindPattern(env, first(n), binding{}, depth+1)
@@ -1032,7 +1150,24 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 	n = unwrapExpr(n)
 	switch kind(n) {
 	case "new_expression":
-		return serverRoleBinding(f.referenceDepth(n.ChildByFieldName("constructor"), env, depth+1).role, n.Id())
+		return serverRoleBinding(f.referenceDepth(n.ChildByFieldName("constructor"), env, depth+1).role, f.instanceKey(n.Id()))
+	case "class":
+		return binding{classID: f.classID(n)}
+	case "object":
+		obj := f.object(n)
+		var props map[string]serverOrigin
+		for _, k := range slices.Sorted(maps.Keys(obj.values)) {
+			vb := f.valueDepth(obj.values[k], env, depth+1)
+			if vb.origin.kind != originNone {
+				if props == nil {
+					props = make(map[string]serverOrigin)
+				}
+				props[k] = vb.origin
+			}
+		}
+		if len(props) > 0 {
+			return binding{objOriginProps: props}
+		}
 	case "function_expression", "arrow_function", "method_definition", "function_declaration":
 		return binding{handler: n}
 	case "binary_expression":
@@ -1091,7 +1226,18 @@ func (f *sourceFile) baseDepth(n *sitter.Node, env *scope, depth int) binding {
 		if kind(fn) == "identifier" {
 			b, _ := env.lookup(f.text(fn))
 			if ctor := f.factoryRole(b.handler); ctor != unknown {
-				return serverRoleBinding(ctor, n.Id())
+				return serverRoleBinding(ctor, f.instanceKey(n.Id()))
+			}
+			if b.handler != nil {
+				return binding{origin: serverOrigin{kind: originFactoryCall, localFnID: f.fnID(b.handler), instance: f.instanceKey(n.Id())}}
+			}
+			if b.ref.file != "" && b.ref.name != "*" {
+				return binding{origin: serverOrigin{kind: originFactoryCall, ref: b.ref, instance: f.instanceKey(n.Id())}}
+			}
+		} else if kind(fn) == "member_expression" {
+			b := f.referenceDepth(fn, env, depth+1)
+			if b.ref.file != "" && b.ref.name != "" && b.ref.name != "*" {
+				return binding{origin: serverOrigin{kind: originFactoryCall, ref: b.ref, instance: f.instanceKey(n.Id())}}
 			}
 		}
 	}
@@ -1163,7 +1309,14 @@ func (f *sourceFile) gap(tool *model.ToolFact, reason string) {
 }
 
 func (f *sourceFile) description(tool *model.ToolFact, field string, n *sitter.Node, opaque bool) (*string, bool) {
-	value := f.literal(f.constantValue(n))
+	value := f.constString(n)
+	if value == nil && n != nil {
+		if expr := f.buildConstExpr(n, constTrail{}, 0, false); expr != nil {
+			f.remaining -= 48
+			f.pendingDescs = append(f.pendingDescs, pendingDesc{toolIdx: len(f.result.Tools), field: field, expr: expr})
+			return nil, false
+		}
+	}
 	if value == nil && (opaque || n != nil) {
 		f.remaining -= 64 + len(tool.ToolID) + len(field)
 		f.result.UnresolvedDescriptions = append(f.result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: field})
@@ -1181,11 +1334,13 @@ func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
 			break
 		}
 	}
+	var nameNode *sitter.Node
 	var name *string
 	if len(args) > 0 {
-		name = f.literal(f.constantValue(args[0]))
+		nameNode = args[0]
+		name = f.constString(nameNode)
 	}
-	tool := f.newTool(n, name)
+	tool := f.newToolExpr(n, nameNode, name)
 	if len(args) < 2 || len(args) > 5 {
 		f.ambiguous(&tool, true)
 	} else {
@@ -1202,7 +1357,7 @@ func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
 	f.result.Tools = append(f.result.Tools, tool)
 }
 
-func (f *sourceFile) newTool(siteNode *sitter.Node, name *string) model.ToolFact {
+func (f *sourceFile) newToolExpr(siteNode, nameNode *sitter.Node, name *string) model.ToolFact {
 	site := f.location(siteNode)
 	tool := model.ToolFact{DeclarationLocation: site, SourceLocation: site, DescriptionResolved: true}
 	ordinal := 0
@@ -1211,9 +1366,18 @@ func (f *sourceFile) newTool(siteNode *sitter.Node, name *string) model.ToolFact
 		f.counts[*name]++
 		ordinal = f.counts[*name]
 	} else {
+		var nameExpr *constExpr
+		if nameNode != nil {
+			nameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)
+		}
+		if nameExpr != nil {
+			f.pendingToolNames[len(f.result.Tools)] = nameExpr
+		} else {
+			f.unresolvedToolNames[len(f.result.Tools)] = true
+			f.gap(&tool, "computed_name")
+		}
 		f.unnamed++
 		ordinal = f.unnamed
-		f.gap(&tool, "computed_name")
 	}
 	tool.ToolID = model.ToolIDForLanguage(f.lang, f.path, name, ordinal)
 	f.remaining -= 256 + len(tool.ToolID)

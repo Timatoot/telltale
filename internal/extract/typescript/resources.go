@@ -9,11 +9,13 @@ import (
 )
 
 type resourceTarget struct {
-	paramPosition int // template variables in the resolved callback signature
-	ref           handlerRef
-	instance      uintptr
-	listed        bool
-	readerOnly    bool
+	paramPosition   int // template variables in the resolved callback signature
+	ref             handlerRef
+	instance        serverInstanceKey
+	listed          bool
+	readerOnly      bool
+	pendingNameExpr *constExpr
+	pendingURIExpr  *constExpr
 }
 
 func resourceMethod(method string) bool {
@@ -32,7 +34,7 @@ func resourceRequest(request role) bool {
 func (f *sourceFile) appendResource(site *sitter.Node, name, uri *string, target resourceTarget) {
 	r := f.resourceIDs.New(f.lang, f.path, name, uri, f.location(site), target.listed || target.readerOnly)
 	f.remaining -= 256 + len(r.ResourceID) + 32*len(r.Parameters)
-	if uri == nil || *uri == "" {
+	if (uri == nil || *uri == "") && target.pendingURIExpr == nil {
 		f.siteGap(site, "unresolved_resource")
 	}
 	f.result.Resources = append(f.result.Resources, r)
@@ -75,10 +77,19 @@ func (f *sourceFile) highResource(reg registration) {
 	if reg.method == "addResourceTemplate" {
 		position = 1
 	} // FastMCP load(variables, auth).
-	f.appendResource(reg.call, f.literal(f.constantValue(nameNode)), f.literal(uriNode), resourceTarget{ref: f.handlerReference(reg.handler), paramPosition: position})
+	name := f.constString(nameNode)
+	uri := f.constString(uriNode)
+	target := resourceTarget{ref: f.handlerReference(reg.handler), paramPosition: position}
+	if name == nil && nameNode != nil {
+		target.pendingNameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)
+	}
+	if uri == nil && uriNode != nil {
+		target.pendingURIExpr = f.buildConstExpr(uriNode, constTrail{}, 0, false)
+	}
+	f.appendResource(reg.call, name, uri, target)
 }
 
-func (f *sourceFile) opaqueListing(site *sitter.Node, role role, instance uintptr) {
+func (f *sourceFile) opaqueListing(site *sitter.Node, role role, instance serverInstanceKey) {
 	if resourceRequest(role) {
 		f.appendResource(site, nil, nil, resourceTarget{listed: true, instance: instance})
 	} else {
@@ -86,7 +97,7 @@ func (f *sourceFile) opaqueListing(site *sitter.Node, role role, instance uintpt
 	}
 }
 
-func (f *sourceFile) resourceListing(expr, site *sitter.Node, instance uintptr, role role) {
+func (f *sourceFile) resourceListing(expr, site *sitter.Node, instance serverInstanceKey, role role) {
 	key, field := "resources", "uri"
 	if role == listTemplatesSchema {
 		key, field = "resourceTemplates", "uriTemplate"
@@ -101,11 +112,21 @@ func (f *sourceFile) resourceListing(expr, site *sitter.Node, instance uintptr, 
 			return
 		}
 		obj := f.object(f.constantValue(item))
-		f.appendResource(item, f.literal(f.constantValue(obj.values["name"])), f.literal(f.constantValue(obj.values[field])), resourceTarget{listed: true, instance: instance})
+		nameNode, uriNode := obj.values["name"], obj.values[field]
+		name := f.constString(nameNode)
+		uri := f.constString(uriNode)
+		target := resourceTarget{listed: true, instance: instance}
+		if name == nil && nameNode != nil {
+			target.pendingNameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)
+		}
+		if uri == nil && uriNode != nil {
+			target.pendingURIExpr = f.buildConstExpr(uriNode, constTrail{}, 0, false)
+		}
+		f.appendResource(item, name, uri, target)
 	}
 }
 
-func (m *moduleSummary) linkResources(ctx context.Context, index moduleIndex) bool {
+func (m *moduleSummary) linkResources(ctx context.Context, index moduleIndex, globalReaders map[serverInstanceKey]handlerRef, globalLists map[serverInstanceKey]bool) bool {
 	for i, target := range m.resourceTargets {
 		if ctx.Err() != nil || m.remaining < 0 {
 			return false
@@ -113,7 +134,10 @@ func (m *moduleSummary) linkResources(ctx context.Context, index moduleIndex) bo
 		r := &m.result.Resources[i]
 		ref := target.ref
 		if target.listed || target.readerOnly {
-			ref = m.resourceReaders[target.instance]
+			if target.readerOnly && globalLists[target.instance] {
+				continue
+			}
+			ref = globalReaders[target.instance]
 			if target.listed && r.URITemplate == "" {
 				continue
 			}
