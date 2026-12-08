@@ -230,26 +230,29 @@ flowchart TD
   - `[MODIFY]` `docs/architecture/contracts-and-reporting.md`
   - `[MODIFY]` `docs/architecture/test-matrix.md`
 - **Tasks:**
-  1. [ ] **Update vendored corpus expectations (`testdata/corpus/expectations.json`, `testdata/corpus/MANIFEST.md`):**
+  1. [x] **Update vendored corpus expectations (`testdata/corpus/expectations.json`, `testdata/corpus/MANIFEST.md`):**
      - Run `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` and update expectations for the intentional v5 improvements:
        - Reduced `files_scanned` on repos containing `tests/`/`test/`/`__tests__/` directories.
        - `google-calendar-mcp`: `parse_errors` drops from 3 (`src/tests/unit/**/*.test.ts`) to `0`.
        - `arxiv-mcp-server`: extracts named tools from `tools/*.py` re-exported via `tools/__init__.py` instead of 19 `?1..19` placeholders + 19 `dynamic_listing` gaps; review and record any newly discovered findings or dispatch links in `expectations.json`.
-  2. [ ] **Finalize documentation (`AGENTS.md`, `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/*.md`):**
+     - All 14 pins pass. arXiv retains 19 unresolved dispatch links and three schema gaps, with zero new findings. [Corpus re-baseline](../testdata/corpus/MANIFEST.md#v5--slice-5-re-baseline)
+  2. [x] **Finalize documentation (`AGENTS.md`, `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/*.md`):**
      - Promote *(v5 planned)* tags across `AGENTS.md`, `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/static-pipeline.md`, and `docs/architecture/contracts-and-reporting.md` to implemented status and reconcile any contract details adjusted during Slices 1–4.
      - Fill in exact implemented test names and v5 release-gate evidence in `docs/architecture/test-matrix.md`.
-  3. [ ] **Build both binaries and verify `--help` & `--version`:**
+  3. [x] **Build both binaries and verify `--help` & `--version`:**
      - `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
      - `./bin/telltale --help && ./bin/telltale audit --help && ./bin/telltale-sweep --help` (all exit `0` with usage on `stdout`).
+     - `./bin/telltale --version && ./bin/telltale-sweep --version` (both exit `0` with version on `stdout`).
   4. [ ] **Run full unit, lint, Opengrep rule, offline static acceptance, and Rootless Podman integration gates:**
-     - `go test -race -count=1 ./...`
-     - `golangci-lint fmt ./... && golangci-lint run ./...`
-     - `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-     - `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration`
-     - `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-     - `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-     - `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-     - `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
+     - [x] `go test -race -count=1 ./...`
+     - [x] `golangci-lint fmt ./... && golangci-lint run ./...`
+     - [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+     - [x] `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration`
+     - [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+     - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+     - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+     - [ ] `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
+       - Pending. The integration-tagged packages compile. Live isolation preflight requires a writable Rootless Podman runtime directory. [Release-gate evidence](architecture/test-matrix.md#v5-release-gate)
 
 ---
 

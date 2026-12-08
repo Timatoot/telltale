@@ -1,6 +1,6 @@
 # Required Edge-Case Test Matrix
 
-This matrix maps security boundaries and edge cases to their implemented tests across v1–v4 (plus planned v5 risk coverage).
+This matrix maps security boundaries and edge cases to their implemented tests through v5.
 
 Slice 12 checkpoint results are recorded in the [Stage 1 plan](../PLAN_V3_STAGE1.md#slice-12-comprehensive-v3-static-fixture-suite-corpus-uplift-re-baseline--stage-1-hunting-checkpoint-gate). The [Stage 2 plan](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate) records the release-gate results and live Podman status.
 
@@ -88,11 +88,27 @@ Both vendored repositories were audited with `--interfile --strict --json` using
 
 `TestEngineWarningsAndStrictCoverage` covers strict exit `0` with only informational depth and graph warnings.
 
-## v5 edge-case coverage *(planned)*
+## v5 edge-case coverage
 
-| Risk | Required cases | Planned test evidence |
+| Risk | Required cases | Implemented test evidence |
 | :--- | :--- | :--- |
-| **V5-RISK-01** | `--help`/`-h` exit `0` to `stdout` across `telltale`, `telltale audit`, and `telltale-sweep`; invalid flags/missing subcommand still exit `2`; high-entropy 32-hex sandbox fixture paths (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`) preserved while canary content tokens, arbitrary 32-hex secrets, and base64 tokens with `/` stay redacted. | Planned (Slice 1) |
-| **V5-RISK-02** | Silent ingest exclusion of `tests`/`test`/`__tests__` dirs and `*.test.*`/`*.spec.*`/`test_*.py`/`*_test.py` files without skipping `latest.ts`/`contest.py`/`attest.py` or `scripts/`; `scripts/` filtered from `unresolved_registrations`/`MCPIndicators` while keeping real tools/findings in `scripts/`; `unsupported_mcp_framework` deduped per distinct framework package and `mcp_sdk_no_tools_extracted` deduped per repo. | Planned (Slice 2) |
-| **V5-RISK-03** | Scalar non-string parameter suppression (`int`/`float`/`bool`/`number`/`integer`/`boolean`/`bigint`, `Optional`/nullable/scalar-only unions, `z.coerce.*`, typed Python resources) across `FS-*`, `CMD-*`, and `SQL-*`; negative controls keeping `SSRF-UNRESTRICTED-URL`, mixed unions (`int \| str`), `Any`/`unknown`, custom types, `inferred_sinks`, and `CONTRACT-*`. | Planned (Slice 3) |
-| **V5-RISK-04** | Python `list_tools()` resolving local and same-repo imported `mcp.types.Tool(...)` variables (including `__init__.py` barrel re-exports ≤ 4 hops) and binding to `@server.call_tool()` dispatch with sink propagation; mutation invalidation, cycle/depth caps, and truly dynamic listings emitting only `dynamic_listing` with zero `?N` placeholder tools. | Planned (Slice 4) |
+| **V5-RISK-01** | `--help`/`-h` exit `0` to `stdout` across `telltale`, `telltale audit`, and `telltale-sweep`; invalid flags/missing subcommand still exit `2`; high-entropy 32-hex sandbox fixture paths (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`) preserved while canary content tokens, arbitrary 32-hex secrets, and base64 tokens with `/` stay redacted. | `TestParseHelpQuery`, `TestRunHelp` in both commands, `TestRunFatalErrorsExit2`, `TestRunInvalidArgs`, `TestSanitizeFixturePaths`, `TestJSONPreservesFixturePathEvidence` |
+| **V5-RISK-02** | Silent ingest exclusion of `tests`/`test`/`__tests__` dirs and `*.test.*`/`*.spec.*`/`test_*.py`/`*_test.py` files without skipping `latest.ts`/`contest.py`/`attest.py` or `scripts/`; `scripts/` filtered from `unresolved_registrations`/`MCPIndicators` while keeping real tools/findings in `scripts/`; `unsupported_mcp_framework` deduped per distinct framework package and `mcp_sdk_no_tools_extracted` deduped per repo. | `TestSnapshotExcludesTestSources`, `TestScriptCoverageFiltering`, `TestZeroSurfaceIndicatorDeduplication`, `TestHeldOutCorpus` |
+| **V5-RISK-03** | Scalar non-string parameter suppression (`int`/`float`/`bool`/`number`/`integer`/`boolean`/`bigint`, `Optional`/nullable/scalar-only unions, `z.coerce.*`, typed Python resources) across `FS-*`, `CMD-*`, and `SQL-*`; negative controls keeping `SSRF-UNRESTRICTED-URL`, mixed unions (`int \| str`), `Any`/`unknown`, custom types, `inferred_sinks`, and `CONTRACT-*`. | `TestScalarNonStringTypes`, `TestScalarParameterTaintFiltering`, `TestScalarFilteringPreservesOtherParametersAndOrdinals`, `TestScalarSchemaParameterTaintFiltering`, `TestResourceScalarParameterTaintFiltering` |
+| **V5-RISK-04** | Python `list_tools()` resolving local and same-repo imported `mcp.types.Tool(...)` variables (including `__init__.py` barrel re-exports ≤ 4 hops) and binding to `@server.call_tool()` dispatch with sink propagation; mutation invalidation, cycle/depth caps, and truly dynamic listings emitting only `dynamic_listing` with zero `?N` placeholder tools. | `TestLocalListedToolDescriptors`, `TestListedToolDeclaredAfterCallback`, `TestUnresolvedListedToolVariables`, `TestOpaqueListingsAndIndependentServers`, `TestImportedListedToolDispatch`, `TestListedToolImportLimits`, `TestImportedListedToolExpansionBudget`, `TestImportedListedToolGaps`, `TestHeldOutCorpus` |
+
+## v5 release gate
+
+The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, and check-jsonschema 0.40.0. Go and linter caches were redirected to writable directories. [Slice 5 commands](../PLAN_V5.md#slice-5-corpus-sync-docs-sync--final-v5-release-gate)
+
+| Check | Result |
+| --- | --- |
+| CGo builds, `--help`, and `--version` | Exit `0` for both builds and all five queries, including `telltale audit --help`. All query output went to `stdout`, with empty `stderr`. The version queries printed `telltale dev` and `telltale-sweep dev`. |
+| `go test -race -count=1 ./...` | Exit `0`. 16 packages passed and two had no tests. |
+| `golangci-lint fmt ./... && golangci-lint run ./...` | Exit `0` with zero issues. |
+| Opengrep rule validation and tests | Exit `0`. All 24 embedded rules validated and all 24 rule test groups passed. |
+| `TestOpengrepIntegration` | Acceptance wrapper exit `0`. |
+| `TestSARIFSchema` | Acceptance wrapper exit `0`, including all 13 v3 fixture cases. |
+| `TestStaticE2E` | Acceptance wrapper exit `0`, including report determinism, exit policy, static fixture pairs, and sweep checks. |
+| `TestHeldOutCorpus` | Acceptance wrapper exit `0` after rebasing all 14 pins. The corpus covers 180 files and has zero parse errors. [Corpus re-baseline](../../testdata/corpus/MANIFEST.md#v5--slice-5-re-baseline) |
+| Live Rootless Podman integration | Pending. All three integration-tagged packages compiled. The targeted `TestRootlessIsolation` run exited `1` during Podman preflight because the sandbox mounts `/run/user/1000` read-only. |

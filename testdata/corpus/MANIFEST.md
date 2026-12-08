@@ -94,3 +94,25 @@ Stage 1 highlighted the need for production resource registrations, explicit HTT
 | `unsplash-smart-mcp-server` | 24 | 2 | 0 | 1 | `src/server.ts` registers two TypeScript FastMCP tools over stdio and delegates to the Unsplash client, attribution, and metadata modules. |
 
 Manual triage rechecked both findings against the pinned source. Airtable's HTTP finding remains a true positive. The arXiv transport finding is a suspected false positive because its session manager receives explicit host and origin protections through a local helper. The corpus has zero `proven` false positives. These reviews apply to reported findings; the inventories and documented coverage gaps bound what the audit examined.
+
+## v5 / Slice 5 re-baseline
+
+The offline audit of the same 14 pins with Opengrep 2.0.0 scans 180 files, down from 357 after excluding test directories and test source files. It inventories 78 tools, two resources, and 14 transports. All 14 reports have zero parse errors and zero skipped files. Seven repositories have complete coverage.
+
+| Repository | Files before → v5 | Other observed changes |
+| --- | ---: | --- |
+| `airtable-mcp-server` | 30 → 26 | |
+| `applescript-mcp` | 16 → 15 | The remaining scanned language is TypeScript. |
+| `arxiv-mcp-server` | 84 → 33 | The report lists 19 named tools and records 22 registration gaps and 41 unresolved descriptions. |
+| `duckduckgo-mcp-server` | 4 → 2 | |
+| `google-calendar-mcp` | 124 → 55 | Parse errors fall from three to zero after excluding `src/tests/`. Two computed-registry gaps remain. |
+| `mcp-fetch` | 4 → 1 | |
+| `mcp-server-calculator` | 4 → 3 | |
+| `mcp-server-motherduck` | 31 → 11 | |
+| `mcp-server-qdrant` | 24 → 15 | |
+| `screenshotone-mcp` | 4 → 2 | The remaining scanned language is TypeScript. |
+| `unsplash-smart-mcp-server` | 24 → 9 | Excluding the mock registrations in `src/__tests__/` reduces registration gaps from two to zero. |
+
+arXiv's [`list_tools()` entries](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L85-L108) resolve through [`tools/__init__.py`](arxiv-mcp-server/src/arxiv_mcp_server/tools/__init__.py) to their descriptors. The 19 `dynamic_listing` gaps disappear. All 19 dispatch links remain unresolved because the literal branches sit inside a `try` block in [`call_tool()`](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L126-L180) and the extractor requires direct branches. Three schemas with computed spreads also remain unresolved (`get_paper_latex`, `get_paper_latex_section`, and `read_paper_section`).
+
+The two reviewed transport findings retain their fingerprints and dispositions. The re-baseline adds zero findings and zero `proven` false positives. [Corpus expectations](expectations.json)

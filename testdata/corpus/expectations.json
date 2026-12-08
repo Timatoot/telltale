@@ -4,7 +4,7 @@
       "javascript",
       "typescript"
     ],
-    "files_scanned": 30,
+    "files_scanned": 26,
     "tool_ids": [
       "ts:src/tools/create-comment.ts:create_comment",
       "ts:src/tools/create-field.ts:create_field",
@@ -41,10 +41,9 @@
   },
   "applescript-mcp": {
     "languages": [
-      "javascript",
       "typescript"
     ],
-    "files_scanned": 16,
+    "files_scanned": 15,
     "tool_ids": [],
     "unresolved_registrations": 1,
     "findings": [],
@@ -58,29 +57,29 @@
     "languages": [
       "python"
     ],
-    "files_scanned": 84,
+    "files_scanned": 33,
     "tool_ids": [
-      "py:src/arxiv_mcp_server/server.py:?1",
-      "py:src/arxiv_mcp_server/server.py:?10",
-      "py:src/arxiv_mcp_server/server.py:?11",
-      "py:src/arxiv_mcp_server/server.py:?12",
-      "py:src/arxiv_mcp_server/server.py:?13",
-      "py:src/arxiv_mcp_server/server.py:?14",
-      "py:src/arxiv_mcp_server/server.py:?15",
-      "py:src/arxiv_mcp_server/server.py:?16",
-      "py:src/arxiv_mcp_server/server.py:?17",
-      "py:src/arxiv_mcp_server/server.py:?18",
-      "py:src/arxiv_mcp_server/server.py:?19",
-      "py:src/arxiv_mcp_server/server.py:?2",
-      "py:src/arxiv_mcp_server/server.py:?3",
-      "py:src/arxiv_mcp_server/server.py:?4",
-      "py:src/arxiv_mcp_server/server.py:?5",
-      "py:src/arxiv_mcp_server/server.py:?6",
-      "py:src/arxiv_mcp_server/server.py:?7",
-      "py:src/arxiv_mcp_server/server.py:?8",
-      "py:src/arxiv_mcp_server/server.py:?9"
+      "py:src/arxiv_mcp_server/server.py:check_alerts",
+      "py:src/arxiv_mcp_server/server.py:citation_graph",
+      "py:src/arxiv_mcp_server/server.py:download_paper",
+      "py:src/arxiv_mcp_server/server.py:export_citations",
+      "py:src/arxiv_mcp_server/server.py:get_abstract",
+      "py:src/arxiv_mcp_server/server.py:get_paper_latex",
+      "py:src/arxiv_mcp_server/server.py:get_paper_latex_section",
+      "py:src/arxiv_mcp_server/server.py:get_paper_outline",
+      "py:src/arxiv_mcp_server/server.py:list_paper_latex_sections",
+      "py:src/arxiv_mcp_server/server.py:list_papers",
+      "py:src/arxiv_mcp_server/server.py:list_watches",
+      "py:src/arxiv_mcp_server/server.py:read_paper",
+      "py:src/arxiv_mcp_server/server.py:read_paper_section",
+      "py:src/arxiv_mcp_server/server.py:reindex",
+      "py:src/arxiv_mcp_server/server.py:search_paper_text",
+      "py:src/arxiv_mcp_server/server.py:search_papers",
+      "py:src/arxiv_mcp_server/server.py:semantic_search",
+      "py:src/arxiv_mcp_server/server.py:unwatch_topic",
+      "py:src/arxiv_mcp_server/server.py:watch_topic"
     ],
-    "unresolved_registrations": 19,
+    "unresolved_registrations": 22,
     "findings": [
       {
         "rule_id": "TRANSPORT-DNS-REBINDING",
@@ -89,7 +88,7 @@
         "rationale": "Pinned src/arxiv_mcp_server/server.py:200-228 builds TransportSecuritySettings with DNS rebinding protection enabled and explicit allowed hosts and origins. The Streamable HTTP session manager receives these settings via the helper at line 258."
       }
     ],
-    "unresolved_descriptions": 0,
+    "unresolved_descriptions": 41,
     "resource_ids": [],
     "transport_ids": [
       "transport:py:src/arxiv_mcp_server/server.py:stdio#1",
@@ -100,7 +99,7 @@
     "languages": [
       "python"
     ],
-    "files_scanned": 4,
+    "files_scanned": 2,
     "tool_ids": [
       "py:src/duckduckgo_mcp_server/server.py:fetch_content",
       "py:src/duckduckgo_mcp_server/server.py:search"
@@ -116,7 +115,7 @@
       "javascript",
       "typescript"
     ],
-    "files_scanned": 124,
+    "files_scanned": 55,
     "tool_ids": [
       "ts:src/server.ts:manage-accounts",
       "ts:src/tools/registry.ts:?1"
@@ -131,29 +130,13 @@
       "transport:ts:src/transports/http.ts:streamable_http#1",
       "transport:ts:src/transports/stdio.ts:stdio#1"
     ],
-    "parse_errors": [
-      {
-        "path": "src/tests/unit/auth/serviceAccount.test.ts",
-        "engine": "tree-sitter",
-        "reason": "syntax_error"
-      },
-      {
-        "path": "src/tests/unit/handlers/CreateEventHandler.test.ts",
-        "engine": "tree-sitter",
-        "reason": "syntax_error"
-      },
-      {
-        "path": "src/tests/unit/handlers/CreateEventsHandler.test.ts",
-        "engine": "tree-sitter",
-        "reason": "syntax_error"
-      }
-    ]
+    "parse_errors": []
   },
   "mcp-fetch": {
     "languages": [
       "typescript"
     ],
-    "files_scanned": 4,
+    "files_scanned": 1,
     "tool_ids": [
       "ts:index.ts:imageFetch"
     ],
@@ -223,7 +206,7 @@
     "languages": [
       "python"
     ],
-    "files_scanned": 4,
+    "files_scanned": 3,
     "tool_ids": [
       "py:src/mcp_server_calculator/calculator.py:calculate"
     ],
@@ -239,7 +222,7 @@
     "languages": [
       "python"
     ],
-    "files_scanned": 31,
+    "files_scanned": 11,
     "tool_ids": [
       "py:src/mcp_server_motherduck/server.py:execute_query",
       "py:src/mcp_server_motherduck/server.py:list_columns",
@@ -257,7 +240,7 @@
     "languages": [
       "python"
     ],
-    "files_scanned": 24,
+    "files_scanned": 15,
     "tool_ids": [
       "py:src/mcp_server_qdrant/mcp_server.py:qdrant-find",
       "py:src/mcp_server_qdrant/mcp_server.py:qdrant-store"
@@ -286,10 +269,9 @@
   },
   "screenshotone-mcp": {
     "languages": [
-      "javascript",
       "typescript"
     ],
-    "files_scanned": 4,
+    "files_scanned": 2,
     "tool_ids": [
       "ts:src/index.ts:extract-website-markdown",
       "ts:src/index.ts:get-usage",
@@ -310,12 +292,12 @@
       "javascript",
       "typescript"
     ],
-    "files_scanned": 24,
+    "files_scanned": 9,
     "tool_ids": [
       "ts:src/server.ts:get_attributions",
       "ts:src/server.ts:stock_photo"
     ],
-    "unresolved_registrations": 2,
+    "unresolved_registrations": 0,
     "findings": [],
     "unresolved_descriptions": 0,
     "resource_ids": [],
