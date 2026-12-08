@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 plan](../PLAN_V5.md)).
+> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 plan](../PLAN_V5.md)). *(v6 planned)* Adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 plan](../PLAN_V6.md)).
 
 ---
 
@@ -49,6 +49,10 @@ Top-level object fields:
   * `location` (one-based lines, byte columns, exclusive end; null for runtime findings)
   * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` *(Stage 1)* | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"`; `detail`, `redacted_excerpt`)
   * `mappings`: `cwe` (`[]string`)
+* **`unattributed_leads`** *(v6 planned, optional `array` of `UnattributedLead`, omitted when empty)*:
+  * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from Opengrep's 7 taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
+  * Fields: `rule_id` (`cmd-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-url`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`).
+  * Deterministically sorted by `(rule_id, span.path, span.start_line, span.start_column, normalized_callee, tainted_parameter)`. Strictly non-gating (never enters `findings[]`, never affects `summary` counts or exit code `1`, and excluded from SARIF `2.1.0`).
 * **`summary`**: `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete`, `policy_passed`, `analysis_exit_code` (`0` | `1` | `3`; never `2`).
 
 Empty arrays encode as `[]` and empty maps as `{}`. Static reports omit the three verify-only coverage arrays.
@@ -94,14 +98,16 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 * **Flags:**
   * `--workers <n>` (default `min(runtime.NumCPU(), 4)`, bounded `[1, 32]`)
   * `--per-repo-timeout <duration>` (default `2m`)
-  * `--lang <all|csv>`, `--include-build`, `--interfile`, `--fail-on`, `--no-color`
+  * `--lang <all|csv>`, `--include-build`, `--fail-on`, `--no-color`
+  * `--interfile`: currently boolean (default `false`); *(v6 planned)* backward-compatible tri-state `--interfile=auto|on|off` (default `auto`, with bare `--interfile` / `--interfile=true` mapping to `on`, `--interfile=false` mapping to `off`). `auto` and `on` preflight Opengrep `--enable-interfile` fail-closed at startup (exit `2` if unsupported). In `auto` mode, pass 1 runs fast intrafile and escalates to pass 2 (`--enable-interfile` reusing the pass-1 snapshot within the remaining `--per-repo-timeout` budget) strictly when `cross_file_helper_calls > 0`; if pass 2 times out or errors, the sweep retains the valid pass-1 report and records `interfile_fallback` (`"timeout"` or `"error"`) without failing the repo or forcing exit `2`. (`cmd/telltale` retains explicit boolean `--interfile`.)
   * `--json <path>`: writes deterministic aggregated triage JSON
-  * `--out-dir <dir>`: optionally writes per-repo `ScanReport` JSON files atomically inside `<dir>`
+  * `--out-dir <dir>`: optionally writes per-repo `ScanReport` JSON files atomically inside `<dir>` (emitting the winning pass-2 report on successful escalation, or pass 1 otherwise)
 * **Aggregated Triage Output:**
   * Each repository has a one-based `target_index` in sorted input path order. This distinguishes duplicate basenames while keeping absolute paths out of the published summary.
-  * Ranked summary of repositories ordered by: (1) count/severity of findings, (2) count of high-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on zero-finding repos, (3) coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, fatal/timeout errors).
-  * `unannotated_sinks` records the total retained `exec`, `fs_write`, `fs_delete`, and `network` sink records across tools with all three behavioral hints null and across resources. Null includes unresolved hints. It is zero whenever the repository has any findings. The terminal table displays the same count, and larger counts rank first after severity counts and before coverage. This count supplies triage context and leaves the findings policy gate unchanged.
-  * One failing or timed-out target repo is recorded as a per-repo error entry in the sweep summary without aborting remaining repos. The sweep publishes the summary and exits `2` even if another repo has gating findings. With all repos audited, the exit code is `1` for gating findings and `0` otherwise.
+  * Ranked summary of repositories ordered by: (1) count/severity of findings, (2) *(v6 planned)* count of zero-surface partial-repo `unattributed_leads` (`Leads` column), (3) count of high-risk unannotated `inferred_sinks` (`exec`, `fs_write`, `fs_delete`, `network`) on zero-finding repos, (4) error state & coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, parse errors).
+  * *(v6 planned)* `repoSummary` JSON adds `unattributed_leads` (`int`), `interfile_enabled` (`bool`), and `interfile_fallback` (`string`, `omitempty`); the terminal triage table adds `Leads` and `Interfile` (`yes` | `no` | `fallback:timeout` | `fallback:error`) columns.
+  * `unannotated_sinks` records the total retained `exec`, `fs_write`, `fs_delete`, and `network` sink records across tools with all three behavioral hints null and across resources. Null includes unresolved hints. It is zero whenever the repository has any findings. The terminal table displays the same count, and larger counts rank first after severity counts (and *(v6 planned)* `unattributed_leads`) and before coverage. This count supplies triage context and leaves the findings policy gate unchanged.
+  * One failing or timed-out target repo is recorded as a per-repo error entry in the sweep summary without aborting remaining repos. The sweep publishes the summary and exits `2` even if another repo has gating findings. With all repos audited, the exit code is `1` for gating findings and `0` otherwise. *(v6 planned)* Escalated pass-2 timeouts/errors fall back to pass 1 and do not set `error` or exit `2`; parent-context cancellation (`SIGINT`/`SIGTERM`) still exits `2`.
 
 ---
 
@@ -125,7 +131,7 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
 ## 4. Reporting, Sanitization & Atomic Publication (`internal/report`, `cmd/telltale`)
 
 * Report formats are terminal summary, Canonical JSON (`1.1` → `1.2`), SARIF `2.1.0`, and standalone HTML. SARIF emits messages only in `message.text` and converts UTF-8 byte columns into Unicode code-point columns using the snapshot.
-* The v4 HTML report has badges for severity, policy gating, and the labeled `Static:` and `Dynamic:` statuses. Recognized observed telemetry displays its payload in a code block and its metadata in a description list. Other evidence keeps its plain-text detail. The terminal and HTML reports show engine warnings under analysis limits. The HTML report passes untrusted text to `html/template` as plain strings for auto-escaping and uses embedded CSS with zero JavaScript or external assets.
+* The v4 HTML report has badges for severity, policy gating, and the labeled `Static:` and `Dynamic:` statuses. Recognized observed telemetry displays its payload in a code block and its metadata in a description list. Other evidence keeps its plain-text detail. The terminal and HTML reports show engine warnings under analysis limits. *(v6 planned)* When `unattributed_leads` is non-empty, both terminal and standalone HTML reports display a clearly labeled non-gating `Unattributed Leads` section (escaped and sanitized via the shared `presentation` pass and `html/template`; omitted from SARIF `2.1.0`). The HTML report passes untrusted text to `html/template` as plain strings for auto-escaping and uses embedded CSS with zero JavaScript or external assets.
 * **Sanitization & redaction:**
   * Control, bidi, and zero-width codepoints rendered as visible `<U+XXXX>` escapes across terminal, HTML, and SARIF; raw ANSI from target data never emitted.
   * Reporters scrub high-entropy secrets, canary content tokens and their base64/hex variants, and non-trivial `--target-env` values. Exact secret and labeled credential scrubbing runs before the heuristic token pass. The heuristic pass preserves telltale's exact non-secret fixture path tokens (`/restricted/<32-lowercase-hex>` and `/restricted-mut/<32-lowercase-hex>`), including their use in traversal paths and `payload=` evidence. If a canary or protected environment value survives into rendered bytes, reporting aborts with exit `2` before publication.

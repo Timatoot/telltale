@@ -1,6 +1,6 @@
 # Required Edge-Case Test Matrix
 
-This matrix maps security boundaries and edge cases to their implemented tests through v5.
+This matrix maps security boundaries and edge cases to their implemented tests through v5, plus planned coverage for v6.
 
 Slice 12 checkpoint results are recorded in the [Stage 1 plan](../PLAN_V3_STAGE1.md#slice-12-comprehensive-v3-static-fixture-suite-corpus-uplift-re-baseline--stage-1-hunting-checkpoint-gate). The [Stage 2 plan](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate) records the release-gate results and live Podman status.
 
@@ -112,3 +112,16 @@ The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.
 | `TestStaticE2E` | Acceptance wrapper exit `0`, including report determinism, exit policy, static fixture pairs, and sweep checks. |
 | `TestHeldOutCorpus` | Acceptance wrapper exit `0` after rebasing all 14 pins. The corpus covers 180 files and has zero parse errors. [Corpus re-baseline](../../testdata/corpus/MANIFEST.md#v5--slice-5-re-baseline) |
 | Live Rootless Podman integration | Exit `0` across `./internal/sandbox/...`, `./internal/verify/...`, and `./cmd/telltale/...` with `-tags=integration -race -count=1` on Rootless Podman 5.8.9 (zero leaked containers); `TestStage2OracleCLI` also verifies unredacted `payload=../restricted-mut/<hex>` evidence on Python and Node.js `fs_mut_suite` and `resource_exec_mut_suite`. |
+
+## v6 planned edge-case coverage
+
+Planned test requirements for [PLAN_V6.md](../PLAN_V6.md) (promoted to implemented evidence at the Slice 6 release gate):
+
+| Risk | Required cases *(v6 planned)* | Target slice(s) |
+| :--- | :--- | :--- |
+| **V6-RISK-01** | Zero-surface partial repos (`tools == 0 && resources == 0 && !coverage_complete`) emit sorted, deduplicated `unattributed_leads` across all 7 Opengrep taint rules outside `scripts/`, capped deterministically at 256, omitted from `findings[]`, SARIF, and exit `1`; structural rules, complete non-MCP repos, and repos with ≥ 1 extracted surface emit zero leads; terminal/HTML/JSON sanitize untrusted callee/param text; `telltale-sweep` ranks `Findings > Leads > Unannotated sinks > Coverage`. | Slice 1, Slice 6 |
+| **V6-RISK-02** | Cross-file Zod & JSON-Schema imports (≤ 4 hops), `.shape`, `zodToJsonSchema`, and `McpServer.tool(...)` overload disambiguation resolve cleanly with zero AST retention and cycle/mutation guards; opaque-schema handler AST parameter fallback (`async ({ url, port }: ...) =>`, `args.path`) populates `inventory[].parameters` and unlocks taint/call-chains while retaining `unresolved_input_schema` and `ParametersIncomplete = true`. | Slice 2, Slice 6 |
+| **V6-RISK-03** | Bounded depth-≤-4 server propagation across TS/JS and Python (exported server singletons, cross-file factories, typed/untyped helpers, `{ server }` options objects, constructor injection) + cross-file `const`, object-property, and `enum`/`Enum` names; negative controls reject unrelated `server` receivers, mutated constants, depth > 4, and cross-wiring distinct low-level `Server` instances. | Slice 3, Slice 6 |
+| **V6-RISK-04** | TS/JS & Python `ListTools`/`CallTool` static routers: imported/spread tool arrays, `switch`/`if`/`match` const/enum labels, static `Record`/`Map`/`dict` lookup tables, delegated router functions (depth ≤ 4), and bounded static-array `for..of`/`.forEach`/`for t in TOOLS:` unrolling (≤ 128 items); dynamic/mutated/over-cap loops continue emitting `loop_registration`, and existing v1–v5 fingerprints remain unchanged. | Slice 4, Slice 6 |
+| **V6-RISK-05** | `telltale-sweep` tri-state `--interfile=auto|on|off` (default `auto`, backward-compatible `--interfile`), fail-closed startup interfile preflight in `auto`/`on`, snapshot reuse verified on `HelperCalls > 0` escalation, graceful fallback to Pass-1 report on Pass-2 timeout/error (`interfile_fallback`, non-fatal exit) while parent `SIGINT` still exits `2`. | Slice 5, Slice 6 |
+| **V6-RISK-06** | Byte-identical determinism across runs, full synthetic positive/negative fixtures in `testdata/fixtures/`, 14-repo vendored corpus re-baseline (`TestHeldOutCorpus`), offline `TestSARIFSchema`, and Rootless Podman integration release gate. | Slice 1–6 |

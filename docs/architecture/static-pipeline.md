@@ -2,7 +2,7 @@
 
 This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHITECTURE.md](../ARCHITECTURE.md)): repository ingestion, Tree-sitter extraction, Opengrep sink/taint analysis, Go-side bounded call-chain propagation, and deterministic static rule evaluation.
 
-> The pipeline includes the v3 Stage 1 contracts, the v4 extraction, coverage, warning classification, and sanitizer updates ([v4 release-gate evidence](test-matrix.md#v4-release-gate)), and v5 test/script filtering, indicator deduplication, scalar taint filtering, and Python `list_tools()` variable resolution ([v5 plan](../PLAN_V5.md)).
+> The pipeline includes the v3 Stage 1 contracts, the v4 extraction, coverage, warning classification, and sanitizer updates ([v4 release-gate evidence](test-matrix.md#v4-release-gate)), and v5 test/script filtering, indicator deduplication, scalar taint filtering, and Python `list_tools()` variable resolution ([v5 plan](../PLAN_V5.md)). *(v6 planned)* Cross-file official-SDK indirection, schema fallback, static routers, bounded loop unrolling, and zero-surface partial-repo `unattributed_leads` are specified in [cross-file-discovery.md](cross-file-discovery.md).
 
 ---
 
@@ -56,6 +56,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * *(Stage 1)* **Zod composition:** resolves object spreads (`{ ...baseFields, ...extra }`), `.extend({...})`, and `.merge(otherSchema)` referencing resolved same-file Zod objects (bounded depth 4). Unresolvable/imported spreads still record `unresolved_input_schema`.
   * *(Stage 1)* **Bound & class methods:** resolves `this.server.tool(...)`, `this.handler.bind(this)`, and class-field handler assignments.
   * *(v4)* **Underlying low-level server, bound registration aliases & factories:** resolves `McpServer.server` to a low-level server binding, `<serverExpr>.<method>.bind(...)` registration aliases (e.g., `const setHandler = server.server.setRequestHandler.bind(server.server)`), and same-file factory functions returning `McpServer`/`Server`/`FastMCP`.
+  * *(v6 planned)* **Cross-file indirection, schema fallback, static routers & bounded loops (TS/JS + Python):** resolves imported schemas / `.shape` / `zodToJsonSchema`, falls back to handler AST params while preserving `unresolved_input_schema`, propagates servers across exported singletons, factories, typed/untyped helpers, `{ server }` options objects, and constructors (depth ≤ 4), resolves imported `const`/`Enum` names, supports imported/spread tool arrays, `Record`/`Map`/`dict` handler maps, delegated `CallTool` routers (depth ≤ 4), and unrolls static-array registration loops (≤ 128 items). See [cross-file-discovery.md](cross-file-discovery.md).
 
 ### 2.2 MCP Resource Extraction *(Stage 1)*
 * **Python:** `@server.resource("scheme://{param}")`, `server.add_resource(...)`, low-level `@server.list_resources()` / `@server.read_resource()` (with literal URI/prefix dispatch branches).
@@ -80,6 +81,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * `mcp_sdk_no_tools_extracted` is deduplicated to **one representative entry per repository** (earliest sorted `path`, `line`).
   * `manual_jsonrpc_mcp_dispatch` is deduplicated by `(path, reason)` keeping the earliest line.
 * Either type of gap sets `coverage_complete` to `false`. Empty or non-MCP repositories retain complete coverage when there are no coverage gaps.
+* *(v6 planned)* **Zero-surface partial-repo `unattributed_leads`:** When `tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`, `internal/audit/leads.go` retains non-gating leads from Opengrep's 7 taint rules outside `scripts/` (enriched with CST callees, deduplicated, deterministically capped at 256). See [cross-file-discovery.md §5](cross-file-discovery.md#5-zero-surface-partial-repo-unattributed_leads-pipeline).
 
 ---
 
@@ -114,6 +116,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * All 14 embedded Python and TS/JS taint rules (`fs-read`, `cmd-exec`, `cmd-eval`, `fs-write-taint`, `fs-delete-taint`, `ssrf-url`, `sql-query`) set `taint_interfile: true`. Passing `--interfile` enables these rules across files with `--enable-interfile --interfile-dedup-by=source-sink`. This preserves distinct entry-point and helper-local sources for the same sink.
   * Preflight validates `--enable-interfile` using a dedicated embedded two-file micro-fixture (`selftest_interfile_entry.*` → `selftest_interfile_helper.*`) when `--interfile` is enabled. If the installed Opengrep binary rejects the flag or fails the multi-file self-test, `telltale` exits `2` before analysis.
   * When `--interfile` is enabled, deduplication merges identical `(tool/resource, rule_id, sink_span, tainted_param)` hits produced by both Opengrep interfile and Go call-chain propagation and preserves the Go call chain for shared hits. An engine-only finding carries ordered repository-relative source, through, and sink positions as `call_chain` evidence with source `opengrep`.
+  * *(v6 planned)* In `telltale-sweep` default `--interfile=auto` mode, `audit.Pipeline.ScanSnapshot` reuses the immutable pass-1 `*ingest.Snapshot` when re-running Opengrep with `--enable-interfile` on targets where `cross_file_helper_calls > 0`, eliminating re-ingest TOCTOU and falling back to pass 1 on pass-2 timeout or error.
 * **Preflight self-test (always runs):** `opengrep --version` must satisfy `>= 2.0.0, < 3.0.0`; embedded `.py`, `.ts`, and `.js` micro-fixtures must all appear in `paths.scanned` with expected matches and zero errors/skips.
 * Telltale parses Opengrep's JSON for engine exit `0` and partial-failure exit `3`. Other engine exit codes cause telltale exit `2`. Real diagnostics in `errors[]` and nonempty `skipped_rules` populate `parse_errors`. Snapshot files absent from `paths.scanned` populate `files_skipped` with reason `engine_skipped`.
 * v4 stores **informational engine warnings** in `analysis_limits.engine_warnings` when their level is `warn` and kind is `SemgrepWarning`. The parser reconstructs depth-limit details from a bounded depth and optional known rule ID, and graph-exclusion details from a bounded count and recognized language. Other warnings of this class use a fixed generic detail. The resulting records are deduplicated and contain no raw source, host paths, or snapshot paths. These records have no effect on `coverage_complete` or strict exit status.

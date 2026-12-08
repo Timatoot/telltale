@@ -95,7 +95,7 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
 ## 4. Verifier Oracles
 
 ### 4.1 `POISON-*` Live Inventory Reconciliation (v2)
-* Joins static tools to live `tools/list` by registered name, normalizes indentation/newlines (never normalizing Unicode), flags resolved text drift as `POISON-RUNTIME-DRIFT` (`confirmed`), and runs `EvalPoisonText` over live fields to confirm static findings or emit `origin: runtime` findings.
+* Joins static tools to live `tools/list` by registered name, normalizes indentation/newlines (never normalizing Unicode), flags resolved text drift as `POISON-RUNTIME-DRIFT` (`confirmed`), and runs `EvalPoisonText` over live fields to confirm static findings or emit `origin: runtime` findings. *(v6 planned)* Tools populated via TS/JS handler AST parameter fallback retain `ParametersIncomplete = true` and `unresolved_input_schema`, so parameter-name drift remains suppressed when a handler destructures only a subset of declared parameters.
 
 ### 4.2 `CONTRACT-*` Workspace Mutation Oracle (v2)
 * Handshake → snapshot S0 → 500 ms wait → snapshot S1 (S0 ≠ S1 → `inconclusive`/`noisy_workspace`) → one `tools/call` → 1 s settle → snapshot S2 → diff S1→S2 (ignoring atime/ctime/mtime-only changes; walk caps 10,000 entries / depth 32; 250 ms watchdog kills container at >256 MiB or >10,000 entries → `resource_limit`).
