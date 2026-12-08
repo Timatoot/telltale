@@ -517,5 +517,13 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex) bool {
 		}
 		m.propagate(ctx, index, body, s, params, position)
 	}
+	if m.remaining >= 0 && len(m.enrichedSinks) > 0 {
+		m.result.EnrichedCallees = make(map[facts.SinkKey]string, len(m.enrichedSinks))
+		for k, v := range m.enrichedSinks {
+			if v.callee != "" {
+				m.result.EnrichedCallees[facts.SinkKey{RuleID: k.ruleID, Span: k.span}] = v.callee
+			}
+		}
+	}
 	return m.remaining >= 0
 }

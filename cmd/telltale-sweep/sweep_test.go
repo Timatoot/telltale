@@ -565,3 +565,83 @@ def sample():
 		}
 	}
 }
+
+type leadsAnalyzer struct{ fakeAnalyzer }
+
+func (a *leadsAnalyzer) Analyze(ctx context.Context, s *ingest.Snapshot) (opengrep.Result, error) {
+	result, err := a.fakeAnalyzer.Analyze(ctx, s)
+	if err != nil {
+		return result, err
+	}
+	for _, file := range s.Files {
+		switch file {
+		case "exec.py":
+			result.Matches = append(result.Matches, opengrep.SinkMatch{RuleID: "exec", Span: model.Location{
+				Path: file, StartLine: 6, EndLine: 6, StartColumn: 5, EndColumn: 35,
+			}})
+		case "partial.ts":
+			result.Matches = append(result.Matches,
+				opengrep.SinkMatch{RuleID: "cmd-exec", Span: model.Location{
+					Path: file, StartLine: 4, EndLine: 4, StartColumn: 12, EndColumn: 15,
+				}, TaintedParameter: "cmd"},
+				opengrep.SinkMatch{RuleID: "ssrf-url", Span: model.Location{
+					Path: file, StartLine: 5, EndLine: 5, StartColumn: 9, EndColumn: 12,
+				}, TaintedParameter: "url"},
+			)
+		case "one_lead.ts":
+			result.Matches = append(result.Matches, opengrep.SinkMatch{RuleID: "fs-read", Span: model.Location{
+				Path: file, StartLine: 4, EndLine: 4, StartColumn: 19, EndColumn: 23,
+			}, TaintedParameter: "path"})
+		}
+	}
+	return result, nil
+}
+
+func TestSweepUnattributedLeadsRanking(t *testing.T) {
+	root := t.TempDir()
+	// 1. Repo with a low-severity finding (ranks #1, ahead of all lead-only repos).
+	writeFile(t, filepath.Join(root, "d-finding", "server.py"), strings.Replace(hello, "Say hello.", "Say\u202ehello.", 1))
+	// 2. Partial repo with 2 unattributed leads (ranks #2).
+	writeFile(t, filepath.Join(root, "z-two-leads", "partial.ts"), "import 'mcp-framework';\nimport { execSync } from 'node:child_process';\nfunction run(cmd: string, url: string) {\n  execSync(cmd);\n  fetch(url);\n}\n")
+	// 3. Partial repo with 1 unattributed lead (ranks #3).
+	writeFile(t, filepath.Join(root, "a-one-lead", "one_lead.ts"), "import 'mcp-framework';\nimport * as fs from 'node:fs';\nfunction read(path: string) {\n  fs.readFileSync(path);\n}\n")
+	// 4. Repo with unannotated structural sinks and 0 leads (ranks #4).
+	writeFile(t, filepath.Join(root, "b-unannotated", "exec.py"), "from mcp.server.fastmcp import FastMCP\nimport subprocess\napp=FastMCP()\n@app.tool()\ndef execute():\n    subprocess.run(['echo', 'hi'])\n")
+	// 5. Clean complete repo (ranks #5).
+	writeFile(t, filepath.Join(root, "c-clean", "server.py"), hello)
+
+	var baselineJSON, baselineTable []byte
+	for _, workers := range []string{"1", "4"} {
+		out := t.TempDir()
+		dest := filepath.Join(out, "summary.json")
+		var stdout, stderr bytes.Buffer
+		a := &leadsAnalyzer{}
+		// Use --fail-on=critical so the High finding on d-finding does not exit 1,
+		// confirming leads alone leave sweep exit code at 0 too.
+		code := run(t.Context(), []string{root, "--workers", workers, "--fail-on", "critical", "--json", dest}, &stdout, &stderr, a)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, &stderr)
+		}
+		rows := readRows(t, dest)
+		wantOrder := []string{"d-finding", "z-two-leads", "a-one-lead", "b-unannotated", "c-clean"}
+		wantLeads := []int{0, 2, 1, 0, 0}
+		if len(rows) != len(wantOrder) {
+			t.Fatalf("rows: %+v", rows)
+		}
+		for i, row := range rows {
+			if row.Repository != wantOrder[i] || row.UnattributedLeads != wantLeads[i] {
+				t.Fatalf("row[%d] = %+v, want repo=%s leads=%d", i, row, wantOrder[i], wantLeads[i])
+			}
+		}
+		if !strings.Contains(stdout.String(), "Leads") {
+			t.Fatalf("table missing Leads column:\n%s", &stdout)
+		}
+		raw := readFile(t, dest)
+		if workers == "1" {
+			baselineJSON = raw
+			baselineTable = stdout.Bytes()
+		} else if !bytes.Equal(raw, baselineJSON) || !bytes.Equal(stdout.Bytes(), baselineTable) {
+			t.Fatal("ranking depends on worker count")
+		}
+	}
+}

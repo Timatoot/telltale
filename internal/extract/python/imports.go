@@ -372,6 +372,14 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	if f.sinkSpanGap {
 		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: f.path, Engine: "opengrep", Reason: "unresolved_sink_span"})
 	}
+	if len(f.enrichedSinks) > 0 {
+		result.EnrichedCallees = make(map[facts.SinkKey]string, len(f.enrichedSinks))
+		for k, v := range f.enrichedSinks {
+			if v.callee != "" {
+				result.EnrichedCallees[facts.SinkKey{RuleID: k.ruleID, Span: k.span}] = v.callee
+			}
+		}
+	}
 	return result, true
 }
 

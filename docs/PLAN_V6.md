@@ -91,7 +91,7 @@ flowchart TD
   - `[MODIFY]` `cmd/telltale-sweep/report.go`
   - `[MODIFY]` `cmd/telltale-sweep/sweep_test.go`
 - **Tasks:**
-  1. [ ] **Define additive `UnattributedLead` contract in `internal/model/report.go`:**
+  1. [x] **Define additive `UnattributedLead` contract in `internal/model/report.go`:**
      - Add `UnattributedLeads []UnattributedLead` with tag `` `json:"unattributed_leads,omitempty"` `` to `ScanReport` (preserving Schema `1.2` and byte-identical JSON when empty).
      - Define `UnattributedLead`:
        - `RuleID string` (`json:"rule_id"` — canonical Opengrep taint rule ID: `cmd-exec`, `cmd-eval`, `sql-query`, `fs-write-taint`, `fs-delete-taint`, `fs-read`, `ssrf-url`)
@@ -101,20 +101,20 @@ flowchart TD
        - `TaintedParameter string` (`json:"tainted_parameter,omitempty"`)
      - Update `ScanReport.Sort()` to sort `UnattributedLeads` deterministically by `(RuleID, Span.Path, Span.StartLine, Span.StartColumn, NormalizedCallee, TaintedParameter)`.
      - Confirm `ApplyPolicy` / `Summary` / `SARIF` remain completely untouched by `UnattributedLeads`.
-  2. [ ] **Export per-file CST callee enrichment from language extractors (`facts`, `typescript`, `python`):**
+  2. [x] **Export per-file CST callee enrichment from language extractors (`facts`, `typescript`, `python`):**
      - Add `EnrichedCallees map[facts.SinkKey]string` (keyed by `{RuleID, Span}`) to `facts.Result` and merge it in `Result.Merge`.
      - Populate `EnrichedCallees` from the already-computed `enrichedSinks` maps in `typescript` and `python` extractors (zero extra CST parse pass).
-  3. [ ] **Collect bounded unattributed leads on zero-surface partial repos (`internal/audit/leads.go`, `static.go`):**
+  3. [x] **Collect bounded unattributed leads on zero-surface partial repos (`internal/audit/leads.go`, `static.go`):**
      - After `promoteZeroSurfaceCoverage(&result)` and coverage calculation (`!coverageComplete`), check trigger condition: `len(result.Tools) == 0 && len(result.Resources) == 0 && !coverageComplete`.
      - Iterate `sinks.Matches` keeping only the 7 taint rules (`m.IsTaintRule()`), skipping `isScriptsPath(m.Span.Path)`.
      - Enrich `NormalizedCallee` from `result.EnrichedCallees[SinkKey{m.RuleID, m.Span}]` (falling back to `m.RuleID` if the file had a Tree-sitter parse error).
      - Deduplicate by `(RuleID, Span, TaintedParameter)` and cap deterministically at **256** leads (sorted first by rule priority `cmd-exec` > `cmd-eval` > `sql-query` > `fs-write-taint` > `fs-delete-taint` > `fs-read` > `ssrf-url`, then path/line/col, before truncating so capping is order-independent).
-  4. [ ] **Sanitize and render `unattributed_leads` in JSON, Terminal, HTML, and `telltale-sweep`:**
+  4. [x] **Sanitize and render `unattributed_leads` in JSON, Terminal, HTML, and `telltale-sweep`:**
      - `internal/report/json.go`: sanitize `RuleID`, `Category`, `Span`, `NormalizedCallee`, `TaintedParameter` in `presentation.report` (preserving `nil` when empty so `omitempty` stays clean).
      - `internal/report/terminal.go`: when `len(r.UnattributedLeads) > 0`, print an `Unattributed leads (partial coverage, non-gating):` section listing `[rule_id] path:line:col callee (param=...)` and include `Leads: N` in the summary line when non-zero.
      - `internal/report/templates/report.html.tmpl`: add a clearly labeled non-gating `Unattributed Leads` section rendered strictly via `html/template` auto-escaping (no `template.HTML`).
      - `cmd/telltale-sweep/report.go`: add `UnattributedLeads int` (`json:"unattributed_leads"`) to `repoSummary`, add a `Leads` column to the terminal table, and rank `compareRepos` by: `BySeverity` (Critical → Info) > `UnattributedLeads` (desc) > `UnannotatedSinks` (desc) > `Error` > coverage tie-breakers.
-  5. [ ] **[V6-RISK-01 Test]** Add unit tests covering:
+  5. [x] **[V6-RISK-01 Test]** Add unit tests covering:
      - Zero-surface partial repo (`unsupported_mcp_framework` / `manual_jsonrpc_mcp_dispatch` / `mcp_sdk_no_tools_extracted` / `parse_errors`) with each of the 7 taint rules emits sorted, deduplicated `unattributed_leads`, leaves `findings == []`, `gating_count == 0`, exit code `0` (or `3` under `--strict`), and SARIF `results == []`.
      - Structural non-taint matches (`exec`, `fs-write`, `fs-delete`, `network`) and `scripts/` paths are excluded from `unattributed_leads`.
      - Complete non-MCP repo (`coverage_complete: true`, `tools: 0`) emits zero `unattributed_leads` and omits the field from JSON.

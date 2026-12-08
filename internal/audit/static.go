@@ -104,6 +104,12 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 			},
 		},
 	}
+	coverageComplete := len(scan.Coverage.FilesSkipped) == 0 &&
+		len(scan.Coverage.ParseErrors) == 0 &&
+		len(scan.Coverage.UnresolvedRegistrations) == 0
+	if len(result.Tools) == 0 && len(result.Resources) == 0 && !coverageComplete {
+		scan.UnattributedLeads = collectUnattributedLeads(sinks.Matches, result.EnrichedCallees)
+	}
 	if !cfg.Verify {
 		scan.ApplyPolicy(Policy(cfg))
 	}

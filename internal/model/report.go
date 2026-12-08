@@ -124,15 +124,16 @@ const (
 )
 
 type ScanReport struct {
-	SchemaVersion string          `json:"schema_version"`
-	Tool          Tool            `json:"tool"`
-	Target        Target          `json:"target"`
-	Coverage      Coverage        `json:"coverage"`
-	Inventory     []ToolFact      `json:"inventory"`
-	Resources     []ResourceFact  `json:"resources"`
-	Transports    []TransportFact `json:"transports"`
-	Findings      []Finding       `json:"findings"`
-	Summary       Summary         `json:"summary"`
+	SchemaVersion     string             `json:"schema_version"`
+	Tool              Tool               `json:"tool"`
+	Target            Target             `json:"target"`
+	Coverage          Coverage           `json:"coverage"`
+	Inventory         []ToolFact         `json:"inventory"`
+	Resources         []ResourceFact     `json:"resources"`
+	Transports        []TransportFact    `json:"transports"`
+	Findings          []Finding          `json:"findings"`
+	UnattributedLeads []UnattributedLead `json:"unattributed_leads,omitempty"`
+	Summary           Summary            `json:"summary"`
 }
 
 type Tool struct {
@@ -281,6 +282,14 @@ type Sink struct {
 	NormalizedCallee string   `json:"normalized_callee"`
 }
 
+type UnattributedLead struct {
+	RuleID           string   `json:"rule_id"`
+	Category         string   `json:"category"`
+	Span             Location `json:"span"`
+	NormalizedCallee string   `json:"normalized_callee"`
+	TaintedParameter string   `json:"tainted_parameter,omitempty"`
+}
+
 type Finding struct {
 	ID            string         `json:"id"`
 	Fingerprint   string         `json:"fingerprint"`
@@ -368,6 +377,24 @@ func (r *ScanReport) Sort() {
 	}
 	order(r.Findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Fingerprint, b.Fingerprint))
+	})
+	SortUnattributedLeads(r.UnattributedLeads)
+}
+
+// SortUnattributedLeads orders an owned slice of unattributed leads deterministically.
+func SortUnattributedLeads(items []UnattributedLead) {
+	slices.SortFunc(items, func(a, b UnattributedLead) int {
+		return cmp.Or(
+			cmp.Compare(a.RuleID, b.RuleID),
+			cmp.Compare(a.Span.Path, b.Span.Path),
+			cmp.Compare(a.Span.StartLine, b.Span.StartLine),
+			cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
+			cmp.Compare(a.NormalizedCallee, b.NormalizedCallee),
+			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
+			cmp.Compare(a.Span.EndLine, b.Span.EndLine),
+			cmp.Compare(a.Span.EndColumn, b.Span.EndColumn),
+			cmp.Compare(a.Category, b.Category),
+		)
 	})
 }
 

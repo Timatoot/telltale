@@ -20,20 +20,21 @@ import (
 )
 
 type repoSummary struct {
-	Repository       string                 `json:"repository"`
-	BySeverity       map[model.Severity]int `json:"counts_by_severity"`
-	ByFamily         map[model.Family]int   `json:"counts_by_family"`
-	Tools            int                    `json:"tools_discovered"`
-	Resources        int                    `json:"resources_discovered"`
-	Unresolved       int                    `json:"unresolved_registrations"`
-	HelperCalls      int                    `json:"cross_file_helper_calls"`
-	ParseErrors      int                    `json:"parse_errors"`
-	CoverageComplete bool                   `json:"coverage_complete"`
-	UnannotatedSinks int                    `json:"unannotated_sinks"`
-	Gating           int                    `json:"gating_count"`
-	Error            string                 `json:"error,omitempty"`
-	ReportFile       string                 `json:"report_file,omitempty"`
-	TargetIndex      int                    `json:"target_index"` // One-based sorted path order disambiguates equal basenames.
+	Repository        string                 `json:"repository"`
+	BySeverity        map[model.Severity]int `json:"counts_by_severity"`
+	ByFamily          map[model.Family]int   `json:"counts_by_family"`
+	Tools             int                    `json:"tools_discovered"`
+	Resources         int                    `json:"resources_discovered"`
+	Unresolved        int                    `json:"unresolved_registrations"`
+	HelperCalls       int                    `json:"cross_file_helper_calls"`
+	ParseErrors       int                    `json:"parse_errors"`
+	CoverageComplete  bool                   `json:"coverage_complete"`
+	UnattributedLeads int                    `json:"unattributed_leads"`
+	UnannotatedSinks  int                    `json:"unannotated_sinks"`
+	Gating            int                    `json:"gating_count"`
+	Error             string                 `json:"error,omitempty"`
+	ReportFile        string                 `json:"report_file,omitempty"`
+	TargetIndex       int                    `json:"target_index"` // One-based sorted path order disambiguates equal basenames.
 }
 
 func newSummary(name string, index int) repoSummary {
@@ -60,6 +61,7 @@ func (r *repoSummary) summarize(scan *model.ScanReport) {
 	}
 	r.Gating = scan.Summary.GatingCount
 	r.CoverageComplete = scan.Summary.CoverageComplete
+	r.UnattributedLeads = len(scan.UnattributedLeads)
 	c := scan.Coverage
 	r.Tools, r.Resources = c.ToolsDiscovered, c.ResourcesDiscovered
 	r.Unresolved = len(c.UnresolvedRegistrations)
@@ -95,6 +97,9 @@ func compareRepos(a, b repoSummary) int {
 			return n
 		}
 	}
+	if n := cmp.Compare(b.UnattributedLeads, a.UnattributedLeads); n != 0 {
+		return n
+	}
 	if n := cmp.Compare(b.UnannotatedSinks, a.UnannotatedSinks); n != 0 {
 		return n
 	}
@@ -126,7 +131,7 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 	}
 	var table bytes.Buffer
 	w := tabwriter.NewWriter(&table, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "Target\tRepository\tCritical\tHigh\tMedium\tLow\tInfo\tUnannotated sinks\tTools\tResources\tUnresolved\tHelper calls\tParse errors\tStatus")
+	_, _ = fmt.Fprintln(w, "Target\tRepository\tCritical\tHigh\tMedium\tLow\tInfo\tLeads\tUnannotated sinks\tTools\tResources\tUnresolved\tHelper calls\tParse errors\tStatus")
 	code := 0
 	for _, r := range rows {
 		status := "complete"
@@ -140,10 +145,10 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 		if r.Gating > 0 && code == 0 {
 			code = 1
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
 			r.TargetIndex, r.Repository, r.BySeverity[model.Critical], r.BySeverity[model.High],
 			r.BySeverity[model.Medium], r.BySeverity[model.Low], r.BySeverity[model.Info],
-			r.UnannotatedSinks, r.Tools, r.Resources, r.Unresolved, r.HelperCalls, r.ParseErrors, status)
+			r.UnattributedLeads, r.UnannotatedSinks, r.Tools, r.Resources, r.Unresolved, r.HelperCalls, r.ParseErrors, status)
 		if r.ReportFile != "" {
 			files = append(files, report.Artifact{Name: "repository", Path: filepath.Join(cfg.outDir, r.ReportFile), SourcePath: filepath.Join(spool, r.ReportFile)})
 		}

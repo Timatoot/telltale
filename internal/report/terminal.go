@@ -78,8 +78,12 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 		languages = "none"
 	}
 	fmt.Fprintln(&out, "Languages:", languages)
-	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Resources discovered: %d  Transports discovered: %d  Gating findings: %d  Coverage complete: %t\n",
+	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Resources discovered: %d  Transports discovered: %d  Gating findings: %d  Coverage complete: %t",
 		r.Coverage.FilesScanned, r.Coverage.ToolsDiscovered, r.Coverage.ResourcesDiscovered, r.Coverage.TransportsDiscovered, r.Summary.GatingCount, r.Summary.CoverageComplete)
+	if len(r.UnattributedLeads) > 0 {
+		fmt.Fprintf(&out, "  Leads: %d", len(r.UnattributedLeads))
+	}
+	fmt.Fprintln(&out)
 	for _, f := range r.Findings {
 		fmt.Fprintf(&out, "\n[%s] %s  %s\n  %s", f.Severity, f.ID, f.Title, f.Surface())
 		if loc := f.Location; loc != nil {
@@ -97,6 +101,16 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 				continue
 			}
 			fmt.Fprintf(&out, "  %s: %s %s\n", e.Source, e.Detail, e.RedactedExcerpt)
+		}
+	}
+	if len(r.UnattributedLeads) > 0 {
+		fmt.Fprintln(&out, "\nUnattributed leads (partial coverage, non-gating):")
+		for _, l := range r.UnattributedLeads {
+			fmt.Fprintf(&out, "  [%s] %s:%d:%d %s", l.RuleID, l.Span.Path, l.Span.StartLine, l.Span.StartColumn, l.NormalizedCallee)
+			if l.TaintedParameter != "" {
+				fmt.Fprintf(&out, " (param=%s)", l.TaintedParameter)
+			}
+			fmt.Fprintln(&out)
 		}
 	}
 	for _, warning := range coverageWarnings(r.Coverage) {

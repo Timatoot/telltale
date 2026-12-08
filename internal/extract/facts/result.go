@@ -2,6 +2,8 @@
 package facts
 
 import (
+	"maps"
+
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
@@ -18,6 +20,12 @@ type MCPIndicator struct {
 	Key          string // normalized external package name for unsupported frameworks
 }
 
+// SinkKey uniquely identifies an Opengrep match for CST callee enrichment lookup.
+type SinkKey struct {
+	RuleID string
+	Span   model.Location
+}
+
 type Result struct {
 	Matches                 []opengrep.SinkMatch
 	Transports              []model.TransportFact
@@ -28,6 +36,7 @@ type Result struct {
 	UnresolvedRegistrations []model.UnresolvedRegistration
 	MCPIndicators           []MCPIndicator
 	CrossFileHelperCalls    []model.HelperCall
+	EnrichedCallees         map[SinkKey]string
 }
 
 // Merge appends one complete language or file in dispatch order.
@@ -41,4 +50,10 @@ func (r *Result) Merge(part Result) {
 	r.UnresolvedRegistrations = append(r.UnresolvedRegistrations, part.UnresolvedRegistrations...)
 	r.MCPIndicators = append(r.MCPIndicators, part.MCPIndicators...)
 	r.CrossFileHelperCalls = append(r.CrossFileHelperCalls, part.CrossFileHelperCalls...)
+	if len(part.EnrichedCallees) > 0 {
+		if r.EnrichedCallees == nil {
+			r.EnrichedCallees = make(map[SinkKey]string, len(part.EnrichedCallees))
+		}
+		maps.Copy(r.EnrichedCallees, part.EnrichedCallees)
+	}
 }

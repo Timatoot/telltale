@@ -524,3 +524,150 @@ func TestReporterFormattingDynamicReasonAndCanaryGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestUnattributedLeadsReportingAndSanitization(t *testing.T) {
+	t.Run("empty leads stay omitted and byte-identical", func(t *testing.T) {
+		base := emptyReport()
+		baseJSON, err := RenderJSON(&base, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		withEmpty := emptyReport()
+		withEmpty.UnattributedLeads = []model.UnattributedLead{}
+		emptyJSON, err := RenderJSON(&withEmpty, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(baseJSON, emptyJSON) || bytes.Contains(emptyJSON, []byte("unattributed_leads")) {
+			t.Fatalf("empty unattributed_leads changed JSON: %s", emptyJSON)
+		}
+		term, err := RenderTerminal(&withEmpty, "", true)
+		if err != nil || strings.Contains(string(term), "Leads:") || strings.Contains(string(term), "Unattributed leads") {
+			t.Fatalf("empty leads appeared in terminal: %q, err=%v", term, err)
+		}
+		htmlOut, err := RenderHTML(&withEmpty, "")
+		if err != nil || strings.Contains(string(htmlOut), "Unattributed Leads") || strings.Contains(string(htmlOut), "Unattributed leads") {
+			t.Fatalf("empty leads appeared in HTML: %q, err=%v", htmlOut, err)
+		}
+		sarifOut, err := RenderSARIF(&withEmpty, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var log sarifLog
+		if err := json.Unmarshal(sarifOut, &log); err != nil {
+			t.Fatal(err)
+		}
+		if len(log.Runs[0].Results) != 0 || len(log.Runs[0].Tool.Driver.Rules) != 0 {
+			t.Fatalf("unexpected SARIF results: %s", sarifOut)
+		}
+	})
+
+	t.Run("non-empty leads sanitize across JSON, terminal, HTML, and are excluded from SARIF", func(t *testing.T) {
+		r := emptyReport()
+		r.Coverage.UnresolvedRegistrations = []model.UnresolvedRegistration{{Path: "src/run.py", Line: 10, Reason: "mcp_sdk_no_tools_extracted"}}
+		r.ApplyPolicy(model.Policy{})
+		hostile := "<script>alert(1)</script> <img onerror=alert(1)> \u202e\x1b[31m " + testCanary + " Bearer fictitious api_key=fixture-secret"
+		r.UnattributedLeads = []model.UnattributedLead{
+			{
+				RuleID:           "ssrf-url",
+				Category:         "ssrf_url",
+				Span:             model.Location{Path: "src/net.ts", StartLine: 12, StartColumn: 5, EndLine: 12, EndColumn: 10},
+				NormalizedCallee: "fetch",
+			},
+			{
+				RuleID:           "cmd-exec",
+				Category:         "cmd_exec",
+				Span:             model.Location{Path: "src/run.py", StartLine: 10, StartColumn: 20, EndLine: 10, EndColumn: 24},
+				NormalizedCallee: "subprocess.run " + hostile,
+				TaintedParameter: hostile,
+			},
+		}
+		before, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsonOut, err := RenderJSON(&r, testCanary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		termOut, err := RenderTerminal(&r, testCanary, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		htmlOut, err := RenderHTML(&r, testCanary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sarifOut, err := RenderSARIF(&r, testCanary, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		after, err := json.Marshal(r)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatal("renderer mutated input report")
+		}
+		for _, data := range [][]byte{jsonOut, termOut, htmlOut, sarifOut} {
+			if bytes.Contains(data, []byte(testCanary)) || bytes.Contains(data, []byte("fictitious")) || bytes.Contains(data, []byte("fixture-secret")) {
+				t.Fatalf("lead output leaked protected secret: %s", data)
+			}
+		}
+
+		var got model.ScanReport
+		if err := json.Unmarshal(jsonOut, &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.UnattributedLeads) != 2 || got.UnattributedLeads[0].RuleID != "cmd-exec" || got.UnattributedLeads[1].RuleID != "ssrf-url" {
+			t.Fatalf("unexpected sorted JSON leads: %+v", got.UnattributedLeads)
+		}
+		if strings.Contains(got.UnattributedLeads[0].TaintedParameter, "\u202e") ||
+			!strings.Contains(got.UnattributedLeads[0].TaintedParameter, "<U+202E><U+001B>[31m") {
+			t.Fatalf("JSON lead was not escaped: %+v", got.UnattributedLeads[0])
+		}
+		if bytes.Contains(jsonOut, []byte(`"tainted_parameter": ""`)) {
+			t.Fatalf("empty tainted_parameter was not omitted: %s", jsonOut)
+		}
+
+		termStr := string(termOut)
+		for _, want := range []string{
+			"Leads: 2",
+			"Unattributed leads (partial coverage, non-gating):",
+			"[cmd-exec] src/run.py:10:20 subprocess.run",
+			"(param=",
+			"[ssrf-url] src/net.ts:12:5 fetch\n",
+		} {
+			if !strings.Contains(termStr, want) {
+				t.Errorf("terminal output missing %q:\n%s", want, termStr)
+			}
+		}
+		if strings.ContainsAny(termStr, "\u202e\x1b") {
+			t.Fatalf("terminal output contained raw control/bidi runes: %q", termStr)
+		}
+
+		htmlStr := string(htmlOut)
+		for _, forbidden := range []string{"<script", "<img", "href=", "src=", "\u202e", "\x1b"} {
+			if strings.Contains(strings.ToLower(htmlStr), forbidden) {
+				t.Fatalf("HTML contained unsafe markup/control %q", forbidden)
+			}
+		}
+		for _, want := range []string{
+			"<span>Unattributed leads: 2</span>",
+			"<h2>Unattributed Leads (2)</h2>",
+			"non-gating",
+			"&lt;script&gt;alert(1)&lt;/script&gt;",
+			"&lt;img onerror=alert(1)&gt;",
+		} {
+			if !strings.Contains(htmlStr, want) {
+				t.Errorf("HTML missing %q", want)
+			}
+		}
+
+		var log sarifLog
+		if err := json.Unmarshal(sarifOut, &log); err != nil {
+			t.Fatal(err)
+		}
+		if len(log.Runs[0].Results) != 0 || len(log.Runs[0].Tool.Driver.Rules) != 0 {
+			t.Fatalf("unattributed leads leaked into SARIF results: %s", sarifOut)
+		}
+	})
+}

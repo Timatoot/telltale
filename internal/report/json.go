@@ -80,6 +80,11 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	r.Resources = project(r.Resources, p.resource)
 	r.Transports = project(r.Transports, p.transport)
 	r.Findings = project(r.Findings, p.finding)
+	if len(r.UnattributedLeads) > 0 {
+		r.UnattributedLeads = project(r.UnattributedLeads, p.lead)
+	} else {
+		r.UnattributedLeads = nil
+	}
 	if p.err != nil {
 		return nil, p.err
 	}
@@ -316,4 +321,13 @@ func (p *presentation) finding(f model.Finding) model.Finding {
 	})
 	f.Mappings.CWE = project(f.Mappings.CWE, p.ident)
 	return f
+}
+
+func (p *presentation) lead(l model.UnattributedLead) model.UnattributedLead {
+	l.RuleID = p.ident(l.RuleID)
+	l.Category = p.ident(l.Category)
+	l.Span.Path = p.path(l.Span.Path)
+	l.NormalizedCallee = p.text(l.NormalizedCallee)
+	l.TaintedParameter = p.text(l.TaintedParameter)
+	return l
 }

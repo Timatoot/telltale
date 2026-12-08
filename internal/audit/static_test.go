@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/config"
@@ -16,14 +17,18 @@ import (
 )
 
 type stubAnalyzer struct {
-	starts int
-	fail   bool
+	starts  int
+	fail    bool
+	analyze func(*ingest.Snapshot) opengrep.Result
 }
 
 func (s *stubAnalyzer) Preflight(context.Context) (string, error) { s.starts++; return "2.0.0", nil }
-func (s *stubAnalyzer) Analyze(_ context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+func (s *stubAnalyzer) Analyze(_ context.Context, snap *ingest.Snapshot) (opengrep.Result, error) {
 	if s.fail {
 		return opengrep.Result{}, errors.New("synthetic analysis failure")
+	}
+	if s.analyze != nil {
+		return s.analyze(snap), nil
 	}
 	return opengrep.Result{}, nil
 }
@@ -247,4 +252,258 @@ func TestZeroSurfaceIndicatorDeduplication(t *testing.T) {
 	if r.Coverage.FilesScanned != 11 || !slices.Equal(r.Coverage.UnresolvedRegistrations, want) || r.Summary.AnalysisExitCode != 3 {
 		t.Fatalf("coverage: %+v; summary: %+v", r.Coverage, r.Summary)
 	}
+}
+
+func TestUnattributedLeadsPartialRepos(t *testing.T) {
+	taintRules := []string{"cmd-exec", "cmd-eval", "sql-query", "fs-write-taint", "fs-delete-taint", "fs-read", "ssrf-url"}
+	structuralRules := []string{"exec", "fs-write", "fs-delete", "fs-overwrite", "network"}
+
+	pySource := "import subprocess\ndef run(arg):\n    subprocess.check_output(arg)\n"
+	tsSource := "import { execSync } from 'node:child_process';\nfunction run(arg: string) {\n  execSync(arg);\n}\n"
+
+	makeMatches := func(path string, startCol, endCol int) []opengrep.SinkMatch {
+		var matches []opengrep.SinkMatch
+		for _, rule := range taintRules {
+			matches = append(matches, opengrep.SinkMatch{
+				RuleID:           rule,
+				Span:             model.Location{Path: path, StartLine: 3, StartColumn: startCol, EndLine: 3, EndColumn: endCol},
+				TaintedParameter: "arg",
+			})
+		}
+		// Duplicate match on cmd-exec must deduplicate.
+		matches = append(matches, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             model.Location{Path: path, StartLine: 3, StartColumn: startCol, EndLine: 3, EndColumn: endCol},
+			TaintedParameter: "arg",
+		})
+		// Structural non-taint rules must be excluded.
+		for _, rule := range structuralRules {
+			matches = append(matches, opengrep.SinkMatch{
+				RuleID: rule,
+				Span:   model.Location{Path: path, StartLine: 3, StartColumn: 1, EndLine: 3, EndColumn: 10},
+			})
+		}
+		// Matches under scripts/ must be excluded.
+		matches = append(matches, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             model.Location{Path: "scripts/helper.py", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 10},
+			TaintedParameter: "arg",
+		})
+		matches = append(matches, opengrep.SinkMatch{
+			RuleID:           "ssrf-url",
+			Span:             model.Location{Path: "pkg/scripts/helper.ts", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 10},
+			TaintedParameter: "arg",
+		})
+		return matches
+	}
+
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		targetPath string
+		startCol   int
+		endCol     int
+		wantCallee string
+	}{
+		{
+			name: "unsupported_mcp_framework python",
+			files: map[string]string{
+				"app.py":            pySource + "import custom_mcp_wrapper\n",
+				"scripts/helper.py": "x = 1\n",
+			},
+			targetPath: "app.py",
+			startCol:   29,
+			endCol:     32,
+			wantCallee: "subprocess.check_output",
+		},
+		{
+			name: "manual_jsonrpc_mcp_dispatch typescript",
+			files: map[string]string{
+				"app.ts":                tsSource + "const methods = ['tools/list', 'tools/call'];\n",
+				"pkg/scripts/helper.ts": "const x = 1;\n",
+			},
+			targetPath: "app.ts",
+			startCol:   12,
+			endCol:     15,
+			wantCallee: "node:child_process.execSync",
+		},
+		{
+			name: "mcp_sdk_no_tools_extracted python",
+			files: map[string]string{
+				"app.py": pySource + "import mcp.types\n",
+			},
+			targetPath: "app.py",
+			startCol:   29,
+			endCol:     32,
+			wantCallee: "subprocess.check_output",
+		},
+		{
+			name: "parse_errors fallback to rule id",
+			files: map[string]string{
+				"app.py": "def broken(:\n    pass\n    subprocess.check_output(arg)\n",
+			},
+			targetPath: "app.py",
+			startCol:   29,
+			endCol:     32,
+			wantCallee: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			analyzer := &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+				return opengrep.Result{Matches: makeMatches(tc.targetPath, tc.startCol, tc.endCol)}
+			}}
+			p, err := Preflight(t.Context(), analyzer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			for path, source := range tc.files {
+				dest := filepath.Join(dir, path)
+				if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(dest, []byte(source), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, strict := range []bool{false, true} {
+				cfg := config.Config{RepoPath: dir, Strict: strict, FailOn: "low"}
+				result, err := p.Scan(t.Context(), cfg, t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := result.Snapshot.Close(); err != nil {
+					t.Fatal(err)
+				}
+				r := result.Report
+				wantExit := 0
+				if strict {
+					wantExit = 3
+				}
+				if len(r.Findings) != 0 || r.Summary.GatingCount != 0 || !r.Summary.PolicyPassed ||
+					r.Summary.CoverageComplete || r.Summary.AnalysisExitCode != wantExit {
+					t.Fatalf("strict=%v unexpected policy/findings: summary=%+v findings=%+v", strict, r.Summary, r.Findings)
+				}
+				if len(r.UnattributedLeads) != len(taintRules) {
+					t.Fatalf("got %d leads, want %d: %+v", len(r.UnattributedLeads), len(taintRules), r.UnattributedLeads)
+				}
+				sortedRules := slices.Clone(taintRules)
+				slices.Sort(sortedRules)
+				for i, lead := range r.UnattributedLeads {
+					wantCallee := tc.wantCallee
+					if wantCallee == "" {
+						wantCallee = sortedRules[i]
+					}
+					if lead.RuleID != sortedRules[i] || lead.Category != strings.ReplaceAll(sortedRules[i], "-", "_") ||
+						lead.Span.Path != tc.targetPath || lead.NormalizedCallee != wantCallee || lead.TaintedParameter != "arg" {
+						t.Fatalf("lead[%d] = %+v, want rule=%s callee=%s", i, lead, sortedRules[i], wantCallee)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUnattributedLeadsSuppressionAndCap(t *testing.T) {
+	t.Run("complete non-MCP repo emits zero leads", func(t *testing.T) {
+		analyzer := &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+			return opengrep.Result{Matches: []opengrep.SinkMatch{{
+				RuleID:           "cmd-exec",
+				Span:             model.Location{Path: "app.py", StartLine: 3, StartColumn: 29, EndLine: 3, EndColumn: 32},
+				TaintedParameter: "arg",
+			}}}
+		}}
+		p, err := Preflight(t.Context(), analyzer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := scanStaticFixture(t, p, map[string]string{
+			"app.py": "import subprocess\ndef run(arg):\n    subprocess.check_output(arg)\n",
+		})
+		if !r.Summary.CoverageComplete || r.UnattributedLeads != nil {
+			t.Fatalf("expected complete coverage with nil leads, got complete=%v leads=%+v", r.Summary.CoverageComplete, r.UnattributedLeads)
+		}
+	})
+
+	t.Run("partial repo with extracted tool or resource emits zero leads", func(t *testing.T) {
+		analyzer := &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+			return opengrep.Result{Matches: []opengrep.SinkMatch{{
+				RuleID:           "cmd-exec",
+				Span:             model.Location{Path: "helper.py", StartLine: 3, StartColumn: 29, EndLine: 3, EndColumn: 32},
+				TaintedParameter: "arg",
+			}}}
+		}}
+		p, err := Preflight(t.Context(), analyzer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, surface := range []string{
+			"@app.tool()\ndef ping(): return 'ok'\n",
+			"@app.resource('note://ok')\ndef ping(): return 'ok'\n",
+		} {
+			r := scanStaticFixture(t, p, map[string]string{
+				"app.py":    "from mcp.server.fastmcp import FastMCP\napp = FastMCP('local')\n" + surface,
+				"helper.py": "import subprocess\ndef run(arg):\n    subprocess.check_output(arg)\n",
+				"broken.py": "def broken(:\n",
+			})
+			if r.Summary.CoverageComplete || r.UnattributedLeads != nil {
+				t.Fatalf("expected zero leads when surfaces exist, got leads=%+v", r.UnattributedLeads)
+			}
+		}
+	})
+
+	t.Run("cap at 256 leads is deterministic and priority-ordered", func(t *testing.T) {
+		var forward []opengrep.SinkMatch
+		for i := 1; i <= 200; i++ {
+			forward = append(forward, opengrep.SinkMatch{
+				RuleID:           "ssrf-url",
+				Span:             model.Location{Path: "app.py", StartLine: i, StartColumn: 1, EndLine: i, EndColumn: 5},
+				TaintedParameter: "url",
+			})
+		}
+		for i := 1; i <= 100; i++ {
+			forward = append(forward, opengrep.SinkMatch{
+				RuleID:           "cmd-exec",
+				Span:             model.Location{Path: "app.py", StartLine: i, StartColumn: 10, EndLine: i, EndColumn: 14},
+				TaintedParameter: "cmd",
+			})
+		}
+		// Add duplicates that must collapse before capping.
+		forward = append(forward, forward[0], forward[250])
+		reversed := slices.Clone(forward)
+		slices.Reverse(reversed)
+
+		var outputs [][]model.UnattributedLead
+		for _, matches := range [][]opengrep.SinkMatch{forward, reversed} {
+			analyzer := &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+				return opengrep.Result{Matches: matches}
+			}}
+			p, err := Preflight(t.Context(), analyzer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := scanStaticFixture(t, p, map[string]string{
+				"app.py": "import mcp.types\n",
+			})
+			if len(r.UnattributedLeads) != maxUnattributedLeads {
+				t.Fatalf("got %d leads, want %d", len(r.UnattributedLeads), maxUnattributedLeads)
+			}
+			outputs = append(outputs, r.UnattributedLeads)
+		}
+		if !slices.Equal(outputs[0], outputs[1]) {
+			t.Fatal("capped lead ordering depended on input match order")
+		}
+		var cmdCount, ssrfCount int
+		for _, lead := range outputs[0] {
+			switch lead.RuleID {
+			case "cmd-exec":
+				cmdCount++
+			case "ssrf-url":
+				ssrfCount++
+			}
+		}
+		if cmdCount != 100 || ssrfCount != 156 {
+			t.Fatalf("priority cap counts: cmd-exec=%d ssrf-url=%d", cmdCount, ssrfCount)
+		}
+	})
 }
