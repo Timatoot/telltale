@@ -272,9 +272,9 @@ flowchart TD
   - `[MODIFY]` `cmd/telltale-sweep/report.go`
   - `[MODIFY]` `cmd/telltale-sweep/sweep_test.go`
 - **Tasks:**
-  1. [ ] **Split snapshot creation from snapshot analysis in `internal/audit/static.go`:**
+  1. [x] **Split snapshot creation from snapshot analysis in `internal/audit/static.go`:**
      - Add `(p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoName string, cfg config.Config) (Result, error)` so `Scan(...)` calls `CreateSnapshotWithOptions` → `ScanSnapshot(...)` and callers with an already-created `*ingest.Snapshot` can run a second analyzer pass on the **exact same immutable snapshot** with zero re-ingest and zero TOCTOU.
-  2. [ ] **Implement backward-compatible tri-state `--interfile` flag in `cmd/telltale-sweep/config.go`:**
+  2. [x] **Implement backward-compatible tri-state `--interfile` flag in `cmd/telltale-sweep/config.go`:**
      - Define `interfileMode` enum: `interfileAuto` (`"auto"`, default), `interfileOn` (`"on"`), `interfileOff` (`"off"`).
      - Implement `flag.Value` + `IsBoolFlag() bool { return true }` so:
        - Omitted → `auto`
@@ -284,7 +284,7 @@ flowchart TD
        - Any other value → clean CLI flag error (exit `2`).
      - Update `--help` usage text for `telltale-sweep` to document `--interfile=auto|on|off` (default `auto`).
      - Confirm `cmd/telltale` (`internal/config/config.go`) stays completely unchanged.
-  3. [ ] **Preflight & two-pass auto-escalation in `cmd/telltale-sweep/main.go` and `runner.go`:**
+  3. [x] **Preflight & two-pass auto-escalation in `cmd/telltale-sweep/main.go` and `runner.go`:**
      - Construct pipelines at startup:
        - `interfileOff`: single intrafile pipeline (`Interfile: false`).
        - `interfileOn`: single interfile pipeline (`Interfile: true`, preflight fail-closed exit `2`).
@@ -297,11 +297,11 @@ flowchart TD
           - If Pass 2 succeeds and `repoCtx.Err() == nil`: use `pass2.Report` (`InterfileEnabled = true`).
           - If Pass 2 times out (`errors.Is(repoCtx.Err(), context.DeadlineExceeded)` or `errors.Is(err, context.DeadlineExceeded)`): retain `pass1.Report` cleanly and set `row.InterfileFallback = "timeout"` (never overwriting `row.Error`, never forcing sweep exit `2`!). Note: distinguish parent-context cancellation (`SIGINT`/`SIGTERM` on `ctx`) from per-repo timeout (`repoCtx`) so `SIGINT` still cancels cleanly with exit `2`!
           - If Pass 2 returns any other non-cancellation error: retain `pass1.Report` cleanly and set `row.InterfileFallback = "error"`.
-  4. [ ] **Expose escalation telemetry in `cmd/telltale-sweep/report.go`:**
+  4. [x] **Expose escalation telemetry in `cmd/telltale-sweep/report.go`:**
      - Add `InterfileEnabled bool` (`json:"interfile_enabled"`) and `InterfileFallback string` (`json:"interfile_fallback,omitempty"`) to `repoSummary`.
      - Add an `Interfile` column (`yes` / `no` / `fallback:timeout` / `fallback:error`) in the terminal triage table so researchers immediately see which repos escalated and whether any fell back.
      - Ensure per-repo `--out-dir` JSON report writes whichever report won (Pass 2 on successful escalation, Pass 1 otherwise) with matching `tool.interfile_enabled`.
-  5. [ ] **[V6-RISK-05 Test]** Add unit tests covering:
+  5. [x] **[V6-RISK-05 Test]** Add unit tests covering:
      - Flag parsing: omitted → `auto`, `--interfile` → `on`, `--interfile=true`/`on` → `on`, `--interfile=false`/`off` → `off`, `--interfile=auto` → `auto`, `--interfile=bogus` → exit `2`.
      - Repo with `HelperCalls == 0` runs intrafile only (Pass 2 analyzer never invoked, `interfile_enabled: false`).
      - Repo with `HelperCalls > 0` escalates to Pass 2 on the **same snapshot path/inode** (verified by mock analyzer inspecting `snap.Dir()`), replacing Pass-1 findings with Pass-2 results (`interfile_enabled: true`, `--out-dir` report has `tool.interfile_enabled: true`).

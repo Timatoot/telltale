@@ -31,6 +31,8 @@ type repoSummary struct {
 	CoverageComplete  bool                   `json:"coverage_complete"`
 	UnattributedLeads int                    `json:"unattributed_leads"`
 	UnannotatedSinks  int                    `json:"unannotated_sinks"`
+	InterfileEnabled  bool                   `json:"interfile_enabled"`
+	InterfileFallback string                 `json:"interfile_fallback,omitempty"`
 	Gating            int                    `json:"gating_count"`
 	Error             string                 `json:"error,omitempty"`
 	ReportFile        string                 `json:"report_file,omitempty"`
@@ -62,6 +64,7 @@ func (r *repoSummary) summarize(scan *model.ScanReport) {
 	r.Gating = scan.Summary.GatingCount
 	r.CoverageComplete = scan.Summary.CoverageComplete
 	r.UnattributedLeads = len(scan.UnattributedLeads)
+	r.InterfileEnabled = scan.Tool.InterfileEnabled
 	c := scan.Coverage
 	r.Tools, r.Resources = c.ToolsDiscovered, c.ResourcesDiscovered
 	r.Unresolved = len(c.UnresolvedRegistrations)
@@ -131,7 +134,7 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 	}
 	var table bytes.Buffer
 	w := tabwriter.NewWriter(&table, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "Target\tRepository\tCritical\tHigh\tMedium\tLow\tInfo\tLeads\tUnannotated sinks\tTools\tResources\tUnresolved\tHelper calls\tParse errors\tStatus")
+	_, _ = fmt.Fprintln(w, "Target\tRepository\tCritical\tHigh\tMedium\tLow\tInfo\tLeads\tUnannotated sinks\tTools\tResources\tUnresolved\tHelper calls\tParse errors\tInterfile\tStatus")
 	code := 0
 	for _, r := range rows {
 		status := "complete"
@@ -145,10 +148,10 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 		if r.Gating > 0 && code == 0 {
 			code = 1
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n",
 			r.TargetIndex, r.Repository, r.BySeverity[model.Critical], r.BySeverity[model.High],
 			r.BySeverity[model.Medium], r.BySeverity[model.Low], r.BySeverity[model.Info],
-			r.UnattributedLeads, r.UnannotatedSinks, r.Tools, r.Resources, r.Unresolved, r.HelperCalls, r.ParseErrors, status)
+			r.UnattributedLeads, r.UnannotatedSinks, r.Tools, r.Resources, r.Unresolved, r.HelperCalls, r.ParseErrors, interfileStatus(r), status)
 		if r.ReportFile != "" {
 			files = append(files, report.Artifact{Name: "repository", Path: filepath.Join(cfg.outDir, r.ReportFile), SourcePath: filepath.Join(spool, r.ReportFile)})
 		}
@@ -176,6 +179,17 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 		}
 	}
 	return code, err
+}
+
+func interfileStatus(r repoSummary) string {
+	switch {
+	case r.InterfileFallback != "":
+		return "fallback:" + r.InterfileFallback
+	case r.InterfileEnabled:
+		return "yes"
+	default:
+		return "no"
+	}
 }
 
 func mkdirAllTracked(dir string, perm os.FileMode) ([]string, error) {

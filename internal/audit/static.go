@@ -39,6 +39,12 @@ func Preflight(ctx context.Context, analyzer Analyzer) (Pipeline, error) {
 	return Pipeline{analyzer: analyzer, version: version}, nil
 }
 
+// WithAnalyzer returns a pipeline sharing this pipeline's preflighted engine version
+// with a sibling analyzer configuration.
+func (p Pipeline) WithAnalyzer(analyzer Analyzer) Pipeline {
+	return Pipeline{analyzer: analyzer, version: p.version}
+}
+
 // Result owns its snapshot. Close it after the last consumer of source bytes finishes.
 type Result struct {
 	Report     model.ScanReport
@@ -63,6 +69,19 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 			err = errors.Join(err, snap.Close())
 		}
 	}()
+	res, err := p.ScanSnapshot(ctx, snap, repoName, cfg)
+	if err != nil {
+		return Result{}, err
+	}
+	owned = false // The caller closes the snapshot after rendering.
+	return res, nil
+}
+
+// ScanSnapshot analyzes an already-ingested snapshot without taking ownership of closing it.
+func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoName string, cfg config.Config) (Result, error) {
+	if snap == nil {
+		return Result{}, errors.New("nil snapshot")
+	}
 	sinks, err := p.analyzer.Analyze(ctx, snap)
 	if err != nil {
 		return Result{}, err
@@ -83,7 +102,7 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
 	scan := model.ScanReport{
-		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: snap.Languages},
+		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},
 		SchemaVersion: model.SchemaVersion,
 		Tool:          model.Tool{Name: "telltale", Version: version.Version, RuntimeBackend: "none", OpengrepVersion: p.version, InterfileEnabled: cfg.Interfile},
 		Inventory:     eval.Inventory,
@@ -113,7 +132,6 @@ func (p Pipeline) Scan(ctx context.Context, cfg config.Config, tempParent string
 	if !cfg.Verify {
 		scan.ApplyPolicy(Policy(cfg))
 	}
-	owned = false // The caller closes the snapshot after rendering.
 	return Result{Report: scan, Snapshot: snap, Hypotheses: eval.Hypotheses}, nil
 }
 

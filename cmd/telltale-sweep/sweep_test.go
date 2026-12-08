@@ -645,3 +645,420 @@ func TestSweepUnattributedLeadsRanking(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepInterfileFlag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		wantMode  interfileMode
+		wantAudit bool
+	}{
+		{name: "omitted defaults to auto", args: []string{"paths"}, wantMode: interfileAuto, wantAudit: false},
+		{name: "bare flag after path", args: []string{"paths", "--interfile"}, wantMode: interfileOn, wantAudit: true},
+		{name: "bare flag before path", args: []string{"--interfile", "paths"}, wantMode: interfileOn, wantAudit: true},
+		{name: "true", args: []string{"paths", "--interfile=true"}, wantMode: interfileOn, wantAudit: true},
+		{name: "on", args: []string{"paths", "--interfile=on"}, wantMode: interfileOn, wantAudit: true},
+		{name: "false", args: []string{"paths", "--interfile=false"}, wantMode: interfileOff, wantAudit: false},
+		{name: "off", args: []string{"paths", "--interfile=off"}, wantMode: interfileOff, wantAudit: false},
+		{name: "auto", args: []string{"paths", "--interfile=auto"}, wantMode: interfileAuto, wantAudit: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parse(tc.args)
+			if err != nil {
+				t.Fatalf("parse(%v) unexpected error: %v", tc.args, err)
+			}
+			if cfg.interfile != tc.wantMode || cfg.audit.Interfile != tc.wantAudit || cfg.targets != "paths" {
+				t.Fatalf("parse(%v) = mode=%q audit.Interfile=%v targets=%q", tc.args, cfg.interfile, cfg.audit.Interfile, cfg.targets)
+			}
+		})
+	}
+	for _, bad := range [][]string{{"paths", "--interfile=bogus"}, {"paths", "--interfile="}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), bad, &stdout, &stderr, nil); code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Fatalf("run(%v): exit=%d stdout=%q stderr=%q", bad, code, &stdout, &stderr)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr, nil); code != 0 ||
+		!strings.Contains(stdout.String(), "--interfile=auto|on|off") ||
+		!strings.Contains(stdout.String(), "(default auto)") {
+		t.Fatalf("help output missing tri-state interfile docs: exit=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+	}
+}
+
+type callbackAnalyzer struct {
+	starts        atomic.Int32
+	calls         atomic.Int32
+	failPreflight bool
+	analyze       func(ctx context.Context, snap *ingest.Snapshot) (opengrep.Result, error)
+}
+
+func (a *callbackAnalyzer) Preflight(context.Context) (string, error) {
+	a.starts.Add(1)
+	if a.failPreflight {
+		return "", errors.New("interfile preflight unsupported")
+	}
+	return "2.0.0", nil
+}
+
+func (a *callbackAnalyzer) Analyze(ctx context.Context, snap *ingest.Snapshot) (opengrep.Result, error) {
+	a.calls.Add(1)
+	if a.analyze != nil {
+		return a.analyze(ctx, snap)
+	}
+	return opengrep.Result{}, nil
+}
+
+type snapStamp struct {
+	dir string
+	ino uint64
+}
+
+func snapshotStamp(t *testing.T, snap *ingest.Snapshot) snapStamp {
+	t.Helper()
+	info, err := os.Stat(snap.Dir())
+	if err != nil {
+		t.Fatalf("stat snapshot dir %q: %v", snap.Dir(), err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("expected *syscall.Stat_t for %q", snap.Dir())
+	}
+	return snapStamp{dir: snap.Dir(), ino: st.Ino}
+}
+
+const helperServer = "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.tool()\ndef run(cmd: str, dispatch):\n    \"\"\"Run command.\"\"\"\n    return dispatch[cmd](cmd)\n"
+
+func TestSweepAutoInterfileEscalationAndSnapshotReuse(t *testing.T) {
+	root := t.TempDir()
+	repos := filepath.Join(root, "repos")
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+
+	writeFile(t, filepath.Join(repos, "a-no-helper", "server.py"), hello)
+	writeFile(t, filepath.Join(repos, "b-with-helper", "helper_server.py"), helperServer)
+
+	var mu sync.Mutex
+	intraStamps := map[string]snapStamp{}
+	interStamps := map[string]snapStamp{}
+
+	intra := &callbackAnalyzer{
+		analyze: func(_ context.Context, snap *ingest.Snapshot) (opengrep.Result, error) {
+			stamp := snapshotStamp(t, snap)
+			mu.Lock()
+			if slices.Contains(snap.Files, "helper_server.py") {
+				intraStamps["b-with-helper"] = stamp
+			} else {
+				intraStamps["a-no-helper"] = stamp
+			}
+			mu.Unlock()
+			return opengrep.Result{}, nil
+		},
+	}
+	inter := &callbackAnalyzer{
+		analyze: func(_ context.Context, snap *ingest.Snapshot) (opengrep.Result, error) {
+			stamp := snapshotStamp(t, snap)
+			mu.Lock()
+			if slices.Contains(snap.Files, "helper_server.py") {
+				interStamps["b-with-helper"] = stamp
+			} else {
+				interStamps["a-no-helper"] = stamp
+			}
+			mu.Unlock()
+			if slices.Contains(snap.Files, "helper_server.py") {
+				return opengrep.Result{Matches: []opengrep.SinkMatch{{
+					RuleID:           "cmd-exec",
+					Span:             model.Location{Path: "helper_server.py", StartLine: 6, EndLine: 6, StartColumn: 26, EndColumn: 29},
+					TaintedParameter: "cmd",
+				}}}, nil
+			}
+			return opengrep.Result{}, nil
+		},
+	}
+
+	out := t.TempDir()
+	dest := filepath.Join(out, "summary.json")
+	reports := filepath.Join(out, "reports")
+	var stdout, stderr bytes.Buffer
+	code := runWithAnalyzers(t.Context(), []string{repos, "--workers", "2", "--json", dest, "--out-dir", reports}, &stdout, &stderr, sweepAnalyzers{intra: intra, inter: inter})
+	if code != 1 {
+		t.Fatalf("auto escalation exit=%d want 1, stderr=%s", code, &stderr)
+	}
+	if intra.starts.Load() != 1 || inter.starts.Load() != 1 {
+		t.Fatalf("preflights: intra=%d inter=%d", intra.starts.Load(), inter.starts.Load())
+	}
+	if intra.calls.Load() != 2 || inter.calls.Load() != 1 {
+		t.Fatalf("calls: intra=%d (want 2) inter=%d (want 1)", intra.calls.Load(), inter.calls.Load())
+	}
+	if _, escalatedNoHelper := interStamps["a-no-helper"]; escalatedNoHelper {
+		t.Fatal("repo with HelperCalls == 0 unexpectedly invoked Pass 2")
+	}
+	if intraStamps["b-with-helper"] != interStamps["b-with-helper"] || intraStamps["b-with-helper"].dir == "" {
+		t.Fatalf("Pass 2 did not reuse Pass-1 snapshot: pass1=%+v pass2=%+v", intraStamps["b-with-helper"], interStamps["b-with-helper"])
+	}
+
+	rows := readRows(t, dest)
+	if len(rows) != 2 {
+		t.Fatalf("rows: %+v", rows)
+	}
+	// b-with-helper has 1 High CMD-INJECTION finding from Pass 2 so it ranks first.
+	if rows[0].Repository != "b-with-helper" || !rows[0].InterfileEnabled || rows[0].InterfileFallback != "" ||
+		rows[0].BySeverity[model.High] != 1 || rows[0].Gating != 1 || rows[0].Error != "" {
+		t.Fatalf("unexpected escalated row: %+v", rows[0])
+	}
+	if rows[1].Repository != "a-no-helper" || rows[1].InterfileEnabled || rows[1].InterfileFallback != "" ||
+		rows[1].Gating != 0 || rows[1].Error != "" {
+		t.Fatalf("unexpected intrafile-only row: %+v", rows[1])
+	}
+	var escalatedReport, intraReport model.ScanReport
+	if err := json.Unmarshal(readFile(t, filepath.Join(reports, rows[0].ReportFile)), &escalatedReport); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(readFile(t, filepath.Join(reports, rows[1].ReportFile)), &intraReport); err != nil {
+		t.Fatal(err)
+	}
+	if !escalatedReport.Tool.InterfileEnabled || len(escalatedReport.Findings) != 1 || escalatedReport.Findings[0].ID != "CMD-INJECTION" {
+		t.Fatalf("unexpected escalated per-repo report: %+v", escalatedReport)
+	}
+	if intraReport.Tool.InterfileEnabled || len(intraReport.Findings) != 0 {
+		t.Fatalf("unexpected intrafile per-repo report: %+v", intraReport)
+	}
+	table := stdout.String()
+	if !strings.Contains(table, "Interfile") || !strings.Contains(table, "yes") || !strings.Contains(table, "no") {
+		t.Fatalf("table missing Interfile column/values:\n%s", table)
+	}
+	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+		t.Fatalf("leaked temp snapshots: %v, %v", entries, err)
+	}
+
+	// Explicit --interfile=off skips interfile preflight and Pass 2 even when HelperCalls > 0.
+	intraOff := &callbackAnalyzer{}
+	interOff := &callbackAnalyzer{failPreflight: true}
+	outOff := t.TempDir()
+	destOff := filepath.Join(outOff, "summary.json")
+	if code := runWithAnalyzers(t.Context(), []string{repos, "--interfile=off", "--json", destOff}, io.Discard, io.Discard, sweepAnalyzers{intra: intraOff, inter: interOff}); code != 0 {
+		t.Fatalf("--interfile=off exit=%d", code)
+	}
+	if intraOff.starts.Load() != 1 || intraOff.calls.Load() != 2 || interOff.starts.Load() != 0 || interOff.calls.Load() != 0 {
+		t.Fatalf("--interfile=off counts: intra=(%d,%d) inter=(%d,%d)", intraOff.starts.Load(), intraOff.calls.Load(), interOff.starts.Load(), interOff.calls.Load())
+	}
+
+	// Explicit --interfile=on runs interfile directly without calling intra.
+	intraOn := &callbackAnalyzer{failPreflight: true}
+	interOn := &callbackAnalyzer{analyze: inter.analyze}
+	outOn := t.TempDir()
+	destOn := filepath.Join(outOn, "summary.json")
+	if code := runWithAnalyzers(t.Context(), []string{repos, "--interfile=on", "--json", destOn}, io.Discard, io.Discard, sweepAnalyzers{intra: intraOn, inter: interOn}); code != 1 {
+		t.Fatalf("--interfile=on exit=%d", code)
+	}
+	if intraOn.starts.Load() != 0 || intraOn.calls.Load() != 0 || interOn.starts.Load() != 1 || interOn.calls.Load() != 2 {
+		t.Fatalf("--interfile=on counts: intra=(%d,%d) inter=(%d,%d)", intraOn.starts.Load(), intraOn.calls.Load(), interOn.starts.Load(), interOn.calls.Load())
+	}
+	for _, r := range readRows(t, destOn) {
+		if !r.InterfileEnabled || r.InterfileFallback != "" {
+			t.Fatalf("--interfile=on row: %+v", r)
+		}
+	}
+}
+
+func TestSweepAutoInterfileFallbackAndCancel(t *testing.T) {
+	t.Run("pass2 timeout falls back to clean pass1 with exit 0", func(t *testing.T) {
+		root := t.TempDir()
+		scratch := t.TempDir()
+		t.Setenv("TMPDIR", scratch)
+		writeFile(t, filepath.Join(root, "repos", "slow-inter", "server.py"), helperServer)
+
+		intra := &callbackAnalyzer{}
+		inter := &callbackAnalyzer{
+			analyze: func(ctx context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				<-ctx.Done()
+				return opengrep.Result{}, ctx.Err()
+			},
+		}
+		out := t.TempDir()
+		dest := filepath.Join(out, "summary.json")
+		reports := filepath.Join(out, "reports")
+		var stdout, stderr bytes.Buffer
+		code := runWithAnalyzers(t.Context(), []string{
+			filepath.Join(root, "repos"), "--per-repo-timeout", "200ms", "--json", dest, "--out-dir", reports,
+		}, &stdout, &stderr, sweepAnalyzers{intra: intra, inter: inter})
+		if code != 0 {
+			t.Fatalf("timeout fallback exit=%d want 0, stderr=%s", code, &stderr)
+		}
+		rows := readRows(t, dest)
+		if len(rows) != 1 || rows[0].Error != "" || rows[0].InterfileEnabled || rows[0].InterfileFallback != "timeout" || rows[0].HelperCalls != 1 {
+			t.Fatalf("unexpected timeout fallback row: %+v", rows)
+		}
+		if !strings.Contains(stdout.String(), "fallback:timeout") {
+			t.Fatalf("table missing fallback:timeout:\n%s", &stdout)
+		}
+		var reportCopy model.ScanReport
+		if err := json.Unmarshal(readFile(t, filepath.Join(reports, rows[0].ReportFile)), &reportCopy); err != nil {
+			t.Fatal(err)
+		}
+		if reportCopy.Tool.InterfileEnabled || reportCopy.Coverage.ToolsDiscovered != 1 {
+			t.Fatalf("unexpected fallback per-repo report: %+v", reportCopy)
+		}
+		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+			t.Fatalf("leaked temp snapshots: %v, %v", entries, err)
+		}
+	})
+
+	t.Run("pass2 timeout preserves pass1 gating findings with exit 1", func(t *testing.T) {
+		root := t.TempDir()
+		gatingHelper := strings.Replace(helperServer, "Run command.", "Run\u202ecommand.", 1)
+		writeFile(t, filepath.Join(root, "repos", "gating-inter", "server.py"), gatingHelper)
+
+		intra := &callbackAnalyzer{}
+		inter := &callbackAnalyzer{
+			analyze: func(ctx context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				<-ctx.Done()
+				return opengrep.Result{}, ctx.Err()
+			},
+		}
+		out := t.TempDir()
+		dest := filepath.Join(out, "summary.json")
+		code := runWithAnalyzers(t.Context(), []string{
+			filepath.Join(root, "repos"), "--per-repo-timeout", "200ms", "--json", dest,
+		}, io.Discard, io.Discard, sweepAnalyzers{intra: intra, inter: inter})
+		if code != 1 {
+			t.Fatalf("gating timeout fallback exit=%d want 1", code)
+		}
+		rows := readRows(t, dest)
+		if len(rows) != 1 || rows[0].Error != "" || rows[0].InterfileEnabled || rows[0].InterfileFallback != "timeout" || rows[0].Gating != 1 {
+			t.Fatalf("unexpected gating fallback row: %+v", rows)
+		}
+	})
+
+	t.Run("pass2 error and panic fall back cleanly to pass1", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			analyze func(context.Context, *ingest.Snapshot) (opengrep.Result, error)
+		}{
+			{
+				name: "engine error",
+				analyze: func(context.Context, *ingest.Snapshot) (opengrep.Result, error) {
+					return opengrep.Result{}, errors.New("synthetic interfile OOM")
+				},
+			},
+			{
+				name: "engine panic",
+				analyze: func(context.Context, *ingest.Snapshot) (opengrep.Result, error) {
+					panic("synthetic interfile panic")
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				scratch := t.TempDir()
+				t.Setenv("TMPDIR", scratch)
+				writeFile(t, filepath.Join(root, "repos", "err-inter", "server.py"), helperServer)
+
+				out := t.TempDir()
+				dest := filepath.Join(out, "summary.json")
+				reports := filepath.Join(out, "reports")
+				var stdout, stderr bytes.Buffer
+				code := runWithAnalyzers(t.Context(), []string{
+					filepath.Join(root, "repos"), "--json", dest, "--out-dir", reports,
+				}, &stdout, &stderr, sweepAnalyzers{
+					intra: &callbackAnalyzer{},
+					inter: &callbackAnalyzer{analyze: tc.analyze},
+				})
+				if code != 0 {
+					t.Fatalf("error fallback exit=%d want 0, stderr=%s", code, &stderr)
+				}
+				rows := readRows(t, dest)
+				if len(rows) != 1 || rows[0].Error != "" || rows[0].InterfileEnabled || rows[0].InterfileFallback != "error" {
+					t.Fatalf("unexpected error fallback row: %+v", rows)
+				}
+				if !strings.Contains(stdout.String(), "fallback:error") {
+					t.Fatalf("table missing fallback:error:\n%s", &stdout)
+				}
+				if strings.Contains(stdout.String(), "synthetic interfile") || strings.Contains(stderr.String(), "synthetic interfile") {
+					t.Fatalf("leaked panic/error detail into console output")
+				}
+				if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+					t.Fatalf("leaked temp snapshots: %v, %v", entries, err)
+				}
+			})
+		}
+	})
+
+	t.Run("parent context cancellation during pass2 aborts with exit 2", func(t *testing.T) {
+		root := t.TempDir()
+		scratch := t.TempDir()
+		t.Setenv("TMPDIR", scratch)
+		writeFile(t, filepath.Join(root, "repos", "cancel-inter", "server.py"), helperServer)
+
+		parentCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan struct{})
+		inter := &callbackAnalyzer{
+			analyze: func(ctx context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				close(started)
+				<-ctx.Done()
+				return opengrep.Result{}, ctx.Err()
+			},
+		}
+		go func() {
+			<-started
+			cancel()
+		}()
+
+		out := t.TempDir()
+		dest := filepath.Join(out, "summary.json")
+		reports := filepath.Join(out, "reports")
+		var stdout, stderr bytes.Buffer
+		code := runWithAnalyzers(parentCtx, []string{
+			filepath.Join(root, "repos"), "--per-repo-timeout", "5s", "--json", dest, "--out-dir", reports,
+		}, &stdout, &stderr, sweepAnalyzers{intra: &callbackAnalyzer{}, inter: inter})
+		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Fatalf("parent cancel: exit=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+		}
+		if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("summary unexpectedly published after parent cancel: %v", err)
+		}
+		if _, err := os.Lstat(reports); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("reports dir unexpectedly published after parent cancel: %v", err)
+		}
+		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+			t.Fatalf("leaked temp snapshots after parent cancel: %v, %v", entries, err)
+		}
+	})
+}
+
+func TestSweepInterfilePreflightModes(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "repos", "sample", "server.py"), hello)
+	repos := filepath.Join(root, "repos")
+
+	for _, tc := range []struct {
+		name            string
+		args            []string
+		wantCode        int
+		wantIntraStarts int32
+		wantInterStarts int32
+		wantIntraCalls  int32
+	}{
+		{name: "auto fails closed when interfile preflight fails", args: []string{repos}, wantCode: 2, wantIntraStarts: 1, wantInterStarts: 1, wantIntraCalls: 0},
+		{name: "on fails closed when interfile preflight fails", args: []string{repos, "--interfile=on"}, wantCode: 2, wantIntraStarts: 0, wantInterStarts: 1, wantIntraCalls: 0},
+		{name: "bare --interfile fails closed", args: []string{repos, "--interfile"}, wantCode: 2, wantIntraStarts: 0, wantInterStarts: 1, wantIntraCalls: 0},
+		{name: "off succeeds without interfile preflight", args: []string{repos, "--interfile=off"}, wantCode: 0, wantIntraStarts: 1, wantInterStarts: 0, wantIntraCalls: 1},
+		{name: "false succeeds without interfile preflight", args: []string{repos, "--interfile=false"}, wantCode: 0, wantIntraStarts: 1, wantInterStarts: 0, wantIntraCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intra := &callbackAnalyzer{}
+			inter := &callbackAnalyzer{failPreflight: true}
+			var stdout, stderr bytes.Buffer
+			code := runWithAnalyzers(t.Context(), tc.args, &stdout, &stderr, sweepAnalyzers{intra: intra, inter: inter})
+			if code != tc.wantCode {
+				t.Fatalf("exit=%d want %d, stderr=%s", code, tc.wantCode, &stderr)
+			}
+			if intra.starts.Load() != tc.wantIntraStarts || inter.starts.Load() != tc.wantInterStarts ||
+				intra.calls.Load() != tc.wantIntraCalls || inter.calls.Load() != 0 {
+				t.Fatalf("counts: intra=(%d,%d) inter=(%d,%d)", intra.starts.Load(), intra.calls.Load(), inter.starts.Load(), inter.calls.Load())
+			}
+		})
+	}
+}

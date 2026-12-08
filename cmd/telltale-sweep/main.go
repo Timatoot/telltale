@@ -24,7 +24,21 @@ func main() {
 	os.Exit(code)
 }
 
+type sweepAnalyzers struct {
+	intra audit.Analyzer
+	inter audit.Analyzer
+}
+
+type sweepPipelines struct {
+	intra audit.Pipeline
+	inter audit.Pipeline
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, analyzer audit.Analyzer) int {
+	return runWithAnalyzers(ctx, args, stdout, stderr, sweepAnalyzers{intra: analyzer})
+}
+
+func runWithAnalyzers(ctx context.Context, args []string, stdout, stderr io.Writer, analyzers sweepAnalyzers) int {
 	cfg, err := parse(args)
 	if err == nil {
 		var code int
@@ -34,7 +48,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, analyzer 
 		case cfg.audit.VersionOnly:
 			err = report.WriteConsole(ctx, stdout, []byte("telltale-sweep "+version.Version+"\n"))
 		default:
-			code, err = sweep(ctx, cfg, stdout, analyzer)
+			code, err = sweep(ctx, cfg, stdout, analyzers)
 		}
 		if err == nil {
 			return code
@@ -46,15 +60,85 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, analyzer 
 	return 2
 }
 
-func sweep(ctx context.Context, cfg sweepConfig, stdout io.Writer, analyzer audit.Analyzer) (_ int, err error) {
+func preflightPipelines(ctx context.Context, mode interfileMode, analyzers sweepAnalyzers) (sweepPipelines, error) {
+	// Single injected analyzer (test hook): preflight once and share across passes.
+	if analyzers.intra != nil && analyzers.inter == nil {
+		p, err := audit.Preflight(ctx, analyzers.intra)
+		if err != nil {
+			return sweepPipelines{}, err
+		}
+		return sweepPipelines{intra: p, inter: p}, nil
+	}
+	// Default production analyzers: SinkAnalyzer{Interfile: true}.Preflight verifies
+	// Opengrep version, intrafile fixtures, and interfile fixtures in one pass.
+	if analyzers.intra == nil && analyzers.inter == nil {
+		switch mode {
+		case interfileOff:
+			intra, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: false})
+			if err != nil {
+				return sweepPipelines{}, err
+			}
+			return sweepPipelines{intra: intra}, nil
+		case interfileOn:
+			inter, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: true})
+			if err != nil {
+				return sweepPipelines{}, err
+			}
+			return sweepPipelines{inter: inter}, nil
+		default:
+			inter, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: true})
+			if err != nil {
+				return sweepPipelines{}, err
+			}
+			return sweepPipelines{
+				intra: inter.WithAnalyzer(opengrep.SinkAnalyzer{Interfile: false}),
+				inter: inter,
+			}, nil
+		}
+	}
+	intraAnalyzer := analyzers.intra
+	if intraAnalyzer == nil {
+		intraAnalyzer = opengrep.SinkAnalyzer{Interfile: false}
+	}
+	interAnalyzer := analyzers.inter
+	if interAnalyzer == nil {
+		interAnalyzer = opengrep.SinkAnalyzer{Interfile: true}
+	}
+	var pipelines sweepPipelines
+	switch mode {
+	case interfileOff:
+		intra, err := audit.Preflight(ctx, intraAnalyzer)
+		if err != nil {
+			return sweepPipelines{}, err
+		}
+		pipelines.intra = intra
+	case interfileOn:
+		inter, err := audit.Preflight(ctx, interAnalyzer)
+		if err != nil {
+			return sweepPipelines{}, err
+		}
+		pipelines.inter = inter
+	default:
+		intra, err := audit.Preflight(ctx, intraAnalyzer)
+		if err != nil {
+			return sweepPipelines{}, err
+		}
+		inter, err := audit.Preflight(ctx, interAnalyzer)
+		if err != nil {
+			return sweepPipelines{}, err
+		}
+		pipelines.intra = intra
+		pipelines.inter = inter
+	}
+	return pipelines, nil
+}
+
+func sweep(ctx context.Context, cfg sweepConfig, stdout io.Writer, analyzers sweepAnalyzers) (_ int, err error) {
 	paths, err := discover(ctx, cfg)
 	if err != nil {
 		return 2, err
 	}
-	if analyzer == nil {
-		analyzer = opengrep.SinkAnalyzer{Interfile: cfg.audit.Interfile}
-	}
-	pipeline, err := audit.Preflight(ctx, analyzer)
+	pipelines, err := preflightPipelines(ctx, cfg.interfile, analyzers)
 	if err != nil {
 		return 2, err
 	}
@@ -66,7 +150,7 @@ func sweep(ctx context.Context, cfg sweepConfig, stdout io.Writer, analyzer audi
 		}
 		defer func() { err = errors.Join(err, os.RemoveAll(spool)) }()
 	}
-	rows, err := scanAll(ctx, cfg, pipeline, paths, spool)
+	rows, err := scanAll(ctx, cfg, pipelines, paths, spool)
 	if err != nil {
 		return 2, err
 	}

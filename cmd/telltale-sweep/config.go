@@ -19,16 +19,45 @@ import (
 	"github.com/Timatoot/telltale/internal/config"
 )
 
+type interfileMode string
+
+const (
+	interfileAuto interfileMode = "auto"
+	interfileOn   interfileMode = "on"
+	interfileOff  interfileMode = "off"
+)
+
+func (m *interfileMode) String() string {
+	return string(*m)
+}
+
+func (m *interfileMode) Set(raw string) error {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto":
+		*m = interfileAuto
+	case "on", "true":
+		*m = interfileOn
+	case "off", "false":
+		*m = interfileOff
+	default:
+		return fmt.Errorf("invalid --interfile mode %q: expected auto, on, or off", raw)
+	}
+	return nil
+}
+
+func (m *interfileMode) IsBoolFlag() bool { return true }
+
 type sweepConfig struct {
 	audit           config.Config
 	HelpText        string
 	targets, outDir string
 	workers         int
 	timeout         time.Duration
+	interfile       interfileMode
 }
 
 func parse(args []string) (sweepConfig, error) {
-	var cfg sweepConfig
+	cfg := sweepConfig{interfile: interfileAuto}
 	if showVersion, err := config.ParseVersionQuery(args, false); showVersion || err != nil {
 		cfg.audit.VersionOnly = showVersion
 		return cfg, err
@@ -39,7 +68,7 @@ func parse(args []string) (sweepConfig, error) {
 	fs.DurationVar(&cfg.timeout, "per-repo-timeout", 2*time.Minute, "Maximum time per audit")
 	lang := fs.String("lang", "all", "Source languages to scan")
 	fs.BoolVar(&cfg.audit.IncludeBuild, "include-build", false, "Include compiled build directories")
-	fs.BoolVar(&cfg.audit.Interfile, "interfile", false, "Enable Opengrep interfile analysis")
+	fs.Var(&cfg.interfile, "interfile", "Opengrep interfile mode (--interfile=auto|on|off; bare --interfile means on)")
 	fs.StringVar(&cfg.audit.FailOn, "fail-on", config.DefaultFailOn, "Minimum gating severity")
 	fs.BoolVar(&cfg.audit.NoColor, "no-color", false, "Disable color")
 	fs.StringVar(&cfg.audit.JSONPath, "json", "", "Aggregate JSON destination")
@@ -51,6 +80,7 @@ func parse(args []string) (sweepConfig, error) {
 		}
 		return cfg, err
 	}
+	cfg.audit.Interfile = cfg.interfile == interfileOn
 	if len(paths) != 1 || strings.TrimSpace(paths[0]) == "" {
 		return cfg, errors.New("expected one targets directory or manifest")
 	}

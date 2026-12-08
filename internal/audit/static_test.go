@@ -507,3 +507,75 @@ func TestUnattributedLeadsSuppressionAndCap(t *testing.T) {
 		}
 	})
 }
+
+func TestScanSnapshotReuse(t *testing.T) {
+	dir := t.TempDir()
+	src := "from mcp.server.fastmcp import FastMCP\napp=FastMCP()\n@app.tool()\ndef run(cmd: str, dispatch):\n    return dispatch[cmd](cmd)\n"
+	if err := os.WriteFile(filepath.Join(dir, "server.py"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := t.TempDir()
+	snap, err := ingest.CreateSnapshotWithOptions(t.Context(), dir, ingest.Options{
+		Languages: []string{model.LangPython}, TempParent: scratch,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := snap.Close(); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(scratch)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("leaked snapshot dirs: %v, %v", entries, err)
+		}
+	}()
+
+	var seenDirs []string
+	intraAnalyzer := &stubAnalyzer{analyze: func(s *ingest.Snapshot) opengrep.Result {
+		seenDirs = append(seenDirs, s.Dir())
+		return opengrep.Result{}
+	}}
+	interAnalyzer := &stubAnalyzer{analyze: func(s *ingest.Snapshot) opengrep.Result {
+		seenDirs = append(seenDirs, s.Dir())
+		return opengrep.Result{Matches: []opengrep.SinkMatch{{
+			RuleID:           "cmd-exec",
+			Span:             model.Location{Path: "server.py", StartLine: 5, EndLine: 5, StartColumn: 26, EndColumn: 29},
+			TaintedParameter: "cmd",
+		}}}
+	}}
+	interPipeline, err := Preflight(t.Context(), interAnalyzer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intraPipeline := interPipeline.WithAnalyzer(intraAnalyzer)
+
+	if _, err := intraPipeline.ScanSnapshot(t.Context(), nil, "demo", config.Config{}); err == nil {
+		t.Fatal("expected error for nil snapshot")
+	}
+
+	pass1, err := intraPipeline.ScanSnapshot(t.Context(), snap, "demo", config.Config{FailOn: "high", Interfile: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass2, err := interPipeline.ScanSnapshot(t.Context(), snap, "demo", config.Config{FailOn: "high", Interfile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(seenDirs) != 2 || seenDirs[0] != snap.Dir() || seenDirs[1] != snap.Dir() {
+		t.Fatalf("expected both passes to reuse %q, got %v", snap.Dir(), seenDirs)
+	}
+	if pass1.Report.Tool.InterfileEnabled || pass1.Report.Tool.OpengrepVersion != "2.0.0" ||
+		len(pass1.Report.Findings) != 0 || len(pass1.Report.Coverage.AnalysisLimits.CrossFileHelperCalls) != 1 {
+		t.Fatalf("unexpected pass1 report: %+v", pass1.Report)
+	}
+	if !pass2.Report.Tool.InterfileEnabled || pass2.Report.Tool.OpengrepVersion != "2.0.0" ||
+		len(pass2.Report.Findings) != 1 || pass2.Report.Findings[0].ID != "CMD-INJECTION" {
+		t.Fatalf("unexpected pass2 report: %+v", pass2.Report)
+	}
+	// Snapshot must remain open and readable after ScanSnapshot returns.
+	if _, err := os.Stat(snap.Dir()); err != nil {
+		t.Fatalf("snapshot dir closed prematurely: %v", err)
+	}
+}
