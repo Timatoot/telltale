@@ -73,16 +73,16 @@ flowchart TD
   - `[MODIFY]` `internal/report/sanitize_test.go`
   - `[MODIFY]` `internal/report/json_test.go`
 - **Tasks:**
-  1. [ ] **Fix `--help` / `-h` handling across `telltale` and `telltale-sweep`:**
+  1. [x] **Fix `--help` / `-h` handling across `telltale` and `telltale-sweep`:**
      - Add `HelpText string` (or `HelpOnly bool` + `HelpText string`) to `config.Config` and `sweepConfig`.
      - Recognize top-level `telltale --help`, `telltale -h`, `telltale -help`, and `telltale help` (`help audit` optional or top-level usage) returning clean usage text and exiting `0` to `stdout`.
      - In `config.Parse` (`audit` subcommand) and `cmd/telltale-sweep/config.go`: capture `fs.PrintDefaults()` into a `strings.Builder` with a usage header when `errors.Is(err, flag.ErrHelp)` and return it cleanly so `cmd/telltale/main.go` and `cmd/telltale-sweep/main.go` write usage to `stdout` and exit `0`.
      - Preserve exit `2` (error written to `stderr`) for missing subcommand (`telltale` with no args), unknown subcommands, unknown flags, and invalid flag combinations.
-  2. [ ] **Fix heuristic redactor over-matching on sandbox fixture paths (`internal/report/sanitize.go`):**
+  2. [x] **Fix heuristic redactor over-matching on sandbox fixture paths (`internal/report/sanitize.go`):**
      - In `redactToken` (or `token.ReplaceAllStringFunc`), exempt exact telltale non-secret fixture path tokens matching `^/(?:workspace/\.\./)?restricted(?:-mut)?/[0-9a-f]{32}$` (and bare `restricted(?:-mut)?/[0-9a-f]{32}$` after `../` prefixes, noting `token` matches starting at `/` or `r` because `.` is excluded from `token`).
      - Keep `scrub.Replace(text)` (exact canary 64-hex content token, variants, base64 encodings, and `--target-env` secrets) running **before** heuristic redaction, and keep `guardedOutput` unchanged so zero secrets or canary content tokens can ever leak.
      - Keep general high-entropy token, base64 (including `/`), and 32+-char hex secret redaction untouched for all non-fixture strings.
-  3. [ ] **[V5-RISK-01 Test]** Add unit tests covering:
+  3. [x] **[V5-RISK-01 Test]** Add unit tests covering:
      - `telltale --help`, `telltale -h`, `telltale audit --help`, `telltale audit -h`, `telltale-sweep --help`, `telltale-sweep -h` -> usage on `stdout`, empty `stderr`, exit `0`.
      - Invalid flags (`telltale audit --bogus`, `telltale-sweep --bogus`) and bare `telltale` -> exit `2` on `stderr`.
      - Sanitizer tests across high-entropy 32-hex fixture IDs (`../restricted-mut/<hex>`, `/restricted-mut/<hex>`, `/workspace/../restricted-mut/<hex>`, `../restricted/<hex>`, `../../../../restricted-mut/<hex>`) confirming zero false `[REDACTED]`, alongside negative controls proving a 64-hex canary content token, arbitrary 32-hex secret, and base64 token with `/` are still redacted to `[REDACTED]`.

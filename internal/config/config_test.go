@@ -25,6 +25,27 @@ func TestParseVersionQuery(t *testing.T) {
 	}
 }
 
+func TestParseHelpQuery(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"--help"}, {"-h"}, {"-help"}, {"help"},
+		{"help", "audit"}, {"audit", "--help"}, {"audit", "-h"}, {"audit", "repo", "-help"},
+	} {
+		cfg, err := Parse(args)
+		if err != nil || !strings.Contains(cfg.HelpText, "telltale audit <repo-path> [flags]") || cfg.VersionOnly || cfg.RepoPath != "" {
+			t.Errorf("Parse(%q) = %+v, %v", args, cfg, err)
+		}
+		if len(args) > 1 && (!strings.Contains(cfg.HelpText, "-target-env") || !strings.Contains(cfg.HelpText, "(default 30s)")) {
+			t.Errorf("Parse(%q) did not include audit flags and defaults: %q", args, cfg.HelpText)
+		}
+	}
+
+	cfg, err := Parse([]string{"audit", "--json", "--help", "--", "-h"})
+	if err != nil || cfg.HelpText != "" || cfg.JSONPath != "--help" || cfg.RepoPath != "-h" {
+		t.Errorf("flag value and positional after -- parsed as %+v, %v", cfg, err)
+	}
+}
+
 func TestParseValidCombinations(t *testing.T) {
 	t.Parallel()
 

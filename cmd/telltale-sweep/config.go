@@ -21,6 +21,7 @@ import (
 
 type sweepConfig struct {
 	audit           config.Config
+	HelpText        string
 	targets, outDir string
 	workers         int
 	timeout         time.Duration
@@ -45,6 +46,9 @@ func parse(args []string) (sweepConfig, error) {
 	fs.StringVar(&cfg.outDir, "out-dir", "", "Directory for per-repository JSON reports")
 	flags, paths := config.SplitArgs(fs, args)
 	if err := fs.Parse(flags); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return sweepConfig{HelpText: config.FlagUsage(fs, "telltale-sweep <targets-dir-or-manifest> [flags]")}, nil
+		}
 		return cfg, err
 	}
 	if len(paths) != 1 || strings.TrimSpace(paths[0]) == "" {

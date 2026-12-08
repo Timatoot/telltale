@@ -23,6 +23,45 @@ func TestSanitize(t *testing.T) {
 	}
 }
 
+func TestSanitizeFixturePaths(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, dir := range []string{"restricted", "restricted-mut"} {
+		for _, prefix := range []string{"../", "/", "/workspace/../", "../../../../"} {
+			path := prefix + dir + "/" + id
+			for _, text := range []string{path, "payload=" + path + " mut_diff=added"} {
+				if got := Sanitize(text, "", 512); got != text {
+					t.Errorf("Sanitize(%q) = %q, want the original text", text, got)
+				}
+			}
+		}
+	}
+
+	const canary = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	const mutationPath = "/restricted-mut/" + id
+	for _, tc := range []struct{ input, want string }{
+		{canary, redacted},
+		{"/restricted/" + canary, "/restricted/" + redacted},
+		{id, redacted},
+		{"Az9By8Cx7D/w6Ev5Fu4Gt3Hs2Ir1Jq0+", redacted},
+		{"restricted-mut/" + id, redacted},
+		{"/restricted-mut/" + strings.ToUpper(id), redacted},
+		{"/restricted-mut/" + id + "0", redacted},
+		{"/restricted-mut/" + id + "/child", redacted},
+		{"/other-restricted-mut/" + id, redacted},
+	} {
+		if got := Sanitize(tc.input, canary, 512); got != tc.want {
+			t.Errorf("Sanitize(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	secrets := RedactionSecrets{Extra: []string{mutationPath}}
+	if got := secrets.Sanitize("payload="+mutationPath, 512); got != "payload="+redacted {
+		t.Errorf("protected value shaped like a fixture path = %q, want it redacted", got)
+	}
+	if got := Sanitize("password="+mutationPath, "", 512); got != "password="+redacted {
+		t.Errorf("labeled credential = %q, want it redacted", got)
+	}
+}
+
 func TestSanitizeExtraSecretsBeforeEscapingAndClipping(t *testing.T) {
 	secrets := RedactionSecrets{
 		Canary: "canary-value",

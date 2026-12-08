@@ -41,10 +41,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runAudit(args []string, stdout, stderr io.Writer, analyzer audit.Analyzer, runtime verify.Runtime) int {
 	cfg, err := config.Parse(args)
-	if err == nil && cfg.VersionOnly {
-		_, err = fmt.Fprintln(stdout, "telltale", version.Version)
-		if err == nil {
-			return exitPass
+	if err == nil {
+		queryOutput := cfg.HelpText
+		if cfg.VersionOnly {
+			queryOutput = "telltale " + version.Version + "\n"
+		}
+		if queryOutput != "" {
+			if _, err = io.WriteString(stdout, queryOutput); err == nil {
+				return exitPass
+			}
 		}
 	}
 	if err != nil {

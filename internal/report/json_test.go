@@ -210,6 +210,30 @@ func TestJSONSanitizedAfterDecoding(t *testing.T) {
 	}
 }
 
+func TestJSONPreservesFixturePathEvidence(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	const canary = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	const detail = "boundary_claim=run_cmd_workspace_placeholder payload=../restricted-mut/" + id + " mut_diff=added"
+	const excerpt = "payload=/restricted-mut/" + id
+	r := emptyReport()
+	r.Findings = []model.Finding{{Evidence: []model.EvidenceItem{{
+		Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
+		Detail: detail, RedactedExcerpt: excerpt + " " + canary,
+	}}}}
+	raw, err := RenderJSON(&r, canary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got model.ScanReport
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	e := got.Findings[0].Evidence[0]
+	if e.Detail != detail || e.RedactedExcerpt != excerpt+" "+redacted || bytes.Contains(raw, []byte(canary)) {
+		t.Fatalf("unexpected fixture evidence: %s", raw)
+	}
+}
+
 func TestJSONRejectsInvalidPathsAndFatalExit(t *testing.T) {
 	for _, path := range []string{"/tmp/scan/server.py", "../server.py", "pkg/../server.py", `C:\checkout\server.py`, `\\host\repo\server.py`} {
 		r := emptyReport()

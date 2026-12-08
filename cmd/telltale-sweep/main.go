@@ -28,9 +28,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, analyzer 
 	cfg, err := parse(args)
 	if err == nil {
 		var code int
-		if cfg.audit.VersionOnly {
+		switch {
+		case cfg.HelpText != "":
+			err = report.WriteConsole(ctx, stdout, []byte(cfg.HelpText))
+		case cfg.audit.VersionOnly:
 			err = report.WriteConsole(ctx, stdout, []byte("telltale-sweep "+version.Version+"\n"))
-		} else {
+		default:
 			code, err = sweep(ctx, cfg, stdout, analyzer)
 		}
 		if err == nil {

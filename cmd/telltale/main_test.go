@@ -42,6 +42,17 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
+func TestRunHelp(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"audit", "--help"}, {"audit", "-h"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr); code != exitPass ||
+			!strings.Contains(stdout.String(), "Usage:") || !strings.Contains(stdout.String(), "telltale audit <repo-path> [flags]") || stderr.Len() != 0 {
+			t.Errorf("run(%q): exit=%d stdout=%q stderr=%q", args, code, &stdout, &stderr)
+		}
+	}
+}
+
 func TestRunEmptyTempDirPassAndJSONArtifact(t *testing.T) {
 	t.Parallel()
 
@@ -111,6 +122,14 @@ func TestRunFatalErrorsExit2(t *testing.T) {
 		{
 			name: "missing subcommand",
 			args: nil,
+		},
+		{
+			name: "unknown subcommand",
+			args: []string{"bogus"},
+		},
+		{
+			name: "unknown flag without repo path",
+			args: []string{"audit", "--bogus"},
 		},
 		{
 			name: "invalid flag",

@@ -36,6 +36,7 @@ type EnvVar struct {
 // Config holds the validated runtime configuration parsed strictly from CLI flags.
 type Config struct {
 	VersionOnly          bool
+	HelpText             string
 	RepoPath             string
 	Languages            []string
 	IncludeBuild         bool
@@ -75,13 +76,37 @@ func ParseVersionQuery(args []string, allowSubcommand bool) (bool, error) {
 	return true, nil
 }
 
-// Parse validates CLI arguments for a version query or the audit subcommand.
+const topLevelHelp = `Usage:
+  telltale audit <repo-path> [flags]
+  telltale audit --help
+  telltale --version
+`
+
+// FlagUsage formats usage and defaults for a command's flag set.
+func FlagUsage(fs *flag.FlagSet, invocation string) string {
+	var usage strings.Builder
+	_, _ = fmt.Fprintf(&usage, "Usage: %s\n\nFlags:\n", invocation)
+	fs.SetOutput(&usage)
+	fs.PrintDefaults()
+	return usage.String()
+}
+
+// Parse validates CLI arguments for a help or version query or the audit subcommand.
 func Parse(args []string) (Config, error) {
 	if showVersion, err := ParseVersionQuery(args, true); showVersion || err != nil {
 		return Config{VersionOnly: showVersion}, err
 	}
 	if len(args) == 0 {
 		return Config{}, errors.New(`missing subcommand: expected "audit <repo-path> [flags]"`)
+	}
+	if len(args) == 1 {
+		switch args[0] {
+		case "--help", "-h", "-help", "help":
+			return Config{HelpText: topLevelHelp}, nil
+		}
+	}
+	if len(args) == 2 && args[0] == "help" && args[1] == "audit" {
+		args = []string{"audit", "--help"}
 	}
 	if args[0] != "audit" {
 		return Config{}, fmt.Errorf(`unknown subcommand %q: expected "audit"`, args[0])
@@ -117,6 +142,9 @@ func Parse(args []string) (Config, error) {
 
 	flagArgs, positionals := SplitArgs(fs, args[1:])
 	if err := fs.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return Config{HelpText: FlagUsage(fs, "telltale audit <repo-path> [flags]")}, nil
+		}
 		return Config{}, fmt.Errorf("parse audit flags: %w", err)
 	}
 	if targetEnvErr != nil {

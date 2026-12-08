@@ -50,6 +50,28 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
+func TestRunHelp(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"--help", "-h", "-help"} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{arg}, &stdout, &stderr, nil); code != 0 || stderr.Len() != 0 ||
+			!strings.Contains(stdout.String(), "Usage: telltale-sweep <targets-dir-or-manifest> [flags]") ||
+			!strings.Contains(stdout.String(), "-per-repo-timeout") || !strings.Contains(stdout.String(), "(default 2m0s)") {
+			t.Errorf("run(%q): exit=%d stdout=%q stderr=%q", arg, code, &stdout, &stderr)
+		}
+	}
+}
+
+func TestRunInvalidArgs(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{nil, {"--bogus"}, {"targets", "--workers=0"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), args, &stdout, &stderr, nil); code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Errorf("run(%q): exit=%d stdout=%q stderr=%q", args, code, &stdout, &stderr)
+		}
+	}
+}
+
 type fakeAnalyzer struct {
 	starts, calls atomic.Int32
 	// Optional barrier proves four audits overlap with four independent snapshots.
