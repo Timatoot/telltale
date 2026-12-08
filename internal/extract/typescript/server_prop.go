@@ -126,6 +126,8 @@ type stagedModule struct {
 	pendingDescs            []pendingDesc
 	pendingToolNames        map[int]*constExpr
 	unresolvedToolNames     map[int]bool
+	pendingListings         []pendingListing
+	pendingLoops            []pendingLoopReg
 	unresolvedRegistrations []model.UnresolvedRegistration
 	unresolvedDescriptions  []model.UnresolvedDescription
 }
@@ -606,6 +608,8 @@ func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
 	savedPendingDescs := f.pendingDescs
 	savedPendingToolNames := f.pendingToolNames
 	savedUnresolvedToolNames := f.unresolvedToolNames
+	savedPendingListings := f.pendingListings
+	savedPendingLoops := f.pendingLoops
 	savedBodiesList := f.bodiesList
 
 	f.counts = make(map[string]int)
@@ -622,6 +626,8 @@ func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
 	f.pendingDescs = nil
 	f.pendingToolNames = make(map[int]*constExpr)
 	f.unresolvedToolNames = make(map[int]bool)
+	f.pendingListings = nil
+	f.pendingLoops = nil
 
 	if reg.hasResourceList && reg.expectedRole == lowServer {
 		f.resourceLists[reg.instance] = true
@@ -645,6 +651,8 @@ func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
 		pendingDescs:            f.pendingDescs,
 		pendingToolNames:        f.pendingToolNames,
 		unresolvedToolNames:     f.unresolvedToolNames,
+		pendingListings:         f.pendingListings,
+		pendingLoops:            f.pendingLoops,
 		unresolvedRegistrations: f.result.UnresolvedRegistrations,
 		unresolvedDescriptions:  f.result.UnresolvedDescriptions,
 	}
@@ -664,6 +672,8 @@ func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
 	f.pendingDescs = savedPendingDescs
 	f.pendingToolNames = savedPendingToolNames
 	f.unresolvedToolNames = savedUnresolvedToolNames
+	f.pendingListings = savedPendingListings
+	f.pendingLoops = savedPendingLoops
 	savedBodiesList = append(savedBodiesList, newBodies...)
 	f.bodiesList = savedBodiesList
 
@@ -1218,6 +1228,11 @@ func (m *moduleSummary) remapInstanceKey(from, to serverInstanceKey) {
 			m.listings[idx] = dk
 		}
 	}
+	for i := range m.pendingListings {
+		if m.pendingListings[i].instance == from {
+			m.pendingListings[i].instance = to
+		}
+	}
 	if ref, ok := m.dispatchers[from]; ok {
 		delete(m.dispatchers, from)
 		if _, dup := m.dispatchers[to]; dup {
@@ -1288,6 +1303,13 @@ func (m *moduleSummary) commitStaged(st stagedModule, inst serverInstanceKey, de
 		pd.toolIdx += baseTool
 		m.pendingDescs = append(m.pendingDescs, pd)
 	}
+	for _, pl := range st.pendingListings {
+		if inst != (serverInstanceKey{}) {
+			pl.instance = inst
+		}
+		m.pendingListings = append(m.pendingListings, pl)
+	}
+	m.pendingLoops = append(m.pendingLoops, st.pendingLoops...)
 	for _, reg := range st.unresolvedRegistrations {
 		if deferredReadRes && reg.Reason == "unresolved_resource" {
 			continue

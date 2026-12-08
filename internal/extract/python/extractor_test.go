@@ -900,3 +900,110 @@ reg_call(srv_b)
 		}
 	})
 }
+
+func TestV6RouterAndListingNegativeControlsPython(t *testing.T) {
+	t.Run("mutated handler map, duplicate keys, cyclic router, depth > 4, over-cap listing", func(t *testing.T) {
+		// Mutated HANDLERS dict.
+		rMut := extract(t, map[string]string{
+			"mut.py": lowServerImports + `def f1(args): pass
+def f2(args): pass
+HANDLERS = {"a": f1}
+HANDLERS["a"] = f2
+
+@srv.list_tools()
+async def listing():
+    return [T(name="a", inputSchema={"type": "object"})]
+
+@srv.call_tool()
+async def dispatch(name, arguments):
+    return HANDLERS[name](arguments)
+`,
+		})
+		if len(rMut.UnresolvedRegistrations) != 1 || rMut.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("mutated HANDLERS must fail closed: %+v", rMut.UnresolvedRegistrations)
+		}
+
+		// Duplicate keys in HANDLERS dict (literal + Enum resolving to same key).
+		rDup := extract(t, map[string]string{
+			"dup.py": lowServerImports + `from enum import Enum
+class K(str, Enum):
+    A = "a"
+def f1(args): pass
+def f2(args): pass
+HANDLERS = {"a": f1, K.A: f2}
+
+@srv.list_tools()
+async def listing():
+    return [T(name="a", inputSchema={"type": "object"})]
+
+@srv.call_tool()
+async def dispatch(name, arguments):
+    return HANDLERS[name](arguments)
+`,
+		})
+		if len(rDup.UnresolvedRegistrations) != 1 || rDup.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("duplicate keys in HANDLERS must fail closed: %+v", rDup.UnresolvedRegistrations)
+		}
+
+		// Cyclic delegated router.
+		rCyc := extract(t, map[string]string{
+			"cyc.py": lowServerImports + `def router_a(name, args):
+    return router_b(name, args)
+def router_b(name, args):
+    return router_a(name, args)
+
+@srv.list_tools()
+async def listing():
+    return [T(name="x", inputSchema={"type": "object"})]
+
+@srv.call_tool()
+async def dispatch(name, arguments):
+    return router_a(name, arguments)
+`,
+		})
+		if len(rCyc.UnresolvedRegistrations) != 1 || rCyc.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("cyclic router must terminate with unresolved_dispatch: %+v", rCyc.UnresolvedRegistrations)
+		}
+
+		// Depth > 4 delegated router.
+		rDeep := extract(t, map[string]string{
+			"deep.py": lowServerImports + `def r5(name, args):
+    if name == "x": return []
+def r4(name, args): return r5(name, args)
+def r3(name, args): return r4(name, args)
+def r2(name, args): return r3(name, args)
+def r1(name, args): return r2(name, args)
+
+@srv.list_tools()
+async def listing():
+    return [T(name="x", inputSchema={"type": "object"})]
+
+@srv.call_tool()
+async def dispatch(name, arguments):
+    return r1(name, arguments)
+`,
+		})
+		if len(rDeep.UnresolvedRegistrations) != 1 || rDeep.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("depth > 4 router must fail closed: %+v", rDeep.UnresolvedRegistrations)
+		}
+
+		// Over-cap (>128) imported list_tools array emits dynamic_listing with zero tools.
+		var big strings.Builder
+		big.WriteString("from mcp.types import Tool\nTOO_MANY = [\n")
+		for i := range 129 {
+			big.WriteString(`    Tool(name="t` + string(rune('a'+(i%26))) + `", inputSchema={"type": "object"}),` + "\n")
+		}
+		big.WriteString("]\n")
+		rOver := extract(t, map[string]string{
+			"big.py": big.String(),
+			"app.py": lowServerImports + `from big import TOO_MANY
+@srv.list_tools()
+async def listing():
+    return TOO_MANY
+`,
+		})
+		if len(rOver.Tools) != 0 || len(rOver.UnresolvedRegistrations) != 1 || rOver.UnresolvedRegistrations[0].Reason != "dynamic_listing" {
+			t.Fatalf("over-cap listing must emit 0 tools and dynamic_listing: tools=%d gaps=%+v", len(rOver.Tools), rOver.UnresolvedRegistrations)
+		}
+	})
+}

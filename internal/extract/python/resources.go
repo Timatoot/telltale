@@ -352,7 +352,7 @@ func (f *moduleSummary) linkResources(ctx context.Context, modules map[string]*m
 			}
 			if mod := modules[handler.Path]; mod != nil {
 				s := facts.Surface{ID: r.ResourceID, Name: r.Name, Location: *handler, Branch: branch}
-				f.propagate(ctx, modules, result, mod.locations[*handler], s, params, false)
+				f.propagate(ctx, modules, result, mod.locations[*handler], s, params, 0)
 			}
 		}
 		result.Resources = append(result.Resources, r)

@@ -154,6 +154,7 @@ type provisionalLowSummary struct {
 	resourceDispatch *resourceDispatch
 	tools            []registration
 	listedImports    []listedImport
+	listedExprs      []listedExprImport
 	resources        []resourceRegistration
 	registrations    []model.UnresolvedRegistration
 }
@@ -1257,6 +1258,31 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			mod.tools = append(mod.tools, dt.reg)
 		}
 
+		// Commit deferred FastMCP static loop registrations.
+		for _, dl := range mod.deferredLoops {
+			if ctx.Err() != nil || mod.remaining < 0 {
+				return
+			}
+			resolved := resolveOriginBindings(mod, dl.origin)
+			matched := false
+			for _, v := range resolved {
+				if v.role == fastServer {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				if dl.fallbackGap != "" && mod.allowExpansion(64+len(mod.path)) {
+					mod.registrations = append(mod.registrations, model.UnresolvedRegistration{
+						Path: dl.loop.site.Path, Line: dl.loop.site.StartLine, Reason: dl.fallbackGap,
+					})
+					addedFallbackGap = true
+				}
+				continue
+			}
+			mod.pendingLoops = append(mod.pendingLoops, dl.loop)
+		}
+
 		// Commit deferred FastMCP resource registrations.
 		for _, dr := range mod.deferredResources {
 			if ctx.Err() != nil || mod.remaining < 0 {
@@ -1322,6 +1348,11 @@ func (m *moduleSummary) remapInstanceKey(from, to serverInstanceKey) {
 			m.listedImports[i].serverKey = to
 		}
 	}
+	for i := range m.listedExprs {
+		if m.listedExprs[i].serverKey == from {
+			m.listedExprs[i].serverKey = to
+		}
+	}
 	if d, ok := m.dispatches[from]; ok {
 		delete(m.dispatches, from)
 		mergeDispatchSummary(m.dispatches, to, d)
@@ -1363,6 +1394,11 @@ func (m *moduleSummary) commitProvisionalLow(prov *provisionalLowSummary, inst s
 		imp.before += baseTools
 		m.listedImports = append(m.listedImports, imp)
 	}
+	for _, le := range prov.listedExprs {
+		le.serverKey = inst
+		le.before += baseTools
+		m.listedExprs = append(m.listedExprs, le)
+	}
 	if len(prov.resources) > 0 {
 		m.materializedResources = true
 	}
@@ -1385,6 +1421,11 @@ func mergeDispatchSummary(dest map[serverInstanceKey]*dispatchSummary, key serve
 		cur.branches = make(map[string]dispatchBranch)
 	}
 	cur.dispatchers += src.dispatchers
+	if cur.dispatchers == 1 && src.callRouter != nil {
+		cur.callRouter = src.callRouter
+	} else if cur.dispatchers > 1 {
+		cur.callRouter = nil
+	}
 	for _, name := range slices.Sorted(maps.Keys(src.branches)) {
 		b := src.branches[name]
 		if _, dup := cur.branches[name]; dup {

@@ -257,7 +257,7 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 	return true
 }
 
-func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*moduleSummary, result *Result, g *facts.FunctionSummary, s facts.Surface, params map[string]bool, dispatch bool) {
+func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*moduleSummary, result *Result, g *facts.FunctionSummary, s facts.Surface, params map[string]bool, dispatchArgPos int) {
 	if g == nil {
 		return
 	}
@@ -265,8 +265,8 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 		param := g.Params[slot.Position-1].Name
 		// Only the dispatch dictionary's fields denote public tool inputs.
 		// For an ordinary Python formal, its own name is the MCP parameter.
-		if dispatch {
-			if slot.Position != 2 {
+		if dispatchArgPos > 0 {
+			if slot.Position != dispatchArgPos {
 				return ""
 			}
 			param = slot.Field
@@ -290,18 +290,18 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 		}
 		return nil
 	}, result, &f.remaining)
-	f.joinInterfile(ctx, modules, result, startMatches, g, s, params, dispatch)
+	f.joinInterfile(ctx, modules, result, startMatches, g, s, params, dispatchArgPos)
 	slices.SortFunc(result.CrossFileHelperCalls[start:], func(a, b model.HelperCall) int { return cmp.Compare(a.CalleeModule, b.CalleeModule) })
 }
 
-func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*moduleSummary, result *Result, startMatches int, g *facts.FunctionSummary, s facts.Surface, params map[string]bool, dispatch bool) {
+func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*moduleSummary, result *Result, startMatches int, g *facts.FunctionSummary, s facts.Surface, params map[string]bool, dispatchArgPos int) {
 	ownerMod := modules[g.Path]
 	if ownerMod == nil {
 		return
 	}
 	lookup := g
 	branch := s.Branch
-	if dispatch {
+	if dispatchArgPos > 0 {
 		if owner := ownerMod.branchOwners[g]; owner != nil {
 			lookup = owner
 			loc := s.Location
@@ -346,8 +346,8 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		}
 		var param string
 		switch {
-		case dispatch:
-			if cand.paramPos != 2 {
+		case dispatchArgPos > 0:
+			if cand.paramPos != dispatchArgPos {
 				continue
 			}
 			var key string

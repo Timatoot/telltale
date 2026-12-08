@@ -27,6 +27,8 @@ type registration struct {
 	fallbackGap     string
 	hasResourceList bool
 	isReadResource  bool
+	loopSpec        *loopRegSpec
+	loopList        *sitter.Node
 }
 
 type factoryReturn struct {
@@ -251,7 +253,10 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 			return
 		}
 	case f.inRegistrationLoop(call):
-		if canDefer {
+		if spec, listNode := f.matchStaticLoopReg(call, method); spec != nil {
+			reg.loopSpec = spec
+			reg.loopList = listNode
+		} else if canDefer {
 			reg.deferredGap = "loop_registration"
 		} else {
 			reg.gap = "loop_registration"
@@ -325,6 +330,20 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			}
 		}
 		f.siteGap(call, reg.gap)
+		return
+	}
+	if reg.loopSpec != nil {
+		listExpr := f.buildToolListExpr(reg.loopList, constTrail{}, 0, false)
+		if listExpr == nil {
+			f.siteGap(call, "loop_registration")
+			return
+		}
+		f.remaining -= 48
+		f.pendingLoops = append(f.pendingLoops, pendingLoopReg{
+			site:     *f.location(call),
+			listExpr: listExpr,
+			spec:     *reg.loopSpec,
+		})
 		return
 	}
 	switch reg.method {
@@ -444,8 +463,18 @@ func (f *sourceFile) listing(expr, call *sitter.Node, instance serverInstanceKey
 		f.resourceListing(expr, call, instance, role)
 		return
 	}
-	array := f.constantValue(f.object(f.constantValue(expr)).values["tools"])
-	if kind(array) != "array" {
+	toolsVal := f.object(f.constantValue(expr)).values["tools"]
+	array := f.constantValue(toolsVal)
+	if !f.isSimpleInlineListingArray(array) {
+		if listExpr := f.buildToolListExpr(toolsVal, constTrail{}, 0, false); listExpr != nil {
+			f.remaining -= 48
+			f.pendingListings = append(f.pendingListings, pendingListing{
+				site:     *f.location(call),
+				instance: instance,
+				expr:     listExpr,
+			})
+			return
+		}
 		f.siteGap(call, "unresolved_listing")
 		return
 	}
@@ -558,9 +587,15 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 	}
 	switch stmt.Kind() {
 	case "switch_statement":
-		key := selector(stmt.ChildByFieldName("value"))
+		valNode := stmt.ChildByFieldName("value")
+		key := selector(valNode)
+		paramPos := 0
 		if key == unknown {
-			return
+			if kk, kp := f.dispatchSelector(valNode, fn, env); kk == dispatchArgParam {
+				paramPos = kp
+			} else {
+				return
+			}
 		}
 		// A fall-through label shares the subsequent statements. Work backwards
 		// so a long run of labels takes one pass.
@@ -578,7 +613,11 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 				end = loc
 			}
 			loc.EndLine, loc.EndColumn = end.EndLine, end.EndColumn
-			record(key, false, clause.ChildByFieldName("value"), loc)
+			if key != unknown {
+				record(key, false, clause.ChildByFieldName("value"), loc)
+			} else {
+				f.recordParamBranch(fn, paramPos, clause.ChildByFieldName("value"), loc)
+			}
 		}
 	case "if_statement":
 		test := unwrapExpr(stmt.ChildByFieldName("condition"))
@@ -598,6 +637,14 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 		}
 		if key := selector(left); key != unknown {
 			record(key, false, right, f.location(stmt.ChildByFieldName("consequence")))
+			return
+		}
+		if kk, kp := f.dispatchSelector(right, fn, env); kk == dispatchArgParam {
+			f.recordParamBranch(fn, kp, left, f.location(stmt.ChildByFieldName("consequence")))
+			return
+		}
+		if kk, kp := f.dispatchSelector(left, fn, env); kk == dispatchArgParam {
+			f.recordParamBranch(fn, kp, right, f.location(stmt.ChildByFieldName("consequence")))
 		}
 	}
 }

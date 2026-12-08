@@ -112,7 +112,9 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 	for _, filename := range files {
 		if m := modules[filename]; m != nil {
 			m.pruneCrossFileReaderOnly(globalLists)
+			m.resolvePendingListingsAndLoops(modules)
 			m.resolvePendingConsts(modules)
+			m.resolvePendingParamBranches(modules)
 		}
 	}
 	var result facts.Result
@@ -182,11 +184,13 @@ type sourceFile struct {
 	transports             facts.TransportIndex
 	transportActions       []func()
 	urlGuardChecks         []func()
+	routerActions          []func()
 	resourceIDs            facts.ResourceIDs
 	resourceTemplates      map[uintptr]bool
 	resourceLists          map[serverInstanceKey]bool
 	constRefs              map[uintptr]*sitter.Node
 	importRefs             map[uintptr]importRef
+	nodeHandlers           map[uintptr]handlerRef
 	zodCalls               map[uintptr]bool
 	zodToJsonSchemaCalls   map[uintptr]bool
 	objectFreezeCalls      map[uintptr]bool
@@ -256,6 +260,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
 	f.constRefs = make(map[uintptr]*sitter.Node)
 	f.importRefs = make(map[uintptr]importRef)
+	f.nodeHandlers = make(map[uintptr]handlerRef)
 	f.zodCalls = make(map[uintptr]bool)
 	f.zodToJsonSchemaCalls = make(map[uintptr]bool)
 	f.objectFreezeCalls = make(map[uintptr]bool)
@@ -276,10 +281,12 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	f.materializeConstExports()
 	f.materializeSchemaExports()
+	f.materializeToolExports()
+	f.materializeHandlerMapExports()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
-	for _, actions := range [][]func(){f.transportActions, f.urlGuardChecks} {
+	for _, actions := range [][]func(){f.transportActions, f.urlGuardChecks, f.routerActions} {
 		for _, apply := range actions {
 			if ctx.Err() != nil {
 				return "timeout"
@@ -437,6 +444,7 @@ type binding struct {
 	reqNameOwner   uintptr
 	reqURIOwner    uintptr
 	reqArgsOwner   uintptr
+	dispatchLookup *dispatchLookupBinding
 	mutable        bool
 }
 
@@ -550,6 +558,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		b := f.value(value, env)
 		b.transportNode = f.transportNode(value, env)
 		b.header = f.headerName(value, env, owner)
+		b.dispatchLookup = f.observeLookupBinding(value, owner, env)
 		b.constant = nil
 		b.mutable = kind(n.Parent().ChildByFieldName("kind")) != "const"
 		if !b.mutable && kind(name) == "identifier" {
@@ -563,6 +572,16 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		b, _ := env.lookup(f.text(n))
 		if b.ref.file != "" && !b.mutable {
 			f.importRefs[n.Id()] = b.ref
+		}
+		if !b.mutable {
+			switch {
+			case b.handler != nil:
+				f.nodeHandlers[n.Id()] = handlerRef{body: f.body(b.handler)}
+			case b.constant != nil && isFunction(unwrapExpr(b.constant)):
+				f.nodeHandlers[n.Id()] = handlerRef{body: f.body(unwrapExpr(b.constant))}
+			case b.ref.file != "":
+				f.nodeHandlers[n.Id()] = handlerRef{imported: b.ref}
+			}
 		}
 		if b.header != "" && owner != nil {
 			f.headerGuard(n, owner, b.header, env)
@@ -612,8 +631,15 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "member_expression", "subscript_expression":
 		if n.Kind() == "member_expression" {
-			if b := f.reference(n, env); b.ref.file != "" && !b.mutable {
-				f.importRefs[n.Id()] = b.ref
+			if b := f.reference(n, env); !b.mutable {
+				if b.ref.file != "" {
+					f.importRefs[n.Id()] = b.ref
+				}
+				if b.handler != nil {
+					f.nodeHandlers[n.Id()] = handlerRef{body: f.body(b.handler)}
+				} else if b.ref.file != "" {
+					f.nodeHandlers[n.Id()] = handlerRef{imported: b.ref}
+				}
 			}
 		}
 		f.observeASTParamAccess(n, env, owner)
@@ -675,11 +701,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						f.recordWrite(first(n.ChildByFieldName("arguments")))
 					}
 				}
-			case "push", "pop", "splice", "shift", "unshift", "sort", "reverse", "fill", "copyWithin":
+			case "push", "pop", "splice", "shift", "unshift", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear":
 				f.recordWrite(obj)
 			}
 		}
 		f.observeCall(n, env, owner)
+		f.observeRouterCall(n, env, owner)
 		f.observeServerCall(n, env, owner)
 		f.registrationCall(n, env)
 	default:

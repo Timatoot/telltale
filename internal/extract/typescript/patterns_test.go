@@ -99,6 +99,335 @@ s.setRequestHandler(types.ListToolsRequestSchema, () => ({tools:[
 	}
 }
 
+func TestV6StaticRoutersAndLookupTables(t *testing.T) {
+	t.Run("spread imported listings with Record and Map lookup tables", func(t *testing.T) {
+		namesSrc := `export enum ToolName {
+  Run = "run_cmd",
+  Read = "read_doc",
+}
+export const EXTRA_NAMES = {
+  Write: "write_doc",
+} as const;
+`
+		gitToolsSrc := `import { z } from "zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
+import { ToolName } from "./names";
+const RunSchema = z.object({ cmd: z.string().describe("Command") });
+export const gitTools = [
+  { name: ToolName.Run, description: "Run cmd", inputSchema: zodToJsonSchema(RunSchema) },
+];
+`
+		fsToolsSrc := `import { ToolName, EXTRA_NAMES } from "./names";
+export const readTool = {
+  name: ToolName.Read,
+  description: "Read doc",
+  inputSchema: { type: "object", properties: { path: { type: "string", description: "Path" } } },
+};
+export const fsTools = [
+  readTool,
+  { name: EXTRA_NAMES.Write, description: "Write doc", inputSchema: { type: "object", properties: { out: { type: "string", description: "Out" } } } },
+];
+`
+		handlersSrc := `import { execSync } from "child_process";
+import { readFileSync, writeFileSync } from "fs";
+import { ToolName, EXTRA_NAMES } from "./names";
+
+export async function handleRun(args: { cmd: string }) {
+  return execSync(args.cmd);
+}
+export async function handleRead({ path }: { path: string }) {
+  return readFileSync(path);
+}
+export async function handleWrite(args: { out: string }) {
+  return writeFileSync(args.out, "data");
+}
+export const HANDLERS: Record<string, any> = {
+  [ToolName.Run]: handleRun,
+  read_doc: handleRead,
+  [EXTRA_NAMES.Write]: handleWrite,
+};
+`
+		serverSrc := lowSetup + `import { gitTools } from "./git_tools";
+import { fsTools } from "./fs_tools";
+import { HANDLERS } from "./handlers";
+
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [...gitTools, ...fsTools],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  const fn = HANDLERS[name];
+  return await fn(args);
+});
+`
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "args", Span: sourceSpan(t, "handlers.ts", handlersSrc, "execSync(", "args.cmd")},
+			{RuleID: "fs-read", TaintedParameter: "{ path }", Span: sourceSpan(t, "handlers.ts", handlersSrc, "readFileSync(", "path")},
+			{RuleID: "fs-write-taint", TaintedParameter: "args", Span: sourceSpan(t, "handlers.ts", handlersSrc, "writeFileSync(", "args.out")},
+		}
+		r := scan(t, map[string]string{
+			"names.ts":     namesSrc,
+			"git_tools.ts": gitToolsSrc,
+			"fs_tools.ts":  fsToolsSrc,
+			"handlers.ts":  handlersSrc,
+			"server.ts":    serverSrc,
+		}, hits...)
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 || len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v desc=%+v", r.ParseErrors, r.UnresolvedRegistrations, r.UnresolvedDescriptions)
+		}
+		if len(r.Tools) != 3 {
+			t.Fatalf("got %d tools, want 3: %+v", len(r.Tools), r.Tools)
+		}
+		findings := rules.Evaluate(r.Tools, r.Matches, false).Findings
+		gotRules := make(map[string]string)
+		for _, f := range findings {
+			gotRules[f.ID] = f.ToolID
+		}
+		if gotRules["CMD-INJECTION"] == "" || gotRules["FS-PATH-TRAVERSAL"] == "" || gotRules["FS-PATH-TRAVERSAL-WRITE"] == "" {
+			t.Fatalf("expected CMD-INJECTION, FS-PATH-TRAVERSAL, FS-PATH-TRAVERSAL-WRITE; got %+v", findings)
+		}
+	})
+
+	t.Run("concat listing with Map.get and delegated depth-3 router", func(t *testing.T) {
+		namesSrc := `export enum ToolName {
+  Audit = "audit",
+  Fetch = "fetch_doc",
+}
+`
+		subSrc := `import { execSync } from "child_process";
+import { readFileSync } from "fs";
+import { ToolName } from "./names";
+
+export function handleAudit(args: { cmd: string }) {
+  return execSync(args.cmd);
+}
+const HANDLER_MAP = new Map([
+  [ToolName.Audit, handleAudit],
+]);
+export function subDispatch(toolName: string, args: any) {
+  if (toolName === ToolName.Fetch) {
+    return readFileSync(args.path);
+  }
+  return HANDLER_MAP.get(toolName)(args);
+}
+`
+		midSrc := `import { subDispatch } from "./sub";
+export function midDispatch(name: string, args: any) {
+  return subDispatch(name, args);
+}
+`
+		topSrc := `import { midDispatch } from "./mid";
+export function handleCallTool(request: any) {
+  const { name, arguments: args } = request.params;
+  return midDispatch(name, args);
+}
+`
+		toolsSrc := `import { ToolName } from "./names";
+export const groupA = [{ name: ToolName.Audit, inputSchema: { type: "object", properties: { cmd: { type: "string" } } } }];
+export const groupB = [{ name: ToolName.Fetch, inputSchema: { type: "object", properties: { path: { type: "string" } } } }];
+`
+		serverSrc := lowSetup + `import { groupA, groupB } from "./tools";
+import { handleCallTool } from "./top";
+
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: groupA.concat(groupB),
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return handleCallTool(req);
+});
+`
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "args", Span: sourceSpan(t, "sub.ts", subSrc, "execSync(", "args.cmd")},
+			{RuleID: "fs-read", TaintedParameter: "args", Span: sourceSpan(t, "sub.ts", subSrc, "readFileSync(", "args.path")},
+		}
+		r := scan(t, map[string]string{
+			"names.ts":  namesSrc,
+			"sub.ts":    subSrc,
+			"mid.ts":    midSrc,
+			"top.ts":    topSrc,
+			"tools.ts":  toolsSrc,
+			"server.ts": serverSrc,
+		}, hits...)
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Tools) != 2 {
+			t.Fatalf("got %d tools, want 2: %+v", len(r.Tools), r.Tools)
+		}
+		findings := rules.Evaluate(r.Tools, r.Matches, false).Findings
+		gotRules := make(map[string]bool)
+		for _, f := range findings {
+			gotRules[f.ID] = true
+		}
+		if !gotRules["CMD-INJECTION"] || !gotRules["FS-PATH-TRAVERSAL"] {
+			t.Fatalf("expected CMD-INJECTION and FS-PATH-TRAVERSAL; got %+v", findings)
+		}
+	})
+
+	t.Run("static array for..of and forEach unrolling vs over-cap dynamic and mutated controls", func(t *testing.T) {
+		toolsSrc := `import { execSync } from "child_process";
+import { z } from "zod";
+export function runA({ cmd }: { cmd: string }) {
+  return execSync(cmd);
+}
+export function runB({ cmd }: { cmd: string }) { return execSync(cmd); }
+export function runC({ cmd }: { cmd: string }) { return execSync(cmd); }
+const CmdSchema = z.object({ cmd: z.string().describe("Command") });
+export const STATIC_TOOLS = [
+  { name: "tool_a", description: "A", inputSchema: CmdSchema, handler: runA },
+  { name: "tool_b", description: "B", inputSchema: CmdSchema, handler: runB },
+  { name: "tool_c", description: "C", inputSchema: CmdSchema, handler: runC },
+];
+`
+		appSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { STATIC_TOOLS } from "./tools";
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+for (const tool of STATIC_TOOLS) {
+  server.registerTool(tool.name, { description: tool.description, inputSchema: tool.inputSchema }, tool.handler);
+}
+STATIC_TOOLS.forEach(({ name, description, inputSchema, handler }) => {
+  server.tool(name, description, inputSchema, handler);
+});
+`
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "{ cmd }", Span: sourceSpan(t, "tools.ts", toolsSrc, "  return execSync(cmd);", "cmd")},
+		}
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": appSrc}, hits...)
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Tools) != 6 {
+			t.Fatalf("got %d tools, want 6: %+v", len(r.Tools), r.Tools)
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected 2 attributed matches for runA across for..of and forEach, got %+v", r.Matches)
+		}
+
+		// Negative controls: >128 elements, dynamic getTools(), mutated array.
+		var big strings.Builder
+		big.WriteString("export const BIG_TOOLS = [\n")
+		for i := range 129 {
+			big.WriteString(`  { name: "t` + string(rune('a'+(i%26))) + `", handler: () => 1 },` + "\n")
+		}
+		big.WriteString("];\n")
+		negSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { BIG_TOOLS } from "./big";
+const server = new McpServer({ name: "neg", version: "1.0.0" });
+const MUT = [{ name: "m1", handler: () => 1 }];
+MUT.push({ name: "m2", handler: () => 2 });
+for (const t of BIG_TOOLS) {
+  server.registerTool(t.name, {}, t.handler);
+}
+for (const t of getTools()) {
+  server.registerTool(t.name, {}, t.handler);
+}
+MUT.forEach((t) => server.tool(t.name, t.handler));
+`
+		neg := scan(t, map[string]string{"big.ts": big.String(), "neg.ts": negSrc})
+		if len(neg.Tools) != 0 || len(neg.UnresolvedRegistrations) != 3 {
+			t.Fatalf("expected 0 tools and 3 loop_registration gaps, got tools=%d gaps=%+v", len(neg.Tools), neg.UnresolvedRegistrations)
+		}
+		for _, g := range neg.UnresolvedRegistrations {
+			if g.Reason != "loop_registration" {
+				t.Fatalf("expected loop_registration, got %+v", g)
+			}
+		}
+	})
+
+	t.Run("negative controls: mutated map, duplicate keys, cyclic router, depth > 4", func(t *testing.T) {
+		mutSrc := lowSetup + `const h1 = () => 1;
+const h2 = () => 2;
+const mutObj: Record<string, any> = { a: h1 };
+mutObj.a = h2;
+const mutMap = new Map([["b", h1]]);
+mutMap.set("b", h2);
+const DUP_KEY = "c";
+const dupObj: Record<string, any> = { c: h1, [DUP_KEY]: h2 };
+const dupMap = new Map([["d", h1], ["d", h2]]);
+function cycA(req: any) { return cycB(req); }
+function cycB(req: any) { return cycA(req); }
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [
+    { name: "a", inputSchema: {} },
+    { name: "b", inputSchema: {} },
+    { name: "c", inputSchema: {} },
+    { name: "d", inputSchema: {} },
+    { name: "e", inputSchema: {} },
+  ],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  if (name === "a") return mutObj[name](args);
+  return mutMap.get(name)(args) || dupObj[name](args) || dupMap.get(name)(args) || cycA(req);
+});
+`
+		r := scan(t, map[string]string{"mut.ts": mutSrc})
+		if len(r.ParseErrors) != 0 {
+			t.Fatalf("parse errors: %+v", r.ParseErrors)
+		}
+		if len(r.Tools) != 5 {
+			t.Fatalf("expected 5 listed tools, got %d", len(r.Tools))
+		}
+		// Tool "a" matches direct `if (name === "a")`, while b, c, d, e must fall back to unresolved_dispatch!
+		// Wait: test mutObj directly at top level without `if` wrapping it:
+		mutTopSrc := lowSetup + `const h1 = () => 1;
+const h2 = () => 2;
+const mutObj: Record<string, any> = { a: h1 };
+mutObj.a = h2;
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: [{ name: "a", inputSchema: {} }] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  return mutObj[name](args);
+});
+`
+		rMut := scan(t, map[string]string{"muttop.ts": mutTopSrc})
+		if len(rMut.UnresolvedRegistrations) != 1 || rMut.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("mutated object map must fail closed: %+v", rMut.UnresolvedRegistrations)
+		}
+
+		dupTopSrc := lowSetup + `const h1 = () => 1;
+const h2 = () => 2;
+const K = "c";
+const dupObj: Record<string, any> = { c: h1, [K]: h2 };
+const dupMap = new Map([["d", h1], ["d", h2]]);
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{ name: "c", inputSchema: {} }, { name: "d", inputSchema: {} }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  return dupObj[name](args);
+});
+`
+		rDup := scan(t, map[string]string{"duptop.ts": dupTopSrc})
+		if len(rDup.UnresolvedRegistrations) != 2 {
+			t.Fatalf("duplicate keys must fail closed: %+v", rDup.UnresolvedRegistrations)
+		}
+
+		cycSrc := lowSetup + `function cycA(req: any) { return cycB(req); }
+function cycB(req: any) { return cycA(req); }
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: [{ name: "x", inputSchema: {} }] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => cycA(req));
+`
+		rCyc := scan(t, map[string]string{"cyc.ts": cycSrc})
+		if len(rCyc.UnresolvedRegistrations) != 1 || rCyc.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("cyclic router must terminate with unresolved_dispatch: %+v", rCyc.UnresolvedRegistrations)
+		}
+
+		deepSrc := lowSetup + `function r5(req: any) { switch (req.params.name) { case "x": return 1; } }
+function r4(req: any) { return r5(req); }
+function r3(req: any) { return r4(req); }
+function r2(req: any) { return r3(req); }
+function r1(req: any) { return r2(req); }
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: [{ name: "x", inputSchema: {} }] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => r1(req));
+`
+		rDeep := scan(t, map[string]string{"deep.ts": deepSrc})
+		if len(rDeep.UnresolvedRegistrations) != 1 || rDeep.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("depth > 4 router must stop with unresolved_dispatch: %+v", rDeep.UnresolvedRegistrations)
+		}
+	})
+}
+
 func TestLowServersAreIndependent(t *testing.T) {
 	r := extractSource(t, "app.js", lowSetup+`
 const other = new Low();

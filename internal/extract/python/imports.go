@@ -52,6 +52,9 @@ type moduleSummary struct {
 	resources             []resourceRegistration
 	tools                 []registration
 	listedImports         []listedImport
+	listedExprs           []listedExprImport
+	pendingLoops          []pendingLoopReg
+	deferredLoops         []deferredLoopReg
 	dispatches            map[serverInstanceKey]*dispatchSummary
 	resourceDispatches    map[serverInstanceKey]*resourceDispatch
 	provisionalLows       map[serverInstanceKey]*provisionalLowSummary
@@ -125,19 +128,23 @@ func (f *sourceFile) recordIndicator(line int, reason string) {
 }
 
 type export struct {
-	fn       *functionSummary
-	tool     *toolDescriptor
-	constVal *constExpr
-	origin   serverOrigin
-	classID  uint64
-	ctorFnID uint64
-	ref      symbol
-	unstable bool
+	fn         *functionSummary
+	tool       *toolDescriptor
+	toolList   *toolListExpr
+	handlerMap *handlerMapExpr
+	loopColl   *loopCollectionExpr
+	constVal   *constExpr
+	origin     serverOrigin
+	classID    uint64
+	ctorFnID   uint64
+	ref        symbol
+	unstable   bool
 }
 
 type bodySummary struct {
-	sinks []opengrep.SinkMatch
-	graph *facts.FunctionSummary
+	sinks     []opengrep.SinkMatch
+	sinkSlots []facts.Slot
+	graph     *facts.FunctionSummary
 }
 
 type toolDescriptor struct {
@@ -174,6 +181,7 @@ type dispatchSummary struct {
 	dispatchers     int
 	branches        map[string]dispatchBranch
 	pendingBranches []pendingBranch
+	callRouter      *functionSummary
 }
 
 type dispatchBranch struct {
@@ -189,6 +197,7 @@ type functionSummary struct {
 	doc           *string
 	docResolved   bool
 	body          bodySummary
+	router        *routerSummary
 	metadataBytes int
 }
 
@@ -196,6 +205,8 @@ type registration struct {
 	model.ToolFact
 	name                    *string // nil distinguishes an unknown name from a literal empty name.
 	dispatch                bool
+	dispatchArgPos          int
+	branch                  *model.Location
 	gaps                    []string
 	imported                symbol
 	inheritName, inheritDoc bool
@@ -229,7 +240,7 @@ func (f *sourceFile) symbol(module, name string) symbol {
 }
 
 func (f *sourceFile) bodySummary(body uintptr) bodySummary {
-	return bodySummary{sinks: f.bodySinks[body], graph: f.graphs[body]}
+	return bodySummary{sinks: f.bodySinks[body], sinkSlots: f.bodySinkSlots[body], graph: f.graphs[body]}
 }
 
 func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
@@ -242,37 +253,23 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.tool != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 {
+			if b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 {
 				f.exports[name] = export{
-					tool:     b.tool,
-					constVal: b.constVal,
-					origin:   b.origin,
-					classID:  b.classID,
-					ctorFnID: b.ctorFnID,
-					ref:      b.imported,
-					unstable: f.unstable[name],
+					tool:       b.tool,
+					toolList:   b.toolList,
+					handlerMap: b.handlerMap,
+					loopColl:   b.loopColl,
+					constVal:   b.constVal,
+					origin:     b.origin,
+					classID:    b.classID,
+					ctorFnID:   b.ctorFnID,
+					ref:        b.imported,
+					unstable:   f.unstable[name],
 				}
 			}
 			continue
 		}
-		def := b.fn
-		expr := docstring(def.node)
-		doc := f.literal(expr)
-		fn := &functionSummary{
-			id: def.id, name: name, location: f.location(def.node), params: def.params, doc: doc, docResolved: expr == nil || doc != nil,
-			body: f.bodySummary(def.node.ChildByFieldName("body").Id()),
-		}
-		// Charge the actual metadata that can fan out to multiple tools.
-		fn.metadataBytes = len(name) + len(f.path)
-		if doc != nil {
-			fn.metadataBytes += len(*doc)
-		}
-		for _, p := range fn.params {
-			fn.metadataBytes += 64 + len(p.Name) + len(p.DeclaredType)
-			if p.Description != nil {
-				fn.metadataBytes += len(*p.Description)
-			}
-		}
+		fn := f.buildLocalFunctionSummary(b.fn)
 		if !f.allowExpansion(128 + fn.metadataBytes) {
 			return false
 		}
@@ -340,16 +337,6 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 	return t
 }
 
-func (s dispatchSummary) bind(t *registration, gaps *[]model.UnresolvedRegistration) {
-	branch, ok := s.branches[t.Name]
-	if !ok || branch.location == nil || s.dispatchers != 1 {
-		listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
-		return
-	}
-	t.DeclarationLocation, t.SourceLocation = t.SourceLocation, branch.location
-	t.dispatch, t.body = true, branch.body
-}
-
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
 func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary, globalDispatches map[serverInstanceKey]*dispatchSummary, globalResources map[serverInstanceKey]*resourceDispatch) (Result, bool) {
@@ -359,11 +346,42 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	}
 	ordinals := make(map[string]int)
 	unknown := 0
-	for i, j := 0, 0; i < len(f.tools) || j < len(f.listedImports); {
+	emitTool := func(t registration) bool {
+		if t.imported.name != "" && !f.bindHandler(&t, resolveHandler(modules, t.imported), &result) {
+			return false
+		}
+		if t.name == nil {
+			unknown++
+			t.ToolID = model.ToolID(f.path, nil, unknown)
+		} else {
+			ordinals[t.Name]++
+			t.ToolID = model.ToolID(f.path, t.name, ordinals[t.Name])
+		}
+		for _, field := range t.gaps {
+			if !f.allowExpansion(32 + len(field) + len(t.ToolID)) {
+				return false
+			}
+			result.UnresolvedDescriptions = append(result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: t.ToolID, Field: field})
+		}
+		params := make(map[string]bool, len(t.Parameters))
+		for _, p := range t.Parameters {
+			params[p.Name] = true
+		}
+		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation, Branch: t.branch}
+		f.propagate(ctx, modules, &result, t.body.graph, s, params, t.dispatchArgPos)
+		if f.remaining < 0 {
+			return false
+		}
+		if !f.joinSinks(ctx, &result, &t, params) {
+			return false
+		}
+		result.Tools = append(result.Tools, t.ToolFact)
+		return true
+	}
+	for i, j, k := 0, 0, 0; i < len(f.tools) || j < len(f.listedImports) || k < len(f.listedExprs); {
 		if ctx.Err() != nil {
 			return Result{}, false
 		}
-		var t registration
 		if j < len(f.listedImports) && f.listedImports[j].before == i {
 			item := f.listedImports[j]
 			j++
@@ -376,54 +394,71 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 				return Result{}, false
 			}
 			resolvedDesc := f.resolveDescriptorConsts(modules, desc)
-			t = resolvedDesc.registration(item.location, item.loop, &result.UnresolvedRegistrations)
+			t := resolvedDesc.registration(item.location, item.loop, &result.UnresolvedRegistrations)
 			if t.name != nil {
-				if ds := globalDispatches[item.serverKey]; ds != nil {
-					ds.bind(&t, &result.UnresolvedRegistrations)
-				} else {
-					listingGap(&result.UnresolvedRegistrations, t.SourceLocation, "unresolved_dispatch")
-				}
+				f.bindDispatch(modules, globalDispatches[item.serverKey], &t, &result.UnresolvedRegistrations)
 			}
-		} else {
-			t = f.tools[i]
-			i++
-			if t.listedServer != (serverInstanceKey{}) && t.name != nil {
-				if ds := globalDispatches[t.listedServer]; ds != nil {
-					ds.bind(&t, &result.UnresolvedRegistrations)
-				} else {
-					listingGap(&result.UnresolvedRegistrations, t.SourceLocation, "unresolved_dispatch")
-				}
-			}
-		}
-		if t.imported.name != "" && !f.bindHandler(&t, resolveHandler(modules, t.imported), &result) {
-			return Result{}, false
-		}
-		if t.name == nil {
-			unknown++
-			t.ToolID = model.ToolID(f.path, nil, unknown)
-		} else {
-			ordinals[t.Name]++
-			t.ToolID = model.ToolID(f.path, t.name, ordinals[t.Name])
-		}
-		for _, field := range t.gaps {
-			if !f.allowExpansion(32 + len(field) + len(t.ToolID)) {
+			if !emitTool(t) {
 				return Result{}, false
 			}
-			result.UnresolvedDescriptions = append(result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: t.ToolID, Field: field})
+			continue
 		}
-		params := make(map[string]bool, len(t.Parameters))
-		for _, p := range t.Parameters {
-			params[p.Name] = true
+		if k < len(f.listedExprs) && f.listedExprs[k].before == i {
+			item := f.listedExprs[k]
+			k++
+			var evalItems []evalPyToolItem
+			var failed []model.Location
+			ok, overCap := f.evalToolList(modules, item.expr, nil, 0, &evalItems, &failed, true)
+			if f.remaining < 0 {
+				return Result{}, false
+			}
+			if overCap || len(evalItems) > maxStaticListItems {
+				listingGap(&result.UnresolvedRegistrations, item.location, "dynamic_listing")
+				continue
+			}
+			if !ok && len(evalItems) == 0 && len(failed) == 0 {
+				listingGap(&result.UnresolvedRegistrations, item.location, "dynamic_listing")
+				continue
+			}
+			for _, fl := range failed {
+				flCopy := fl
+				listingGap(&result.UnresolvedRegistrations, &flCopy, "dynamic_listing")
+			}
+			for _, ev := range evalItems {
+				if !f.allowExpansion(ev.desc.metadataBytes) {
+					return Result{}, false
+				}
+				resolvedDesc := f.resolveDescriptorConsts(modules, ev.desc)
+				site := item.location
+				if ev.location.Path == f.path {
+					locCopy := ev.location
+					site = &locCopy
+				}
+				t := resolvedDesc.registration(site, item.loop, &result.UnresolvedRegistrations)
+				if t.name != nil {
+					f.bindDispatch(modules, globalDispatches[item.serverKey], &t, &result.UnresolvedRegistrations)
+				}
+				if !emitTool(t) {
+					return Result{}, false
+				}
+			}
+			continue
 		}
-		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation}
-		f.propagate(ctx, modules, &result, t.body.graph, s, params, t.dispatch)
-		if f.remaining < 0 {
-			return Result{}, false
+		switch {
+		case i < len(f.tools):
+			t := f.tools[i]
+			i++
+			if t.listedServer != (serverInstanceKey{}) && t.name != nil {
+				f.bindDispatch(modules, globalDispatches[t.listedServer], &t, &result.UnresolvedRegistrations)
+			}
+			if !emitTool(t) {
+				return Result{}, false
+			}
+		case j < len(f.listedImports):
+			f.listedImports[j].before = i
+		case k < len(f.listedExprs):
+			f.listedExprs[k].before = i
 		}
-		if !f.joinSinks(ctx, &result, &t, params) {
-			return Result{}, false
-		}
-		result.Tools = append(result.Tools, t.ToolFact)
 	}
 	if f.materializedTools && len(result.Tools) > 0 {
 		recomputeLinkedToolIDs(f.path, &result)

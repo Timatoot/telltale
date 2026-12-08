@@ -40,6 +40,8 @@ type moduleSummary struct {
 	exports               map[string]handlerRef
 	schemaExports         map[string]*schemaExpr
 	constExports          map[string]*constExpr
+	toolListExports       map[string]*toolListExpr
+	handlerMapExports     map[string]*handlerMapExpr
 	serverExports         map[string]serverExport
 	serverCallEdges       []serverCallEdge
 	fieldAssignEdges      []fieldAssignEdge
@@ -53,6 +55,8 @@ type moduleSummary struct {
 	pendingDescs          []pendingDesc
 	pendingToolNames      map[int]*constExpr
 	unresolvedToolNames   map[int]bool
+	pendingListings       []pendingListing
+	pendingLoops          []pendingLoopReg
 	bodiesList            []*handlerBody
 	materializedTools     bool
 	materializedResources bool
@@ -529,29 +533,32 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		}
 		ref, exists := m.targets[i]
 		key, low := m.listings[i]
-		if low {
-			ref = globalDispatchers[key.instance]
-		} else if !exists {
-			continue
-		}
-		body, _ := m.resolve(index, ref, nil)
+		var body *handlerBody
 		var branch *model.Location
+		position := 1
 		reason := "unresolved_handler"
-		if low {
+		switch {
+		case low:
 			reason = "unresolved_dispatch"
-			if body != nil {
-				branch = body.branches[key.name]
+			dispBody, _ := m.resolve(index, globalDispatchers[key.instance], nil)
+			if dispBody != nil {
+				if resolved, ok := m.resolveDispatch(index, dispBody, key.name, delegateRequest, 0, 0, 0, nil); ok {
+					body = resolved.body
+					branch = resolved.branch
+					position = resolved.position
+				}
 			}
-			if branch == nil {
-				body = nil
-			}
+		case !exists:
+			continue
+		default:
+			body, _ = m.resolve(index, ref, nil)
 		}
 		if body == nil {
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
 			continue
 		}
 		if t.ParametersIncomplete {
-			m.mergeHandlerASTParams(t, body, branch)
+			m.mergeHandlerASTParamsPos(t, body, branch, position)
 			if m.remaining < 0 {
 				return false
 			}
@@ -560,12 +567,8 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		for _, p := range t.Parameters {
 			params[p.Name] = true
 		}
-		m.joinBody(t, body, branch, params)
+		m.joinBodyPos(t, body, branch, params, position)
 		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation, Branch: branch}
-		position := 1
-		if low {
-			position = 0
-		}
 		m.propagate(ctx, index, body, s, params, position)
 	}
 	if m.remaining >= 0 && len(m.enrichedSinks) > 0 {

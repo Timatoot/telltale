@@ -15,10 +15,11 @@ import (
 // These associations live only while the file's tree is open. The inventory
 // is emitted in registration order, independently of the handlers' locations.
 type walkState struct {
-	loop    bool
-	body    uintptr
-	low     lowHandler
-	factory *functionDef
+	loop       bool
+	staticLoop *staticLoopCtx
+	body       uintptr
+	low        lowHandler
+	factory    *functionDef
 }
 
 type lowServer struct {
@@ -28,6 +29,7 @@ type lowServer struct {
 	branches        map[string]*sitter.Node
 	pendingBranches []pendingLowBranch
 	dispatchers     int
+	callFnID        uint64
 	resources       *resourceDispatch
 }
 
@@ -230,6 +232,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		h.list = true
 	case "call_tool":
 		h.server.dispatchers++
+		h.server.callFnID = f.fnID(fn)
 		if param := firstChild(fn.ChildByFieldName("parameters")); param != nil {
 			h.param = f.text(parameterName(param))
 		}
@@ -240,7 +243,8 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	return true
 }
 
-func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
+func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) bool {
+	loop := state.loop
 	callee := call.ChildByFieldName("function")
 	args := call.ChildByFieldName("arguments")
 	var ref *sitter.Node
@@ -279,6 +283,24 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, loop bool) bool {
 		}
 		if ref == nil {
 			ref = firstChild(args)
+		}
+	}
+	if loop && state.staticLoop != nil {
+		if loopReg := f.matchStaticLoopAddTool(call, ref, args, state.staticLoop); loopReg != nil {
+			if deferred {
+				fallbackGap := ""
+				if method == "add_tool" && f.sdkLine != 0 {
+					fallbackGap = "unresolved_server_receiver"
+				}
+				f.deferredLoops = append(f.deferredLoops, deferredLoopReg{
+					origin:      receiver.origin,
+					fallbackGap: fallbackGap,
+					loop:        *loopReg,
+				})
+			} else {
+				f.pendingLoops = append(f.pendingLoops, *loopReg)
+			}
+			return f.remaining >= 0
 		}
 	}
 	fn, imported := f.handler(ref, env)
@@ -481,9 +503,18 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 		defer func() { f.activeProvKey = prev }()
 	}
 	seq := firstChild(n)
-	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple" && seq.Kind() != "expression_list") {
+	for depth := 0; seq != nil && seq.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		seq = firstChild(seq)
+	}
+	if !f.isSimpleInlineListReturn(seq, env) {
 		if !f.allowRegistration() {
 			return false
+		}
+		if expr := f.buildToolListExpr(seq, env, 0); expr != nil {
+			f.listedExprs = append(f.listedExprs, listedExprImport{
+				expr: expr, location: f.location(n), serverKey: state.low.server.key, provisional: state.low.server.provisional, loop: state.loop, before: len(f.tools),
+			})
+			return f.remaining >= 0
 		}
 		f.registrationGap(n, "dynamic_listing")
 		return true
@@ -715,7 +746,14 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 		return walkState{body: body.Id(), low: h, loop: h.loop, factory: state.factory}, env
 	}
 	h := state.low
-	if h.server == nil || h.list {
+	if h.server == nil {
+		consequence := parent.ChildByFieldName("consequence")
+		if consequence != nil && consequence.Id() == body.Id() {
+			f.observePyRouterBranch(parent, body, env, state)
+		}
+		return state, env
+	}
+	if h.list {
 		return state, env
 	}
 	consequence := parent.ChildByFieldName("consequence")
@@ -768,7 +806,7 @@ func (f *sourceFile) dispatchCaseValue(clause *sitter.Node, h lowHandler, env *s
 	if match.Kind() != "match_statement" || match.ChildCount() != 4 || clause.ChildCount() != 4 {
 		return nil, nil
 	}
-	if match.Parent().Id() != h.body || !f.isDispatchParam(match.ChildByFieldName("subject"), h, env) {
+	if !isDispatchContainer(match.Parent(), h.body) || !f.isDispatchParam(match.ChildByFieldName("subject"), h, env) {
 		return nil, nil
 	}
 	value := firstChild(firstChild(clause))
@@ -816,7 +854,7 @@ func (f *sourceFile) dispatchName(clause *sitter.Node, h lowHandler, env *scope)
 	default:
 		return nil, nil
 	}
-	if parent.Id() != h.body || !f.isDispatchParam(arg, h, env) {
+	if !isDispatchContainer(parent, h.body) || !f.isDispatchParam(arg, h, env) {
 		return nil, nil
 	}
 	if s := f.metadataLiteral(value, env); s != nil {
@@ -834,6 +872,7 @@ func (s *lowServer) recordBranch(name string, body *sitter.Node) {
 }
 
 func (f *sourceFile) finishHandlers(ctx context.Context) bool {
+	f.bindRouterLocalFns()
 	if f.dispatches == nil {
 		f.dispatches = make(map[serverInstanceKey]*dispatchSummary)
 	}
@@ -856,6 +895,11 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 			return false
 		}
 		summary := &dispatchSummary{dispatchers: server.dispatchers}
+		if server.dispatchers == 1 && server.callFnID != 0 {
+			if def := f.fnDefsByID[server.callFnID]; def != nil {
+				summary.callRouter = f.buildLocalFunctionSummary(def)
+			}
+		}
 		if len(server.branches) != 0 {
 			summary.branches = make(map[string]dispatchBranch, len(server.branches))
 		}
@@ -932,6 +976,20 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		}
 	}
 	f.listedImports = concreteListed
+
+	var concreteListedExprs []listedExprImport
+	for _, le := range f.listedExprs {
+		if le.provisional {
+			if prov := f.provisionalLows[le.serverKey]; prov != nil {
+				le.before = len(prov.tools)
+				prov.listedExprs = append(prov.listedExprs, le)
+			}
+		} else {
+			le.before = min(le.before, len(concreteTools))
+			concreteListedExprs = append(concreteListedExprs, le)
+		}
+	}
+	f.listedExprs = concreteListedExprs
 
 	var concreteRes []resourceRegistration
 	for _, r := range f.resources {

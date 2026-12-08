@@ -37,6 +37,7 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 	}
 	f.callSinks = make(map[uintptr][]indexedSink)
 	f.bodySinks = make(map[uintptr][]opengrep.SinkMatch)
+	f.bodySinkSlots = make(map[uintptr][]facts.Slot)
 	for _, m := range f.rawSinks {
 		if ctx.Err() != nil {
 			return "timeout"
@@ -145,6 +146,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			}
 			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: name, callSpan: span}
 		}
+		var recordedSlot facts.Slot
 		if g := f.graphs[state.body]; g != nil {
 			var slot facts.Slot
 			localSource := false
@@ -166,12 +168,14 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 					slot = f.sourceSlot(indexed.operand, env, g)
 				}
 			}
+			recordedSlot = slot
 			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot})
 			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource {
 				continue
 			}
 		}
 		f.bodySinks[state.body] = append(f.bodySinks[state.body], hit)
+		f.bodySinkSlots[state.body] = append(f.bodySinkSlots[state.body], recordedSlot)
 	}
 	return true
 }
@@ -279,9 +283,23 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 	if len(t.body.sinks) == 0 {
 		return true
 	}
-	for _, m := range t.body.sinks {
+	for i, m := range t.body.sinks {
+		if t.branch != nil && !facts.Encloses(*t.branch, m.CallSpan) {
+			continue
+		}
 		if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)+len(m.TaintTrace)*64) {
 			return false
+		}
+		if m.IsTaintRule() && t.dispatchArgPos > 0 && i < len(t.body.sinkSlots) {
+			slot := t.body.sinkSlots[i]
+			if slot.Position != 0 {
+				if slot.Position == t.dispatchArgPos {
+					m.TaintedParameter = slot.Field
+				} else {
+					// Taint from a non-arguments parameter (e.g. dispatch tool name).
+					continue
+				}
+			}
 		}
 		if m.IsTaintRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
 			if f.taintPaths == nil {

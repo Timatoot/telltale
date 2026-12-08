@@ -98,6 +98,11 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 	propagateServers(ctx, files, summaries)
 	for _, path := range files {
 		if s := summaries[path]; s != nil {
+			s.expandPendingLoops(summaries)
+		}
+	}
+	for _, path := range files {
+		if s := summaries[path]; s != nil {
 			s.resolvePendingConsts(summaries)
 		}
 	}
@@ -138,11 +143,17 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 
 type sourceFile struct {
 	*moduleSummary
-	rawSinks    []opengrep.SinkMatch
-	sourceSinks []opengrep.SinkMatch
-	callSinks   map[uintptr][]indexedSink
-	bodySinks   map[uintptr][]opengrep.SinkMatch
-	graphs      map[uintptr]*facts.FunctionSummary
+	rawSinks       []opengrep.SinkMatch
+	sourceSinks    []opengrep.SinkMatch
+	callSinks      map[uintptr][]indexedSink
+	bodySinks      map[uintptr][]opengrep.SinkMatch
+	bodySinkSlots  map[uintptr][]facts.Slot
+	graphs         map[uintptr]*facts.FunctionSummary
+	bodyRouters    map[uintptr]*routerSummary
+	fnDefsByID     map[uint64]*functionDef
+	fnSummaries    map[uint64]*functionSummary
+	allHandlerMaps []*handlerMapExpr
+	allLoopColls   []*loopCollectionExpr
 
 	data       []byte
 	modules    map[string]string
@@ -221,6 +232,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	defer cursor.Close()
 	f.graphs = make(map[uintptr]*facts.FunctionSummary)
 	f.locations = make(map[model.Location]*facts.FunctionSummary)
+	f.bodyRouters = make(map[uintptr]*routerSummary)
+	f.fnDefsByID = make(map[uint64]*functionDef)
 	f.lowHandlers = make(map[uintptr]lowHandler)
 	f.serverClasses = make(map[uintptr]serverKind)
 	f.lowInstances = make(map[uintptr]*lowServer)
@@ -362,22 +375,58 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			b.transportNode = f.transportNode(right, env)
 			b.header = f.headerName(right, env)
+			if !env.writes[name] {
+				b.dispatchLookup = f.observePyLookupBinding(right, env, state)
+			}
+			if right != nil && ((isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name])) {
+				switch right.Kind() {
+				case "list", "tuple", "binary_operator":
+					if tl := f.buildToolListExpr(right, env, 0); tl != nil {
+						b.toolList = tl
+						if isModStmt {
+							b.export = true
+						}
+					}
+					if lc := f.buildLoopCollectionExpr(right, env, 0); lc != nil {
+						b.loopColl = lc
+						f.allLoopColls = append(f.allLoopColls, lc)
+						if isModStmt {
+							b.export = true
+						}
+					}
+				case "dictionary":
+					if hm := f.buildHandlerMapExpr(right, env, 0); hm != nil {
+						b.handlerMap = hm
+						f.allHandlerMaps = append(f.allHandlerMaps, hm)
+						if isModStmt {
+							b.export = true
+						}
+					}
+				}
+			}
 			if !f.bindToolAssignment(&b, n, right, env, name) {
 				return "resource_limit"
 			}
 			env.names[name] = b
 		}
 	case "for_statement":
+		if !state.loop {
+			state.staticLoop = f.matchStaticForLoop(n, env)
+		} else {
+			state.staticLoop = nil
+		}
 		state.loop = true
 		if target := n.ChildByFieldName("left"); target.Kind() == "identifier" {
 			env.names[f.text(target)] = binding{}
 		}
 	case "while_statement", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression":
 		state.loop = true
+		state.staticLoop = nil
 	case "call":
 		f.transportCall(n, env, state.body)
 		f.observeServerCall(n, env)
-		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state.loop) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
+		f.observePyRouterCall(n, env, state)
+		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
 		}
 	case "string":
@@ -452,6 +501,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		case "function_definition":
 			f.transportDependencies(n, env)
 			b.fn = f.function(n, env)
+			f.fnDefsByID[b.fn.id] = b.fn
 			b.fn.annotation = f.serverType(n.ChildByFieldName("return_type"), env)
 			if b.fn.annotation != unknownServer {
 				f.fnDeclaredKinds[b.fn.id] = b.fn.annotation
@@ -586,6 +636,10 @@ type binding struct {
 	receiverFields map[string]binding
 	export         bool
 	tool           *toolDescriptor
+	toolList       *toolListExpr
+	handlerMap     *handlerMapExpr
+	loopColl       *loopCollectionExpr
+	dispatchLookup *pyDispatchLookup
 	imported       symbol
 	qualified      string
 	fn             *functionDef

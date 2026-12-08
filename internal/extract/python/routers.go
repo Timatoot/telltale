@@ -1,0 +1,1893 @@
+package python
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+const (
+	maxStaticListItems = 128
+	maxRouterDepth     = 4
+)
+
+// --- Cross-File Tool Lists (for @server.list_tools()) ---
+
+type toolListExprKind uint8
+
+const (
+	toolListItem toolListExprKind = iota
+	toolListImport
+	toolListSeq
+	toolListConcat
+)
+
+type toolListElem struct {
+	spread   bool
+	expr     *toolListExpr
+	opaque   bool
+	location model.Location
+}
+
+type toolListExpr struct {
+	kind     toolListExprKind
+	desc     *toolDescriptor
+	ref      symbol
+	elements []toolListElem
+	left     *toolListExpr
+	right    *toolListExpr
+	opaque   bool
+	location model.Location
+}
+
+type listedExprImport struct {
+	expr        *toolListExpr
+	location    *model.Location
+	serverKey   serverInstanceKey
+	provisional bool
+	loop        bool
+	before      int
+}
+
+// --- Static Handler Lookup Tables (HANDLERS = {"audit": handle_audit}) ---
+
+type handlerMapEntry struct {
+	key        string
+	keyExpr    *constExpr
+	localFnID  uint64
+	localFn    *functionSummary
+	imported   symbol
+	hasHandler bool
+	spread     *handlerMapExpr
+	opaque     bool
+}
+
+type handlerMapExpr struct {
+	isImport bool
+	ref      symbol
+	entries  []handlerMapEntry
+}
+
+// --- Dispatch Routers (delegated functions & lookup tables) ---
+
+type paramBranchEntry struct {
+	paramPos int // 1-based formal param pos (excluding self)
+	name     *string
+	expr     *constExpr
+	location *model.Location
+}
+
+type pyTableDispatch struct {
+	keyParamPos    int // 1-based formal param pos of name
+	argsParamPos   int // 1-based formal param pos of arguments (0 if none)
+	targetArgPos   int // 1-based arg pos in target handler receiving arguments (0 if **kwargs)
+	isKwargsUnpack bool
+	tableExpr      *handlerMapExpr
+}
+
+type pyParamForward struct {
+	fromPos int
+	toPos   int
+	toKw    string
+}
+
+type pyRouterDelegate struct {
+	localFnID uint64
+	localFn   *functionSummary
+	imported  symbol
+	forwards  []pyParamForward
+}
+
+type routerSummary struct {
+	paramNames      []string
+	branches        []paramBranchEntry
+	tableDispatches []pyTableDispatch
+	delegates       []pyRouterDelegate
+}
+
+type pyDispatchLookup struct {
+	bodyID      uintptr
+	keyParamPos int
+	tableExpr   *handlerMapExpr
+}
+
+// --- Static-Array Loop Unrolling (for t in TOOLS: / for name, fn in TOOL_MAP.items():) ---
+
+type loopSpecItem struct {
+	name           *string
+	nameExpr       *constExpr
+	desc           *string
+	descExpr       *constExpr
+	descPresent    bool
+	descUnresolved bool
+	title          *string
+	titleExpr      *constExpr
+	titleOpaque    bool
+	annotations    model.Annotations
+	hasAnnotations bool
+	annTitleExpr   *constExpr
+	annTitleOpaque bool
+	gaps           []string
+	localFnID      uint64
+	localFn        *functionSummary
+	imported       symbol
+	hasHandler     bool
+	metadataBytes  int
+}
+
+type loopCollectionKind uint8
+
+const (
+	loopCollItems loopCollectionKind = iota
+	loopCollImport
+	loopCollSeq
+	loopCollConcat
+)
+
+type loopCollElem struct {
+	spread bool
+	expr   *loopCollectionExpr
+	item   *loopSpecItem
+	opaque bool
+}
+
+type loopCollectionExpr struct {
+	kind     loopCollectionKind
+	ref      symbol
+	elements []loopCollElem
+	left     *loopCollectionExpr
+	right    *loopCollectionExpr
+	opaque   bool
+}
+
+type pyLoopField uint8
+
+const (
+	pyLoopFieldNone pyLoopField = iota
+	pyLoopFieldName
+	pyLoopFieldFn
+	pyLoopFieldDesc
+	pyLoopFieldTitle
+	pyLoopFieldAnnotations
+)
+
+type staticLoopCtx struct {
+	isItems  bool // true for TOOL_MAP.items()
+	mapExpr  *handlerMapExpr
+	collExpr *loopCollectionExpr
+	itemVar  string // single var: `for tool in TOOLS:`
+	nameVar  string // pair unpack: `for name, fn in ...:`
+	fnVar    string
+}
+
+type pendingLoopReg struct {
+	site       model.Location
+	isItems    bool
+	mapExpr    *handlerMapExpr
+	collExpr   *loopCollectionExpr
+	useName    bool
+	useDesc    bool
+	useTitle   bool
+	useAnn     bool
+	inheritDoc bool
+}
+
+type deferredLoopReg struct {
+	origin      serverOrigin
+	fallbackGap string
+	loop        pendingLoopReg
+}
+
+func isDispatchContainer(container *sitter.Node, fnBodyID uintptr) bool {
+	if container == nil {
+		return false
+	}
+	if container.Id() == fnBodyID {
+		return true
+	}
+	if container.Kind() == "block" {
+		tryStmt := container.Parent()
+		if tryStmt != nil && tryStmt.Kind() == "try_statement" &&
+			tryStmt.ChildByFieldName("body") != nil && tryStmt.ChildByFieldName("body").Id() == container.Id() &&
+			tryStmt.Parent() != nil && tryStmt.Parent().Id() == fnBodyID {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) isTopLevelRouterStmt(stmt *sitter.Node, fnBodyID uintptr, allowIfGuard bool) bool {
+	if stmt == nil || fnBodyID == 0 {
+		return false
+	}
+	cur := stmt.Parent()
+	for depth := 0; depth < 8 && cur != nil; depth++ {
+		switch cur.Kind() {
+		case "await", "parenthesized_expression":
+			cur = cur.Parent()
+		case "assignment":
+			cur = cur.Parent()
+		case "return_statement", "expression_statement":
+			parent := cur.Parent()
+			if isDispatchContainer(parent, fnBodyID) {
+				return true
+			}
+			if allowIfGuard && parent != nil && parent.Kind() == "block" {
+				ifStmt := parent.Parent()
+				if ifStmt != nil && (ifStmt.Kind() == "if_statement" || ifStmt.Kind() == "elif_clause") {
+					// Exclude literal equality branches (`if name == "foo":`) so table dispatch
+					// only applies to null/membership guards (`if fn:`, `if fn is not None:`, `if name in HANDLERS:`).
+					cond := ifStmt.ChildByFieldName("condition")
+					if cond != nil && cond.Kind() == "comparison_operator" && cond.ChildCount() == 3 && cond.Child(1).Kind() == "==" {
+						return false
+					}
+					ifParent := ifStmt.Parent()
+					if ifStmt.Kind() == "elif_clause" && ifParent != nil {
+						ifParent = ifParent.Parent()
+					}
+					return isDispatchContainer(ifParent, fnBodyID)
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// --- Tool List Expression Builder & Evaluator ---
+
+func (f *sourceFile) isSimpleInlineListReturn(seq *sitter.Node, env *scope) bool {
+	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple" && seq.Kind() != "expression_list") {
+		return false
+	}
+	for entry := range children(seq) {
+		if entry.Kind() == "list_splat" {
+			return false
+		}
+		if entry.Kind() == "identifier" {
+			if b := f.lookupListing(env, f.text(entry)); b.toolList != nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (f *sourceFile) buildToolListExpr(n *sitter.Node, env *scope, depth int) *toolListExpr {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	loc := *f.location(n)
+	switch n.Kind() {
+	case "call":
+		if desc := f.parseToolCall(n, env); desc != nil {
+			if !f.allowExpansion(desc.metadataBytes) {
+				return nil
+			}
+			return &toolListExpr{kind: toolListItem, desc: desc, location: loc}
+		}
+		return nil
+	case "identifier":
+		b := f.lookupListing(env, f.text(n))
+		if b.tool != nil {
+			return &toolListExpr{kind: toolListItem, desc: b.tool, location: loc}
+		}
+		if b.toolList != nil {
+			return b.toolList
+		}
+		if b.imported.file != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &toolListExpr{kind: toolListImport, ref: b.imported, location: loc}
+		}
+		return nil
+	case "attribute":
+		b := f.listedBinding(n, env)
+		if b.imported.file != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &toolListExpr{kind: toolListImport, ref: b.imported, location: loc}
+		}
+		return nil
+	case "list", "tuple", "expression_list":
+		var elems []toolListElem
+		for child := range children(n) {
+			if f.remaining < 0 {
+				return nil
+			}
+			if len(elems) >= maxStaticListItems {
+				return &toolListExpr{kind: toolListSeq, opaque: true, location: loc}
+			}
+			elLoc := *f.location(child)
+			if child.Kind() == "list_splat" {
+				sub := f.buildToolListExpr(firstChild(child), env, depth+1)
+				if sub == nil {
+					elems = append(elems, toolListElem{spread: true, opaque: true, location: elLoc})
+				} else {
+					elems = append(elems, toolListElem{spread: true, expr: sub, location: elLoc})
+				}
+				continue
+			}
+			sub := f.buildToolListExpr(child, env, depth+1)
+			if sub == nil {
+				elems = append(elems, toolListElem{opaque: true, location: elLoc})
+			} else {
+				elems = append(elems, toolListElem{expr: sub, location: elLoc})
+			}
+		}
+		if !f.allowExpansion(32 + len(elems)*16) {
+			return nil
+		}
+		return &toolListExpr{kind: toolListSeq, elements: elems, location: loc}
+	case "binary_operator":
+		op := n.ChildByFieldName("operator")
+		if op == nil || f.text(op) != "+" {
+			return nil
+		}
+		left := f.buildToolListExpr(n.ChildByFieldName("left"), env, depth+1)
+		right := f.buildToolListExpr(n.ChildByFieldName("right"), env, depth+1)
+		if left == nil || right == nil {
+			return nil
+		}
+		if !f.allowExpansion(32) {
+			return nil
+		}
+		return &toolListExpr{kind: toolListConcat, left: left, right: right, location: loc}
+	}
+	return nil
+}
+
+type evalPyToolItem struct {
+	desc     *toolDescriptor
+	location model.Location
+}
+
+func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *toolListExpr, stack []symbol, depth int, out *[]evalPyToolItem, failed *[]model.Location, requireSeq bool) (ok bool, overCap bool) {
+	if !f.allowExpansion(16) || depth > 16 || expr == nil {
+		return false, false
+	}
+	if expr.opaque {
+		return false, true
+	}
+	switch expr.kind {
+	case toolListItem:
+		if requireSeq || expr.desc == nil {
+			return false, false
+		}
+		if len(*out) >= maxStaticListItems {
+			return false, true
+		}
+		*out = append(*out, evalPyToolItem{desc: expr.desc, location: expr.location})
+		return true, false
+	case toolListImport:
+		if len(stack) >= maxReExports+1 || slices.Contains(stack, expr.ref) {
+			return false, false
+		}
+		stack = append(stack, expr.ref)
+		mod := modules[expr.ref.file]
+		if mod == nil {
+			return false, false
+		}
+		e, exists := mod.exports[expr.ref.name]
+		if !exists || e.unstable {
+			return false, false
+		}
+		if e.ref.file != "" {
+			return f.evalToolList(modules, &toolListExpr{kind: toolListImport, ref: e.ref, location: expr.location}, stack, depth+1, out, failed, requireSeq)
+		}
+		if e.tool != nil {
+			if requireSeq {
+				return false, false
+			}
+			if len(*out) >= maxStaticListItems {
+				return false, true
+			}
+			*out = append(*out, evalPyToolItem{desc: e.tool, location: expr.location})
+			return true, false
+		}
+		if e.toolList != nil {
+			return f.evalToolList(modules, e.toolList, stack, depth+1, out, failed, requireSeq)
+		}
+		return false, false
+	case toolListSeq:
+		allOK := true
+		for _, el := range expr.elements {
+			if f.remaining < 0 {
+				return false, false
+			}
+			if el.opaque || el.expr == nil {
+				allOK = false
+				if failed != nil {
+					*failed = append(*failed, el.location)
+				}
+				continue
+			}
+			before := len(*out)
+			eok, eOver := f.evalToolList(modules, el.expr, stack, depth+1, out, failed, el.spread)
+			if eOver || len(*out) > maxStaticListItems {
+				return false, true
+			}
+			if !eok {
+				allOK = false
+				if failed != nil {
+					*failed = append(*failed, el.location)
+				}
+			} else if !el.spread && len(*out) == before+1 && el.location.Path != "" {
+				(*out)[before].location = el.location
+			}
+		}
+		return allOK, false
+	case toolListConcat:
+		lok, lOver := f.evalToolList(modules, expr.left, stack, depth+1, out, failed, true)
+		if lOver || len(*out) > maxStaticListItems {
+			return false, true
+		}
+		if !lok {
+			return false, false
+		}
+		rok, rOver := f.evalToolList(modules, expr.right, stack, depth+1, out, failed, true)
+		if rOver || len(*out) > maxStaticListItems {
+			return false, true
+		}
+		return rok, false
+	default:
+		return false, false
+	}
+}
+
+// --- Static Handler Lookup Table Builder & Evaluator ---
+
+func (f *sourceFile) resolveHandlerRef(n *sitter.Node, env *scope) (uint64, symbol, bool) {
+	if n == nil {
+		return 0, symbol{}, false
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return 0, symbol{}, false
+	}
+	fn, imp := f.handler(n, env)
+	if fn != nil {
+		return fn.id, symbol{}, true
+	}
+	if imp.file != "" && imp.name != "" {
+		return 0, imp, true
+	}
+	// Forward reference to a module-level def declared later in the same file.
+	if n.Kind() == "identifier" {
+		name := f.text(n)
+		if !f.unstable[name] {
+			// Check if declared at module scope (in global writes map as not reassigned).
+			for s := env; s != nil; s = s.parent {
+				if s.parent == nil {
+					if reassigned, ok := s.writes[name]; ok && !reassigned {
+						return 0, symbol{file: f.path, name: name}, true
+					}
+				} else if _, local := s.names[name]; local {
+					break
+				}
+			}
+		}
+	}
+	return 0, symbol{}, false
+}
+
+func (f *sourceFile) buildHandlerMapExpr(n *sitter.Node, env *scope, depth int) *handlerMapExpr {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	switch n.Kind() {
+	case "identifier":
+		b := f.lookupListing(env, f.text(n))
+		if b.handlerMap != nil {
+			return b.handlerMap
+		}
+		if b.imported.file != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &handlerMapExpr{isImport: true, ref: b.imported}
+		}
+		return nil
+	case "attribute":
+		b := f.listedBinding(n, env)
+		if b.imported.file != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &handlerMapExpr{isImport: true, ref: b.imported}
+		}
+		return nil
+	case "dictionary":
+		var entries []handlerMapEntry
+		hasAnyHandler := false
+		for item := range children(n) {
+			if f.remaining < 0 {
+				return nil
+			}
+			if len(entries) >= maxStaticListItems {
+				return nil
+			}
+			if item.Kind() == "dictionary_splat" {
+				sub := f.buildHandlerMapExpr(firstChild(item), env, depth+1)
+				if sub == nil {
+					entries = append(entries, handlerMapEntry{opaque: true})
+				} else {
+					entries = append(entries, handlerMapEntry{spread: sub})
+					hasAnyHandler = true
+				}
+				continue
+			}
+			if item.Kind() != "pair" {
+				entries = append(entries, handlerMapEntry{opaque: true})
+				continue
+			}
+			kNode := item.ChildByFieldName("key")
+			vNode := item.ChildByFieldName("value")
+			var entry handlerMapEntry
+			if s := f.metadataLiteral(kNode, env); s != nil {
+				entry.key = *s
+			} else if ce := f.buildConstExpr(kNode, env); ce != nil {
+				entry.keyExpr = ce
+			} else {
+				entries = append(entries, handlerMapEntry{opaque: true})
+				continue
+			}
+			if fnID, imp, ok := f.resolveHandlerRef(vNode, env); ok {
+				entry.localFnID = fnID
+				entry.imported = imp
+				entry.hasHandler = true
+				hasAnyHandler = true
+			}
+			entries = append(entries, entry)
+		}
+		if len(entries) == 0 || !hasAnyHandler {
+			return nil
+		}
+		if !f.allowExpansion(32 + len(entries)*24) {
+			return nil
+		}
+		return &handlerMapExpr{entries: entries}
+	}
+	return nil
+}
+
+type evalPyHandlerEntry struct {
+	fn        *functionSummary
+	ambiguous bool
+}
+
+func (f *moduleSummary) evalHandlerMap(modules map[string]*moduleSummary, expr *handlerMapExpr, stack []symbol, depth int) (map[string]evalPyHandlerEntry, bool) {
+	if !f.allowExpansion(16) || depth > 16 || expr == nil {
+		return nil, false
+	}
+	if expr.isImport {
+		if len(stack) >= maxReExports+1 || slices.Contains(stack, expr.ref) {
+			return nil, false
+		}
+		stack = append(stack, expr.ref)
+		mod := modules[expr.ref.file]
+		if mod == nil {
+			return nil, false
+		}
+		e, exists := mod.exports[expr.ref.name]
+		if !exists || e.unstable {
+			return nil, false
+		}
+		if e.ref.file != "" {
+			return f.evalHandlerMap(modules, &handlerMapExpr{isImport: true, ref: e.ref}, stack, depth+1)
+		}
+		if e.handlerMap != nil {
+			return f.evalHandlerMap(modules, e.handlerMap, stack, depth+1)
+		}
+		return nil, false
+	}
+	out := make(map[string]evalPyHandlerEntry, len(expr.entries))
+	put := func(k string, entry evalPyHandlerEntry) {
+		if _, dup := out[k]; dup {
+			out[k] = evalPyHandlerEntry{ambiguous: true}
+			return
+		}
+		out[k] = entry
+	}
+	for _, entry := range expr.entries {
+		if f.remaining < 0 {
+			return nil, false
+		}
+		if entry.opaque {
+			return nil, false
+		}
+		if entry.spread != nil {
+			sub, ok := f.evalHandlerMap(modules, entry.spread, stack, depth+1)
+			if !ok {
+				return nil, false
+			}
+			for _, sk := range slices.Sorted(maps.Keys(sub)) {
+				put(sk, sub[sk])
+			}
+			continue
+		}
+		key := entry.key
+		if entry.keyExpr != nil {
+			s := f.evalConstString(modules, entry.keyExpr)
+			if s == nil {
+				return nil, false
+			}
+			key = *s
+		}
+		if !entry.hasHandler {
+			put(key, evalPyHandlerEntry{ambiguous: true})
+			continue
+		}
+		fn := entry.localFn
+		if fn == nil && entry.imported.file != "" {
+			fn = resolveHandler(modules, entry.imported)
+		}
+		if fn == nil {
+			put(key, evalPyHandlerEntry{ambiguous: true})
+			continue
+		}
+		put(key, evalPyHandlerEntry{fn: fn})
+	}
+	return out, true
+}
+
+// --- Router Observation During Parse ---
+
+func (f *sourceFile) routerParamPos(n *sitter.Node, env *scope, owner *facts.FunctionSummary) int {
+	if n == nil || owner == nil {
+		return 0
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n != nil && n.Kind() == "call" && f.text(n.ChildByFieldName("function")) == "str" && !env.hasName("str") {
+		if arg := onlyChild(n.ChildByFieldName("arguments")); arg != nil {
+			n = arg
+		}
+	}
+	if n == nil || n.Kind() != "identifier" {
+		return 0
+	}
+	b := env.lookup(f.text(n))
+	if b.owner == owner && b.slot.Position >= 1 && b.slot.Field == "" {
+		return b.slot.Position
+	}
+	return 0
+}
+
+func (f *sourceFile) matchPyTableLookup(n *sitter.Node, env *scope, owner *facts.FunctionSummary) (*handlerMapExpr, int) {
+	if n == nil || owner == nil {
+		return nil, 0
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil, 0
+	}
+	switch n.Kind() {
+	case "subscript":
+		kPos := f.routerParamPos(n.ChildByFieldName("subscript"), env, owner)
+		if kPos == 0 {
+			return nil, 0
+		}
+		tbl := f.buildHandlerMapExpr(n.ChildByFieldName("value"), env, 0)
+		if tbl == nil {
+			return nil, 0
+		}
+		return tbl, kPos
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn == nil || fn.Kind() != "attribute" || f.text(fn.ChildByFieldName("attribute")) != "get" {
+			return nil, 0
+		}
+		var posArgs []*sitter.Node
+		for arg := range children(n.ChildByFieldName("arguments")) {
+			if arg.Kind() == "keyword_argument" || arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+				return nil, 0
+			}
+			posArgs = append(posArgs, arg)
+		}
+		if len(posArgs) < 1 || len(posArgs) > 2 {
+			return nil, 0
+		}
+		kPos := f.routerParamPos(posArgs[0], env, owner)
+		if kPos == 0 {
+			return nil, 0
+		}
+		tbl := f.buildHandlerMapExpr(fn.ChildByFieldName("object"), env, 0)
+		if tbl == nil {
+			return nil, 0
+		}
+		return tbl, kPos
+	}
+	return nil, 0
+}
+
+func (f *sourceFile) observePyLookupBinding(right *sitter.Node, env *scope, state walkState) *pyDispatchLookup {
+	if state.body == 0 || right == nil {
+		return nil
+	}
+	owner := f.graphs[state.body]
+	if state.low.body != 0 {
+		owner = f.graphs[state.low.body]
+	}
+	if owner == nil {
+		return nil
+	}
+	tbl, kPos := f.matchPyTableLookup(right, env, owner)
+	if tbl == nil {
+		return nil
+	}
+	bodyID := state.body
+	if state.low.body != 0 {
+		bodyID = state.low.body
+	}
+	return &pyDispatchLookup{bodyID: bodyID, keyParamPos: kPos, tableExpr: tbl}
+}
+
+func (f *sourceFile) routerForBody(bodyID uintptr) *routerSummary {
+	if f.bodyRouters == nil {
+		f.bodyRouters = make(map[uintptr]*routerSummary)
+	}
+	r := f.bodyRouters[bodyID]
+	if r == nil {
+		r = &routerSummary{}
+		f.bodyRouters[bodyID] = r
+	}
+	return r
+}
+
+func (f *sourceFile) observePyRouterBranch(clause, body *sitter.Node, env *scope, state walkState) {
+	if state.body == 0 || state.low.server != nil {
+		return
+	}
+	owner := f.graphs[state.body]
+	if owner == nil {
+		return
+	}
+	var arg, value *sitter.Node
+	var isMatchCase bool
+	switch clause.Kind() {
+	case "if_statement", "elif_clause":
+		parent := clause.Parent()
+		if clause.Kind() == "elif_clause" {
+			parent = parent.Parent()
+		}
+		if !isDispatchContainer(parent, state.body) {
+			return
+		}
+		cond := clause.ChildByFieldName("condition")
+		if cond == nil || cond.Kind() != "comparison_operator" || cond.ChildCount() != 3 || cond.Child(1).Kind() != "==" {
+			return
+		}
+		arg, value = cond.Child(0), cond.Child(2)
+		if f.routerParamPos(value, env, owner) != 0 && f.routerParamPos(arg, env, owner) == 0 {
+			arg, value = value, arg
+		}
+	case "case_clause":
+		parent := clause.Parent()
+		if parent == nil {
+			return
+		}
+		match := parent.Parent()
+		if match == nil || match.Kind() != "match_statement" || match.ChildCount() != 4 || clause.ChildCount() != 4 {
+			return
+		}
+		if !isDispatchContainer(match.Parent(), state.body) {
+			return
+		}
+		arg = match.ChildByFieldName("subject")
+		value = firstChild(firstChild(clause))
+		isMatchCase = true
+	default:
+		return
+	}
+	paramPos := f.routerParamPos(arg, env, owner)
+	if paramPos == 0 || value == nil {
+		return
+	}
+	var name *string
+	var expr *constExpr
+	if isMatchCase && value.Kind() == "dotted_name" {
+		ce := f.dottedConstExpr(value, env)
+		if ce == nil {
+			return
+		}
+		if !exprHasImport(ce) {
+			if s := evalLocalConstString(ce, &f.remaining, 0); s != nil {
+				name = s
+			}
+		}
+		if name == nil {
+			expr = ce
+		}
+	} else {
+		if s := f.metadataLiteral(value, env); s != nil {
+			name = s
+		} else {
+			expr = f.buildConstExpr(value, env)
+		}
+	}
+	if name == nil && expr == nil {
+		return
+	}
+	if !f.allowExpansion(64) {
+		return
+	}
+	r := f.routerForBody(state.body)
+	r.branches = append(r.branches, paramBranchEntry{
+		paramPos: paramPos,
+		name:     name,
+		expr:     expr,
+		location: f.location(body),
+	})
+}
+
+func (f *sourceFile) observePyRouterCall(call *sitter.Node, env *scope, state walkState) {
+	bodyID := state.body
+	if state.low.body != 0 {
+		bodyID = state.low.body
+	}
+	if bodyID == 0 || (state.low.server != nil && (state.low.list || state.low.resource)) {
+		return
+	}
+	isTop := f.isTopLevelRouterStmt(call, bodyID, false)
+	isGuard := isTop || f.isTopLevelRouterStmt(call, bodyID, true)
+	if !isGuard {
+		return
+	}
+	owner := f.graphs[bodyID]
+	if owner == nil {
+		return
+	}
+	fnNode := call.ChildByFieldName("function")
+	args := call.ChildByFieldName("arguments")
+	if fnNode == nil || args == nil {
+		return
+	}
+
+	// 1. Static handler lookup table call: HANDLERS[name](arguments) or handler(arguments).
+	tbl, kPos := f.matchPyTableLookup(fnNode, env, owner)
+	if tbl == nil && fnNode.Kind() == "identifier" {
+		if b := env.lookup(f.text(fnNode)); b.dispatchLookup != nil && b.dispatchLookup.bodyID == bodyID {
+			tbl = b.dispatchLookup.tableExpr
+			kPos = b.dispatchLookup.keyParamPos
+		}
+	}
+	if tbl != nil {
+		td := pyTableDispatch{
+			keyParamPos: kPos,
+			tableExpr:   tbl,
+		}
+		pos := 0
+		for arg := range children(args) {
+			switch arg.Kind() {
+			case "dictionary_splat":
+				inner := firstChild(arg)
+				if ap := f.routerParamPos(inner, env, owner); ap != 0 && ap != kPos {
+					td.argsParamPos = ap
+					td.isKwargsUnpack = true
+					td.targetArgPos = 0
+				}
+			case "list_splat":
+				return
+			case "keyword_argument":
+				if ap := f.routerParamPos(arg.ChildByFieldName("value"), env, owner); ap != 0 && ap != kPos {
+					td.argsParamPos = ap
+					// Keyword arg forwarding to unknown param name falls back unless single positional.
+				}
+			default:
+				pos++
+				if ap := f.routerParamPos(arg, env, owner); ap != 0 && ap != kPos {
+					td.argsParamPos = ap
+					td.targetArgPos = pos
+				}
+			}
+		}
+		if !f.allowExpansion(48) {
+			return
+		}
+		r := f.routerForBody(bodyID)
+		r.tableDispatches = append(r.tableDispatches, td)
+		return
+	}
+
+	if !isTop {
+		return
+	}
+
+	// 2. Delegated router call: dispatch_tool(name, arguments).
+	fnID, imp, ok := f.resolveHandlerRef(fnNode, env)
+	if !ok {
+		return
+	}
+	var fwds []pyParamForward
+	pos := 0
+	for arg := range children(args) {
+		switch arg.Kind() {
+		case "list_splat", "dictionary_splat":
+			return
+		case "keyword_argument":
+			kw := f.text(arg.ChildByFieldName("name"))
+			if fp := f.routerParamPos(arg.ChildByFieldName("value"), env, owner); fp != 0 {
+				fwds = append(fwds, pyParamForward{fromPos: fp, toKw: kw})
+			}
+		default:
+			pos++
+			if fp := f.routerParamPos(arg, env, owner); fp != 0 {
+				fwds = append(fwds, pyParamForward{fromPos: fp, toPos: pos})
+			}
+		}
+	}
+	if len(fwds) == 0 {
+		return
+	}
+	if !f.allowExpansion(48 + len(fwds)*16) {
+		return
+	}
+	r := f.routerForBody(bodyID)
+	r.delegates = append(r.delegates, pyRouterDelegate{
+		localFnID: fnID,
+		imported:  imp,
+		forwards:  fwds,
+	})
+}
+
+// --- Finalizing Local Function Summaries & Router Links ---
+
+func (f *sourceFile) buildLocalFunctionSummary(def *functionDef) *functionSummary {
+	if def == nil {
+		return nil
+	}
+	if f.fnSummaries == nil {
+		f.fnSummaries = make(map[uint64]*functionSummary)
+	}
+	if existing := f.fnSummaries[def.id]; existing != nil {
+		return existing
+	}
+	name := f.text(def.node.ChildByFieldName("name"))
+	expr := docstring(def.node)
+	doc := f.literal(expr)
+	bodyID := def.node.ChildByFieldName("body").Id()
+	fn := &functionSummary{
+		id:          def.id,
+		name:        name,
+		location:    f.location(def.node),
+		params:      def.params,
+		doc:         doc,
+		docResolved: expr == nil || doc != nil,
+		body:        f.bodySummary(bodyID),
+		router:      f.bodyRouters[bodyID],
+	}
+	if fn.router != nil {
+		fn.router.paramNames = f.fnParamNames[def.id]
+	}
+	fn.metadataBytes = len(name) + len(f.path)
+	if doc != nil {
+		fn.metadataBytes += len(*doc)
+	}
+	for _, p := range fn.params {
+		fn.metadataBytes += 64 + len(p.Name) + len(p.DeclaredType)
+		if p.Description != nil {
+			fn.metadataBytes += len(*p.Description)
+		}
+	}
+	f.fnSummaries[def.id] = fn
+	return fn
+}
+
+func (f *sourceFile) bindRouterLocalFns() {
+	bindMap := func(m *handlerMapExpr) {
+		var walk func(*handlerMapExpr, int)
+		walk = func(cur *handlerMapExpr, depth int) {
+			if cur == nil || depth > maxConstDepth+2 || cur.isImport {
+				return
+			}
+			for i := range cur.entries {
+				e := &cur.entries[i]
+				if e.spread != nil {
+					walk(e.spread, depth+1)
+				}
+				if e.localFnID != 0 && e.localFn == nil {
+					if def := f.fnDefsByID[e.localFnID]; def != nil {
+						e.localFn = f.buildLocalFunctionSummary(def)
+					}
+				}
+			}
+		}
+		walk(m, 0)
+	}
+	bindColl := func(c *loopCollectionExpr) {
+		var walk func(*loopCollectionExpr, int)
+		walk = func(cur *loopCollectionExpr, depth int) {
+			if cur == nil || depth > maxConstDepth+2 {
+				return
+			}
+			for i := range cur.elements {
+				el := &cur.elements[i]
+				if el.expr != nil {
+					walk(el.expr, depth+1)
+				}
+				if el.item != nil && el.item.localFnID != 0 && el.item.localFn == nil {
+					if def := f.fnDefsByID[el.item.localFnID]; def != nil {
+						el.item.localFn = f.buildLocalFunctionSummary(def)
+					}
+				}
+			}
+			walk(cur.left, depth+1)
+			walk(cur.right, depth+1)
+		}
+		walk(c, 0)
+	}
+	for _, r := range f.bodyRouters {
+		for i := range r.tableDispatches {
+			bindMap(r.tableDispatches[i].tableExpr)
+		}
+		for i := range r.delegates {
+			d := &r.delegates[i]
+			if d.localFnID != 0 && d.localFn == nil {
+				if def := f.fnDefsByID[d.localFnID]; def != nil {
+					d.localFn = f.buildLocalFunctionSummary(def)
+				}
+			}
+		}
+	}
+	for _, hm := range f.allHandlerMaps {
+		bindMap(hm)
+	}
+	for _, lc := range f.allLoopColls {
+		bindColl(lc)
+	}
+	for i := range f.pendingLoops {
+		bindMap(f.pendingLoops[i].mapExpr)
+		bindColl(f.pendingLoops[i].collExpr)
+	}
+	for i := range f.deferredLoops {
+		bindMap(f.deferredLoops[i].loop.mapExpr)
+		bindColl(f.deferredLoops[i].loop.collExpr)
+	}
+}
+
+// --- Link-Time Dispatch Router Resolution ---
+
+type resolvedPyDispatch struct {
+	location       *model.Location
+	body           bodySummary
+	branch         *model.Location
+	dispatchArgPos int // 0 => kwargs/normal formal params; 1+ => positional dict arg
+}
+
+func (f *moduleSummary) resolveRouterDispatch(modules map[string]*moduleSummary, fn *functionSummary, toolName string, namePos, argsPos, depth int, seen []*functionSummary) (resolvedPyDispatch, bool) {
+	if !f.allowExpansion(16) || fn == nil || fn.router == nil || depth > maxRouterDepth || slices.Contains(seen, fn) {
+		return resolvedPyDispatch{}, false
+	}
+	seen = append(seen, fn)
+	r := fn.router
+
+	var found *resolvedPyDispatch
+	ambig := false
+	record := func(cand resolvedPyDispatch) {
+		if ambig {
+			return
+		}
+		if found != nil {
+			if found.location != nil && cand.location != nil && *found.location == *cand.location && found.dispatchArgPos == cand.dispatchArgPos {
+				return
+			}
+			ambig = true
+			return
+		}
+		c := cand
+		found = &c
+	}
+
+	// 1. Direct if/elif/match branches on namePos.
+	matchedBranchCount := 0
+	var matchedBranch *model.Location
+	for _, br := range r.branches {
+		if br.paramPos != namePos {
+			continue
+		}
+		var bName string
+		switch {
+		case br.name != nil:
+			bName = *br.name
+		case br.expr != nil:
+			s := f.evalConstString(modules, br.expr)
+			if s == nil {
+				continue
+			}
+			bName = *s
+		default:
+			continue
+		}
+		if bName == toolName {
+			matchedBranchCount++
+			matchedBranch = br.location
+		}
+	}
+	if matchedBranchCount > 1 {
+		ambig = true
+	} else if matchedBranchCount == 1 && matchedBranch != nil {
+		record(resolvedPyDispatch{
+			location:       matchedBranch,
+			body:           fn.body,
+			branch:         matchedBranch,
+			dispatchArgPos: argsPos,
+		})
+	}
+
+	// 2. Static handler lookup tables.
+	for _, td := range r.tableDispatches {
+		if f.remaining < 0 {
+			return resolvedPyDispatch{}, false
+		}
+		if td.keyParamPos != namePos {
+			continue
+		}
+		hmap, ok := f.evalHandlerMap(modules, td.tableExpr, nil, 0)
+		if !ok {
+			continue
+		}
+		entry, exists := hmap[toolName]
+		if !exists {
+			continue
+		}
+		if entry.ambiguous || entry.fn == nil {
+			ambig = true
+			continue
+		}
+		argPos := 0
+		if !td.isKwargsUnpack {
+			switch {
+			case td.argsParamPos == argsPos && td.targetArgPos > 0:
+				argPos = td.targetArgPos
+			case td.targetArgPos > 0:
+				argPos = td.targetArgPos
+			default:
+				argPos = 1
+			}
+		}
+		record(resolvedPyDispatch{
+			location:       entry.fn.location,
+			body:           entry.fn.body,
+			branch:         nil,
+			dispatchArgPos: argPos,
+		})
+	}
+
+	// 3. Delegated router functions (depth <= 4).
+	if depth < maxRouterDepth {
+		for _, del := range r.delegates {
+			if f.remaining < 0 {
+				return resolvedPyDispatch{}, false
+			}
+			callee := del.localFn
+			if callee == nil && del.imported.file != "" {
+				callee = resolveHandler(modules, del.imported)
+			}
+			if callee == nil || callee.router == nil {
+				continue
+			}
+			resolveToPos := func(pf pyParamForward) int {
+				if pf.toPos > 0 {
+					return pf.toPos
+				}
+				for i, pn := range callee.router.paramNames {
+					if pn == pf.toKw {
+						return i + 1
+					}
+				}
+				return 0
+			}
+			var nextNamePos, nextArgsPos int
+			for _, pf := range del.forwards {
+				to := resolveToPos(pf)
+				if to == 0 {
+					continue
+				}
+				if pf.fromPos == namePos && nextNamePos == 0 {
+					nextNamePos = to
+				}
+				if argsPos > 0 && pf.fromPos == argsPos && nextArgsPos == 0 {
+					nextArgsPos = to
+				}
+			}
+			if nextNamePos == 0 {
+				continue
+			}
+			if res, ok := f.resolveRouterDispatch(modules, callee, toolName, nextNamePos, nextArgsPos, depth+1, seen); ok {
+				record(res)
+			}
+		}
+	}
+
+	if ambig || found == nil {
+		return resolvedPyDispatch{}, false
+	}
+	return *found, true
+}
+
+func (f *moduleSummary) bindDispatch(modules map[string]*moduleSummary, ds *dispatchSummary, t *registration, gaps *[]model.UnresolvedRegistration) {
+	if ds == nil || ds.dispatchers != 1 {
+		listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
+		return
+	}
+	if branch, ok := ds.branches[t.Name]; ok && branch.location != nil {
+		t.DeclarationLocation, t.SourceLocation = t.SourceLocation, branch.location
+		t.dispatch, t.dispatchArgPos, t.body = true, 2, branch.body
+		return
+	}
+	if ds.callRouter != nil {
+		if res, ok := f.resolveRouterDispatch(modules, ds.callRouter, t.Name, 1, 2, 0, nil); ok {
+			t.DeclarationLocation, t.SourceLocation = t.SourceLocation, res.location
+			t.dispatch = res.dispatchArgPos > 0
+			t.dispatchArgPos = res.dispatchArgPos
+			t.branch = res.branch
+			t.body = res.body
+			return
+		}
+	}
+	listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
+}
+
+// --- Python Bounded Static-Array Loop Unrolling ---
+
+func (f *sourceFile) readAnnotationNode(tool *registration, annotation *sitter.Node, env *scope) (hints model.Annotations, annotationTitleOpaque bool) {
+	if annotation == nil || annotation.Kind() == "none" {
+		return hints, false
+	}
+	values := [...]**bool{&hints.ReadOnlyHint, &hints.DestructiveHint, &hints.OpenWorldHint}
+	var nested *sitter.Node
+	if annotation.Kind() == "call" {
+		class := env.resolve(f.text(annotation.ChildByFieldName("function")))
+		if strings.HasPrefix(class, "mcp.") && strings.HasSuffix(class, ".ToolAnnotations") {
+			nested = annotation.ChildByFieldName("arguments")
+		}
+	}
+	hasSplat := keywordSplat(nested) != nil
+	var dictFields map[string]*sitter.Node
+	dictComplete := true
+	if annotation.Kind() == "dictionary" {
+		dictFields, dictComplete = f.literalKeys(annotation)
+	}
+	switch {
+	case hasSplat || (nested == nil && annotation.Kind() != "dictionary"):
+		annotationTitleOpaque = true
+	case dictFields != nil && dictFields["title"] != nil && dictFields["title"].Kind() != "none":
+		var ok bool
+		hints.Title, ok = f.description(tool, "annotation:title", dictFields["title"], env)
+		annotationTitleOpaque = !ok
+	case !dictComplete:
+		annotationTitleOpaque = true
+	case nested != nil:
+		if title := f.keyword(nested, "title"); title != nil && title.Kind() != "none" {
+			var ok bool
+			hints.Title, ok = f.description(tool, "annotation:title", title, env)
+			annotationTitleOpaque = !ok
+		}
+	}
+	opaque := hasSplat || (nested == nil && annotation.Kind() != "dictionary") || !dictComplete
+	for i, key := range hintKeys {
+		var value *sitter.Node
+		if nested != nil {
+			value = f.keyword(nested, key)
+		} else if dictFields != nil {
+			value = dictFields[key]
+		}
+		if !opaque {
+			if value == nil || value.Kind() == "none" {
+				continue
+			}
+			switch value.Kind() {
+			case "true", "false":
+				b := value.Kind() == "true"
+				*values[i] = &b
+				continue
+			}
+		}
+		tool.gaps = append(tool.gaps, "annotation:"+key)
+	}
+	return hints, annotationTitleOpaque
+}
+
+func (f *sourceFile) buildLoopSpecItem(n *sitter.Node, env *scope) *loopSpecItem {
+	if n == nil || f.remaining < 0 {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	item := &loopSpecItem{}
+	fillField := func(key string, val *sitter.Node) {
+		switch key {
+		case "name":
+			if s := f.metadataLiteral(val, env); s != nil {
+				item.name = s
+				item.metadataBytes += len(*s)
+			} else if ce := f.buildConstExpr(val, env); ce != nil {
+				item.nameExpr = ce
+			}
+		case "fn", "func", "handler", "callback", "execute":
+			if fnID, imp, ok := f.resolveHandlerRef(val, env); ok {
+				item.localFnID = fnID
+				item.imported = imp
+				item.hasHandler = true
+			}
+		case "description":
+			if val.Kind() == "none" {
+				return
+			}
+			item.descPresent = true
+			if s := f.metadataLiteral(val, env); s != nil {
+				item.desc = s
+				item.metadataBytes += len(*s)
+			} else if ce := f.buildConstExpr(val, env); ce != nil {
+				item.descExpr = ce
+			} else {
+				item.descUnresolved = true
+			}
+		case "title":
+			if val.Kind() == "none" {
+				return
+			}
+			if s := f.metadataLiteral(val, env); s != nil {
+				item.title = s
+				item.metadataBytes += len(*s)
+			} else if ce := f.buildConstExpr(val, env); ce != nil {
+				item.titleExpr = ce
+			} else {
+				item.titleOpaque = true
+			}
+		case "annotations":
+			if val.Kind() == "none" {
+				return
+			}
+			item.hasAnnotations = true
+			var tmp registration
+			item.annotations, item.annTitleOpaque = f.readAnnotationNode(&tmp, val, env)
+			item.annTitleExpr = tmp.pendingAnnTitle
+			item.gaps = append(item.gaps, tmp.gaps...)
+		}
+	}
+
+	switch n.Kind() {
+	case "dictionary":
+		keys, complete := f.literalKeys(n)
+		if !complete || len(keys) == 0 {
+			return nil
+		}
+		for _, k := range slices.Sorted(maps.Keys(keys)) {
+			fillField(k, keys[k])
+		}
+	case "call":
+		args := n.ChildByFieldName("arguments")
+		if args == nil {
+			return nil
+		}
+		hasKw := false
+		for arg := range children(args) {
+			if arg.Kind() != "keyword_argument" {
+				return nil
+			}
+			hasKw = true
+			fillField(f.text(arg.ChildByFieldName("name")), arg.ChildByFieldName("value"))
+		}
+		if !hasKw {
+			return nil
+		}
+	case "tuple", "list":
+		// Support 2-tuple (name, fn)
+		a0 := nthChild(n, 0)
+		a1 := nthChild(n, 1)
+		if a0 == nil || a1 == nil || nthChild(n, 2) != nil {
+			return nil
+		}
+		fillField("name", a0)
+		fillField("fn", a1)
+	default:
+		return nil
+	}
+	if !item.hasHandler && item.name == nil && item.nameExpr == nil {
+		return nil
+	}
+	item.metadataBytes += 128
+	if !f.allowExpansion(item.metadataBytes) {
+		return nil
+	}
+	return item
+}
+
+func (f *sourceFile) buildLoopCollectionExpr(n *sitter.Node, env *scope, depth int) *loopCollectionExpr {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	switch n.Kind() {
+	case "identifier":
+		b := f.lookupListing(env, f.text(n))
+		if b.loopColl != nil {
+			return b.loopColl
+		}
+		if b.imported.file != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &loopCollectionExpr{kind: loopCollImport, ref: b.imported}
+		}
+		return nil
+	case "attribute":
+		b := f.listedBinding(n, env)
+		if b.imported.file != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &loopCollectionExpr{kind: loopCollImport, ref: b.imported}
+		}
+		return nil
+	case "list", "tuple":
+		var elems []loopCollElem
+		for child := range children(n) {
+			if f.remaining < 0 {
+				return nil
+			}
+			if len(elems) >= maxStaticListItems {
+				return &loopCollectionExpr{kind: loopCollSeq, opaque: true}
+			}
+			if child.Kind() == "list_splat" {
+				sub := f.buildLoopCollectionExpr(firstChild(child), env, depth+1)
+				if sub == nil {
+					return nil
+				}
+				elems = append(elems, loopCollElem{spread: true, expr: sub})
+				continue
+			}
+			item := f.buildLoopSpecItem(child, env)
+			if item == nil {
+				return nil
+			}
+			elems = append(elems, loopCollElem{item: item})
+		}
+		if !f.allowExpansion(32 + len(elems)*16) {
+			return nil
+		}
+		return &loopCollectionExpr{kind: loopCollSeq, elements: elems}
+	case "binary_operator":
+		op := n.ChildByFieldName("operator")
+		if op == nil || f.text(op) != "+" {
+			return nil
+		}
+		left := f.buildLoopCollectionExpr(n.ChildByFieldName("left"), env, depth+1)
+		right := f.buildLoopCollectionExpr(n.ChildByFieldName("right"), env, depth+1)
+		if left == nil || right == nil {
+			return nil
+		}
+		if !f.allowExpansion(32) {
+			return nil
+		}
+		return &loopCollectionExpr{kind: loopCollConcat, left: left, right: right}
+	}
+	return nil
+}
+
+func (f *sourceFile) matchStaticForLoop(forNode *sitter.Node, env *scope) *staticLoopCtx {
+	if forNode == nil || forNode.Kind() != "for_statement" {
+		return nil
+	}
+	left := forNode.ChildByFieldName("left")
+	right := forNode.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return nil
+	}
+	var itemVar, nameVar, fnVar string
+	switch left.Kind() {
+	case "identifier":
+		itemVar = f.text(left)
+	case "pattern_list", "tuple_pattern", "list_pattern":
+		p0 := nthChild(left, 0)
+		p1 := nthChild(left, 1)
+		if p0 == nil || p1 == nil || nthChild(left, 2) != nil || p0.Kind() != "identifier" || p1.Kind() != "identifier" {
+			return nil
+		}
+		nameVar = f.text(p0)
+		fnVar = f.text(p1)
+	default:
+		return nil
+	}
+	// Check TOOL_MAP.items()
+	if nameVar != "" && fnVar != "" && right.Kind() == "call" {
+		fn := right.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" && f.text(fn.ChildByFieldName("attribute")) == "items" && firstChild(right.ChildByFieldName("arguments")) == nil {
+			if hm := f.buildHandlerMapExpr(fn.ChildByFieldName("object"), env, 0); hm != nil {
+				return &staticLoopCtx{isItems: true, mapExpr: hm, nameVar: nameVar, fnVar: fnVar}
+			}
+		}
+	}
+	if coll := f.buildLoopCollectionExpr(right, env, 0); coll != nil {
+		return &staticLoopCtx{collExpr: coll, itemVar: itemVar, nameVar: nameVar, fnVar: fnVar}
+	}
+	return nil
+}
+
+func (f *sourceFile) classifyPyLoopExpr(n *sitter.Node, ctx *staticLoopCtx) pyLoopField {
+	if n == nil || ctx == nil {
+		return pyLoopFieldNone
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return pyLoopFieldNone
+	}
+	mapKey := func(k string) pyLoopField {
+		switch k {
+		case "name":
+			return pyLoopFieldName
+		case "fn", "func", "handler", "callback", "execute":
+			return pyLoopFieldFn
+		case "description":
+			return pyLoopFieldDesc
+		case "title":
+			return pyLoopFieldTitle
+		case "annotations":
+			return pyLoopFieldAnnotations
+		default:
+			return pyLoopFieldNone
+		}
+	}
+	switch n.Kind() {
+	case "identifier":
+		id := f.text(n)
+		if ctx.nameVar != "" && id == ctx.nameVar {
+			return pyLoopFieldName
+		}
+		if ctx.fnVar != "" && id == ctx.fnVar {
+			return pyLoopFieldFn
+		}
+	case "attribute":
+		obj := n.ChildByFieldName("object")
+		if ctx.itemVar != "" && obj != nil && obj.Kind() == "identifier" && f.text(obj) == ctx.itemVar {
+			return mapKey(f.text(n.ChildByFieldName("attribute")))
+		}
+	case "subscript":
+		obj := n.ChildByFieldName("value")
+		if ctx.itemVar != "" && obj != nil && obj.Kind() == "identifier" && f.text(obj) == ctx.itemVar {
+			if k := f.literal(n.ChildByFieldName("subscript")); k != nil {
+				return mapKey(*k)
+			}
+		}
+	}
+	return pyLoopFieldNone
+}
+
+func (f *sourceFile) matchStaticLoopAddTool(call, ref, args *sitter.Node, ctx *staticLoopCtx) *pendingLoopReg {
+	if ctx == nil || ref == nil {
+		return nil
+	}
+	if f.classifyPyLoopExpr(ref, ctx) != pyLoopFieldFn {
+		return nil
+	}
+	if keywordSplat(args) != nil {
+		return nil
+	}
+	for arg := range children(args) {
+		if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+			return nil
+		}
+	}
+	reg := &pendingLoopReg{
+		site:       *f.location(call),
+		isItems:    ctx.isItems,
+		mapExpr:    ctx.mapExpr,
+		collExpr:   ctx.collExpr,
+		inheritDoc: true,
+	}
+	if nameNode := f.registrationName(call, args); nameNode != nil && nameNode.Kind() != "none" {
+		if f.classifyPyLoopExpr(nameNode, ctx) != pyLoopFieldName {
+			return nil
+		}
+		reg.useName = true
+	}
+	if descNode := f.registrationDescription(call, args); descNode != nil && descNode.Kind() != "none" {
+		if f.classifyPyLoopExpr(descNode, ctx) != pyLoopFieldDesc {
+			return nil
+		}
+		reg.useDesc = true
+		reg.inheritDoc = false
+	}
+	if titleNode := f.keyword(args, "title"); titleNode != nil && titleNode.Kind() != "none" {
+		if f.classifyPyLoopExpr(titleNode, ctx) != pyLoopFieldTitle {
+			return nil
+		}
+		reg.useTitle = true
+	}
+	if annNode := f.keyword(args, "annotations"); annNode != nil && annNode.Kind() != "none" {
+		if f.classifyPyLoopExpr(annNode, ctx) != pyLoopFieldAnnotations {
+			return nil
+		}
+		reg.useAnn = true
+	}
+	return reg
+}
+
+func (f *moduleSummary) evalLoopCollection(modules map[string]*moduleSummary, expr *loopCollectionExpr, stack []symbol, depth int, out *[]*loopSpecItem) (ok bool, overCap bool) {
+	if !f.allowExpansion(16) || depth > 16 || expr == nil {
+		return false, false
+	}
+	if expr.opaque {
+		return false, true
+	}
+	switch expr.kind {
+	case loopCollImport:
+		if len(stack) >= maxReExports+1 || slices.Contains(stack, expr.ref) {
+			return false, false
+		}
+		stack = append(stack, expr.ref)
+		mod := modules[expr.ref.file]
+		if mod == nil {
+			return false, false
+		}
+		e, exists := mod.exports[expr.ref.name]
+		if !exists || e.unstable {
+			return false, false
+		}
+		if e.ref.file != "" {
+			return f.evalLoopCollection(modules, &loopCollectionExpr{kind: loopCollImport, ref: e.ref}, stack, depth+1, out)
+		}
+		if e.loopColl != nil {
+			return f.evalLoopCollection(modules, e.loopColl, stack, depth+1, out)
+		}
+		return false, false
+	case loopCollSeq:
+		for _, el := range expr.elements {
+			if f.remaining < 0 {
+				return false, false
+			}
+			if el.opaque {
+				return false, false
+			}
+			if el.spread {
+				eok, eOver := f.evalLoopCollection(modules, el.expr, stack, depth+1, out)
+				if eOver || len(*out) > maxStaticListItems {
+					return false, true
+				}
+				if !eok {
+					return false, false
+				}
+				continue
+			}
+			if el.item == nil {
+				return false, false
+			}
+			if len(*out) >= maxStaticListItems {
+				return false, true
+			}
+			*out = append(*out, el.item)
+		}
+		return true, false
+	case loopCollConcat:
+		lok, lOver := f.evalLoopCollection(modules, expr.left, stack, depth+1, out)
+		if lOver || len(*out) > maxStaticListItems {
+			return false, true
+		}
+		if !lok {
+			return false, false
+		}
+		rok, rOver := f.evalLoopCollection(modules, expr.right, stack, depth+1, out)
+		if rOver || len(*out) > maxStaticListItems {
+			return false, true
+		}
+		return rok, false
+	default:
+		return false, false
+	}
+}
+
+func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
+	for _, loop := range f.pendingLoops {
+		if f.remaining < 0 {
+			return
+		}
+		siteCopy := loop.site
+		emitGap := func() {
+			if f.allowExpansion(64 + len(loop.site.Path)) {
+				f.registrations = append(f.registrations, model.UnresolvedRegistration{
+					Path: loop.site.Path, Line: loop.site.StartLine, Reason: "loop_registration",
+				})
+			}
+		}
+		if loop.isItems {
+			hmap, ok := f.evalHandlerMap(modules, loop.mapExpr, nil, 0)
+			if !ok || len(hmap) > maxStaticListItems {
+				emitGap()
+				continue
+			}
+			hasAmbig := false
+			for _, k := range slices.Sorted(maps.Keys(hmap)) {
+				if hmap[k].ambiguous || hmap[k].fn == nil {
+					hasAmbig = true
+					break
+				}
+			}
+			if hasAmbig {
+				emitGap()
+				continue
+			}
+			for _, k := range slices.Sorted(maps.Keys(hmap)) {
+				fn := hmap[k].fn
+				if !f.allowExpansion(256 + fn.metadataBytes) {
+					return
+				}
+				nameStr := k
+				t := registration{
+					ToolFact: model.ToolFact{
+						Name:                nameStr,
+						DeclarationLocation: &siteCopy,
+						SourceLocation:      fn.location,
+						Parameters:          slices.Clone(fn.params),
+						DescriptionResolved: true,
+					},
+					name: &nameStr,
+					body: fn.body,
+				}
+				t.parameterGaps()
+				if loop.inheritDoc {
+					t.DeclaredDescription, t.DescriptionResolved = fn.doc, fn.docResolved
+					if !fn.docResolved {
+						t.gaps = append(t.gaps, "description")
+					}
+				}
+				f.tools = append(f.tools, t)
+				f.materializedTools = true
+			}
+			continue
+		}
+		var items []*loopSpecItem
+		ok, overCap := f.evalLoopCollection(modules, loop.collExpr, nil, 0, &items)
+		if !ok || overCap || len(items) > maxStaticListItems {
+			emitGap()
+			continue
+		}
+		for _, item := range items {
+			if !f.allowExpansion(256 + item.metadataBytes) {
+				return
+			}
+			fn := item.localFn
+			if fn == nil && item.imported.file != "" {
+				fn = resolveHandler(modules, item.imported)
+			}
+			t := registration{
+				ToolFact: model.ToolFact{
+					DeclarationLocation: &siteCopy,
+					SourceLocation:      &siteCopy,
+					DescriptionResolved: true,
+				},
+			}
+			if fn != nil {
+				if !f.allowExpansion(fn.metadataBytes) {
+					return
+				}
+				t.SourceLocation = fn.location
+				t.Parameters = slices.Clone(fn.params)
+				t.body = fn.body
+				t.parameterGaps()
+			} else {
+				t.ParametersIncomplete = true
+				f.registrations = append(f.registrations, model.UnresolvedRegistration{
+					Path: siteCopy.Path, Line: siteCopy.StartLine, Reason: "unresolved_handler",
+				})
+			}
+			switch {
+			case loop.useName:
+				switch {
+				case item.name != nil:
+					n := *item.name
+					t.name, t.Name = &n, n
+				case item.nameExpr != nil:
+					t.pendingName = item.nameExpr
+				default:
+					f.registrations = append(f.registrations, model.UnresolvedRegistration{
+						Path: siteCopy.Path, Line: siteCopy.StartLine, Reason: "computed_name",
+					})
+				}
+			case fn != nil:
+				n := fn.name
+				t.name, t.Name = &n, n
+			default:
+				f.registrations = append(f.registrations, model.UnresolvedRegistration{
+					Path: siteCopy.Path, Line: siteCopy.StartLine, Reason: "computed_name",
+				})
+			}
+			switch {
+			case loop.useDesc:
+				switch {
+				case item.desc != nil:
+					t.DeclaredDescription, t.DescriptionResolved = item.desc, true
+				case item.descExpr != nil:
+					t.pendingDesc = item.descExpr
+					t.DescriptionResolved = false
+				case item.descUnresolved:
+					t.DescriptionResolved = false
+					t.gaps = append(t.gaps, "description")
+				}
+			case loop.inheritDoc && fn != nil:
+				t.DeclaredDescription, t.DescriptionResolved = fn.doc, fn.docResolved
+				if !fn.docResolved {
+					t.gaps = append(t.gaps, "description")
+				}
+			}
+			if loop.useTitle {
+				switch {
+				case item.title != nil:
+					t.DeclaredTitle = item.title
+				case item.titleExpr != nil:
+					t.pendingTitle = item.titleExpr
+					t.TitleOpaque = true
+				case item.titleOpaque:
+					t.TitleOpaque = true
+					t.gaps = append(t.gaps, "title")
+				}
+			}
+			if loop.useAnn && item.hasAnnotations {
+				t.Annotations = item.annotations
+				t.AnnotationTitleOpaque = item.annTitleOpaque
+				t.pendingAnnTitle = item.annTitleExpr
+				t.gaps = append(t.gaps, item.gaps...)
+			}
+			f.tools = append(f.tools, t)
+			f.materializedTools = true
+		}
+	}
+}

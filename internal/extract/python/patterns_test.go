@@ -994,3 +994,309 @@ async def dispatch(name, arguments):
 		}
 	})
 }
+
+func pySpan(t *testing.T, path, src, line, expr string) model.Location {
+	t.Helper()
+	for i, s := range strings.Split(src, "\n") {
+		if strings.Contains(s, line) {
+			col := strings.Index(s, expr) + 1
+			if col > 0 {
+				return model.Location{Path: path, StartLine: i + 1, EndLine: i + 1, StartColumn: col, EndColumn: col + len(expr)}
+			}
+		}
+	}
+	t.Fatalf("missing %q on %q", expr, line)
+	return model.Location{}
+}
+
+func TestV6StaticRoutersAndLookupTablesPython(t *testing.T) {
+	t.Run("imported tool lists unpack concat with HANDLERS dict and match-case inside try", func(t *testing.T) {
+		namesSrc := `from enum import Enum
+class ToolName(str, Enum):
+    RUN = "run_cmd"
+    READ = "read_doc"
+    WRITE = "write_doc"
+`
+		groupASrc := `from mcp.types import Tool
+from names import ToolName
+run_tool = Tool(name=ToolName.RUN, description="Run", inputSchema={"type": "object", "properties": {"cmd": {"type": "string", "description": "Cmd"}}})
+GROUP_A = [run_tool]
+`
+		groupBSrc := `from mcp.types import Tool
+from names import ToolName
+read_tool = Tool(name=ToolName.READ, description="Read", inputSchema={"type": "object", "properties": {"path": {"type": "string", "description": "Path"}}})
+write_tool = Tool(name=ToolName.WRITE, description="Write", inputSchema={"type": "object", "properties": {"out": {"type": "string", "description": "Out"}}})
+GROUP_B = [read_tool, write_tool]
+`
+		allToolsSrc := `from group_a import GROUP_A
+from group_b import GROUP_B
+ALL_TOOLS = [*GROUP_A, *GROUP_B]
+`
+		handlersSrc := `import subprocess
+from names import ToolName
+
+def handle_run(arguments):
+    return subprocess.run(arguments["cmd"], shell=True)
+
+def handle_read(arguments):
+    return open(arguments["path"]).read()
+
+def handle_write(out):
+    return open(out, "w").write("x")
+
+HANDLERS = {
+    ToolName.RUN: handle_run,
+    "read_doc": handle_read,
+}
+KW_HANDLERS = {
+    ToolName.WRITE: handle_write,
+}
+`
+		serverSrc := lowServerImports + `from all_tools import ALL_TOOLS
+from handlers import HANDLERS, KW_HANDLERS
+
+@srv.list_tools()
+async def list_tools():
+    return ALL_TOOLS
+
+@srv.call_tool()
+async def call_tool(name, arguments):
+    if name in HANDLERS:
+        pass
+    fn = HANDLERS.get(name)
+    if fn is not None:
+        return fn(arguments)
+    return KW_HANDLERS[name](**arguments)
+`
+		snap, _ := snapshot(t, map[string]string{
+			"names.py":     namesSrc,
+			"group_a.py":   groupASrc,
+			"group_b.py":   groupBSrc,
+			"all_tools.py": allToolsSrc,
+			"handlers.py":  handlersSrc,
+			"server.py":    serverSrc,
+		})
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "arguments", Span: pySpan(t, "handlers.py", handlersSrc, "subprocess.run(", `arguments["cmd"]`)},
+			{RuleID: "fs-read", TaintedParameter: "arguments", Span: pySpan(t, "handlers.py", handlersSrc, "open(arguments", `arguments["path"]`)},
+			{RuleID: "fs-write-taint", TaintedParameter: "out", Span: pySpan(t, "handlers.py", handlersSrc, `open(out, "w")`, "out")},
+		}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 || len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v desc=%+v", r.ParseErrors, r.UnresolvedRegistrations, r.UnresolvedDescriptions)
+		}
+		if len(r.Tools) != 3 {
+			t.Fatalf("got %d tools, want 3: %+v", len(r.Tools), r.Tools)
+		}
+		if len(r.Matches) != 3 {
+			t.Fatalf("expected 3 attributed matches, got %+v", r.Matches)
+		}
+		got := make(map[string]string)
+		for _, m := range r.Matches {
+			got[m.RuleID] = m.TaintedParameter
+		}
+		if got["cmd-exec"] != "cmd" || got["fs-read"] != "path" || got["fs-write-taint"] != "out" {
+			t.Fatalf("unexpected tainted params: %+v", got)
+		}
+	})
+
+	t.Run("arxiv-mcp-server try-wrapped if/elif and match-case plus delegated depth-3 router", func(t *testing.T) {
+		arxivSrc := lowServerImports + `import subprocess
+
+@srv.list_tools()
+async def list_tools():
+    return [
+        T(name="search_papers", inputSchema={"type": "object", "properties": {"query": {"type": "string"}}}),
+        T(name="download_paper", inputSchema={"type": "object", "properties": {"paper_id": {"type": "string"}}}),
+    ]
+
+@srv.call_tool()
+async def call_tool(name, arguments):
+    try:
+        if name == "search_papers":
+            return subprocess.run(arguments["query"], shell=True)
+        elif name == "download_paper":
+            return open(arguments["paper_id"]).read()
+    except Exception:
+        raise
+`
+		snap, _ := snapshot(t, map[string]string{"arxiv.py": arxivSrc})
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "arguments", Span: pySpan(t, "arxiv.py", arxivSrc, "subprocess.run(", `arguments["query"]`)},
+			{RuleID: "fs-read", TaintedParameter: "arguments", Span: pySpan(t, "arxiv.py", arxivSrc, "open(", `arguments["paper_id"]`)},
+		}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("arxiv try-wrapped dispatch should have zero gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Tools) != 2 || len(r.Matches) != 2 {
+			t.Fatalf("expected 2 tools and 2 matches, got tools=%d matches=%+v", len(r.Tools), r.Matches)
+		}
+
+		// Delegated depth-3 router with list concatenation + match-case Enum + keyword forwarding.
+		enumSrc := `from enum import Enum
+class Cmd(str, Enum):
+    EXEC = "exec_cmd"
+    READ = "read_file"
+`
+		subRouterSrc := `import subprocess
+from enums import Cmd
+
+def leaf_dispatch(tool_name, args):
+    try:
+        match tool_name:
+            case Cmd.EXEC:
+                return subprocess.run(args["cmd"], shell=True)
+            case Cmd.READ:
+                return open(args["path"]).read()
+    except Exception:
+        raise
+`
+		midRouterSrc := `from sub_router import leaf_dispatch
+def mid_dispatch(name, arguments):
+    return leaf_dispatch(tool_name=name, args=arguments)
+`
+		topRouterSrc := `from mid_router import mid_dispatch
+def dispatch_tool(name, arguments):
+    return mid_dispatch(name, arguments)
+`
+		delServerSrc := lowServerImports + `from enums import Cmd
+from top_router import dispatch_tool
+
+LIST_1 = [T(name=Cmd.EXEC, inputSchema={"type": "object", "properties": {"cmd": {"type": "string"}}})]
+LIST_2 = [T(name=Cmd.READ, inputSchema={"type": "object", "properties": {"path": {"type": "string"}}})]
+
+@srv.list_tools()
+async def list_tools():
+    return LIST_1 + LIST_2
+
+@srv.call_tool()
+async def call_tool(name, arguments):
+    return dispatch_tool(name, arguments)
+`
+		snap2, _ := snapshot(t, map[string]string{
+			"enums.py":      enumSrc,
+			"sub_router.py": subRouterSrc,
+			"mid_router.py": midRouterSrc,
+			"top_router.py": topRouterSrc,
+			"server.py":     delServerSrc,
+		})
+		hits2 := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "args", Span: pySpan(t, "sub_router.py", subRouterSrc, "subprocess.run(", `args["cmd"]`)},
+			{RuleID: "fs-read", TaintedParameter: "args", Span: pySpan(t, "sub_router.py", subRouterSrc, "open(", `args["path"]`)},
+		}
+		r2, err := ExtractWithMatches(t.Context(), snap2, hits2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r2.ParseErrors) != 0 || len(r2.UnresolvedRegistrations) != 0 {
+			t.Fatalf("delegated router unexpected gaps: parse=%+v reg=%+v", r2.ParseErrors, r2.UnresolvedRegistrations)
+		}
+		if len(r2.Tools) != 2 || len(r2.Matches) != 2 {
+			t.Fatalf("expected 2 tools and 2 matches, got tools=%d matches=%+v", len(r2.Tools), r2.Matches)
+		}
+		got2 := make(map[string]string)
+		for _, m := range r2.Matches {
+			got2[m.RuleID] = m.TaintedParameter
+		}
+		if got2["cmd-exec"] != "cmd" || got2["fs-read"] != "path" {
+			t.Fatalf("unexpected delegated tainted params: %+v", got2)
+		}
+	})
+
+	t.Run("static-array for-loop and dict.items unrolling vs over-cap dynamic and mutated controls", func(t *testing.T) {
+		specsSrc := `import subprocess
+from types import SimpleNamespace
+
+def run_a(cmd: str):
+    """Run A."""
+    return subprocess.run(cmd, shell=True)
+
+def run_b(path: str):
+    """Run B."""
+    return open(path).read()
+
+def run_c(x: str):
+    """Run C."""
+    return x
+
+TOOLS = [
+    SimpleNamespace(name="tool_a", fn=run_a, description="Desc A"),
+    {"name": "tool_b", "fn": run_b, "description": "Desc B"},
+    SimpleNamespace(name="tool_c", fn=run_c, description="Desc C"),
+]
+TOOL_MAP = {
+    "map_a": run_a,
+    "map_b": run_b,
+}
+`
+		appSrc := server + `from specs import TOOLS, TOOL_MAP
+
+for tool in TOOLS:
+    app.add_tool(tool.fn, name=tool.name, description=tool.description)
+
+for name, fn in TOOL_MAP.items():
+    app.add_tool(fn, name=name)
+`
+		snap, _ := snapshot(t, map[string]string{"specs.py": specsSrc, "app.py": appSrc})
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "cmd", Span: pySpan(t, "specs.py", specsSrc, "subprocess.run(", "cmd")},
+		}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Tools) != 5 {
+			t.Fatalf("got %d tools, want 5: %+v", len(r.Tools), r.Tools)
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected 2 matches for run_a across TOOLS and TOOL_MAP, got %+v", r.Matches)
+		}
+
+		// Negative controls: >128 items, dynamic get_tools(), mutated list & dict.
+		var big strings.Builder
+		big.WriteString("def f(): pass\nBIG_TOOLS = [\n")
+		for i := range 129 {
+			big.WriteString(`  {"name": "t` + string(rune('a'+(i%26))) + `", "fn": f},` + "\n")
+		}
+		big.WriteString("]\n")
+		negSrc := server + `from big import BIG_TOOLS
+def h(): pass
+MUT_TOOLS = [{"name": "m1", "fn": h}]
+MUT_TOOLS.append({"name": "m2", "fn": h})
+MUT_MAP = {"k": h}
+MUT_MAP["k2"] = h
+
+for t in BIG_TOOLS:
+    app.add_tool(t["fn"], name=t["name"])
+for t in get_tools():
+    app.add_tool(t.fn, name=t.name)
+for t in MUT_TOOLS:
+    app.add_tool(t["fn"], name=t["name"])
+for name, fn in MUT_MAP.items():
+    app.add_tool(fn, name=name)
+`
+		neg := extract(t, map[string]string{"big.py": big.String(), "neg.py": negSrc})
+		if len(neg.ParseErrors) != 0 {
+			t.Fatalf("parse errors: %+v", neg.ParseErrors)
+		}
+		loopGaps := 0
+		for _, g := range neg.UnresolvedRegistrations {
+			if g.Reason == "loop_registration" {
+				loopGaps++
+			}
+		}
+		if loopGaps != 4 {
+			t.Fatalf("expected 4 loop_registration gaps, got %+v (tools=%+v)", neg.UnresolvedRegistrations, neg.Tools)
+		}
+	})
+}

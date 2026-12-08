@@ -42,8 +42,9 @@ func unwrapExpr(n *sitter.Node) *sitter.Node {
 }
 
 type astParamAccess struct {
-	name string
-	span model.Location
+	name     string
+	paramPos int
+	span     model.Location
 }
 
 type tsParamType struct {
@@ -56,12 +57,16 @@ type handlerBody struct {
 	location         *model.Location
 	branches         map[string]*model.Location
 	pendingBranches  []pendingBranch
+	paramDispatches  []paramBranches
+	tableDispatches  []tableDispatch
+	delegates        []routerDelegate
 	resourceBranches facts.ResourceBranches
 	calls            []callEvidence // in source order, excluding nested functions
 	interfile        []interfileHit
 	astParams        []model.Parameter
 	astAccesses      map[string]bool
 	reqAstAccesses   []astParamAccess
+	paramAstAccesses []astParamAccess
 }
 
 type interfileHit struct {
@@ -81,6 +86,7 @@ type callEvidence struct {
 type boundHit struct {
 	match         opengrep.SinkMatch
 	dispatchParam string
+	slot          facts.Slot
 }
 
 func exactNode(root *sitter.Node, loc model.Location) *sitter.Node {
@@ -277,6 +283,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		if m.IsTaintRule() {
 			var isURI bool
 			slot, isURI = f.resolveTaintSlot(hit, owner, env)
+			bound.slot = slot
 			if slot.Request {
 				if !isURI && slot.Field != "" {
 					bound.dispatchParam = slot.Field
@@ -563,7 +570,7 @@ func (f *sourceFile) destructuredDeclaratorKey(n *sitter.Node) (string, *sitter.
 	return "", nil, false
 }
 
-func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *model.Location, params map[string]bool) {
+func (m *moduleSummary) joinBodyPos(t *model.ToolFact, body *handlerBody, branch *model.Location, params map[string]bool, position int) {
 	t.SourceLocation = body.location
 	calls := body.calls
 	if branch != nil {
@@ -580,8 +587,19 @@ func (m *moduleSummary) joinBody(t *model.ToolFact, body *handlerBody, branch *m
 		for _, hit := range call.hits {
 			match := hit.match
 			if match.IsTaintRule() {
-				if branch != nil {
+				switch {
+				case position == 0:
 					match.TaintedParameter = hit.dispatchParam
+				case position == 1:
+					if match.TaintedParameter == "" && !hit.slot.Request && hit.slot.Position == 1 {
+						match.TaintedParameter = hit.slot.Field
+					}
+				case position > 1:
+					if !hit.slot.Request && hit.slot.Position == position {
+						match.TaintedParameter = hit.slot.Field
+					} else {
+						match.TaintedParameter = ""
+					}
 				}
 				if match.TaintedParameter == "" || !params[match.TaintedParameter] {
 					match.TaintedParameter = ""
@@ -1011,13 +1029,18 @@ func (f *sourceFile) observeASTParamAccess(n *sitter.Node, env *scope, owner *si
 			f.remaining -= 32 + len(key)
 			body.astAccesses[key] = true
 		}
+	case v.graphOwner == owner.Id() && v.graphSlot.Field == "" && v.graphSlot.Position >= 2:
+		body := f.body(owner)
+		f.remaining -= 32 + len(key)
+		body.paramAstAccesses = append(body.paramAstAccesses, astParamAccess{name: key, paramPos: v.graphSlot.Position, span: *f.location(n)})
 	}
 }
 
 func (f *sourceFile) observeASTDestructure(pattern *sitter.Node, b binding, owner *sitter.Node) {
 	isReq := b.reqArgsOwner == owner.Id()
 	isHigh := b.paramOwner == owner.Id() && b.public == ""
-	if !isReq && !isHigh {
+	isOtherParam := !isReq && !isHigh && b.graphOwner == owner.Id() && b.graphSlot.Field == "" && b.graphSlot.Position >= 2
+	if !isReq && !isHigh && !isOtherParam {
 		return
 	}
 	body := f.body(owner)
@@ -1026,10 +1049,14 @@ func (f *sourceFile) observeASTDestructure(pattern *sitter.Node, b binding, owne
 		if key == "" {
 			continue
 		}
-		if isReq {
+		switch {
+		case isReq:
 			f.remaining -= 32 + len(key)
 			body.reqAstAccesses = append(body.reqAstAccesses, astParamAccess{name: key, span: *f.location(field)})
-		} else {
+		case isOtherParam:
+			f.remaining -= 32 + len(key)
+			body.paramAstAccesses = append(body.paramAstAccesses, astParamAccess{name: key, paramPos: b.graphSlot.Position, span: *f.location(field)})
+		default:
 			if body.astAccesses == nil {
 				body.astAccesses = make(map[string]bool)
 			}
@@ -1041,7 +1068,7 @@ func (f *sourceFile) observeASTDestructure(pattern *sitter.Node, b binding, owne
 	}
 }
 
-func (m *moduleSummary) mergeHandlerASTParams(t *model.ToolFact, body *handlerBody, branch *model.Location) {
+func (m *moduleSummary) mergeHandlerASTParamsPos(t *model.ToolFact, body *handlerBody, branch *model.Location, position int) {
 	if body == nil {
 		return
 	}
@@ -1050,7 +1077,8 @@ func (m *moduleSummary) mergeHandlerASTParams(t *model.ToolFact, body *handlerBo
 		existing[p.Name] = true
 	}
 	var added []model.Parameter
-	if branch == nil {
+	switch {
+	case position == 1 && branch == nil:
 		for _, p := range body.astParams {
 			if existing[p.Name] {
 				continue
@@ -1069,10 +1097,24 @@ func (m *moduleSummary) mergeHandlerASTParams(t *model.ToolFact, body *handlerBo
 				DescriptionResolved: false,
 			})
 		}
-	} else {
+	case position == 0 && branch != nil:
 		seen := make(map[string]bool)
 		for _, acc := range body.reqAstAccesses {
 			if !existing[acc.name] && !seen[acc.name] && facts.Encloses(*branch, acc.span) {
+				seen[acc.name] = true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(seen)) {
+			added = append(added, model.Parameter{
+				Name:                name,
+				TypeUncertain:       true,
+				DescriptionResolved: false,
+			})
+		}
+	case position >= 2:
+		seen := make(map[string]bool)
+		for _, acc := range body.paramAstAccesses {
+			if acc.paramPos == position && !existing[acc.name] && !seen[acc.name] && (branch == nil || facts.Encloses(*branch, acc.span)) {
 				seen[acc.name] = true
 			}
 		}
