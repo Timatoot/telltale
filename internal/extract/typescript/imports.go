@@ -25,8 +25,9 @@ type sinkKey struct {
 }
 
 type enrichedSink struct {
-	callee   string
-	callSpan model.Location
+	callee     string
+	callSpan   model.Location
+	binaryHint string
 }
 
 type moduleSummary struct {

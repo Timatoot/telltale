@@ -13,7 +13,7 @@ func (r *Result) evalContract(t model.ToolFact, s model.Sink, ordinal int, verif
 		}
 		r.Findings = append(r.Findings, f)
 		if ruleID != openWorld {
-			r.addHypothesis(f, "")
+			r.addHypothesis(f, "", "")
 		}
 	}
 	a := t.Annotations

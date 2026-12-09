@@ -120,7 +120,7 @@ func TestOpengrepIntegration(t *testing.T) {
 		"read.py": {
 			"fs-read", "fs-write", "fs-write-taint", "fs-overwrite", "fs-delete", "fs-delete-taint", "exec", "network",
 			"exec", "cmd-exec", "cmd-eval", "network", "ssrf-url", "sql-query",
-			"exec", "network", "fs-overwrite", "fs-delete",
+			"exec", "cmd-arg-exec", "network", "fs-overwrite", "fs-delete",
 		},
 	} {
 		if !slices.Equal(ids[path], want) {
@@ -178,6 +178,37 @@ func TestOpengrepIntegration(t *testing.T) {
 		}
 		if len(expected) != 0 {
 			t.Fatalf("missing JavaScript matches: %v", expected)
+		}
+	})
+
+	t.Run("argv taint", func(t *testing.T) {
+		const repo = "../../testdata/fixtures/cmd-arg"
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("argv scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		want := map[string]int{"py_history.py": 5, "ts-history.ts": 4, "js-history.js": 4}
+		counts := make(map[string]int)
+		for _, m := range res.Matches {
+			if m.RuleID != "cmd-arg-exec" {
+				continue
+			}
+			if m.Span.StartLine != want[m.Span.Path] || m.TaintedParameter != "ref" || len(m.TaintTrace) == 0 {
+				t.Fatalf("unexpected argv taint: %+v", m)
+			}
+			counts[m.Span.Path]++
+		}
+		if !reflect.DeepEqual(counts, map[string]int{"py_history.py": 2, "ts-history.ts": 2, "js-history.js": 1}) {
+			t.Fatalf("unexpected argv match counts: %v", counts)
 		}
 	})
 

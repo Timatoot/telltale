@@ -1,0 +1,230 @@
+rules:
+  - id: cmd-arg-exec
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches a process argument that can change command options.
+    metadata:
+      category: cmd_arg_exec
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.$RUN([$BIN, ..., $INPUT, ...], ...)
+              - pattern: subprocess.$RUN(..., args=[$BIN, ..., $INPUT, ...], ...)
+              - pattern: subprocess.$RUN(($BIN, ..., $INPUT, ...), ...)
+              - pattern: subprocess.$RUN(..., args=($BIN, ..., $INPUT, ...), ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-not: subprocess.$RUN(..., shell=True, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $REPO.git.execute([$BIN, ..., $INPUT, ...], ...)
+              - pattern: git.Git(...).execute([$BIN, ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: $REPO.git.$METHOD(..., $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?!execute$)[A-Za-z][A-Za-z0-9_]*$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  import playwright
+                  ...
+              - pattern-inside: |
+                  from playwright.sync_api import $MEMBER
+                  ...
+              - pattern-inside: |
+                  from playwright.async_api import $MEMBER
+                  ...
+          - pattern-either:
+              - pattern: $BROWSER.launch(..., args=[..., $INPUT, ...], ...)
+              - pattern: $BROWSER.launch_persistent_context(..., args=[..., $INPUT, ...], ...)
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      # Match the operand range, since a single call can contain both kinds of arguments.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL([$BIN, ..., "--", ..., $INPUT, ...], ...)
+              - pattern: $CALL(..., args=[$BIN, ..., "--", ..., $INPUT, ...], ...)
+              - pattern: $CALL(($BIN, ..., "--", ..., $INPUT, ...), ...)
+              - pattern: $CALL(..., args=($BIN, ..., "--", ..., $INPUT, ...), ...)
+              - pattern: asyncio.create_subprocess_exec($BIN, ..., "--", ..., $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep)["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      - patterns:
+          - pattern: $REPO.git.$METHOD(..., "--", ..., $INPUT, ...)
+          - focus-metavariable: $INPUT
+        exact: true
+      # A bound lookup key does not taint the returned DB row.
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      - pattern: int(...)
+        exact: true
+      - pattern: uuid.UUID(...)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern: |
+                  if $CHECKED == "$LITERAL":
+                      $USE
+                      ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      # Fixed prefixes are inert unless the flag itself accepts a sensitive value.
+      - patterns:
+          - pattern: $FIXED
+          - metavariable-regex:
+              metavariable: $FIXED
+              regex: >-
+                ^(?:[fF]["'](?!(?:(?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s{])[^{"']|["'](?!(?:(?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $CHECKED.startswith("-"):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED.startswith("-"):
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?![\s\S]*["'`](?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)(?:[=\s{"'`]|\$))(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if not re.fullmatch($REGEX, $CHECKED):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if not re.fullmatch($REGEX, $CHECKED):
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?![\s\S]*["'`](?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)(?:[=\s{"'`]|\$))(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - metavariable-regex:
+                  metavariable: $REGEX
+                  regex: >-
+                    ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true

@@ -49,6 +49,7 @@ var catalog = map[string]rule{
 	traversalDelete: deleteRule,
 	cmdInjection:    shellRule,
 	cmdEval:         evalRule,
+	cmdArgInjection: argRule,
 	ssrf:            urlRule,
 	sqlInjection:    queryRule,
 	traversal:       {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
@@ -57,6 +58,7 @@ var catalog = map[string]rule{
 type VerificationHypothesis struct {
 	RuleID, SurfaceID, ToolID, Fingerprint string
 	TaintedParameter                       string // Present for tainted filesystem and command inputs.
+	BinaryHint                             string // Present when argv taint resolves to a known binary or wrapper.
 }
 
 type Result struct {
@@ -87,8 +89,8 @@ func staticFinding(id string, toolID string, loc *model.Location, fingerprint st
 	return f
 }
 
-func (r *Result) addHypothesis(f model.Finding, param string) {
-	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param})
+func (r *Result) addHypothesis(f model.Finding, param, binaryHint string) {
+	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param, BinaryHint: binaryHint})
 }
 
 // Evaluate evaluates tool-only inventories.
@@ -158,7 +160,12 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		last    model.Location
 		ordinal int
 	}
+	type argumentCall struct {
+		span  model.Location
+		param string
+	}
 	ordinals := make(map[group]counter)
+	var argumentCalls map[argumentCall]bool
 	var sinks []model.Sink
 	for _, m := range hits {
 		sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
@@ -166,6 +173,18 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 			sinks = append(sinks, sink)
 		}
 		taintID := taintFindingIDs[m.RuleID]
+		if taintID == cmdArgInjection {
+			// Multiple argv operands in one call may carry the same parameter.
+			// They share the call ordinal and therefore the finding fingerprint.
+			key := argumentCall{cmp.Or(m.CallSpan, m.Span), m.TaintedParameter}
+			if argumentCalls[key] {
+				continue
+			}
+			if argumentCalls == nil {
+				argumentCalls = make(map[argumentCall]bool)
+			}
+			argumentCalls[key] = true
+		}
 		propagated := len(m.CallChain) > 0 || m.InterfileAttributed
 		key := group{m.Span.Path, m.NormalizedCallee, taintID, propagated}
 		count := ordinals[key]
@@ -212,6 +231,7 @@ func tracePosition(loc model.Location) string {
 var taintFindingIDs = map[string]string{
 	"fs-read": traversal, "fs-write-taint": traversalWrite, "fs-delete-taint": traversalDelete,
 	"cmd-exec": cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "sql-query": sqlInjection,
+	"cmd-arg-exec": cmdArgInjection,
 }
 
 func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool) {
@@ -220,7 +240,7 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		return
 	}
 	switch ruleID {
-	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, sqlInjection:
+	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection, sqlInjection:
 		if isScalarNonStringType(paramType) {
 			return
 		}
@@ -240,8 +260,14 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: detail, RedactedExcerpt: m.NormalizedCallee})
 	f.SurfaceID = surfaceID
 	switch ruleID {
+	case cmdArgInjection:
+		r.addHypothesis(f, m.TaintedParameter, m.BinaryHint)
+		// Keep the hypothesis available while argv detection is static-only.
+		if verify {
+			f.DynamicStatus = model.NotApplicable
+		}
 	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval:
-		r.addHypothesis(f, m.TaintedParameter)
+		r.addHypothesis(f, m.TaintedParameter, "")
 	default:
 		if verify {
 			f.DynamicStatus = model.NotApplicable

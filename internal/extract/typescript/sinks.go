@@ -272,11 +272,14 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		m := hit.match
 		m.CallSpan = span
 		m.NormalizedCallee = f.calleeName(fn, env, 0)
+		if m.RuleID == "cmd-arg-exec" {
+			m.BinaryHint = f.argBinaryHint(n, m.NormalizedCallee, env)
+		}
 		if m.IsTaintRule() {
 			if f.enrichedSinks == nil {
 				f.enrichedSinks = make(map[sinkKey]enrichedSink)
 			}
-			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{callee: m.NormalizedCallee, callSpan: span}
+			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{callee: m.NormalizedCallee, callSpan: span, binaryHint: m.BinaryHint}
 		}
 		bound := boundHit{match: m}
 		var slot facts.Slot
@@ -305,6 +308,30 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 	}
 	f.remaining -= 96
 	body.calls = append(body.calls, event)
+}
+
+func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope) string {
+	if _, method, ok := strings.Cut(callee, "."); ok {
+		switch method[strings.LastIndexByte(method, '.')+1:] {
+		case "launch", "launchPersistentContext":
+			if strings.HasPrefix(callee, "puppeteer.") || strings.HasPrefix(callee, "puppeteer-core.") {
+				return "puppeteer"
+			}
+			return "playwright"
+		case "raw", "diff", "log", "show", "clone", "fetch", "archive":
+			return "simple-git"
+		}
+	}
+	executable := unwrapExpr(first(call.ChildByFieldName("arguments")))
+	if kind(executable) == "identifier" {
+		if b, ok := env.lookup(f.text(executable)); ok && !b.mutable {
+			executable = b.constant
+		}
+	}
+	if literal := f.literal(executable); literal != nil {
+		return opengrep.ArgBinaryHint(*literal)
+	}
+	return ""
 }
 
 func (f *sourceFile) helperModule(n *sitter.Node, env *scope) string {
@@ -886,6 +913,7 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		}
 		out := hit.match
 		out.NormalizedCallee, out.CallSpan = enriched.callee, enriched.callSpan
+		out.BinaryHint = enriched.binaryHint
 		out.TaintedParameter = param
 		out.ToolID, out.SurfaceID, out.HandlerSpan = s.ToolID, s.ID, s.Location
 		out.InterfileAttributed = true

@@ -390,6 +390,7 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		}
 		m := cand.match
 		m.NormalizedCallee, m.CallSpan = enriched.callee, enriched.callSpan
+		m.BinaryHint = enriched.binaryHint
 		m.TaintedParameter = param
 		m.ToolID, m.SurfaceID, m.HandlerSpan = s.ToolID, s.ID, s.Location
 		m.InterfileAttributed = true

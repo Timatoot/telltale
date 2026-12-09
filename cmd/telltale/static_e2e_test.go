@@ -67,6 +67,30 @@ func TestStaticE2E(t *testing.T) {
 
 	t.Run("v3", func(t *testing.T) { testV3StaticE2E(t, audit) })
 	t.Run("v6", func(t *testing.T) { testV6StaticE2E(t, audit) })
+	t.Run("v7 argv injection", func(t *testing.T) {
+		want := map[string]string{"py:server.py:py_history": "py_history.py", "ts:server.ts:ts_history": "ts-history.ts"}
+		var fingerprints []string
+		for _, flags := range [][]string{nil, {"--interfile"}} {
+			report, _ := audit(t, copyStaticFixture(t, "cmd-arg"), 1, flags...)
+			if len(report.Findings) != len(want) || report.Summary.GatingCount != len(want) {
+				t.Fatalf("argv findings=%+v summary=%+v", report.Findings, report.Summary)
+			}
+			var got []string
+			for _, f := range report.Findings {
+				if f.ID != "CMD-ARG-INJECTION" || f.Severity != model.High || f.Location == nil ||
+					f.Location.Path != want[f.SurfaceID] || !slices.Equal(f.Mappings.CWE, []string{"CWE-88"}) ||
+					!slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool { return e.Detail == "call_chain" }) {
+					t.Fatalf("unexpected argv finding: %+v", f)
+				}
+				got = append(got, f.Fingerprint)
+			}
+			if fingerprints == nil {
+				fingerprints = got
+			} else if !slices.Equal(fingerprints, got) {
+				t.Fatalf("interfile changed fingerprints: got %v, want %v", got, fingerprints)
+			}
+		}
+	})
 	t.Run("Stage 1 repairs", func(t *testing.T) { testStage1Repairs(t, audit) })
 
 	poison := map[string]model.StaticStatus{

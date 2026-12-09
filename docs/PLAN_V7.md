@@ -73,20 +73,24 @@ flowchart TD
 
 - **Depends on:** v6 committed baseline
 - **Parallelizable with:** Slice 3, Slice 4, Slice 5
-- **Target files (9 Modify, 5 Create):**
-  - `[CREATE]` `internal/opengrep/rules/python/cmd_arg_taint.yaml`
-  - `[CREATE]` `internal/opengrep/rules/python/cmd_arg_taint.py` (annotated Opengrep rule tests)
-  - `[CREATE]` `internal/opengrep/rules/typescript/cmd_arg_taint.yaml`
-  - `[CREATE]` `internal/opengrep/rules/typescript/cmd_arg_taint.ts` (annotated Opengrep rule tests)
-  - `[CREATE]` `internal/opengrep/rules/typescript/cmd_arg_taint.js` (JS/CJS rule tests)
-  - `[MODIFY]` `internal/opengrep/parser.go` (add `"cmd-arg-exec": true` to `knownRuleIDs`, optional `BinaryHint` field on `SinkMatch`)
-  - `[MODIFY]` `internal/extract/python/sinks.go` (enrich `NormalizedCallee` and `BinaryHint` for `cmd-arg-exec` sinks including `subprocess.*`, `create_subprocess_exec`, `GitPython`, `playwright`)
-  - `[MODIFY]` `internal/extract/typescript/sinks.go` (enrich `NormalizedCallee` and `BinaryHint` for `cmd-arg-exec` sinks including `execFile`/`spawn`/`execa`, `simple-git`, `playwright`/`puppeteer`)
-  - `[MODIFY]` `internal/rules/cmd.go` (define `cmdArgInjection = "CMD-ARG-INJECTION"`, `argRule` with `FamilyCommandInjection`, `High`, CWE-88)
-  - `[MODIFY]` `internal/rules/engine.go` (register `CMD-ARG-INJECTION` in `catalog` and `taintFindingIDs`, apply `isScalarNonStringType`, emit `VerificationHypothesis` with `BinaryHint`)
-  - `[MODIFY]` `internal/audit/leads.go` (include `cmd-arg-exec` in `leadRulePriority` ranked alongside `cmd-exec`)
-  - `[MODIFY]` `internal/opengrep/rules_integration_test.go`, `internal/rules/v3_rules_test.go`
-  - `[MODIFY]` `internal/audit/static_test.go`
+- **Implementation checklist:**
+  - [x] `[CREATE]` `internal/opengrep/rules/python/cmd_arg_taint.yaml`
+  - [x] `[CREATE]` `internal/opengrep/rules/python/cmd_arg_taint.py` (annotated Opengrep rule tests)
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/cmd_arg_taint.yaml`
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/cmd_arg_taint.ts` (annotated Opengrep rule tests)
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/cmd_arg_taint.js` (JS/CJS rule tests)
+  - [x] `[MODIFY]` `internal/opengrep/parser.go` (add `"cmd-arg-exec": true` to `knownRuleIDs`, optional `BinaryHint` field on `SinkMatch`)
+  - [x] `[MODIFY]` `internal/extract/python/sinks.go` (enrich `NormalizedCallee` and `BinaryHint` for `cmd-arg-exec` sinks including `subprocess.*`, `create_subprocess_exec`, `GitPython`, `playwright`)
+  - [x] `[MODIFY]` `internal/extract/typescript/sinks.go` (enrich `NormalizedCallee` and `BinaryHint` for `cmd-arg-exec` sinks including `execFile`/`spawn`/`execa`, `simple-git`, `playwright`/`puppeteer`)
+  - [x] `[MODIFY]` `internal/rules/cmd.go` (define `cmdArgInjection = "CMD-ARG-INJECTION"`, `argRule` with `FamilyCommandInjection`, `High`, CWE-88)
+  - [x] `[MODIFY]` `internal/rules/engine.go` (register `CMD-ARG-INJECTION` in `catalog` and `taintFindingIDs`, apply `isScalarNonStringType`, emit `VerificationHypothesis` with `BinaryHint`)
+  - [x] `[MODIFY]` `internal/audit/leads.go` (include `cmd-arg-exec` in `leadRulePriority` ranked alongside `cmd-exec`)
+  - [x] `[MODIFY]` `internal/opengrep/rules_integration_test.go`, `internal/rules/v3_rules_test.go`
+  - [x] `[MODIFY]` `internal/audit/static_test.go`
+
+  - [x] Pass the executable hint through both language extractors' interfile joins and the verification hypothesis.
+  - [x] Add synthetic positive and negative fixtures under `testdata/fixtures/cmd-arg/` and CLI coverage with and without `--interfile`.
+  - [x] Update the Schema `1.2` finding and unattributed-lead documentation for Slice 1.
 
 #### Implementation Details
 1. **Curated high-risk binaries & wrappers:**
@@ -107,8 +111,8 @@ flowchart TD
 4. **Go call-chain & `--interfile`:** `cmd-arg-exec` sets `taint_interfile: true` and plugs automatically into Go's depth-≤-4 call-chain propagation and `--interfile` deduplication.
 
 #### Verification
-- `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-- `go test -race -count=1 ./internal/opengrep/... ./internal/extract/... ./internal/rules/... ./internal/audit/...`
+- [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+- [x] `go test -race -count=1 ./internal/opengrep/... ./internal/extract/... ./internal/rules/... ./internal/audit/...`
 
 ---
 

@@ -28,11 +28,24 @@ type SinkMatch struct {
 	InterfileAttributed bool // Attribution relied on the engine trace.
 	HandlerSpan         model.Location
 	NormalizedCallee    string
+	BinaryHint          string // Curated executable basename or wrapper name for argv taint.
 	CallSpan            model.Location
 }
 
 func (m SinkMatch) Category() string {
 	return strings.ReplaceAll(m.RuleID, "-", "_")
+}
+
+// ArgBinaryHint drops the source path and retains only recognized executable names.
+func ArgBinaryHint(executable string) string {
+	basename := executable[strings.LastIndexAny(executable, "/\\")+1:]
+	switch basename {
+	case "git", "curl", "wget", "tar", "ssh", "scp", "sftp", "rsync", "find", "rg", "grep",
+		"chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable":
+		return basename
+	default:
+		return ""
+	}
 }
 
 type Result struct {
@@ -221,6 +234,7 @@ var knownRuleIDs = map[string]bool{
 	"network":         false,
 	"fs-read":         true,
 	"cmd-exec":        true,
+	"cmd-arg-exec":    true,
 	"cmd-eval":        true,
 	"fs-write-taint":  true,
 	"fs-delete-taint": true,

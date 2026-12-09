@@ -255,7 +255,7 @@ func TestZeroSurfaceIndicatorDeduplication(t *testing.T) {
 }
 
 func TestUnattributedLeadsPartialRepos(t *testing.T) {
-	taintRules := []string{"cmd-exec", "cmd-eval", "sql-query", "fs-write-taint", "fs-delete-taint", "fs-read", "ssrf-url"}
+	taintRules := []string{"cmd-exec", "cmd-arg-exec", "cmd-eval", "sql-query", "fs-write-taint", "fs-delete-taint", "fs-read", "ssrf-url"}
 	structuralRules := []string{"exec", "fs-write", "fs-delete", "fs-overwrite", "network"}
 
 	pySource := "import subprocess\ndef run(arg):\n    subprocess.check_output(arg)\n"
@@ -506,6 +506,53 @@ func TestUnattributedLeadsSuppressionAndCap(t *testing.T) {
 			t.Fatalf("priority cap counts: cmd-exec=%d ssrf-url=%d", cmdCount, ssrfCount)
 		}
 	})
+}
+
+func TestArgumentInjectionHelperHypotheses(t *testing.T) {
+	const repo = "../../testdata/fixtures/cmd-arg"
+	var matches []opengrep.SinkMatch
+	for _, file := range []struct {
+		path string
+		line int
+	}{{"py_history.py", 5}, {"ts-history.ts", 4}} {
+		data, err := os.ReadFile(filepath.Join(repo, file.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := strings.Split(string(data), "\n")[file.line-1]
+		first, last := strings.Index(line, "ref"), strings.LastIndex(line, "ref")
+		if first == -1 || first == last {
+			t.Fatalf("expected repeated operand in %s: %s", file.path, line)
+		}
+		for _, offset := range []int{first, last} {
+			col := offset + 1
+			matches = append(matches, opengrep.SinkMatch{
+				RuleID: "cmd-arg-exec", TaintedParameter: "ref",
+				Span: model.Location{Path: file.path, StartLine: file.line, EndLine: file.line, StartColumn: col, EndColumn: col + 3},
+			})
+		}
+	}
+	p, err := Preflight(t.Context(), &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+		return opengrep.Result{Matches: matches}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := p.Scan(t.Context(), config.Config{RepoPath: repo}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := result.Snapshot.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Hypotheses) != 2 || len(result.Report.Findings) != 2 {
+		t.Fatalf("unexpected findings %v or hypotheses %v", result.Report.Findings, result.Hypotheses)
+	}
+	for _, h := range result.Hypotheses {
+		if h.RuleID != "CMD-ARG-INJECTION" || h.BinaryHint != "git" || h.TaintedParameter != "revision" {
+			t.Errorf("unexpected argv hypothesis: %+v", h)
+		}
+	}
 }
 
 func TestScanSnapshotReuse(t *testing.T) {

@@ -19,7 +19,7 @@ type leadKey struct {
 
 func leadRulePriority(ruleID string) int {
 	switch ruleID {
-	case "cmd-exec":
+	case "cmd-exec", "cmd-arg-exec":
 		return 1
 	case "cmd-eval":
 		return 2
@@ -80,6 +80,7 @@ func collectUnattributedLeads(matches []opengrep.SinkMatch, enriched map[facts.S
 			cmp.Compare(a.Span.EndColumn, b.Span.EndColumn),
 			cmp.Compare(a.NormalizedCallee, b.NormalizedCallee),
 			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
+			cmp.Compare(a.RuleID, b.RuleID),
 		)
 	})
 	if len(leads) > maxUnattributedLeads {

@@ -29,6 +29,7 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"FS-PATH-TRAVERSAL-DELETE", model.High, []string{"CWE-22"}},
 		{"CMD-INJECTION", model.High, []string{"CWE-78"}},
 		{"CMD-CODE-EVAL", model.High, []string{"CWE-94"}},
+		{"CMD-ARG-INJECTION", model.High, []string{"CWE-88"}},
 		{"SSRF-UNRESTRICTED-URL", model.High, []string{"CWE-918"}},
 		{"SQL-INJECTION", model.High, []string{"CWE-89"}},
 		{"TRANSPORT-UNAUTH-EXPOSED", model.High, []string{"CWE-306", "CWE-284"}},
@@ -54,10 +55,14 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 	for _, tc := range []struct{ sink, rule string }{
 		{"fs-read", "FS-PATH-TRAVERSAL"}, {"fs-write-taint", "FS-PATH-TRAVERSAL-WRITE"}, {"fs-delete-taint", "FS-PATH-TRAVERSAL-DELETE"},
 		{"cmd-exec", "CMD-INJECTION"}, {"cmd-eval", "CMD-CODE-EVAL"}, {"ssrf-url", "SSRF-UNRESTRICTED-URL"}, {"sql-query", "SQL-INJECTION"},
+		{"cmd-arg-exec", "CMD-ARG-INJECTION"},
 	} {
 		t.Run(tc.sink, func(t *testing.T) {
 			hit := opengrep.SinkMatch{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: tc.sink, NormalizedCallee: "sink", CallSpan: loc, Span: loc, TaintedParameter: "path",
 				CallChain: []string{"entry(path)", "middle.ts:relay(p)", "leaf.ts:apply(v)", "sink"}}
+			if tc.rule == cmdArgInjection {
+				hit.BinaryHint = "git"
+			}
 			res := hit
 			res.SurfaceID, res.ToolID = resource.ResourceID, ""
 			duplicate := res
@@ -81,7 +86,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 			}
 			for _, f := range result.Findings {
 				name, status := resource.ResourceID, model.NotRun
-				if tc.sink == "ssrf-url" || tc.sink == "sql-query" {
+				if tc.sink == "ssrf-url" || tc.sink == "sql-query" || tc.rule == cmdArgInjection {
 					status = model.NotApplicable
 				}
 				switch f.SurfaceID {
@@ -108,7 +113,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 					t.Fatal(result.Hypotheses)
 				}
 				for _, h := range result.Hypotheses {
-					if h.RuleID != tc.rule || h.TaintedParameter != "path" ||
+					if h.RuleID != tc.rule || h.TaintedParameter != "path" || h.BinaryHint != hit.BinaryHint ||
 						(h.SurfaceID != tool.ToolID && h.SurfaceID != resource.ResourceID) ||
 						(h.SurfaceID == tool.ToolID && h.ToolID != tool.ToolID) ||
 						(h.SurfaceID == resource.ResourceID && h.ToolID != "") {
@@ -176,7 +181,7 @@ func TestScalarParameterTaintFiltering(t *testing.T) {
 		Annotations: model.Annotations{ReadOnlyHint: new(true)},
 	}
 	var hits []opengrep.SinkMatch
-	for i, sink := range []string{"fs-read", "fs-write-taint", "fs-delete-taint", "cmd-exec", "cmd-eval", "sql-query", "ssrf-url", "fs-write"} {
+	for i, sink := range []string{"fs-read", "fs-write-taint", "fs-delete-taint", "cmd-exec", "cmd-eval", "cmd-arg-exec", "sql-query", "ssrf-url", "fs-write"} {
 		call := model.Location{Path: loc.Path, StartLine: i + 2, EndLine: i + 2}
 		hits = append(hits, opengrep.SinkMatch{
 			ToolID: toolID, HandlerSpan: loc, RuleID: sink, NormalizedCallee: "sink",
@@ -208,8 +213,8 @@ func TestScalarParameterTaintFiltering(t *testing.T) {
 		wantFindings := []string{readOnly, ssrf}
 		wantHypotheses := []string{readOnly}
 		if !tc.suppress {
-			wantFindings = append(wantFindings, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, sqlInjection)
-			wantHypotheses = append(wantHypotheses, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval)
+			wantFindings = append(wantFindings, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection, sqlInjection)
+			wantHypotheses = append(wantHypotheses, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection)
 		}
 		var findings, hypotheses []string
 		for _, f := range got.Findings {

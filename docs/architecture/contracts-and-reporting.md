@@ -34,7 +34,7 @@ Top-level object fields:
 * **`transports`** (`array` of `TransportFact`, *(Stage 1 + v7 planned)*):
   * `transport_id`, `kind` (`"stdio"` | `"streamable_http"` | `"sse"`), `location`, `bind_host` (nullable), `auth_detected` (`bool`), `dns_rebinding_protected` (`bool`), `wildcard_cors` (`bool`), plus *(v7 planned, optional `omitempty`)* `bind_host_source` (`"env_default"`), `reflected_cors` (`bool`), and `credentials_cors` (`bool`).
 * **`findings`** (`array` of `Finding`):
-  * `id`: one of the 18 frozen finding IDs (26 with planned v7 additive IDs) in [SPEC §3](../SPEC.md#frozen-finding-ids-for-schema-1x).
+  * `id`: one of the 19 implemented finding IDs (26 after the remaining v7 additions) in [SPEC §3](../SPEC.md#frozen-finding-ids-for-schema-1x).
   * `fingerprint` (§4 below)
   * `origin` (`"static"` | `"runtime"`)
   * `family` (`"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` *(Stage 1)* | `"ssrf"` *(Stage 1)* | `"sql_injection"` *(Stage 1)* | `"transport_security"` *(Stage 1)*)
@@ -50,7 +50,7 @@ Top-level object fields:
   * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` *(Stage 1)* | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"`; `detail`, `redacted_excerpt`)
   * `mappings`: `cwe` (`[]string`)
 * **`unattributed_leads`** *(v6 + v7 planned, optional `array` of `UnattributedLead`, omitted when empty)*:
-  * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from Opengrep's high-severity taint rules outside `scripts/` (7 in v6; 9 in v7 with `cmd-arg-exec` and `ssrf-redirect-bypass`), deduplicated and deterministically capped at 256 entries.
+  * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from Opengrep's high-severity taint rules outside `scripts/` (7 in v6, 8 after adding `cmd-arg-exec` in Slice 1, and 9 once `ssrf-redirect-bypass` is added), deduplicated and deterministically capped at 256 entries.
   * Fields: `rule_id` (`cmd-exec` | `cmd-arg-exec` *(v7)* | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` *(v7)* | `ssrf-url`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`).
   * Deterministically sorted by `(rule_id, span.path, span.start_line, span.start_column, normalized_callee, tainted_parameter)`. Strictly non-gating (never enters `findings[]`, never affects `summary` counts or exit code `1`, and excluded from SARIF `2.1.0`).
 * **`summary`**: `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete`, `policy_passed`, `analysis_exit_code` (`0` | `1` | `3`; never `2`).

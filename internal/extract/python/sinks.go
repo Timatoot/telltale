@@ -2,6 +2,7 @@ package python
 
 import (
 	"context"
+	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -127,6 +128,8 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 	}
 	name := f.calleeName(call.ChildByFieldName("function"), env, 0)
 	span := *f.location(call)
+	var binaryHint string
+	binaryResolved := false
 	for _, indexed := range hits {
 		hit := indexed.match
 		if hit.IsTaintRule() && state.low.server != nil && !state.low.list && !state.low.resource {
@@ -140,11 +143,18 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			return false
 		}
 		hit.NormalizedCallee, hit.CallSpan = name, span
+		if hit.RuleID == "cmd-arg-exec" {
+			if !binaryResolved {
+				binaryHint = f.argBinaryHint(call, name, env)
+				binaryResolved = true
+			}
+			hit.BinaryHint = binaryHint
+		}
 		if hit.IsTaintRule() {
 			if f.enrichedSinks == nil {
 				f.enrichedSinks = make(map[sinkKey]enrichedSink)
 			}
-			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: name, callSpan: span}
+			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: name, callSpan: span, binaryHint: hit.BinaryHint}
 		}
 		var recordedSlot facts.Slot
 		if g := f.graphs[state.body]; g != nil {
@@ -178,6 +188,38 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 		f.bodySinkSlots[state.body] = append(f.bodySinkSlots[state.body], recordedSlot)
 	}
 	return true
+}
+
+func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope) string {
+	switch {
+	case strings.HasSuffix(callee, ".launch"), strings.HasSuffix(callee, ".launch_persistent_context"):
+		return "playwright"
+	case strings.Contains(callee, ".git."), callee == "git.Git.execute":
+		return "gitpython"
+	}
+	args := call.ChildByFieldName("arguments")
+	executable := firstChild(args)
+	if strings.HasPrefix(callee, "subprocess.") {
+		argv := executable
+		if argv != nil && argv.Kind() == "keyword_argument" {
+			for arg := range children(args) {
+				if arg.Kind() == "keyword_argument" && f.text(arg.ChildByFieldName("name")) == "args" {
+					argv = arg.ChildByFieldName("value")
+					break
+				}
+			}
+		}
+		executable = firstChild(argv)
+	}
+	if literal := f.literal(executable); literal != nil {
+		return opengrep.ArgBinaryHint(*literal)
+	}
+	if executable != nil && executable.Kind() == "identifier" {
+		if literal := env.lookup(f.text(executable)).constant; literal != nil {
+			return opengrep.ArgBinaryHint(*literal)
+		}
+	}
+	return ""
 }
 
 // Retain identifiers and attribute names, resolving imported aliases; omit
