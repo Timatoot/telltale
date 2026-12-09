@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 release-gate evidence](test-matrix.md#v5-release-gate)). v6 adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 release-gate evidence](test-matrix.md#v6-release-gate)).
+> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 release-gate evidence](test-matrix.md#v5-release-gate)). v6 adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 release-gate evidence](test-matrix.md#v6-release-gate)). **Planned v7** ([PLAN_V7.md](../PLAN_V7.md)) adds 8 additive finding IDs in schema `1.2` (26 total), optional `omitempty` fields on `TransportFact`, and expands `unattributed_leads` to 9 high-severity taint rules.
 
 ---
 
@@ -31,10 +31,10 @@ Top-level object fields:
   * `inferred_sinks` (`rule_id`, `category`, `span`, `normalized_callee`) — retained even when zero findings fire, enabling unannotated-sink reconnaissance in `telltale-sweep`.
 * **`resources`** (`array` of `ResourceFact`, *(Stage 1)*):
   * `resource_id`, `name`, `uri_template`, `source_location`, `parameters` (URI template variable names), `inferred_sinks`.
-* **`transports`** (`array` of `TransportFact`, *(Stage 1)*):
-  * `transport_id`, `kind` (`"stdio"` | `"streamable_http"` | `"sse"`), `location`, `bind_host` (nullable), `auth_detected` (`bool`), `dns_rebinding_protected` (`bool`), `wildcard_cors` (`bool`).
+* **`transports`** (`array` of `TransportFact`, *(Stage 1 + v7 planned)*):
+  * `transport_id`, `kind` (`"stdio"` | `"streamable_http"` | `"sse"`), `location`, `bind_host` (nullable), `auth_detected` (`bool`), `dns_rebinding_protected` (`bool`), `wildcard_cors` (`bool`), plus *(v7 planned, optional `omitempty`)* `bind_host_source` (`"env_default"`), `reflected_cors` (`bool`), and `credentials_cors` (`bool`).
 * **`findings`** (`array` of `Finding`):
-  * `id`: one of the 18 frozen finding IDs in [SPEC §3](../SPEC.md#frozen-finding-ids-for-schema-1x).
+  * `id`: one of the 18 frozen finding IDs (26 with planned v7 additive IDs) in [SPEC §3](../SPEC.md#frozen-finding-ids-for-schema-1x).
   * `fingerprint` (§4 below)
   * `origin` (`"static"` | `"runtime"`)
   * `family` (`"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` *(Stage 1)* | `"ssrf"` *(Stage 1)* | `"sql_injection"` *(Stage 1)* | `"transport_security"` *(Stage 1)*)
@@ -49,9 +49,9 @@ Top-level object fields:
   * `location` (one-based lines, byte columns, exclusive end; null for runtime findings)
   * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` *(Stage 1)* | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"`; `detail`, `redacted_excerpt`)
   * `mappings`: `cwe` (`[]string`)
-* **`unattributed_leads`** *(v6, optional `array` of `UnattributedLead`, omitted when empty)*:
-  * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from Opengrep's 7 taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
-  * Fields: `rule_id` (`cmd-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-url`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`).
+* **`unattributed_leads`** *(v6 + v7 planned, optional `array` of `UnattributedLead`, omitted when empty)*:
+  * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from Opengrep's high-severity taint rules outside `scripts/` (7 in v6; 9 in v7 with `cmd-arg-exec` and `ssrf-redirect-bypass`), deduplicated and deterministically capped at 256 entries.
+  * Fields: `rule_id` (`cmd-exec` | `cmd-arg-exec` *(v7)* | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` *(v7)* | `ssrf-url`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`).
   * Deterministically sorted by `(rule_id, span.path, span.start_line, span.start_column, normalized_callee, tainted_parameter)`. Strictly non-gating (never enters `findings[]`, never affects `summary` counts or exit code `1`, and excluded from SARIF `2.1.0`).
 * **`summary`**: `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete`, `policy_passed`, `analysis_exit_code` (`0` | `1` | `3`; never `2`).
 
@@ -121,9 +121,9 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
   * `POISON` static: declaration path; anchor = field path + matched content.
   * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text).
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
-  * `FS-*` (read, write, delete), `CMD-*`, `SSRF-*`, `SQL-*`: sink file path; anchor = tainted parameter name + normalized callee + ordinal.
+  * `FS-*` (read, write, delete, *(v7)* weak guard), `CMD-*` (shell, eval, *(v7)* arg injection), `SSRF-*` (unrestricted URL, *(v7)* redirect bypass), `SQL-*`: sink file path; anchor = tainted parameter name + normalized callee + ordinal.
   * For `CONTRACT` and taint rules, direct calls retain their original positive ordinals. Propagated calls use an independent counter and negative ordinals. The path remains the sink file path across helper attribution modes.
-  * `TRANSPORT-*`: transport declaration file path; anchor = transport kind + normalized rule trigger (e.g., `bind=0.0.0.0`, `cors=*`, `missing_host_origin_check`) + ordinal.
+  * `TRANSPORT-*`: transport declaration (or OAuth handler/config) file path; anchor = transport kind (or `"oauth"`) + normalized rule trigger (e.g., `bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors_credentials`, `missing_host_origin_check`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal. Existing v3–v6 triggers and fingerprints are preserved verbatim.
 * **SARIF:** Emitted as `partialFingerprints["telltale/v1"]`.
 
 ---

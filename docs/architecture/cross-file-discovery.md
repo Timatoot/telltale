@@ -1,6 +1,6 @@
 # Cross-File Discovery, Indirection & Partial-Repo Leads — Architecture & Contracts
 
-> **Implementation status:** Implemented and verified in v6 ([PLAN_V6.md](../PLAN_V6.md), [v6 release-gate evidence](test-matrix.md#v6-release-gate)). All contracts below preserve Schema `1.2` additive compatibility, zero target code execution, strict CST-free cross-module summaries, and deterministic output.
+> **Implementation status:** v6 discovery and leads are implemented and verified ([PLAN_V6.md](../PLAN_V6.md), [v6 release-gate evidence](test-matrix.md#v6-release-gate)). **Planned v7 extensions** ([PLAN_V7.md](../PLAN_V7.md)) add CST-free cross-file class/instance HTTP client propagation, cross-file HTTP/SSE transport linking ([transport-and-oauth.md](transport-and-oauth.md)), and `unattributed_leads` expansion to 9 high-severity taint rules. All contracts below preserve Schema `1.2` additive compatibility, zero target code execution, strict CST-free cross-module summaries, and deterministic output.
 
 This document specifies the v6 static discovery upgrades across `internal/extract/typescript`, `internal/extract/python`, `internal/extract/facts`, and `internal/audit`:
 
@@ -103,7 +103,14 @@ Applies symmetrically to **both TypeScript/JavaScript and Python**.
 Located in `internal/audit/leads.go` and invoked at the end of `Pipeline.ScanSnapshot`:
 
 * **Trigger:** Fires **strictly** when `len(Tools) == 0 && len(Resources) == 0 && !coverage_complete` (after `scripts/` diagnostic filtering and `promoteZeroSurfaceCoverage`). Complete non-MCP repositories (`coverage_complete: true`) and repositories with ≥ 1 extracted tool or resource always emit zero `unattributed_leads`.
-* **Qualifying sinks:** All **7** Opengrep taint rules (`cmd-exec`, `cmd-eval`, `sql-query`, `fs-write-taint`, `fs-delete-taint`, `fs-read`, `ssrf-url`), excluding any match whose repo-relative path satisfies `isScriptsPath`. Structural non-taint rules (`exec`, `fs-write`, `fs-delete`, `fs-overwrite`, `network`) are excluded because they match hardcoded literals.
+* **Qualifying sinks:** All high-severity Opengrep taint rules outside `scripts/`: 7 in v6 (`cmd-exec`, `cmd-eval`, `sql-query`, `fs-write-taint`, `fs-delete-taint`, `fs-read`, `ssrf-url`), expanding to **9** in v7 *(planned)* with `cmd-arg-exec` and `ssrf-redirect-bypass`. Structural non-taint rules (`exec`, `fs-write`, `fs-delete`, `fs-overwrite`, `network`), medium-severity `fs-weak-guard`, and transport-scoped OAuth rules (`oauth-open-redirect`, `oauth-token-passthrough`) are excluded from MCP-tool `unattributed_leads`.
 * **Enrichment:** `NormalizedCallee` is populated from the language extractors' already-computed `EnrichedCallees` map (`{RuleID, Span}` → callee), falling back to `RuleID` if the file failed Tree-sitter parsing.
-* **Deduplication & Deterministic Cap:** Deduplicated by `(RuleID, Span, TaintedParameter)`, ranked by rule priority (`cmd-exec` > `cmd-eval` > `sql-query` > `fs-write-taint` > `fs-delete-taint` > `fs-read` > `ssrf-url`, then `Span.Path`, `StartLine`, `StartColumn`, `NormalizedCallee`, `TaintedParameter`), capped at **256** leads per repository, and sorted deterministically by `ScanReport.Sort()`.
+* **Deduplication & Deterministic Cap:** Deduplicated by `(RuleID, Span, TaintedParameter)`, ranked by rule priority (`cmd-exec` > `cmd-arg-exec` *(v7)* > `cmd-eval` > `sql-query` > `fs-write-taint` > `fs-delete-taint` > `fs-read` > `ssrf-redirect-bypass` *(v7)* > `ssrf-url`, then `Span.Path`, `StartLine`, `StartColumn`, `NormalizedCallee`, `TaintedParameter`), capped at **256** leads per repository, and sorted deterministically by `ScanReport.Sort()`.
 * **Non-gating boundary:** `unattributed_leads` never enters `findings[]`, never affects `summary.gating_count` or exit code `1`, and is excluded from SARIF `2.1.0` results. See [contracts-and-reporting.md](contracts-and-reporting.md) for JSON, terminal, HTML, and `telltale-sweep` presentation.
+
+---
+
+## 6. v7 Cross-File Extensions *(Planned)*
+
+* **Cross-File Class/Instance HTTP Fetcher Propagation (Depth ≤ 4):** Both extractors extend CST-free `moduleSummary` records to index exported/local class methods (`ClassName.methodName` → `FunctionSummary`) and track immutable local, module-level, and instance-field client bindings (`const api = new ApiClient()`, `this.http = new HttpClient()`, `self.client = ApiClient()`). Calls such as `api.get(url)` or `self.http.fetch(url)` emit bounded `CallEdge` entries under the existing depth-≤-4 and 64-edges-per-surface caps, linking MCP handlers to cross-file HTTP client wrapper classes.
+* **Cross-File HTTP/SSE Transport Linking (Depth ≤ 4):** CST-free per-module `TransportModuleSummary` records connect exported web apps, mounted sub-routers, imported middleware, and cross-file `.listen()` / `uvicorn.run()` calls. See [transport-and-oauth.md §1](transport-and-oauth.md#1-cross-file-httpsse-transport-linking-internalextractfactstransportsgo).
