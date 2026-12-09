@@ -422,7 +422,8 @@ func (f *sourceFile) paramFromZodCall(name string, call zodCall) (model.Paramete
 
 func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) *schemaExpr {
 	rawObj := f.object(n)
-	propsNode := f.constantValue(rawObj.values["properties"])
+	rawProps := rawObj.values["properties"]
+	propsNode := f.constantValue(rawProps)
 	typeNode := f.constantValue(rawObj.values["type"])
 	isJSON := kind(propsNode) == "object"
 	if !isJSON {
@@ -435,9 +436,14 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 		}
 	}
 	if isJSON {
-		props := fields{complete: true}
-		if kind(propsNode) == "object" {
+		var props fields
+		switch {
+		case rawProps == nil:
+			props = fields{complete: true}
+		case kind(propsNode) == "object":
 			props = f.object(propsNode)
+		default:
+			props = fields{complete: false}
 		}
 		complete := rawObj.complete && props.complete &&
 			rawObj.values["$ref"] == nil && rawObj.values["oneOf"] == nil &&

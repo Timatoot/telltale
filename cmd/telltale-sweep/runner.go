@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/Timatoot/telltale/internal/audit"
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/ingest"
+	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/report"
 )
 
@@ -45,6 +47,15 @@ dispatch:
 	close(jobs)
 	workers.Wait()
 	return rows, context.Cause(group)
+}
+
+func hasOpengrepTimeout(errs []model.ParseError) bool {
+	for _, e := range errs {
+		if e.Engine == string(model.SourceOpengrep) && strings.Contains(strings.ToLower(e.Reason), "timeout") {
+			return true
+		}
+	}
+	return false
 }
 
 func runPass2(ctx context.Context, pipeline audit.Pipeline, snap *ingest.Snapshot, repoName string, cfg config.Config) (res audit.Result, err error) {
@@ -143,10 +154,12 @@ func scanRepo(parentCtx, repoCtx context.Context, cfg sweepConfig, pipelines swe
 				return row, context.Cause(parentCtx)
 			}
 			switch {
-			case err2 == nil && repoCtx.Err() == nil:
-				winning = pass2
 			case errors.Is(repoCtx.Err(), context.DeadlineExceeded) || errors.Is(err2, context.DeadlineExceeded):
 				fallback = "timeout"
+			case err2 == nil && repoCtx.Err() == nil && hasOpengrepTimeout(pass2.Report.Coverage.ParseErrors):
+				fallback = "timeout"
+			case err2 == nil && repoCtx.Err() == nil:
+				winning = pass2
 			default:
 				fallback = "error"
 			}

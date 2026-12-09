@@ -1510,3 +1510,82 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestOpaqueJSONSchemaPropertiesStrictCLI(t *testing.T) {
+	makeRepo := func(t *testing.T, schema string) string {
+		t.Helper()
+		repo := t.TempDir()
+		src := `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+
+function buildProperties() {
+  return { label: { type: "string" } };
+}
+
+const server = new Server({ name: "demo", version: "1.0.0" });
+server.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "tag",
+    description: "Tag an item",
+    inputSchema: ` + schema + `,
+  }],
+}));
+server.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  if (req.params.name === "tag") {
+    return req.params.arguments.label;
+  }
+});
+`
+		if err := os.WriteFile(filepath.Join(repo, "server.ts"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return repo
+	}
+
+	t.Run("opaque properties exits 3 under strict", func(t *testing.T) {
+		repo := makeRepo(t, `{ type: "object", properties: buildProperties() }`)
+		out := filepath.Join(t.TempDir(), "r.json")
+		var stdout, stderr bytes.Buffer
+		code := runAudit([]string{"audit", repo, "--strict", "--no-color", "--json", out}, &stdout, &stderr, fixtureAnalyzer{}, fixtureRuntime{})
+		if code != 3 || stderr.Len() != 0 {
+			t.Fatalf("opaque properties strict exit=%d want 3, stderr=%q", code, &stderr)
+		}
+		data, err := os.ReadFile(out) //nolint:gosec // Private test report.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scan model.ScanReport
+		if err := json.Unmarshal(data, &scan); err != nil {
+			t.Fatal(err)
+		}
+		if scan.Summary.CoverageComplete || len(scan.Coverage.UnresolvedRegistrations) != 1 ||
+			scan.Coverage.UnresolvedRegistrations[0].Reason != "unresolved_input_schema" ||
+			len(scan.Inventory) != 1 ||
+			len(scan.Inventory[0].Parameters) != 1 || scan.Inventory[0].Parameters[0].Name != "label" {
+			t.Fatalf("unexpected opaque properties report: %s", data)
+		}
+	})
+
+	t.Run("inline properties exits 0 under strict", func(t *testing.T) {
+		repo := makeRepo(t, `{ type: "object", properties: { label: { type: "string" } } }`)
+		out := filepath.Join(t.TempDir(), "r.json")
+		var stdout, stderr bytes.Buffer
+		code := runAudit([]string{"audit", repo, "--strict", "--no-color", "--json", out}, &stdout, &stderr, fixtureAnalyzer{}, fixtureRuntime{})
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("inline properties strict exit=%d want 0, stderr=%q", code, &stderr)
+		}
+		data, err := os.ReadFile(out) //nolint:gosec // Private test report.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scan model.ScanReport
+		if err := json.Unmarshal(data, &scan); err != nil {
+			t.Fatal(err)
+		}
+		if !scan.Summary.CoverageComplete || len(scan.Inventory) != 1 ||
+			len(scan.Inventory[0].Parameters) != 1 || scan.Inventory[0].Parameters[0].Name != "label" ||
+			scan.Inventory[0].Parameters[0].DeclaredType != "string" {
+			t.Fatalf("unexpected inline properties report: %s", data)
+		}
+	})
+}

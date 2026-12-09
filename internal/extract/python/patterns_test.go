@@ -1299,4 +1299,34 @@ for name, fn in MUT_MAP.items():
 			t.Fatalf("expected 4 loop_registration gaps, got %+v (tools=%+v)", neg.UnresolvedRegistrations, neg.Tools)
 		}
 	})
+
+	t.Run("dict items loop respects useName for implicit vs explicit public tool name", func(t *testing.T) {
+		const base = server + `def echo(text: str):
+    """Echo text."""
+    return text
+
+TOOL_MAP = {"public_alias": echo}
+`
+		implicitSrc := base + `for key, fn in TOOL_MAP.items():
+    app.add_tool(fn)
+`
+		explicitSrc := base + `for key, fn in TOOL_MAP.items():
+    app.add_tool(fn, name=key)
+`
+		rImplicit := extract(t, map[string]string{"implicit.py": implicitSrc})
+		if len(rImplicit.ParseErrors) != 0 || len(rImplicit.UnresolvedRegistrations) != 0 {
+			t.Fatalf("implicit unexpected gaps: parse=%+v reg=%+v", rImplicit.ParseErrors, rImplicit.UnresolvedRegistrations)
+		}
+		if len(rImplicit.Tools) != 1 || rImplicit.Tools[0].Name != "echo" || rImplicit.Tools[0].ToolID != "py:implicit.py:echo" {
+			t.Fatalf("implicit add_tool(fn) = %+v, want name=echo tool_id=py:implicit.py:echo", rImplicit.Tools)
+		}
+
+		rExplicit := extract(t, map[string]string{"explicit.py": explicitSrc})
+		if len(rExplicit.ParseErrors) != 0 || len(rExplicit.UnresolvedRegistrations) != 0 {
+			t.Fatalf("explicit unexpected gaps: parse=%+v reg=%+v", rExplicit.ParseErrors, rExplicit.UnresolvedRegistrations)
+		}
+		if len(rExplicit.Tools) != 1 || rExplicit.Tools[0].Name != "public_alias" || rExplicit.Tools[0].ToolID != "py:explicit.py:public_alias" {
+			t.Fatalf("explicit add_tool(fn, name=key) = %+v, want name=public_alias tool_id=py:explicit.py:public_alias", rExplicit.Tools)
+		}
+	})
 }

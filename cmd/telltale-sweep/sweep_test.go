@@ -931,6 +931,64 @@ func TestSweepAutoInterfileFallbackAndCancel(t *testing.T) {
 		}
 	})
 
+	t.Run("pass2 engine-reported timeout diagnostic falls back to pass1 and preserves gating finding", func(t *testing.T) {
+		root := t.TempDir()
+		scratch := t.TempDir()
+		t.Setenv("TMPDIR", scratch)
+		const serverSrc = "from mcp.server.fastmcp import FastMCP\nimport subprocess\napp = FastMCP()\n@app.tool()\ndef run(cmd: str, dispatch):\n    \"\"\"Run command.\"\"\"\n    subprocess.run(cmd, shell=True)\n    return dispatch[cmd](cmd)\n"
+		writeFile(t, filepath.Join(root, "repos", "engine-timeout", "server.py"), serverSrc)
+
+		intra := &callbackAnalyzer{
+			analyze: func(_ context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				return opengrep.Result{Matches: []opengrep.SinkMatch{{
+					RuleID:           "cmd-exec",
+					Span:             model.Location{Path: "server.py", StartLine: 7, EndLine: 7, StartColumn: 20, EndColumn: 23},
+					TaintedParameter: "cmd",
+				}}}, nil
+			},
+		}
+		inter := &callbackAnalyzer{
+			analyze: func(_ context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				return opengrep.Result{
+					ParseErrors: []model.ParseError{{
+						Path:   "server.py",
+						Engine: string(model.SourceOpengrep),
+						Reason: "Timeout",
+					}},
+				}, nil
+			},
+		}
+		out := t.TempDir()
+		dest := filepath.Join(out, "summary.json")
+		reports := filepath.Join(out, "reports")
+		var stdout, stderr bytes.Buffer
+		code := runWithAnalyzers(t.Context(), []string{
+			filepath.Join(root, "repos"), "--json", dest, "--out-dir", reports,
+		}, &stdout, &stderr, sweepAnalyzers{intra: intra, inter: inter})
+		if code != 1 {
+			t.Fatalf("engine timeout fallback exit=%d want 1, stderr=%s", code, &stderr)
+		}
+		rows := readRows(t, dest)
+		if len(rows) != 1 || rows[0].Error != "" || rows[0].InterfileEnabled || rows[0].InterfileFallback != "timeout" ||
+			rows[0].Gating != 1 || rows[0].ParseErrors != 0 {
+			t.Fatalf("unexpected engine timeout fallback row: %+v", rows)
+		}
+		if !strings.Contains(stdout.String(), "fallback:timeout") {
+			t.Fatalf("table missing fallback:timeout:\n%s", &stdout)
+		}
+		var saved model.ScanReport
+		if err := json.Unmarshal(readFile(t, filepath.Join(reports, rows[0].ReportFile)), &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.Tool.InterfileEnabled || !saved.Summary.CoverageComplete ||
+			len(saved.Findings) != 1 || saved.Findings[0].ID != "CMD-INJECTION" {
+			t.Fatalf("saved fallback report lost original pass-1 finding: %+v", saved)
+		}
+		if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
+			t.Fatalf("leaked temp snapshots: %v, %v", entries, err)
+		}
+	})
+
 	t.Run("pass2 error and panic fall back cleanly to pass1", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string

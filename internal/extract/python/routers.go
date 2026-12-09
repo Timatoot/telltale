@@ -1770,17 +1770,26 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 				if !f.allowExpansion(256 + fn.metadataBytes) {
 					return
 				}
-				nameStr := k
+				nameStr := fn.name
+				if loop.useName {
+					nameStr = k
+				}
 				t := registration{
 					ToolFact: model.ToolFact{
-						Name:                nameStr,
 						DeclarationLocation: &siteCopy,
 						SourceLocation:      fn.location,
 						Parameters:          slices.Clone(fn.params),
 						DescriptionResolved: true,
 					},
-					name: &nameStr,
 					body: fn.body,
+				}
+				if nameStr != "" {
+					t.Name = nameStr
+					t.name = &nameStr
+				} else {
+					f.registrations = append(f.registrations, model.UnresolvedRegistration{
+						Path: siteCopy.Path, Line: siteCopy.StartLine, Reason: "computed_name",
+					})
 				}
 				t.parameterGaps()
 				if loop.inheritDoc {

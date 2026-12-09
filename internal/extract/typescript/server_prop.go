@@ -721,42 +721,47 @@ type propQueueItem struct {
 }
 
 func resolveServerExport(index moduleIndex, ref importRef, budget *int) (*moduleSummary, serverExport) {
-	var stack [maxPropDepth + 1]importRef
-	cur := ref
-	for i := range stack {
-		*budget -= 16
-		if *budget < 0 {
-			return nil, serverExport{}
-		}
-		mod := index[cur.file]
-		if mod == nil || slices.Contains(stack[:i], cur) {
-			return nil, serverExport{}
-		}
-		stack[i] = cur
-		if exp, ok := mod.serverExports[cur.name]; ok {
-			if exp.imported.file != "" {
-				cur = exp.imported
-				continue
-			}
-			return mod, exp
-		}
-		if cur.name == "default" || cur.name == "" {
-			return nil, serverExport{}
-		}
-		var foundMod *moduleSummary
-		var foundExp serverExport
-		for _, star := range mod.stars {
-			sm, se := resolveServerExport(index, importRef{file: star, name: cur.name}, budget)
-			if sm != nil {
-				if foundMod != nil {
-					return nil, serverExport{}
-				}
-				foundMod, foundExp = sm, se
-			}
-		}
-		return foundMod, foundExp
+	mod, exp, _ := resolveServerExportStack(index, ref, nil, budget)
+	return mod, exp
+}
+
+func resolveServerExportStack(index moduleIndex, ref importRef, stack []importRef, budget *int) (*moduleSummary, serverExport, []importRef) {
+	*budget -= 16
+	if *budget < 0 {
+		return nil, serverExport{}, nil
 	}
-	return nil, serverExport{}
+	mod := index[ref.file]
+	if mod == nil || len(stack) >= maxPropDepth+1 || slices.Contains(stack, ref) {
+		return nil, serverExport{}, nil
+	}
+	next := make([]importRef, len(stack)+1)
+	copy(next, stack)
+	next[len(stack)] = ref
+	if exp, ok := mod.serverExports[ref.name]; ok {
+		if exp.imported.file != "" {
+			return resolveServerExportStack(index, exp.imported, next, budget)
+		}
+		return mod, exp, next
+	}
+	if ref.name == "default" || ref.name == "" {
+		return nil, serverExport{}, nil
+	}
+	var foundMod *moduleSummary
+	var foundExp serverExport
+	var foundStack []importRef
+	for _, star := range mod.stars {
+		sm, se, ss := resolveServerExportStack(index, importRef{file: star, name: ref.name}, next, budget)
+		if *budget < 0 {
+			return nil, serverExport{}, nil
+		}
+		if sm != nil {
+			if foundMod != nil {
+				return nil, serverExport{}, nil
+			}
+			foundMod, foundExp, foundStack = sm, se, ss
+		}
+	}
+	return foundMod, foundExp, foundStack
 }
 
 func resolveFactoryRole(index moduleIndex, file string, fnID uint64, seen []propParamSlot, depth int, budget *int) role {
@@ -887,13 +892,9 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 				return []propResolvedServer{{role: r, instance: inst, depth: 0}}
 			}
 		case originImport:
-			if slices.Contains(seen, origin.ref) {
-				return nil
-			}
-			seen = append(seen, origin.ref)
-			tmod, exp := resolveServerExport(index, origin.ref, &mod.remaining)
+			tmod, exp, nextSeen := resolveServerExportStack(index, origin.ref, seen, &mod.remaining)
 			if tmod != nil && exp.origin.kind != originNone {
-				nested := resolveStaticOrigin(tmod, exp.origin, seen, depth+1)
+				nested := resolveStaticOrigin(tmod, exp.origin, nextSeen, depth+1)
 				var out []propResolvedServer
 				for _, v := range nested {
 					if r, inst, ok := applyUnwrap(v.role, v.instance); ok {

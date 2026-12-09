@@ -928,3 +928,313 @@ m.tool(MutEnum.X, () => "y");
 		}
 	})
 }
+
+func TestHandlerTableArgumentProvenance(t *testing.T) {
+	makeSrc := func(dispatchCall string) string {
+		return lowSetup + `import * as fs from "node:fs";
+function readDoc(args: { path: string }) {
+  return fs.readFileSync(args.path, "utf8");
+}
+const handlers: Record<string, any> = {
+  read_doc: readDoc,
+};
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "read_doc",
+    description: "Read a document",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return ` + dispatchCall + `;
+});
+`
+	}
+
+	t.Run("literal object argument produces zero gating findings", func(t *testing.T) {
+		src := makeSrc(`handlers[req.params.name]({ path: "README.md" })`)
+		r := scan(t, map[string]string{"app.ts": src}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", src, `fs.readFileSync(args.path, "utf8")`, "args.path"),
+			TaintedParameter: "args",
+		})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "read_doc" || r.Tools[0].SourceLocation.StartLine != 6 {
+			t.Fatalf("expected handler identity preserved for read_doc: %+v", r.Tools)
+		}
+		if len(r.Matches) != 0 {
+			t.Fatalf("expected zero parameter-dependent matches for literal dispatch, got %+v", r.Matches)
+		}
+		evalRes := rules.Evaluate(r.Tools, r.Matches, false)
+		if len(evalRes.Findings) != 0 {
+			t.Fatalf("expected zero gating findings for literal dispatch, got %+v", evalRes.Findings)
+		}
+	})
+
+	t.Run("forwarded req.params.arguments retains FS-PATH-TRAVERSAL finding", func(t *testing.T) {
+		src := makeSrc(`handlers[req.params.name](req.params.arguments)`)
+		r := scan(t, map[string]string{"app.ts": src}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", src, `fs.readFileSync(args.path, "utf8")`, "args.path"),
+			TaintedParameter: "args",
+		})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].SourceLocation.StartLine != 6 {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		evalRes := rules.Evaluate(r.Tools, r.Matches, false)
+		if len(evalRes.Findings) != 1 || evalRes.Findings[0].ID != "FS-PATH-TRAVERSAL" || evalRes.Findings[0].ToolID != r.Tools[0].ToolID {
+			t.Fatalf("expected FS-PATH-TRAVERSAL finding, got %+v", evalRes.Findings)
+		}
+	})
+
+	t.Run("structural sink still attaches when handler receives literal arguments", func(t *testing.T) {
+		src := lowSetup + `import { execSync } from "node:child_process";
+function runFixed(args: { path: string }) {
+  return execSync("ls");
+}
+const handlers: Record<string, any> = { run_fixed: runFixed };
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "run_fixed",
+    description: "Run fixed command",
+    annotations: { readOnlyHint: true },
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return handlers[req.params.name]({ path: "README.md" });
+});
+`
+		r := scan(t, map[string]string{"app.ts": src}, opengrep.SinkMatch{
+			RuleID: "exec",
+			Span:   sourceSpan(t, "app.ts", src, `execSync("ls")`, `execSync("ls")`),
+		})
+		clean(t, r)
+		evalRes := rules.Evaluate(r.Tools, r.Matches, false)
+		if len(evalRes.Findings) != 1 || evalRes.Findings[0].ID != "CONTRACT-READONLY-WRITE" {
+			t.Fatalf("expected structural CONTRACT-READONLY-WRITE finding on resolved handler, got %+v", evalRes.Findings)
+		}
+	})
+
+	t.Run("delegated table router requires matching forwarded argument slot", func(t *testing.T) {
+		makeDelegated := func(call string) string {
+			return lowSetup + `import * as fs from "node:fs";
+function readDoc(args: { path: string }) {
+  return fs.readFileSync(args.path, "utf8");
+}
+const handlers: Record<string, any> = { read_doc: readDoc };
+function dispatch(name: string, extra: any, args: any) {
+  return ` + call + `;
+}
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "read_doc",
+    description: "Read a document",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return dispatch(req.params.name, { path: "README.md" }, req.params.arguments);
+});
+`
+		}
+		wrongSlot := makeDelegated(`handlers[name](extra)`)
+		rWrong := scan(t, map[string]string{"app.ts": wrongSlot}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", wrongSlot, `fs.readFileSync(args.path, "utf8")`, "args.path"),
+			TaintedParameter: "args",
+		})
+		clean(t, rWrong)
+		if len(rules.Evaluate(rWrong.Tools, rWrong.Matches, false).Findings) != 0 {
+			t.Fatalf("expected zero findings when wrong delegated param forwarded, got %+v", rWrong.Matches)
+		}
+
+		rightSlot := makeDelegated(`handlers[name](args)`)
+		rRight := scan(t, map[string]string{"app.ts": rightSlot}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", rightSlot, `fs.readFileSync(args.path, "utf8")`, "args.path"),
+			TaintedParameter: "args",
+		})
+		clean(t, rRight)
+		evalRight := rules.Evaluate(rRight.Tools, rRight.Matches, false)
+		if len(evalRight.Findings) != 1 || evalRight.Findings[0].ID != "FS-PATH-TRAVERSAL" {
+			t.Fatalf("expected FS-PATH-TRAVERSAL when forwarded args slot matches, got %+v", evalRight.Findings)
+		}
+	})
+
+	t.Run("multi-argument table dispatch preserves provenance with extra context params", func(t *testing.T) {
+		// Standard (req, extra) callback forwarding (req.params.arguments, extra)
+		argsExtraSrc := lowSetup + `import * as fs from "node:fs";
+function readDoc(args: { path: string }, _extra: any) {
+  return fs.readFileSync(args.path, "utf8");
+}
+const handlers: Record<string, any> = { read_doc: readDoc };
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "read_doc",
+    description: "Read a document",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req, extra) => {
+  return handlers[req.params.name](req.params.arguments, extra);
+});
+`
+		r1 := scan(t, map[string]string{"app.ts": argsExtraSrc}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", argsExtraSrc, `fs.readFileSync(args.path, "utf8")`, "args.path"),
+			TaintedParameter: "args",
+		})
+		clean(t, r1)
+		if eval1 := rules.Evaluate(r1.Tools, r1.Matches, false); len(eval1.Findings) != 1 || eval1.Findings[0].ID != "FS-PATH-TRAVERSAL" {
+			t.Fatalf("(req.params.arguments, extra) expected FS-PATH-TRAVERSAL, got %+v", eval1.Findings)
+		}
+
+		// Standard (req, extra) callback forwarding (req, extra)
+		reqExtraSrc := lowSetup + `import * as fs from "node:fs";
+function readDoc(req: any, _extra: any) {
+  return fs.readFileSync(req.params.arguments.path, "utf8");
+}
+const handlers: Record<string, any> = { read_doc: readDoc };
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "read_doc",
+    description: "Read a document",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req, extra) => {
+  return handlers[req.params.name](req, extra);
+});
+`
+		r2 := scan(t, map[string]string{"app.ts": reqExtraSrc}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", reqExtraSrc, `fs.readFileSync(req.params.arguments.path, "utf8")`, "req.params.arguments.path"),
+			TaintedParameter: "req",
+		})
+		clean(t, r2)
+		if eval2 := rules.Evaluate(r2.Tools, r2.Matches, false); len(eval2.Findings) != 1 || eval2.Findings[0].ID != "FS-PATH-TRAVERSAL" {
+			t.Fatalf("(req, extra) expected FS-PATH-TRAVERSAL, got %+v", eval2.Findings)
+		}
+
+		// Delegated dispatch(name, args, ctx) forwarding (args, ctx)
+		delegatedCtxSrc := lowSetup + `import * as fs from "node:fs";
+function readDoc(args: { path: string }, _ctx: any) {
+  return fs.readFileSync(args.path, "utf8");
+}
+const handlers: Record<string, any> = { read_doc: readDoc };
+function dispatch(name: string, args: any, ctx: any) {
+  return handlers[name](args, ctx);
+}
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "read_doc",
+    description: "Read a document",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req, extra) => {
+  return dispatch(req.params.name, req.params.arguments, extra);
+});
+`
+		r3 := scan(t, map[string]string{"app.ts": delegatedCtxSrc}, opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", delegatedCtxSrc, `fs.readFileSync(args.path, "utf8")`, "args.path"),
+			TaintedParameter: "args",
+		})
+		clean(t, r3)
+		if eval3 := rules.Evaluate(r3.Tools, r3.Matches, false); len(eval3.Findings) != 1 || eval3.Findings[0].ID != "FS-PATH-TRAVERSAL" {
+			t.Fatalf("dispatch(name, args, ctx) expected FS-PATH-TRAVERSAL, got %+v", eval3.Findings)
+		}
+	})
+}
+
+func TestWildcardServerReExportDepthAndCycle(t *testing.T) {
+	t.Run("wildcard and mixed re-exports honor four-hop limit", func(t *testing.T) {
+		files := map[string]string{
+			"server.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export const server = new McpServer({ name: "s", version: "1.0.0" });
+`,
+			"h1.ts": `export * from "./server.js";`,
+			"h2.ts": `export * from "./h1.js";`,
+			"h3.ts": `export * from "./h2.js";`,
+			"h4.ts": `export * from "./h3.js";`,
+			"h5.ts": `export * from "./h4.js";`,
+			"h6.ts": `export * from "./h5.js";`,
+			"h7.ts": `export * from "./h6.js";`,
+			"m1.ts": `export { server } from "./server.js";`,
+			"m2.ts": `export * from "./m1.js";`,
+			"m3.ts": `export { server } from "./m2.js";`,
+			"m4.ts": `export * from "./m3.js";`,
+			"m5.ts": `export { server } from "./m4.js";`,
+		}
+
+		for _, tc := range []struct {
+			name        string
+			importFrom  string
+			wantResolve bool
+		}{
+			{name: "1-hop wildcard resolves", importFrom: "./h1.js", wantResolve: true},
+			{name: "4-hop wildcard resolves", importFrom: "./h4.js", wantResolve: true},
+			{name: "5-hop wildcard exceeds depth limit", importFrom: "./h5.js", wantResolve: false},
+			{name: "7-hop wildcard exceeds depth limit", importFrom: "./h7.js", wantResolve: false},
+			{name: "4-hop mixed named and wildcard resolves", importFrom: "./m4.js", wantResolve: true},
+			{name: "5-hop mixed named and wildcard exceeds depth limit", importFrom: "./m5.js", wantResolve: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				caseFiles := make(map[string]string, len(files)+1)
+				for k, v := range files {
+					caseFiles[k] = v
+				}
+				caseFiles["app.ts"] = `import { server } from "` + tc.importFrom + `";
+server.registerTool("ping", { description: "Ping" }, async () => "pong");
+`
+				r := scan(t, caseFiles)
+				if len(r.ParseErrors) != 0 {
+					t.Fatalf("unexpected parse errors: %+v", r.ParseErrors)
+				}
+				if tc.wantResolve {
+					clean(t, r)
+					if len(r.Tools) != 1 || r.Tools[0].Name != "ping" {
+						t.Fatalf("expected ping resolved, got %+v", r.Tools)
+					}
+				} else {
+					if len(r.Tools) != 0 {
+						t.Fatalf("expected deep re-export to stop at 4 hops, got tools=%+v", r.Tools)
+					}
+					if !slices.ContainsFunc(r.MCPIndicators, func(ind facts.MCPIndicator) bool {
+						return ind.Registration.Reason == facts.MCPNoTools
+					}) {
+						t.Fatalf("expected mcp_no_tools indicator when server import exceeds depth limit, got %+v", r.MCPIndicators)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("wildcard cycle does not exhaust budget for independent registrations", func(t *testing.T) {
+		files := map[string]string{
+			"cyc_a.ts": `export * from "./cyc_b.js";`,
+			"cyc_b.ts": `export * from "./cyc_a.js";`,
+			"app.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { ghostServer } from "./cyc_a.js";
+
+ghostServer.registerTool("cyclic_dead", { description: "Unreachable" }, async () => "no");
+
+const localServer = new McpServer({ name: "local", version: "1.0.0" });
+localServer.registerTool("independent_ok", { description: "Independent tool" }, async () => "ok");
+`,
+		}
+		r := scan(t, files)
+		if len(r.ParseErrors) != 0 {
+			t.Fatalf("wildcard cycle should not trigger resource_limit parse error: %+v", r.ParseErrors)
+		}
+		if len(r.Tools) != 1 || r.Tools[0].Name != "independent_ok" {
+			t.Fatalf("expected independent_ok preserved despite wildcard cycle, got %+v", r.Tools)
+		}
+		if len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_server_receiver" {
+			t.Fatalf("expected only unresolved_server_receiver for ghostServer, got %+v", r.UnresolvedRegistrations)
+		}
+	})
+}

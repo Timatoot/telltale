@@ -587,6 +587,9 @@ func (m *moduleSummary) joinBodyPos(t *model.ToolFact, body *handlerBody, branch
 		for _, hit := range call.hits {
 			match := hit.match
 			if match.IsTaintRule() {
+				if position < 0 {
+					continue
+				}
 				switch {
 				case position == 0:
 					match.TaintedParameter = hit.dispatchParam
@@ -813,6 +816,9 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 
 func (m *moduleSummary) propagate(ctx context.Context, index moduleIndex, body *handlerBody, s facts.Surface, params map[string]bool, position int) {
 	s.EntryParam = func(slot facts.Slot) string {
+		if position < 0 {
+			return ""
+		}
 		if slot.Request {
 			if position != 0 || slot.Position != 1 {
 				return ""

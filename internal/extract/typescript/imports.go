@@ -536,6 +536,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		var body *handlerBody
 		var branch *model.Location
 		position := 1
+		hasArgs := true
 		reason := "unresolved_handler"
 		switch {
 		case low:
@@ -545,7 +546,12 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 				if resolved, ok := m.resolveDispatch(index, dispBody, key.name, delegateRequest, 0, 0, 0, nil); ok {
 					body = resolved.body
 					branch = resolved.branch
-					position = resolved.position
+					hasArgs = resolved.hasArgs
+					if hasArgs {
+						position = resolved.position
+					} else {
+						position = -1
+					}
 				}
 			}
 		case !exists:
@@ -557,7 +563,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
 			continue
 		}
-		if t.ParametersIncomplete {
+		if t.ParametersIncomplete && hasArgs {
 			m.mergeHandlerASTParamsPos(t, body, branch, position)
 			if m.remaining < 0 {
 				return false

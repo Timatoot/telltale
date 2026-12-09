@@ -341,3 +341,58 @@ low.setRequestHandler(types.CallToolRequestSchema, req => {
 		t.Fatalf("tool[0] params = %+v", r.Tools[0].Parameters)
 	}
 }
+
+func TestOpaqueJSONSchemaProperties(t *testing.T) {
+	makeSrc := func(schema string) string {
+		return lowSetup + `function buildProperties() {
+  return { label: { type: "string" } };
+}
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{
+    name: "tag",
+    description: "Tag an item",
+    inputSchema: ` + schema + `,
+  }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  if (req.params.name === "tag") {
+    return req.params.arguments.label;
+  }
+});
+`
+	}
+
+	t.Run("opaque properties call retains ParametersIncomplete emits gap and allows handler fallback", func(t *testing.T) {
+		r := extractSource(t, "app.ts", makeSrc(`{ type: "object", properties: buildProperties() }`))
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 1 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		tool := r.Tools[0]
+		if !tool.ParametersIncomplete {
+			t.Fatalf("expected ParametersIncomplete=true, got %+v", tool)
+		}
+		if len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_input_schema" {
+			t.Fatalf("expected unresolved_input_schema gap, got %+v", r.UnresolvedRegistrations)
+		}
+		if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "label" || !tool.Parameters[0].TypeUncertain {
+			t.Fatalf("expected handler AST fallback to recover label, got %+v", tool.Parameters)
+		}
+	})
+
+	t.Run("inline properties control is complete", func(t *testing.T) {
+		r := extractSource(t, "app.ts", makeSrc(`{ type: "object", properties: { label: { type: "string" } } }`))
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].ParametersIncomplete ||
+			len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "label" || r.Tools[0].Parameters[0].DeclaredType != "string" {
+			t.Fatalf("unexpected inline control result: %+v", r.Tools)
+		}
+	})
+
+	t.Run("absent properties key remains complete zero-parameter schema", func(t *testing.T) {
+		r := extractSource(t, "app.ts", makeSrc(`{ type: "object" }`))
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].ParametersIncomplete || len(r.Tools[0].Parameters) != 0 {
+			t.Fatalf("unexpected absent-properties result: %+v", r.Tools)
+		}
+	})
+}

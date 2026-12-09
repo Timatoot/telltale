@@ -106,13 +106,16 @@ type paramBranches struct {
 }
 
 type tableDispatch struct {
-	keyKind   dispatchArgKind
-	keyPos    int
-	argsKind  dispatchArgKind
-	argsPos   int
-	targetPos int // 0 => request object; 1+ => 1-based formal param slot; -1 => none
-	tableExpr *handlerMapExpr
-	callSpan  model.Location
+	keyKind      dispatchArgKind
+	keyPos       int
+	hasReqFwd    bool
+	toReqPos     int
+	hasReqArgs   bool
+	toReqArgs    int
+	reqArgsAmbig bool
+	paramFwds    []paramForward
+	tableExpr    *handlerMapExpr
+	callSpan     model.Location
 }
 
 type delegateMode uint8
@@ -1182,10 +1185,9 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 	}
 	if tblNode != nil {
 		td := tableDispatch{
-			keyKind:   kKind,
-			keyPos:    kPos,
-			targetPos: -1,
-			callSpan:  *f.location(call),
+			keyKind:  kKind,
+			keyPos:   kPos,
+			callSpan: *f.location(call),
 		}
 		pos := 0
 		for arg := range children(args) {
@@ -1196,30 +1198,34 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 			ak, ap := f.dispatchArgsKind(arg, owner, env)
 			switch ak {
 			case dispatchArgReqArgs:
-				td.argsKind = dispatchArgReqArgs
-				td.targetPos = pos
+				if td.hasReqArgs {
+					td.reqArgsAmbig = true
+				} else {
+					td.hasReqArgs = true
+					td.toReqArgs = pos
+				}
 			case dispatchArgRequest:
-				// If we're dispatching via req.params.name and passing the 1st param (`request`),
-				// target receives the full request object (targetPos = 0).
+				// If we're dispatching via req.params.name and passing the 1st param (`request`)
+				// into slot 1, target receives the full request object (pos = 0).
 				// If we're dispatching via param (e.g. dispatchTool(name, args)), param 1 is `name`, not args!
 				if kKind == dispatchArgReqName {
-					td.argsKind = dispatchArgRequest
-					td.targetPos = 0
+					if pos == 1 && !td.hasReqFwd {
+						td.hasReqFwd = true
+						td.toReqPos = pos
+					} else {
+						td.reqArgsAmbig = true
+					}
 				} else if ap != kPos {
-					td.argsKind = dispatchArgParam
-					td.argsPos = ap
-					td.targetPos = pos
+					td.paramFwds = append(td.paramFwds, paramForward{from: ap, to: pos})
 				}
 			case dispatchArgParam:
 				if ap != kPos {
-					td.argsKind = dispatchArgParam
-					td.argsPos = ap
-					td.targetPos = pos
+					td.paramFwds = append(td.paramFwds, paramForward{from: ap, to: pos})
 				}
 			}
 		}
 		b := f.body(owner)
-		f.remaining -= 32
+		f.remaining -= 32 + len(td.paramFwds)*16
 		f.routerActions = append(f.routerActions, func() {
 			tbl := f.buildHandlerMapExpr(tblNode, constTrail{}, 0, false)
 			if tbl == nil {
@@ -1359,7 +1365,12 @@ func (m *moduleSummary) resolvePendingParamBranches(index moduleIndex) {
 type resolvedDispatch struct {
 	body   *handlerBody
 	branch *model.Location
-	// position: 0 means request.params.arguments (low-level Request); 1+ means formal param slot.
+	// hasArgs reports whether the caller's tool arguments flow into body via a
+	// supported forwarding path at position (0 = request.params.arguments,
+	// 1+ = formal param slot). When false, handler identity is still known for
+	// structural sinks, but parameter-dependent sinks and handler AST fallback
+	// must not attribute formal parameters to the caller.
+	hasArgs  bool
 	position int
 }
 
@@ -1377,7 +1388,7 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 			return
 		}
 		if found != nil {
-			if found.body == cand.body && found.position == cand.position &&
+			if found.body == cand.body && found.hasArgs == cand.hasArgs && found.position == cand.position &&
 				((found.branch == nil && cand.branch == nil) || (found.branch != nil && cand.branch != nil && *found.branch == *cand.branch)) {
 				return
 			}
@@ -1392,13 +1403,17 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 	switch mode {
 	case delegateRequest:
 		if branch := body.branches[toolName]; branch != nil {
-			record(resolvedDispatch{body: body, branch: branch, position: 0})
+			record(resolvedDispatch{body: body, branch: branch, hasArgs: true, position: 0})
 		}
 	case delegateNameArgs:
 		for i := range body.paramDispatches {
 			if body.paramDispatches[i].paramPos == namePos {
 				if branch := body.paramDispatches[i].branches[toolName]; branch != nil {
-					record(resolvedDispatch{body: body, branch: branch, position: argsPos})
+					if argsPos > 0 {
+						record(resolvedDispatch{body: body, branch: branch, hasArgs: true, position: argsPos})
+					} else {
+						record(resolvedDispatch{body: body, branch: branch, hasArgs: false, position: -1})
+					}
 				}
 			}
 		}
@@ -1430,23 +1445,38 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 		if !rok || targetBody == nil {
 			continue
 		}
-		var pos int
+		pos := -1
+		hasArgs := false
 		var branch *model.Location
-		switch {
-		case td.argsKind == dispatchArgRequest && mode == delegateRequest:
-			pos = 0
-			branch = targetBody.location
-		case td.argsKind == dispatchArgReqArgs && mode == delegateRequest:
-			pos = td.targetPos
-		case td.argsKind == dispatchArgParam && mode == delegateNameArgs && td.argsPos == argsPos:
-			pos = td.targetPos
-		default:
-			pos = td.targetPos
+		switch mode {
+		case delegateRequest:
+			switch {
+			case td.reqArgsAmbig || (td.hasReqFwd && td.hasReqArgs):
+			case td.hasReqFwd && td.toReqPos == 1:
+				pos = 0
+				hasArgs = true
+				branch = targetBody.location
+			case td.hasReqArgs && td.toReqArgs >= 1:
+				pos = td.toReqArgs
+				hasArgs = true
+			}
+		case delegateNameArgs:
+			if argsPos > 0 {
+				matched := 0
+				for _, pf := range td.paramFwds {
+					if pf.from == argsPos && pf.to >= 1 {
+						pos = pf.to
+						matched++
+					}
+				}
+				if matched == 1 {
+					hasArgs = true
+				} else {
+					pos = -1
+				}
+			}
 		}
-		if pos < 0 {
-			pos = 1
-		}
-		record(resolvedDispatch{body: targetBody, branch: branch, position: pos})
+		record(resolvedDispatch{body: targetBody, branch: branch, hasArgs: hasArgs, position: pos})
 	}
 
 	// 3. Delegated router functions (depth <= 4).
