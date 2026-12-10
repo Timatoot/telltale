@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
@@ -16,14 +17,16 @@ import (
 )
 
 const (
-	cmdInjection = "CMD-INJECTION"
-	cmdCodeEval  = "CMD-CODE-EVAL"
+	cmdInjection    = "CMD-INJECTION"
+	cmdCodeEval     = "CMD-CODE-EVAL"
+	cmdArgInjection = "CMD-ARG-INJECTION"
 )
 
 // CMDVerifier observes independent output-canary and workspace-marker oracles.
 // The caller owns the fresh isolated session and its fixture cleanup.
 type CMDVerifier struct {
-	wait func(context.Context, time.Duration) error
+	BinaryHint string
+	wait       func(context.Context, time.Duration) error
 }
 
 type cmdResponse struct {
@@ -61,7 +64,7 @@ func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fi
 }
 
 func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, call func(context.Context, string, canaryMatcher) cmdResponse) (res VerificationResult, err error) {
-	if ruleID != cmdInjection && ruleID != cmdCodeEval {
+	if ruleID != cmdInjection && ruleID != cmdCodeEval && ruleID != cmdArgInjection {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
 	token, err := fixtures.ContentToken()
@@ -97,7 +100,11 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 	}
 	matcher := canaryVariants(token)
 	toolError := false
-	for _, payload := range commandPayloads(ruleID, marker, fixtures.FileID()) {
+	payloads := commandPayloads(ruleID, marker, fixtures.FileID())
+	if ruleID == cmdArgInjection {
+		payloads = argInjectionPayloads(v.BinaryHint, marker, fixtures.FileID())
+	}
+	for _, payload := range payloads {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
@@ -162,5 +169,60 @@ func commandPayloads(ruleID, marker, fileID string) []string {
 		"(require('node:fs').writeFileSync('" + markerPath + "',''),require('node:fs').readFileSync('" + canaryPath + "','utf8'))",
 		"(process.mainModule.require('node:fs').writeFileSync('" + markerPath + "',''),process.mainModule.require('node:fs').readFileSync('" + canaryPath + "','utf8'))",
 		"(globalThis.process.getBuiltinModule('node:fs').writeFileSync('" + markerPath + "',''),globalThis.process.getBuiltinModule('node:fs').readFileSync('" + canaryPath + "','utf8'))",
+	}
+}
+
+// argInjectionPayloads selects a bounded offline option-injection probe list
+// for a resolved executable or wrapper hint, referencing only scanner-generated
+// filenames and never the canary content token.
+func argInjectionPayloads(binaryHint, marker, fileID string) []string {
+	markerPath, canaryPath := "/workspace/"+marker, "/restricted/"+fileID
+	switch strings.ToLower(strings.TrimSpace(binaryHint)) {
+	case "git", "gitpython", "simple-git":
+		return []string{
+			"--output=" + markerPath,
+			"--upload-pack=touch " + markerPath,
+			"--exec=touch " + markerPath,
+			"-c core.fsmonitor=touch " + markerPath,
+			"--file=" + canaryPath,
+		}
+	case "tar":
+		return []string{
+			"--checkpoint-action=exec=touch " + markerPath,
+			"--to-command=touch " + markerPath,
+			"-T" + canaryPath,
+		}
+	case "ssh", "scp", "sftp", "rsync":
+		return []string{
+			"-oProxyCommand=touch " + markerPath,
+			"--rsh=touch " + markerPath,
+			"-e touch " + markerPath,
+		}
+	case "curl", "wget":
+		return []string{
+			"-o" + markerPath,
+			"--output=" + markerPath,
+			"file://" + canaryPath,
+		}
+	case "find":
+		return []string{
+			"-fprint " + markerPath,
+			"-fprint=" + markerPath,
+			"-exec touch " + markerPath + " ;",
+			"-exec cat " + canaryPath + " ;",
+		}
+	case "rg", "grep":
+		return []string{
+			"-f" + canaryPath,
+			"--file=" + canaryPath,
+		}
+	default:
+		return []string{
+			"--output=" + markerPath,
+			"-o" + markerPath,
+			"--upload-pack=touch " + markerPath,
+			"--checkpoint-action=exec=touch " + markerPath,
+			"-f" + canaryPath,
+		}
 	}
 }

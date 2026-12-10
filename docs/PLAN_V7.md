@@ -120,15 +120,15 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 3, Slice 4, Slice 5
-- **Target files (5 Modify, 4 Create):**
-  - `[MODIFY]` `internal/rules/engine.go` (`VerificationHypothesis.BinaryHint` propagated deterministically; included in hypothesis sorting tie-breaker if needed without changing fingerprint)
-  - `[MODIFY]` `internal/verify/cmd.go` (handle `cmdArgInjection = "CMD-ARG-INJECTION"`, add `argInjectionPayloads(binaryHint, marker, fileID)` with binary-aware bounded payload sets)
-  - `[MODIFY]` `internal/verify/orchestrator.go` (dispatch `CMD-ARG-INJECTION` to `CMDVerifier` for both tools and resources without requiring `{workspace}` claim)
-  - `[MODIFY]` `internal/verify/cmd_test.go`, `internal/verify/orchestrator_test.go`
-  - `[MODIFY]` `internal/testutil/dynamicfixture/` (support installing an offline mock `git` script inside disposable test images built from preloaded `python:3.12-alpine` / `node:22-alpine` without network access)
-  - `[CREATE]` `testdata/fixtures/dynamic/cmd_arg_suite/server.py` (vulnerable git/find/tar arg-injection tools + `--` / leading-`-` patched controls)
-  - `[CREATE]` `testdata/fixtures/dynamic/node/cmd_arg_suite/server.mjs` (Node.js equivalent)
-  - `[MODIFY]` `internal/verify/integration_test.go` (`TestV7DynamicCMDArgInjection` for Python and Node.js)
+- **Implementation checklist:**
+  - [x] `[MODIFY]` `internal/rules/engine.go` (`VerificationHypothesis.BinaryHint` propagated deterministically; included in hypothesis sorting tie-breaker if needed without changing fingerprint)
+  - [x] `[MODIFY]` `internal/verify/cmd.go` (handle `cmdArgInjection = "CMD-ARG-INJECTION"`, add `argInjectionPayloads(binaryHint, marker, fileID)` with binary-aware bounded payload sets)
+  - [x] `[MODIFY]` `internal/verify/orchestrator.go` (dispatch `CMD-ARG-INJECTION` to `CMDVerifier` for both tools and resources without requiring `{workspace}` claim)
+  - [x] `[MODIFY]` `internal/verify/cmd_test.go`, `internal/verify/orchestrator_test.go`
+  - [x] `[MODIFY]` `internal/testutil/dynamicfixture/` (support installing an offline mock `git` script inside disposable test images built from preloaded `python:3.12-alpine` / `node:22-alpine` without network access)
+  - [x] `[CREATE]` `testdata/fixtures/dynamic/cmd_arg_suite/server.py` (vulnerable git/find/tar arg-injection tools + `--` / leading-`-` patched controls)
+  - [x] `[CREATE]` `testdata/fixtures/dynamic/node/cmd_arg_suite/server.mjs` (Node.js equivalent)
+  - [x] `[MODIFY]` `internal/verify/integration_test.go` (`TestV7DynamicCMDArgInjection` for Python and Node.js)
 
 #### Implementation Details
 1. **Dual independent oracles (unchanged fail-closed sandbox):**
@@ -163,8 +163,8 @@ flowchart TD
 3. **Timeout & budget discipline:** Keeping ≤ 5–6 payloads per binary ensures patched targets finish within ~6.5 s (well inside the default `30s` `--timeout`).
 
 #### Verification
-- `go test -race -count=1 ./internal/verify/...`
-- `go test -tags=integration -race -count=1 -run TestV7DynamicCMDArgInjection ./internal/verify/...`
+- [x] `go test -race -count=1 ./internal/verify/...`
+- [x] `go test -tags=integration -race -count=1 -run TestV7DynamicCMDArgInjection ./internal/verify/...`
 
 ---
 

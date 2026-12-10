@@ -67,12 +67,15 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 			res.SurfaceID, res.ToolID = resource.ResourceID, ""
 			duplicate := res
 			duplicate.CallChain = nil
+			duplicate.BinaryHint = ""
+			noHint := hit
+			noHint.BinaryHint = ""
 			missing := hit
 			missing.TaintedParameter = ""
 			unrelated := hit
 			unrelated.HandlerSpan.StartLine++
 			unrelated.TaintedParameter = "unrelated"
-			hits := []opengrep.SinkMatch{missing, duplicate, hit, res, unrelated}
+			hits := []opengrep.SinkMatch{missing, duplicate, noHint, hit, res, unrelated}
 			evaluate := func() Result {
 				return EvaluateSurfaces([]model.ToolFact{tool}, []model.ResourceFact{resource}, hits, true)
 			}
@@ -86,7 +89,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 			}
 			for _, f := range result.Findings {
 				name, status := resource.ResourceID, model.NotRun
-				if tc.sink == "ssrf-url" || tc.sink == "sql-query" || tc.rule == cmdArgInjection {
+				if tc.sink == "ssrf-url" || tc.sink == "sql-query" {
 					status = model.NotApplicable
 				}
 				switch f.SurfaceID {

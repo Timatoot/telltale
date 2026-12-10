@@ -144,7 +144,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
 	report.Sort()
 	slices.SortFunc(r.Hypotheses, func(a, b VerificationHypothesis) int {
-		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint))
+		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.BinaryHint, b.BinaryHint))
 	})
 	return r
 }
@@ -262,10 +262,6 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 	switch ruleID {
 	case cmdArgInjection:
 		r.addHypothesis(f, m.TaintedParameter, m.BinaryHint)
-		// Keep the hypothesis available while argv detection is static-only.
-		if verify {
-			f.DynamicStatus = model.NotApplicable
-		}
 	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval:
 		r.addHypothesis(f, m.TaintedParameter, "")
 	default:
@@ -291,5 +287,16 @@ func compareMatch(a, b opengrep.SinkMatch) int {
 		cmp.Compare(a.CallSpan.EndLine, b.CallSpan.EndLine), cmp.Compare(a.CallSpan.EndColumn, b.CallSpan.EndColumn),
 		cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
 		cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.TaintedParameter, b.TaintedParameter),
-		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee), cmp.Compare(len(b.CallChain), len(a.CallChain)), slices.Compare(a.CallChain, b.CallChain))
+		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee), cmp.Compare(len(b.CallChain), len(a.CallChain)), slices.Compare(a.CallChain, b.CallChain),
+		compareBinaryHint(a.BinaryHint, b.BinaryHint))
+}
+
+func compareBinaryHint(a, b string) int {
+	if (a == "") != (b == "") {
+		if a != "" {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(a, b)
 }

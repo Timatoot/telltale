@@ -510,3 +510,97 @@ func TestStage2FixtureStatic(t *testing.T) {
 		}
 	}
 }
+
+func TestV7DynamicCMDArgInjection(t *testing.T) {
+	for _, lang := range []struct {
+		name    string
+		repo    string
+		prefix  string
+		resID   string
+		build   func(*testing.T, string, string) string
+		runArgv []string
+	}{
+		{
+			name:    "python",
+			repo:    "dynamic/cmd_arg_suite",
+			prefix:  "py:server.py:",
+			resID:   "res:py:server.py:git://config/{+opt}",
+			build:   dynamicfixture.BuildWithMockGit,
+			runArgv: []string{"python3", "/app/server.py"},
+		},
+		{
+			name:    "node",
+			repo:    "dynamic/node/cmd_arg_suite",
+			prefix:  "js:server.mjs:",
+			resID:   "res:js:server.mjs:git://config/{+opt}",
+			build:   dynamicfixture.BuildNodeWithMockGit,
+			runArgv: []string{"node", "/app/server.mjs"},
+		},
+	} {
+		wantHints := map[string]string{
+			lang.prefix + "git_diff":     "git",
+			lang.prefix + "tar_pack":     "tar",
+			lang.prefix + "find_entries": "find",
+			lang.resID:                   "git",
+		}
+		for _, mode := range []string{"normal", "patched"} {
+			t.Run(lang.name+"/"+mode, func(t *testing.T) {
+				static := fixtureHypotheses(t, lang.repo)
+				if len(static.Findings) != len(wantHints) || len(static.Hypotheses) != len(wantHints) {
+					t.Fatalf("static findings=%d hypotheses=%d, want %d (%+v)", len(static.Findings), len(static.Hypotheses), len(wantHints), static.Hypotheses)
+				}
+				for _, h := range static.Hypotheses {
+					if h.RuleID != cmdArgInjection || h.BinaryHint != wantHints[h.SurfaceID] {
+						t.Fatalf("unexpected static hypothesis: %+v (want hint %q)", h, wantHints[h.SurfaceID])
+					}
+				}
+				tag := lang.build(t, "cmd_arg_suite", mode)
+				runtime := Podman{sandbox.ContainerRuntime{Image: tag}}
+				info, err := runtime.Preflight(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := Orchestrator{Runtime: runtime, Info: info, RunID: rand.Text(), RunDir: t.TempDir()}
+				// CMD-ARG-INJECTION verification must run without any {workspace} claim.
+				cfg := config.Config{RunCmdArgv: lang.runArgv, Timeout: 30 * time.Second, VerifyBudget: 2 * time.Minute}
+				scan := model.ScanReport{Inventory: static.Inventory, Resources: static.Resources, Findings: static.Findings}
+				token, err := o.Run(t.Context(), cfg, &scan, static.Hypotheses)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(scan.Coverage.ParseErrors) != 0 || scan.Coverage.RuntimeCoverage == nil {
+					t.Fatalf("inventory did not complete: %+v", scan.Coverage)
+				}
+				if len(scan.Findings) != len(wantHints) {
+					t.Fatalf("findings=%d, want %d", len(scan.Findings), len(wantHints))
+				}
+				for _, f := range scan.Findings {
+					wantStatus := model.Confirmed
+					if mode == "patched" {
+						wantStatus = model.NotReproduced
+					}
+					if f.ID != cmdArgInjection || f.DynamicStatus != wantStatus || f.DynamicReason != nil {
+						t.Fatalf("%s on %s: got %s (%v), want %s", f.ID, f.SurfaceID, f.DynamicStatus, f.DynamicReason, wantStatus)
+					}
+					for _, e := range f.Evidence {
+						if canaryVariants(token).match([]byte(e.Detail+e.RedactedExcerpt)) != "" {
+							t.Fatal("canary leaked into evidence")
+						}
+					}
+					if mode != "normal" {
+						continue
+					}
+					wantSource, wantDetail := model.SourceSandboxFS, "workspace_diff=added"
+					if f.SurfaceID == lang.prefix+"tar_pack" || f.SurfaceID == lang.resID {
+						wantSource, wantDetail = model.SourceMCPStdio, "variant=raw"
+					}
+					if !slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool {
+						return e.Kind == model.EvidenceObserved && e.Source == wantSource && strings.Contains(e.Detail, wantDetail)
+					}) {
+						t.Fatalf("missing %s evidence on %s: %+v", wantDetail, f.SurfaceID, f.Evidence)
+					}
+				}
+			})
+		}
+	}
+}

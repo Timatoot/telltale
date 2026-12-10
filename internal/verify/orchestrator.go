@@ -428,7 +428,7 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 		}
 	}()
 	var seeded sandbox.WorkspaceSnapshot
-	if h.RuleID != "FS-PATH-TRAVERSAL" && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval {
+	if h.RuleID != "FS-PATH-TRAVERSAL" && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval && h.RuleID != cmdArgInjection {
 		seeded, err = workspace.Snapshot(ctx)
 		if err != nil {
 			return verificationFailure(ctx, err), nil
@@ -453,11 +453,12 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			return (FSMutVerifier{}).VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
 		}
 		return (FSMutVerifier{}).Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
-	case cmdInjection, cmdCodeEval:
+	case cmdInjection, cmdCodeEval, cmdArgInjection:
+		verifier := CMDVerifier{BinaryHint: h.BinaryHint}
 		if uriTemplate != "" {
-			return (CMDVerifier{}).VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
+			return verifier.VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
 		}
-		return (CMDVerifier{}).Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
+		return verifier.Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
 	default:
 		return (ContractVerifier{}).Verify(s, workspace, seeded, h.RuleID, tool, canary), nil
 	}

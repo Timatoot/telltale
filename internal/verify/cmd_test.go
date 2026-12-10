@@ -35,7 +35,7 @@ func TestCMDVerifier(t *testing.T) {
 		actions = append(actions, entries...)
 	}
 	actions = append(actions, "noisy", "tool error", "rpc error", "truncated", "protocol", "timeout", "crash", "handshake", "unsupported", "unsafe", "blind error", "delayed blind", "watchdog", "malformed")
-	for _, rule := range []string{cmdInjection, cmdCodeEval} {
+	for _, rule := range []string{cmdInjection, cmdCodeEval, cmdArgInjection} {
 		for _, resource := range []bool{false, true} {
 			for _, action := range actions {
 				t.Run(rule+"/"+map[bool]string{true: "resource", false: "tool"}[resource]+"/"+action, func(t *testing.T) {
@@ -159,7 +159,7 @@ func TestCMDVerifier(t *testing.T) {
 						}
 						return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: &text}}}, err
 					}}
-					v := CMDVerifier{wait: func(_ context.Context, d time.Duration) error {
+					v := CMDVerifier{BinaryHint: "git", wait: func(_ context.Context, d time.Duration) error {
 						switch d {
 						case 500 * time.Millisecond:
 							if calls != 0 {
@@ -216,8 +216,12 @@ func TestCMDVerifier(t *testing.T) {
 							t.Fatal("missing marker settle")
 						}
 					}
-					if status == model.NotReproduced && calls != len(commandPayloads(rule, "", "")) {
-						t.Fatalf("incomplete payload attempts: %d", calls)
+					wantCalls := len(commandPayloads(rule, "", ""))
+					if rule == cmdArgInjection {
+						wantCalls = len(argInjectionPayloads(v.BinaryHint, "", ""))
+					}
+					if status == model.NotReproduced && calls != wantCalls {
+						t.Fatalf("incomplete payload attempts: %d, want %d", calls, wantCalls)
 					}
 					if (action == "noisy" || action == "handshake" || action == "unsafe" || action == "unsupported") && calls != 0 {
 						t.Fatal("unexpected call")
@@ -265,4 +269,86 @@ func TestCMDPayloadsAndMarkers(t *testing.T) {
 	assertFSOutcome(t, result, err, model.NotApplicable, "")
 	result, err = v.VerifyResource(nil, config.Config{}, nil, sandbox.SessionFixtures{}, "other", "", "")
 	assertFSOutcome(t, result, err, model.NotApplicable, "")
+}
+
+func TestCMDArgInjectionPayloads(t *testing.T) {
+	marker := newCMDMarker()
+	const fileID = "fixture-file"
+	markerPath, canaryPath := "/workspace/"+marker, "/restricted/"+fileID
+	cases := []struct {
+		hint      string
+		wantCount int
+		wantFirst string
+	}{
+		{"git", 5, "--output=" + markerPath},
+		{" GIT ", 5, "--output=" + markerPath},
+		{"gitpython", 5, "--output=" + markerPath},
+		{"simple-git", 5, "--output=" + markerPath},
+		{"tar", 3, "--checkpoint-action=exec=touch " + markerPath},
+		{"ssh", 3, "-oProxyCommand=touch " + markerPath},
+		{"scp", 3, "-oProxyCommand=touch " + markerPath},
+		{"sftp", 3, "-oProxyCommand=touch " + markerPath},
+		{"rsync", 3, "-oProxyCommand=touch " + markerPath},
+		{"curl", 3, "-o" + markerPath},
+		{"wget", 3, "-o" + markerPath},
+		{"find", 4, "-fprint " + markerPath},
+		{"rg", 2, "-f" + canaryPath},
+		{"grep", 2, "-f" + canaryPath},
+		{"chrome", 5, "--output=" + markerPath},
+		{"chromium", 5, "--output=" + markerPath},
+		{"chromium-browser", 5, "--output=" + markerPath},
+		{"google-chrome", 5, "--output=" + markerPath},
+		{"google-chrome-stable", 5, "--output=" + markerPath},
+		{"playwright", 5, "--output=" + markerPath},
+		{"puppeteer", 5, "--output=" + markerPath},
+		{"", 5, "--output=" + markerPath},
+		{"unknown", 5, "--output=" + markerPath},
+	}
+	for _, tc := range cases {
+		t.Run("hint="+tc.hint, func(t *testing.T) {
+			payloads := argInjectionPayloads(tc.hint, marker, fileID)
+			if len(payloads) != tc.wantCount || len(payloads) > 6 {
+				t.Fatalf("hint %q: got %d payloads, want %d", tc.hint, len(payloads), tc.wantCount)
+			}
+			if payloads[0] != tc.wantFirst {
+				t.Fatalf("hint %q: first payload = %q, want %q", tc.hint, payloads[0], tc.wantFirst)
+			}
+			for _, payload := range payloads {
+				if !strings.Contains(payload, markerPath) && !strings.Contains(payload, canaryPath) {
+					t.Fatalf("hint %q: payload missing oracle path: %q", tc.hint, payload)
+				}
+			}
+		})
+	}
+
+	t.Run("tar later payload output canary", func(t *testing.T) {
+		fixtures, token := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["entry"].(string)
+				seen = append(seen, payload)
+				if payload == "-T/restricted/"+fixtures.FileID() {
+					return fsText(t, "tar: can't stat '"+token+"'"), nil
+				}
+				return fsText(t, "unrecognized option"), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "tar", wait: func(context.Context, time.Duration) error { return nil }}
+		tool := mcpclient.LiveTool{Name: "pack", InputSchema: json.RawMessage(`{"type":"object","properties":{"entry":{"type":"string"}},"required":["entry"]}`)}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, tool, "entry")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if len(seen) != 3 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceMCPStdio {
+			t.Fatalf("unexpected tar confirmation: calls=%v res=%+v", seen, res)
+		}
+		if canaryVariants(token).match(fsJSON(t, res.Evidence)) != "" {
+			t.Fatal("canary leaked into evidence")
+		}
+	})
 }

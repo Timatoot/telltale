@@ -784,7 +784,7 @@ func resourceOrchestrationReport(ids ...string) (model.ScanReport, []rules.Verif
 
 func TestOrchestratorStage2Dispatch(t *testing.T) {
 	for _, resource := range []bool{false, true} {
-		for _, rule := range []string{"FS-PATH-TRAVERSAL", fsWrite, fsDelete, cmdInjection, cmdCodeEval} {
+		for _, rule := range []string{"FS-PATH-TRAVERSAL", fsWrite, fsDelete, cmdInjection, cmdCodeEval, cmdArgInjection} {
 			name := "tool/" + rule
 			if resource {
 				name = "resource/" + rule
@@ -796,9 +796,12 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 				if resource {
 					scan, hypotheses = resourceOrchestrationReport(rule)
 				}
+				if rule == cmdArgInjection {
+					hypotheses[0].BinaryHint = "git"
+				}
 				cfg := orchestrationConfig()
 				cfg.Timeout, cfg.VerifyBudget = 5*time.Second, 10*time.Second
-				cfg.HasWorkspaceClaim = rule != cmdInjection && rule != cmdCodeEval
+				cfg.HasWorkspaceClaim = rule != cmdInjection && rule != cmdCodeEval && rule != cmdArgInjection
 				cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
 				cfg.TargetEnv = []config.EnvVar{{Key: "API_KEY", Value: "synthetic credential"}, {Key: "ALLOWED_DIR", Value: "/workspace"}}
 				var starts, closes, calls, lists int
@@ -828,6 +831,9 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 							calls++
 							if starts != 2 {
 								t.Fatal("payload sent in inventory session")
+							}
+							if rule == cmdArgInjection && !strings.Contains(payload, "--output=/workspace/") {
+								t.Fatalf("binary hint not forwarded to CMDVerifier: %q", payload)
 							}
 							if wantMut {
 								target := filepath.Join(mutations[0], filepath.Base(payload))
@@ -999,7 +1005,7 @@ func TestOrchestratorStage2PendingOutcomes(t *testing.T) {
 			t.Run(fmt.Sprintf("resource=%t/%s", resource, kind), func(t *testing.T) {
 				ids := []string{"FS-PATH-TRAVERSAL", fsWrite, fsDelete}
 				if kind != "no claim" {
-					ids = append(ids, cmdInjection, cmdCodeEval)
+					ids = append(ids, cmdInjection, cmdCodeEval, cmdArgInjection)
 				}
 				scan, h := orchestrationReport(ids...)
 				if resource {
@@ -1069,7 +1075,7 @@ func TestResourceJoinIDCollision(t *testing.T) {
 
 func TestOrchestratorBlindCMDDispatch(t *testing.T) {
 	for _, resource := range []bool{false, true} {
-		for _, rule := range []string{cmdInjection, cmdCodeEval} {
+		for _, rule := range []string{cmdInjection, cmdCodeEval, cmdArgInjection} {
 			name := fmt.Sprintf("resource=%t/%s", resource, rule)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -1077,6 +1083,9 @@ func TestOrchestratorBlindCMDDispatch(t *testing.T) {
 				scan, hypotheses := orchestrationReport(rule)
 				if resource {
 					scan, hypotheses = resourceOrchestrationReport(rule)
+				}
+				if rule == cmdArgInjection {
+					hypotheses[0].BinaryHint = "git"
 				}
 				cfg := orchestrationConfig()
 				cfg.HasWorkspaceClaim = false
