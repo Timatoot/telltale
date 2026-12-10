@@ -80,6 +80,7 @@ type moduleSummary struct {
 	listings              map[int]dispatchKey
 	dispatchers           map[serverInstanceKey]handlerRef
 	taintGaps             map[string]bool
+	transportSummary      facts.TransportModuleSummary
 	result                facts.Result
 }
 
@@ -219,6 +220,10 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
 		b.qualified = *spec
 	}
+	if *spec == "@modelcontextprotocol/sdk/server/auth" || strings.HasPrefix(*spec, "@modelcontextprotocol/sdk/server/auth/") {
+		f.result.OAuthScopeDetected = true
+		b.qualified = strings.TrimSuffix(*spec, ".js")
+	}
 	return b
 }
 
@@ -348,6 +353,7 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 	if f.remaining >= 0 {
 		f.exports[name] = f.handlerReference(b)
 		f.storeServerExport(name, b)
+		f.exportTransport(name, node, b)
 		if !b.mutable {
 			switch {
 			case b.classSummary != nil:

@@ -116,6 +116,8 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 	}
 	var result Result
 	taintPaths := make(map[string]bool)
+	var transportSummaries []facts.TransportModuleSummary
+	transportBudget := 0
 	for _, path := range files {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -126,11 +128,19 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 			if ok {
 				result.Merge(part)
 				maps.Copy(taintPaths, summaries[path].taintPaths)
+				transportSummaries = append(transportSummaries, summaries[path].transportSummary)
+				transportBudget += max(64<<10, summaries[path].remaining)
 				continue
 			}
 			reason = "resource_limit"
 		}
 		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: path, Engine: string(model.SourceTreeSitter), Reason: reason})
+	}
+	if len(transportSummaries) > 0 {
+		result.Transports = facts.LinkTransports(ctx, transportSummaries, &transportBudget)
+		if transportBudget < 0 && ctx.Err() == nil {
+			result.ParseErrors = append(result.ParseErrors, model.ParseError{Engine: string(model.SourceTreeSitter), Reason: "resource_limit"})
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
@@ -178,6 +188,8 @@ type sourceFile struct {
 	nextProvisionalID  uint64
 	fnIDs              map[uintptr]uint64
 	nextFnID           uint64
+	fnTransportReturn  map[uint64]uintptr
+	fnTransportConf    map[uint64]bool
 	classIDs           map[uintptr]uint64
 	nextClassID        uint64
 	activeProvKey      serverInstanceKey
@@ -236,6 +248,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.locations = make(map[model.Location]*facts.FunctionSummary)
 	f.bodyRouters = make(map[uintptr]*routerSummary)
 	f.fnDefsByID = make(map[uint64]*functionDef)
+	f.fnTransportReturn = make(map[uint64]uintptr)
+	f.fnTransportConf = make(map[uint64]bool)
 	f.lowHandlers = make(map[uintptr]lowHandler)
 	f.serverClasses = make(map[uintptr]serverKind)
 	f.lowInstances = make(map[uintptr]*lowServer)
@@ -288,7 +302,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if f.listLine != 0 && f.callLine != 0 {
 		f.recordIndicator(max(f.listLine, f.callLine), facts.MCPManualDispatch)
 	}
-	f.transportFacts = f.transports.Finish(ctx, model.LangPython, &f.remaining)
+	f.exportTransports(global)
+	f.transportSummary = f.transports.ExportSummary(f.path, model.LangPython)
 	if ctx.Err() != nil {
 		return "timeout"
 	}
@@ -336,6 +351,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if left.Kind() == "attribute" {
 			f.setServerField(left, env, f.fieldAssignment(n, env))
 		}
+		if left.Kind() == "subscript" {
+			f.responseHeaderAssign(left, right, env, state.body)
+		}
 		if left.Kind() == "identifier" {
 			name := f.text(left)
 			b := f.serverValue(right, env)
@@ -378,6 +396,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			}
 			b.transportNode = f.transportNode(right, env)
+			b.transportImport = f.transportSymbol(right, env)
+			if b.transportImport.File != "" && right != nil && right.Kind() == "call" {
+				b.transportNode = right.Id()
+				f.transports.InheritImport(right.Id(), b.transportImport)
+			}
+			if envHost, ok := f.envDefaultHost(right, env); ok {
+				b.envDefaultHost = envHost
+			}
 			b.header = f.headerName(right, env)
 			if !env.writes[name] {
 				b.dispatchLookup = f.observePyLookupBinding(right, env, state)
@@ -441,8 +467,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
 		}
+	case "dictionary":
+		f.inspectOAuthDict(n, env)
 	case "string":
 		f.recordDispatchLiteral(n)
+		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
+			f.oauthScope = true
+		}
 	case "identifier":
 		if key := env.lookup(f.text(n)).header; key != "" {
 			f.headerGuard(n, state.body, key, env)
@@ -455,6 +486,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "return_statement":
 		if state.factory != nil {
+			f.recordFactoryTransportReturn(state.factory.id, firstChild(n), env)
 			retVal := f.serverValue(firstChild(n), env)
 			state.factory.observeReturn(retVal.serverKind())
 			fnID := state.factory.id
@@ -652,35 +684,37 @@ type scope struct {
 const serverInstance = "<MCP instance>"
 
 type binding struct {
-	slot           facts.Slot
-	owner          *facts.FunctionSummary
-	parameter      bool
-	header         string
-	transportNode  uintptr
-	constant       *string
-	constDepth     int
-	constVal       *constExpr
-	receiver       *scope
-	receiverBase   map[string]binding
-	receiverFields map[string]binding
-	export         bool
-	tool           *toolDescriptor
-	toolList       *toolListExpr
-	handlerMap     *handlerMapExpr
-	loopColl       *loopCollectionExpr
-	dispatchLookup *pyDispatchLookup
-	imported       symbol
-	qualified      string
-	fn             *functionDef
-	low            *lowServer
-	dispatch       *lowServer
-	subclass       serverKind
-	origin         serverOrigin
-	objOriginProps map[string]serverOrigin
-	class          *classSummary
-	instanceClass  classRef
-	classID        uint64
-	ctorFnID       uint64
+	slot            facts.Slot
+	owner           *facts.FunctionSummary
+	parameter       bool
+	header          string
+	transportNode   uintptr
+	transportImport facts.TransportSymbol
+	envDefaultHost  *string
+	constant        *string
+	constDepth      int
+	constVal        *constExpr
+	receiver        *scope
+	receiverBase    map[string]binding
+	receiverFields  map[string]binding
+	export          bool
+	tool            *toolDescriptor
+	toolList        *toolListExpr
+	handlerMap      *handlerMapExpr
+	loopColl        *loopCollectionExpr
+	dispatchLookup  *pyDispatchLookup
+	imported        symbol
+	qualified       string
+	fn              *functionDef
+	low             *lowServer
+	dispatch        *lowServer
+	subclass        serverKind
+	origin          serverOrigin
+	objOriginProps  map[string]serverOrigin
+	class           *classSummary
+	instanceClass   classRef
+	classID         uint64
+	ctorFnID        uint64
 }
 
 func (s *scope) lookup(name string) binding {
@@ -1038,6 +1072,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 			b.imported = f.symbol(prefix, name)
 			if b.imported.file != "" {
 				b.origin = serverOrigin{kind: originImport, ref: b.imported}
+				b.transportImport = facts.TransportSymbol{File: b.imported.file, Name: b.imported.name}
+				b.transportNode = child.Id()
+				f.transports.InheritImport(child.Id(), b.transportImport)
 			}
 			b.export = env.parent == nil && moduleStatement(n)
 			if strings.HasSuffix(prefix, ".") {
@@ -1045,6 +1082,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 			} else {
 				name = prefix + "." + name
 			}
+		}
+		if name == "mcp.server.auth" || strings.HasPrefix(name, "mcp.server.auth.") {
+			f.oauthScope = true
 		}
 		b.qualified = name
 		env.names[alias] = b

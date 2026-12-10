@@ -29,6 +29,9 @@ type SinkKey struct {
 type Result struct {
 	Matches                 []opengrep.SinkMatch
 	Transports              []model.TransportFact
+	TransportSummaries      []TransportModuleSummary
+	OAuthConfigIssues       []model.OAuthIssue
+	OAuthScopeDetected      bool
 	Tools                   []model.ToolFact
 	Resources               []model.ResourceFact
 	ParseErrors             []model.ParseError
@@ -42,6 +45,9 @@ type Result struct {
 // Merge appends one complete language or file in dispatch order.
 func (r *Result) Merge(part Result) {
 	r.Transports = append(r.Transports, part.Transports...)
+	r.TransportSummaries = append(r.TransportSummaries, part.TransportSummaries...)
+	r.OAuthConfigIssues = append(r.OAuthConfigIssues, part.OAuthConfigIssues...)
+	r.OAuthScopeDetected = r.OAuthScopeDetected || part.OAuthScopeDetected
 	r.Resources = append(r.Resources, part.Resources...)
 	r.Tools = append(r.Tools, part.Tools...)
 	r.Matches = append(r.Matches, part.Matches...)

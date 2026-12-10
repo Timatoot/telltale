@@ -121,6 +121,8 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 	}
 	var result facts.Result
 	taintGaps := make(map[string]bool)
+	var transportSummaries []facts.TransportModuleSummary
+	transportBudget := 0
 	for _, filename := range files {
 		if err := ctx.Err(); err != nil {
 			return facts.Result{}, err
@@ -129,6 +131,8 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 		if m := modules[filename]; m != nil {
 			if m.link(ctx, modules, globalDispatchers, globalReaders, globalLists) {
 				result.Merge(m.result)
+				transportSummaries = append(transportSummaries, m.transportSummary)
+				transportBudget += max(64<<10, m.remaining)
 				for path := range m.taintGaps {
 					taintGaps[path] = true
 				}
@@ -138,6 +142,12 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 		}
 		if reason != "" {
 			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: filename, Engine: string(model.SourceTreeSitter), Reason: reason})
+		}
+	}
+	if len(transportSummaries) > 0 {
+		result.Transports = facts.LinkTransports(ctx, transportSummaries, &transportBudget)
+		if transportBudget < 0 && ctx.Err() == nil {
+			result.ParseErrors = append(result.ParseErrors, model.ParseError{Engine: string(model.SourceTreeSitter), Reason: "resource_limit"})
 		}
 	}
 	for _, filename := range files {
@@ -184,6 +194,10 @@ type sourceFile struct {
 	transportMiddleware    map[transportRoute]uintptr
 	nodeListeners          map[uintptr]bool
 	expressApps            map[uintptr]bool
+	expressRouters         map[uintptr]bool
+	importTransportProxy   map[importRef]uintptr
+	fnTransportReturn      map[uintptr]uintptr
+	fnTransportConf        map[uintptr]bool
 	transports             facts.TransportIndex
 	transportActions       []func()
 	urlGuardChecks         []func()
@@ -273,6 +287,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.exportConstCandidates = make(map[string]schemaExportCandidate)
 	f.factories = make(map[uintptr]factoryReturn)
 	f.classes = make(map[uintptr]*classSummary)
+	f.importTransportProxy = make(map[importRef]uintptr)
+	f.fnTransportReturn = make(map[uintptr]uintptr)
+	f.fnTransportConf = make(map[uintptr]bool)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
@@ -301,7 +318,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 			}
 		}
 	}
-	f.result.Transports = f.transports.Finish(ctx, f.lang, &f.remaining)
+	f.transportSummary = f.transports.ExportSummary(f.path, f.lang)
 	if ctx.Err() != nil {
 		return "timeout"
 	}
@@ -426,33 +443,34 @@ const (
 )
 
 type binding struct {
-	boundMethod    string
-	boundRole      role
-	header         string
-	transportNode  uintptr
-	constant       *sitter.Node
-	role           role
-	typeRole       role
-	handler        *sitter.Node
-	instance       serverInstanceKey
-	origin         serverOrigin
-	objOriginProps map[string]serverOrigin
-	classID        uint64
-	classSummary   *classSummary
-	instanceClass  classRef
-	typeClass      classRef
-	ref            importRef
-	qualified      string
-	graphOwner     uintptr
-	graphSlot      facts.Slot
-	paramOwner     uintptr
-	public         string
-	reqParamsOwner uintptr
-	reqNameOwner   uintptr
-	reqURIOwner    uintptr
-	reqArgsOwner   uintptr
-	dispatchLookup *dispatchLookupBinding
-	mutable        bool
+	boundMethod     string
+	boundRole       role
+	header          string
+	transportNode   uintptr
+	transportImport facts.TransportSymbol
+	constant        *sitter.Node
+	role            role
+	typeRole        role
+	handler         *sitter.Node
+	instance        serverInstanceKey
+	origin          serverOrigin
+	objOriginProps  map[string]serverOrigin
+	classID         uint64
+	classSummary    *classSummary
+	instanceClass   classRef
+	typeClass       classRef
+	ref             importRef
+	qualified       string
+	graphOwner      uintptr
+	graphSlot       facts.Slot
+	paramOwner      uintptr
+	public          string
+	reqParamsOwner  uintptr
+	reqNameOwner    uintptr
+	reqURIOwner     uintptr
+	reqArgsOwner    uintptr
+	dispatchLookup  *dispatchLookupBinding
+	mutable         bool
 }
 
 type scope struct {
@@ -564,6 +582,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
 		b := f.value(value, env)
 		b.transportNode = f.transportNode(value, env)
+		b.transportImport = f.transportSymbol(value, env)
+		if b.transportImport.File != "" && kind(unwrapExpr(value)) == "call_expression" {
+			u := unwrapExpr(value)
+			b.transportNode = u.Id()
+			f.transports.InheritImport(u.Id(), b.transportImport)
+		} else if b.ref.file != "" && b.ref.name != "" && b.transportNode == 0 {
+			proxyID := f.proxyForImport(b.ref, n.Id())
+			b.transportNode = proxyID
+			b.transportImport = facts.TransportSymbol{File: b.ref.file, Name: b.ref.name}
+			f.transports.InheritImport(proxyID, b.transportImport)
+		}
 		b.header = f.headerName(value, env, owner)
 		b.dispatchLookup = f.observeLookupBinding(value, owner, env)
 		b.constant = nil
@@ -618,6 +647,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if n.Kind() == "assignment_expression" {
 			value = f.value(n.ChildByFieldName("right"), env)
 			value.transportNode = f.transportNode(n.ChildByFieldName("right"), env)
+			value.transportImport = f.transportSymbol(n.ChildByFieldName("right"), env)
 			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)
 			value.constant = nil
 		}
@@ -663,9 +693,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "return_statement":
 		if owner != nil {
 			f.factoryReturnValue(owner, first(n), env)
+			f.recordFactoryTransportReturn(owner.Id(), first(n), env)
 		}
+	case "object":
+		f.deferTransport(func() {
+			f.inspectOAuthObject(n)
+		})
 	case "string":
 		f.recordDispatchLiteral(n)
+		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
+			f.result.OAuthScopeDetected = true
+		}
 	case "call_expression":
 		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")
@@ -1269,6 +1307,10 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 				b.role = unknown
 				if b.ref.file != "" {
 					b.origin = serverOrigin{kind: originImport, ref: b.ref}
+					proxyID := f.proxyForImport(b.ref, item.Id())
+					b.transportNode = proxyID
+					b.transportImport = facts.TransportSymbol{File: b.ref.file, Name: b.ref.name}
+					f.transports.InheritImport(proxyID, b.transportImport)
 				}
 			}
 			env.names[f.text(item)] = b
@@ -1304,7 +1346,14 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 					}
 					continue
 				}
-				env.names[f.text(local)] = member(module, f.text(name))
+				mb := member(module, f.text(name))
+				if mb.ref.file != "" && mb.ref.name != "" {
+					proxyID := f.proxyForImport(mb.ref, spec.Id())
+					mb.transportNode = proxyID
+					mb.transportImport = facts.TransportSymbol{File: mb.ref.file, Name: mb.ref.name}
+					f.transports.InheritImport(proxyID, mb.transportImport)
+				}
+				env.names[f.text(local)] = mb
 			}
 		}
 	}

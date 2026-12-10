@@ -231,21 +231,28 @@ func errorKind(raw json.RawMessage) string {
 
 // Values distinguish taint rules from structural sink rules.
 var knownRuleIDs = map[string]bool{
-	"fs-write":             false,
-	"fs-delete":            false,
-	"fs-overwrite":         false,
-	"exec":                 false,
-	"network":              false,
-	"fs-read":              true,
-	"cmd-exec":             true,
-	"cmd-arg-exec":         true,
-	"cmd-eval":             true,
-	"fs-write-taint":       true,
-	"fs-delete-taint":      true,
-	"fs-weak-guard":        true,
-	"ssrf-url":             true,
-	"ssrf-redirect-bypass": true,
-	"sql-query":            true,
+	"fs-write":                false,
+	"fs-delete":               false,
+	"fs-overwrite":            false,
+	"exec":                    false,
+	"network":                 false,
+	"fs-read":                 true,
+	"cmd-exec":                true,
+	"cmd-arg-exec":            true,
+	"cmd-eval":                true,
+	"fs-write-taint":          true,
+	"fs-delete-taint":         true,
+	"fs-weak-guard":           true,
+	"ssrf-url":                true,
+	"ssrf-redirect-bypass":    true,
+	"sql-query":               true,
+	"oauth-open-redirect":     true,
+	"oauth-token-passthrough": true,
+}
+
+var oauthRuleIDs = map[string]bool{
+	"oauth-open-redirect":     true,
+	"oauth-token-passthrough": true,
 }
 
 var weakGuardSubRuleIDs = map[string]bool{
@@ -265,6 +272,9 @@ func validGuardReason(reason string) bool {
 }
 
 func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
+
+// IsOAuthRule reports whether the match comes from a transport-scoped static OAuth rule.
+func (m SinkMatch) IsOAuthRule() bool { return oauthRuleIDs[m.RuleID] }
 
 func normalizeRuleID(id string) (string, bool) {
 	for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {

@@ -265,9 +265,23 @@ type TransportFact struct {
 	Kind                  string   `json:"kind"`
 	Location              Location `json:"location"`
 	BindHost              *string  `json:"bind_host"`
+	BindHostSource        string   `json:"bind_host_source,omitempty"`
 	AuthDetected          bool     `json:"auth_detected"`
 	DNSRebindingProtected bool     `json:"dns_rebinding_protected"`
 	WildcardCORS          bool     `json:"wildcard_cors"`
+	ReflectedCORS         bool     `json:"reflected_cors,omitempty"`
+	CredentialsCORS       bool     `json:"credentials_cors,omitempty"`
+}
+
+// OAuthIssue carries a static Tree-sitter OAuth configuration or metadata finding
+// from extraction to rule evaluation without exposing an internal JSON schema.
+type OAuthIssue struct {
+	Lang     string
+	RuleID   string
+	Trigger  string
+	Location Location
+	Detail   string
+	Excerpt  string
 }
 type Annotations struct {
 	Title           *string `json:"-"`

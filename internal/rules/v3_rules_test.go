@@ -35,8 +35,13 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"SSRF-REDIRECT-BYPASS", model.High, []string{"CWE-918"}},
 		{"SQL-INJECTION", model.High, []string{"CWE-89"}},
 		{"TRANSPORT-UNAUTH-EXPOSED", model.High, []string{"CWE-306", "CWE-284"}},
+		{"TRANSPORT-MISSING-AUTH", model.Medium, []string{"CWE-306"}},
 		{"TRANSPORT-DNS-REBINDING", model.Medium, []string{"CWE-350", "CWE-346"}},
 		{"TRANSPORT-WILDCARD-CORS", model.Medium, []string{"CWE-942"}},
+		{"TRANSPORT-CORS-CREDENTIALS", model.High, []string{"CWE-942"}},
+		{"TRANSPORT-OAUTH-OPEN-REDIRECT", model.High, []string{"CWE-601"}},
+		{"TRANSPORT-OAUTH-INSECURE-CONFIG", model.Medium, []string{"CWE-319", "CWE-345"}},
+		{"TRANSPORT-OAUTH-TOKEN-PASSTHROUGH", model.Medium, []string{"CWE-287"}},
 	}
 	if len(catalog) != len(cases) {
 		t.Fatalf("catalog contains %d rules, want %d", len(catalog), len(cases))

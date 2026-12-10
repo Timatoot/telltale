@@ -235,32 +235,32 @@ uvicorn.run(api, host="0.0.0.0")
 	for _, tc := range []struct {
 		name, file, source, host string
 		auth                     bool
-		rule                     string
+		rules                    []string
 		exit                     int
 	}{
-		{"omitted", "server.ts", unauthenticated + "app.listen(3000);", "::", false, exposed, 1},
-		{"callback overload", "server.ts", unauthenticated + "app.listen(3000, () => {});", "::", false, exposed, 1},
-		{"options overload", "server.ts", unauthenticated + "app.listen({port:3000});", "::", false, exposed, 1},
-		{"explicit loopback", "server.ts", unauthenticated + "app.listen(3000, '127.0.0.1');", "127.0.0.1", false, "TRANSPORT-DNS-REBINDING", 0},
-		{"explicit wildcard logging guard", "server.ts", logOnly, "0.0.0.0", false, exposed, 1},
-		{"unresolved", "server.ts", unauthenticated + "app.listen(3000, host);", "", false, "", 0},
-		{"enforcing", "server.ts", ts, "0.0.0.0", true, "", 0},
-		{"chained JSON rejection", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `return res.status(401).json({error: "unauthorized"});`, 1), "0.0.0.0", true, "", 0},
-		{"send rejection then return", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `res.status(401).json({error: "unauthorized"}); return;`, 1), "0.0.0.0", true, "", 0},
-		{"continuation before guard", "server.ts", strings.Replace(ts, "  if (!req", "  next();\n  if (!req", 1), "0.0.0.0", false, exposed, 1},
-		{"matching mount", "server.ts", mount, "0.0.0.0", true, "", 0},
-		{"sibling mount", "server.ts", strings.Replace(mount, "/api/mcp", "/api-other", 1), "0.0.0.0", false, exposed, 1},
-		{"late mount", "server.ts", mount[:at] + mount[routeAt:listenAt] + mount[at:routeAt] + mount[listenAt:], "0.0.0.0", false, exposed, 1},
-		{"python logging guard", "server.py", strings.Replace(py, "REJECT", "print('missing authorization')", 1), "0.0.0.0", false, exposed, 1},
-		{"python enforcing guard", "server.py", strings.Replace(py, "REJECT", "return PlainTextResponse('unauthorized', status_code=401)", 1), "0.0.0.0", true, "", 0},
+		{"omitted", "server.ts", unauthenticated + "app.listen(3000);", "::", false, []string{exposed}, 1},
+		{"callback overload", "server.ts", unauthenticated + "app.listen(3000, () => {});", "::", false, []string{exposed}, 1},
+		{"options overload", "server.ts", unauthenticated + "app.listen({port:3000});", "::", false, []string{exposed}, 1},
+		{"explicit loopback", "server.ts", unauthenticated + "app.listen(3000, '127.0.0.1');", "127.0.0.1", false, []string{"TRANSPORT-DNS-REBINDING", "TRANSPORT-MISSING-AUTH"}, 0},
+		{"explicit wildcard logging guard", "server.ts", logOnly, "0.0.0.0", false, []string{exposed}, 1},
+		{"unresolved", "server.ts", unauthenticated + "app.listen(3000, host);", "", false, []string{"TRANSPORT-MISSING-AUTH"}, 0},
+		{"enforcing", "server.ts", ts, "0.0.0.0", true, nil, 0},
+		{"chained JSON rejection", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `return res.status(401).json({error: "unauthorized"});`, 1), "0.0.0.0", true, nil, 0},
+		{"send rejection then return", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `res.status(401).json({error: "unauthorized"}); return;`, 1), "0.0.0.0", true, nil, 0},
+		{"continuation before guard", "server.ts", strings.Replace(ts, "  if (!req", "  next();\n  if (!req", 1), "0.0.0.0", false, []string{exposed}, 1},
+		{"matching mount", "server.ts", mount, "0.0.0.0", true, nil, 0},
+		{"sibling mount", "server.ts", strings.Replace(mount, "/api/mcp", "/api-other", 1), "0.0.0.0", false, []string{exposed}, 1},
+		{"late mount", "server.ts", mount[:at] + mount[routeAt:listenAt] + mount[at:routeAt] + mount[listenAt:], "0.0.0.0", false, []string{exposed}, 1},
+		{"python logging guard", "server.py", strings.Replace(py, "REJECT", "print('missing authorization')", 1), "0.0.0.0", false, []string{exposed}, 1},
+		{"python enforcing guard", "server.py", strings.Replace(py, "REJECT", "return PlainTextResponse('unauthorized', status_code=401)", 1), "0.0.0.0", true, nil, 0},
 		{"python checking for missing credentials", "server.py", strings.NewReplacer(
 			`if request.headers.get("Authorization") != expected:`,
 			"header = request.headers.get('Authorization')\n    if header is None:",
 			"REJECT", "return PlainTextResponse('unauthorized', status_code=401)",
-		).Replace(py), "0.0.0.0", true, "", 0},
+		).Replace(py), "0.0.0.0", true, nil, 0},
 		{"python rejection on present credentials", "server.py", strings.NewReplacer(
 			"!= expected", "is not None", "REJECT", "return PlainTextResponse('unauthorized', status_code=401)",
-		).Replace(py), "0.0.0.0", false, exposed, 1},
+		).Replace(py), "0.0.0.0", false, []string{exposed}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
@@ -287,8 +287,8 @@ uvicorn.run(api, host="0.0.0.0")
 			for _, f := range r.Findings {
 				ids = append(ids, f.ID)
 			}
-			if (tc.rule == "" && len(ids) != 0) || (tc.rule != "" && !slices.Equal(ids, []string{tc.rule})) {
-				t.Fatal(r.Findings)
+			if !slices.Equal(ids, tc.rules) {
+				t.Fatalf("got %v, want %v (findings=%+v)", ids, tc.rules, r.Findings)
 			}
 		})
 	}

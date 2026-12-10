@@ -393,3 +393,46 @@ func TestJSONPreservesStructuredIdentifiersAndMultilineProse(t *testing.T) {
 		t.Errorf("single-line detail = %q", got.Findings[0].Evidence[0].Detail)
 	}
 }
+
+func TestJSONTransportV7FieldsAndOmitEmpty(t *testing.T) {
+	r := emptyReport()
+	r.Transports = []model.TransportFact{
+		{
+			TransportID:     "transport:ts:a.ts:streamable_http#1",
+			Kind:            "streamable_http",
+			Location:        model.Location{Path: "a.ts", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 10},
+			BindHost:        new("0.0.0.0"),
+			BindHostSource:  "env_default",
+			ReflectedCORS:   true,
+			CredentialsCORS: true,
+		},
+		{
+			TransportID: "transport:ts:b.ts:sse#1",
+			Kind:        "sse",
+			Location:    model.Location{Path: "b.ts", StartLine: 2, StartColumn: 1, EndLine: 2, EndColumn: 10},
+			BindHost:    new("127.0.0.1"),
+		},
+	}
+	raw, err := RenderJSON(&r, "")
+	if err != nil {
+		t.Fatalf("RenderJSON error: %v", err)
+	}
+	var decoded struct {
+		Transports []map[string]any `json:"transports"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(decoded.Transports) != 2 {
+		t.Fatalf("got %d transports, want 2", len(decoded.Transports))
+	}
+	first, second := decoded.Transports[0], decoded.Transports[1]
+	if first["bind_host_source"] != "env_default" || first["reflected_cors"] != true || first["credentials_cors"] != true {
+		t.Fatalf("expected v7 transport fields on first transport: %+v", first)
+	}
+	for _, key := range []string{"bind_host_source", "reflected_cors", "credentials_cors"} {
+		if _, exists := second[key]; exists {
+			t.Fatalf("expected %q to be omitted on second transport: %+v", key, second)
+		}
+	}
+}

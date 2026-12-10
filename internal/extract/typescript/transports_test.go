@@ -61,7 +61,7 @@ func TestTransportFixtures(t *testing.T) {
 			findings        int
 		}{
 			{"v3_transport_benign", "0.0.0.0", true, true, false, 0},
-			{"v3_transport_vuln", "127.0.0.1", false, false, true, 2},
+			{"v3_transport_vuln", "127.0.0.1", false, false, true, 3},
 		} {
 			t.Run(ext+"/"+tc.fixture, func(t *testing.T) {
 				src, err := os.ReadFile("../../../testdata/fixtures/" + tc.fixture + "/src/index.ts")
@@ -262,6 +262,164 @@ server.start({ transportType: "httpStream", httpStream: { host: "0.0.0.0" } });
 		}
 		if hits := rules.EvaluateTransports(r.Transports, false); len(hits) != 0 {
 			t.Fatalf("unexpected findings: %+v", hits)
+		}
+	})
+}
+
+func TestTSV7CrossFileTransportEnvCORSAndOAuth(t *testing.T) {
+	t.Run("three-file router -> app -> index with imported auth, reflected credentials CORS, and env_default host", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"auth.ts": `
+export function requireAuth(req: any, res: any, next: any) {
+  if (!req.headers.authorization) {
+    return res.sendStatus(401);
+  }
+  next();
+}
+`,
+			"routes.ts": `
+import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+
+export const mcpRouter = express.Router();
+mcpRouter.post("/", (req, res) => {
+  const transport = new StreamableHTTPServerTransport({ enableDnsRebindingProtection: true });
+  return transport.handleRequest(req, res);
+});
+`,
+			"app.ts": `
+import express from "express";
+import cors from "cors";
+import { requireAuth } from "./auth.js";
+import { mcpRouter } from "./routes.js";
+
+export const app = express();
+app.use(cors({ origin: true, credentials: true }));
+app.use(requireAuth);
+app.use("/mcp", mcpRouter);
+`,
+			"index.ts": `
+import { app } from "./app.js";
+
+const HOST = process.env.HOST || "0.0.0.0";
+app.listen(3000, HOST);
+`,
+		})
+		clean(t, r)
+		if len(r.Transports) != 1 {
+			t.Fatalf("got %d transports: %+v", len(r.Transports), r.Transports)
+		}
+		tr := r.Transports[0]
+		if tr.BindHost == nil || *tr.BindHost != "0.0.0.0" || tr.BindHostSource != "env_default" ||
+			!tr.AuthDetected || !tr.DNSRebindingProtected || !tr.ReflectedCORS || !tr.CredentialsCORS {
+			t.Fatalf("unexpected linked transport: %+v", tr)
+		}
+		hits := rules.EvaluateTransports(r.Transports, false)
+		if len(hits) != 1 || hits[0].ID != "TRANSPORT-CORS-CREDENTIALS" {
+			t.Fatalf("got %+v, want single TRANSPORT-CORS-CREDENTIALS", hits)
+		}
+	})
+
+	t.Run("cross-file omitted express listen host resolves to :: while fastify stays default", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"apps.ts": `
+import express from "express";
+import fastify from "fastify";
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+
+export const expApp = express();
+expApp.get("/sse", (req, res) => new SSEServerTransport("/messages", res));
+
+export const fastApp = fastify();
+fastApp.get("/sse", (req, res) => new SSEServerTransport("/messages", res));
+`,
+			"main.ts": `
+import { expApp, fastApp } from "./apps.js";
+expApp.listen(3000);
+fastApp.listen({ port: 3001 });
+`,
+		})
+		clean(t, r)
+		if len(r.Transports) != 2 {
+			t.Fatalf("got %+v", r.Transports)
+		}
+		expTr, fastTr := r.Transports[0], r.Transports[1]
+		if expTr.BindHost == nil || *expTr.BindHost != "::" {
+			t.Fatalf("expected express :: bind, got %+v", expTr)
+		}
+		if fastTr.BindHost != nil || fastTr.BindHostUnresolved {
+			t.Fatalf("expected fastify default bind, got %+v", fastTr)
+		}
+	})
+
+	t.Run("bare cors(), reflected header + credentials, and non-literal env fallback stays unresolved", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"server.ts": `
+import express from "express";
+import cors from "cors";
+import { StreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+
+const a = express();
+a.use(cors());
+a.post("/mcp", (req, res) => new Http({}).handleRequest(req, res));
+a.listen(3000, process.env.HOST ?? getHost());
+
+const b = express();
+b.post("/mcp", (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+  res.setHeader("Access-Control-Allow-Credentials", "true");
+  return new Http({}).handleRequest(req, res);
+});
+b.listen(3001, process.env.HOST ?? "127.0.0.1");
+`,
+		})
+		clean(t, r)
+		if len(r.Transports) != 2 {
+			t.Fatalf("got %+v", r.Transports)
+		}
+		ta, tb := r.Transports[0], r.Transports[1]
+		if !ta.BindHostUnresolved || ta.BindHost != nil || !ta.WildcardCORS || ta.CredentialsCORS {
+			t.Fatalf("ta unexpected: %+v", ta)
+		}
+		if tb.BindHost == nil || *tb.BindHost != "127.0.0.1" || tb.BindHostSource != "env_default" ||
+			!tb.ReflectedCORS || !tb.CredentialsCORS {
+			t.Fatalf("tb unexpected: %+v", tb)
+		}
+	})
+
+	t.Run("static OAuth config extraction and RFC 8252 loopback exemption", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"oauth.ts": `
+import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+
+export const router = mcpAuthRouter({
+  issuerUrl: new URL("http://auth.example.com"),
+  resourceServerUrl: new URL("http://127.0.0.1:8080/mcp"),
+  serviceDocumentationUrl: new URL("http://[::1]:8080/docs"),
+  redirectUris: ["*", "https://safe.example.com/cb"],
+});
+
+export const metadata = {
+  issuer: "http://idp.example.org",
+  authorization_endpoint: "https://idp.example.org/authorize",
+  token_endpoint: "http://localhost:9000/token",
+  code_challenge_methods_supported: ["plain", "S256"],
+  requirePkce: false,
+};
+`,
+		})
+		clean(t, r)
+		if !r.OAuthScopeDetected {
+			t.Fatalf("expected OAuthScopeDetected=true")
+		}
+		findings := rules.EvaluateOAuth(r.Transports, r.OAuthScopeDetected, r.OAuthConfigIssues, nil, false)
+		counts := make(map[string]int)
+		for _, f := range findings {
+			counts[f.ID]++
+		}
+		// 2 non-loopback http:// URLs + 2 weak PKCE (plain, requirePkce: false) = 4 INSECURE-CONFIG; 1 wildcard redirectUris = 1 OPEN-REDIRECT.
+		if counts["TRANSPORT-OAUTH-INSECURE-CONFIG"] != 4 || counts["TRANSPORT-OAUTH-OPEN-REDIRECT"] != 1 {
+			t.Fatalf("unexpected OAuth findings counts=%v findings=%+v", counts, findings)
 		}
 	})
 }

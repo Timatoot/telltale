@@ -101,6 +101,11 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
+	findings := slices.Concat(
+		eval.Findings,
+		rules.EvaluateTransports(result.Transports, cfg.Verify),
+		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
+	)
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},
 		SchemaVersion: model.SchemaVersion,
@@ -108,7 +113,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		Inventory:     eval.Inventory,
 		Resources:     eval.Resources,
 		Transports:    result.Transports,
-		Findings:      append(eval.Findings, rules.EvaluateTransports(result.Transports, cfg.Verify)...),
+		Findings:      findings,
 		Coverage: model.Coverage{
 			FilesScanned: len(snap.Files) - len(sinks.FilesSkipped), FilesSkipped: slices.Concat(snap.FilesSkipped, sinks.FilesSkipped),
 			ToolsDiscovered:         len(result.Tools),

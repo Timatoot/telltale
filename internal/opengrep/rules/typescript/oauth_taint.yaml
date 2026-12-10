@@ -1,0 +1,231 @@
+rules:
+  - id: oauth-open-redirect
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Untrusted OAuth redirect parameter flows into an HTTP redirect without allowlist validation.
+    metadata:
+      category: oauth_open_redirect
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query.$FIELD
+              - pattern: $REQ.body.$FIELD
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: ^(?:redirect_uri|redirectUri|redirect_url|redirectUrl|callback|callback_url|callbackUrl|return_to|returnTo|next|continue)$
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query[$KEY]
+              - pattern: $REQ.body[$KEY]
+              - pattern: $C.req.query($KEY)
+              - pattern: $URL.searchParams.get($KEY)
+              - pattern: searchParams.get($KEY)
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: ^["'`](?:redirect_uri|redirectUri|redirect_url|redirectUrl|callback|callback_url|callbackUrl|return_to|returnTo|next|continue)["'`]$
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  const { ..., $FIELD, ... } = $REQ.query;
+              - pattern: |
+                  const { ..., $FIELD, ... } = $REQ.body;
+              - pattern: |
+                  let { ..., $FIELD, ... } = $REQ.query;
+              - pattern: |
+                  let { ..., $FIELD, ... } = $REQ.body;
+          - metavariable-regex:
+              metavariable: $FIELD
+              regex: ^(?:redirect_uri|redirectUri|redirect_url|redirectUrl|callback|callback_url|callbackUrl|return_to|returnTo|next|continue)$
+          - focus-metavariable: $FIELD
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.redirect($INPUT)
+              - pattern: $RES.redirect($STATUS, $INPUT)
+              - pattern: Response.redirect($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.setHeader($HDR, $INPUT)
+              - pattern: $RES.header($HDR, $INPUT)
+              - pattern: $RES.set($HDR, $INPUT)
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["'`]location["'`]$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: '$RES.writeHead($STATUS, { ..., Location: $INPUT, ... })'
+              - pattern: '$RES.writeHead($STATUS, { ..., location: $INPUT, ... })'
+              - pattern: '$RES.writeHead($STATUS, { ..., "Location": $INPUT, ... })'
+              - pattern: '$RES.writeHead($STATUS, { ..., "location": $INPUT, ... })'
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if ($ALLOWED.includes($CHECKED)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if ($ALLOWED.has($CHECKED)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if ($CHECKED !== $EXPECTED) { return ...; }
+                      $USE
+                  - pattern: |
+                      if ($CHECKED !== $EXPECTED) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if ($CHECKED === $EXPECTED) {
+                          $USE
+                          ...
+                      }
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if (new URL($CHECKED).$PART !== $EXPECTED) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (new URL($CHECKED).$PART !== $EXPECTED) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes(new URL($CHECKED).$PART)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has(new URL($CHECKED).$PART)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if ($PARSED.$PART !== $EXPECTED) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($PARSED.$PART)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($PARSED.$PART)) { return ...; }
+                      $USE
+              - metavariable-regex:
+                  metavariable: $PART
+                  regex: ^(?:origin|hostname|host)$
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if (!$CHECKED.startsWith($PREFIX)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$CHECKED.startsWith($PREFIX)) { throw $ERR; }
+                      $USE
+              - metavariable-regex:
+                  metavariable: $PREFIX
+                  regex: ^["'`]https?://[A-Za-z0-9.-]+(?::\d+)?/[^"'`]*["'`]$
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+
+  - id: oauth-token-passthrough
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Inbound Authorization header is forwarded directly to an outbound HTTP request without token exchange.
+    metadata:
+      category: oauth_token_passthrough
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.headers.authorization
+              - pattern: $REQ.headers.Authorization
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.headers[$HDR]
+              - pattern: $REQ.header($HDR)
+              - pattern: $REQ.get($HDR)
+              - pattern: $C.req.header($HDR)
+              - pattern: $REQ.headers.get($HDR)
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["'`]authorization["'`]$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: 'fetch($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: 'fetch($URL, { ..., headers: { ..., authorization: $INPUT, ... }, ... })'
+              - pattern: 'fetch($URL, { ..., headers: { ..., "Authorization": $INPUT, ... }, ... })'
+              - pattern: 'fetch($URL, { ..., headers: { ..., "authorization": $INPUT, ... }, ... })'
+              - pattern: 'axios($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: 'axios($URL, { ..., headers: { ..., authorization: $INPUT, ... }, ... })'
+              - pattern: 'axios($URL, { ..., headers: { ..., "Authorization": $INPUT, ... }, ... })'
+              - pattern: 'axios($URL, { ..., headers: { ..., "authorization": $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, { ..., headers: { ..., authorization: $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, { ..., headers: { ..., "Authorization": $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, { ..., headers: { ..., "authorization": $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, $BODY, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, $BODY, { ..., headers: { ..., authorization: $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, $BODY, { ..., headers: { ..., "Authorization": $INPUT, ... }, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, $BODY, { ..., headers: { ..., "authorization": $INPUT, ... }, ... })'
+              - pattern: 'got($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: 'got($URL, { ..., headers: { ..., authorization: $INPUT, ... }, ... })'
+              - pattern: 'ky($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: 'ky($URL, { ..., headers: { ..., authorization: $INPUT, ... }, ... })'
+              - pattern: 'ofetch($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: '$fetch($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+              - pattern: 'undici.request($URL, { ..., headers: { ..., Authorization: $INPUT, ... }, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: 'fetch($URL, { ..., headers: $INPUT, ... })'
+              - pattern: 'axios($URL, { ..., headers: $INPUT, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, { ..., headers: $INPUT, ... })'
+              - pattern: '$CLIENT.$METHOD($URL, $BODY, { ..., headers: $INPUT, ... })'
+              - pattern: 'got($URL, { ..., headers: $INPUT, ... })'
+              - pattern: 'ky($URL, { ..., headers: $INPUT, ... })'
+              - pattern: 'undici.request($URL, { ..., headers: $INPUT, ... })'
+          - pattern-not: '$F(..., { ..., headers: { ... }, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: $CLIENT.$METHOD($URL).set($HDR, $INPUT)
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["'`]authorization["'`]$
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: jwt.sign(...)
+          - pattern: $JWT.sign(...)
+          - pattern: new SignJWT(...)
+          - pattern: exchangeToken(...)
+          - pattern: tokenExchange(...)
+          - pattern: mintToken(...)
+          - pattern: createAccessToken(...)
+          - pattern: $AUTH.exchangeToken(...)
+          - pattern: $AUTH.mintToken(...)
+        exact: true

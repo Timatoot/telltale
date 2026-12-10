@@ -44,7 +44,7 @@ func collectUnattributedLeads(matches []opengrep.SinkMatch, enriched map[facts.S
 	seen := make(map[leadKey]struct{})
 	var leads []model.UnattributedLead
 	for _, m := range matches {
-		if !m.IsTaintRule() || m.RuleID == "fs-weak-guard" || isScriptsPath(m.Span.Path) {
+		if !m.IsTaintRule() || m.RuleID == "fs-weak-guard" || m.IsOAuthRule() || isScriptsPath(m.Span.Path) {
 			continue
 		}
 		key := leadKey{

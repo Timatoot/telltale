@@ -46,7 +46,9 @@ type moduleSummary struct {
 	branchOwners          map[*facts.FunctionSummary]*facts.FunctionSummary
 	enrichedSinks         map[sinkKey]enrichedSink
 	interfile             map[*facts.FunctionSummary][]interfileCandidate
-	transportFacts        []model.TransportFact
+	transportSummary      facts.TransportModuleSummary
+	oauthIssues           []model.OAuthIssue
+	oauthScope            bool
 	path                  string
 	remaining             int
 	exports               map[string]export
@@ -389,7 +391,12 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
 func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary, globalDispatches map[serverInstanceKey]*dispatchSummary, globalResources map[serverInstanceKey]*resourceDispatch) (Result, bool) {
-	result := Result{Transports: f.transportFacts, UnresolvedRegistrations: f.registrations, MCPIndicators: f.indicators}
+	result := Result{
+		OAuthConfigIssues:       f.oauthIssues,
+		OAuthScopeDetected:      f.oauthScope,
+		UnresolvedRegistrations: f.registrations,
+		MCPIndicators:           f.indicators,
+	}
 	if !f.linkResources(ctx, modules, globalResources, &result) {
 		return Result{}, false
 	}

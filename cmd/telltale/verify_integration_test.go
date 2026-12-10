@@ -278,7 +278,7 @@ func TestStage2VerifyCLI(t *testing.T) {
 			{"v3_sql_vuln/python", "v3_sql_vuln", "SQL-", "python", 1},
 			{"v3_sql_vuln/typescript", "v3_sql_vuln", "SQL-", "typescript", 1},
 			{"v3_sql_vuln/javascript", "v3_sql_vuln", "SQL-", "javascript", 1},
-			{"v3_transport_vuln", "v3_transport_vuln", "TRANSPORT-", "", 4},
+			{"v3_transport_vuln", "v3_transport_vuln", "TRANSPORT-", "", 5},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				flags := []string{"--strict", "--fail-on", "critical"}

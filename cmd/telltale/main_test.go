@@ -1128,7 +1128,7 @@ func TestTransportAuditCLI(t *testing.T) {
 		for _, f := range scan.Findings {
 			ids = append(ids, f.ID)
 		}
-		wantIDs := []string{"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-WILDCARD-CORS", "TRANSPORT-WILDCARD-CORS"}
+		wantIDs := []string{"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-MISSING-AUTH", "TRANSPORT-WILDCARD-CORS", "TRANSPORT-WILDCARD-CORS"}
 		if !slices.Equal(ids, wantIDs) {
 			t.Fatalf("findings = %v, want %v", ids, wantIDs)
 		}
@@ -1190,8 +1190,8 @@ func TestTransportAuditCLI(t *testing.T) {
 		if err := json.Unmarshal(data, &scan); err != nil {
 			t.Fatal(err)
 		}
-		if len(scan.Findings) != 4 {
-			t.Fatalf("findings = %d, want 4", len(scan.Findings))
+		if len(scan.Findings) != 5 {
+			t.Fatalf("findings = %d, want 5", len(scan.Findings))
 		}
 		if scan.Summary.CoverageComplete || !slices.Equal(scan.Coverage.UnresolvedRegistrations, vulnerableGap) {
 			t.Fatalf("unexpected coverage: %+v", scan.Coverage)

@@ -49,6 +49,7 @@ func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string
 						want["transport:py:server.py:sse#1|TRANSPORT-UNAUTH-EXPOSED"] = "TRANSPORT-UNAUTH-EXPOSED"
 						want["transport:py:server.py:sse#1|TRANSPORT-WILDCARD-CORS"] = "TRANSPORT-WILDCARD-CORS"
 						want["transport:ts:src/index.ts:streamable_http#1|TRANSPORT-DNS-REBINDING"] = "TRANSPORT-DNS-REBINDING"
+						want["transport:ts:src/index.ts:streamable_http#1|TRANSPORT-MISSING-AUTH"] = "TRANSPORT-MISSING-AUTH"
 						want["transport:ts:src/index.ts:streamable_http#1|TRANSPORT-WILDCARD-CORS"] = "TRANSPORT-WILDCARD-CORS"
 					default:
 						for name, rule := range cases[family] {

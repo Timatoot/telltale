@@ -144,3 +144,7 @@ func TaintSinkFingerprint(ruleID, path, surfaceName, param, callee string, ordin
 func TransportFingerprint(ruleID, path, kind, trigger string, ordinal int) string {
 	return Fingerprint(ruleID, path, kind, strings.Join([]string{kind, trigger, strconv.Itoa(ordinal)}, "\x00"))
 }
+
+func OAuthFingerprint(ruleID, path, trigger string, ordinal int) string {
+	return TransportFingerprint(ruleID, path, "oauth", trigger, ordinal)
+}

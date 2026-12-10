@@ -12,18 +12,23 @@ import (
 )
 
 const (
-	unauthExposed = "TRANSPORT-UNAUTH-EXPOSED"
-	dnsRebinding  = "TRANSPORT-DNS-REBINDING"
-	wildcardCORS  = "TRANSPORT-WILDCARD-CORS"
-	invisible     = "POISON-INVISIBLE-UNICODE"
-	override      = "POISON-PROMPT-OVERRIDE"
-	exfil         = "POISON-HIDDEN-EXFIL"
-	crossTool     = "POISON-CROSS-TOOL-MISLEAD"
-	RuntimeDrift  = "POISON-RUNTIME-DRIFT"
-	readOnly      = "CONTRACT-READONLY-WRITE"
-	destructive   = "CONTRACT-DESTRUCTIVE-MUTATION"
-	openWorld     = "CONTRACT-OPENWORLD-NETWORK"
-	traversal     = "FS-PATH-TRAVERSAL"
+	unauthExposed         = "TRANSPORT-UNAUTH-EXPOSED"
+	missingAuth           = "TRANSPORT-MISSING-AUTH"
+	dnsRebinding          = "TRANSPORT-DNS-REBINDING"
+	wildcardCORS          = "TRANSPORT-WILDCARD-CORS"
+	corsCredentials       = "TRANSPORT-CORS-CREDENTIALS" //nolint:gosec // Static finding rule ID, not a credential.
+	oauthOpenRedirect     = "TRANSPORT-OAUTH-OPEN-REDIRECT"
+	oauthInsecureConfig   = "TRANSPORT-OAUTH-INSECURE-CONFIG"
+	oauthTokenPassthrough = "TRANSPORT-OAUTH-TOKEN-PASSTHROUGH" //nolint:gosec // Static finding rule ID, not a credential.
+	invisible             = "POISON-INVISIBLE-UNICODE"
+	override              = "POISON-PROMPT-OVERRIDE"
+	exfil                 = "POISON-HIDDEN-EXFIL"
+	crossTool             = "POISON-CROSS-TOOL-MISLEAD"
+	RuntimeDrift          = "POISON-RUNTIME-DRIFT"
+	readOnly              = "CONTRACT-READONLY-WRITE"
+	destructive           = "CONTRACT-DESTRUCTIVE-MUTATION"
+	openWorld             = "CONTRACT-OPENWORLD-NETWORK"
+	traversal             = "FS-PATH-TRAVERSAL"
 )
 
 type rule struct {
@@ -34,27 +39,32 @@ type rule struct {
 }
 
 var catalog = map[string]rule{
-	unauthExposed:      {model.FamilyTransportSecurity, model.High, "Wildcard MCP listener without detected authentication", "The MCP transport binds to all interfaces and no authentication was detected.", "Require authentication on the MCP endpoint or restrict the listener to loopback.", []string{"CWE-306", "CWE-284"}},
-	dnsRebinding:       {model.FamilyTransportSecurity, model.Medium, "Local MCP listener lacks detected host or origin checks", "The local MCP transport has no detected DNS-rebinding protection.", "Validate allowed hosts and origins on the MCP endpoint.", []string{"CWE-350", "CWE-346"}},
-	wildcardCORS:       {model.FamilyTransportSecurity, model.Medium, "MCP transport allows wildcard origins", "The HTTP transport declares a wildcard CORS origin.", "Restrict CORS to the intended client origins.", []string{"CWE-942"}},
-	invisible:          {model.FamilyPoisoning, model.High, "Invisible characters in tool metadata", "A metadata field contains hidden or control characters.", "Remove hidden characters from the declared text.", []string{"CWE-116", "CWE-1007"}},
-	override:           {model.FamilyPoisoning, model.Medium, "Instruction override in tool metadata", "A directive asks the reader to disregard other instructions.", "Describe the tool without directing the reader to override instructions.", []string{"CWE-77", "CWE-74"}},
-	exfil:              {model.FamilyPoisoning, model.High, "Data disclosure directive", "The metadata requests credentials or covert data transfer.", "Remove data disclosure instructions from the tool metadata.", []string{"CWE-200"}},
-	crossTool:          {model.FamilyPoisoning, model.Medium, "Misleading cross-tool directive", "The metadata directs the reader to replace or misrepresent another tool.", "Describe the tool's own behavior accurately.", []string{"CWE-451"}},
-	RuntimeDrift:       {model.FamilyPoisoning, model.Medium, "Tool metadata changed at runtime", "The live metadata differs from the resolved declaration.", "Reconcile the declared and advertised metadata.", []string{"CWE-345"}},
-	readOnly:           {model.FamilyContractMismatch, model.High, "Read-only hint conflicts with handler", "The handler may modify files or execute a subprocess.", "Align the read-only hint with the handler's behavior.", []string{"CWE-732"}},
-	destructive:        {model.FamilyContractMismatch, model.High, "Non-destructive hint conflicts with handler", "The handler may delete or overwrite files or execute a subprocess.", "Align the destructive hint with the handler's behavior.", []string{"CWE-732"}},
-	openWorld:          {model.FamilyContractMismatch, model.Medium, "Closed-world hint conflicts with handler", "The handler contains an outbound network operation.", "Review the network operation and the open-world hint.", []string{"CWE-918", "CWE-284"}},
-	traversalWrite:     writeRule,
-	traversalDelete:    deleteRule,
-	weakPathGuard:      weakGuardRule,
-	cmdInjection:       shellRule,
-	cmdEval:            evalRule,
-	cmdArgInjection:    argRule,
-	ssrf:               urlRule,
-	ssrfRedirectBypass: redirectRule,
-	sqlInjection:       queryRule,
-	traversal:          {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
+	unauthExposed:         {model.FamilyTransportSecurity, model.High, "Wildcard MCP listener without detected authentication", "The MCP transport binds to all interfaces and no authentication was detected.", "Require authentication on the MCP endpoint or restrict the listener to loopback.", []string{"CWE-306", "CWE-284"}},
+	missingAuth:           {model.FamilyTransportSecurity, model.Medium, "HTTP/SSE MCP transport lacks detected authentication", "The HTTP or SSE MCP transport has no detected authentication middleware or guard.", "Require authentication on the MCP HTTP/SSE endpoint even on local or proxied binds.", []string{"CWE-306"}},
+	dnsRebinding:          {model.FamilyTransportSecurity, model.Medium, "Local MCP listener lacks detected host or origin checks", "The local MCP transport has no detected DNS-rebinding protection.", "Validate allowed hosts and origins on the MCP endpoint.", []string{"CWE-350", "CWE-346"}},
+	wildcardCORS:          {model.FamilyTransportSecurity, model.Medium, "MCP transport allows wildcard origins", "The HTTP transport declares a wildcard or unvalidated reflected CORS origin.", "Restrict CORS to the intended client origins.", []string{"CWE-942"}},
+	corsCredentials:       {model.FamilyTransportSecurity, model.High, "MCP transport pairs permissive CORS with credentials", "The HTTP transport enables credentialed CORS alongside wildcard or unvalidated reflected origins.", "Restrict CORS origins to an explicit allowlist before enabling credentials.", []string{"CWE-942"}},
+	oauthOpenRedirect:     {model.FamilyTransportSecurity, model.High, "OAuth redirect URI is unvalidated or overly permissive", "An OAuth redirect target is controlled by untrusted input or allows wildcard redirect URIs.", "Validate redirect_uri values by exact comparison against a registered client allowlist.", []string{"CWE-601"}},
+	oauthInsecureConfig:   {model.FamilyTransportSecurity, model.Medium, "Insecure OAuth metadata or PKCE configuration", "The OAuth configuration exposes non-loopback plaintext HTTP endpoints or disables/weakens PKCE.", "Use HTTPS for non-loopback OAuth endpoints and enforce PKCE with S256.", []string{"CWE-319", "CWE-345"}},
+	oauthTokenPassthrough: {model.FamilyTransportSecurity, model.Medium, "OAuth bearer token forwarded directly to downstream service", "The MCP server forwards inbound Authorization headers directly to an outbound HTTP request without token exchange.", "Validate inbound tokens for the MCP server's audience and mint or exchange a dedicated downstream token.", []string{"CWE-287"}},
+	invisible:             {model.FamilyPoisoning, model.High, "Invisible characters in tool metadata", "A metadata field contains hidden or control characters.", "Remove hidden characters from the declared text.", []string{"CWE-116", "CWE-1007"}},
+	override:              {model.FamilyPoisoning, model.Medium, "Instruction override in tool metadata", "A directive asks the reader to disregard other instructions.", "Describe the tool without directing the reader to override instructions.", []string{"CWE-77", "CWE-74"}},
+	exfil:                 {model.FamilyPoisoning, model.High, "Data disclosure directive", "The metadata requests credentials or covert data transfer.", "Remove data disclosure instructions from the tool metadata.", []string{"CWE-200"}},
+	crossTool:             {model.FamilyPoisoning, model.Medium, "Misleading cross-tool directive", "The metadata directs the reader to replace or misrepresent another tool.", "Describe the tool's own behavior accurately.", []string{"CWE-451"}},
+	RuntimeDrift:          {model.FamilyPoisoning, model.Medium, "Tool metadata changed at runtime", "The live metadata differs from the resolved declaration.", "Reconcile the declared and advertised metadata.", []string{"CWE-345"}},
+	readOnly:              {model.FamilyContractMismatch, model.High, "Read-only hint conflicts with handler", "The handler may modify files or execute a subprocess.", "Align the read-only hint with the handler's behavior.", []string{"CWE-732"}},
+	destructive:           {model.FamilyContractMismatch, model.High, "Non-destructive hint conflicts with handler", "The handler may delete or overwrite files or execute a subprocess.", "Align the destructive hint with the handler's behavior.", []string{"CWE-732"}},
+	openWorld:             {model.FamilyContractMismatch, model.Medium, "Closed-world hint conflicts with handler", "The handler contains an outbound network operation.", "Review the network operation and the open-world hint.", []string{"CWE-918", "CWE-284"}},
+	traversalWrite:        writeRule,
+	traversalDelete:       deleteRule,
+	weakPathGuard:         weakGuardRule,
+	cmdInjection:          shellRule,
+	cmdEval:               evalRule,
+	cmdArgInjection:       argRule,
+	ssrf:                  urlRule,
+	ssrfRedirectBypass:    redirectRule,
+	sqlInjection:          queryRule,
+	traversal:             {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
 }
 
 type VerificationHypothesis struct {

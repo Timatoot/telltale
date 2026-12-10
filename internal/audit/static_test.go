@@ -725,3 +725,68 @@ def check(name: str):
 		t.Errorf("unexpected py prefix finding: %+v", pyPref)
 	}
 }
+
+func TestOAuthScopeGuardAndLeadsExclusion(t *testing.T) {
+	oauthMatches := []opengrep.SinkMatch{
+		{RuleID: "oauth-open-redirect", Span: model.Location{Path: "server.ts", StartLine: 5, StartColumn: 10, EndLine: 5, EndColumn: 20}},
+		{RuleID: "oauth-token-passthrough", Span: model.Location{Path: "server.ts", StartLine: 9, StartColumn: 10, EndLine: 9, EndColumn: 20}},
+	}
+
+	t.Run("non-MCP repo suppresses OAuth findings and excludes from unattributed_leads", func(t *testing.T) {
+		p := Pipeline{
+			version: "2.0.0",
+			analyzer: &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+				return opengrep.Result{
+					Matches: oauthMatches,
+					ParseErrors: []model.ParseError{
+						{Path: "server.ts", Engine: "opengrep", Reason: "partial"},
+					},
+				}
+			}},
+		}
+		src := `
+export function handler(req: any, res: any) {
+  return res.redirect(req.query.redirect_uri);
+}
+`
+		r := scanStaticFixture(t, p, map[string]string{"server.ts": src})
+		if len(r.Findings) != 0 {
+			t.Fatalf("expected 0 OAuth findings outside MCP scope, got %+v", r.Findings)
+		}
+		if len(r.UnattributedLeads) != 0 {
+			t.Fatalf("OAuth rules must never enter unattributed_leads, got %+v", r.UnattributedLeads)
+		}
+	})
+
+	t.Run("well-known OAuth discovery route enables static OAuth findings", func(t *testing.T) {
+		p := Pipeline{
+			version: "2.0.0",
+			analyzer: &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+				return opengrep.Result{Matches: oauthMatches}
+			}},
+		}
+		src := `
+import express from "express";
+const app = express();
+app.get("/.well-known/oauth-protected-resource", (req, res) => {
+  res.json({
+    resource: "http://api.example.com",
+    authorization_servers: ["http://auth.example.com"],
+  });
+});
+`
+		r := scanStaticFixture(t, p, map[string]string{"server.ts": src})
+		if len(r.Coverage.ParseErrors) != 0 {
+			t.Fatalf("unexpected parse errors: %+v", r.Coverage.ParseErrors)
+		}
+		ids := make(map[string]int)
+		for _, f := range r.Findings {
+			ids[f.ID]++
+		}
+		if ids["TRANSPORT-OAUTH-OPEN-REDIRECT"] != 1 ||
+			ids["TRANSPORT-OAUTH-TOKEN-PASSTHROUGH"] != 1 ||
+			ids["TRANSPORT-OAUTH-INSECURE-CONFIG"] != 2 {
+			t.Fatalf("unexpected OAuth findings: %+v", r.Findings)
+		}
+	})
+}

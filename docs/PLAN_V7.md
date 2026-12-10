@@ -261,19 +261,19 @@ flowchart TD
 
 - **Depends on:** v6 committed baseline
 - **Parallelizable with:** Slice 1, Slice 3, Slice 4
-- **Target files (14 Modify, 5 Create):**
-  - `[CREATE]` `internal/opengrep/rules/python/oauth_taint.yaml` + `oauth_taint.py` (`oauth-open-redirect`, `oauth-token-passthrough`)
-  - `[CREATE]` `internal/opengrep/rules/typescript/oauth_taint.yaml` + `oauth_taint.ts` (`oauth-open-redirect`, `oauth-token-passthrough`)
-  - `[MODIFY]` `internal/opengrep/parser.go` (add `"oauth-open-redirect": true`, `"oauth-token-passthrough": true` to `knownRuleIDs`, tagged as transport/OAuth rules excluded from MCP-tool `unattributed_leads`)
-  - `[MODIFY]` `internal/model/report.go` (additive `omitempty` fields on `TransportFact`: `CredentialsCORS bool` (`credentials_cors,omitempty`), `ReflectedCORS bool` (`reflected_cors,omitempty`), `BindHostSource string` (`bind_host_source,omitempty` — `"env_default"` when resolved from env fallback), plus internal `OAuthConfigIssues []OAuthIssue` carried from extract to rules)
-  - `[MODIFY]` `internal/extract/facts/transports.go` (CST-free cross-file `TransportModuleSummary` + bounded depth-≤-4 `LinkTransports` connecting exported apps, mounted routers, middleware, and cross-file `.listen()`/`uvicorn.run()` calls deterministically)
-  - `[MODIFY]` `internal/extract/python/transports.go` + `transports_test.go` (cross-file app/router/uvicorn export & linking, `os.getenv`/`os.environ.get` fallback host extraction, `CORSMiddleware(allow_credentials=True, allow_origin_regex=".*")`, static OAuth config/metadata extraction for `mcp.server.auth.*` / `AuthSettings` / `/.well-known/oauth-*` / wildcard `redirect_uris`)
-  - `[MODIFY]` `internal/extract/typescript/transports.go` + `transports_test.go` (cross-file Express/Fastify/Hono/http export & `.listen()` linking, `process.env.HOST || "..."` / `?? "..."` fallback host extraction, bare `cors()`, `cors({ origin: true, credentials: true })`, `req.headers.origin` reflection, `Access-Control-Allow-Credentials: true`, static OAuth config/metadata extraction for `@modelcontextprotocol/sdk/server/auth/*` / `mcpAuthRouter` / `ProxyOAuthServerProvider` / `/.well-known/oauth-*` / wildcard `redirect_uris`)
-  - `[MODIFY]` `internal/extract/extract.go` (run cross-file transport linking after per-file parses)
-  - `[MODIFY]` `internal/rules/transport.go` + `transport_test.go` (evaluate `TRANSPORT-MISSING-AUTH`, `TRANSPORT-CORS-CREDENTIALS`, `TRANSPORT-OAUTH-OPEN-REDIRECT`, `TRANSPORT-OAUTH-INSECURE-CONFIG`, `TRANSPORT-OAUTH-TOKEN-PASSTHROUGH` with overlap suppression and deterministic fingerprints)
-  - `[MODIFY]` `internal/rules/engine.go` (register all 5 new `TRANSPORT-*` rules in `catalog`)
-  - `[MODIFY]` `internal/audit/static.go` (pass transport-scoped OAuth Opengrep matches into `rules.EvaluateTransports` / `EvaluateOAuth`)
-  - `[MODIFY]` `internal/report/json.go` (project new additive `TransportFact` fields)
+- **Implementation checklist:**
+  - [x] `[CREATE]` `internal/opengrep/rules/python/oauth_taint.yaml` + `oauth_taint.py` (`oauth-open-redirect`, `oauth-token-passthrough`)
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/oauth_taint.yaml` + `oauth_taint.ts` (`oauth-open-redirect`, `oauth-token-passthrough`)
+  - [x] `[MODIFY]` `internal/opengrep/parser.go` (add `"oauth-open-redirect": true`, `"oauth-token-passthrough": true` to `knownRuleIDs`, tagged as transport/OAuth rules excluded from MCP-tool `unattributed_leads`)
+  - [x] `[MODIFY]` `internal/model/report.go` (additive `omitempty` fields on `TransportFact`: `CredentialsCORS bool` (`credentials_cors,omitempty`), `ReflectedCORS bool` (`reflected_cors,omitempty`), `BindHostSource string` (`bind_host_source,omitempty` — `"env_default"` when resolved from env fallback), plus internal `OAuthConfigIssues []OAuthIssue` carried from extract to rules)
+  - [x] `[MODIFY]` `internal/extract/facts/transports.go` (CST-free cross-file `TransportModuleSummary` + bounded depth-≤-4 `LinkTransports` connecting exported apps, mounted routers, middleware, and cross-file `.listen()`/`uvicorn.run()` calls deterministically)
+  - [x] `[MODIFY]` `internal/extract/python/transports.go` + `transports_test.go` (cross-file app/router/uvicorn export & linking, `os.getenv`/`os.environ.get` fallback host extraction, `CORSMiddleware(allow_credentials=True, allow_origin_regex=".*")`, static OAuth config/metadata extraction for `mcp.server.auth.*` / `AuthSettings` / `/.well-known/oauth-*` / wildcard `redirect_uris`)
+  - [x] `[MODIFY]` `internal/extract/typescript/transports.go` + `transports_test.go` (cross-file Express/Fastify/Hono/http export & `.listen()` linking, `process.env.HOST || "..."` / `?? "..."` fallback host extraction, bare `cors()`, `cors({ origin: true, credentials: true })`, `req.headers.origin` reflection, `Access-Control-Allow-Credentials: true`, static OAuth config/metadata extraction for `@modelcontextprotocol/sdk/server/auth/*` / `mcpAuthRouter` / `ProxyOAuthServerProvider` / `/.well-known/oauth-*` / wildcard `redirect_uris`)
+  - [x] `[MODIFY]` `internal/extract/extract.go` (exclude transport-scoped OAuth matches from MCP tool/resource attribution; cross-file transport linking runs per language partition after per-file parses)
+  - [x] `[MODIFY]` `internal/rules/transport.go` + `transport_test.go` (evaluate `TRANSPORT-MISSING-AUTH`, `TRANSPORT-CORS-CREDENTIALS`, `TRANSPORT-OAUTH-OPEN-REDIRECT`, `TRANSPORT-OAUTH-INSECURE-CONFIG`, `TRANSPORT-OAUTH-TOKEN-PASSTHROUGH` with overlap suppression and deterministic fingerprints)
+  - [x] `[MODIFY]` `internal/rules/engine.go` (register all 5 new `TRANSPORT-*` rules in `catalog`)
+  - [x] `[MODIFY]` `internal/audit/static.go` (pass transport-scoped OAuth Opengrep matches into `rules.EvaluateTransports` / `EvaluateOAuth`)
+  - [x] `[MODIFY]` `internal/report/json.go` (project new additive `TransportFact` fields)
 
 #### Implementation Details
 1. **Cross-file transport linking (CST-free, depth ≤ 4):**
@@ -303,8 +303,8 @@ flowchart TD
    - All OAuth findings use deterministic `TransportFingerprint` / `OAuthFingerprint` anchors (path-based, line-independent) and map to `DynamicStatus = NotApplicable` under `--verify`.
 
 #### Verification
-- `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-- `go test -race -count=1 ./internal/extract/... ./internal/rules/... ./internal/audit/... ./internal/report/...`
+- [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+- [x] `go test -race -count=1 ./internal/extract/... ./internal/rules/... ./internal/audit/... ./internal/report/...`
 
 ---
 

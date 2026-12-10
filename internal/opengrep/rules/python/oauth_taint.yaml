@@ -1,0 +1,227 @@
+rules:
+  - id: oauth-open-redirect
+    languages: [python]
+    severity: INFO
+    message: Untrusted OAuth redirect parameter flows into an HTTP redirect without allowlist validation.
+    metadata:
+      category: oauth_open_redirect
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.query_params.get($KEY, ...)
+              - pattern: $REQ.query_params[$KEY]
+              - pattern: $REQ.args.get($KEY, ...)
+              - pattern: $REQ.args[$KEY]
+              - pattern: $REQ.form.get($KEY, ...)
+              - pattern: $REQ.form[$KEY]
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: ^["'](?:redirect_uri|redirect_url|callback|callback_url|return_to|next|continue)["']$
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?:redirect_uri|redirect_url|callback_url|return_to)$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: $DATA.get($KEY, ...)
+              - pattern: $DATA[$KEY]
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: ^["'](?:redirect_uri|redirect_url|callback_url|return_to)["']$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: RedirectResponse($INPUT, ...)
+              - pattern: RedirectResponse(..., url=$INPUT, ...)
+              - pattern: $MOD.RedirectResponse($INPUT, ...)
+              - pattern: $MOD.RedirectResponse(..., url=$INPUT, ...)
+              - pattern: redirect($INPUT, ...)
+              - pattern: $MOD.redirect($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: $RESP.headers[$HDR] = $INPUT
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["']location["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: '$RESP_CLS(..., headers={..., $HDR: $INPUT, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["']location["']$
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $CHECKED not in $ALLOWED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED in $ALLOWED:
+                          $USE
+                          ...
+                  - pattern: |
+                      if $CHECKED != $EXPECTED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED != $EXPECTED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED == $EXPECTED:
+                          $USE
+                          ...
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if urlparse($CHECKED).$PART not in $ALLOWED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if urlparse($CHECKED).$PART not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $PARSED.$PART not in $ALLOWED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $PARSED.$PART not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if urlparse($CHECKED).$PART != $EXPECTED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if urlparse($CHECKED).$PART != $EXPECTED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $PARSED.$PART != $EXPECTED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $PARSED.$PART != $EXPECTED:
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $PART
+                  regex: ^(?:netloc|hostname|origin)$
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if not $CHECKED.startswith($PREFIX):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if not $CHECKED.startswith($PREFIX):
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $PREFIX
+                  regex: ^["']https?://[A-Za-z0-9.-]+(?::\d+)?/[^"']*["']$
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+
+  - id: oauth-token-passthrough
+    languages: [python]
+    severity: INFO
+    message: Inbound Authorization header is forwarded directly to an outbound HTTP request without token exchange.
+    metadata:
+      category: oauth_token_passthrough
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.headers.get($HDR, ...)
+              - pattern: $REQ.headers[$HDR]
+              - pattern: get_http_headers().get($HDR, ...)
+              - pattern: get_http_headers()[$HDR]
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["']authorization["']$
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM: HTTPAuthorizationCredentials, ...):
+                      ...
+              - pattern: |
+                  def $HANDLER(..., $PARAM: $MOD.HTTPAuthorizationCredentials, ...):
+                      ...
+              - pattern: |
+                  def $HANDLER(..., $PARAM: HTTPAuthorizationCredentials = ..., ...):
+                      ...
+              - pattern: |
+                  def $HANDLER(..., $PARAM: $MOD.HTTPAuthorizationCredentials = ..., ...):
+                      ...
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: 'requests.$METHOD(..., headers={..., $HDR: $INPUT, ...}, ...)'
+              - pattern: 'httpx.$METHOD(..., headers={..., $HDR: $INPUT, ...}, ...)'
+              - pattern: '$CLIENT.$METHOD(..., headers={..., $HDR: $INPUT, ...}, ...)'
+              - pattern: 'urllib3.request(..., headers={..., $HDR: $INPUT, ...}, ...)'
+              - pattern: 'urllib.request.Request(..., headers={..., $HDR: $INPUT, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:get|post|put|patch|delete|head|options|request)$
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["']authorization["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$METHOD(..., headers=$INPUT, ...)
+              - pattern: httpx.$METHOD(..., headers=$INPUT, ...)
+              - pattern: $CLIENT.$METHOD(..., headers=$INPUT, ...)
+              - pattern: urllib3.request(..., headers=$INPUT, ...)
+              - pattern: urllib.request.Request(..., headers=$INPUT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:get|post|put|patch|delete|head|options|request)$
+          - pattern-not: $C.$M(..., headers={...}, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: $REQ_OBJ.add_header($HDR, $INPUT)
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["']authorization["']$
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: jwt.encode(...)
+          - pattern: $JWT.encode(...)
+          - pattern: exchange_token(...)
+          - pattern: token_exchange(...)
+          - pattern: mint_token(...)
+          - pattern: create_access_token(...)
+          - pattern: $AUTH.exchange_token(...)
+          - pattern: $AUTH.mint_token(...)
+        exact: true

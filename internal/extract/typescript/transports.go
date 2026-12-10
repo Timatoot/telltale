@@ -1,11 +1,27 @@
 package typescript
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
 )
+
+func (f *sourceFile) proxyForImport(ref importRef, fallback uintptr) uintptr {
+	if ref.file == "" || ref.name == "" {
+		return fallback
+	}
+	if id := f.importTransportProxy[ref]; id != 0 {
+		return id
+	}
+	f.importTransportProxy[ref] = fallback
+	return fallback
+}
 
 func (f *sourceFile) transportNode(expr *sitter.Node, env *scope) uintptr {
 	n := unwrapExpr(expr)
@@ -22,16 +38,136 @@ func (f *sourceFile) transportNode(expr *sitter.Node, env *scope) uintptr {
 	return 0
 }
 
+func (f *sourceFile) transportSymbol(expr *sitter.Node, env *scope) facts.TransportSymbol {
+	n := unwrapExpr(expr)
+	if n == nil {
+		return facts.TransportSymbol{}
+	}
+	switch n.Kind() {
+	case "identifier", "member_expression":
+		b := f.reference(n, env)
+		if b.transportImport.File != "" {
+			return b.transportImport
+		}
+		if b.ref.file != "" && b.ref.name != "" && b.ref.name != "*" {
+			return facts.TransportSymbol{File: b.ref.file, Name: b.ref.name}
+		}
+	case "call_expression":
+		return f.transportSymbol(n.ChildByFieldName("function"), env)
+	}
+	return facts.TransportSymbol{}
+}
+
+func (f *sourceFile) recordFactoryTransportReturn(fnID uintptr, expr *sitter.Node, env *scope) {
+	if fnID == 0 || f.fnTransportConf[fnID] {
+		return
+	}
+	id := f.transportNode(expr, env)
+	if id == 0 {
+		if _, exists := f.fnTransportReturn[fnID]; exists {
+			delete(f.fnTransportReturn, fnID)
+			f.fnTransportConf[fnID] = true
+		}
+		return
+	}
+	if prev, exists := f.fnTransportReturn[fnID]; !exists {
+		f.fnTransportReturn[fnID] = id
+	} else if prev != id {
+		delete(f.fnTransportReturn, fnID)
+		f.fnTransportConf[fnID] = true
+	}
+}
+
+func (f *sourceFile) exportTransport(name string, node *sitter.Node, b binding) {
+	if name == "" {
+		return
+	}
+	switch {
+	case b.handler != nil:
+		if !f.fnTransportConf[b.handler.Id()] {
+			if retID := f.fnTransportReturn[b.handler.Id()]; f.transports.HasScope(retID) {
+				f.transports.Export(name, retID, true)
+				return
+			}
+		}
+		if b.handler.Kind() == "arrow_function" {
+			if body := unwrapExpr(b.handler.ChildByFieldName("body")); body != nil && body.Kind() != "statement_block" {
+				if (kind(body) == "call_expression" || kind(body) == "new_expression") && f.transports.HasScope(body.Id()) {
+					f.transports.Export(name, body.Id(), true)
+					return
+				}
+			}
+		}
+		f.transports.Export(name, b.handler.Id(), false)
+	case b.ref.file != "" && b.ref.name != "" && b.ref.name != "*" &&
+		(b.transportNode == 0 || b.transportNode == f.importTransportProxy[b.ref]):
+		f.transports.ReExport(name, facts.TransportSymbol{File: b.ref.file, Name: b.ref.name})
+	case b.transportNode != 0:
+		f.transports.Export(name, b.transportNode, false)
+	case node != nil:
+		u := unwrapExpr(node)
+		switch kind(u) {
+		case "call_expression", "new_expression", "arrow_function", "function_expression", "function_declaration":
+			f.transports.Export(name, u.Id(), false)
+		}
+	}
+}
+
 func (f *sourceFile) deferTransport(fn func()) {
 	f.remaining -= 32
 	f.transportActions = append(f.transportActions, fn)
+}
+
+func (f *sourceFile) isProcessEnvExpr(n *sitter.Node) bool {
+	u := unwrapExpr(n)
+	if u == nil {
+		return false
+	}
+	var obj *sitter.Node
+	switch u.Kind() {
+	case "member_expression", "subscript_expression":
+		obj = unwrapExpr(u.ChildByFieldName("object"))
+	default:
+		return false
+	}
+	if kind(obj) != "member_expression" {
+		return false
+	}
+	root := unwrapExpr(obj.ChildByFieldName("object"))
+	return kind(root) == "identifier" && f.text(root) == "process" && f.text(obj.ChildByFieldName("property")) == "env"
+}
+
+func (f *sourceFile) envDefaultHost(n *sitter.Node) (*string, bool) {
+	u := unwrapExpr(f.constantValue(n))
+	if kind(u) != "binary_expression" {
+		return nil, false
+	}
+	op := f.text(u.ChildByFieldName("operator"))
+	if op != "||" && op != "??" {
+		return nil, false
+	}
+	if !f.isProcessEnvExpr(u.ChildByFieldName("left")) {
+		return nil, false
+	}
+	if lit := f.literal(f.constantValue(u.ChildByFieldName("right"))); lit != nil {
+		return lit, true
+	}
+	return nil, false
 }
 
 func (f *sourceFile) transportHost(id uintptr, n *sitter.Node) {
 	if id == 0 || n == nil {
 		return
 	}
-	f.transports.Options(id).Bind(f.literal(f.constantValue(n)))
+	if lit := f.literal(f.constantValue(n)); lit != nil {
+		f.transports.Options(id).Bind(lit)
+		return
+	}
+	if envLit, ok := f.envDefaultHost(n); ok && envLit != nil {
+		f.transports.Options(id).BindWithSource(envLit, "env_default")
+		return
+	}
+	f.transports.Options(id).Bind(nil)
 }
 
 func (f *sourceFile) dnsOptions(id uintptr, options fields) {
@@ -63,6 +199,154 @@ func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 			return
 		}
 	}
+}
+
+func (f *sourceFile) regexPattern(n *sitter.Node) (string, bool) {
+	u := unwrapExpr(n)
+	if kind(u) != "regex" {
+		return "", false
+	}
+	if pat := u.ChildByFieldName("pattern"); pat != nil {
+		return f.text(pat), true
+	}
+	raw := f.text(u)
+	if len(raw) >= 2 && raw[0] == '/' {
+		if end := strings.LastIndexByte(raw, '/'); end > 0 {
+			return raw[1:end], true
+		}
+	}
+	return "", false
+}
+
+func (f *sourceFile) isPermissiveOriginCallback(fn *sitter.Node) bool {
+	u := unwrapExpr(fn)
+	if !isFunction(u) || u.EndByte()-u.StartByte() > 512 {
+		return false
+	}
+	var originParam, cbParam string
+	params := u.ChildByFieldName("parameters")
+	if params == nil {
+		if single := u.ChildByFieldName("parameter"); kind(single) == "identifier" {
+			originParam = f.text(single)
+		}
+	} else {
+		if p0 := first(params); p0 != nil {
+			originParam = f.paramIdent(p0)
+		}
+		if p1 := nth(params, 1); p1 != nil {
+			cbParam = f.paramIdent(p1)
+		}
+	}
+	body := u.ChildByFieldName("body")
+	if body == nil {
+		return false
+	}
+	expr := unwrapExpr(body)
+	if kind(expr) == "statement_block" {
+		if childCount(expr) != 1 {
+			return false
+		}
+		stmt := first(expr)
+		switch kind(stmt) {
+		case "return_statement", "expression_statement":
+			expr = unwrapExpr(first(stmt))
+		default:
+			return false
+		}
+	}
+	if kind(expr) == "true" || (originParam != "" && kind(expr) == "identifier" && f.text(expr) == originParam) {
+		return true
+	}
+	if cbParam != "" && kind(expr) == "call_expression" {
+		callee := unwrapExpr(expr.ChildByFieldName("function"))
+		if kind(callee) == "identifier" && f.text(callee) == cbParam {
+			second := unwrapExpr(nth(expr.ChildByFieldName("arguments"), 1))
+			if kind(second) == "true" || (originParam != "" && kind(second) == "identifier" && f.text(second) == originParam) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) paramIdent(p *sitter.Node) string {
+	switch kind(p) {
+	case "identifier":
+		return f.text(p)
+	case "required_parameter", "optional_parameter":
+		if pat := p.ChildByFieldName("pattern"); kind(pat) == "identifier" {
+			return f.text(pat)
+		}
+	}
+	return ""
+}
+
+func (f *sourceFile) applyCORSOptions(id uintptr, optsNode *sitter.Node, bareDefaultWildcard bool) {
+	if optsNode == nil {
+		if bareDefaultWildcard {
+			f.transports.Options(id).CORS = true
+		}
+		return
+	}
+	resolved := f.constantValue(optsNode)
+	if kind(resolved) != "object" {
+		return
+	}
+	obj := f.object(resolved)
+	opts := f.transports.Options(id)
+	if kind(f.constantValue(obj.values["credentials"])) == "true" {
+		opts.CredentialsCORS = true
+	}
+	originNode := obj.values["origin"]
+	if originNode == nil {
+		if bareDefaultWildcard && obj.complete {
+			opts.CORS = true
+		}
+		return
+	}
+	orig := f.constantValue(originNode)
+	switch kind(orig) {
+	case "true":
+		opts.ReflectedCORS = true
+	case "regex":
+		if pat, ok := f.regexPattern(orig); ok && facts.IsPermissiveOriginRegex(pat) {
+			opts.ReflectedCORS = true
+		}
+	case "array":
+		for item := range children(orig) {
+			el := f.constantValue(item)
+			if s := f.literal(el); s != nil && *s == "*" {
+				opts.CORS = true
+			} else if pat, ok := f.regexPattern(el); ok && facts.IsPermissiveOriginRegex(pat) {
+				opts.ReflectedCORS = true
+			}
+		}
+	default:
+		if s := f.literal(orig); s != nil && *s == "*" {
+			opts.CORS = true
+		} else if f.isPermissiveOriginCallback(orig) {
+			opts.ReflectedCORS = true
+		}
+	}
+}
+
+func (f *sourceFile) isOriginHeaderExpr(n *sitter.Node, env *scope, owner *sitter.Node) bool {
+	u := unwrapExpr(n)
+	if u == nil {
+		return false
+	}
+	switch u.Kind() {
+	case "identifier":
+		return f.reference(u, env).header == "origin"
+	case "member_expression", "subscript_expression", "call_expression":
+		return f.headerName(u, env, owner) == "origin"
+	case "binary_expression":
+		op := f.text(u.ChildByFieldName("operator"))
+		if op == "||" || op == "??" {
+			return f.isOriginHeaderExpr(u.ChildByFieldName("left"), env, owner)
+		}
+	}
+	return false
 }
 
 func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Node) {
@@ -97,30 +381,53 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 			f.expressApps = make(map[uintptr]bool)
 		}
 		f.expressApps[id] = true
+		f.transports.MarkExpressOrNode(id)
+	case "express.Router":
+		if f.expressRouters == nil {
+			f.expressRouters = make(map[uintptr]bool)
+		}
+		f.expressRouters[id] = true
+		f.transports.Options(id)
+	case "fastify", "hono.Hono":
+		f.transports.Options(id)
 	case "node:http.createServer", "node:https.createServer":
 		if f.nodeListeners == nil {
 			f.nodeListeners = make(map[uintptr]bool)
 		}
 		f.nodeListeners[id] = true
+		f.transports.MarkExpressOrNode(id)
 		// The listener belongs to the callback or Express app passed to createServer.
 		for arg := range children(args) {
 			f.transports.Inherit(f.transportNode(arg, env), id)
+			if sym := f.transportSymbol(arg, env); sym.File != "" {
+				f.transports.MountImport(sym, id)
+			}
 		}
 	case "@hono/node-server.serve":
 		options := f.object(firstArg)
 		fetch := options.values["fetch"]
 		if kind(fetch) == "member_expression" && f.text(fetch.ChildByFieldName("property")) == "fetch" {
-			target := f.transportNode(fetch.ChildByFieldName("object"), env)
+			obj := fetch.ChildByFieldName("object")
+			target := f.transportNode(obj, env)
+			sym := f.transportSymbol(obj, env)
 			hostNode := options.values["hostname"]
 			f.deferTransport(func() {
-				f.transportHost(target, hostNode)
+				if target != 0 {
+					f.transportHost(target, hostNode)
+				}
+				if sym.File != "" {
+					mountID := target
+					if mountID == 0 {
+						mountID = id
+						f.transportHost(mountID, hostNode)
+					}
+					f.transports.MountImport(sym, mountID)
+				}
 			})
 		}
 	case "cors", "hono/cors.cors":
 		f.deferTransport(func() {
-			if origin := f.literal(f.constantValue(f.object(f.constantValue(firstArg)).values["origin"])); origin != nil && *origin == "*" {
-				f.transports.Options(id).CORS = true
-			}
+			f.applyCORSOptions(id, firstArg, true)
 		})
 	case "hono/bearer-auth.bearerAuth":
 		f.transports.Options(id).Auth = true
@@ -135,6 +442,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 	if kind(fn) == "member_expression" {
 		obj := fn.ChildByFieldName("object")
 		recv := f.transportNode(obj, env)
+		recvSym := f.transportSymbol(obj, env)
 		method := f.text(fn.ChildByFieldName("property"))
 		switch method {
 		case "start":
@@ -167,11 +475,18 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 				f.transportHost(id, host)
 				f.dnsOptions(id, http)
 				f.transports.Inherit(id, recv)
+				if recvSym.File != "" {
+					f.transports.InheritImport(id, recvSym)
+				}
 				f.transports.Declare(id, fastKind, loc)
 				f.transports.Inherit(id, body)
 			})
 		case "listen":
-			if recv != 0 {
+			if recv != 0 || recvSym.File != "" {
+				targetID := recv
+				if targetID == 0 {
+					targetID = id
+				}
 				second := nth(args, 1)
 				secondIsHandler := second != nil && (isFunction(second) || f.reference(second, env).handler != nil)
 				f.deferTransport(func() {
@@ -180,19 +495,28 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 					host := fields.values["host"]
 					switch {
 					case host != nil:
-						f.transportHost(recv, host)
+						f.transportHost(targetID, host)
 					case kind(options) == "object" && !fields.complete:
-						f.transports.Options(recv).Bind(nil)
+						f.transports.Options(targetID).Bind(nil)
 					case kind(options) != "object" && second != nil && !secondIsHandler && kind(second) != "number":
-						f.transportHost(recv, second)
-					case f.nodeListeners[recv] || f.expressApps[recv]:
+						f.transportHost(targetID, second)
+					case f.nodeListeners[targetID] || f.expressApps[targetID]:
 						// Numeric port overloads and options with a port use the
 						// unspecified address. Paths and handles have no TCP bind.
 						if kind(options) == "object" && fields.values["port"] == nil || kind(options) == "string" {
-							f.transports.Options(recv).Bind(nil)
+							f.transports.Options(targetID).Bind(nil)
 						} else {
-							f.transports.Options(recv).Bind(new("::"))
+							f.transports.Options(targetID).Bind(new("::"))
 						}
+					case recvSym.File != "":
+						if kind(options) == "object" && fields.values["port"] == nil || kind(options) == "string" {
+							f.transports.Options(targetID).Bind(nil)
+						} else {
+							f.transports.Options(targetID).ImplicitNodeHost = true
+						}
+					}
+					if recvSym.File != "" {
+						f.transports.MountImport(recvSym, targetID)
 					}
 				})
 			}
@@ -201,15 +525,38 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		case "handleRequest", "handlePostMessage":
 			f.transports.Inherit(recv, body)
 		case "use", "get", "post", "all", "addHook", "register":
-			if recv != 0 {
-				f.registerTransportMiddleware(n, recv, method, env)
+			if recv != 0 || recvSym.File != "" {
+				appID := recv
+				if appID == 0 {
+					appID = id
+				}
+				f.registerTransportMiddleware(n, appID, recvSym, method, env)
 			}
 		case "writeHead", "header", "set", "setHeader", "headers":
 			if body != 0 {
 				second := nth(args, 1)
 				third := nth(args, 2)
 				argc := childCount(args)
+				firstIsOrigin := f.isOriginHeaderExpr(firstArg, env, owner)
+				secondIsOrigin := f.isOriginHeaderExpr(second, env, owner)
+				var mapOriginKeys map[string]bool
+				headerMapArg := firstArg
+				if method == "writeHead" {
+					headerMapArg = second
+					if kind(unwrapExpr(headerMapArg)) != "object" && third != nil {
+						headerMapArg = third
+					}
+				}
+				for key, value := range f.object(headerMapArg).values {
+					if strings.EqualFold(key, "Access-Control-Allow-Origin") && f.isOriginHeaderExpr(value, env, owner) {
+						if mapOriginKeys == nil {
+							mapOriginKeys = make(map[string]bool)
+						}
+						mapOriginKeys[key] = true
+					}
+				}
 				f.deferTransport(func() {
+					opts := f.transports.Options(body)
 					headerMap := firstArg
 					if method == "writeHead" {
 						headerMap = second
@@ -218,16 +565,39 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 						}
 					}
 					for key, value := range f.object(f.constantValue(headerMap)).values {
-						if strings.EqualFold(key, "Access-Control-Allow-Origin") {
+						switch {
+						case strings.EqualFold(key, "Access-Control-Allow-Origin"):
 							if origin := f.literal(f.constantValue(value)); origin != nil && *origin == "*" {
-								f.transports.Options(body).CORS = true
+								opts.CORS = true
+							} else if mapOriginKeys[key] && !opts.DNS {
+								opts.ReflectedCORS = true
+							}
+						case strings.EqualFold(key, "Access-Control-Allow-Credentials"):
+							v := f.constantValue(value)
+							if kind(v) == "true" {
+								opts.CredentialsCORS = true
+							} else if s := f.literal(v); s != nil && strings.EqualFold(*s, "true") {
+								opts.CredentialsCORS = true
 							}
 						}
 					}
 					if argc == 2 {
-						key, value := f.literal(f.constantValue(firstArg)), f.literal(f.constantValue(second))
-						if key != nil && strings.EqualFold(*key, "Access-Control-Allow-Origin") && value != nil && *value == "*" {
-							f.transports.Options(body).CORS = true
+						key := f.literal(f.constantValue(firstArg))
+						valNode := f.constantValue(second)
+						value := f.literal(valNode)
+						if key != nil {
+							switch {
+							case strings.EqualFold(*key, "Access-Control-Allow-Origin"):
+								if value != nil && *value == "*" {
+									opts.CORS = true
+								} else if (secondIsOrigin || firstIsOrigin) && !opts.DNS {
+									opts.ReflectedCORS = true
+								}
+							case strings.EqualFold(*key, "Access-Control-Allow-Credentials"):
+								if kind(valNode) == "true" || (value != nil && strings.EqualFold(*value, "true")) {
+									opts.CredentialsCORS = true
+								}
+							}
 						}
 					}
 				})
@@ -253,7 +623,7 @@ type transportRoute struct {
 	path string
 }
 
-func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, method string, env *scope) {
+func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, appSym facts.TransportSymbol, method string, env *scope) {
 	args := n.ChildByFieldName("arguments")
 	firstArg := first(args)
 	// Each registration inherits the middleware installed before it. Keep route
@@ -263,11 +633,10 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, me
 	global := key
 	switch method {
 	case "register":
-		if opts := nth(args, 1); f.reference(firstArg, env).qualified == "@fastify/cors" && opts != nil {
+		if f.reference(firstArg, env).qualified == "@fastify/cors" {
+			opts := nth(args, 1)
 			f.deferTransport(func() {
-				if s := f.literal(f.constantValue(f.object(f.constantValue(opts)).values["origin"])); s != nil && *s == "*" {
-					f.transports.Options(dest).CORS = true
-				}
+				f.applyCORSOptions(dest, opts, true)
 			})
 		} else {
 			return
@@ -289,7 +658,7 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, me
 	f.transports.Inherit(dest, app)
 	f.transports.Inherit(dest, f.transportMiddleware[global])
 	if key != global {
-		if f.expressApps[app] {
+		if f.expressApps[app] || f.expressRouters[app] {
 			// Express matches literal mount paths at segment boundaries.
 			key.path = strings.TrimSuffix(key.path, "/")
 			for path := key.path; path != ""; {
@@ -313,14 +682,20 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, me
 			f.transportMiddleware = make(map[transportRoute]uintptr)
 		}
 		f.transportMiddleware[key] = dest
+		if appSym.File != "" && key == global {
+			f.transports.MountImport(appSym, dest)
+		}
 	}
 	for arg := range children(args) {
 		h := f.transportNode(arg, env)
-		if h == 0 {
-			continue
+		if h != 0 {
+			f.transports.Middleware(dest, h)
+			f.transports.Inherit(h, dest)
 		}
-		f.transports.Middleware(dest, h)
-		f.transports.Inherit(h, dest)
+		if sym := f.transportSymbol(arg, env); sym.File != "" {
+			f.transports.MiddlewareImport(dest, sym)
+			f.transports.MountImport(sym, dest)
+		}
 	}
 }
 
@@ -580,4 +955,149 @@ func (f *sourceFile) authBeforeDispatch(guard, owner *sitter.Node, env *scope) b
 		}
 	}
 	return true
+}
+
+func (f *sourceFile) oauthURLString(n *sitter.Node) *string {
+	u := unwrapExpr(f.constantValue(n))
+	if u == nil {
+		return nil
+	}
+	if s := f.literal(u); s != nil {
+		return s
+	}
+	if u.Kind() == "new_expression" {
+		ctor := unwrapExpr(u.ChildByFieldName("constructor"))
+		if kind(ctor) == "identifier" && f.text(ctor) == "URL" {
+			return f.literal(f.constantValue(first(u.ChildByFieldName("arguments"))))
+		}
+	}
+	return nil
+}
+
+func (f *sourceFile) recordOAuthIssue(ruleID, trigger string, locNode *sitter.Node, detail, excerpt string) {
+	if locNode == nil {
+		return
+	}
+	f.remaining -= 128 + len(detail) + len(excerpt)
+	if f.remaining < 0 {
+		return
+	}
+	f.result.OAuthConfigIssues = append(f.result.OAuthConfigIssues, model.OAuthIssue{
+		Lang:     f.lang,
+		RuleID:   ruleID,
+		Trigger:  trigger,
+		Location: *f.location(locNode),
+		Detail:   detail,
+		Excerpt:  excerpt,
+	})
+}
+
+func (f *sourceFile) inspectOAuthObject(n *sitter.Node) {
+	if n == nil || n.Kind() != "object" {
+		return
+	}
+	obj := f.object(n)
+	if len(obj.values) == 0 {
+		return
+	}
+	oauthContext := false
+	for key := range obj.values {
+		switch key {
+		case "issuerUrl", "issuer_url", "authorizationEndpoint", "authorization_endpoint", "authorizationUrl",
+			"tokenEndpoint", "token_endpoint", "tokenUrl", "registrationEndpoint", "registration_endpoint",
+			"registrationUrl", "revocationEndpoint", "revocation_endpoint", "revocationUrl",
+			"resourceServerUrl", "resource_server_url", "serviceDocumentationUrl", "service_documentation_url",
+			"jwksUri", "jwks_uri", "authorization_servers", "authorizationServers",
+			"code_challenge_methods_supported", "codeChallengeMethodsSupported",
+			"bearer_methods_supported", "grant_types_supported", "response_types_supported",
+			"endpoints", "provider":
+			oauthContext = true
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(obj.values)) {
+		val := obj.values[key]
+		if val == nil {
+			continue
+		}
+		switch key {
+		case "redirect_uris", "redirectUris", "allowed_redirect_uris", "allowedRedirectUris":
+			f.checkOAuthRedirectURIs(val)
+		case "issuerUrl", "issuer_url", "authorizationEndpoint", "authorization_endpoint", "authorizationUrl",
+			"tokenEndpoint", "token_endpoint", "tokenUrl", "registrationEndpoint", "registration_endpoint",
+			"registrationUrl", "revocationEndpoint", "revocation_endpoint", "revocationUrl",
+			"resourceServerUrl", "resource_server_url", "serviceDocumentationUrl", "service_documentation_url",
+			"jwksUri", "jwks_uri":
+			if s := f.oauthURLString(val); s != nil && facts.IsNonLoopbackHTTPURL(*s) {
+				f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_http_endpoint", val,
+					"Non-loopback plaintext http:// URL in OAuth "+key, *s)
+			}
+		case "issuer", "resource":
+			if oauthContext {
+				if s := f.oauthURLString(val); s != nil && facts.IsNonLoopbackHTTPURL(*s) {
+					f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_http_endpoint", val,
+						"Non-loopback plaintext http:// URL in OAuth "+key, *s)
+				}
+			}
+		case "authorization_servers", "authorizationServers":
+			arr := f.constantValue(val)
+			if kind(arr) == "array" {
+				for item := range children(arr) {
+					if s := f.oauthURLString(item); s != nil && facts.IsNonLoopbackHTTPURL(*s) {
+						f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_http_endpoint", item,
+							"Non-loopback plaintext http:// URL in OAuth "+key, *s)
+					}
+				}
+			}
+		case "code_challenge_methods_supported", "codeChallengeMethodsSupported":
+			arr := f.constantValue(val)
+			if kind(arr) == "array" {
+				count := 0
+				hasPlain := false
+				for item := range children(arr) {
+					count++
+					if s := f.literal(f.constantValue(item)); s != nil && strings.EqualFold(strings.TrimSpace(*s), "plain") {
+						hasPlain = true
+					}
+				}
+				if hasPlain {
+					f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", val,
+						"OAuth "+key+" allows plain PKCE", "plain")
+				} else if count == 0 {
+					f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", val,
+						"OAuth "+key+" is empty", "[]")
+				}
+			}
+		case "requirePkce", "require_pkce", "pkceRequired", "enforcePkce":
+			if kind(f.constantValue(val)) == "false" {
+				f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", val,
+					"OAuth PKCE enforcement is explicitly disabled", key+": false")
+			}
+		}
+	}
+}
+
+func (f *sourceFile) checkOAuthRedirectURIs(val *sitter.Node) {
+	resolved := f.constantValue(val)
+	if s := f.oauthURLString(resolved); s != nil && facts.IsWildcardRedirectURI(*s) {
+		f.recordOAuthIssue("TRANSPORT-OAUTH-OPEN-REDIRECT", "oauth_open_redirect", val,
+			"Wildcard or catch-all redirect_uri in OAuth configuration", *s)
+		return
+	}
+	if pat, ok := f.regexPattern(resolved); ok && facts.IsPermissiveOriginRegex(pat) {
+		f.recordOAuthIssue("TRANSPORT-OAUTH-OPEN-REDIRECT", "oauth_open_redirect", val,
+			"Wildcard or catch-all redirect_uri regex in OAuth configuration", "/"+pat+"/")
+		return
+	}
+	if kind(resolved) == "array" {
+		for item := range children(resolved) {
+			el := f.constantValue(item)
+			if s := f.oauthURLString(el); s != nil && facts.IsWildcardRedirectURI(*s) {
+				f.recordOAuthIssue("TRANSPORT-OAUTH-OPEN-REDIRECT", "oauth_open_redirect", item,
+					"Wildcard or catch-all redirect_uri in OAuth configuration", *s)
+			} else if pat, ok := f.regexPattern(el); ok && facts.IsPermissiveOriginRegex(pat) {
+				f.recordOAuthIssue("TRANSPORT-OAUTH-OPEN-REDIRECT", "oauth_open_redirect", item,
+					"Wildcard or catch-all redirect_uri regex in OAuth configuration", "/"+pat+"/")
+			}
+		}
+	}
 }

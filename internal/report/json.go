@@ -296,6 +296,9 @@ func (p *presentation) transport(t model.TransportFact) model.TransportFact {
 	if t.BindHost != nil {
 		t.BindHost = new(p.text(*t.BindHost))
 	}
+	if t.BindHostSource != "" {
+		t.BindHostSource = p.ident(t.BindHostSource)
+	}
 	return t
 }
 
