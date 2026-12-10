@@ -332,6 +332,78 @@ export function safeRealpath(name: string) {
 		}
 	})
 
+	t.Run("ssrf redirect bypass", func(t *testing.T) {
+		repo := t.TempDir()
+		const pySrc = `import ipaddress
+import socket
+from urllib.parse import urlparse
+import httpx
+import requests
+
+def redirect_vuln(url):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return requests.get(url)
+
+def redirect_safe(url):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return httpx.get(url)
+`
+		const tsSrc = `import * as dns from "node:dns/promises";
+import ipaddr from "ipaddr.js";
+
+export async function redirectVuln(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+    return fetch(parsed);
+}
+
+export async function redirectSafe(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+    return fetch(parsed, { redirect: "manual" });
+}
+`
+		for name, src := range map[string]string{"redir.py": pySrc, "redir.ts": tsSrc} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("ssrf redirect scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		got := map[string][]int{}
+		for _, m := range res.Matches {
+			if m.RuleID == "ssrf-redirect-bypass" {
+				if m.TaintedParameter != "url" || len(m.TaintTrace) == 0 {
+					t.Fatalf("missing taint binding/trace on ssrf-redirect-bypass: %+v", m)
+				}
+				got[m.Span.Path] = append(got[m.Span.Path], m.Span.StartLine)
+			}
+			if (m.RuleID == "ssrf-url" || m.RuleID == "ssrf-redirect-bypass") && ((m.Span.Path == "redir.py" && m.Span.StartLine >= 13) || (m.Span.Path == "redir.ts" && m.Span.StartLine >= 11)) {
+				t.Fatalf("unexpected SSRF match on redirect-safe control: %+v", m)
+			}
+		}
+		if !slices.Equal(got["redir.py"], []int{11}) || !slices.Equal(got["redir.ts"], []int{8}) {
+			t.Fatalf("unexpected ssrf-redirect-bypass lines: %v", got)
+		}
+	})
+
 	t.Run("interfile", func(t *testing.T) {
 		a := analyzer(t)
 		repo := t.TempDir()

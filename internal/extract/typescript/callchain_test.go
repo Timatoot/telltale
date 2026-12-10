@@ -470,3 +470,204 @@ export function readFile(p: string) {
 		t.Fatalf("direct deduped match = %+v", direct)
 	}
 }
+
+func TestTSCrossFileClassFetcherPropagation(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import { ApiClient, sharedApi } from "./barrel";
+
+const modClient = new ApiClient();
+
+class Service {
+  private http: ApiClient;
+  private mutated: ApiClient;
+  private condMutated: ApiClient;
+  private arrowMutated: ApiClient;
+
+  constructor(flag?: boolean) {
+    this.http = new ApiClient();
+    this.mutated = new ApiClient();
+    this.condMutated = new ApiClient();
+    if (flag) {
+      this.condMutated = {} as any;
+    }
+    this.arrowMutated = new ApiClient();
+  }
+
+  viaField({ url }: { url: string }) {
+    return this.http.fetch(url);
+  }
+
+  viaMutatedField({ url }: { url: string }) {
+    return this.mutated.fetch(url);
+  }
+
+  viaCondMutatedField({ url }: { url: string }) {
+    return this.condMutated.fetch(url);
+  }
+
+  viaArrowMutatedField({ url }: { url: string }) {
+    return this.arrowMutated.fetch(url);
+  }
+
+  reset(other: any) {
+    this.mutated = other;
+  }
+
+  resetArrow = (other: any) => {
+    this.arrowMutated = other;
+  };
+
+  register() {
+    s.registerTool("viaField", { inputSchema: { url: z.string() } }, this.viaField.bind(this));
+    s.registerTool("viaMutatedField", { inputSchema: { url: z.string() } }, this.viaMutatedField.bind(this));
+    s.registerTool("viaCondMutatedField", { inputSchema: { url: z.string() } }, this.viaCondMutatedField.bind(this));
+    s.registerTool("viaArrowMutatedField", { inputSchema: { url: z.string() } }, this.viaArrowMutatedField.bind(this));
+  }
+}
+
+s.tool("viaLocal", { url: z.string() }, ({ url }) => {
+  const api = new ApiClient();
+  return api.fetch(url);
+});
+
+s.tool("viaModule", { url: z.string() }, ({ url }) => modClient.fetch(url));
+
+s.tool("viaSingleton", { url: z.string() }, ({ url }) => sharedApi.fetch(url));
+
+s.tool("viaMutatedLocal", { url: z.string(), other: z.string() }, ({ url, other }) => {
+  let api: any = new ApiClient();
+  api = other;
+  return api.fetch(url);
+});
+
+s.tool("viaGuarded", { url: z.string() }, ({ url }) => {
+  if (new URL(url).hostname !== "fixture.invalid") return;
+  return modClient.fetch(url);
+});
+`,
+		"barrel.ts": `export { ApiClient, sharedApi } from "./client";
+`,
+		"client.ts": `import { Transport } from "./transport";
+
+export class ApiClient {
+  private transport = new Transport();
+
+  fetch(target: string) {
+    return this.transport.send(target);
+  }
+}
+
+export const sharedApi = new ApiClient();
+`,
+		"transport.ts": `export class Transport {
+  send(endpoint: string) {
+    return fetch(endpoint);
+  }
+}
+`,
+	}
+	sink := sourceSpan(t, "transport.ts", files["transport.ts"], "return fetch(endpoint);", "endpoint")
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: sink, TaintedParameter: "endpoint"},
+		{RuleID: "ssrf-redirect-bypass", Span: sink, TaintedParameter: "endpoint"},
+	}
+	r := scan(t, files, hits...)
+	clean(t, r)
+	wantTools := map[string]string{
+		"ts:server.ts:viaField":     "viaField(url)",
+		"ts:server.ts:viaLocal":     "viaLocal(url)",
+		"ts:server.ts:viaModule":    "viaModule(url)",
+		"ts:server.ts:viaSingleton": "viaSingleton(url)",
+	}
+	seen := make(map[string]map[string]bool)
+	for _, m := range r.Matches {
+		entryLabel, ok := wantTools[m.SurfaceID]
+		if !ok {
+			t.Fatalf("unexpected match on %s (mutated or guarded should not propagate): %+v", m.SurfaceID, m)
+		}
+		wantChain := []string{entryLabel, "client.ts:ApiClient.fetch(target)", "transport.ts:Transport.send(endpoint)", "fetch"}
+		if !slices.Equal(m.CallChain, wantChain) || m.TaintedParameter != "url" || m.Span != sink {
+			t.Fatalf("match %+v, want chain %v", m, wantChain)
+		}
+		if seen[m.SurfaceID] == nil {
+			seen[m.SurfaceID] = make(map[string]bool)
+		}
+		seen[m.SurfaceID][m.RuleID] = true
+	}
+	if len(seen) != len(wantTools) {
+		t.Fatalf("got surfaces %v, want %v", seen, wantTools)
+	}
+	for id, rules := range seen {
+		if !rules["ssrf-url"] || !rules["ssrf-redirect-bypass"] {
+			t.Fatalf("surface %s missing expected SSRF rules: %v", id, rules)
+		}
+	}
+}
+
+func TestTSCrossFileClassCycleBounded(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import { ClientA } from "./a";
+s.tool("fetch", { url: z.string() }, ({ url }) => new ClientA().go(url));
+`,
+		"a.ts": `import { ClientB } from "./b";
+export class ClientA {
+  go(target: string) {
+    return new ClientB().go(target);
+  }
+}
+`,
+		"b.ts": `import { ClientA } from "./a";
+export class ClientB {
+  go(target: string) {
+    new ClientA().go(target);
+    return fetch(target);
+  }
+}
+`,
+	}
+	sink := sourceSpan(t, "b.ts", files["b.ts"], "return fetch(target);", "target")
+	r := scan(t, files, opengrep.SinkMatch{RuleID: "ssrf-url", Span: sink, TaintedParameter: "target"})
+	clean(t, r)
+	if len(r.Matches) != 1 || len(r.CrossFileHelperCalls) != 0 {
+		t.Fatalf("matches = %+v, limits = %+v, want 1 match and 0 limits", r.Matches, r.CrossFileHelperCalls)
+	}
+	want := []string{"fetch(url)", "a.ts:ClientA.go(target)", "b.ts:ClientB.go(target)", "fetch"}
+	if !slices.Equal(r.Matches[0].CallChain, want) {
+		t.Fatalf("chain = %v, want %v", r.Matches[0].CallChain, want)
+	}
+}
+
+func TestTSCrossFileClassDepthCap(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import { C1 } from "./c1";
+s.tool("deep", { url: z.string() }, ({ url }) => new C1().go(url));
+`,
+		"c1.ts": `import { C2 } from "./c2";
+export class C1 { go(target: string) { return new C2().go(target); } }
+`,
+		"c2.ts": `import { C3 } from "./c3";
+export class C2 { go(target: string) { return new C3().go(target); } }
+`,
+		"c3.ts": `import { C4 } from "./c4";
+export class C3 { go(target: string) { return new C4().go(target); } }
+`,
+		"c4.ts": `import { C5 } from "./c5";
+export class C4 { go(target: string) { return new C5().go(target); } }
+`,
+		"c5.ts": `export class C5 {
+  go(target: string) {
+    return fetch(target);
+  }
+}
+`,
+	}
+	sink := sourceSpan(t, "c5.ts", files["c5.ts"], "return fetch(target);", "target")
+	r := scan(t, files, opengrep.SinkMatch{RuleID: "ssrf-url", Span: sink, TaintedParameter: "target"})
+	clean(t, r)
+	if len(r.Matches) != 0 {
+		t.Fatalf("expected depth-5 class chain to stop at depth 4, got %+v", r.Matches)
+	}
+	if !slices.Contains(r.CrossFileHelperCalls, model.HelperCall{ToolID: "ts:server.ts:deep", CalleeModule: "c5.ts"}) {
+		t.Fatalf("expected depth limit recorded for c5.ts, got %+v", r.CrossFileHelperCalls)
+	}
+}

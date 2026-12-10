@@ -81,6 +81,8 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			lang:                lang,
 			remaining:           max(64<<10, 8*len(data)),
 			exports:             make(map[string]handlerRef),
+			classExports:        make(map[string]classRef),
+			instanceExports:     make(map[string]classRef),
 			schemaExports:       make(map[string]*schemaExpr),
 			constExports:        make(map[string]*constExpr),
 			serverExports:       make(map[string]serverExport),
@@ -173,6 +175,7 @@ type sourceFile struct {
 	hits              map[uintptr][]indexedHit
 	interfileCallHits map[uintptr][]indexedHit
 	bodies            map[uintptr]*handlerBody
+	classes           map[uintptr]*classSummary
 	counts            map[string]int
 	unnamed           int
 	exportsDetached   bool
@@ -269,6 +272,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.exportSchemaCandidates = make(map[string]schemaExportCandidate)
 	f.exportConstCandidates = make(map[string]schemaExportCandidate)
 	f.factories = make(map[uintptr]factoryReturn)
+	f.classes = make(map[uintptr]*classSummary)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
@@ -434,6 +438,9 @@ type binding struct {
 	origin         serverOrigin
 	objOriginProps map[string]serverOrigin
 	classID        uint64
+	classSummary   *classSummary
+	instanceClass  classRef
+	typeClass      classRef
 	ref            importRef
 	qualified      string
 	graphOwner     uintptr
@@ -546,7 +553,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					env.names[f.text(name)] = binding{constant: stmt}
 				}
 			case "class_declaration":
-				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{classID: f.classID(stmt)}
+				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{classID: f.classID(stmt), classSummary: f.getClassSummary(stmt)}
 			}
 		}
 	case "class_declaration", "class":
@@ -939,6 +946,110 @@ func (f *sourceFile) typeAnnotationRole(typeNode *sitter.Node, env *scope) role 
 	return unknown
 }
 
+func (f *sourceFile) getClassSummary(n *sitter.Node) *classSummary {
+	if n == nil {
+		return nil
+	}
+	if cls := f.classes[n.Id()]; cls != nil {
+		return cls
+	}
+	var name string
+	if nameNode := n.ChildByFieldName("name"); nameNode != nil {
+		name = f.text(nameNode)
+	}
+	cls := &classSummary{name: name, methods: make(map[string]*handlerBody)}
+	f.classes[n.Id()] = cls
+	f.remaining -= 64 + len(name)
+	return cls
+}
+
+func (f *sourceFile) collectMutatedThisFields(n *sitter.Node, out map[string]bool, depth int) {
+	if n == nil || depth > maxDepth || f.remaining < 0 {
+		return
+	}
+	f.remaining--
+	switch n.Kind() {
+	case "class_declaration", "class":
+		return
+	case "assignment_expression", "augmented_assignment_expression":
+		left := unwrapExpr(n.ChildByFieldName("left"))
+		if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
+			out[f.text(left.ChildByFieldName("property"))] = true
+		}
+	case "update_expression":
+		arg := unwrapExpr(n.ChildByFieldName("argument"))
+		if kind(arg) == "member_expression" && kind(unwrapExpr(arg.ChildByFieldName("object"))) == "this" {
+			out[f.text(arg.ChildByFieldName("property"))] = true
+		}
+	case "unary_expression":
+		if kind(n.ChildByFieldName("operator")) == "delete" {
+			arg := unwrapExpr(n.ChildByFieldName("argument"))
+			if kind(arg) == "member_expression" && kind(unwrapExpr(arg.ChildByFieldName("object"))) == "this" {
+				out[f.text(arg.ChildByFieldName("property"))] = true
+			}
+		}
+	}
+	for child := range children(n) {
+		f.collectMutatedThisFields(child, out, depth+1)
+	}
+}
+
+func (f *sourceFile) typeAnnotationClass(typeNode *sitter.Node, env *scope, depth int) classRef {
+	if typeNode == nil || depth > maxDepth || typeNode.EndByte()-typeNode.StartByte() > 4096 || f.remaining < 0 {
+		return classRef{}
+	}
+	f.remaining--
+	t := typeNode
+	if kind(t) == "type_annotation" {
+		t = first(t)
+	}
+	t = unwrapTSType(t)
+	if kind(t) == "union_type" {
+		var found classRef
+		for child := range children(t) {
+			cur := unwrapTSType(child)
+			if kind(cur) == "predefined_type" || kind(cur) == "literal_type" {
+				txt := f.text(cur)
+				if txt == "null" || txt == "undefined" {
+					continue
+				}
+			}
+			c := f.typeAnnotationClass(cur, env, depth+1)
+			if (c.local == nil && c.imported.file == "") || (found.local != nil || found.imported.file != "") {
+				return classRef{}
+			}
+			found = c
+		}
+		return found
+	}
+	switch kind(t) {
+	case "type_identifier":
+		b, _ := env.lookup(f.text(t))
+		if b.mutable {
+			return classRef{}
+		}
+		if b.classSummary != nil {
+			return classRef{local: b.classSummary}
+		}
+		if b.typeClass.local != nil || b.typeClass.imported.file != "" {
+			return b.typeClass
+		}
+		if b.ref.file != "" && b.ref.name != "*" {
+			return classRef{imported: b.ref}
+		}
+	case "nested_type_identifier":
+		mod := t.ChildByFieldName("module")
+		name := t.ChildByFieldName("name")
+		if kind(mod) == "identifier" && name != nil {
+			b, _ := env.lookup(f.text(mod))
+			if !b.mutable && b.ref.file != "" && (b.ref.name == "" || b.ref.name == "*") {
+				return classRef{imported: importRef{file: b.ref.file, name: f.text(name)}}
+			}
+		}
+	}
+	return classRef{}
+}
+
 func (f *sourceFile) parameterTypeBinding(param *sitter.Node, env *scope) binding {
 	if kind(param) != "required_parameter" && kind(param) != "optional_parameter" {
 		return binding{}
@@ -946,7 +1057,11 @@ func (f *sourceFile) parameterTypeBinding(param *sitter.Node, env *scope) bindin
 	if kind(param.ChildByFieldName("pattern")) != "identifier" {
 		return binding{}
 	}
-	return serverRoleBinding(f.typeAnnotationRole(param.ChildByFieldName("type"), env), f.instanceKey(param.Id()))
+	b := serverRoleBinding(f.typeAnnotationRole(param.ChildByFieldName("type"), env), f.instanceKey(param.Id()))
+	if inst := f.typeAnnotationClass(param.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
+		b.instanceClass = inst
+	}
+	return b
 }
 
 func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
@@ -954,6 +1069,8 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		return
 	}
 	clsID := f.classID(classNode)
+	cls := f.getClassSummary(classNode)
+	mutatedFields := make(map[string]bool)
 	var constructor *sitter.Node
 	for m := range children(body) {
 		if m.Kind() != "method_definition" {
@@ -967,7 +1084,40 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		if f.text(name) == "constructor" && receiver == env {
 			constructor = m
 		} else if (kind(name) == "property_identifier" || kind(name) == "private_property_identifier") && !hasToken(m, "get") && !hasToken(m, "set") {
-			receiver.setField(f.text(name), binding{handler: m})
+			mName := f.text(name)
+			receiver.setField(mName, binding{handler: m})
+			if receiver == env {
+				mb := f.body(m)
+				mb.graph.Class = cls.name
+				cls.methods[mName] = mb
+				f.collectMutatedThisFields(m.ChildByFieldName("body"), mutatedFields, 0)
+			}
+		}
+	}
+	// Pre-scan arrow/function class fields and non-straight-line constructor
+	// statements for `this.<prop>` mutations before resolving immutable fields.
+	for m := range children(body) {
+		if (m.Kind() == "public_field_definition" || m.Kind() == "field_definition") && !hasToken(m, "static") {
+			if init := unwrapExpr(m.ChildByFieldName("value")); isFunction(init) {
+				f.collectMutatedThisFields(init.ChildByFieldName("body"), mutatedFields, 0)
+			}
+		}
+	}
+	if constructor != nil {
+		for stmt := range children(constructor.ChildByFieldName("body")) {
+			if stmt.Kind() == "expression_statement" {
+				assign := first(stmt)
+				if kind(assign) == "assignment_expression" {
+					left := unwrapExpr(assign.ChildByFieldName("left"))
+					if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
+						// Straight-line `this.<prop> = ...` is handled below with seenCtorFields;
+						// still scan its RHS for nested mutations.
+						f.collectMutatedThisFields(assign.ChildByFieldName("right"), mutatedFields, 0)
+						continue
+					}
+				}
+			}
+			f.collectMutatedThisFields(stmt, mutatedFields, 0)
 		}
 	}
 	typedFields := make(map[string]bool)
@@ -991,12 +1141,27 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		b := f.value(initializer, receiver)
 		if initializer == nil {
 			b = serverRoleBinding(f.typeAnnotationRole(m.ChildByFieldName("type"), env), f.instanceKey(m.Id()))
-			if receiver == env && b.role != unknown {
-				typedFields[propName] = true
+			if receiver == env {
+				if b.role != unknown {
+					typedFields[propName] = true
+				}
+				if !mutatedFields[propName] {
+					b.instanceClass = f.typeAnnotationClass(m.ChildByFieldName("type"), env, 0)
+				}
 			}
-		} else if receiver == env && b.role == unknown && b.origin.kind != originNone {
-			f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
-			b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
+		} else if receiver == env {
+			if b.handler != nil && !mutatedFields[propName] {
+				mb := f.body(b.handler)
+				mb.graph.Class = cls.name
+				cls.methods[propName] = mb
+			}
+			if mutatedFields[propName] {
+				b.instanceClass = classRef{}
+			}
+			if b.role == unknown && b.origin.kind != originNone {
+				f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
+				b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
+			}
 		}
 		receiver.setField(propName, b)
 	}
@@ -1016,6 +1181,9 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		f.bindPattern(params, param, b, 0)
 		if hasToken(param, "accessibility_modifier") || hasToken(param, "readonly") {
 			propName := f.text(param.ChildByFieldName("pattern"))
+			if mutatedFields[propName] {
+				b.instanceClass = classRef{}
+			}
 			if b.role == unknown && b.origin.kind != originNone {
 				f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
 				b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
@@ -1024,6 +1192,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		}
 		pos++
 	}
+	seenCtorFields := make(map[string]bool)
 	for stmt := range children(constructor.ChildByFieldName("body")) {
 		if stmt.Kind() == "lexical_declaration" || stmt.Kind() == "variable_declaration" {
 			for decl := range children(stmt) {
@@ -1046,7 +1215,11 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			if assign.Kind() == "assignment_expression" {
 				b = f.value(assign.ChildByFieldName("right"), params)
 			}
-			if b.role == unknown && b.handler == nil && typedFields[prop] {
+			if mutatedFields[prop] || seenCtorFields[prop] {
+				b.instanceClass = classRef{}
+			}
+			seenCtorFields[prop] = true
+			if b.role == unknown && b.handler == nil && b.instanceClass.local == nil && b.instanceClass.imported.file == "" && typedFields[prop] {
 				continue
 			}
 			if b.role == unknown && b.origin.kind != originNone {
@@ -1081,6 +1254,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 		switch item.Kind() {
 		case "identifier":
 			if typeOnly {
+				if module.ref.file != "" {
+					env.names[f.text(item)] = binding{typeClass: classRef{imported: importRef{file: module.ref.file, name: "default"}}}
+				}
 				continue
 			}
 			b := module
@@ -1116,8 +1292,15 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 					local = name
 				}
 				if typeOnly || hasTypeModifier(spec) {
+					var tb binding
 					if tr := memberTypeRole(module.role, f.text(name)); tr != unknown {
-						env.names[f.text(local)] = binding{typeRole: tr}
+						tb.typeRole = tr
+					}
+					if module.ref.file != "" {
+						tb.typeClass = classRef{imported: importRef{file: module.ref.file, name: f.text(name)}}
+					}
+					if tb.typeRole != unknown || tb.typeClass.imported.file != "" {
+						env.names[f.text(local)] = tb
 					}
 					continue
 				}
@@ -1177,9 +1360,21 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 	n = unwrapExpr(n)
 	switch kind(n) {
 	case "new_expression":
-		return serverRoleBinding(f.referenceDepth(n.ChildByFieldName("constructor"), env, depth+1).role, f.instanceKey(n.Id()))
+		ctor := f.referenceDepth(n.ChildByFieldName("constructor"), env, depth+1)
+		if b := serverRoleBinding(ctor.role, f.instanceKey(n.Id())); b.role != unknown {
+			return b
+		}
+		if !ctor.mutable {
+			if ctor.classSummary != nil {
+				return binding{instanceClass: classRef{local: ctor.classSummary}}
+			}
+			if ctor.ref.file != "" && ctor.ref.name != "*" {
+				return binding{instanceClass: classRef{imported: ctor.ref}}
+			}
+		}
+		return binding{}
 	case "class":
-		return binding{classID: f.classID(n)}
+		return binding{classID: f.classID(n), classSummary: f.getClassSummary(n)}
 	case "object":
 		obj := f.object(n)
 		var props map[string]serverOrigin

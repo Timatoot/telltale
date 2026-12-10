@@ -1073,6 +1073,7 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		}
 	case "delete_statement":
 		for target := range children(n) {
+			f.recordMethodWrite(target)
 			f.eachTarget(target, record, 0)
 			if target.Kind() == "subscript" || target.Kind() == "attribute" {
 				if root := f.rootIdentifier(target); root != "" {
@@ -1244,9 +1245,17 @@ func (f *sourceFile) setServerField(target *sitter.Node, env *scope, b binding) 
 
 func (f *sourceFile) fieldAssignment(n *sitter.Node, env *scope) binding {
 	if right := n.ChildByFieldName("right"); right != nil {
-		return f.serverValue(right, env)
+		b := f.serverValue(right, env)
+		if inst := f.classInstanceValue(right, env); inst.local != nil || inst.imported.file != "" {
+			b.instanceClass = inst
+		}
+		return b
 	}
-	return f.serverBinding(f.serverType(n.ChildByFieldName("type"), env), n)
+	b := f.serverBinding(f.serverType(n.ChildByFieldName("type"), env), n)
+	if inst := f.classTypeRef(n.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
+		b.instanceClass = inst
+	}
+	return b
 }
 
 // Instance methods can use class declarations and straight-line initializer
@@ -1264,6 +1273,9 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 				if left.Kind() == "identifier" {
 					propName := f.text(left)
 					b := f.fieldAssignment(assignment, env)
+					if f.classFieldWrites[class.Id()][propName] {
+						b.instanceClass = classRef{}
+					}
 					if b.serverKind() == unknownServer && b.origin.kind != originNone {
 						f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
 						b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
@@ -1310,6 +1322,9 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 			if pb.serverKind() == unknownServer {
 				pb.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: paramPos}
 			}
+			if inst := f.classTypeRef(param.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
+				pb.instanceClass = inst
+			}
 			initEnv.names[ident] = pb
 			paramPos++
 		}
@@ -1331,9 +1346,14 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 					if left.Kind() == "attribute" {
 						obj := left.ChildByFieldName("object")
 						attrName := f.text(left.ChildByFieldName("attribute"))
-						if obj != nil && obj.Kind() == "identifier" && f.text(obj) == f.text(parameterName(first)) && b.serverKind() == unknownServer && b.origin.kind != originNone {
-							f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: attrName, origin: b.origin})
-							b.origin = serverOrigin{kind: originClassField, classID: clsID, field: attrName}
+						if obj != nil && obj.Kind() == "identifier" && f.text(obj) == f.text(parameterName(first)) {
+							if f.classFieldWrites[class.Id()][attrName] {
+								b.instanceClass = classRef{}
+							}
+							if b.serverKind() == unknownServer && b.origin.kind != originNone {
+								f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: attrName, origin: b.origin})
+								b.origin = serverOrigin{kind: originClassField, classID: clsID, field: attrName}
+							}
 						}
 					}
 					f.setServerField(left, initEnv, b)
@@ -1392,10 +1412,32 @@ func (f *sourceFile) recordMethodWrite(target *sitter.Node) {
 		class := f.methodClass(fn)
 		receiver := firstChild(fn.ChildByFieldName("parameters"))
 		if class != nil && receiver != nil && f.text(parameterName(receiver)) == f.text(target.ChildByFieldName("object")) {
+			attr := f.text(target.ChildByFieldName("attribute"))
 			if f.methodWrites[class.Id()] == nil {
 				f.methodWrites[class.Id()] = make(map[string]bool)
 			}
-			f.methodWrites[class.Id()][f.text(target.ChildByFieldName("attribute"))] = true
+			f.methodWrites[class.Id()][attr] = true
+			inInit := f.text(fn.ChildByFieldName("name")) == "__init__"
+			fnBody := fn.ChildByFieldName("body")
+			straightLine := inInit && fnBody != nil && target.Parent() != nil && target.Parent().Kind() == "assignment" &&
+				target.Parent().Parent() != nil && target.Parent().Parent().Kind() == "expression_statement" &&
+				target.Parent().Parent().Parent() != nil && target.Parent().Parent().Parent().Id() == fnBody.Id()
+			markMutated := !straightLine
+			if straightLine {
+				if f.initFieldSeen[class.Id()] == nil {
+					f.initFieldSeen[class.Id()] = make(map[string]bool)
+				}
+				if f.initFieldSeen[class.Id()][attr] {
+					markMutated = true
+				}
+				f.initFieldSeen[class.Id()][attr] = true
+			}
+			if markMutated {
+				if f.classFieldWrites[class.Id()] == nil {
+					f.classFieldWrites[class.Id()] = make(map[string]bool)
+				}
+				f.classFieldWrites[class.Id()][attr] = true
+			}
 		}
 		return
 	}

@@ -1,14 +1,24 @@
+import http.client
 import ipaddress
 import socket
 import urllib.request
 from urllib.parse import urlparse
 
 import aiohttp
+import curl_cffi.requests
 import httpx
+import pycurl
 import requests
+import urllib3
+from playwright.sync_api import sync_playwright
 
 
 class Client:
+    def __init__(self):
+        self.session = requests.Session()
+        self.client = httpx.AsyncClient()
+        self.pool = urllib3.PoolManager()
+
     async def load(self, url, host):
         # ruleid: ssrf-url
         requests.get(url)
@@ -21,6 +31,27 @@ class Client:
         async with aiohttp.ClientSession() as session:
             # ruleid: ssrf-url
             await session.post(url)
+        # ruleid: ssrf-url
+        self.session.get(url)
+        # ruleid: ssrf-url
+        await self.client.post(url)
+        # ruleid: ssrf-url
+        self.pool.request("GET", url)
+        # ruleid: ssrf-url
+        urllib3.request("GET", url)
+        # ruleid: ssrf-url
+        urllib3.PoolManager().request("GET", url)
+        # ruleid: ssrf-url
+        http.client.HTTPSConnection(host)
+        c = pycurl.Curl()
+        # ruleid: ssrf-url
+        c.setopt(pycurl.URL, url)
+        # ruleid: ssrf-url
+        curl_cffi.requests.get(url)
+        with sync_playwright() as p:
+            page = p.chromium.launch().new_page()
+            # ruleid: ssrf-url
+            page.goto(url)
         # ok: ssrf-url
         requests.get("https://fixture.invalid/items/" + url)
         base = "https://fixture.invalid/"
@@ -51,12 +82,80 @@ def allowed(url, other):
     requests.get(other)
 
 
-def dns_guarded(url):
+def dns_guarded_no_redirects(url):
     address = socket.gethostbyname(urlparse(url).hostname)
     if not ipaddress.ip_address(address).is_global:
         return
     # ok: ssrf-url
+    requests.get(url, allow_redirects=False)
+
+
+def dns_guarded_httpx_default(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        return
+    # ok: ssrf-url
+    httpx.get(url)
+
+
+def dns_guarded_httpx_typed_param(url, client: httpx.Client):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        return
+    # ok: ssrf-url
+    client.get(url)
+
+
+class SafeHttpxService:
+    client = httpx.Client()
+
+    def fetch(self, url):
+        address = socket.gethostbyname(urlparse(url).hostname)
+        if not ipaddress.ip_address(address).is_global:
+            return
+        # ok: ssrf-url
+        return self.client.get(url)
+
+
+def dns_guarded_requests_default_redirect(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        return
+    # ruleid: ssrf-url
     requests.get(url)
+
+
+def dns_guarded_httpx_follow_redirects(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        return
+    # ruleid: ssrf-url
+    httpx.get(url, follow_redirects=True)
+
+
+def dns_guarded_combined_flags(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(address)
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    ):
+        raise ValueError("blocked")
+    # ok: ssrf-url
+    httpx.get(url)
+
+
+def dns_guarded_incomplete_flags(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(address)
+    if ip.is_private or ip.is_loopback or ip.is_link_local:
+        raise ValueError("blocked")
+    # ruleid: ssrf-url
+    httpx.get(url)
 
 
 def wrong_host(url, other):
@@ -92,11 +191,11 @@ def checked_value_replaced(url, other):
             requests.get(url)
 
 
-def address_guard(url):
+def bare_is_private_rejected(url):
     address = socket.gethostbyname(urlparse(url).hostname)
     if ipaddress.ip_address(address).is_private:
         raise ValueError()
-    # ok: ssrf-url
+    # ruleid: ssrf-url
     httpx.get(url)
 
 
@@ -106,9 +205,9 @@ def two_line_dns_guard(url, other):
     if not ipaddress.ip_address(address).is_global:
         return
     # ok: ssrf-url
-    requests.get(url)
+    requests.get(url, allow_redirects=False)
     # ruleid: ssrf-url
-    requests.get(other)
+    requests.get(other, allow_redirects=False)
 
 
 def single_host(url, other):
@@ -169,7 +268,6 @@ def rebound_constant_base(value, host):
     base = host
     # ruleid: ssrf-url
     requests.get(f"{base}/search?q={value}")
-
 
 
 def constant_lookup(key):

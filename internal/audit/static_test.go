@@ -255,7 +255,7 @@ func TestZeroSurfaceIndicatorDeduplication(t *testing.T) {
 }
 
 func TestUnattributedLeadsPartialRepos(t *testing.T) {
-	taintRules := []string{"cmd-exec", "cmd-arg-exec", "cmd-eval", "sql-query", "fs-write-taint", "fs-delete-taint", "fs-read", "ssrf-url"}
+	taintRules := []string{"cmd-exec", "cmd-arg-exec", "cmd-eval", "sql-query", "fs-write-taint", "fs-delete-taint", "fs-read", "ssrf-redirect-bypass", "ssrf-url"}
 	structuralRules := []string{"exec", "fs-write", "fs-delete", "fs-overwrite", "network"}
 
 	pySource := "import subprocess\ndef run(arg):\n    subprocess.check_output(arg)\n"

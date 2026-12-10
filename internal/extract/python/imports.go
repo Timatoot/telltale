@@ -128,18 +128,30 @@ func (f *sourceFile) recordIndicator(line int, reason string) {
 	})
 }
 
+type classSummary struct {
+	name    string
+	methods map[string]*facts.FunctionSummary
+}
+
+type classRef struct {
+	local    *classSummary
+	imported symbol
+}
+
 type export struct {
-	fn         *functionSummary
-	tool       *toolDescriptor
-	toolList   *toolListExpr
-	handlerMap *handlerMapExpr
-	loopColl   *loopCollectionExpr
-	constVal   *constExpr
-	origin     serverOrigin
-	classID    uint64
-	ctorFnID   uint64
-	ref        symbol
-	unstable   bool
+	fn            *functionSummary
+	class         *classSummary
+	instanceClass classRef
+	tool          *toolDescriptor
+	toolList      *toolListExpr
+	handlerMap    *handlerMapExpr
+	loopColl      *loopCollectionExpr
+	constVal      *constExpr
+	origin        serverOrigin
+	classID       uint64
+	ctorFnID      uint64
+	ref           symbol
+	unstable      bool
 }
 
 type bodySummary struct {
@@ -254,18 +266,20 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 {
+			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 {
 				f.exports[name] = export{
-					tool:       b.tool,
-					toolList:   b.toolList,
-					handlerMap: b.handlerMap,
-					loopColl:   b.loopColl,
-					constVal:   b.constVal,
-					origin:     b.origin,
-					classID:    b.classID,
-					ctorFnID:   b.ctorFnID,
-					ref:        b.imported,
-					unstable:   f.unstable[name],
+					class:         b.class,
+					instanceClass: b.instanceClass,
+					tool:          b.tool,
+					toolList:      b.toolList,
+					handlerMap:    b.handlerMap,
+					loopColl:      b.loopColl,
+					constVal:      b.constVal,
+					origin:        b.origin,
+					classID:       b.classID,
+					ctorFnID:      b.ctorFnID,
+					ref:           b.imported,
+					unstable:      f.unstable[name],
 				}
 			}
 			continue
@@ -285,6 +299,40 @@ func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSumm
 
 func resolveToolDescriptor(modules map[string]*moduleSummary, ref symbol) *toolDescriptor {
 	return resolveExport(modules, ref, true).tool
+}
+
+func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method string) *facts.FunctionSummary {
+	if ref.file == "" || ref.name == "" || method == "" {
+		return nil
+	}
+	var visited [maxReExports + 1]symbol
+	for i := range visited {
+		m := modules[ref.file]
+		if m == nil || slices.Contains(visited[:i], ref) {
+			break
+		}
+		visited[i] = ref
+		e := m.exports[ref.name]
+		if e.unstable {
+			break
+		}
+		if e.class != nil {
+			return e.class.methods[method]
+		}
+		if e.instanceClass.local != nil {
+			return e.instanceClass.local.methods[method]
+		}
+		if e.instanceClass.imported.file != "" {
+			ref = e.instanceClass.imported
+			continue
+		}
+		if e.ref.file != "" {
+			ref = e.ref
+			continue
+		}
+		break
+	}
+	return nil
 }
 
 func resolveExport(modules map[string]*moduleSummary, ref symbol, descriptor bool) export {

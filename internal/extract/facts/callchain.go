@@ -29,10 +29,10 @@ type Formal struct {
 }
 
 type FunctionSummary struct {
-	Path, Name string
-	Params     []Formal
-	Edges      []CallEdge // lexical order
-	Sinks      []FunctionSink
+	Path, Class, Name string
+	Params            []Formal
+	Edges             []CallEdge // lexical order
+	Sinks             []FunctionSink
 }
 
 type FunctionSink struct {
@@ -41,11 +41,11 @@ type FunctionSink struct {
 }
 
 type CallEdge struct {
-	Local        *FunctionSummary
-	File, Export string
-	LimitModule  string // language-specific module identifier for analysis_limits
-	Span         model.Location
-	Args         []Forward
+	Local               *FunctionSummary
+	File, Class, Export string
+	LimitModule         string // language-specific module identifier for analysis_limits
+	Span                model.Location
+	Args                []Forward
 }
 
 type Forward struct {
@@ -82,7 +82,7 @@ type matchKey struct {
 type traversal struct {
 	ctx     context.Context
 	surface Surface
-	resolve func(file, export string) *FunctionSummary
+	resolve func(file, class, export string) *FunctionSummary
 	result  *Result
 	budget  *int
 	seen    map[matchKey]bool
@@ -92,7 +92,7 @@ type traversal struct {
 
 // Propagate joins direct resource sinks and reachable helper sinks. The
 // language extractors handle direct tool matches and their coverage gaps.
-func Propagate(ctx context.Context, entry *FunctionSummary, s Surface, resolve func(string, string) *FunctionSummary, result *Result, budget *int) {
+func Propagate(ctx context.Context, entry *FunctionSummary, s Surface, resolve func(string, string, string) *FunctionSummary, result *Result, budget *int) {
 	if entry == nil {
 		return
 	}
@@ -153,7 +153,7 @@ func (t *traversal) walk(stack []chainStep) {
 		}
 		target := e.Local
 		if target == nil && e.File != "" {
-			target = t.resolve(e.File, e.Export)
+			target = t.resolve(e.File, e.Class, e.Export)
 		}
 		if target == nil {
 			t.limit(module)
@@ -236,11 +236,14 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 				slot := slots[i+1]
 				label = cmp.Or(slot.Field, step.fn.Params[slot.Position-1].Name)
 			}
-			*t.budget -= 32 + len(step.fn.Path) + len(step.fn.Name) + len(label)
+			helper := cmp.Or(step.fn.Name, step.via.Export, "<anonymous>")
+			if step.via.Class != "" && step.fn.Class != "" {
+				helper = step.fn.Class + "." + helper
+			}
+			*t.budget -= 32 + len(step.fn.Path) + len(helper) + len(label)
 			if *t.budget < 0 {
 				return
 			}
-			helper := cmp.Or(step.fn.Name, step.via.Export, "<anonymous>")
 			m.CallChain = append(m.CallChain, step.fn.Path+":"+helper+"("+label+")")
 		}
 		m.CallChain = append(m.CallChain, cmp.Or(m.NormalizedCallee, m.RuleID))
@@ -271,7 +274,7 @@ func (t *traversal) callerSlot(step chainStep, input Slot, ruleID string) Slot {
 			}
 			value.Field = input.Field
 		}
-		if from.Position != 0 || (ruleID == "ssrf-url" && arg.URLGuarded && value.Field == arg.From.Field) {
+		if from.Position != 0 || ((ruleID == "ssrf-url" || ruleID == "ssrf-redirect-bypass") && arg.URLGuarded && value.Field == arg.From.Field) {
 			return Slot{}
 		}
 		from = value

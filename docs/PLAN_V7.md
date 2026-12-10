@@ -220,18 +220,19 @@ flowchart TD
 
 - **Depends on:** v6 committed baseline
 - **Parallelizable with:** Slice 1, Slice 3, Slice 5
-- **Target files (12 Modify, 4 Create):**
-  - `[MODIFY]` `internal/opengrep/rules/python/ssrf_taint.yaml` + `ssrf_taint.py` (new sinks + stricter private-IP sanitizers)
-  - `[MODIFY]` `internal/opengrep/rules/typescript/ssrf_taint.yaml` + `ssrf_taint.ts` (new sinks + stricter private-IP sanitizers)
-  - `[CREATE]` `internal/opengrep/rules/python/ssrf_redirect_taint.yaml` + `ssrf_redirect_taint.py`
-  - `[CREATE]` `internal/opengrep/rules/typescript/ssrf_redirect_taint.yaml` + `ssrf_redirect_taint.ts`
-  - `[MODIFY]` `internal/opengrep/parser.go` (add `"ssrf-redirect-bypass": true` to `knownRuleIDs`)
-  - `[MODIFY]` `internal/rules/ssrf.go` (define `ssrfRedirectBypass = "SSRF-REDIRECT-BYPASS"`, `redirectRule` with `FamilySSRF`, `High`, CWE-918)
-  - `[MODIFY]` `internal/rules/engine.go` (register `SSRF-REDIRECT-BYPASS`, deduplicate against `SSRF-UNRESTRICTED-URL` on identical `(surface, span, param)` keeping `SSRF-REDIRECT-BYPASS` when IP-guarded-but-redirectable, set `DynamicStatus = NotApplicable` under `--verify`)
-  - `[MODIFY]` `internal/audit/leads.go` (include `ssrf-redirect-bypass` in `unattributed_leads`)
-  - `[MODIFY]` `internal/extract/facts/callchain.go` (extend `FunctionSummary`/`CallEdge` to support bounded class/instance method targets `(File, Class, Method)` up to depth 4)
-  - `[MODIFY]` `internal/extract/python/sinks.go` + `callchain_test.go` (extract class-method summaries and instance-field/local receiver bindings `client = ApiClient(); client.get(url)` and `self.http.fetch(url)`)
-  - `[MODIFY]` `internal/extract/typescript/sinks.go` + `callchain_test.go` (extract class-method summaries and imported/constructed client receiver bindings `const api = new ApiClient(); api.get(url)` and `this.http.fetch(url)`)
+- **Implementation checklist:**
+  - [x] `[MODIFY]` `internal/opengrep/rules/python/ssrf_taint.yaml` + `ssrf_taint.py` (new sinks + stricter private-IP sanitizers)
+  - [x] `[MODIFY]` `internal/opengrep/rules/typescript/ssrf_taint.yaml` + `ssrf_taint.ts` (new sinks + stricter private-IP sanitizers)
+  - [x] `[CREATE]` `internal/opengrep/rules/python/ssrf_redirect_taint.yaml` + `ssrf_redirect_taint.py`
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/ssrf_redirect_taint.yaml` + `ssrf_redirect_taint.ts`
+  - [x] `[MODIFY]` `internal/opengrep/parser.go` (add `"ssrf-redirect-bypass": true` to `knownRuleIDs`)
+  - [x] `[MODIFY]` `internal/rules/ssrf.go` (define `ssrfRedirectBypass = "SSRF-REDIRECT-BYPASS"`, `redirectRule` with `FamilySSRF`, `High`, CWE-918)
+  - [x] `[MODIFY]` `internal/rules/engine.go` (register `SSRF-REDIRECT-BYPASS`, deduplicate against `SSRF-UNRESTRICTED-URL` on identical `(surface, span, param)` keeping `SSRF-REDIRECT-BYPASS` when IP-guarded-but-redirectable, set `DynamicStatus = NotApplicable` under `--verify`)
+  - [x] `[MODIFY]` `internal/audit/leads.go` (include `ssrf-redirect-bypass` in `unattributed_leads`)
+  - [x] `[MODIFY]` `internal/extract/facts/callchain.go` + `callchain_test.go` (extend `FunctionSummary`/`CallEdge` to support bounded class/instance method targets `(File, Class, Method)` up to depth 4)
+  - [x] `[MODIFY]` `internal/extract/python/` (`extractor.go`, `helpers.go`, `imports.go`, `patterns.go`, `callchain_test.go` — extract class-method summaries and instance-field/local receiver bindings `client = ApiClient(); client.get(url)` and `self.http.fetch(url)`)
+  - [x] `[MODIFY]` `internal/extract/typescript/` (`extractor.go`, `imports.go`, `sinks.go`, `callchain_test.go` — extract class-method summaries and imported/constructed client receiver bindings `const api = new ApiClient(); api.get(url)` and `this.http.fetch(url)`)
+  - [x] `[MODIFY]` `internal/opengrep/runner_test.go`, `internal/opengrep/rules_integration_test.go`, `internal/rules/v3_rules_test.go`, `internal/audit/static_test.go`
 
 #### Implementation Details
 1. **Expanded SSRF sinks (`ssrf-url` & `ssrf-redirect-bypass`):**
@@ -251,8 +252,8 @@ flowchart TD
    - Emit `CallEdge` records for `client.fetch(url)` / `this.client.get(url)` / `self.http.request(url)` targeting `(calleeFile, ClassName.methodName)` under the existing `maxCallDepth = 4` and `maxCallEdges = 64` per-surface budgets.
 
 #### Verification
-- `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-- `go test -race -count=1 ./internal/opengrep/... ./internal/extract/... ./internal/rules/...`
+- [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+- [x] `go test -race -count=1 ./internal/opengrep/... ./internal/extract/... ./internal/rules/...`
 
 ---
 

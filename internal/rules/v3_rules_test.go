@@ -32,6 +32,7 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"CMD-CODE-EVAL", model.High, []string{"CWE-94"}},
 		{"CMD-ARG-INJECTION", model.High, []string{"CWE-88"}},
 		{"SSRF-UNRESTRICTED-URL", model.High, []string{"CWE-918"}},
+		{"SSRF-REDIRECT-BYPASS", model.High, []string{"CWE-918"}},
 		{"SQL-INJECTION", model.High, []string{"CWE-89"}},
 		{"TRANSPORT-UNAUTH-EXPOSED", model.High, []string{"CWE-306", "CWE-284"}},
 		{"TRANSPORT-DNS-REBINDING", model.Medium, []string{"CWE-350", "CWE-346"}},
@@ -56,7 +57,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 	for _, tc := range []struct{ sink, rule string }{
 		{"fs-read", "FS-PATH-TRAVERSAL"}, {"fs-write-taint", "FS-PATH-TRAVERSAL-WRITE"}, {"fs-delete-taint", "FS-PATH-TRAVERSAL-DELETE"},
 		{"fs-weak-guard", "FS-WEAK-PATH-GUARD"},
-		{"cmd-exec", "CMD-INJECTION"}, {"cmd-eval", "CMD-CODE-EVAL"}, {"ssrf-url", "SSRF-UNRESTRICTED-URL"}, {"sql-query", "SQL-INJECTION"},
+		{"cmd-exec", "CMD-INJECTION"}, {"cmd-eval", "CMD-CODE-EVAL"}, {"ssrf-url", "SSRF-UNRESTRICTED-URL"}, {"ssrf-redirect-bypass", "SSRF-REDIRECT-BYPASS"}, {"sql-query", "SQL-INJECTION"},
 		{"cmd-arg-exec", "CMD-ARG-INJECTION"},
 	} {
 		t.Run(tc.sink, func(t *testing.T) {
@@ -94,7 +95,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 			}
 			for _, f := range result.Findings {
 				name, status := resource.ResourceID, model.NotRun
-				if tc.sink == "ssrf-url" || tc.sink == "sql-query" || tc.sink == "fs-weak-guard" {
+				if tc.sink == "ssrf-url" || tc.sink == "ssrf-redirect-bypass" || tc.sink == "sql-query" || tc.sink == "fs-weak-guard" {
 					status = model.NotApplicable
 				}
 				switch f.SurfaceID {
@@ -116,7 +117,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 					t.Fatal(f)
 				}
 			}
-			if tc.sink != "ssrf-url" && tc.sink != "sql-query" && tc.sink != "fs-weak-guard" {
+			if tc.sink != "ssrf-url" && tc.sink != "ssrf-redirect-bypass" && tc.sink != "sql-query" && tc.sink != "fs-weak-guard" {
 				if len(result.Hypotheses) != 2 {
 					t.Fatal(result.Hypotheses)
 				}
@@ -189,7 +190,7 @@ func TestScalarParameterTaintFiltering(t *testing.T) {
 		Annotations: model.Annotations{ReadOnlyHint: new(true)},
 	}
 	var hits []opengrep.SinkMatch
-	for i, sink := range []string{"fs-read", "fs-write-taint", "fs-delete-taint", "cmd-exec", "cmd-eval", "cmd-arg-exec", "sql-query", "ssrf-url", "fs-write"} {
+	for i, sink := range []string{"fs-read", "fs-write-taint", "fs-delete-taint", "cmd-exec", "cmd-eval", "cmd-arg-exec", "sql-query", "ssrf-url", "ssrf-redirect-bypass", "fs-write"} {
 		call := model.Location{Path: loc.Path, StartLine: i + 2, EndLine: i + 2}
 		hits = append(hits, opengrep.SinkMatch{
 			ToolID: toolID, HandlerSpan: loc, RuleID: sink, NormalizedCallee: "sink",
@@ -218,7 +219,7 @@ func TestScalarParameterTaintFiltering(t *testing.T) {
 		arg.DeclaredType, arg.TypeUncertain = tc.typ, tc.uncertain
 		tool.Parameters = []model.Parameter{arg}
 		got := Evaluate([]model.ToolFact{tool}, hits, true)
-		wantFindings := []string{readOnly, ssrf}
+		wantFindings := []string{readOnly, ssrf, ssrfRedirectBypass}
 		wantHypotheses := []string{readOnly}
 		if !tc.suppress {
 			wantFindings = append(wantFindings, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection, sqlInjection)
@@ -398,5 +399,70 @@ func TestWeakPathGuardOverlapDeduplication(t *testing.T) {
 	}
 	if !sawStandalone {
 		t.Fatal("missing standalone FS-WEAK-PATH-GUARD finding on distinct parameter")
+	}
+}
+
+func TestSSRFRedirectBypassDeduplication(t *testing.T) {
+	handler := model.Location{Path: "server.py", StartLine: 1, EndLine: 25}
+	tool := model.ToolFact{
+		ToolID: "py:server.py:fetch", Name: "fetch", SourceLocation: &handler,
+		Parameters: []model.Parameter{
+			{Name: "url", DeclaredType: "str"},
+			{Name: "other", DeclaredType: "str"},
+		},
+	}
+	res := model.ResourceFact{
+		ResourceID: "res:py:server.py:http://{url}", Name: "remote", SourceLocation: &handler,
+		Parameters: []string{"url"},
+	}
+	guardedLoc := model.Location{Path: "server.py", StartLine: 8, EndLine: 8, StartColumn: 18, EndColumn: 21}
+	unguardedLoc := model.Location{Path: "server.py", StartLine: 12, EndLine: 12, StartColumn: 18, EndColumn: 23}
+
+	hits := []opengrep.SinkMatch{
+		// Coincident ssrf-url and ssrf-redirect-bypass on the same (surface, span, param) must emit only SSRF-REDIRECT-BYPASS.
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "ssrf-url", NormalizedCallee: "requests.get", Span: guardedLoc, CallSpan: guardedLoc, TaintedParameter: "url"},
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "ssrf-redirect-bypass", NormalizedCallee: "requests.get", Span: guardedLoc, CallSpan: guardedLoc, TaintedParameter: "url"},
+		// Distinct span/param remains SSRF-UNRESTRICTED-URL with ordinal 1.
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "ssrf-url", NormalizedCallee: "requests.get", Span: unguardedLoc, CallSpan: unguardedLoc, TaintedParameter: "other"},
+		// Resource deduplication.
+		{SurfaceID: res.ResourceID, HandlerSpan: handler, RuleID: "ssrf-url", NormalizedCallee: "requests.get", Span: guardedLoc, CallSpan: guardedLoc, TaintedParameter: "url"},
+		{SurfaceID: res.ResourceID, HandlerSpan: handler, RuleID: "ssrf-redirect-bypass", NormalizedCallee: "requests.get", Span: guardedLoc, CallSpan: guardedLoc, TaintedParameter: "url"},
+	}
+
+	got := EvaluateSurfaces([]model.ToolFact{tool}, []model.ResourceFact{res}, hits, true)
+	reversed := slices.Clone(hits)
+	slices.Reverse(reversed)
+	gotRev := EvaluateSurfaces([]model.ToolFact{tool}, []model.ResourceFact{res}, reversed, true)
+	if !reflect.DeepEqual(got, gotRev) {
+		t.Fatalf("input order changed SSRF deduplication:\n%+v\nvs\n%+v", got, gotRev)
+	}
+	if len(got.Findings) != 3 {
+		t.Fatalf("expected 3 findings, got %d: %+v", len(got.Findings), got.Findings)
+	}
+	if len(got.Hypotheses) != 0 {
+		t.Fatalf("expected 0 hypotheses for static-only SSRF findings, got %+v", got.Hypotheses)
+	}
+	wantOtherFP := model.TaintSinkFingerprint(ssrf, "server.py", tool.Name, "other", "requests.get", 1)
+	var sawToolRedirect, sawToolUnrestricted, sawResRedirect bool
+	for _, f := range got.Findings {
+		if f.DynamicStatus != model.NotApplicable || f.Severity != model.High || !slices.Equal(f.Mappings.CWE, []string{"CWE-918"}) {
+			t.Errorf("unexpected SSRF finding metadata: %+v", f)
+		}
+		switch {
+		case f.SurfaceID == tool.ToolID && f.ID == ssrfRedirectBypass:
+			sawToolRedirect = true
+		case f.SurfaceID == tool.ToolID && f.ID == ssrf:
+			sawToolUnrestricted = true
+			if f.Fingerprint != wantOtherFP {
+				t.Errorf("unexpected fingerprint %q, want %q", f.Fingerprint, wantOtherFP)
+			}
+		case f.SurfaceID == res.ResourceID && f.ID == ssrfRedirectBypass:
+			sawResRedirect = true
+		default:
+			t.Errorf("unexpected finding: %+v", f)
+		}
+	}
+	if !sawToolRedirect || !sawToolUnrestricted || !sawResRedirect {
+		t.Fatalf("missing expected findings: toolRedirect=%v toolUnrestricted=%v resRedirect=%v", sawToolRedirect, sawToolUnrestricted, sawResRedirect)
 	}
 }

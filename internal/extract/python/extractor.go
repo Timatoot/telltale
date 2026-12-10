@@ -167,6 +167,8 @@ type sourceFile struct {
 	transports         facts.TransportIndex
 	resourceIDs        facts.ResourceIDs
 	methodWrites       map[uintptr]map[string]bool
+	classFieldWrites   map[uintptr]map[string]bool
+	initFieldSeen      map[uintptr]map[string]bool
 	unstable           map[string]bool
 	localWrites        map[uintptr]map[string]bool
 	serverClasses      map[uintptr]serverKind
@@ -239,6 +241,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.lowInstances = make(map[uintptr]*lowServer)
 	f.resourceLists = make(map[uintptr]bool)
 	f.methodWrites = make(map[uintptr]map[string]bool)
+	f.classFieldWrites = make(map[uintptr]map[string]bool)
+	f.initFieldSeen = make(map[uintptr]map[string]bool)
 	f.unstable = make(map[string]bool)
 	f.localWrites = make(map[uintptr]map[string]bool)
 	if f.dispatches == nil {
@@ -379,6 +383,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				b.dispatchLookup = f.observePyLookupBinding(right, env, state)
 			}
 			if right != nil && ((isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name])) {
+				if inst := f.classInstanceValue(right, env); inst.local != nil || inst.imported.file != "" {
+					b.instanceClass = inst
+					if isModStmt {
+						b.export = true
+					}
+				}
+			}
+			if right != nil && ((isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name])) {
 				switch right.Kind() {
 				case "list", "tuple", "binary_operator":
 					if tl := f.buildToolListExpr(right, env, 0); tl != nil {
@@ -516,6 +528,20 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		env = &scope{parent: env, names: make(map[string]binding), writes: f.localWrites[n.Id()]}
 		if n.Kind() == "class_definition" {
 			env.methods = f.indexMethods(n)
+			cls := &classSummary{name: className, methods: make(map[string]*facts.FunctionSummary, len(env.methods))}
+			for _, mName := range slices.Sorted(maps.Keys(env.methods)) {
+				if mNode := env.methods[mName]; mNode != nil {
+					if !f.allowExpansion(32 + len(className) + len(mName)) {
+						return "resource_limit"
+					}
+					g := f.graph(mNode)
+					g.Class = className
+					cls.methods[mName] = g
+				}
+			}
+			entry := parentScope.names[className]
+			entry.class = cls
+			parentScope.names[className] = entry
 			env.fields = f.indexServerFields(n, env)
 			if ctorID := f.classCtors[b.classID]; ctorID != 0 {
 				entry := parentScope.names[className]
@@ -565,6 +591,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						f.typedParamSlots[pb.low.key] = propParamSlot{file: f.path, fnID: fnID, paramIdx: paramPos}
 					}
 					pb.parameter, pb.owner, pb.slot = true, graph, facts.Slot{Position: len(graph.Params)}
+					if inst := f.classTypeRef(param.ChildByFieldName("type"), signature, 0); inst.local != nil || inst.imported.file != "" {
+						pb.instanceClass = inst
+					}
 					env.names[ident] = pb
 					paramPos++
 				}
@@ -648,6 +677,8 @@ type binding struct {
 	subclass       serverKind
 	origin         serverOrigin
 	objOriginProps map[string]serverOrigin
+	class          *classSummary
+	instanceClass  classRef
 	classID        uint64
 	ctorFnID       uint64
 }

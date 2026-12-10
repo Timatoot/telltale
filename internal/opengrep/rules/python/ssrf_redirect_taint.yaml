@@ -1,0 +1,639 @@
+rules:
+  - id: ssrf-redirect-bypass
+    languages: [python]
+    severity: INFO
+    message: IP-guarded outbound request allows HTTP redirects.
+    metadata:
+      category: ssrf_redirect_bypass
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      # Redirect-enabled outbound HTTP calls using an IP-guarded URL.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                  if ipaddress.ip_address($ADDR).is_global:
+                      ...
+              - pattern-inside: |
+                  $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                  if not ipaddress.ip_address($ADDR).is_global:
+                      return ...
+                  ...
+              - pattern-inside: |
+                  $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                  if not ipaddress.ip_address($ADDR).is_global:
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  $PARSED = $PARSE($URL)
+                  $ADDR = socket.gethostbyname($PARSED.hostname)
+                  if ipaddress.ip_address($ADDR).is_global:
+                      ...
+              - pattern-inside: |
+                  $PARSED = $PARSE($URL)
+                  $ADDR = socket.gethostbyname($PARSED.hostname)
+                  if not ipaddress.ip_address($ADDR).is_global:
+                      return ...
+                  ...
+              - pattern-inside: |
+                  $PARSED = $PARSE($URL)
+                  $ADDR = socket.gethostbyname($PARSED.hostname)
+                  if not ipaddress.ip_address($ADDR).is_global:
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                  $IP = ipaddress.ip_address($ADDR)
+                  if $IP.is_global:
+                      ...
+              - pattern-inside: |
+                  $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                  $IP = ipaddress.ip_address($ADDR)
+                  if not $IP.is_global:
+                      return ...
+                  ...
+              - pattern-inside: |
+                  $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                  $IP = ipaddress.ip_address($ADDR)
+                  if not $IP.is_global:
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  $PARSED = $PARSE($URL)
+                  $ADDR = socket.gethostbyname($PARSED.hostname)
+                  $IP = ipaddress.ip_address($ADDR)
+                  if $IP.is_global:
+                      ...
+              - pattern-inside: |
+                  $PARSED = $PARSE($URL)
+                  $ADDR = socket.gethostbyname($PARSED.hostname)
+                  $IP = ipaddress.ip_address($ADDR)
+                  if not $IP.is_global:
+                      return ...
+                  ...
+              - pattern-inside: |
+                  $PARSED = $PARSE($URL)
+                  $ADDR = socket.gethostbyname($PARSED.hostname)
+                  $IP = ipaddress.ip_address($ADDR)
+                  if not $IP.is_global:
+                      raise ...
+                  ...
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                          $IP = ipaddress.ip_address($ADDR)
+                          if $COND:
+                              return ...
+                          ...
+                      - pattern-inside: |
+                          $ADDR = socket.gethostbyname($PARSE($URL).hostname)
+                          $IP = ipaddress.ip_address($ADDR)
+                          if $COND:
+                              raise ...
+                          ...
+                      - pattern-inside: |
+                          $PARSED = $PARSE($URL)
+                          $ADDR = socket.gethostbyname($PARSED.hostname)
+                          $IP = ipaddress.ip_address($ADDR)
+                          if $COND:
+                              return ...
+                          ...
+                      - pattern-inside: |
+                          $PARSED = $PARSE($URL)
+                          $ADDR = socket.gethostbyname($PARSED.hostname)
+                          $IP = ipaddress.ip_address($ADDR)
+                          if $COND:
+                              raise ...
+                          ...
+                  - metavariable-regex:
+                      metavariable: $COND
+                      regex: (?s)(?=.*\bis_private\b)(?=.*\bis_loopback\b)(?=.*\bis_link_local\b)(?=.*\bis_reserved\b)(?=.*\bis_multicast\b)(?=.*\bis_unspecified\b)
+                  - metavariable-pattern:
+                      metavariable: $COND
+                      patterns:
+                        - pattern: $EXPR
+                        - pattern-not: <... $A and $B ...>
+          - metavariable-pattern:
+              metavariable: $PARSE
+              pattern-either:
+                - pattern: urllib.parse.urlparse
+                - pattern: urllib.parse.urlsplit
+          - pattern-either:
+              # Default-follow requests.* / curl_cffi.requests.* without allow_redirects=False
+              - patterns:
+                  - pattern-either:
+                      - pattern: requests.$VERB($URL, ...)
+                      - pattern: requests.$VERB(..., url=$URL, ...)
+                      - pattern: curl_cffi.requests.$VERB($URL, ...)
+                      - pattern: curl_cffi.requests.$VERB(..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-not: requests.$VERB(..., allow_redirects=False, ...)
+                  - pattern-not: curl_cffi.requests.$VERB(..., allow_redirects=False, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: requests.request($METHOD, $URL, ...)
+                      - pattern: requests.request(..., url=$URL, ...)
+                      - pattern: curl_cffi.requests.request($METHOD, $URL, ...)
+                      - pattern: curl_cffi.requests.request(..., url=$URL, ...)
+                  - pattern-not: requests.request(..., allow_redirects=False, ...)
+                  - pattern-not: curl_cffi.requests.request(..., allow_redirects=False, ...)
+              # Explicit opt-in follow_redirects=True on httpx.*
+              - patterns:
+                  - pattern-either:
+                      - pattern: httpx.$VERB($URL, ..., follow_redirects=True, ...)
+                      - pattern: httpx.$VERB(..., url=$URL, ..., follow_redirects=True, ...)
+                      - pattern: httpx.$VERB(..., follow_redirects=True, ..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+              - patterns:
+                  - pattern-either:
+                      - pattern: httpx.$VERB($METHOD, $URL, ..., follow_redirects=True, ...)
+                      - pattern: httpx.$VERB(..., url=$URL, ..., follow_redirects=True, ...)
+                      - pattern: httpx.$VERB(..., follow_redirects=True, ..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(request|stream)$
+              # urllib.request.urlopen / urlretrieve always follow redirects by default
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urllib.request.urlopen(..., url=$URL, ...)
+              - pattern: urllib.request.urlretrieve($URL, ...)
+              - pattern: urllib.request.urlretrieve(..., url=$URL, ...)
+              # urllib3 defaults to redirect=True unless redirect=False
+              - patterns:
+                  - pattern-either:
+                      - pattern: urllib3.request($METHOD, $URL, ...)
+                      - pattern: urllib3.request(..., url=$URL, ...)
+                      - pattern: urllib3.PoolManager(...).request($METHOD, $URL, ...)
+                      - pattern: urllib3.PoolManager(...).request(..., url=$URL, ...)
+                      - pattern: urllib3.PoolManager(...).urlopen($METHOD, $URL, ...)
+                      - pattern: urllib3.PoolManager(...).urlopen(..., url=$URL, ...)
+                      - pattern: urllib3.ProxyManager(...).request($METHOD, $URL, ...)
+                      - pattern: urllib3.ProxyManager(...).request(..., url=$URL, ...)
+                      - pattern: urllib3.ProxyManager(...).urlopen($METHOD, $URL, ...)
+                      - pattern: urllib3.ProxyManager(...).urlopen(..., url=$URL, ...)
+                  - pattern-not: urllib3.request(..., redirect=False, ...)
+                  - pattern-not: urllib3.PoolManager(...).request(..., redirect=False, ...)
+                  - pattern-not: urllib3.PoolManager(...).urlopen(..., redirect=False, ...)
+                  - pattern-not: urllib3.ProxyManager(...).request(..., redirect=False, ...)
+                  - pattern-not: urllib3.ProxyManager(...).urlopen(..., redirect=False, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $POOL.$VERB($METHOD, $URL, ...)
+                      - pattern: $POOL.$VERB(..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(request|urlopen)$
+                  - pattern-not: $POOL.$VERB(..., redirect=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          $POOL = $POOL_CTOR(...)
+                          ...
+                      - pattern-inside: |
+                          with $POOL_CTOR(...) as $POOL:
+                              ...
+                  - metavariable-pattern:
+                      metavariable: $POOL_CTOR
+                      pattern-either:
+                        - pattern: urllib3.PoolManager
+                        - pattern: urllib3.ProxyManager
+              # Default-follow session clients (requests.Session, aiohttp.ClientSession, curl_cffi Session)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SESSION.$VERB($URL, ...)
+                      - pattern: $SESSION.$VERB(..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-not: $SESSION.$VERB(..., allow_redirects=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          $SESSION = $CLIENT(...)
+                          ...
+                      - pattern-inside: |
+                          def $F(..., $SESSION: $CLIENT, ...):
+                              ...
+                      - pattern-inside: |
+                          with $CLIENT(...) as $SESSION:
+                              ...
+                      - pattern-inside: |
+                          async with $CLIENT(...) as $SESSION:
+                              ...
+                      - pattern: $CLIENT(...).$M(...)
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: requests.Session
+                        - pattern: aiohttp.ClientSession
+                        - pattern: curl_cffi.requests.Session
+                        - pattern: curl_cffi.requests.AsyncSession
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SESSION.request($METHOD, $URL, ...)
+                      - pattern: $SESSION.request(..., url=$URL, ...)
+                  - pattern-not: $SESSION.request(..., allow_redirects=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          $SESSION = $CLIENT(...)
+                          ...
+                      - pattern-inside: |
+                          def $F(..., $SESSION: $CLIENT, ...):
+                              ...
+                      - pattern-inside: |
+                          with $CLIENT(...) as $SESSION:
+                              ...
+                      - pattern-inside: |
+                          async with $CLIENT(...) as $SESSION:
+                              ...
+                      - pattern: $CLIENT(...).$M(...)
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: requests.Session
+                        - pattern: aiohttp.ClientSession
+                        - pattern: curl_cffi.requests.Session
+                        - pattern: curl_cffi.requests.AsyncSession
+              # Class-field default-follow sessions (self.session.get(url) / self.session.request(...))
+              - patterns:
+                  - pattern-either:
+                      - pattern: self.$FIELD.$VERB($URL, ...)
+                      - pattern: self.$FIELD.$VERB(..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-not: self.$FIELD.$VERB(..., allow_redirects=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              def $INIT(self, ...):
+                                  ...
+                                  self.$FIELD = $CLIENT(...)
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              async def $INIT(self, ...):
+                                  ...
+                                  self.$FIELD = $CLIENT(...)
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              $FIELD = $CLIENT(...)
+                              ...
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: requests.Session
+                        - pattern: aiohttp.ClientSession
+                        - pattern: curl_cffi.requests.Session
+                        - pattern: curl_cffi.requests.AsyncSession
+              - patterns:
+                  - pattern-either:
+                      - pattern: self.$FIELD.request($METHOD, $URL, ...)
+                      - pattern: self.$FIELD.request(..., url=$URL, ...)
+                  - pattern-not: self.$FIELD.request(..., allow_redirects=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              def $INIT(self, ...):
+                                  ...
+                                  self.$FIELD = $CLIENT(...)
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              async def $INIT(self, ...):
+                                  ...
+                                  self.$FIELD = $CLIENT(...)
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              $FIELD = $CLIENT(...)
+                              ...
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: requests.Session
+                        - pattern: aiohttp.ClientSession
+                        - pattern: curl_cffi.requests.Session
+                        - pattern: curl_cffi.requests.AsyncSession
+              # Class-field httpx.Client / AsyncClient with follow_redirects=True
+              - patterns:
+                  - pattern-either:
+                      - pattern: self.$FIELD.$VERB($URL, ..., follow_redirects=True, ...)
+                      - pattern: self.$FIELD.$VERB(..., url=$URL, ..., follow_redirects=True, ...)
+                      - pattern: self.$FIELD.$VERB(..., follow_redirects=True, ..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-either:
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              def $INIT(self, ...):
+                                  ...
+                                  self.$FIELD = $CLIENT(...)
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              $FIELD = $CLIENT(...)
+                              ...
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: httpx.Client
+                        - pattern: httpx.AsyncClient
+              - patterns:
+                  - pattern-either:
+                      - pattern: self.$FIELD.$VERB($URL, ...)
+                      - pattern: self.$FIELD.$VERB(..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-not: self.$FIELD.$VERB(..., follow_redirects=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              def $INIT(self, ...):
+                                  ...
+                                  self.$FIELD = $CLIENT(..., follow_redirects=True, ...)
+                                  ...
+                              ...
+                      - pattern-inside: |
+                          class $CLS:
+                              ...
+                              $FIELD = $CLIENT(..., follow_redirects=True, ...)
+                              ...
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: httpx.Client
+                        - pattern: httpx.AsyncClient
+              # httpx.Client / AsyncClient session with explicit follow_redirects=True on call or constructor
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SESSION.$VERB($URL, ..., follow_redirects=True, ...)
+                      - pattern: $SESSION.$VERB(..., url=$URL, ..., follow_redirects=True, ...)
+                      - pattern: $SESSION.$VERB(..., follow_redirects=True, ..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-either:
+                      - pattern-inside: |
+                          $SESSION = $CLIENT(...)
+                          ...
+                      - pattern-inside: |
+                          with $CLIENT(...) as $SESSION:
+                              ...
+                      - pattern-inside: |
+                          async with $CLIENT(...) as $SESSION:
+                              ...
+                      - pattern: $CLIENT(...).$M(...)
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: httpx.Client
+                        - pattern: httpx.AsyncClient
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SESSION.$VERB($URL, ...)
+                      - pattern: $SESSION.$VERB(..., url=$URL, ...)
+                  - metavariable-regex:
+                      metavariable: $VERB
+                      regex: ^(get|post|put|patch|delete|head|options)$
+                  - pattern-not: $SESSION.$VERB(..., follow_redirects=False, ...)
+                  - pattern-either:
+                      - pattern-inside: |
+                          $SESSION = $CLIENT(..., follow_redirects=True, ...)
+                          ...
+                      - pattern-inside: |
+                          with $CLIENT(..., follow_redirects=True, ...) as $SESSION:
+                              ...
+                      - pattern-inside: |
+                          async with $CLIENT(..., follow_redirects=True, ...) as $SESSION:
+                              ...
+                  - metavariable-pattern:
+                      metavariable: $CLIENT
+                      pattern-either:
+                        - pattern: httpx.Client
+                        - pattern: httpx.AsyncClient
+          - focus-metavariable: $URL
+    pattern-sanitizers:
+      # A bound lookup key does not taint the returned DB row.
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      # Hardcoded scheme+host base URLs.
+      - patterns:
+          - pattern: $BASE + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: f"..."
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^[fF]["']https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $FMT.format(...)
+              - pattern: $FMT % $ARGS
+          - metavariable-regex:
+              metavariable: $FMT
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: f"{$BASE}...{$VALUE}..."
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      # Literal hostname allowlist suppresses SSRF-REDIRECT-BYPASS.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $PARSE($URL).hostname in $ALLOWED:
+                          $USE
+                          ...
+                  - pattern: |
+                      if $PARSE($URL).hostname not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $PARSE($URL).hostname not in $ALLOWED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname in $ALLOWED:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname not in $ALLOWED:
+                          raise ...
+                      $USE
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $HOST in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $HOST not in $ALLOWED:
+                                  return ...
+                              $USE
+                          - pattern: |
+                              if $HOST not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              $P = $F($U)
+                              if $HOST in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              $P = $F($U)
+                              if $HOST not in $ALLOWED:
+                                  return ...
+                              $USE
+                          - pattern: |
+                              $P = $F($U)
+                              if $HOST not in $ALLOWED:
+                                  raise ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-pattern:
+                  metavariable: $PARSE
+                  pattern-either:
+                    - pattern: urllib.parse.urlparse
+                    - pattern: urllib.parse.urlsplit
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true
+      # Literal single-host equality suppresses SSRF-REDIRECT-BYPASS.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $PARSE($URL).hostname == "$HOST":
+                          $USE
+                          ...
+                  - pattern: |
+                      if $PARSE($URL).hostname != "$HOST":
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $PARSE($URL).hostname != "$HOST":
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname == "$HOST":
+                          $USE
+                          ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname != "$HOST":
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname != "$HOST":
+                          return ...
+                      $USE
+              - metavariable-pattern:
+                  metavariable: $PARSE
+                  pattern-either:
+                    - pattern: urllib.parse.urlparse
+                    - pattern: urllib.parse.urlsplit
+              - metavariable-regex:
+                  metavariable: $HOST
+                  regex: ^[a-zA-Z0-9.:-]+$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true

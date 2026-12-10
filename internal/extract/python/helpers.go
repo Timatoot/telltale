@@ -92,12 +92,143 @@ func (f *sourceFile) graph(fn *sitter.Node) *facts.FunctionSummary {
 }
 
 type helperReference struct {
-	graph        *facts.FunctionSummary
-	edge         facts.CallEdge
-	root, suffix string
-	scope        *scope
-	bound        *binding
-	dynamic      bool
+	graph         *facts.FunctionSummary
+	edge          facts.CallEdge
+	root, suffix  string
+	instanceClass classRef
+	methodName    string
+	scope         *scope
+	bound         *binding
+	dynamic       bool
+}
+
+func (f *sourceFile) isVarMutated(name string, env *scope) bool {
+	for s := env; s != nil; s = s.parent {
+		if _, ok := s.names[name]; ok {
+			if s.parent == nil {
+				return f.unstable[name]
+			}
+			return s.writes[name]
+		}
+	}
+	return f.unstable[name]
+}
+
+func (f *sourceFile) classInstanceValue(n *sitter.Node, env *scope) classRef {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = onlyChild(n)
+	}
+	if n == nil {
+		return classRef{}
+	}
+	switch n.Kind() {
+	case "identifier":
+		name := f.text(n)
+		if f.isVarMutated(name, env) {
+			return classRef{}
+		}
+		return env.lookup(name).instanceClass
+	case "attribute":
+		if b := f.serverField(n, env); b.instanceClass.local != nil || b.instanceClass.imported.file != "" {
+			return b.instanceClass
+		}
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn == nil || fn.EndByte()-fn.StartByte() > 1024 {
+			return classRef{}
+		}
+		switch fn.Kind() {
+		case "identifier":
+			name := f.text(fn)
+			if f.isVarMutated(name, env) {
+				return classRef{}
+			}
+			b := env.lookup(name)
+			if b.class != nil {
+				return classRef{local: b.class}
+			}
+			if b.imported.file != "" {
+				return classRef{imported: b.imported}
+			}
+		case "attribute":
+			if sym := f.moduleAttrSymbol(fn.ChildByFieldName("object"), f.text(fn.ChildByFieldName("attribute")), env); sym.file != "" {
+				return classRef{imported: sym}
+			}
+		}
+	}
+	return classRef{}
+}
+
+func (f *sourceFile) classTypeRef(n *sitter.Node, env *scope, depth int) classRef {
+	if n == nil || depth > maxDepth || n.EndByte()-n.StartByte() > 1024 {
+		return classRef{}
+	}
+	switch n.Kind() {
+	case "type", "parenthesized_expression":
+		return f.classTypeRef(onlyChild(n), env, depth+1)
+	case "identifier":
+		name := f.text(n)
+		if f.isVarMutated(name, env) {
+			return classRef{}
+		}
+		b := env.lookup(name)
+		if b.class != nil {
+			return classRef{local: b.class}
+		}
+		if b.imported.file != "" {
+			return classRef{imported: b.imported}
+		}
+	case "attribute":
+		if sym := f.moduleAttrSymbol(n.ChildByFieldName("object"), f.text(n.ChildByFieldName("attribute")), env); sym.file != "" {
+			return classRef{imported: sym}
+		}
+	case "generic_type", "subscript":
+		var head *sitter.Node
+		var items []*sitter.Node
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+			for item := range children(n.NamedChild(1)) {
+				items = append(items, item)
+			}
+		} else {
+			head = n.ChildByFieldName("value")
+			for item := range children(n) {
+				if head != nil && item.StartByte() == head.StartByte() {
+					continue
+				}
+				items = append(items, item)
+			}
+		}
+		if head == nil {
+			return classRef{}
+		}
+		switch env.resolve(f.text(head)) {
+		case "typing.Optional", "typing_extensions.Optional", "typing.Annotated", "typing_extensions.Annotated":
+			if len(items) > 0 {
+				return f.classTypeRef(items[0], env, depth+1)
+			}
+		case "typing.Union", "typing_extensions.Union":
+			if len(items) == 2 {
+				if isNoneType(items[0]) {
+					return f.classTypeRef(items[1], env, depth+1)
+				}
+				if isNoneType(items[1]) {
+					return f.classTypeRef(items[0], env, depth+1)
+				}
+			}
+		}
+	case "binary_operator":
+		if op := n.ChildByFieldName("operator"); op != nil && f.text(op) == "|" {
+			left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+			if isNoneType(left) {
+				return f.classTypeRef(right, env, depth+1)
+			}
+			if isNoneType(right) {
+				return f.classTypeRef(left, env, depth+1)
+			}
+		}
+	}
+	return classRef{}
 }
 
 func (f *sourceFile) sourceSlot(n *sitter.Node, env *scope, owner *facts.FunctionSummary) facts.Slot {
@@ -148,14 +279,29 @@ func (f *sourceFile) observeHelper(call *sitter.Node, env *scope, state walkStat
 	callee := call.ChildByFieldName("function")
 	ref := helperReference{graph: graph, scope: env, edge: facts.CallEdge{Span: *f.location(call)}}
 	switch callee.Kind() {
-	case "identifier", "attribute":
+	case "identifier":
 		if !f.allowExpansion(int(callee.EndByte() - callee.StartByte())) {
 			return false
 		}
-		name := f.text(callee)
-		ref.root, ref.suffix, _ = strings.Cut(name, ".")
+		ref.root = f.text(callee)
 		if b, ok := env.names[ref.root]; ok {
 			ref.bound = &b
+		}
+	case "attribute":
+		if !f.allowExpansion(int(callee.EndByte() - callee.StartByte())) {
+			return false
+		}
+		obj := callee.ChildByFieldName("object")
+		attr := f.text(callee.ChildByFieldName("attribute"))
+		if inst := f.classInstanceValue(obj, env); inst.local != nil || inst.imported.file != "" {
+			ref.instanceClass = inst
+			ref.methodName = attr
+		} else {
+			name := f.text(callee)
+			ref.root, ref.suffix, _ = strings.Cut(name, ".")
+			if b, ok := env.names[ref.root]; ok {
+				ref.bound = &b
+			}
 		}
 	case "subscript", "call":
 		ref.dynamic = true
@@ -200,6 +346,27 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return false
 		}
+		edge := ref.edge
+		if ref.instanceClass.local != nil || ref.instanceClass.imported.file != "" {
+			if ref.instanceClass.local != nil {
+				if method := ref.instanceClass.local.methods[ref.methodName]; method != nil {
+					edge.Local = method
+					edge.Class = ref.instanceClass.local.name
+					edge.Export = ref.methodName
+				}
+			} else {
+				edge.File = ref.instanceClass.imported.file
+				edge.Class = ref.instanceClass.imported.name
+				edge.Export = ref.methodName
+				if edge.File != f.path {
+					edge.LimitModule = edge.File
+				}
+			}
+			if edge.Local != nil || edge.File != "" {
+				ref.graph.Edges = append(ref.graph.Edges, edge)
+			}
+			continue
+		}
 		b := binding{}
 		if ref.bound != nil {
 			b = *ref.bound
@@ -209,16 +376,30 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 			}
 			b = ref.scope.parent.lookup(ref.root)
 		}
-		edge := ref.edge
 		switch {
 		case ref.suffix == "" && b.fn != nil:
 			edge.Local = f.graph(b.fn.node)
 		case ref.suffix != "" && b.receiver != nil:
-			if method := b.receiver.methods[ref.suffix]; method != nil {
-				edge.Local = f.graph(method)
+			if !strings.Contains(ref.suffix, ".") {
+				if method := b.receiver.methods[ref.suffix]; method != nil {
+					edge.Local = f.graph(method)
+				}
+				if edge.Local == nil {
+					edge.LimitModule = f.path
+				}
 			}
-			if edge.Local == nil {
-				edge.LimitModule = f.path
+		case ref.suffix != "" && !strings.Contains(ref.suffix, ".") && b.instanceClass.local != nil && !f.isVarMutated(ref.root, ref.scope):
+			if method := b.instanceClass.local.methods[ref.suffix]; method != nil {
+				edge.Local = method
+				edge.Class = b.instanceClass.local.name
+				edge.Export = ref.suffix
+			}
+		case ref.suffix != "" && !strings.Contains(ref.suffix, ".") && b.instanceClass.imported.file != "" && !f.isVarMutated(ref.root, ref.scope):
+			edge.File = b.instanceClass.imported.file
+			edge.Class = b.instanceClass.imported.name
+			edge.Export = ref.suffix
+			if edge.File != f.path {
+				edge.LimitModule = edge.File
 			}
 		case b.qualified != "" && b.qualified != serverInstance:
 			if !f.allowExpansion(len(b.qualified) + len(ref.suffix)) {
@@ -237,7 +418,13 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 					prefix = qualified[:dot+1]
 				}
 				if mod := f.moduleName(prefix, true); mod != "" {
-					edge.File, edge.Export = f.modules[mod], qualified[dot+1:]
+					edge.File = f.modules[mod]
+					remainder := qualified[dot+1:]
+					if cls, meth, ok := strings.Cut(remainder, "."); ok && !strings.Contains(meth, ".") {
+						edge.Class, edge.Export = cls, meth
+					} else {
+						edge.Export = remainder
+					}
 					if edge.File != f.path {
 						edge.LimitModule = mod
 					}
@@ -284,9 +471,15 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 	}
 	startMatches := len(result.Matches)
 	start := len(result.CrossFileHelperCalls)
-	facts.Propagate(ctx, g, s, func(file, name string) *facts.FunctionSummary {
+	facts.Propagate(ctx, g, s, func(file, class, name string) *facts.FunctionSummary {
+		if class != "" {
+			return resolveClassMethod(modules, symbol{file, class}, name)
+		}
 		if fn := resolveHandler(modules, symbol{file, name}); fn != nil {
 			return fn.body.graph
+		}
+		if cls := resolveExport(modules, symbol{file, name}, false).class; cls != nil {
+			return cls.methods["__init__"]
 		}
 		return nil
 	}, result, &f.remaining)

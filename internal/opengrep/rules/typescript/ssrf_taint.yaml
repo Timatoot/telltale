@@ -59,7 +59,34 @@ rules:
                   as: $SITE
           where:
             - metavariable: $MOD
-              regex: ^(?:axios|got)$
+              regex: ^(?:axios|got|node-fetch|ky|ofetch)$
+            - focus: $INPUT
+        - all:
+            - any:
+                - inside: |
+                    import * as $CALL from "superagent";
+                    ...
+                - inside: |
+                    import $CALL from "superagent";
+                    ...
+                - inside: |
+                    const $CALL = require("superagent");
+                    ...
+                - inside: |
+                    let $CALL = require("superagent");
+                    ...
+                - inside: |
+                    var $CALL = require("superagent");
+                    ...
+            - any:
+                - all:
+                    - pattern: $CALL($INPUT)
+                      as: $SITE
+                    - not:
+                        pattern: $CALL({ ... })
+                - pattern: $CALL($METHOD, $INPUT, ...)
+                  as: $SITE
+          where:
             - focus: $INPUT
         - all:
             - any:
@@ -198,6 +225,72 @@ rules:
                     pattern: $CALL({ ... }, ...)
           where:
             - metavariable: $MOD
+              regex: ^(?:node:)?http2$
+            - metavariable: $METHOD
+              regex: ^connect$
+            - focus: $INPUT
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - all:
+                - pattern: $CALL($INPUT, ...)
+                  as: $SITE
+                - not:
+                    pattern: $CALL({ ... }, ...)
+          where:
+            - metavariable: $MOD
               regex: ^undici$
             - metavariable: $METHOD
               regex: ^(?:fetch|request)$
@@ -267,9 +360,213 @@ rules:
                   as: $SITE
           where:
             - metavariable: $MOD
-              regex: ^(?:axios|got)$
+              regex: ^(?:axios|got|ky|superagent)$
             - metavariable: $METHOD
-              regex: ^(?:get|post|put|patch|delete|head|options|request|got)$
+              regex: ^(?:get|post|put|patch|delete|del|head|options|request|got)$
+            - focus: $INPUT
+        # ofetch named imports (ofetch / $fetch) and .raw / .native helpers.
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "ofetch";
+                            ...
+                        - inside: |
+                            const $NS = require("ofetch");
+                            ...
+                        - inside: |
+                            let $NS = require("ofetch");
+                            ...
+                        - inside: |
+                            var $NS = require("ofetch");
+                            ...
+                    - any:
+                        - pattern: $NS.$METHOD(...)
+                          as: $SITE
+                        - pattern: $NS.$METHOD.raw(...)
+                          as: $SITE
+                        - pattern: $NS.$METHOD.native(...)
+                          as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "ofetch";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("ofetch");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("ofetch");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("ofetch");
+                            ...
+                    - any:
+                        - pattern: $FN(...)
+                          as: $SITE
+                        - pattern: $FN.raw(...)
+                          as: $SITE
+                        - pattern: $FN.native(...)
+                          as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "ofetch";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("ofetch");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("ofetch");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("ofetch");
+                            ...
+                    - any:
+                        - pattern: $METHOD(...)
+                          as: $SITE
+                        - pattern: $METHOD.raw(...)
+                          as: $SITE
+                        - pattern: $METHOD.native(...)
+                          as: $SITE
+            - all:
+                - pattern: $CALL($INPUT, ...)
+                  as: $SITE
+                - not:
+                    pattern: $CALL({ ... }, ...)
+          where:
+            - metavariable: $METHOD
+              regex: ^(?:ofetch|\$fetch)$
+            - focus: $INPUT
+        # axios.create() / ky.create() / ky.extend() / ofetch.create() assigned instances.
+        - all:
+            - any:
+                - inside: |
+                    import * as $AXIOS from "$MOD";
+                    ...
+                - inside: |
+                    import $AXIOS from "$MOD";
+                    ...
+                - inside: |
+                    import { $ORIG as $AXIOS } from "$MOD";
+                    ...
+                - inside: |
+                    import { $AXIOS } from "$MOD";
+                    ...
+                - inside: |
+                    const $AXIOS = require("$MOD");
+                    ...
+                - inside: |
+                    let $AXIOS = require("$MOD");
+                    ...
+                - inside: |
+                    var $AXIOS = require("$MOD");
+                    ...
+                - inside: |
+                    const { $AXIOS } = require("$MOD");
+                    ...
+            - any:
+                - inside: |
+                    const $CLIENT = $AXIOS.$FACTORY(...);
+                    ...
+                - inside: |
+                    let $CLIENT = $AXIOS.$FACTORY(...);
+                    ...
+                - inside: |
+                    var $CLIENT = $AXIOS.$FACTORY(...);
+                    ...
+                - inside: |
+                    class $C {
+                        ...
+                        $CLIENT = $AXIOS.$FACTORY(...);
+                        ...
+                    }
+                - inside: |
+                    class $C {
+                        ...
+                        constructor(...) {
+                            ...
+                            this.$CLIENT = $AXIOS.$FACTORY(...);
+                            ...
+                        }
+                        ...
+                    }
+            - any:
+                - all:
+                    - pattern: $CLIENT($INPUT, ...)
+                      as: $SITE
+                    - not:
+                        pattern: $CLIENT({ ... }, ...)
+                - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+                  as: $SITE
+                - all:
+                    - pattern: this.$CLIENT($INPUT, ...)
+                      as: $SITE
+                    - not:
+                        pattern: this.$CLIENT({ ... }, ...)
+                - pattern: 'this.$CLIENT({ ..., url: $INPUT, ... }, ...)'
+                  as: $SITE
+                - all:
+                    - any:
+                        - all:
+                            - pattern: $CLIENT.$METHOD($INPUT, ...)
+                              as: $SITE
+                            - not:
+                                pattern: $CLIENT.$METHOD({ ... }, ...)
+                        - pattern: '$CLIENT.$METHOD({ ..., url: $INPUT, ... }, ...)'
+                          as: $SITE
+                        - all:
+                            - pattern: this.$CLIENT.$METHOD($INPUT, ...)
+                              as: $SITE
+                            - not:
+                                pattern: this.$CLIENT.$METHOD({ ... }, ...)
+                        - pattern: 'this.$CLIENT.$METHOD({ ..., url: $INPUT, ... }, ...)'
+                          as: $SITE
+                  where:
+                    - metavariable: $METHOD
+                      regex: ^(?:get|post|put|patch|delete|head|options|request|raw|native)$
+          where:
+            - metavariable: $MOD
+              regex: ^(?:axios|ky|ofetch)$
+            - metavariable: $FACTORY
+              regex: ^(?:create|extend)$
+            - focus: $INPUT
+        # Playwright / Puppeteer page.goto(url).
+        - all:
+            - any:
+                - inside: |
+                    import * as $PW from "$PWMOD";
+                    ...
+                - inside: |
+                    import $PW from "$PWMOD";
+                    ...
+                - inside: |
+                    import { ..., $PW, ... } from "$PWMOD";
+                    ...
+                - inside: |
+                    const $PW = require("$PWMOD");
+                    ...
+                - inside: |
+                    let $PW = require("$PWMOD");
+                    ...
+                - inside: |
+                    var $PW = require("$PWMOD");
+                    ...
+                - inside: |
+                    const { ..., $PW, ... } = require("$PWMOD");
+                    ...
+                - inside: |
+                    let { ..., $PW, ... } = require("$PWMOD");
+                    ...
+                - inside: |
+                    var { ..., $PW, ... } = require("$PWMOD");
+                    ...
+            - pattern: $PAGE.goto($INPUT, ...)
+              as: $SITE
+          where:
+            - metavariable: $PWMOD
+              regex: ^(?:playwright|playwright-core|puppeteer|puppeteer-core)$
             - focus: $INPUT
       sanitizers:
         # A bound lookup key does not taint the returned DB row.
@@ -497,6 +794,7 @@ rules:
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
+        # Complete ipaddr.js range() === "unicast" guard only when redirects are disabled or safe-by-default.
         - all:
             - not:
                 inside:
@@ -562,67 +860,167 @@ rules:
                       regex: ^(?!node:url$|url$).+$
             - any:
                 - inside: |
-                    import * as $DNS from "$MOD";
+                    import * as $DNS from "$DNSMOD";
                     ...
                 - inside: |
-                    import $DNS from "$MOD";
+                    import $DNS from "$DNSMOD";
                     ...
                 - inside: |
-                    const $DNS = require("$MOD");
+                    const $DNS = require("$DNSMOD");
                     ...
                 - inside: |
-                    let $DNS = require("$MOD");
+                    let $DNS = require("$DNSMOD");
                     ...
                 - inside: |
-                    var $DNS = require("$MOD");
+                    var $DNS = require("$DNSMOD");
                     ...
             - any:
                 - inside: |
-                    import * as $IP from "ip";
+                    import * as $IPADDR from "ipaddr.js";
                     ...
                 - inside: |
-                    import $IP from "ip";
+                    import $IPADDR from "ipaddr.js";
                     ...
                 - inside: |
-                    const $IP = require("ip");
+                    const $IPADDR = require("ipaddr.js");
                     ...
                 - inside: |
-                    let $IP = require("ip");
+                    let $IPADDR = require("ipaddr.js");
                     ...
                 - inside: |
-                    var $IP = require("ip");
+                    var $IPADDR = require("ipaddr.js");
                     ...
             - all:
                 - any:
                     - pattern: |
                         const $PARSED = new URL($URL);
-                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
-                        if ($IP.isPrivate($ADDR)) { return ...; }
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                        if ($IPADDR.$PARSEFN($ADDR).range() !== "unicast") { return ...; }
                         $USE
                     - pattern: |
                         const $PARSED = new URL($URL);
-                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
-                        if ($IP.isPrivate($ADDR)) { throw $ERR; }
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                        if ($IPADDR.$PARSEFN($ADDR).range() !== "unicast") { throw $ERR; }
                         $USE
                     - pattern: |
                         const $PARSED = new URL($URL);
-                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
-                        if (!$IP.isPrivate($ADDR)) {
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                        if ($IPADDR.$PARSEFN($ADDR).range() === "unicast") {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                        const $IP = $IPADDR.$PARSEFN($ADDR);
+                        if ($IP.range() !== "unicast") { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                        const $IP = $IPADDR.$PARSEFN($ADDR);
+                        if ($IP.range() !== "unicast") { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                        const $IP = $IPADDR.$PARSEFN($ADDR);
+                        if ($IP.range() === "unicast") {
                             $USE
                             ...
                         }
               where:
+                - metavariable: $PARSEFN
+                  regex: ^(?:parse|process)$
                 - focus: $USE
+            - any:
+                - inside: '$CALL(..., { ..., redirect: "manual", ... }, ...)'
+                - inside: '$CALL(..., { ..., redirect: "error", ... }, ...)'
+                - inside: 'new Request(..., { ..., redirect: "manual", ... })'
+                - inside: 'new Request(..., { ..., redirect: "error", ... })'
+                - inside: '$CALL(..., { ..., maxRedirects: 0, ... }, ...)'
+                - inside: '$CALL(..., { ..., maxRedirections: 0, ... }, ...)'
+                - inside: '$CALL(..., { ..., followRedirect: false, ... }, ...)'
+                - inside: '$CALL(...).redirects(0)'
+                - all:
+                    - inside: '$H.$HM(...)'
+                  where:
+                    - metavariable: $HM
+                      regex: ^(?:get|request|connect)$
+                    - metavariable: $H
+                      regex: ^(?:http|https|http2)$
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $UN from "undici";
+                            ...
+                        - inside: |
+                            import $UN from "undici";
+                            ...
+                        - inside: |
+                            const $UN = require("undici");
+                            ...
+                    - inside: '$UN.request(...)'
+                    - not:
+                        inside: '$UN.request(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import { request as $UR } from "undici";
+                            ...
+                        - inside: |
+                            const { request: $UR } = require("undici");
+                            ...
+                    - inside: '$UR(...)'
+                    - not:
+                        inside: '$UR(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import { request } from "undici";
+                            ...
+                        - inside: |
+                            const { request } = require("undici");
+                            ...
+                    - inside: 'request(...)'
+                    - not:
+                        inside: 'request(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $AX from "axios";
+                            ...
+                        - inside: |
+                            import $AX from "axios";
+                            ...
+                        - inside: |
+                            const $AX = require("axios");
+                            ...
+                    - any:
+                        - inside: |
+                            const $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                            ...
+                        - inside: |
+                            let $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                            ...
+                    - any:
+                        - inside: '$AC(...)'
+                        - inside: '$AC.$AM(...)'
+                    - not:
+                        inside: '$AC(..., { ..., maxRedirects: $N, ... }, ...)'
+                    - not:
+                        inside: '$AC.$AM(..., { ..., maxRedirects: $N, ... }, ...)'
             - any:
                 - pattern: $URL
                 - pattern: $PARSED
+                - pattern: $ADDR
           where:
-            - metavariable: $MOD
+            - metavariable: $DNSMOD
               regex: ^(?:node:)?dns/promises$
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
-        # Recognize a configured IPv4 list only for the checked DNS address.
+        # Complete IPv4 net.BlockList (with family: 4) when redirects are disabled or safe-by-default.
         - all:
             - not:
                 inside:
@@ -793,7 +1191,360 @@ rules:
                         }
               where:
                 - focus: $USE
-            - pattern: $ADDR
+            - any:
+                - inside: '$CALL(..., { ..., redirect: "manual", ... }, ...)'
+                - inside: '$CALL(..., { ..., redirect: "error", ... }, ...)'
+                - inside: 'new Request(..., { ..., redirect: "manual", ... })'
+                - inside: 'new Request(..., { ..., redirect: "error", ... })'
+                - inside: '$CALL(..., { ..., maxRedirects: 0, ... }, ...)'
+                - inside: '$CALL(..., { ..., maxRedirections: 0, ... }, ...)'
+                - inside: '$CALL(..., { ..., followRedirect: false, ... }, ...)'
+                - inside: '$CALL(...).redirects(0)'
+                - all:
+                    - inside: '$H.$HM(...)'
+                  where:
+                    - metavariable: $HM
+                      regex: ^(?:get|request|connect)$
+                    - metavariable: $H
+                      regex: ^(?:http|https|http2)$
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $UN from "undici";
+                            ...
+                        - inside: |
+                            import $UN from "undici";
+                            ...
+                        - inside: |
+                            const $UN = require("undici");
+                            ...
+                    - inside: '$UN.request(...)'
+                    - not:
+                        inside: '$UN.request(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import { request as $UR } from "undici";
+                            ...
+                        - inside: |
+                            const { request: $UR } = require("undici");
+                            ...
+                    - inside: '$UR(...)'
+                    - not:
+                        inside: '$UR(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import { request } from "undici";
+                            ...
+                        - inside: |
+                            const { request } = require("undici");
+                            ...
+                    - inside: 'request(...)'
+                    - not:
+                        inside: 'request(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $AX from "axios";
+                            ...
+                        - inside: |
+                            import $AX from "axios";
+                            ...
+                        - inside: |
+                            const $AX = require("axios");
+                            ...
+                    - any:
+                        - inside: |
+                            const $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                            ...
+                        - inside: |
+                            let $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                            ...
+                    - any:
+                        - inside: '$AC(...)'
+                        - inside: '$AC.$AM(...)'
+                    - not:
+                        inside: '$AC(..., { ..., maxRedirects: $N, ... }, ...)'
+                    - not:
+                        inside: '$AC.$AM(..., { ..., maxRedirects: $N, ... }, ...)'
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+                - pattern: $ADDR
+          where:
+            - metavariable: $DNSMOD
+              regex: ^(?:node:)?dns/promises$
+            - metavariable: $NETMOD
+              regex: ^(?:node:)?net$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        # Complete dual-stack net.BlockList (IPv4 + IPv6 ::1, fc00::/7, fe80::/10) when redirects are disabled or safe-by-default.
+        - all:
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., URL, ...) { ... }
+                    - pattern: function (..., URL, ...) { ... }
+                    - pattern: (..., URL, ...) => ...
+                    - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., URL, ... }, ...) { ... }
+                    - pattern: (..., { ..., URL, ... }, ...) => ...
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+                    - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+                    - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        const URL = ...;
+                        ...
+                    - pattern: |
+                        let URL = ...;
+                        ...
+                    - pattern: |
+                        var URL = ...;
+                        ...
+                    - pattern: |
+                        URL = ...;
+                        ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            import URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import * as URL from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            import { ..., $ORIG as URL, ... } from "$URLMOD";
+                            ...
+                        - pattern: |
+                            const { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            let { ..., URL, ... } = require("$URLMOD");
+                            ...
+                        - pattern: |
+                            var { ..., URL, ... } = require("$URLMOD");
+                            ...
+                  where:
+                    - metavariable: $URLMOD
+                      regex: ^(?!node:url$|url$).+$
+            - any:
+                - inside: |
+                    import * as $DNS from "$DNSMOD";
+                    ...
+                - inside: |
+                    import $DNS from "$DNSMOD";
+                    ...
+                - inside: |
+                    const $DNS = require("$DNSMOD");
+                    ...
+                - inside: |
+                    let $DNS = require("$DNSMOD");
+                    ...
+                - inside: |
+                    var $DNS = require("$DNSMOD");
+                    ...
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NET from "$NETMOD";
+                            ...
+                        - inside: |
+                            import $NET from "$NETMOD";
+                            ...
+                        - inside: |
+                            const $NET = require("$NETMOD");
+                            ...
+                        - inside: |
+                            let $NET = require("$NETMOD");
+                            ...
+                        - inside: |
+                            var $NET = require("$NETMOD");
+                            ...
+                    - inside: |
+                        const $BLOCK = new $NET.BlockList();
+                        ...
+                - all:
+                    - any:
+                        - inside: |
+                            import { BlockList as $CTOR } from "$NETMOD";
+                            ...
+                        - inside: |
+                            const { BlockList: $CTOR } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            let { BlockList: $CTOR } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            var { BlockList: $CTOR } = require("$NETMOD");
+                            ...
+                    - inside: |
+                        const $BLOCK = new $CTOR();
+                        ...
+                - all:
+                    - any:
+                        - inside: |
+                            import { BlockList } from "$NETMOD";
+                            ...
+                        - inside: |
+                            const { BlockList } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            let { BlockList } = require("$NETMOD");
+                            ...
+                        - inside: |
+                            var { BlockList } = require("$NETMOD");
+                            ...
+                    - inside: |
+                        const $BLOCK = new BlockList();
+                        ...
+            - inside: |
+                $BLOCK.addSubnet("127.0.0.0", 8);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("10.0.0.0", 8);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("172.16.0.0", 12);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("192.168.0.0", 16);
+                ...
+            - inside: |
+                $BLOCK.addSubnet("169.254.0.0", 16);
+                ...
+            - any:
+                - inside: |
+                    $BLOCK.addAddress("::1", "ipv6");
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("::1", 128, "ipv6");
+                    ...
+            - inside: |
+                $BLOCK.addSubnet("fc00::", 7, "ipv6");
+                ...
+            - inside: |
+                $BLOCK.addSubnet("fe80::", 10, "ipv6");
+                ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        if ($BLOCK.check($ADDR, ...)) { return ...; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        if ($BLOCK.check($ADDR, ...)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        if (!$BLOCK.check($ADDR, ...)) {
+                            $USE
+                            ...
+                        }
+              where:
+                - focus: $USE
+            - any:
+                - inside: '$CALL(..., { ..., redirect: "manual", ... }, ...)'
+                - inside: '$CALL(..., { ..., redirect: "error", ... }, ...)'
+                - inside: 'new Request(..., { ..., redirect: "manual", ... })'
+                - inside: 'new Request(..., { ..., redirect: "error", ... })'
+                - inside: '$CALL(..., { ..., maxRedirects: 0, ... }, ...)'
+                - inside: '$CALL(..., { ..., maxRedirections: 0, ... }, ...)'
+                - inside: '$CALL(..., { ..., followRedirect: false, ... }, ...)'
+                - inside: '$CALL(...).redirects(0)'
+                - all:
+                    - inside: '$H.$HM(...)'
+                  where:
+                    - metavariable: $HM
+                      regex: ^(?:get|request|connect)$
+                    - metavariable: $H
+                      regex: ^(?:http|https|http2)$
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $UN from "undici";
+                            ...
+                        - inside: |
+                            import $UN from "undici";
+                            ...
+                        - inside: |
+                            const $UN = require("undici");
+                            ...
+                    - inside: '$UN.request(...)'
+                    - not:
+                        inside: '$UN.request(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import { request as $UR } from "undici";
+                            ...
+                        - inside: |
+                            const { request: $UR } = require("undici");
+                            ...
+                    - inside: '$UR(...)'
+                    - not:
+                        inside: '$UR(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import { request } from "undici";
+                            ...
+                        - inside: |
+                            const { request } = require("undici");
+                            ...
+                    - inside: 'request(...)'
+                    - not:
+                        inside: 'request(..., { ..., maxRedirections: $N, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $AX from "axios";
+                            ...
+                        - inside: |
+                            import $AX from "axios";
+                            ...
+                        - inside: |
+                            const $AX = require("axios");
+                            ...
+                    - any:
+                        - inside: |
+                            const $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                            ...
+                        - inside: |
+                            let $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                            ...
+                    - any:
+                        - inside: '$AC(...)'
+                        - inside: '$AC.$AM(...)'
+                    - not:
+                        inside: '$AC(..., { ..., maxRedirects: $N, ... }, ...)'
+                    - not:
+                        inside: '$AC.$AM(..., { ..., maxRedirects: $N, ... }, ...)'
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+                - pattern: $ADDR
           where:
             - metavariable: $DNSMOD
               regex: ^(?:node:)?dns/promises$

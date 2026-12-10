@@ -289,3 +289,204 @@ def read_file(p):
 		t.Fatalf("direct deduped match = %+v", direct)
 	}
 }
+
+func TestPythonCrossFileClassFetcherPropagation(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `from urllib.parse import urlparse
+from barrel import ApiClient, shared_api
+
+mod_client = ApiClient()
+
+class Service:
+    def __init__(self):
+        self.http = ApiClient()
+        self.mutated = ApiClient()
+
+    def register(self):
+        app.add_tool(self.via_field)
+        app.add_tool(self.via_mutated_field)
+
+    def via_field(self, url):
+        return self.http.fetch(url)
+
+    def via_mutated_field(self, url):
+        return self.mutated.fetch(url)
+
+    def reset(self, other):
+        self.mutated = other
+
+@app.tool()
+def via_local(url):
+    client = ApiClient()
+    return client.fetch(url)
+
+@app.tool()
+def via_module(url):
+    return mod_client.fetch(url)
+
+@app.tool()
+def via_singleton(url):
+    return shared_api.fetch(url)
+
+@app.tool()
+def via_mutated_local(url, other):
+    client = ApiClient()
+    client = other
+    return client.fetch(url)
+
+@app.tool()
+def via_guarded(url):
+    if urlparse(url).hostname != "fixture.invalid":
+        raise ValueError("blocked")
+    return mod_client.fetch(url)
+`,
+		"barrel.py": `from client import ApiClient, shared_api
+`,
+		"client.py": `from transport import Transport
+
+class ApiClient:
+    def __init__(self):
+        self.transport = Transport()
+
+    def fetch(self, target):
+        return self.transport.send(target)
+
+shared_api = ApiClient()
+`,
+		"transport.py": `import requests
+
+class Transport:
+    def send(self, endpoint):
+        return requests.get(endpoint)
+`,
+	}
+	span := func(file, lineSub, token string) model.Location {
+		t.Helper()
+		for i, line := range strings.Split(files[file], "\n") {
+			if strings.Contains(line, lineSub) {
+				col := strings.Index(line, token)
+				return model.Location{Path: file, StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)}
+			}
+		}
+		t.Fatalf("missing %q in %s", lineSub, file)
+		return model.Location{}
+	}
+	sink := span("transport.py", "requests.get(endpoint)", "endpoint")
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: sink, TaintedParameter: "endpoint"},
+		{RuleID: "ssrf-redirect-bypass", Span: sink, TaintedParameter: "endpoint"},
+	}
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	wantTools := map[string]string{
+		"py:server.py:via_field":     "via_field(url)",
+		"py:server.py:via_local":     "via_local(url)",
+		"py:server.py:via_module":    "via_module(url)",
+		"py:server.py:via_singleton": "via_singleton(url)",
+	}
+	seen := make(map[string]map[string]bool)
+	for _, m := range r.Matches {
+		entryLabel, ok := wantTools[m.SurfaceID]
+		if !ok {
+			t.Fatalf("unexpected match on %s (mutated or guarded should not propagate): %+v", m.SurfaceID, m)
+		}
+		wantChain := []string{entryLabel, "client.py:ApiClient.fetch(target)", "transport.py:Transport.send(endpoint)", "requests.get"}
+		if !slices.Equal(m.CallChain, wantChain) || m.TaintedParameter != "url" || m.Span != sink {
+			t.Fatalf("match %+v, want chain %v", m, wantChain)
+		}
+		if seen[m.SurfaceID] == nil {
+			seen[m.SurfaceID] = make(map[string]bool)
+		}
+		seen[m.SurfaceID][m.RuleID] = true
+	}
+	if len(seen) != len(wantTools) {
+		t.Fatalf("got surfaces %v, want %v", seen, wantTools)
+	}
+	for id, rules := range seen {
+		if !rules["ssrf-url"] || !rules["ssrf-redirect-bypass"] {
+			t.Fatalf("surface %s missing expected SSRF rules: %v", id, rules)
+		}
+	}
+}
+
+func TestPythonCrossFileClassCycleBounded(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `from a import ClientA
+@app.tool()
+def fetch(url):
+    return ClientA().go(url)
+`,
+		"a.py": `from b import ClientB
+class ClientA:
+    def go(self, u):
+        return ClientB().go(u)
+`,
+		"b.py": `import requests
+from a import ClientA
+class ClientB:
+    def go(self, u):
+        ClientA().go(u)
+        return requests.get(u)
+`,
+	}
+	sink := model.Location{Path: "b.py", StartLine: 6, EndLine: 6, StartColumn: 29, EndColumn: 30}
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{RuleID: "ssrf-url", Span: sink, TaintedParameter: "u"}})
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || len(r.Matches) != 1 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	want := []string{"fetch(url)", "a.py:ClientA.go(u)", "b.py:ClientB.go(u)", "requests.get"}
+	if !slices.Equal(r.Matches[0].CallChain, want) {
+		t.Fatalf("chain = %v, want %v", r.Matches[0].CallChain, want)
+	}
+}
+
+func TestPythonCrossFileClassDepthCap(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `from c1 import C1
+@app.tool()
+def deep(url):
+    return C1().go(url)
+`,
+		"c1.py": `from c2 import C2
+class C1:
+    def go(self, u):
+        return C2().go(u)
+`,
+		"c2.py": `from c3 import C3
+class C2:
+    def go(self, u):
+        return C3().go(u)
+`,
+		"c3.py": `from c4 import C4
+class C3:
+    def go(self, u):
+        return C4().go(u)
+`,
+		"c4.py": `from c5 import C5
+class C4:
+    def go(self, u):
+        return C5().go(u)
+`,
+		"c5.py": `import requests
+class C5:
+    def go(self, u):
+        return requests.get(u)
+`,
+	}
+	sink := model.Location{Path: "c5.py", StartLine: 4, EndLine: 4, StartColumn: 29, EndColumn: 30}
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{RuleID: "ssrf-url", Span: sink, TaintedParameter: "u"}})
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if len(r.Matches) != 0 {
+		t.Fatalf("expected depth-5 class chain to stop at depth 4, got %+v", r.Matches)
+	}
+	if !slices.Contains(r.CrossFileHelperCalls, model.HelperCall{ToolID: "py:server.py:deep", CalleeModule: "c5.py"}) {
+		t.Fatalf("expected depth limit recorded for c5.py, got %+v", r.CrossFileHelperCalls)
+	}
+}

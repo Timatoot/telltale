@@ -261,7 +261,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 				// An interfile trace identifies a call and a source slot. With
 				// multiple arguments it may not distinguish the forwarded value.
 				arg := onlyArgument(n.ChildByFieldName("arguments"))
-				if hit.match.RuleID == "ssrf-url" && guard.matches(f, arg) && slot == f.inputSlot(arg, env, owner) {
+				if (hit.match.RuleID == "ssrf-url" || hit.match.RuleID == "ssrf-redirect-bypass") && guard.matches(f, arg) && slot == f.inputSlot(arg, env, owner) {
 					f.remaining -= 32
 					f.urlGuardChecks = append(f.urlGuardChecks, func() {
 						body.interfile[i].urlGuarded = guard.proven(f)
@@ -788,24 +788,66 @@ func (f *sourceFile) inputSlotDetail(n *sitter.Node, env *scope, owner *sitter.N
 }
 
 func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.Node, guard urlGuard) {
+	if kind(n) == "new_expression" {
+		return
+	}
 	target := f.reference(fn, env)
 	// A callback can close over a module-level const arrow declared later.
 	if target.handler == nil && isFunction(target.constant) && owner.EndByte() <= target.constant.StartByte() {
 		target.handler = target.constant
 	}
+	var localClassMethod *handlerBody
+	var classFile, edgeClass, classExport string
+	if target.handler == nil && target.ref.file == "" && kind(fn) == "member_expression" {
+		objNode := unwrapExpr(fn.ChildByFieldName("object"))
+		prop := f.text(fn.ChildByFieldName("property"))
+		if kind(objNode) != "this" && prop != "" {
+			obj := f.value(objNode, env)
+			if !obj.mutable {
+				switch {
+				case obj.instanceClass.local != nil:
+					if mb := obj.instanceClass.local.methods[prop]; mb != nil {
+						localClassMethod = mb
+						edgeClass = obj.instanceClass.local.name
+						classExport = prop
+					}
+				case obj.instanceClass.imported.file != "":
+					classFile = obj.instanceClass.imported.file
+					edgeClass = obj.instanceClass.imported.name
+					classExport = prop
+				case obj.ref.file != "" && obj.ref.name != "" && obj.ref.name != "*":
+					classFile = obj.ref.file
+					edgeClass = obj.ref.name
+					classExport = prop
+				}
+			}
+		}
+	}
 	module := target.ref.file
+	if module == "" && classFile != "" {
+		module = classFile
+	}
 	if module == "" && kind(fn) == "member_expression" {
 		module = f.helperModule(fn, env)
 	}
 	dynamic := kind(fn) == "subscript_expression" || kind(fn) == "call_expression" ||
 		(kind(fn) == "identifier" && target.graphOwner == owner.Id()) ||
 		(kind(fn) == "member_expression" && kind(unwrapExpr(fn.ChildByFieldName("object"))) == "this")
-	if target.handler == nil && module == "" && !dynamic {
+	if target.handler == nil && localClassMethod == nil && module == "" && !dynamic {
 		return
 	}
 	edge := facts.CallEdge{File: target.ref.file, Export: target.ref.name, LimitModule: module, Span: *f.location(n)}
-	if target.handler != nil {
+	switch {
+	case target.handler != nil:
 		edge.Local = &f.body(target.handler).graph
+	case localClassMethod != nil:
+		edge.Local = &localClassMethod.graph
+		edge.Class = edgeClass
+		edge.Export = classExport
+	case classFile != "":
+		edge.File = classFile
+		edge.Class = edgeClass
+		edge.Export = classExport
 	}
 	pos := 0
 	for arg := range children(n.ChildByFieldName("arguments")) {
@@ -880,7 +922,13 @@ func (m *moduleSummary) propagate(ctx context.Context, index moduleIndex, body *
 		return ""
 	}
 	startMatches := len(m.result.Matches)
-	facts.Propagate(ctx, &body.graph, s, func(file, name string) *facts.FunctionSummary {
+	facts.Propagate(ctx, &body.graph, s, func(file, class, name string) *facts.FunctionSummary {
+		if class != "" {
+			if b, _ := m.resolveClassMethod(index, importRef{file, class}, name, nil); b != nil {
+				return &b.graph
+			}
+			return nil
+		}
 		if b, _ := m.resolve(index, handlerRef{imported: importRef{file, name}}, nil); b != nil {
 			return &b.graph
 		}

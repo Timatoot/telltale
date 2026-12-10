@@ -47,7 +47,7 @@ func TestCallChainBounds(t *testing.T) {
 func TestCallChainEdgeBudgetIsPerSurface(t *testing.T) {
 	entry := FunctionSummary{Path: "app.ts"}
 	var calls int
-	resolve := func(file, name string) *FunctionSummary {
+	resolve := func(file, _, name string) *FunctionSummary {
 		calls++
 		return &FunctionSummary{Path: file, Name: name, Sinks: []FunctionSink{{Match: opengrep.SinkMatch{
 			RuleID: "fs-write", Span: model.Location{Path: file, StartLine: calls}, NormalizedCallee: "write"}}}}
@@ -104,12 +104,73 @@ func TestCallChainActiveCycle(t *testing.T) {
 	b.Sinks = []FunctionSink{{Match: opengrep.SinkMatch{RuleID: "network", NormalizedCallee: "send"}}}
 	modules := map[string]*FunctionSummary{"a.py": &a, "b.py": &b}
 	var lookups []string
-	resolve := func(file, _ string) *FunctionSummary { lookups = append(lookups, file); return modules[file] }
+	resolve := func(file, _, _ string) *FunctionSummary { lookups = append(lookups, file); return modules[file] }
 	var r Result
 	budget := 1 << 20
 	Propagate(t.Context(), &entry, Surface{ID: "py:app.py:entry", ToolID: "py:app.py:entry"}, resolve, &r, &budget)
 	if !slices.Equal(lookups, []string{"a.py", "b.py", "a.py"}) || len(r.CrossFileHelperCalls) != 0 || len(r.Matches) != 1 ||
 		!slices.Equal(r.Matches[0].CallChain, []string{"entry()", "a.py:a()", "b.py:b()", "send"}) {
 		t.Fatalf("lookups %v, result %+v", lookups, r)
+	}
+}
+
+func TestCallChainClassMethodResolutionAndURLGuard(t *testing.T) {
+	entryLoc := model.Location{Path: "server.ts", StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 4}
+	sinkLoc := model.Location{Path: "client.ts", StartLine: 5, EndLine: 5, StartColumn: 10, EndColumn: 13}
+	entry := FunctionSummary{
+		Path:   "server.ts",
+		Name:   "fetch",
+		Params: []Formal{{Name: "url", Span: entryLoc}},
+		Edges: []CallEdge{
+			{
+				File: "client.ts", Class: "ApiClient", Export: "get",
+				Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}}},
+			},
+			{
+				File: "client.ts", Class: "ApiClient", Export: "get",
+				Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuarded: true}},
+			},
+		},
+	}
+	method := FunctionSummary{
+		Path:   "client.ts",
+		Class:  "ApiClient",
+		Name:   "get",
+		Params: []Formal{{Name: "target", Span: sinkLoc}},
+		Sinks: []FunctionSink{
+			{Match: opengrep.SinkMatch{RuleID: "ssrf-url", Span: sinkLoc, NormalizedCallee: "fetch"}, Input: Slot{Position: 1}},
+			{Match: opengrep.SinkMatch{RuleID: "ssrf-redirect-bypass", Span: sinkLoc, NormalizedCallee: "fetch"}, Input: Slot{Position: 1}},
+		},
+	}
+	resolve := func(file, class, name string) *FunctionSummary {
+		if file == "client.ts" && class == "ApiClient" && name == "get" {
+			return &method
+		}
+		return nil
+	}
+	s := Surface{ID: "ts:server.ts:fetch", ToolID: "ts:server.ts:fetch", Name: "fetch", Location: entryLoc, EntryParam: func(Slot) string { return "url" }}
+
+	// Unguarded first edge propagates both ssrf-url and ssrf-redirect-bypass with Class.method label.
+	var r Result
+	budget := 1 << 20
+	Propagate(t.Context(), &entry, s, resolve, &r, &budget)
+	if len(r.Matches) != 2 {
+		t.Fatalf("matches = %+v, want 2", r.Matches)
+	}
+	for _, m := range r.Matches {
+		want := []string{"fetch(url)", "client.ts:ApiClient.get(target)", "fetch"}
+		if !slices.Equal(m.CallChain, want) || m.TaintedParameter != "url" {
+			t.Fatalf("unexpected match %+v, want chain %v", m, want)
+		}
+	}
+
+	// Guarded edge alone suppresses both ssrf-url and ssrf-redirect-bypass.
+	guardedOnly := entry
+	guardedOnly.Edges = entry.Edges[1:]
+	var rg Result
+	budget = 1 << 20
+	Propagate(t.Context(), &guardedOnly, s, resolve, &rg, &budget)
+	if len(rg.Matches) != 0 {
+		t.Fatalf("expected URL-guarded edge to suppress ssrf-url and ssrf-redirect-bypass, got %+v", rg.Matches)
 	}
 }

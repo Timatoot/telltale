@@ -31,10 +31,12 @@ func leadRulePriority(ruleID string) int {
 		return 5
 	case "fs-read":
 		return 6
-	case "ssrf-url":
+	case "ssrf-redirect-bypass":
 		return 7
-	default:
+	case "ssrf-url":
 		return 8
+	default:
+		return 9
 	}
 }
 

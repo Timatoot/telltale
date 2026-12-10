@@ -289,7 +289,7 @@ func TestCheckIDNormalization(t *testing.T) {
 		for id, tainted := range map[string]bool{
 			"fs-write": false, "fs-delete": false, "fs-overwrite": false, "exec": false, "network": false,
 			"fs-read": true, "cmd-exec": true, "cmd-arg-exec": true, "cmd-eval": true, "fs-write-taint": true,
-			"fs-delete-taint": true, "fs-weak-guard": true, "ssrf-url": true, "sql-query": true,
+			"fs-delete-taint": true, "fs-weak-guard": true, "ssrf-url": true, "ssrf-redirect-bypass": true, "sql-query": true,
 		} {
 			checkID := prefix + id
 			t.Run(checkID, func(t *testing.T) {

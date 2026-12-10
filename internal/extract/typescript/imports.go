@@ -30,6 +30,16 @@ type enrichedSink struct {
 	binaryHint string
 }
 
+type classSummary struct {
+	name    string
+	methods map[string]*handlerBody
+}
+
+type classRef struct {
+	local    *classSummary
+	imported importRef
+}
+
 type moduleSummary struct {
 	path                  string
 	lang                  string
@@ -39,6 +49,8 @@ type moduleSummary struct {
 	enrichedSinks         map[sinkKey]enrichedSink
 	remaining             int
 	exports               map[string]handlerRef
+	classExports          map[string]classRef
+	instanceExports       map[string]classRef
 	schemaExports         map[string]*schemaExpr
 	constExports          map[string]*constExpr
 	toolListExports       map[string]*toolListExpr
@@ -196,7 +208,7 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
 	b := binding{role: moduleRole(spec)}
 	switch strings.TrimPrefix(*spec, "node:") {
-	case "fs", "fs/promises", "path", "child_process", "http", "https", "url", "vm", "net", "tls":
+	case "fs", "fs/promises", "path", "child_process", "http", "https", "http2", "url", "vm", "net", "tls":
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
 	}
 	switch *spec {
@@ -204,7 +216,7 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 		b.qualified = *spec
 	case "@modelcontextprotocol/sdk/server/stdio.js", "@modelcontextprotocol/sdk/server/sse.js", "@modelcontextprotocol/sdk/server/streamableHttp.js":
 		b.qualified = strings.TrimSuffix(*spec, ".js")
-	case "axios", "got", "undici", "node-fetch", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
+	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
 		b.qualified = *spec
 	}
 	return b
@@ -336,6 +348,16 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 	if f.remaining >= 0 {
 		f.exports[name] = f.handlerReference(b)
 		f.storeServerExport(name, b)
+		if !b.mutable {
+			switch {
+			case b.classSummary != nil:
+				f.classExports[name] = classRef{local: b.classSummary}
+			case b.instanceClass.local != nil || b.instanceClass.imported.file != "":
+				f.instanceExports[name] = b.instanceClass
+			case b.ref.file != "":
+				f.classExports[name] = classRef{imported: b.ref}
+			}
+		}
 		if !b.mutable && (node != nil || b.ref.file != "") {
 			cand := schemaExportCandidate{node: node, imported: b.ref}
 			f.exportSchemaCandidates[name] = cand
@@ -365,7 +387,7 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				b, _ := env.lookup(f.text(name))
 				f.storeExport(key, b)
 			} else if decl.Kind() == "class_declaration" && hasToken(stmt, "default") {
-				f.storeExport("default", binding{classID: f.classID(decl)})
+				f.storeExport("default", binding{classID: f.classID(decl), classSummary: f.getClassSummary(decl)})
 			} else {
 				for d := range children(decl) {
 					f.exportPattern(d.ChildByFieldName("name"), env, 0)
@@ -466,6 +488,8 @@ func (f *sourceFile) commonJSExport(n *sitter.Node, env *scope) {
 	if key == "" {
 		f.exportsDetached = true
 		clear(f.exports)
+		clear(f.classExports)
+		clear(f.instanceExports)
 		clear(f.exportSchemaCandidates)
 		clear(f.exportConstCandidates)
 		clear(f.serverExports)
@@ -507,6 +531,55 @@ func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []impor
 	var found *handlerBody
 	for _, file := range mod.stars {
 		b, ok := m.resolve(index, handlerRef{imported: importRef{file: file, name: r.name}}, stack)
+		if !ok || (found != nil && b != nil && found != b) {
+			return nil, false
+		}
+		if b != nil {
+			found = b
+		}
+	}
+	return found, true
+}
+
+func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, method string, stack []importRef) (*handlerBody, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 || method == "" {
+		return nil, false
+	}
+	mod := index[ref.file]
+	if mod == nil || len(stack) >= 5 {
+		return nil, false
+	}
+	for _, seen := range stack {
+		if seen == ref {
+			return nil, false
+		}
+	}
+	stack = append(stack, ref)
+	if cls, ok := mod.classExports[ref.name]; ok {
+		if cls.local != nil {
+			return cls.local.methods[method], true
+		}
+		if cls.imported.file != "" {
+			return m.resolveClassMethod(index, cls.imported, method, stack)
+		}
+		return nil, true
+	}
+	if inst, ok := mod.instanceExports[ref.name]; ok {
+		if inst.local != nil {
+			return inst.local.methods[method], true
+		}
+		if inst.imported.file != "" {
+			return m.resolveClassMethod(index, inst.imported, method, stack)
+		}
+		return nil, true
+	}
+	if ref.name == "default" || ref.name == "" {
+		return nil, true
+	}
+	var found *handlerBody
+	for _, file := range mod.stars {
+		b, ok := m.resolveClassMethod(index, importRef{file: file, name: ref.name}, method, stack)
 		if !ok || (found != nil && b != nil && found != b) {
 			return nil, false
 		}

@@ -1,26 +1,63 @@
 import axios from "axios";
 import got from "got";
+import ky from "ky";
+import nodeFetch from "node-fetch";
+import { ofetch, $fetch } from "ofetch";
+import superagent from "superagent";
 import { request as send } from "undici";
+import * as undici from "undici";
 import http from "node:http";
 import * as https from "https";
+import * as http2 from "node:http2";
 import * as dns from "node:dns/promises";
 import * as net from "node:net";
 import { isIP } from "node:net";
 import ip from "ip";
+import ipaddr from "ipaddr.js";
+import { chromium } from "playwright";
 
-function clients(value: string) {
+const apiClient = axios.create({ baseURL: "https://fixture.invalid" });
+const safeAxios = axios.create({ maxRedirects: 0 });
+
+async function clients(value: string) {
     // ruleid: ssrf-url
     fetch(value);
     // ruleid: ssrf-url
+    fetch(new Request(value));
+    // ruleid: ssrf-url
+    nodeFetch(value);
+    // ruleid: ssrf-url
     axios.get(value);
     // ruleid: ssrf-url
+    apiClient.get(value);
+    // ruleid: ssrf-url
+    apiClient(value);
+    // ruleid: ssrf-url
+    apiClient({ url: value });
+    // ruleid: ssrf-url
     got(value);
+    // ruleid: ssrf-url
+    ky(value);
+    // ruleid: ssrf-url
+    ky.get(value);
+    // ruleid: ssrf-url
+    superagent.get(value);
+    // ruleid: ssrf-url
+    ofetch(value);
+    // ruleid: ssrf-url
+    $fetch(value);
     // ruleid: ssrf-url
     send(value);
     // ruleid: ssrf-url
     http.get({ hostname: value, path: "/" });
     // ruleid: ssrf-url
     https.request(`https://${value}/items`);
+    // ruleid: ssrf-url
+    http2.connect(value);
+    const browser = await chromium.launch();
+    const page = await browser.newPage();
+    // ruleid: ssrf-url
+    await page.goto(value);
     // ruleid: ssrf-url
     axios({ method: "GET", url: value });
     // ruleid: ssrf-url
@@ -46,12 +83,93 @@ function guarded(value: string, other: string) {
     // ruleid: ssrf-url
     fetch(other);
 }
-async function guardedIP(value: string) {
+async function incompleteBareIP(value: string) {
     const parsed = new URL(value);
     const { address } = await dns.lookup(parsed.hostname);
     if (ip.isPrivate(address)) throw new Error();
-    // ok: ssrf-url
+    // ruleid: ssrf-url
     fetch(parsed);
+}
+async function schemeOnlyGuard(value: string) {
+    if (!value.startsWith("https://")) return;
+    // ruleid: ssrf-url
+    fetch(value);
+}
+async function suffixOnlyGuard(value: string) {
+    const parsed = new URL(value);
+    if (!parsed.hostname.endsWith("example.com")) return;
+    // ruleid: ssrf-url
+    fetch(parsed);
+}
+async function guardedIPAddrManualRedirect(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    fetch(parsed, { redirect: "manual" });
+}
+async function guardedIPAddrNewRequestManual(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    fetch(new Request(parsed, { redirect: "manual" }));
+}
+async function guardedIPAddrAliasedUndici(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    send(parsed);
+}
+async function guardedIPAddrSafeAxios(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    safeAxios.get(value);
+}
+async function guardedIPAddrSafeAxiosOverride(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    safeAxios.get(value, { maxRedirects: 3 });
+}
+async function guardedIPAddrDefaultRedirect(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    fetch(parsed);
+}
+async function guardedIPAddrUndiciDefault(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.parse(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    undici.request(parsed);
+}
+async function guardedIPAddrUndiciExplicitZero(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.parse(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    undici.request(parsed, { maxRedirections: 0 });
+}
+async function guardedIPAddrUndiciRedirects(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.parse(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    undici.request(parsed, { maxRedirections: 3 });
+}
+async function guardedIPAddrAxiosRequestDefault(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.parse(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    axios.request({ url: value });
 }
 async function incomplete(value: string) {
     const parsed = new URL(value);
@@ -122,12 +240,43 @@ blocked.addSubnet("172.16.0.0", 12);
 blocked.addSubnet("192.168.0.0", 16);
 blocked.addSubnet("169.254.0.0", 16);
 
+const blockedDual = new net.BlockList();
+blockedDual.addSubnet("127.0.0.0", 8);
+blockedDual.addSubnet("10.0.0.0", 8);
+blockedDual.addSubnet("172.16.0.0", 12);
+blockedDual.addSubnet("192.168.0.0", 16);
+blockedDual.addSubnet("169.254.0.0", 16);
+blockedDual.addAddress("::1", "ipv6");
+blockedDual.addSubnet("fc00::", 7, "ipv6");
+blockedDual.addSubnet("fe80::", 10, "ipv6");
+
 async function blockedIPv4(value: string) {
     const parsed = new URL(value);
     const { address } = await dns.lookup(parsed.hostname, { family: 4 });
     if (blocked.check(address)) throw new Error();
     // ok: ssrf-url
     return http.get({ hostname: address });
+}
+async function blockedDualStackManual(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address)) throw new Error();
+    // ok: ssrf-url
+    return fetch(parsed, { redirect: "error" });
+}
+async function blockedDualStackDefaultFollow(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address)) throw new Error();
+    // ruleid: ssrf-url
+    return fetch(parsed);
+}
+async function blockedIPv4MissingIPv6OnDualLookup(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (blocked.check(address)) throw new Error();
+    // ruleid: ssrf-url
+    return fetch(parsed, { redirect: "manual" });
 }
 async function emptyBlockList(value: string) {
     const empty = new net.BlockList();
