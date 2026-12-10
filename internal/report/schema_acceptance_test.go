@@ -33,6 +33,7 @@ func TestSARIFSchema(t *testing.T) {
 	}
 	validateV3FixtureSARIF(t, schema)
 	validateV6FixtureSARIF(t, schema)
+	validateV7FixtureSARIF(t, schema)
 	r, snapshot := reporterFixture()
 	// The astral character before the call distinguishes code points from UTF-16
 	// units. The accented identifier inside the call also exercises its exclusive end.
@@ -146,6 +147,37 @@ func validateV6FixtureSARIF(t *testing.T, schema string) {
 	fixtures, err := filepath.Glob("../../testdata/fixtures/v6_*")
 	if err != nil || len(fixtures) != 8 {
 		t.Fatalf("v6 fixtures: %v, %v", fixtures, err)
+	}
+	for _, fixture := range fixtures {
+		t.Run(filepath.Base(fixture), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "report.sarif")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "audit", fixture, "--sarif", file) //nolint:gosec // Fixed CLI and local fixture paths.
+			out, err := cmd.CombinedOutput()
+			var failure *exec.ExitError
+			if err != nil && (!errors.As(err, &failure) || failure.ExitCode() != 1) {
+				t.Fatalf("audit: %v\n%s", err, out)
+			}
+			validate := exec.CommandContext(ctx, "check-jsonschema", "--schemafile", schema, file) //nolint:gosec // Offline vendored schema and private artifact.
+			if out, err := validate.CombinedOutput(); err != nil {
+				t.Fatalf("SARIF: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// Validate CLI-generated SARIF for all v7 synthetic fixtures against the vendored offline schema.
+func validateV7FixtureSARIF(t *testing.T, schema string) {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "telltale")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../../cmd/telltale") //nolint:gosec // Private test executable.
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	fixtures, err := filepath.Glob("../../testdata/fixtures/v7_*")
+	if err != nil || len(fixtures) != 8 {
+		t.Fatalf("v7 fixtures: %v, %v", fixtures, err)
 	}
 	for _, fixture := range fixtures {
 		t.Run(filepath.Base(fixture), func(t *testing.T) {

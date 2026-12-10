@@ -313,25 +313,25 @@ flowchart TD
 - **Depends on:** Slices 1, 2, 3, 4, 5
 - **Parallelizable with:** None (integration gate)
 - **Target files:**
-  - `[CREATE]` Synthetic positive & negative fixtures under `testdata/fixtures/`:
-    - `v7_cmd_arg_vuln/` & `v7_cmd_arg_benign/` (Python + TS/JS: CVE-2025-68144 `git` flag injection, `tar`/`ssh`/`curl`/`find`/Playwright args vs `--` / `startswith("-")` / fixed-prefix `--author=` controls)
-    - `v7_weak_path_vuln/` & `v7_weak_path_benign/` (Python + TS/JS: CVE-2025-53109 Node lexical `path.resolve` without `realpath`, CVE-2025-53110 prefix collision without sep, `naive_dotdot_strip`, overlap deduplication vs `fs.realpath` + `Path.resolve` controls)
-    - `v7_ssrf_v7_vuln/` & `v7_ssrf_v7_benign/` (Python + TS/JS: cross-file `ApiClient`/`HttpClient` class fetchers, `axios.create()`, `page.goto`, `urllib3`, `SSRF-REDIRECT-BYPASS` on IP-guarded default-follow clients vs `allow_redirects=False`/`redirect: "manual"`/`httpx` default/literal host allowlist controls)
-    - `v7_transport_oauth_vuln/` & `v7_transport_oauth_benign/` (Python + TS/JS: cross-file Express/FastAPI app+listen, env-default `0.0.0.0`, CVE-2025-49596 unauthenticated loopback + reflected CORS + credentials, CVE-2026-33032 unauthenticated mounted HTTP/SSE route, OAuth open redirect / insecure `http://` metadata / `"plain"` PKCE / token passthrough vs authenticated, strict-CORS, HTTPS/S256 OAuth controls)
-  - `[MODIFY]` `cmd/telltale/e2e_test.go` (`TestStaticE2E/v7` verifying all positive/negative fixture pairs, byte-identical determinism across checkout roots, overlap deduplication, and `telltale-sweep` ranking)
-  - `[MODIFY]` `internal/report/schema_acceptance_test.go` (`TestSARIFSchema` offline validation across all v7 fixture directories)
-  - `[MODIFY]` `testdata/corpus/expectations.json` & `testdata/corpus/MANIFEST.md` (source-review every new finding emitted across all 14 vendored corpus repos; confirm zero `proven` false positives)
-  - `[MODIFY]` `testdata/fixtures/README.md` (document v7 static & dynamic fixtures)
-  - `[MODIFY]` `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/*.md`, `AGENTS.md` (flip v7 status from planned to verified and record exact v7 release-gate evidence in `docs/architecture/test-matrix.md`)
+  - [x] `[CREATE]` Synthetic positive & negative fixtures under `testdata/fixtures/`:
+    - [x] `v7_cmd_arg_vuln/` & `v7_cmd_arg_benign/` (Python + TS/JS: CVE-2025-68144 `git` flag injection, `tar`/`ssh`/`curl`/`find`/Playwright args vs `--` / `startswith("-")` / fixed-prefix `--author=` controls)
+    - [x] `v7_weak_path_vuln/` & `v7_weak_path_benign/` (Python + TS/JS: CVE-2025-53109 Node lexical `path.resolve` without `realpath`, CVE-2025-53110 prefix collision without sep, `naive_dotdot_strip`, overlap deduplication vs `fs.realpath` + `Path.resolve` controls)
+    - [x] `v7_ssrf_v7_vuln/` & `v7_ssrf_v7_benign/` (Python + TS/JS: cross-file `ApiClient`/`HttpClient` class fetchers, `axios.create()`, `page.goto`, `urllib3`, `SSRF-REDIRECT-BYPASS` on IP-guarded default-follow clients vs `allow_redirects=False`/`redirect: "manual"`/`httpx` default/literal host allowlist controls)
+    - [x] `v7_transport_oauth_vuln/` & `v7_transport_oauth_benign/` (Python + TS/JS: cross-file Express/FastAPI app+listen, env-default `0.0.0.0`, CVE-2025-49596 unauthenticated loopback + reflected CORS + credentials, CVE-2026-33032 unauthenticated mounted HTTP/SSE route, OAuth open redirect / insecure `http://` metadata / `"plain"` PKCE / token passthrough vs authenticated, strict-CORS, HTTPS/S256 OAuth controls)
+  - [x] `[MODIFY]` `cmd/telltale/static_e2e_test.go` + `[CREATE]` `cmd/telltale/v7_static_e2e_test.go` (`TestStaticE2E/v7` verifying all positive/negative fixture pairs, byte-identical determinism across checkout roots, overlap deduplication, and `telltale-sweep` ranking)
+  - [x] `[MODIFY]` `internal/report/schema_acceptance_test.go` (`TestSARIFSchema` offline validation across all v7 fixture directories)
+  - [x] `[MODIFY]` `testdata/corpus/expectations.json` & `testdata/corpus/MANIFEST.md` (source-review every new finding emitted across all 14 vendored corpus repos; confirm zero `proven` false positives)
+  - [x] `[MODIFY]` `testdata/fixtures/README.md` (document v7 static & dynamic fixtures)
+  - [x] `[MODIFY]` `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/*.md`, `AGENTS.md` (flip v7 status from planned to verified and record exact v7 release-gate evidence in `docs/architecture/test-matrix.md`)
 
 #### Release Gate Verification Commands
-1. `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-2. `./bin/telltale --version && ./bin/telltale-sweep --version`
-3. `go test -race -count=1 ./...`
-4. `golangci-lint fmt ./... && golangci-lint run ./...`
-5. `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-6. `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration`
-7. `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-8. `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-9. `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-10. `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...` (confirm zero leaked `telltale.run` containers)
+- [x] 1. `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] 2. `./bin/telltale --version && ./bin/telltale-sweep --version`
+- [x] 3. `go test -race -count=1 ./...`
+- [x] 4. `golangci-lint fmt ./... && golangci-lint run ./...`
+- [x] 5. `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+- [x] 6. `bash scripts/check-acceptance.sh ./internal/opengrep TestOpengrepIntegration`
+- [x] 7. `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+- [x] 8. `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+- [x] 9. `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+- [x] 10. `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...` (confirm zero leaked `telltale.run` containers)

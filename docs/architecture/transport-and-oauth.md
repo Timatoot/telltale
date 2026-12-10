@@ -1,6 +1,6 @@
 # HTTP/SSE Transport, Auth/CORS & Static OAuth Security — Architecture & Contracts
 
-> **Implementation status:** Stage 1 single-file HTTP/SSE extraction and the base three `TRANSPORT-*` rules (`TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-DNS-REBINDING`, `TRANSPORT-WILDCARD-CORS`) are implemented and verified. The cross-file transport graph, env-fallback host resolution, expanded auth/CORS matrix, and static OAuth security checks below are **planned for v7** ([PLAN_V7.md](../PLAN_V7.md#slice-5-cross-file-httpsse-transport-linking-expanded-authcors--static-oauth-security)).
+> **Implementation status:** Stage 1 single-file HTTP/SSE extraction, the base three `TRANSPORT-*` rules (`TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-DNS-REBINDING`, `TRANSPORT-WILDCARD-CORS`), and all **v7** extensions below—cross-file transport graph linking, env-fallback host resolution, expanded auth/CORS+credentials matrix, and static OAuth security checks—are implemented and verified ([PLAN_V7.md](../PLAN_V7.md#slice-5-cross-file-httpsse-transport-linking-expanded-authcors--static-oauth-security), [v7 release-gate evidence](test-matrix.md#v7-release-gate)).
 >
 > All checks in this document are **strictly static and offline** (`dynamic_status: not_applicable` under `--verify`). Live HTTP/SSE verification and live OAuth / Token Passthrough probing remain out of scope per [SPEC §6](../SPEC.md#6-explicit-non-goals).
 

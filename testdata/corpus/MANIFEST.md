@@ -132,3 +132,14 @@ Source review of the 3 newly surfaced `arxiv-mcp-server` findings:
 - **`FS-PATH-TRAVERSAL` (`false_positive`, `suspected`, `get_paper_outline` and `search_paper_text`):** Both handlers call `_load_paper(paper_id)` at [`paper_outline.py:987-1015`](arxiv-mcp-server/src/arxiv_mcp_server/tools/paper_outline.py#L987-L1015), which passes `paper_id` through `resolve_stored_stem` ([`list_papers.py:125-166`](arxiv-mcp-server/src/arxiv_mcp_server/tools/list_papers.py#L125-L166)). That helper validates `_ARXIV_ID_RE` (forbidding `..` and leading `/`) and returns only stems matched against existing `.md` files in `STORAGE_PATH` before reading at line 1009.
 
 All 12 other vendored repositories preserve identical inventories, coverage counts, and zero findings. Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)
+
+## v7 / Slice 6 re-baseline
+
+The offline audit of the same 14 pins with Opengrep 2.0.0 preserves all v6 inventories and coverage counts (180 files, 78 tools, two resources, 14 transports, 31 `unresolved_registrations`, 8 complete-coverage repositories, zero parse errors, and zero skipped files) and preserves every existing v1–v6 finding fingerprint unchanged. Expanding the rule net to all 26 finding IDs surfaces **2 new `suspected` medium `TRANSPORT-MISSING-AUTH` true positives** and **zero new false positives** (zero `proven` false positives across the entire corpus).
+
+Source review of the 2 newly surfaced findings:
+
+- **`arxiv-mcp-server` — `TRANSPORT-MISSING-AUTH` (`true_positive`, `medium`, `suspected`):** [`src/arxiv_mcp_server/server.py:242-273`](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L242-L273) mounts `StreamableHTTPSessionManager` at `/mcp` on a Starlette application served by `uvicorn.Config(starlette_app, host=settings.HOST, ...)` (default `127.0.0.1` in [`config.py:129`](arxiv-mcp-server/src/arxiv_mcp_server/config.py#L129)) with no authentication middleware or dependency.
+- **`google-calendar-mcp` — `TRANSPORT-MISSING-AUTH` (`true_positive`, `medium`, `suspected`):** [`src/transports/http.ts:182-629`](google-calendar-mcp/src/transports/http.ts#L182-L629) creates a localhost HTTP server (`this.config.host || '127.0.0.1'`) exposing `StreamableHTTPServerTransport` and `/api/accounts`. It validates browser `Origin` headers via `isLocalhostOrigin` (avoiding `TRANSPORT-DNS-REBINDING` and `TRANSPORT-WILDCARD-CORS`) and uses RFC 8252 loopback OAuth callbacks with `S256` PKCE (avoiding `TRANSPORT-OAUTH-*`), but enforces no authentication on incoming local MCP HTTP requests.
+
+All 12 other vendored repositories preserve identical inventories, coverage counts, and findings (including `airtable-mcp-server`'s existing `TRANSPORT-UNAUTH-EXPOSED` without duplicating `TRANSPORT-MISSING-AUTH`). Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)

@@ -104,6 +104,12 @@
         "fingerprint": "aa16397c90f52d1f52a02462ef2b74e67de88d328e9388cf81a56c5f5c2a58eb",
         "disposition": "false_positive",
         "rationale": "Pinned src/arxiv_mcp_server/server.py:200-228 builds TransportSecuritySettings with DNS rebinding protection enabled and explicit allowed hosts and origins. The Streamable HTTP session manager receives these settings via the helper at line 258."
+      },
+      {
+        "rule_id": "TRANSPORT-MISSING-AUTH",
+        "fingerprint": "7a063c64ef59aa01b11e720629b629cbeaaf074ca85426b306b4d0e3dfa01ab2",
+        "disposition": "true_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/server.py:242-273 mounts the Streamable HTTP session manager at /mcp on a Starlette app served by uvicorn with host=settings.HOST (default 127.0.0.1 in src/arxiv_mcp_server/config.py:129) and no authentication middleware or dependency."
       }
     ],
     "unresolved_descriptions": 41,
@@ -139,7 +145,14 @@
       "ts:src/tools/registry.ts:?1"
     ],
     "unresolved_registrations": 2,
-    "findings": [],
+    "findings": [
+      {
+        "rule_id": "TRANSPORT-MISSING-AUTH",
+        "fingerprint": "47fc2904ef29d1a2add009d2fc9e18bd215c685c88e0609321e8e514a3073883",
+        "disposition": "true_positive",
+        "rationale": "Pinned src/transports/http.ts:182-629 binds an HTTP server (default 127.0.0.1) serving StreamableHTTPServerTransport and /api/accounts with Origin checks for DNS rebinding but no authentication middleware or credential check on incoming MCP requests."
+      }
+    ],
     "unresolved_descriptions": 6,
     "resource_ids": [
       "res:ts:src/server.ts:calendar://accounts"
