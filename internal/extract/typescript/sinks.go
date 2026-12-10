@@ -123,6 +123,14 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 						break
 					}
 				}
+				if m.RuleID == "fs-weak-guard" && kind(cur) == "member_expression" {
+					if parent := cur.Parent(); kind(parent) == "call_expression" &&
+						parent.ChildByFieldName("function") != nil &&
+						parent.ChildByFieldName("function").Id() == cur.Id() {
+						enclosing = parent
+						break
+					}
+				}
 				if isFunction(cur) {
 					break
 				}
@@ -272,6 +280,9 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		m := hit.match
 		m.CallSpan = span
 		m.NormalizedCallee = f.calleeName(fn, env, 0)
+		if m.RuleID == "fs-weak-guard" {
+			m.NormalizedCallee = f.weakGuardCallee(fn, env, m.NormalizedCallee)
+		}
 		if m.RuleID == "cmd-arg-exec" {
 			m.BinaryHint = f.argBinaryHint(n, m.NormalizedCallee, env)
 		}
@@ -332,6 +343,16 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 		return opengrep.ArgBinaryHint(*literal)
 	}
 	return ""
+}
+
+func (f *sourceFile) weakGuardCallee(fn *sitter.Node, env *scope, callee string) string {
+	if kind(fn) == "member_expression" && f.reference(fn.ChildByFieldName("object"), env).qualified == "" {
+		switch prop := f.text(fn.ChildByFieldName("property")); prop {
+		case "startsWith", "includes", "replace", "replaceAll":
+			return "string." + prop
+		}
+	}
+	return callee
 }
 
 func (f *sourceFile) helperModule(n *sitter.Node, env *scope) string {
@@ -873,12 +894,12 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		return
 	}
 	type dedupKey struct {
-		rule, param string
-		span        model.Location
+		rule, reason, param string
+		span                model.Location
 	}
 	seen := make(map[dedupKey]bool, len(m.result.Matches)-startMatches)
 	for _, existing := range m.result.Matches[startMatches:] {
-		seen[dedupKey{existing.RuleID, existing.TaintedParameter, existing.Span}] = true
+		seen[dedupKey{existing.RuleID, existing.GuardReason, existing.TaintedParameter, existing.Span}] = true
 	}
 	for _, hit := range body.interfile {
 		if ctx.Err() != nil {
@@ -902,7 +923,7 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		if !ok {
 			continue
 		}
-		key := dedupKey{hit.match.RuleID, param, hit.match.Span}
+		key := dedupKey{hit.match.RuleID, hit.match.GuardReason, param, hit.match.Span}
 		if seen[key] {
 			continue
 		}

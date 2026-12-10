@@ -1,0 +1,435 @@
+rules:
+  - id: fs-weak-guard-lexical-only
+    languages: [python]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Lexical-only path confinement lacks symlink resolution (os.path.realpath or Path.resolve).
+    metadata:
+      category: fs_weak_guard
+      guard_reason: lexical_only_no_realpath
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RESOLVED = os.path.abspath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.normpath(...)
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = os.path.realpath($RESOLVED)
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = pathlib.Path($RESOLVED).resolve()
+                  ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: os.path.commonpath([$RESOLVED, $BOUND])
+                      - pattern: os.path.commonpath([$BOUND, $RESOLVED])
+                  - focus-metavariable: $RESOLVED
+              - patterns:
+                  - pattern: $RESOLVED.startswith($BOUND)
+                  - metavariable-pattern:
+                      metavariable: $BOUND
+                      pattern-either:
+                        - pattern: $ROOT + os.sep
+                        - pattern: $ROOT + "/"
+                        - pattern: $ROOT + "\\"
+                        - pattern: os.path.join($ROOT, "")
+                        - pattern: f"{$ROOT}/"
+                        - pattern: f"{$ROOT}{os.sep}"
+                        - patterns:
+                            - pattern: '"..."'
+                            - metavariable-regex:
+                                metavariable: $BOUND
+                                regex: ^["'].*[/\\]["']$
+                  - focus-metavariable: $RESOLVED
+      - patterns:
+          - pattern-either:
+              - pattern: os.path.commonpath([os.path.abspath($ARG), $BOUND])
+              - pattern: os.path.commonpath([$BOUND, os.path.abspath($ARG)])
+              - pattern: os.path.commonpath([os.path.normpath($ARG), $BOUND])
+              - pattern: os.path.commonpath([$BOUND, os.path.normpath($ARG)])
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: re.sub($PAT, $REPL, $VAL)
+              - pattern: re.sub($PAT, $REPL, $VAL, 0)
+              - pattern: re.sub($PAT, $REPL, $VAL, count=0)
+              - pattern: re.compile($PAT).sub($REPL, $VAL)
+          - metavariable-regex:
+              metavariable: $PAT
+              regex: >-
+                ^(?![rR]["'].*\\\\)[rR]?(["'])\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\{1,2}[w-])+-?\]\+?\1$
+          - metavariable-regex:
+              metavariable: $REPL
+              regex: >-
+                ^[rR]?(["'])(?:(?!\1)[^/\\.\r\n])*\1$
+        exact: true
+
+  - id: fs-weak-guard-prefix-collision
+    languages: [python]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Path prefix guard lacks a trailing directory separator and is vulnerable to sibling prefix collision.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: prefix_collision_no_sep
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RESOLVED = $EXPR.resolve()
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.realpath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.abspath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.normpath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = pathlib.Path(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = $BASE / $SUB
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  if <... $RESOLVED.is_relative_to(...) ...>:
+                      ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  if <... os.path.commonpath(...) ...>:
+                      ...
+          - pattern-either:
+              - patterns:
+                  - pattern: $TARGET.startswith($BOUND)
+                  - metavariable-pattern:
+                      metavariable: $TARGET
+                      pattern: str($RESOLVED)
+                  - focus-metavariable: $TARGET
+              - patterns:
+                  - pattern: $RESOLVED.startswith($BOUND)
+                  - focus-metavariable: $RESOLVED
+          - pattern-not: $ANY.startswith($X + os.sep)
+          - pattern-not: $ANY.startswith($X + "/")
+          - pattern-not: $ANY.startswith($X + "\\")
+          - pattern-not: $ANY.startswith(os.path.join($X, ""))
+          - pattern-not: $ANY.startswith(f"{$X}/")
+          - pattern-not: $ANY.startswith(f"{$X}{os.sep}")
+          - metavariable-regex:
+              metavariable: $BOUND
+              regex: ^(?!(?:["'].*[/\\]["']|.*\+\s*(?:os\.sep|["'][/\\]["'])|.*os\.path\.join\(.*,\s*["']["']\)|f["'].*(?:/|\{os\.sep\})["'])$)
+          - pattern-not-inside: |
+              $BOUND = $R + os.sep
+              ...
+          - pattern-not-inside: |
+              $BOUND = $R + "/"
+              ...
+          - pattern-not-inside: |
+              $BOUND = f"{$R}/"
+              ...
+          - pattern-not-inside: |
+              $BOUND = f"{$R}{os.sep}"
+              ...
+          - pattern-not-inside: |
+              $BOUND = os.path.join($R, "")
+              ...
+      - patterns:
+          - pattern: $TARGET.startswith($BOUND)
+          - metavariable-pattern:
+              metavariable: $TARGET
+              pattern-either:
+                - pattern: str($EXPR.resolve())
+                - pattern: os.path.realpath(...)
+                - pattern: os.path.abspath(...)
+                - pattern: os.path.normpath(...)
+          - pattern-not: $ANY.startswith($X + os.sep)
+          - pattern-not: $ANY.startswith($X + "/")
+          - pattern-not: $ANY.startswith($X + "\\")
+          - pattern-not: $ANY.startswith(os.path.join($X, ""))
+          - pattern-not: $ANY.startswith(f"{$X}/")
+          - pattern-not: $ANY.startswith(f"{$X}{os.sep}")
+          - metavariable-regex:
+              metavariable: $BOUND
+              regex: ^(?!(?:["'].*[/\\]["']|.*\+\s*(?:os\.sep|["'][/\\]["'])|.*os\.path\.join\(.*,\s*["']["']\)|f["'].*(?:/|\{os\.sep\})["'])$)
+          - focus-metavariable: $TARGET
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: re.sub($PAT, $REPL, $VAL)
+              - pattern: re.sub($PAT, $REPL, $VAL, 0)
+              - pattern: re.sub($PAT, $REPL, $VAL, count=0)
+              - pattern: re.compile($PAT).sub($REPL, $VAL)
+          - metavariable-regex:
+              metavariable: $PAT
+              regex: >-
+                ^(?![rR]["'].*\\\\)[rR]?(["'])\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\{1,2}[w-])+-?\]\+?\1$
+          - metavariable-regex:
+              metavariable: $REPL
+              regex: >-
+                ^[rR]?(["'])(?:(?!\1)[^/\\.\r\n])*\1$
+        exact: true
+
+  - id: fs-weak-guard-uncanonicalized-join
+    languages: [python]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Path joined with os.path.join is used or guarded without realpath/resolve canonicalization.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: uncanonicalized_join
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              $JOINED = os.path.join($ROOT, $ARG, ...)
+              ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = os.path.realpath(<... $JOINED ...>)
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = pathlib.Path(<... $JOINED ...>).resolve()
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = $JOINED.resolve()
+                  ...
+          - pattern-either:
+              - pattern: $JOINED.startswith(...)
+              - pattern: os.path.commonpath([$JOINED, ...])
+              - pattern: os.path.commonpath([..., $JOINED])
+              - pattern: open($JOINED, ...)
+              - pattern: io.open($JOINED, ...)
+              - pattern: os.open($JOINED, ...)
+              - pattern: os.remove($JOINED, ...)
+              - pattern: os.unlink($JOINED, ...)
+              - pattern: os.rmdir($JOINED, ...)
+              - pattern: shutil.rmtree($JOINED, ...)
+          - focus-metavariable: $JOINED
+      - patterns:
+          - pattern-inside: |
+              def $F(...):
+                  ...
+                  $JOINED = os.path.join($ROOT, $ARG, ...)
+                  ...
+                  if ".." in $JOINED:
+                      ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = os.path.realpath(<... $JOINED ...>)
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = pathlib.Path(<... $JOINED ...>).resolve()
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = $JOINED.resolve()
+                  ...
+          - pattern: os.path.join($ROOT, $ARG, ...)
+          - focus-metavariable: $ARG
+      - patterns:
+          - pattern-either:
+              - pattern: open(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: io.open(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.remove(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.unlink(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.rmtree(os.path.join($ROOT, $ARG, ...), ...)
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: re.sub($PAT, $REPL, $VAL)
+              - pattern: re.sub($PAT, $REPL, $VAL, 0)
+              - pattern: re.sub($PAT, $REPL, $VAL, count=0)
+              - pattern: re.compile($PAT).sub($REPL, $VAL)
+          - metavariable-regex:
+              metavariable: $PAT
+              regex: >-
+                ^(?![rR]["'].*\\\\)[rR]?(["'])\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\{1,2}[w-])+-?\]\+?\1$
+          - metavariable-regex:
+              metavariable: $REPL
+              regex: >-
+                ^[rR]?(["'])(?:(?!\1)[^/\\.\r\n])*\1$
+        exact: true
+
+  - id: fs-weak-guard-naive-dotdot
+    languages: [python]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Single-pass '..' stripping is bypassable without realpath/resolve confinement.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: naive_dotdot_strip
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-not-inside: |
+              while ".." in $LOOPVAR:
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $CLEAN = <... $VAL ...>
+                  ...
+                  $REAL = os.path.realpath(<... $CLEAN ...>)
+                  ...
+                  if <... os.path.commonpath(...) ...>:
+                      ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $CLEAN = <... $VAL ...>
+                  ...
+                  $REAL = (<... $CLEAN ...>).resolve()
+                  ...
+                  if <... $REAL.is_relative_to(...) ...>:
+                      ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = os.path.realpath(<... $VAL ...>)
+                  ...
+                  if <... os.path.commonpath(...) ...>:
+                      ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $REAL = (<... $VAL ...>).resolve()
+                  ...
+                  if <... $REAL.is_relative_to(...) ...>:
+                      ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: $VAL.replace("..", "")
+                      - pattern: $VAL.replace("../", "")
+                      - pattern: $VAL.replace("..\\", "")
+                  - focus-metavariable: $VAL
+              - patterns:
+                  - pattern-either:
+                      - pattern: re.sub($PAT, "", $VAL)
+                      - pattern: re.sub($PAT, "", $VAL, ...)
+                  - metavariable-regex:
+                      metavariable: $PAT
+                      regex: ^[rR]?(["'])(?:\\\.\\\.|\\\.\\\.[/\\]?|\\\.\\\.\[[^\]]*\]\??)\1$
+                  - focus-metavariable: $VAL
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true

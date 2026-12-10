@@ -212,6 +212,126 @@ func TestOpengrepIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("weak path guard reasons", func(t *testing.T) {
+		repo := t.TempDir()
+		const pySrc = `import os
+import re
+from pathlib import Path
+
+ROOT = "/workspace"
+ROOT_PATH = Path("/workspace").resolve()
+
+def lexical_only(name):
+    resolved = os.path.abspath(os.path.join(ROOT, name))
+    if os.path.commonpath([resolved, ROOT]) != ROOT:
+        raise ValueError("denied")
+    return resolved
+
+def prefix_no_sep(name):
+    target = (ROOT_PATH / name).resolve()
+    if str(target).startswith(str(ROOT_PATH)):
+        return target.read_text()
+    raise ValueError("denied")
+
+def uncanon_join(name):
+    joined = os.path.join(ROOT, name)
+    if not joined.startswith(ROOT + os.sep):
+        raise ValueError("denied")
+    return joined
+
+def naive_strip(name):
+    return name.replace("..", "")
+
+def safe_resolve(name):
+    target = (ROOT_PATH / name).resolve()
+    if not target.is_relative_to(ROOT_PATH):
+        raise ValueError("denied")
+    return target.read_text()
+`
+		const tsSrc = `import * as fs from "node:fs";
+import * as path from "node:path";
+
+const ROOT = "/workspace";
+
+export function lexicalOnly(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) {
+        throw new Error("denied");
+    }
+    return fs.readFileSync(resolved, "utf8");
+}
+
+export function prefixNoSep(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    if (!resolved.startsWith(ROOT)) {
+        throw new Error("denied");
+    }
+    return fs.readFileSync(resolved, "utf8");
+}
+
+export function uncanonJoin(name: string) {
+    const joined = path.join(ROOT, name);
+    if (!joined.startsWith(ROOT + path.sep)) {
+        throw new Error("denied");
+    }
+    return joined;
+}
+
+export function naiveStrip(name: string) {
+    return name.replace(/\.\./g, "");
+}
+
+export function safeRealpath(name: string) {
+    const realRoot = fs.realpathSync(ROOT);
+    const real = fs.realpathSync(path.resolve(ROOT, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        throw new Error("denied");
+    }
+    return fs.readFileSync(real, "utf8");
+}
+`
+		for name, src := range map[string]string{"weak.py": pySrc, "weak.ts": tsSrc} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("weak path guard scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		got := map[string][]string{}
+		for _, m := range res.Matches {
+			if m.RuleID != "fs-weak-guard" {
+				continue
+			}
+			if m.TaintedParameter != "name" || len(m.TaintTrace) == 0 {
+				t.Fatalf("missing taint binding/trace on fs-weak-guard: %+v", m)
+			}
+			got[m.Span.Path] = append(got[m.Span.Path], m.GuardReason)
+		}
+		wantReasons := []string{"lexical_only_no_realpath", "prefix_collision_no_sep", "uncanonicalized_join", "naive_dotdot_strip"}
+		for _, file := range []string{"weak.py", "weak.ts"} {
+			if !slices.Equal(got[file], wantReasons) {
+				t.Fatalf("%s weak guard reasons = %v, want %v", file, got[file], wantReasons)
+			}
+		}
+		// Ensure safeRealpath / safe_resolve produced zero fs-read or fs-weak-guard matches.
+		for _, m := range res.Matches {
+			if m.RuleID == "fs-read" && ((m.Span.Path == "weak.py" && m.Span.StartLine >= 29) || (m.Span.Path == "weak.ts" && m.Span.StartLine >= 34)) {
+				t.Fatalf("unexpected fs-read match on symlink-safe control: %+v", m)
+			}
+		}
+	})
+
 	t.Run("interfile", func(t *testing.T) {
 		a := analyzer(t)
 		repo := t.TempDir()

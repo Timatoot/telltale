@@ -276,6 +276,13 @@ func TestUnattributedLeadsPartialRepos(t *testing.T) {
 			Span:             model.Location{Path: path, StartLine: 3, StartColumn: startCol, EndLine: 3, EndColumn: endCol},
 			TaintedParameter: "arg",
 		})
+		// Medium-severity fs-weak-guard must be excluded from high-confidence unattributed_leads.
+		matches = append(matches, opengrep.SinkMatch{
+			RuleID:           "fs-weak-guard",
+			GuardReason:      "lexical_only_no_realpath",
+			Span:             model.Location{Path: path, StartLine: 3, StartColumn: startCol, EndLine: 3, EndColumn: endCol},
+			TaintedParameter: "arg",
+		})
 		// Structural non-taint rules must be excluded.
 		for _, rule := range structuralRules {
 			matches = append(matches, opengrep.SinkMatch{
@@ -624,5 +631,97 @@ func TestScanSnapshotReuse(t *testing.T) {
 	// Snapshot must remain open and readable after ScanSnapshot returns.
 	if _, err := os.Stat(snap.Dir()); err != nil {
 		t.Fatalf("snapshot dir closed prematurely: %v", err)
+	}
+}
+
+func TestWeakPathGuardCalleeEnrichmentAndDedup(t *testing.T) {
+	const tsSrc = `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { z } from "zod";
+const ROOT = "/workspace";
+const server = new McpServer({ name: "demo", version: "1.0" });
+server.registerTool("lexical", { description: "Read file.", inputSchema: { name: z.string() } }, ({ name }) => {
+  const resolved = path.resolve(ROOT, name);
+  if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error("denied");
+  return { content: [{ type: "text", text: fs.readFileSync(resolved, "utf8") }] };
+});
+server.registerTool("prefix", { description: "Read file.", inputSchema: { name: z.string() } }, ({ name }) => {
+  const resolved = path.resolve(ROOT, name);
+  if (!resolved.startsWith(ROOT)) throw new Error("denied");
+  return { content: [{ type: "text", text: fs.readFileSync(resolved, "utf8") }] };
+});
+`
+	const pySrc = `from pathlib import Path
+from mcp.server.fastmcp import FastMCP
+ROOT = Path("/workspace").resolve()
+app = FastMCP("demo")
+@app.tool()
+def check(name: str):
+    """Check path."""
+    target = (ROOT / name).resolve()
+    if str(target).startswith(str(ROOT)):
+        return target.read_text()
+    raise ValueError("denied")
+`
+	spanFor := func(src, path string, line int, needle string) model.Location {
+		t.Helper()
+		lines := strings.Split(src, "\n")
+		col := strings.Index(lines[line-1], needle)
+		if col < 0 {
+			t.Fatalf("needle %q not found on %s:%d (%q)", needle, path, line, lines[line-1])
+		}
+		return model.Location{Path: path, StartLine: line, StartColumn: col + 1, EndLine: line, EndColumn: col + 1 + len(needle)}
+	}
+	tsLexicalStart := strings.Index(strings.Split(tsSrc, "\n")[8], "!resolved.startsWith") + 1
+	tsLexicalSpan := model.Location{Path: "server.ts", StartLine: 9, StartColumn: tsLexicalStart + 1, EndLine: 9, EndColumn: tsLexicalStart + 1 + len("resolved")}
+	tsPrefixSpan := spanFor(tsSrc, "server.ts", 14, "resolved")
+	tsReadSpan := spanFor(tsSrc, "server.ts", 15, "resolved")
+	pyPrefixSpan := spanFor(pySrc, "server.py", 9, "str(target)")
+	pyReadSpan := spanFor(pySrc, "server.py", 10, "target")
+
+	analyzer := &stubAnalyzer{analyze: func(*ingest.Snapshot) opengrep.Result {
+		return opengrep.Result{Matches: []opengrep.SinkMatch{
+			{RuleID: "fs-weak-guard", GuardReason: "lexical_only_no_realpath", Span: tsLexicalSpan, TaintedParameter: "{ name }",
+				TaintTrace: []model.Location{spanFor(tsSrc, "server.ts", 7, "{ name }"), spanFor(tsSrc, "server.ts", 8, "name")}},
+			{RuleID: "fs-weak-guard", GuardReason: "prefix_collision_no_sep", Span: tsPrefixSpan, TaintedParameter: "{ name }",
+				TaintTrace: []model.Location{spanFor(tsSrc, "server.ts", 12, "{ name }"), spanFor(tsSrc, "server.ts", 13, "name")}},
+			{RuleID: "fs-read", Span: tsReadSpan, TaintedParameter: "{ name }",
+				TaintTrace: []model.Location{spanFor(tsSrc, "server.ts", 12, "{ name }"), spanFor(tsSrc, "server.ts", 13, "name")}},
+			{RuleID: "fs-weak-guard", GuardReason: "prefix_collision_no_sep", Span: pyPrefixSpan, TaintedParameter: "name",
+				TaintTrace: []model.Location{spanFor(pySrc, "server.py", 6, "name")}},
+			{RuleID: "fs-read", Span: pyReadSpan, TaintedParameter: "name",
+				TaintTrace: []model.Location{spanFor(pySrc, "server.py", 6, "name")}},
+		}}
+	}}
+	p, err := Preflight(t.Context(), analyzer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := scanStaticFixture(t, p, map[string]string{"server.ts": tsSrc, "server.py": pySrc})
+	if !r.Summary.CoverageComplete || len(r.Coverage.ParseErrors) != 0 {
+		t.Fatalf("unexpected parse errors or incomplete coverage: %+v", r.Coverage)
+	}
+	if len(r.Findings) != 3 {
+		t.Fatalf("expected 3 findings (1 standalone weak guard + 2 deduped traversals), got %+v", r.Findings)
+	}
+	bySurface := make(map[string]model.Finding, len(r.Findings))
+	for _, f := range r.Findings {
+		bySurface[f.SurfaceID] = f
+	}
+	lex := bySurface["ts:server.ts:lexical"]
+	if lex.ID != "FS-WEAK-PATH-GUARD" || lex.Severity != model.Medium ||
+		!slices.Contains(lex.Evidence, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=lexical_only_no_realpath", RedactedExcerpt: "string.startsWith"}) {
+		t.Errorf("unexpected lexical finding: %+v", lex)
+	}
+	tsPref := bySurface["ts:server.ts:prefix"]
+	if tsPref.ID != "FS-PATH-TRAVERSAL" ||
+		!slices.Contains(tsPref.Evidence, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=prefix_collision_no_sep", RedactedExcerpt: "string.startsWith"}) {
+		t.Errorf("unexpected ts prefix finding: %+v", tsPref)
+	}
+	pyPref := bySurface["py:server.py:check"]
+	if pyPref.ID != "FS-PATH-TRAVERSAL" ||
+		!slices.Contains(pyPref.Evidence, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=prefix_collision_no_sep", RedactedExcerpt: "str.startswith"}) {
+		t.Errorf("unexpected py prefix finding: %+v", pyPref)
 	}
 }

@@ -313,12 +313,12 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		return
 	}
 	type dedupKey struct {
-		rule, param string
-		span        model.Location
+		rule, reason, param string
+		span                model.Location
 	}
 	seen := make(map[dedupKey]bool, len(result.Matches)-startMatches)
 	for _, m := range result.Matches[startMatches:] {
-		seen[dedupKey{m.RuleID, m.TaintedParameter, m.Span}] = true
+		seen[dedupKey{m.RuleID, m.GuardReason, m.TaintedParameter, m.Span}] = true
 	}
 	for _, cand := range cands {
 		if ctx.Err() != nil {
@@ -380,7 +380,7 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		if !params[param] {
 			continue
 		}
-		key := dedupKey{cand.match.RuleID, param, cand.match.Span}
+		key := dedupKey{cand.match.RuleID, cand.match.GuardReason, param, cand.match.Span}
 		if seen[key] {
 			continue
 		}

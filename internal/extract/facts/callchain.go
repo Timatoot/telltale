@@ -75,8 +75,8 @@ type chainStep struct {
 }
 
 type matchKey struct {
-	rule, param string
-	span        model.Location
+	rule, reason, param string
+	span                model.Location
 }
 
 type traversal struct {
@@ -218,7 +218,7 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 		}
 		m.TaintedParameter = param
 	}
-	key := matchKey{m.RuleID, m.TaintedParameter, m.Span}
+	key := matchKey{m.RuleID, m.GuardReason, m.TaintedParameter, m.Span}
 	if t.seen[key] {
 		return
 	}

@@ -172,21 +172,22 @@ flowchart TD
 
 - **Depends on:** v6 committed baseline
 - **Parallelizable with:** Slice 1, Slice 4, Slice 5
-- **Target files (11 Modify, 5 Create):**
-  - `[CREATE]` `internal/opengrep/rules/python/fs_weak_guard.yaml`
-  - `[CREATE]` `internal/opengrep/rules/python/fs_weak_guard.py`
-  - `[CREATE]` `internal/opengrep/rules/typescript/fs_weak_guard.yaml`
-  - `[CREATE]` `internal/opengrep/rules/typescript/fs_weak_guard.ts`
-  - `[CREATE]` `internal/opengrep/rules/typescript/fs_weak_guard.js`
-  - `[MODIFY]` `internal/opengrep/rules/typescript/fs_read.yaml` (add `fs.realpath`/`fs.realpathSync`/`fs.promises.realpath` confinement sanitizers alongside existing lexical sanitizers)
-  - `[MODIFY]` `internal/opengrep/rules/typescript/fs_write_taint.yaml` (same `fs.realpath*` sanitizer parity)
-  - `[MODIFY]` `internal/opengrep/rules/typescript/fs_delete_taint.yaml` (same `fs.realpath*` sanitizer parity)
-  - `[MODIFY]` `internal/opengrep/parser.go` (add `"fs-weak-guard": true` to `knownRuleIDs`, decode closed-enum `GuardReason` from Opengrep `extra.metadata.guard_reason`)
-  - `[MODIFY]` `internal/rules/fs.go` (define `weakPathGuard = "FS-WEAK-PATH-GUARD"`, `weakGuardRule` with `FamilyFilesystemEscape`, `Medium`, CWE-22 + CWE-59)
-  - `[MODIFY]` `internal/rules/engine.go` (overlap deduplication: attach `weak_guard=<reason>` evidence to existing `FS-PATH-TRAVERSAL*` finding on the same `(surface, param)` instead of emitting duplicate `FS-WEAK-PATH-GUARD`; emit `FS-WEAK-PATH-GUARD` with `DynamicStatus = NotApplicable` under `--verify` when no `FS-PATH-TRAVERSAL*` fired; apply `isScalarNonStringType`)
-  - `[MODIFY]` `internal/audit/leads.go` (exclude medium-severity `fs-weak-guard` from high-confidence `unattributed_leads` so partial-repo leads stay strictly high-severity taint sinks)
-  - `[MODIFY]` `internal/extract/python/sinks.go`, `internal/extract/typescript/sinks.go` (callee enrichment for `fs-weak-guard`)
-  - `[MODIFY]` `internal/rules/v3_rules_test.go`, `internal/opengrep/rules_integration_test.go`
+- **Implementation checklist:**
+  - [x] `[CREATE]` `internal/opengrep/rules/python/fs_weak_guard.yaml`
+  - [x] `[CREATE]` `internal/opengrep/rules/python/fs_weak_guard.py`
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/fs_weak_guard.yaml`
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/fs_weak_guard.ts`
+  - [x] `[CREATE]` `internal/opengrep/rules/typescript/fs_weak_guard.js`
+  - [x] `[MODIFY]` `internal/opengrep/rules/typescript/fs_read.yaml` (add `fs.realpath`/`fs.realpathSync`/`fs.promises.realpath` confinement sanitizers alongside existing lexical sanitizers)
+  - [x] `[MODIFY]` `internal/opengrep/rules/typescript/fs_write_taint.yaml` (same `fs.realpath*` sanitizer parity)
+  - [x] `[MODIFY]` `internal/opengrep/rules/typescript/fs_delete_taint.yaml` (same `fs.realpath*` sanitizer parity)
+  - [x] `[MODIFY]` `internal/opengrep/parser.go` (add `"fs-weak-guard": true` to `knownRuleIDs`, decode closed-enum `GuardReason` from Opengrep `extra.metadata.guard_reason`)
+  - [x] `[MODIFY]` `internal/rules/fs.go` (define `weakPathGuard = "FS-WEAK-PATH-GUARD"`, `weakGuardRule` with `FamilyFilesystemEscape`, `Medium`, CWE-22 + CWE-59)
+  - [x] `[MODIFY]` `internal/rules/engine.go` (overlap deduplication: attach `weak_guard=<reason>` evidence to existing `FS-PATH-TRAVERSAL*` finding on the same `(surface, param)` instead of emitting duplicate `FS-WEAK-PATH-GUARD`; emit `FS-WEAK-PATH-GUARD` with `DynamicStatus = NotApplicable` under `--verify` when no `FS-PATH-TRAVERSAL*` fired; apply `isScalarNonStringType`)
+  - [x] `[MODIFY]` `internal/audit/leads.go` (exclude medium-severity `fs-weak-guard` from high-confidence `unattributed_leads` so partial-repo leads stay strictly high-severity taint sinks)
+  - [x] `[MODIFY]` `internal/extract/python/sinks.go`, `internal/extract/typescript/sinks.go` (callee enrichment for `fs-weak-guard`)
+  - [x] `[MODIFY]` `internal/rules/v3_rules_test.go`, `internal/opengrep/rules_integration_test.go`
+  - [x] Upgrade existing v1–v6 TS/JS benign fixtures (`ts_fs_benign`, `v3_fs_mut_benign`, `v3_resources_benign`, `v6_ts_schemas_benign`) to `fs.realpathSync` confinement so they remain 0-finding symlink-safe controls.
 
 #### Implementation Details
 1. **Closed-enum `GuardReason` classifications (`fs-weak-guard`):**
@@ -210,8 +211,8 @@ flowchart TD
      - Otherwise (e.g., lexical-only TS/JS `path.resolve` + `path.sep` which `FS-PATH-TRAVERSAL*` still sanitizes, or a standalone broken path-guard helper where the sink is behind an unmodeled wrapper), emit `FS-WEAK-PATH-GUARD` (`medium`, CWE-22/CWE-59, static-only).
 
 #### Verification
-- `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
-- `go test -race -count=1 ./internal/opengrep/... ./internal/rules/...`
+- [x] `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
+- [x] `go test -race -count=1 ./internal/opengrep/... ./internal/rules/...`
 
 ---
 

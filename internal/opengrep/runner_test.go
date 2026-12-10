@@ -288,8 +288,8 @@ func TestCheckIDNormalization(t *testing.T) {
 	for _, prefix := range []string{"", "rules.", "rules.python.", "rules.typescript."} {
 		for id, tainted := range map[string]bool{
 			"fs-write": false, "fs-delete": false, "fs-overwrite": false, "exec": false, "network": false,
-			"fs-read": true, "cmd-exec": true, "cmd-eval": true, "fs-write-taint": true,
-			"fs-delete-taint": true, "ssrf-url": true, "sql-query": true,
+			"fs-read": true, "cmd-exec": true, "cmd-arg-exec": true, "cmd-eval": true, "fs-write-taint": true,
+			"fs-delete-taint": true, "fs-weak-guard": true, "ssrf-url": true, "sql-query": true,
 		} {
 			checkID := prefix + id
 			t.Run(checkID, func(t *testing.T) {
@@ -372,6 +372,38 @@ func TestParseTaintSource(t *testing.T) {
 			res.Matches[1].TaintedParameter != "a_param" || res.Matches[1].TaintTrace[0].StartLine != 3 ||
 			res.Matches[2].TaintedParameter != "z_param" {
 			t.Fatalf("unexpected sort order: %+v", res.Matches)
+		}
+	})
+
+	t.Run("weak guard reason validation and normalization", func(t *testing.T) {
+		for _, tc := range []struct {
+			checkID string
+			reason  string
+			wantErr bool
+		}{
+			{"rules.typescript.fs-weak-guard-lexical-only", "lexical_only_no_realpath", false},
+			{"rules.python.fs-weak-guard-prefix-collision", "prefix_collision_no_sep", false},
+			{"rules.python.fs-weak-guard-uncanonicalized-join", "uncanonicalized_join", false},
+			{"rules.typescript.fs-weak-guard-naive-dotdot", "naive_dotdot_strip", false},
+			{"rules.typescript.fs-weak-guard-lexical-only", "", true},
+			{"rules.typescript.fs-weak-guard-lexical-only", "unknown_reason", true},
+			{"rules.typescript.fs-read", "lexical_only_no_realpath", true},
+		} {
+			scan := fmt.Sprintf(`{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2},"extra":{"metadata":{"guard_reason":%q}}}],"paths":{"scanned":["source"]},"errors":[]}`, tc.checkID, tc.reason)
+			out, err := decodeScan([]byte(scan))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := out.result([]string{"source"}, func(path string) (string, bool) { return path, path == "source" })
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("%s (%q): expected error, got %+v", tc.checkID, tc.reason, res.Matches)
+				}
+				continue
+			}
+			if err != nil || len(res.Matches) != 1 || res.Matches[0].RuleID != "fs-weak-guard" || res.Matches[0].GuardReason != tc.reason {
+				t.Fatalf("%s (%q): got %+v, err %v", tc.checkID, tc.reason, res.Matches, err)
+			}
 		}
 	})
 }

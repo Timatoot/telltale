@@ -549,3 +549,1098 @@ rules:
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
+        # Symlink-safe fs.realpath / fs.realpathSync / fs.promises.realpath confinement (namespace fs).
+        - all:
+            - any:
+                - inside: |
+                    import * as $FS from "$FS_MOD";
+                    ...
+                - inside: |
+                    import $FS from "$FS_MOD";
+                    ...
+                - inside: |
+                    const $FS = require("$FS_MOD");
+                    ...
+                - inside: |
+                    import { promises as $FS } from "$FS_MOD";
+                    ...
+                - inside: |
+                    const { promises: $FS } = require("$FS_MOD");
+                    ...
+                - inside: |
+                    const $FS = require("$FS_MOD").promises;
+                    ...
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            const $REAL_ROOT = "$LITERAL";
+                            ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    import $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    import * as $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const $PR = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $REAL_ROOT = $PR.resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., resolve, ... } from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const { ..., resolve, ... } = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $REAL_ROOT = resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                        - inside: |
+                            const $REAL_ROOT = $FS.realpathSync("$LITERAL");
+                            ...
+                        - inside: |
+                            const $REAL_ROOT = await $FS.promises.realpath("$LITERAL");
+                            ...
+                        - inside: |
+                            const $REAL_ROOT = await $FS.realpath("$LITERAL");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                          where:
+                            - comparison: >-
+                                str($LOCAL) == str($REAL_ROOT)
+                                and not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:realpath(?:Sync)?|resolve)\(\s*['\"]", str($VALUE))
+                - all:
+                    - any:
+                        - inside: |
+                            const $BASE_ROOT = "$LITERAL";
+                            ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    import $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    import * as $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const $PR = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $BASE_ROOT = $PR.resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., resolve, ... } from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const { ..., resolve, ... } = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $BASE_ROOT = resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                    - any:
+                        - inside: |
+                            const $REAL_ROOT = $FS.realpathSync($BASE_ROOT);
+                            ...
+                        - inside: |
+                            const $REAL_ROOT = await $FS.promises.realpath($BASE_ROOT);
+                            ...
+                        - inside: |
+                            const $REAL_ROOT = await $FS.realpath($BASE_ROOT);
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: function $F(..., $FORMAL, ...) { ... }
+                                - pattern: function (..., $FORMAL, ...) { ... }
+                                - pattern: (..., $FORMAL, ...) => { ... }
+                                - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                          where:
+                            - comparison: str($FORMAL) == str($BASE_ROOT)
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                          where:
+                            - comparison: >-
+                                (str($LOCAL) == str($BASE_ROOT) and not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]", str($VALUE)))
+                                or (str($LOCAL) == str($REAL_ROOT) and not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?realpath(?:Sync)?\(\s*\1\s*\)$", f"{$BASE_ROOT}:{$VALUE}"))
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL;
+                                      ...
+                                    }
+                          where:
+                            - comparison: str($LOCAL) == str($BASE_ROOT)
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: function $F(..., $FORMAL, ...) { ... }
+                        - pattern: function (..., $FORMAL, ...) { ... }
+                        - pattern: (..., $FORMAL, ...) => { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                        - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                        - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                        - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                        - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                        - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  where:
+                    - comparison: str($FORMAL) == str($REAL_ROOT) or str($FORMAL) == str($FS)
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              const $LOCAL = $VALUE;
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              let $LOCAL = $VALUE;
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              var $LOCAL = $VALUE;
+                              ...
+                            }
+                  where:
+                    - comparison: >-
+                        str($LOCAL) == str($FS)
+                        and not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.promises)?$", str($VALUE))
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              let $LOCAL;
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              var $LOCAL;
+                              ...
+                            }
+                  where:
+                    - comparison: str($LOCAL) == str($REAL_ROOT) or str($LOCAL) == str($FS)
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import $P from "$MODULE";
+                            ...
+                        - inside: |
+                            import * as $P from "$MODULE";
+                            ...
+                        - inside: |
+                            const $P = require("$MODULE");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: function $F(..., $FORMAL, ...) { ... }
+                                - pattern: function (..., $FORMAL, ...) { ... }
+                                - pattern: (..., $FORMAL, ...) => { ... }
+                                - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                          where:
+                            - comparison: str($FORMAL) == str($P)
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                          where:
+                            - comparison: >-
+                                str($LOCAL) == str($P)
+                                and not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL;
+                                      ...
+                                    }
+                          where:
+                            - comparison: str($LOCAL) == str($P)
+                    - all:
+                        - any:
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) {
+                                    $USE
+                                    ...
+                                }
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { return ...; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if (!$REL.startsWith("..") && !$P.isAbsolute($REL)) {
+                                    $USE
+                                    ...
+                                }
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL !== ".." && !$REL.startsWith(".." + $P.sep) && !$P.isAbsolute($REL)) {
+                                    $USE
+                                    ...
+                                }
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+                                $USE
+                      where:
+                        - focus: $USE
+                - all:
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: function $F(..., $FORMAL, ...) { ... }
+                                - pattern: function (..., $FORMAL, ...) { ... }
+                                - pattern: (..., $FORMAL, ...) => { ... }
+                                - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                          where:
+                            - metavariable: $FORMAL
+                              regex: ^(?:resolve|relative|isAbsolute|sep)$
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL;
+                                      ...
+                                    }
+                          where:
+                            - metavariable: $LOCAL
+                              regex: ^(?:resolve|relative|isAbsolute|sep)$
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., sep, ... } from "$MODULE";
+                                    ...
+                                - inside: |
+                                    const { ..., sep, ... } = require("$MODULE");
+                                    ...
+                            - any:
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) {
+                                        $USE
+                                        ...
+                                    }
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { throw $ERR; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { return ...; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }
+                                    $USE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., relative, isAbsolute, ... } from "$MODULE";
+                                    ...
+                                - inside: |
+                                    import { ..., isAbsolute, relative, ... } from "$MODULE";
+                                    ...
+                                - inside: |
+                                    const { ..., relative, isAbsolute, ... } = require("$MODULE");
+                                    ...
+                                - inside: |
+                                    const { ..., isAbsolute, relative, ... } = require("$MODULE");
+                                    ...
+                            - any:
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    const $REL = relative($REAL_ROOT, $REAL);
+                                    if (!$REL.startsWith("..") && !isAbsolute($REL)) {
+                                        $USE
+                                        ...
+                                    }
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    const $REL = relative($REAL_ROOT, $REAL);
+                                    if ($REL.startsWith("..") || isAbsolute($REL)) { throw $ERR; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    const $REL = relative($REAL_ROOT, $REAL);
+                                    if ($REL.startsWith("..") || isAbsolute($REL)) { return ...; }
+                                    $USE
+                      where:
+                        - focus: $USE
+            - pattern: $REAL
+          where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+            - metavariable: $LITERAL
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
+            - metavariable: $REAL_EXPR
+              any:
+                - pattern: $FS.realpathSync(...)
+                - pattern: await $FS.promises.realpath(...)
+                - pattern: await $FS.realpath(...)
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        # Symlink-safe named realpath / realpathSync confinement.
+        - all:
+            - any:
+                - inside: |
+                    import { ..., realpathSync, ... } from "$FS_MOD";
+                    ...
+                - inside: |
+                    import { ..., realpath, ... } from "$FS_MOD";
+                    ...
+                - inside: |
+                    const { ..., realpathSync, ... } = require("$FS_MOD");
+                    ...
+                - inside: |
+                    const { ..., realpath, ... } = require("$FS_MOD");
+                    ...
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            const $REAL_ROOT = "$LITERAL";
+                            ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    import $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    import * as $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const $PR = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $REAL_ROOT = $PR.resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., resolve, ... } from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const { ..., resolve, ... } = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $REAL_ROOT = resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                        - inside: |
+                            const $REAL_ROOT = realpathSync("$LITERAL");
+                            ...
+                        - inside: |
+                            const $REAL_ROOT = await realpath("$LITERAL");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                          where:
+                            - comparison: >-
+                                str($LOCAL) == str($REAL_ROOT)
+                                and not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:realpath(?:Sync)?|resolve)\(\s*['\"]", str($VALUE))
+                - all:
+                    - any:
+                        - inside: |
+                            const $BASE_ROOT = "$LITERAL";
+                            ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    import $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    import * as $PR from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const $PR = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $BASE_ROOT = $PR.resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., resolve, ... } from "$PMOD";
+                                    ...
+                                - inside: |
+                                    const { ..., resolve, ... } = require("$PMOD");
+                                    ...
+                            - inside: |
+                                const $BASE_ROOT = resolve("$LITERAL");
+                                ...
+                          where:
+                            - metavariable: $PMOD
+                              regex: ^(?:node:)?path$
+                    - any:
+                        - inside: |
+                            const $REAL_ROOT = realpathSync($BASE_ROOT);
+                            ...
+                        - inside: |
+                            const $REAL_ROOT = await realpath($BASE_ROOT);
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: function $F(..., $FORMAL, ...) { ... }
+                                - pattern: function (..., $FORMAL, ...) { ... }
+                                - pattern: (..., $FORMAL, ...) => { ... }
+                                - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                          where:
+                            - comparison: str($FORMAL) == str($BASE_ROOT)
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                          where:
+                            - comparison: >-
+                                (str($LOCAL) == str($BASE_ROOT) and not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]", str($VALUE)))
+                                or (str($LOCAL) == str($REAL_ROOT) and not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?realpath(?:Sync)?\(\s*\1\s*\)$", f"{$BASE_ROOT}:{$VALUE}"))
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL;
+                                      ...
+                                    }
+                          where:
+                            - comparison: str($LOCAL) == str($BASE_ROOT)
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: function $F(..., $FORMAL, ...) { ... }
+                        - pattern: function (..., $FORMAL, ...) { ... }
+                        - pattern: (..., $FORMAL, ...) => { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                        - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                        - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                        - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                        - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                        - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                        - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  where:
+                    - comparison: str($FORMAL) == str($REAL_ROOT) or re.match("^(?:realpath|realpathSync)$", str($FORMAL))
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              const $LOCAL = $VALUE;
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              let $LOCAL = $VALUE;
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              var $LOCAL = $VALUE;
+                              ...
+                            }
+                  where:
+                    - comparison: >-
+                        re.match("^(?:realpath|realpathSync)$", str($LOCAL))
+                        and not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]", str($VALUE))
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              let $LOCAL;
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              var $LOCAL;
+                              ...
+                            }
+                  where:
+                    - comparison: str($LOCAL) == str($REAL_ROOT) or re.match("^(?:realpath|realpathSync)$", str($LOCAL))
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import $P from "$MODULE";
+                            ...
+                        - inside: |
+                            import * as $P from "$MODULE";
+                            ...
+                        - inside: |
+                            const $P = require("$MODULE");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: function $F(..., $FORMAL, ...) { ... }
+                                - pattern: function (..., $FORMAL, ...) { ... }
+                                - pattern: (..., $FORMAL, ...) => { ... }
+                                - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                          where:
+                            - comparison: str($FORMAL) == str($P)
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                          where:
+                            - comparison: >-
+                                str($LOCAL) == str($P)
+                                and not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL;
+                                      ...
+                                    }
+                          where:
+                            - comparison: str($LOCAL) == str($P)
+                    - all:
+                        - any:
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) {
+                                    $USE
+                                    ...
+                                }
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { return ...; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if (!$REL.startsWith("..") && !$P.isAbsolute($REL)) {
+                                    $USE
+                                    ...
+                                }
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL !== ".." && !$REL.startsWith(".." + $P.sep) && !$P.isAbsolute($REL)) {
+                                    $USE
+                                    ...
+                                }
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+                                $USE
+                            - pattern: |
+                                const $REAL = $REAL_EXPR;
+                                const $REL = $P.relative($REAL_ROOT, $REAL);
+                                if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+                                $USE
+                      where:
+                        - focus: $USE
+                - all:
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: function $F(..., $FORMAL, ...) { ... }
+                                - pattern: function (..., $FORMAL, ...) { ... }
+                                - pattern: (..., $FORMAL, ...) => { ... }
+                                - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                                - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
+                                - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+                                - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                          where:
+                            - metavariable: $FORMAL
+                              regex: ^(?:resolve|relative|isAbsolute|sep)$
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    {
+                                      ...
+                                      const $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL = $VALUE;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      let $LOCAL;
+                                      ...
+                                    }
+                                - pattern: |
+                                    {
+                                      ...
+                                      var $LOCAL;
+                                      ...
+                                    }
+                          where:
+                            - metavariable: $LOCAL
+                              regex: ^(?:resolve|relative|isAbsolute|sep)$
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., sep, ... } from "$MODULE";
+                                    ...
+                                - inside: |
+                                    const { ..., sep, ... } = require("$MODULE");
+                                    ...
+                            - any:
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) {
+                                        $USE
+                                        ...
+                                    }
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { throw $ERR; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { return ...; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }
+                                    $USE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { ..., relative, isAbsolute, ... } from "$MODULE";
+                                    ...
+                                - inside: |
+                                    import { ..., isAbsolute, relative, ... } from "$MODULE";
+                                    ...
+                                - inside: |
+                                    const { ..., relative, isAbsolute, ... } = require("$MODULE");
+                                    ...
+                                - inside: |
+                                    const { ..., isAbsolute, relative, ... } = require("$MODULE");
+                                    ...
+                            - any:
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    const $REL = relative($REAL_ROOT, $REAL);
+                                    if (!$REL.startsWith("..") && !isAbsolute($REL)) {
+                                        $USE
+                                        ...
+                                    }
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    const $REL = relative($REAL_ROOT, $REAL);
+                                    if ($REL.startsWith("..") || isAbsolute($REL)) { throw $ERR; }
+                                    $USE
+                                - pattern: |
+                                    const $REAL = $REAL_EXPR;
+                                    const $REL = relative($REAL_ROOT, $REAL);
+                                    if ($REL.startsWith("..") || isAbsolute($REL)) { return ...; }
+                                    $USE
+                      where:
+                        - focus: $USE
+            - pattern: $REAL
+          where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+            - metavariable: $LITERAL
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
+            - metavariable: $REAL_EXPR
+              any:
+                - pattern: realpathSync(...)
+                - pattern: await realpath(...)
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true

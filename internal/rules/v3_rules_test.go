@@ -27,6 +27,7 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"FS-PATH-TRAVERSAL", model.High, []string{"CWE-22"}},
 		{"FS-PATH-TRAVERSAL-WRITE", model.High, []string{"CWE-22"}},
 		{"FS-PATH-TRAVERSAL-DELETE", model.High, []string{"CWE-22"}},
+		{"FS-WEAK-PATH-GUARD", model.Medium, []string{"CWE-22", "CWE-59"}},
 		{"CMD-INJECTION", model.High, []string{"CWE-78"}},
 		{"CMD-CODE-EVAL", model.High, []string{"CWE-94"}},
 		{"CMD-ARG-INJECTION", model.High, []string{"CWE-88"}},
@@ -54,6 +55,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 	resource := model.ResourceFact{ResourceID: "res:ts:server.ts:docs://{path}", Name: "docs", SourceLocation: &handler}
 	for _, tc := range []struct{ sink, rule string }{
 		{"fs-read", "FS-PATH-TRAVERSAL"}, {"fs-write-taint", "FS-PATH-TRAVERSAL-WRITE"}, {"fs-delete-taint", "FS-PATH-TRAVERSAL-DELETE"},
+		{"fs-weak-guard", "FS-WEAK-PATH-GUARD"},
 		{"cmd-exec", "CMD-INJECTION"}, {"cmd-eval", "CMD-CODE-EVAL"}, {"ssrf-url", "SSRF-UNRESTRICTED-URL"}, {"sql-query", "SQL-INJECTION"},
 		{"cmd-arg-exec", "CMD-ARG-INJECTION"},
 	} {
@@ -62,6 +64,9 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 				CallChain: []string{"entry(path)", "middle.ts:relay(p)", "leaf.ts:apply(v)", "sink"}}
 			if tc.rule == cmdArgInjection {
 				hit.BinaryHint = "git"
+			}
+			if tc.rule == weakPathGuard {
+				hit.GuardReason = "lexical_only_no_realpath"
 			}
 			res := hit
 			res.SurfaceID, res.ToolID = resource.ResourceID, ""
@@ -89,7 +94,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 			}
 			for _, f := range result.Findings {
 				name, status := resource.ResourceID, model.NotRun
-				if tc.sink == "ssrf-url" || tc.sink == "sql-query" {
+				if tc.sink == "ssrf-url" || tc.sink == "sql-query" || tc.sink == "fs-weak-guard" {
 					status = model.NotApplicable
 				}
 				switch f.SurfaceID {
@@ -111,7 +116,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 					t.Fatal(f)
 				}
 			}
-			if tc.sink != "ssrf-url" && tc.sink != "sql-query" {
+			if tc.sink != "ssrf-url" && tc.sink != "sql-query" && tc.sink != "fs-weak-guard" {
 				if len(result.Hypotheses) != 2 {
 					t.Fatal(result.Hypotheses)
 				}
@@ -298,5 +303,100 @@ func TestContractHypothesisSurfaceIDs(t *testing.T) {
 				t.Fatal(f)
 			}
 		}
+	}
+}
+
+func TestWeakPathGuardOverlapDeduplication(t *testing.T) {
+	handler := model.Location{Path: "server.ts", StartLine: 1, EndLine: 20}
+	tool := model.ToolFact{
+		ToolID: "ts:server.ts:read_and_check", Name: "read_and_check", SourceLocation: &handler,
+		Parameters: []model.Parameter{
+			{Name: "path", DeclaredType: "string"},
+			{Name: "other", DeclaredType: "string"},
+			{Name: "count", DeclaredType: "number"},
+		},
+	}
+	res := model.ResourceFact{
+		ResourceID: "res:ts:server.ts:file://{path}", Name: "files", SourceLocation: &handler,
+		Parameters: []string{"path"},
+	}
+	readLoc := model.Location{Path: "server.ts", StartLine: 8, EndLine: 8, StartColumn: 5, EndColumn: 20}
+	writeLoc := model.Location{Path: "server.ts", StartLine: 9, EndLine: 9, StartColumn: 5, EndColumn: 20}
+	weakOverlapLoc := model.Location{Path: "server.ts", StartLine: 6, EndLine: 6, StartColumn: 5, EndColumn: 20}
+	weakOtherLoc := model.Location{Path: "server.ts", StartLine: 12, EndLine: 12, StartColumn: 5, EndColumn: 20}
+	weakScalarLoc := model.Location{Path: "server.ts", StartLine: 14, EndLine: 14, StartColumn: 5, EndColumn: 20}
+
+	hits := []opengrep.SinkMatch{
+		// Weak guard arrives BEFORE traversal to prove order independence.
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-weak-guard", GuardReason: "prefix_collision_no_sep", NormalizedCallee: "string.startsWith", Span: weakOverlapLoc, CallSpan: weakOverlapLoc, TaintedParameter: "path"},
+		// Duplicate weak guard on the same (surface, param, reason, callee) must deduplicate evidence.
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-weak-guard", GuardReason: "prefix_collision_no_sep", NormalizedCallee: "string.startsWith", Span: model.Location{Path: "server.ts", StartLine: 7, EndLine: 7, StartColumn: 5, EndColumn: 20}, CallSpan: model.Location{Path: "server.ts", StartLine: 7, EndLine: 7, StartColumn: 5, EndColumn: 20}, TaintedParameter: "path"},
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-read", NormalizedCallee: "node:fs.readFileSync", Span: readLoc, CallSpan: readLoc, TaintedParameter: "path"},
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-write-taint", NormalizedCallee: "node:fs.writeFileSync", Span: writeLoc, CallSpan: writeLoc, TaintedParameter: "path"},
+		// Standalone weak guard on a different parameter emits FS-WEAK-PATH-GUARD (medium, NotApplicable under --verify).
+		// A second weak-guard reason on the same (CallSpan, param) merges evidence instead of colliding fingerprints.
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-weak-guard", GuardReason: "lexical_only_no_realpath", NormalizedCallee: "node:path.relative", Span: weakOtherLoc, CallSpan: weakOtherLoc, TaintedParameter: "other"},
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-weak-guard", GuardReason: "uncanonicalized_join", NormalizedCallee: "node:path.relative", Span: weakOtherLoc, CallSpan: weakOtherLoc, TaintedParameter: "other"},
+		// Scalar non-string parameter must suppress standalone FS-WEAK-PATH-GUARD.
+		{ToolID: tool.ToolID, SurfaceID: tool.ToolID, HandlerSpan: handler, RuleID: "fs-weak-guard", GuardReason: "naive_dotdot_strip", NormalizedCallee: "string.replace", Span: weakScalarLoc, CallSpan: weakScalarLoc, TaintedParameter: "count"},
+		// Resource overlap deduplication.
+		{SurfaceID: res.ResourceID, HandlerSpan: handler, RuleID: "fs-weak-guard", GuardReason: "uncanonicalized_join", NormalizedCallee: "node:path.join", Span: weakOverlapLoc, CallSpan: weakOverlapLoc, TaintedParameter: "path"},
+		{SurfaceID: res.ResourceID, HandlerSpan: handler, RuleID: "fs-read", NormalizedCallee: "node:fs.readFileSync", Span: readLoc, CallSpan: readLoc, TaintedParameter: "path"},
+	}
+
+	got := EvaluateSurfaces([]model.ToolFact{tool}, []model.ResourceFact{res}, hits, true)
+	reversed := slices.Clone(hits)
+	slices.Reverse(reversed)
+	gotRev := EvaluateSurfaces([]model.ToolFact{tool}, []model.ResourceFact{res}, reversed, true)
+	if !reflect.DeepEqual(got, gotRev) {
+		t.Fatalf("input order changed overlap deduplication:\n%+v\nvs\n%+v", got, gotRev)
+	}
+
+	// Expected findings:
+	// 1. tool FS-PATH-TRAVERSAL (with 1 weak_guard=prefix_collision_no_sep evidence)
+	// 2. tool FS-PATH-TRAVERSAL-WRITE (with 1 weak_guard=prefix_collision_no_sep evidence)
+	// 3. tool FS-WEAK-PATH-GUARD on "other" (medium, NotApplicable, weak_guard=lexical_only_no_realpath)
+	// 4. resource FS-PATH-TRAVERSAL (with 1 weak_guard=uncanonicalized_join evidence)
+	if len(got.Findings) != 4 {
+		t.Fatalf("expected 4 findings, got %d: %+v", len(got.Findings), got.Findings)
+	}
+	if len(got.Hypotheses) != 3 {
+		t.Fatalf("expected 3 verification hypotheses (none for FS-WEAK-PATH-GUARD), got %+v", got.Hypotheses)
+	}
+	wantToolWeakEv := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=prefix_collision_no_sep", RedactedExcerpt: "string.startsWith"}
+	wantResWeakEv := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=uncanonicalized_join", RedactedExcerpt: "node:path.join"}
+	var sawStandalone bool
+	for _, f := range got.Findings {
+		switch {
+		case f.SurfaceID == tool.ToolID && (f.ID == traversal || f.ID == traversalWrite):
+			count := 0
+			for _, ev := range f.Evidence {
+				if ev == wantToolWeakEv {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Errorf("%s expected exactly 1 deduplicated weak_guard evidence, got %+v", f.ID, f.Evidence)
+			}
+		case f.SurfaceID == tool.ToolID && f.ID == weakPathGuard:
+			sawStandalone = true
+			if f.Severity != model.Medium || f.DynamicStatus != model.NotApplicable || !slices.Equal(f.Mappings.CWE, []string{"CWE-22", "CWE-59"}) {
+				t.Errorf("unexpected standalone FS-WEAK-PATH-GUARD: %+v", f)
+			}
+			wantEv := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=lexical_only_no_realpath", RedactedExcerpt: "node:path.relative"}
+			wantEv2 := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=uncanonicalized_join", RedactedExcerpt: "node:path.relative"}
+			if !slices.Contains(f.Evidence, wantEv) || !slices.Contains(f.Evidence, wantEv2) {
+				t.Errorf("missing merged guard reason evidence on standalone finding: %+v", f.Evidence)
+			}
+		case f.SurfaceID == res.ResourceID && f.ID == traversal:
+			if !slices.Contains(f.Evidence, wantResWeakEv) {
+				t.Errorf("resource FS-PATH-TRAVERSAL missing weak_guard evidence: %+v", f.Evidence)
+			}
+		default:
+			t.Errorf("unexpected finding: %+v", f)
+		}
+	}
+	if !sawStandalone {
+		t.Fatal("missing standalone FS-WEAK-PATH-GUARD finding on distinct parameter")
 	}
 }

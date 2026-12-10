@@ -196,7 +196,7 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
 	b := binding{role: moduleRole(spec)}
 	switch strings.TrimPrefix(*spec, "node:") {
-	case "fs", "fs/promises", "child_process", "http", "https", "url", "vm", "net", "tls":
+	case "fs", "fs/promises", "path", "child_process", "http", "https", "url", "vm", "net", "tls":
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
 	}
 	switch *spec {

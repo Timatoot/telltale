@@ -142,10 +142,14 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 		if !f.allowExpansion(len(name)) {
 			return false
 		}
-		hit.NormalizedCallee, hit.CallSpan = name, span
+		callee := name
+		if hit.RuleID == "fs-weak-guard" {
+			callee = f.weakGuardCallee(call.ChildByFieldName("function"), callee)
+		}
+		hit.NormalizedCallee, hit.CallSpan = callee, span
 		if hit.RuleID == "cmd-arg-exec" {
 			if !binaryResolved {
-				binaryHint = f.argBinaryHint(call, name, env)
+				binaryHint = f.argBinaryHint(call, callee, env)
 				binaryResolved = true
 			}
 			hit.BinaryHint = binaryHint
@@ -154,7 +158,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			if f.enrichedSinks == nil {
 				f.enrichedSinks = make(map[sinkKey]enrichedSink)
 			}
-			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: name, callSpan: span, binaryHint: hit.BinaryHint}
+			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: callee, callSpan: span, binaryHint: hit.BinaryHint}
 		}
 		var recordedSlot facts.Slot
 		if g := f.graphs[state.body]; g != nil {
@@ -220,6 +224,16 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 		}
 	}
 	return ""
+}
+
+func (f *sourceFile) weakGuardCallee(fn *sitter.Node, callee string) string {
+	if fn != nil && fn.Kind() == "attribute" {
+		switch attr := f.text(fn.ChildByFieldName("attribute")); attr {
+		case "startswith", "replace":
+			return "str." + attr
+		}
+	}
+	return callee
 }
 
 // Retain identifiers and attribute names, resolving imported aliases; omit

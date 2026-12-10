@@ -1,0 +1,589 @@
+rules:
+  - id: fs-weak-guard-lexical-only
+    languages: [typescript, javascript]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Lexical-only path.resolve confinement lacks symlink resolution (fs.realpath / fs.realpathSync).
+    metadata:
+      category: fs_weak_guard
+      guard_reason: lexical_only_no_realpath
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        # Namespace/default path.resolve followed by separator-aware startsWith or path.relative without realpath.
+        - all:
+            - any:
+                - inside: |
+                    import $P from "$MODULE";
+                    ...
+                - inside: |
+                    import * as $P from "$MODULE";
+                    ...
+                - inside: |
+                    const $P = require("$MODULE");
+                    ...
+                - inside: |
+                    let $P = require("$MODULE");
+                    ...
+                - inside: |
+                    var $P = require("$MODULE");
+                    ...
+            - any:
+                - inside: |
+                    const $RESOLVED = $P.resolve($ROOT, ...);
+                    ...
+                - inside: |
+                    let $RESOLVED = $P.resolve($ROOT, ...);
+                    ...
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = $FS.realpathSync($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = await $FS.promises.realpath($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = await $FS.realpath($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = realpathSync($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = await realpath($RESOLVED);
+                    ...
+                  }
+            - any:
+                - all:
+                    - pattern: $RESOLVED.startsWith($BOUND)
+                    - any:
+                        - pattern: $RESOLVED.startsWith($R + $P.sep)
+                        - pattern: $RESOLVED.startsWith($R + "/")
+                        - pattern: $RESOLVED.startsWith($R + "\\")
+                        - pattern: $RESOLVED.startsWith(`${$R}/`)
+                        - pattern: $RESOLVED.startsWith(`${$R}${$P.sep}`)
+                  where:
+                    - focus: $RESOLVED
+                - all:
+                    - pattern: $P.relative($ROOT, $RESOLVED)
+                  where:
+                    - focus: $RESOLVED
+          where:
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+        # Named resolve() followed by separator-aware startsWith or relative() without realpath.
+        - all:
+            - any:
+                - inside: |
+                    import { ..., resolve, ... } from "$MODULE";
+                    ...
+                - inside: |
+                    const { ..., resolve, ... } = require("$MODULE");
+                    ...
+            - any:
+                - inside: |
+                    const $RESOLVED = resolve($ROOT, ...);
+                    ...
+                - inside: |
+                    let $RESOLVED = resolve($ROOT, ...);
+                    ...
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = $FS.realpathSync($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = await $FS.promises.realpath($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = await $FS.realpath($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = realpathSync($RESOLVED);
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $REAL = await realpath($RESOLVED);
+                    ...
+                  }
+            - any:
+                - all:
+                    - pattern: $RESOLVED.startsWith($BOUND)
+                    - any:
+                        - pattern: $RESOLVED.startsWith($R + sep)
+                        - pattern: $RESOLVED.startsWith($R + "/")
+                        - pattern: $RESOLVED.startsWith($R + "\\")
+                        - pattern: $RESOLVED.startsWith(`${$R}/`)
+                        - pattern: $RESOLVED.startsWith(`${$R}${sep}`)
+                  where:
+                    - focus: $RESOLVED
+                - all:
+                    - pattern: relative($ROOT, $RESOLVED)
+                  where:
+                    - focus: $RESOLVED
+          where:
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+      sanitizers:
+        - any:
+            - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true
+        - pattern: $VAL.replace($PAT, $REPL)
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\[w-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+          exact: true
+
+  - id: fs-weak-guard-prefix-collision
+    languages: [typescript, javascript]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Path prefix guard lacks a trailing directory separator and is vulnerable to sibling prefix collision.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: prefix_collision_no_sep
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        - all:
+            - any:
+                - inside: |
+                    const $RESOLVED = $P.resolve(...);
+                    ...
+                - inside: |
+                    let $RESOLVED = $P.resolve(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = resolve(...);
+                    ...
+                - inside: |
+                    let $RESOLVED = resolve(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = $P.normalize(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = normalize(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = $FS.realpathSync(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = await $FS.promises.realpath(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = await $FS.realpath(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = realpathSync(...);
+                    ...
+                - inside: |
+                    const $RESOLVED = await realpath(...);
+                    ...
+            - pattern: $RESOLVED.startsWith($BOUND)
+            - not:
+                pattern: $RESOLVED.startsWith($R + $P.sep)
+            - not:
+                pattern: $RESOLVED.startsWith($R + sep)
+            - not:
+                pattern: $RESOLVED.startsWith($R + "/")
+            - not:
+                pattern: $RESOLVED.startsWith($R + "\\")
+            - not:
+                pattern: $RESOLVED.startsWith(`${$R}/`)
+            - not:
+                pattern: $RESOLVED.startsWith(`${$R}${$P.sep}`)
+            - not:
+                pattern: $RESOLVED.startsWith(`${$R}${sep}`)
+            - not:
+                inside: |
+                  const $BOUND = $R + $P.sep;
+                  ...
+            - not:
+                inside: |
+                  const $BOUND = $R + sep;
+                  ...
+            - not:
+                inside: |
+                  const $BOUND = $R + "/";
+                  ...
+            - not:
+                inside: |
+                  const $BOUND = `${$R}/`;
+                  ...
+            - not:
+                inside: |
+                  const $BOUND = `${$R}${$P.sep}`;
+                  ...
+            - not:
+                inside: |
+                  const $REL = $P.relative(..., $RESOLVED);
+                  ...
+            - not:
+                inside: |
+                  const $REL = relative(..., $RESOLVED);
+                  ...
+          where:
+            - metavariable: $BOUND
+              regex: ^(?!(?:["'`].*[/\\]["'`]|.*\+\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\.sep|sep|["'`][/\\]["'`])|`.*(?:/|\$\{[^}]*sep\})`)$)
+            - focus: $RESOLVED
+      sanitizers:
+        - any:
+            - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true
+        - pattern: $VAL.replace($PAT, $REPL)
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\[w-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+          exact: true
+
+  - id: fs-weak-guard-uncanonicalized-join
+    languages: [typescript, javascript]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Path joined with path.join is used or guarded without realpath/resolve canonicalization.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: uncanonicalized_join
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import $P from "$MODULE";
+                            ...
+                        - inside: |
+                            import * as $P from "$MODULE";
+                            ...
+                        - inside: |
+                            const $P = require("$MODULE");
+                            ...
+                    - any:
+                        - inside: |
+                            const $JOINED = $P.join($ROOT, ...);
+                            ...
+                        - inside: |
+                            let $JOINED = $P.join($ROOT, ...);
+                            ...
+                - all:
+                    - any:
+                        - inside: |
+                            import { ..., join, ... } from "$MODULE";
+                            ...
+                        - inside: |
+                            const { ..., join, ... } = require("$MODULE");
+                            ...
+                    - any:
+                        - inside: |
+                            const $JOINED = join($ROOT, ...);
+                            ...
+                        - inside: |
+                            let $JOINED = join($ROOT, ...);
+                            ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              const $REAL = $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              const $REAL = await $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                  where:
+                    - metavariable: $REAL_CALL
+                      regex: ^(?:(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?realpath(?:Sync)?|(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve)$
+                    - comparison: re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):.*\\b\\1\\b", f"{$JOINED}:{$REAL_ARG}")
+            - any:
+                - pattern: $JOINED.startsWith(...)
+                - pattern: $JOINED.includes("..")
+                - pattern: $JOINED.includes("../")
+                - all:
+                    - any:
+                        - pattern: $FS.$METHOD($JOINED, ...)
+                        - pattern: $FS.promises.$METHOD($JOINED, ...)
+                        - pattern: $METHOD($JOINED, ...)
+                  where:
+                    - metavariable: $METHOD
+                      regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open)(?:Sync)?$
+          where:
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+            - focus: $JOINED
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import $P from "$MODULE";
+                            ...
+                        - inside: |
+                            import * as $P from "$MODULE";
+                            ...
+                        - inside: |
+                            const $P = require("$MODULE");
+                            ...
+                    - any:
+                        - pattern: $FS.$METHOD($P.join($ROOT, $ARG), ...)
+                        - pattern: $FS.promises.$METHOD($P.join($ROOT, $ARG), ...)
+                        - pattern: $METHOD($P.join($ROOT, $ARG), ...)
+                - all:
+                    - any:
+                        - inside: |
+                            import { ..., join, ... } from "$MODULE";
+                            ...
+                        - inside: |
+                            const { ..., join, ... } = require("$MODULE");
+                            ...
+                    - any:
+                        - pattern: $FS.$METHOD(join($ROOT, $ARG), ...)
+                        - pattern: $FS.promises.$METHOD(join($ROOT, $ARG), ...)
+                        - pattern: $METHOD(join($ROOT, $ARG), ...)
+          where:
+            - metavariable: $MODULE
+              regex: ^(?:node:)?path$
+            - metavariable: $METHOD
+              regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open)(?:Sync)?$
+            - focus: $ARG
+      sanitizers:
+        - any:
+            - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true
+        - pattern: $VAL.replace($PAT, $REPL)
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\[w-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+          exact: true
+
+  - id: fs-weak-guard-naive-dotdot
+    languages: [typescript, javascript]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Single-pass '..' stripping is bypassable without realpath confinement.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: naive_dotdot_strip
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        - all:
+            - not:
+                inside: |
+                  while ($LOOPVAR.includes("..")) {
+                    ...
+                  }
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              const $CLEAN = $VAL.replace(...);
+                              ...
+                              const $REAL = $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              const $CLEAN = $VAL.replace(...);
+                              ...
+                              const $REAL = await $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              const $CLEAN = $VAL.replaceAll(...);
+                              ...
+                              const $REAL = $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              const $CLEAN = $VAL.replaceAll(...);
+                              ...
+                              const $REAL = await $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                  where:
+                    - metavariable: $REAL_CALL
+                      regex: ^(?:(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?realpath(?:Sync)?)$
+                    - comparison: re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):.*\\b\\1\\b", f"{$CLEAN}:{$REAL_ARG}")
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            {
+                              ...
+                              const $REAL = $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                        - pattern: |
+                            {
+                              ...
+                              const $REAL = await $REAL_CALL($REAL_ARG);
+                              ...
+                            }
+                  where:
+                    - metavariable: $REAL_CALL
+                      regex: ^(?:(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?realpath(?:Sync)?)$
+                    - comparison: re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):.*\\b\\1\\b", f"{$VAL}:{$REAL_ARG}")
+            - any:
+                - pattern: $VAL.replace("..", "")
+                - pattern: $VAL.replace("../", "")
+                - pattern: $VAL.replace("..\\", "")
+                - pattern: $VAL.replaceAll("..", "")
+                - pattern: $VAL.replaceAll("../", "")
+                - all:
+                    - pattern: $VAL.replace($PAT, "")
+                  where:
+                    - metavariable: $PAT
+                      regex: ^/\\\.\\\.(?:\\/|\[[^\]]*\])?\??/[gi]*$
+          where:
+            - focus: $VAL
+      sanitizers:
+        - any:
+            - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
+            - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)
+            - all:
+                - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+              where:
+                - metavariable: $METHOD
+                  regex: ^(?:get|all|query|execute)$
+          where:
+            - metavariable: $SQL
+              pattern: '"..."'
+            - metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+            - focus: $PARAMS
+          exact: true

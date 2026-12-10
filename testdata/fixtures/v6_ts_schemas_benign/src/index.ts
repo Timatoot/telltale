@@ -1,5 +1,5 @@
 import { execFileSync, execSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -30,8 +30,9 @@ mcp.registerTool(
   "opaque_write",
   { description: "Write safely inside workspace.", inputSchema: makeDynamicSchema() },
   async (args) => {
-    const resolved = path.resolve(WORKSPACE, args.dest);
-    const rel = path.relative(WORKSPACE, resolved);
+    const realRoot = realpathSync(WORKSPACE);
+    const resolved = realpathSync(path.resolve(WORKSPACE, args.dest));
+    const rel = path.relative(realRoot, resolved);
     if (rel.startsWith("..") || path.isAbsolute(rel)) {
       throw new Error("outside workspace");
     }

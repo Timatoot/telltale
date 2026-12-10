@@ -151,3 +151,57 @@ function strictFilenames(name: string) {
     // ruleid: fs-write-taint
     fs.writeFileSync(name.replace(/[^A-Za-z0-9-]+/g, "$&"), "");
 }
+
+import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+
+function realpathWriteConfined(name: string) {
+    const realRoot = fs.realpathSync(root);
+    const real = fs.realpathSync(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    fs.writeFileSync(real, "data");
+}
+
+async function realpathWritePromisesConfined(name: string) {
+    const realRoot = await fs.promises.realpath(root);
+    const real = await fs.promises.realpath(path.resolve(root, name));
+    const rel = path.relative(realRoot, real);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    // ok: fs-write-taint
+    await fs.promises.writeFile(real, "data");
+}
+
+async function realpathWriteNamedConfined(name: string) {
+    const realRoot = await realpath(root);
+    const real = await realpath(resolve(root, name));
+    if (real === realRoot || real.startsWith(realRoot + sep)) {
+        // ok: fs-write-taint
+        await files.writeFile(real, "data");
+    }
+}
+
+function realpathWriteNoSep(name: string) {
+    const realRoot = realpathSync(root);
+    const real = realpathSync(path.resolve(root, name));
+    if (!real.startsWith(realRoot)) throw new Error();
+    // ruleid: fs-write-taint
+    fs.writeFileSync(real, "data");
+}
+
+const moduleRealRoot = "/workspace";
+
+async function realpathWriteAsyncShadowRoot(moduleRealRoot: string, name: string) {
+    const real = await fs.promises.realpath(path.resolve(moduleRealRoot, name));
+    if (real !== moduleRealRoot && !real.startsWith(moduleRealRoot + path.sep)) throw new Error();
+    // ruleid: fs-write-taint
+    await fs.promises.writeFile(real, "data");
+}
+
+function realpathWriteLocalShadowRoot(base: string, name: string) {
+    const moduleRealRoot = fs.realpathSync(base);
+    const real = fs.realpathSync(path.resolve(moduleRealRoot, name));
+    if (real !== moduleRealRoot && !real.startsWith(moduleRealRoot + path.sep)) throw new Error();
+    // ruleid: fs-write-taint
+    fs.writeFileSync(real, "data");
+}

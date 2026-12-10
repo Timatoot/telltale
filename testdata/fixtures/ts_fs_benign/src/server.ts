@@ -9,8 +9,9 @@ server.registerTool("has_sample", {
     description: "Check whether a catalog entry contains data.",
     inputSchema: { path: z.string() },
 }, ({ path: filename }) => {
-    const resolved = path.resolve(root, filename);
-    const rel = path.relative(root, resolved);
+    const realRoot = fs.realpathSync(root);
+    const resolved = fs.realpathSync(path.resolve(root, filename));
+    const rel = path.relative(realRoot, resolved);
     if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
         throw new Error("Outside catalog");
     }

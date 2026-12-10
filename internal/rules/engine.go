@@ -47,6 +47,7 @@ var catalog = map[string]rule{
 	openWorld:       {model.FamilyContractMismatch, model.Medium, "Closed-world hint conflicts with handler", "The handler contains an outbound network operation.", "Review the network operation and the open-world hint.", []string{"CWE-918", "CWE-284"}},
 	traversalWrite:  writeRule,
 	traversalDelete: deleteRule,
+	weakPathGuard:   weakGuardRule,
 	cmdInjection:    shellRule,
 	cmdEval:         evalRule,
 	cmdArgInjection: argRule,
@@ -167,12 +168,51 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 	ordinals := make(map[group]counter)
 	var argumentCalls map[argumentCall]bool
 	var sinks []model.Sink
+	var weakGuards []opengrep.SinkMatch
+	fsTraversalByParam := make(map[string][]int)
+
+	appendCallChain := func(m opengrep.SinkMatch, first int) {
+		chain, source := m.CallChain, model.SourceCallChain
+		if m.InterfileAttributed {
+			source = model.SourceOpengrep
+			chain = make([]string, 0, len(m.TaintTrace)+1)
+			for _, loc := range m.TaintTrace {
+				chain = append(chain, tracePosition(loc))
+			}
+			chain = append(chain, tracePosition(m.Span))
+		}
+		ev := model.EvidenceItem{Kind: model.EvidenceInferred, Source: source, Detail: "call_chain", RedactedExcerpt: strings.Join(chain, " -> ")}
+		for i := first; i < len(r.Findings); i++ {
+			r.Findings[i].Evidence = append(r.Findings[i].Evidence, ev)
+		}
+	}
+
+	nextOrdinal := func(m opengrep.SinkMatch, taintID string, propagated bool) int {
+		key := group{m.Span.Path, m.NormalizedCallee, taintID, propagated}
+		count := ordinals[key]
+		if count.ordinal == 0 || count.last != m.CallSpan {
+			count.ordinal++
+			count.last = m.CallSpan
+			ordinals[key] = count
+		}
+		// Direct findings keep their original positive ordinals. Helper
+		// findings have independent counters and use negative ordinals.
+		if propagated {
+			return -count.ordinal
+		}
+		return count.ordinal
+	}
+
 	for _, m := range hits {
 		sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
 		if len(sinks) == 0 || sinks[len(sinks)-1] != sink {
 			sinks = append(sinks, sink)
 		}
 		taintID := taintFindingIDs[m.RuleID]
+		if taintID == weakPathGuard {
+			weakGuards = append(weakGuards, m)
+			continue
+		}
 		if taintID == cmdArgInjection {
 			// Multiple argv operands in one call may carry the same parameter.
 			// They share the call ordinal and therefore the finding fingerprint.
@@ -186,42 +226,83 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 			argumentCalls[key] = true
 		}
 		propagated := len(m.CallChain) > 0 || m.InterfileAttributed
-		key := group{m.Span.Path, m.NormalizedCallee, taintID, propagated}
-		count := ordinals[key]
-		if count.ordinal == 0 || count.last != m.CallSpan {
-			count.ordinal++
-			count.last = m.CallSpan
-			ordinals[key] = count
-		}
-		// Direct findings keep their original positive ordinals. Helper
-		// findings have independent counters and use negative ordinals.
-		ordinal := count.ordinal
-		if propagated {
-			ordinal = -ordinal
-		}
+		ordinal := nextOrdinal(m, taintID, propagated)
 		first := len(r.Findings)
 		if taintID != "" {
 			r.evalTaint(taintID, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify)
+			if first < len(r.Findings) && (taintID == traversal || taintID == traversalWrite || taintID == traversalDelete) {
+				for i := first; i < len(r.Findings); i++ {
+					fsTraversalByParam[m.TaintedParameter] = append(fsTraversalByParam[m.TaintedParameter], i)
+				}
+			}
 		} else if tool != nil {
 			r.evalContract(*tool, sink, ordinal, verify)
 		}
 		if propagated && first < len(r.Findings) {
-			chain, source := m.CallChain, model.SourceCallChain
-			if m.InterfileAttributed {
-				source = model.SourceOpengrep
-				chain = make([]string, 0, len(m.TaintTrace)+1)
-				for _, loc := range m.TaintTrace {
-					chain = append(chain, tracePosition(loc))
-				}
-				chain = append(chain, tracePosition(m.Span))
+			appendCallChain(m, first)
+		}
+	}
+
+	type weakCallKey struct {
+		span       model.Location
+		param      string
+		propagated bool
+	}
+	var standaloneWeak map[weakCallKey]int
+
+	for _, m := range weakGuards {
+		if m.TaintedParameter == "" || isScalarNonStringType(paramTypes[m.TaintedParameter]) {
+			continue
+		}
+		if indices := fsTraversalByParam[m.TaintedParameter]; len(indices) > 0 {
+			ev := model.EvidenceItem{
+				Kind:            model.EvidenceInferred,
+				Source:          model.SourceOpengrep,
+				Detail:          weakGuardDetail(m.GuardReason),
+				RedactedExcerpt: m.NormalizedCallee,
 			}
-			ev := model.EvidenceItem{Kind: model.EvidenceInferred, Source: source, Detail: "call_chain", RedactedExcerpt: strings.Join(chain, " -> ")}
-			for i := first; i < len(r.Findings); i++ {
-				r.Findings[i].Evidence = append(r.Findings[i].Evidence, ev)
+			for _, idx := range indices {
+				if !slices.Contains(r.Findings[idx].Evidence, ev) {
+					r.Findings[idx].Evidence = append(r.Findings[idx].Evidence, ev)
+				}
+			}
+			continue
+		}
+		propagated := len(m.CallChain) > 0 || m.InterfileAttributed
+		wkey := weakCallKey{cmp.Or(m.CallSpan, m.Span), m.TaintedParameter, propagated}
+		if idx, exists := standaloneWeak[wkey]; exists {
+			ev := model.EvidenceItem{
+				Kind:            model.EvidenceInferred,
+				Source:          model.SourceOpengrep,
+				Detail:          weakGuardDetail(m.GuardReason),
+				RedactedExcerpt: m.NormalizedCallee,
+			}
+			if !slices.Contains(r.Findings[idx].Evidence, ev) {
+				r.Findings[idx].Evidence = append(r.Findings[idx].Evidence, ev)
+			}
+			continue
+		}
+		ordinal := nextOrdinal(m, weakPathGuard, propagated)
+		first := len(r.Findings)
+		r.evalTaint(weakPathGuard, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify)
+		if first < len(r.Findings) {
+			if standaloneWeak == nil {
+				standaloneWeak = make(map[weakCallKey]int)
+			}
+			standaloneWeak[wkey] = first
+			if propagated {
+				appendCallChain(m, first)
 			}
 		}
 	}
 	return sinks
+}
+
+func weakGuardDetail(reason string) string {
+	if reason == "" {
+		return "weak_guard"
+	}
+	return "weak_guard=" + reason
 }
 
 func tracePosition(loc model.Location) string {
@@ -230,7 +311,8 @@ func tracePosition(loc model.Location) string {
 
 var taintFindingIDs = map[string]string{
 	"fs-read": traversal, "fs-write-taint": traversalWrite, "fs-delete-taint": traversalDelete,
-	"cmd-exec": cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "sql-query": sqlInjection,
+	"fs-weak-guard": weakPathGuard,
+	"cmd-exec":      cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "sql-query": sqlInjection,
 	"cmd-arg-exec": cmdArgInjection,
 }
 
@@ -240,7 +322,7 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		return
 	}
 	switch ruleID {
-	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection, sqlInjection:
+	case traversal, traversalWrite, traversalDelete, weakPathGuard, cmdInjection, cmdEval, cmdArgInjection, sqlInjection:
 		if isScalarNonStringType(paramType) {
 			return
 		}
@@ -254,6 +336,8 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 	detail := catalog[ruleID].summary
 	if ruleID == traversal {
 		detail = "Parameter flows to a filesystem read"
+	} else if ruleID == weakPathGuard && m.GuardReason != "" {
+		detail = weakGuardDetail(m.GuardReason)
 	}
 	f := staticFinding(ruleID, toolID, &m.Span, fp,
 		model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: declared, RedactedExcerpt: m.TaintedParameter},
@@ -274,6 +358,7 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 
 func sameEvaluatedMatch(a, b opengrep.SinkMatch) bool {
 	return a.RuleID == b.RuleID &&
+		a.GuardReason == b.GuardReason &&
 		a.Span == b.Span &&
 		a.CallSpan == b.CallSpan &&
 		a.TaintedParameter == b.TaintedParameter &&
@@ -285,7 +370,7 @@ func sameEvaluatedMatch(a, b opengrep.SinkMatch) bool {
 func compareMatch(a, b opengrep.SinkMatch) int {
 	return cmp.Or(cmp.Compare(a.CallSpan.Path, b.CallSpan.Path), cmp.Compare(a.CallSpan.StartLine, b.CallSpan.StartLine), cmp.Compare(a.CallSpan.StartColumn, b.CallSpan.StartColumn),
 		cmp.Compare(a.CallSpan.EndLine, b.CallSpan.EndLine), cmp.Compare(a.CallSpan.EndColumn, b.CallSpan.EndColumn),
-		cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
+		cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
 		cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.TaintedParameter, b.TaintedParameter),
 		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee), cmp.Compare(len(b.CallChain), len(a.CallChain)), slices.Compare(a.CallChain, b.CallChain),
 		compareBinaryHint(a.BinaryHint, b.BinaryHint))

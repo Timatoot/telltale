@@ -336,3 +336,135 @@ function strictFilenames(name: string) {
     // ruleid: fs-read
     fs.readFileSync(name.replace(/[^A-Za-z0-9-]+/g, "$&"));
 }
+
+import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+
+function realpathSyncConfined(args: { path: string }) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, args.path);
+    const real = fs.realpathSync(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ok: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+function realpathSyncRelative(args: { path: string }) {
+    const realRoot = fs.realpathSync(root);
+    const real = fs.realpathSync(path.resolve(root, args.path));
+    const rel = path.relative(realRoot, real);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error("outside root");
+    }
+    // ok: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+async function realpathPromisesConfined(args: { path: string }) {
+    const resolved = path.resolve(root, args.path);
+    if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+        throw new Error("outside root");
+    }
+    const realRoot = await fs.promises.realpath(root);
+    const real = await fs.promises.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ok: fs-read
+    return await fs.promises.readFile(real, "utf8");
+}
+
+async function realpathNamedConfined(args: { path: string }) {
+    const realRoot = await realpath(root);
+    const real = await realpath(resolve(root, args.path));
+    const rel = relative(realRoot, real);
+    if (rel.startsWith("..") || isAbsolute(rel)) {
+        throw new Error("outside root");
+    }
+    // ok: fs-read
+    return await fsp.readFile(real, "utf8");
+}
+
+function realpathSyncNoSep(args: { path: string }) {
+    const realRoot = realpathSync(root);
+    const real = realpathSync(path.resolve(root, args.path));
+    if (!real.startsWith(realRoot)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+function realpathUntrustedRoot(args: { path: string }, base: string) {
+    const realRoot = fs.realpathSync(base);
+    const real = fs.realpathSync(path.resolve(base, args.path));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+function realpathWrongVar(args: { path: string, other: string }) {
+    const realRoot = fs.realpathSync(root);
+    const real = fs.realpathSync(path.resolve(root, args.path));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(args.other, "utf8");
+}
+
+const moduleRealRoot = "/workspace";
+
+async function realpathAsyncShadowRoot(moduleRealRoot: string, name: string) {
+    const real = await fs.promises.realpath(path.resolve(moduleRealRoot, name));
+    if (real !== moduleRealRoot && !real.startsWith(moduleRealRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return await fs.promises.readFile(real, "utf8");
+}
+
+function realpathLocalShadowRoot(args: { base: string, path: string }) {
+    const moduleRealRoot = fs.realpathSync(args.base);
+    const real = fs.realpathSync(path.resolve(moduleRealRoot, args.path));
+    if (real !== moduleRealRoot && !real.startsWith(moduleRealRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+const realpathTypedDestructShadow = ({ moduleRealRoot, file }: { moduleRealRoot: string, file: string }) => {
+    const real = fs.realpathSync(path.resolve(moduleRealRoot, file));
+    if (real !== moduleRealRoot && !real.startsWith(moduleRealRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+};
+
+function realpathUntrustedResolveRoot(args: { path: string }) {
+    const untrustedRoot = untrusted.resolve("/workspace");
+    const real = realpathSync(resolve(untrustedRoot, args.path));
+    const rel = relative(untrustedRoot, real);
+    if (rel.startsWith("..") || isAbsolute(rel)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+function realpathNamedLocalShadow(args: { path: string }) {
+    const realpathSync = customRealpath;
+    const realRoot = realpathSync(root);
+    const real = realpathSync(resolve(root, args.path));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+        throw new Error("outside root");
+    }
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}

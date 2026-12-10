@@ -29,6 +29,7 @@ type SinkMatch struct {
 	HandlerSpan         model.Location
 	NormalizedCallee    string
 	BinaryHint          string // Curated executable basename or wrapper name for argv taint.
+	GuardReason         string // Closed-enum weak path-guard reason for fs-weak-guard.
 	CallSpan            model.Location
 }
 
@@ -192,6 +193,9 @@ type scanOutput struct {
 				Path  focusedInput `json:"$PATH"`
 				Input focusedInput `json:"$INPUT"`
 			}
+			Metadata struct {
+				GuardReason string `json:"guard_reason"`
+			} `json:"metadata"`
 			DataflowTrace traceNodes `json:"dataflow_trace"`
 		}
 	}]
@@ -238,8 +242,25 @@ var knownRuleIDs = map[string]bool{
 	"cmd-eval":        true,
 	"fs-write-taint":  true,
 	"fs-delete-taint": true,
+	"fs-weak-guard":   true,
 	"ssrf-url":        true,
 	"sql-query":       true,
+}
+
+var weakGuardSubRuleIDs = map[string]bool{
+	"fs-weak-guard-lexical-only":         true,
+	"fs-weak-guard-prefix-collision":     true,
+	"fs-weak-guard-uncanonicalized-join": true,
+	"fs-weak-guard-naive-dotdot":         true,
+}
+
+func validGuardReason(reason string) bool {
+	switch reason {
+	case "lexical_only_no_realpath", "prefix_collision_no_sep", "uncanonicalized_join", "naive_dotdot_strip":
+		return true
+	default:
+		return false
+	}
 }
 
 func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
@@ -250,6 +271,9 @@ func normalizeRuleID(id string) (string, bool) {
 			id = suffix
 			break
 		}
+	}
+	if weakGuardSubRuleIDs[id] {
+		return "fs-weak-guard", true
 	}
 	if _, known := knownRuleIDs[id]; !known {
 		return "", false
@@ -397,6 +421,23 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		}
 		m := SinkMatch{RuleID: id, Span: model.Location{Path: rel, StartLine: hit.Start.Line, StartColumn: hit.Start.Col, EndLine: hit.End.Line, EndColumn: hit.End.Col},
 			TaintedParameter: hit.Extra.Metavars.Parameter.Content}
+		if reason := hit.Extra.Metadata.GuardReason; reason != "" {
+			if id != "fs-weak-guard" || !validGuardReason(reason) {
+				return Result{}, fmt.Errorf("unexpected guard_reason %q for rule %q", reason, hit.CheckID)
+			}
+			m.GuardReason = reason
+		} else if id == "fs-weak-guard" {
+			suffix := hit.CheckID
+			for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
+				if trimmed, ok := strings.CutPrefix(suffix, prefix); ok {
+					suffix = trimmed
+					break
+				}
+			}
+			if weakGuardSubRuleIDs[suffix] {
+				return Result{}, fmt.Errorf("missing guard_reason for rule %q", hit.CheckID)
+			}
+		}
 		v := hit.Extra.Metavars.Input.Value
 		if !validSpan(v.Start, v.End) {
 			v = hit.Extra.Metavars.Path.Value
@@ -415,6 +456,7 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		return cmp.Or(
 			compareLocation(a.Span, b.Span),
 			cmp.Compare(a.RuleID, b.RuleID),
+			cmp.Compare(a.GuardReason, b.GuardReason),
 			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
 			compareLocations(a.TaintTrace, b.TaintTrace),
 		)
