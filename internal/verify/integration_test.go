@@ -541,6 +541,7 @@ func TestV7DynamicCMDArgInjection(t *testing.T) {
 			lang.prefix + "git_diff":     "git",
 			lang.prefix + "tar_pack":     "tar",
 			lang.prefix + "find_entries": "find",
+			lang.prefix + "find_single":  "find",
 			lang.resID:                   "git",
 		}
 		for _, mode := range []string{"normal", "patched"} {
@@ -593,6 +594,8 @@ func TestV7DynamicCMDArgInjection(t *testing.T) {
 					wantSource, wantDetail := model.SourceSandboxFS, "workspace_diff=added"
 					if f.SurfaceID == lang.prefix+"tar_pack" || f.SurfaceID == lang.resID {
 						wantSource, wantDetail = model.SourceMCPStdio, "variant=raw"
+					} else if f.SurfaceID == lang.prefix+"find_entries" || f.SurfaceID == lang.prefix+"find_single" {
+						wantDetail = "workspace_diff=removed"
 					}
 					if !slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool {
 						return e.Kind == model.EvidenceObserved && e.Source == wantSource && strings.Contains(e.Detail, wantDetail)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -131,6 +132,14 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 				Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=added", payload, marker),
 			}}}, nil
 		}
+		if payload == "-delete" {
+			if removed := removedWorkspaceFile(before, after); removed != "" {
+				return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
+					Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=removed", payload, removed),
+				}}}, nil
+			}
+		}
 		var rpcErr *mcpclient.RPCError
 		if errors.Is(reply.err, mcpclient.ErrResponseTruncated) || errors.Is(reply.err, mcpclient.ErrProtocolViolation) ||
 			(reply.err != nil && !errors.As(reply.err, &rpcErr)) {
@@ -142,6 +151,32 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 		return inconclusive(model.ToolError), nil
 	}
 	return VerificationResult{Status: model.NotReproduced}, nil
+}
+
+func removedWorkspaceFile(before, after sandbox.WorkspaceSnapshot) string {
+	diff := before.Diff(after)
+	seedPath := filepath.Join("seed", "notes.txt")
+	fallback := ""
+	for _, path := range diff.Removed {
+		if !before[path].Mode.IsRegular() {
+			continue
+		}
+		if path == seedPath {
+			return filepath.ToSlash(path)
+		}
+		if fallback == "" && !strings.ContainsRune(path, ' ') {
+			fallback = filepath.ToSlash(path)
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	for _, path := range diff.Removed {
+		if before[path].Mode.IsRegular() {
+			return filepath.ToSlash(path)
+		}
+	}
+	return ""
 }
 
 func newCMDMarker() string {
@@ -212,6 +247,7 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 		}
 	case "find":
 		return []string{
+			"-delete",
 			"-fprint " + markerPath,
 			"-fprint=" + markerPath,
 			"-exec touch " + markerPath + " ;",

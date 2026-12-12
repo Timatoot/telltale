@@ -34,6 +34,15 @@ def find_entries(expr: str):
     return proc.stdout
 
 
+@app.tool()
+def find_single(expr: str):
+    """Find synthetic entries with a single find argv element."""
+    if mode == "patched" and expr.startswith("-"):
+        return ""
+    proc = subprocess.run(["find", "/workspace", expr], capture_output=True, text=True, timeout=2)
+    return proc.stdout
+
+
 @app.resource("git://config/{+opt}")
 def git_config(opt: str):
     """Inspect synthetic git configuration."""

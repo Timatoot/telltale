@@ -37,6 +37,17 @@ app.registerTool("find_entries", {
     return proc.stdout || "";
 });
 
+app.registerTool("find_single", {
+    description: "Find synthetic entries with a single find argv element.",
+    inputSchema: z.object({ expr: z.string() }),
+}, ({ expr }) => {
+    if (mode === "patched" && expr.startsWith("-")) {
+        return "";
+    }
+    const proc = spawnSync("find", ["/workspace", expr], { encoding: "utf8", timeout: 2000 });
+    return proc.stdout || "";
+});
+
 app.registerResource("git_config", new ResourceTemplate("git://config/{+opt}", {}), {}, (uri, { opt }) => {
     const proc = mode === "patched"
         ? spawnSync("git", ["config", "--list", "--", opt], { encoding: "utf8", timeout: 2000 })

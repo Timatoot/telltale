@@ -292,7 +292,7 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		{"rsync", 3, "-oProxyCommand=touch " + markerPath},
 		{"curl", 3, "-o" + markerPath},
 		{"wget", 3, "-O" + markerPath},
-		{"find", 4, "-fprint " + markerPath},
+		{"find", 5, "-delete"},
 		{"rg", 2, "-f" + canaryPath},
 		{"grep", 2, "-f" + canaryPath},
 		{"chrome", 5, "--output=" + markerPath},
@@ -315,6 +315,9 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 				t.Fatalf("hint %q: first payload = %q, want %q", tc.hint, payloads[0], tc.wantFirst)
 			}
 			for _, payload := range payloads {
+				if tc.hint == "find" && payload == "-delete" {
+					continue
+				}
 				if !strings.Contains(payload, markerPath) && !strings.Contains(payload, canaryPath) {
 					t.Fatalf("hint %q: payload missing oracle path: %q", tc.hint, payload)
 				}
@@ -395,6 +398,96 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		assertFSOutcome(t, res, err, model.Confirmed, "")
 		if len(seen) != 3 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxFS {
 			t.Fatalf("unexpected wget confirmation: calls=%v res=%+v", seen, res)
+		}
+	})
+
+	t.Run("find confirms on -delete workspace diff even with non-zero exit", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["expr"].(string)
+				seen = append(seen, payload)
+				if payload == "-delete" {
+					if err := os.Remove(filepath.Join(workspace.Workspace(), "seed", "notes.txt")); err != nil {
+						return mcpclient.CallResult{}, err
+					}
+					// Simulate find exiting non-zero after deleting seeded files (e.g. EBUSY on /workspace).
+					res := fsText(t, "find: /workspace: Resource busy")
+					res.IsError = true
+					return res, nil
+				}
+				return fsText(t, "unknown predicate"), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "find", wait: func(context.Context, time.Duration) error { return nil }}
+		tool := mcpclient.LiveTool{Name: "find_single", InputSchema: json.RawMessage(`{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}`)}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, tool, "expr")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		wantEvidence := "payload=-delete marker=seed/notes.txt workspace_diff=removed"
+		if !slices.Equal(seen, []string{"-delete"}) || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxFS || res.Evidence[0].Detail != wantEvidence {
+			t.Fatalf("unexpected find -delete confirmation: calls=%v res=%+v", seen, res)
+		}
+	})
+
+	t.Run("find falls back to secondary split-form probes when -delete does not delete", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["expr"].(string)
+				seen = append(seen, payload)
+				if strings.HasPrefix(payload, "-fprint /workspace/") {
+					name := strings.TrimPrefix(payload, "-fprint /workspace/")
+					if err := os.WriteFile(filepath.Join(workspace.Workspace(), name), []byte("notes\n"), 0o600); err != nil {
+						return mcpclient.CallResult{}, err
+					}
+				}
+				return fsText(t, ""), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "find", wait: func(context.Context, time.Duration) error { return nil }}
+		tool := mcpclient.LiveTool{Name: "find_entries", InputSchema: json.RawMessage(`{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}`)}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, tool, "expr")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if len(seen) != 2 || seen[0] != "-delete" || !strings.HasPrefix(seen[1], "-fprint /workspace/") || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxFS || !strings.Contains(res.Evidence[0].Detail, "workspace_diff=added") {
+			t.Fatalf("unexpected find fallback confirmation: calls=%v res=%+v", seen, res)
+		}
+	})
+
+	t.Run("find patched returns not_reproduced across all probes", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				seen = append(seen, args["expr"].(string))
+				return fsText(t, ""), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "find", wait: func(context.Context, time.Duration) error { return nil }}
+		tool := mcpclient.LiveTool{Name: "find_single", InputSchema: json.RawMessage(`{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}`)}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, tool, "expr")
+		assertFSOutcome(t, res, err, model.NotReproduced, "")
+		if len(seen) != 5 || seen[0] != "-delete" {
+			t.Fatalf("unexpected patched find calls: %v", seen)
 		}
 	})
 }
