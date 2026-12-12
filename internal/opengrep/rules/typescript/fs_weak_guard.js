@@ -38,3 +38,63 @@ function safeRealpath(name) {
 }
 
 module.exports = { lexicalOnly, prefixNoSep, naiveStrip, safeRealpath };
+
+// JavaScript realpath parity: these fixtures are parsed, never executed.
+import { realpathSync as canonical } from "node:fs";
+import { realpath as canonicalAsync } from "node:fs/promises";
+
+function jsNamedConfined(name) {
+    const path = require("node:path");
+    const realRoot = canonical("/workspace");
+    const real = canonical(path.resolve("/workspace", name));
+    // ok: fs-weak-guard-prefix-collision
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+function jsNamedPrefixOnly(name) {
+    const path = require("node:path");
+    const realRoot = canonical("/workspace");
+    const real = canonical(path.resolve("/workspace", name));
+    // ruleid: fs-weak-guard-prefix-collision
+    if (real !== realRoot && !real.startsWith(realRoot)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+function jsCommonJSConfined(name) {
+    const path = require("node:path");
+    const { realpathSync } = require("fs");
+    const realRoot = realpathSync("/workspace");
+    const real = realpathSync(path.resolve("/workspace", name));
+    // ok: fs-weak-guard-prefix-collision
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+function jsCommonJSPrefixOnly(name) {
+    const path = require("node:path");
+    const { realpathSync } = require("fs");
+    const realRoot = realpathSync("/workspace");
+    const real = realpathSync(path.resolve("/workspace", name));
+    // ruleid: fs-weak-guard-prefix-collision
+    if (real !== realRoot && !real.startsWith(realRoot)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+async function jsPromisesConfined(name) {
+    const path = require("node:path");
+    const realRoot = await canonicalAsync("/workspace");
+    const real = await canonicalAsync(path.resolve("/workspace", name));
+    // ok: fs-weak-guard-prefix-collision
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+async function jsPromisesPrefixOnly(name) {
+    const path = require("node:path");
+    const realRoot = await canonicalAsync("/workspace");
+    const real = await canonicalAsync(path.resolve("/workspace", name));
+    // ruleid: fs-weak-guard-prefix-collision
+    if (real !== realRoot && !real.startsWith(realRoot)) throw new Error();
+    return fs.readFileSync(real);
+}

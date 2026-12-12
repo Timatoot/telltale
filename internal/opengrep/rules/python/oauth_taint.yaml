@@ -26,7 +26,7 @@ rules:
                   ...
           - metavariable-regex:
               metavariable: $PARAM
-              regex: ^(?:redirect_uri|redirect_url|callback_url|return_to)$
+              regex: ^(?:redirect_uri|redirect_url|callback_url|return_to|next|callback|continue)$
           - focus-metavariable: $PARAM
       - patterns:
           - pattern-either:
@@ -58,6 +58,26 @@ rules:
               regex: (?i)^["']location["']$
           - focus-metavariable: $INPUT
     pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  from flask import abort
+                  ...
+              - pattern-inside: |
+                  import flask
+                  ...
+          - pattern-either:
+              - pattern: |
+                  if $CHECKED not in $ALLOWED:
+                      flask.abort(...)
+                  $USE
+              - pattern: |
+                  if $CHECKED != $EXPECTED:
+                      flask.abort(...)
+                  $USE
+          - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
       - patterns:
           - patterns:
               - pattern-either:
@@ -207,6 +227,15 @@ rules:
               metavariable: $METHOD
               regex: ^(?:get|post|put|patch|delete|head|options|request)$
           - pattern-not: $C.$M(..., headers={...}, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: 'httpx.Client(..., headers={..., $HDR: $INPUT, ...}, ...)'
+              - pattern: 'httpx.AsyncClient(..., headers={..., $HDR: $INPUT, ...}, ...)'
+              - pattern: $CLIENT.headers[$HDR] = $INPUT
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["']authorization["']$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern: $REQ_OBJ.add_header($HDR, $INPUT)

@@ -493,15 +493,20 @@ def normal_dec(a: str):
 		"py:sub.py:decorated_self",
 		"py:sub.py:via_instance",
 		"py:sub.py:imperative_plain",
+		"py:sub.py:factory_only",
 		"py:sub.py:normal_dec",
 	}
 	if len(result.ParseErrors) != 0 || !slices.Equal(toolIDs(result.Tools), wantIDs) {
 		t.Fatalf("tools = %v, errors = %+v", toolIDs(result.Tools), result.ParseErrors)
 	}
-	if len(result.UnresolvedRegistrations) != 0 || result.Tools[1].SourceLocation.StartLine != 5 {
+	wantGaps := []model.UnresolvedRegistration{{Path: "sub.py", Line: 36, Reason: "unresolved_handler"}}
+	if !slices.Equal(result.UnresolvedRegistrations, wantGaps) || result.Tools[1].SourceLocation.StartLine != 5 {
 		t.Fatalf("closure alias = %+v, gaps = %+v", result.Tools[1], result.UnresolvedRegistrations)
 	}
-	wantDescs := []model.UnresolvedDescription{{ToolID: "py:sub.py:qdrant-find", Field: "description"}}
+	wantDescs := []model.UnresolvedDescription{
+		{ToolID: "py:sub.py:qdrant-find", Field: "description"},
+		{ToolID: "py:sub.py:factory_only", Field: "description"},
+	}
 	if !slices.Equal(result.UnresolvedDescriptions, wantDescs) {
 		t.Fatalf("descriptions = %+v, want %+v", result.UnresolvedDescriptions, wantDescs)
 	}

@@ -4,6 +4,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -89,6 +90,9 @@ func (f *sourceFile) exportTransports(global *scope) {
 			if !f.fnTransportConf[b.fn.id] {
 				if retID := f.fnTransportReturn[b.fn.id]; f.transports.HasScope(retID) {
 					f.transports.Export(name, retID, true)
+					if f.simpleAppWrapper(b.fn.node, global) {
+						f.transports.MarkWrapper(name)
+					}
 					continue
 				}
 			}
@@ -198,6 +202,41 @@ func (f *sourceFile) transportHost(id uintptr, args *sitter.Node, env *scope) {
 	f.transports.Options(id).Bind(nil)
 }
 
+// Constructor and HTTP app factory options share the same local/imported graph.
+func (f *sourceFile) transportAppOptions(id uintptr, args *sitter.Node, env *scope) {
+	f.appMiddleware(id, args, env)
+	f.transportHost(id, args, env)
+	if cfg := f.keyword(args, "transport_security"); cfg != nil {
+		f.transports.Inherit(id, f.transportNode(cfg, env))
+		if sym := f.transportSymbol(cfg, env); sym.File != "" {
+			f.transports.InheritImport(id, sym)
+		}
+	}
+}
+
+func (f *sourceFile) falsyAuthLiteral(n *sitter.Node) bool {
+	// Parentheses are syntax-only; this loop cannot expand the input tree.
+	for n != nil && n.Kind() == "parenthesized_expression" {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "none", "false":
+		return true
+	case "integer", "float":
+		value, err := strconv.ParseFloat(strings.ReplaceAll(f.text(n), "_", ""), 64)
+		return err == nil && value == 0
+	case "list", "dictionary", "tuple", "set":
+		return firstChild(n) == nil
+	case "string", "concatenated_string":
+		value := f.literal(n)
+		return value != nil && *value == ""
+	}
+	return false
+}
+
 func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	fn, args := n.ChildByFieldName("function"), n.ChildByFieldName("arguments")
 	f.inspectOAuthCall(n, fn, args, env)
@@ -227,18 +266,12 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	kind := ""
 	switch {
 	case isConstructor(name):
-		f.appMiddleware(id, args, env)
-		f.transportHost(id, args, env)
-		if cfg := f.keyword(args, "transport_security"); cfg != nil {
-			f.transports.Inherit(id, f.transportNode(cfg, env))
-			if sym := f.transportSymbol(cfg, env); sym.File != "" {
-				f.transports.InheritImport(id, sym)
-			}
-		}
-		if auth := f.keyword(args, "auth"); auth != nil && auth.Kind() != "none" {
+		f.transportAppOptions(id, args, env)
+		if auth := f.keyword(args, "auth"); auth != nil && !f.falsyAuthLiteral(auth) {
 			f.transports.Options(id).Auth = true
 		}
 	case name == serverInstance+".run":
+		f.transports.Options(id).DefaultLoopback = true
 		f.appMiddleware(id, args, env)
 		kind = "stdio"
 		transport := f.keyword(args, "transport")
@@ -273,6 +306,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case name == "mcp.server.streamable_http_manager.StreamableHTTPSessionManager":
 		kind = "streamable_http"
 	case name == serverInstance+".sse_app" || name == serverInstance+".streamable_http_app":
+		f.transportAppOptions(id, args, env)
 		kind = "sse"
 		if method == "streamable_http_app" {
 			kind = "streamable_http"
@@ -288,12 +322,14 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		}
 		target := f.transportNode(app, env)
 		if target != 0 {
+			f.transports.Options(target).DefaultLoopback = true
 			f.transportHost(target, args, env)
 		}
 		if sym := f.transportSymbol(app, env); sym.File != "" {
 			mountID := target
 			if mountID == 0 {
 				mountID = id
+				f.transports.Options(mountID).DefaultLoopback = true
 				f.transportHost(mountID, args, env)
 			}
 			f.transports.MountImport(sym, mountID)
@@ -301,6 +337,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			if spec := f.metadataLiteral(app, env); spec != nil {
 				if modName, attr, ok := strings.Cut(*spec, ":"); ok && modName != "" && attr != "" {
 					if targetFile := f.modules[f.moduleName(modName, false)]; targetFile != "" {
+						f.transports.Options(id).DefaultLoopback = true
 						f.transportHost(id, args, env)
 						f.transports.MountImport(facts.TransportSymbol{File: targetFile, Name: attr}, id)
 					}
@@ -328,13 +365,16 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if sym := f.transportSymbol(first, env); sym.File != "" {
 			f.transports.InheritImport(id, sym)
 		}
-	case name == "starlette.middleware.cors.CORSMiddleware" || name == "fastapi.middleware.cors.CORSMiddleware" ||
+	case name == "mcp.server.auth.middleware.bearer_auth.RequireAuthMiddleware" ||
+		name == "mcp.server.auth.middleware.auth_context.AuthContextMiddleware" ||
+		name == "starlette.middleware.cors.CORSMiddleware" || name == "fastapi.middleware.cors.CORSMiddleware" ||
 		name == "starlette.middleware.trustedhost.TrustedHostMiddleware" || name == "fastapi.middleware.trustedhost.TrustedHostMiddleware":
+		f.transports.Options(id)
 		f.transportMiddleware(id, name, args, env)
 		if app := f.keyword(args, "app"); app != nil {
 			first = app
 		}
-		f.transports.Inherit(f.transportNode(first, env), id)
+		f.transports.Mount(f.transportNode(first, env), id)
 		if sym := f.transportSymbol(first, env); sym.File != "" {
 			f.transports.MountImport(sym, id)
 		}
@@ -363,7 +403,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 				target = v
 			}
 		}
-		f.transports.Inherit(f.transportNode(target, env), id)
+		f.transports.Mount(f.transportNode(target, env), id)
 		if sym := f.transportSymbol(target, env); sym.File != "" {
 			f.transports.MountImport(sym, id)
 		}
@@ -371,7 +411,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		name == "fastapi.APIRouter" || name == "fastapi.routing.APIRouter":
 		f.transports.Options(id)
 		for route := range children(f.keyword(args, "routes")) {
-			f.transports.Inherit(f.transportNode(route, env), id)
+			f.transports.Mount(f.transportNode(route, env), id)
 		}
 		f.appMiddleware(id, args, env)
 	case method == "include_router" && receiver != 0:
@@ -384,7 +424,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if r := f.keyword(args, "router"); r != nil {
 			router = r
 		}
-		f.transports.Inherit(f.transportNode(router, env), id)
+		f.transports.Mount(f.transportNode(router, env), id)
 		if sym := f.transportSymbol(router, env); sym.File != "" {
 			f.transports.MountImport(sym, id)
 		}
@@ -396,7 +436,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if app := f.keyword(args, "app"); app != nil {
 			target = app
 		}
-		f.transports.Inherit(f.transportNode(target, env), receiver)
+		f.transports.Mount(f.transportNode(target, env), receiver)
 		if sym := f.transportSymbol(target, env); sym.File != "" {
 			f.transports.MountImport(sym, receiver)
 		}
@@ -429,7 +469,7 @@ func (f *sourceFile) transportDecorator(n *sitter.Node, app uintptr, appSym fact
 			}
 		}
 	case "get", "post", "api_route", "route":
-		f.transports.Inherit(body, app)
+		f.transports.Mount(body, app)
 		for dep := range children(f.keyword(args, "dependencies")) {
 			f.transports.Inherit(body, f.transportNode(dep, env))
 			if sym := f.transportSymbol(dep, env); sym.File != "" {
@@ -516,12 +556,62 @@ func (f *sourceFile) nonWildcardHostList(hosts *sitter.Node, env *scope) bool {
 	return count > 0
 }
 
+// configStringList resolves bounded, stable local string sequences for config
+// diagnostics. Nil means unknown; a non-nil empty slice is a known empty list.
+func (f *sourceFile) configStringList(n *sitter.Node, env *scope, depth int) []string {
+	if n == nil || depth > maxConstDepth || !f.allowExpansion(16) {
+		return nil
+	}
+	switch n.Kind() {
+	case "parenthesized_expression":
+		return f.configStringList(firstChild(n), env, depth+1)
+	case "identifier":
+		return env.lookup(f.text(n)).configStrings
+	case "list", "tuple", "set":
+		out := make([]string, 0)
+		for item := range children(n) {
+			value := f.metadataLiteral(item, env)
+			if value == nil || len(out) >= maxStaticListItems || !f.allowExpansion(16+len(*value)) {
+				return nil
+			}
+			out = append(out, *value)
+		}
+		return out
+	case "binary_operator":
+		if f.text(n.ChildByFieldName("operator")) != "+" {
+			return nil
+		}
+		left := f.configStringList(n.ChildByFieldName("left"), env, depth+1)
+		right := f.configStringList(n.ChildByFieldName("right"), env, depth+1)
+		if left == nil || right == nil || len(left)+len(right) > maxStaticListItems || !f.allowExpansion(16*(len(left)+len(right))) {
+			return nil
+		}
+		out := make([]string, 0, len(left)+len(right))
+		out = append(out, left...)
+		return append(out, right...)
+	}
+	return nil
+}
+
+func (f *sourceFile) credentialsEnabled(n *sitter.Node, env *scope) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind() == "true" || (n.Kind() == "integer" && f.text(n) == "1") {
+		return true
+	}
+	value := f.metadataLiteral(n, env)
+	return value != nil && *value == "true"
+}
+
 func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.Node, env *scope) {
 	switch name {
+	case "mcp.server.auth.middleware.bearer_auth.RequireAuthMiddleware":
+		f.transports.Options(id).Auth = true
 	case "fastapi.middleware.cors.CORSMiddleware", "starlette.middleware.cors.CORSMiddleware":
 		opts := f.transports.Options(id)
-		for origin := range children(f.keyword(args, "allow_origins")) {
-			if s := f.metadataLiteral(origin, env); s != nil && *s == "*" {
+		for _, origin := range f.configStringList(f.keyword(args, "allow_origins"), env, 0) {
+			if origin == "*" {
 				opts.CORS = true
 			}
 		}
@@ -530,7 +620,7 @@ func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.N
 				opts.ReflectedCORS = true
 			}
 		}
-		if creds := f.keyword(args, "allow_credentials"); creds != nil && creds.Kind() == "true" {
+		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) {
 			opts.CredentialsCORS = true
 		}
 	case "starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
@@ -829,19 +919,17 @@ func (f *sourceFile) checkOAuthEntry(key string, val *sitter.Node, locNode *sitt
 			}
 		}
 	case "code_challenge_methods_supported":
-		if val.Kind() == "list" || val.Kind() == "tuple" {
-			count := 0
+		if methods := f.configStringList(val, env, 0); methods != nil {
 			hasPlain := false
-			for item := range children(val) {
-				count++
-				if s := f.metadataLiteral(item, env); s != nil && strings.EqualFold(strings.TrimSpace(*s), "plain") {
+			for _, method := range methods {
+				if strings.EqualFold(strings.TrimSpace(method), "plain") {
 					hasPlain = true
 				}
 			}
 			if hasPlain {
 				f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", locNode,
 					"OAuth code_challenge_methods_supported allows plain PKCE", "plain")
-			} else if count == 0 {
+			} else if len(methods) == 0 {
 				f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", locNode,
 					"OAuth code_challenge_methods_supported is empty", "[]")
 			}
@@ -862,10 +950,17 @@ func (f *sourceFile) checkOAuthRedirectURIs(val, locNode *sitter.Node, env *scop
 	}
 	if val.Kind() == "list" || val.Kind() == "tuple" || val.Kind() == "set" {
 		for item := range children(val) {
-			if s := f.oauthURLString(item, env); s != nil && facts.IsWildcardRedirectURI(*s) {
+			if uri := f.oauthURLString(item, env); uri != nil && facts.IsWildcardRedirectURI(*uri) {
 				f.recordOAuthIssue("TRANSPORT-OAUTH-OPEN-REDIRECT", "oauth_open_redirect", item,
-					"Wildcard or catch-all redirect_uri in OAuth configuration", *s)
+					"Wildcard or catch-all redirect_uri in OAuth configuration", *uri)
 			}
+		}
+		return
+	}
+	for _, uri := range f.configStringList(val, env, 0) {
+		if facts.IsWildcardRedirectURI(uri) {
+			f.recordOAuthIssue("TRANSPORT-OAUTH-OPEN-REDIRECT", "oauth_open_redirect", locNode,
+				"Wildcard or catch-all redirect_uri in OAuth configuration", uri)
 		}
 	}
 }
@@ -927,5 +1022,61 @@ func (f *sourceFile) inspectOAuthDict(n *sitter.Node, env *scope) {
 	}
 	for _, p := range pairs {
 		f.checkOAuthEntry(p.key, p.val, p.pair, oauthContext, env)
+	}
+}
+
+// Only a direct return of a recognized app wrapper proves forwarding. Helper
+// names and unrelated auth activity inside a function never establish this.
+func (f *sourceFile) simpleAppWrapper(fn *sitter.Node, env *scope) bool {
+	body := fn.ChildByFieldName("body")
+	stmt := firstChild(body)
+	if stmt == nil || stmt.Kind() != "return_statement" || nthChild(body, 1) != nil {
+		return false
+	}
+	call := firstChild(stmt)
+	if call == nil || call.Kind() != "call" {
+		return false
+	}
+	callee := call.ChildByFieldName("function")
+	if callee == nil || callee.EndByte()-callee.StartByte() > 256 {
+		return false
+	}
+	root, _, _ := strings.Cut(f.text(callee), ".")
+	if f.unstable[root] {
+		return false
+	}
+	params := fn.ChildByFieldName("parameters")
+	if firstChild(params) == nil {
+		return false
+	}
+	firstParam := parameterName(firstChild(params))
+	if firstParam == nil {
+		return false
+	}
+	for param := range children(params) {
+		if name := parameterName(param); name != nil && f.text(name) == root {
+			return false
+		}
+	}
+	if !knownAppWrapper(env.resolve(f.text(callee))) {
+		return false
+	}
+	args := call.ChildByFieldName("arguments")
+	app := f.keyword(args, "app")
+	if app == nil {
+		app = firstChild(args)
+	}
+	return app != nil && app.Kind() == "identifier" && f.text(app) == f.text(firstParam)
+}
+
+func knownAppWrapper(name string) bool {
+	switch name {
+	case "mcp.server.auth.middleware.bearer_auth.RequireAuthMiddleware",
+		"mcp.server.auth.middleware.auth_context.AuthContextMiddleware",
+		"starlette.middleware.cors.CORSMiddleware", "fastapi.middleware.cors.CORSMiddleware",
+		"starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
+		return true
+	default:
+		return false
 	}
 }

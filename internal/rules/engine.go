@@ -228,6 +228,9 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 	}
 
 	for _, m := range hits {
+		if m.RuleID == "ssrf-url" && redirectBypassKeys[ssrfKey{m.Span, m.TaintedParameter}] {
+			continue
+		}
 		sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
 		if len(sinks) == 0 || sinks[len(sinks)-1] != sink {
 			sinks = append(sinks, sink)
@@ -235,9 +238,6 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		taintID := taintFindingIDs[m.RuleID]
 		if taintID == weakPathGuard {
 			weakGuards = append(weakGuards, m)
-			continue
-		}
-		if taintID == ssrf && redirectBypassKeys[ssrfKey{m.Span, m.TaintedParameter}] {
 			continue
 		}
 		if taintID == cmdArgInjection {

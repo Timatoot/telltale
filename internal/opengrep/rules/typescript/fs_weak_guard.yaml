@@ -45,40 +45,71 @@ rules:
                     let $RESOLVED = $P.resolve($ROOT, ...);
                     ...
             - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = $FS.realpathSync($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = await $FS.promises.realpath($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = await $FS.realpath($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = realpathSync($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = await realpath($RESOLVED);
-                    ...
-                  }
+                inside:
+                  all:
+                    - any:
+                        - inside: |
+                            import * as $FS from "$FSMOD";
+                            ...
+                        - inside: |
+                            import $FS from "$FSMOD";
+                            ...
+                        - inside: |
+                            const $FS = require("$FSMOD");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - pattern: |
+                                {
+                                  ...
+                                  $RAW_FS.$RAW_OP($RESOLVED, ...);
+                                  ...
+                                }
+                          where:
+                            - metavariable: $RAW_OP
+                              regex: ^(?:readFile|readdir|writeFile|appendFile|unlink|rm|rmdir|open|rename|copyFile|stat|mkdir)(?:Sync)?$
+                    - pattern: |
+                        {
+                          ...
+                          const $RESOLVED = $CANDIDATE_EXPR;
+                          ...
+                          const $REAL_ROOT = $ROOT_EXPR;
+                          ...
+                          const $REAL = $REAL_EXPR;
+                          if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }
+                          return $CONSUME;
+                          ...
+                        }
+                  where:
+                    - metavariable: $FSMOD
+                      regex: ^(?:node:)?fs(?:/promises)?$
+                    - metavariable: $ROOT_EXPR
+                      any:
+                        - pattern: $FS.realpathSync(...)
+                        - pattern: await $FS.promises.realpath(...)
+                        - pattern: await $FS.realpath(...)
+                    - metavariable: $REAL_EXPR
+                      any:
+                        - pattern: $FS.realpathSync($RESOLVED)
+                        - pattern: $FS.realpathSync($CANDIDATE_EXPR)
+                        - pattern: await $FS.promises.realpath($RESOLVED)
+                        - pattern: await $FS.promises.realpath($CANDIDATE_EXPR)
+                        - pattern: await $FS.realpath($RESOLVED)
+                        - pattern: await $FS.realpath($CANDIDATE_EXPR)
+                    - metavariable: $SEP
+                      any:
+                        - pattern: $P.sep
+                        - pattern: '"/"'
+                    - metavariable: $CONSUME
+                      all:
+                        - any:
+                            - pattern: $FS.$OP($REAL, ...)
+                            - pattern: await $FS.promises.$OP($REAL, ...)
+                            - pattern: await $FS.$OP($REAL, ...)
+                      where:
+                        - metavariable: $OP
+                          regex: ^(?:readFile|readdir|writeFile|appendFile|unlink|rm|rmdir|open|rename|copyFile|stat|mkdir)(?:Sync)?$
             - any:
                 - all:
                     - pattern: $RESOLVED.startsWith($BOUND)
@@ -114,40 +145,71 @@ rules:
                     let $RESOLVED = resolve($ROOT, ...);
                     ...
             - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = $FS.realpathSync($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = await $FS.promises.realpath($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = await $FS.realpath($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = realpathSync($RESOLVED);
-                    ...
-                  }
-            - not:
-                inside: |
-                  {
-                    ...
-                    const $REAL = await realpath($RESOLVED);
-                    ...
-                  }
+                inside:
+                  all:
+                    - any:
+                        - inside: |
+                            import * as $FS from "$FSMOD";
+                            ...
+                        - inside: |
+                            import $FS from "$FSMOD";
+                            ...
+                        - inside: |
+                            const $FS = require("$FSMOD");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - pattern: |
+                                {
+                                  ...
+                                  $RAW_FS.$RAW_OP($RESOLVED, ...);
+                                  ...
+                                }
+                          where:
+                            - metavariable: $RAW_OP
+                              regex: ^(?:readFile|readdir|writeFile|appendFile|unlink|rm|rmdir|open|rename|copyFile|stat|mkdir)(?:Sync)?$
+                    - pattern: |
+                        {
+                          ...
+                          const $RESOLVED = $CANDIDATE_EXPR;
+                          ...
+                          const $REAL_ROOT = $ROOT_EXPR;
+                          ...
+                          const $REAL = $REAL_EXPR;
+                          if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }
+                          return $CONSUME;
+                          ...
+                        }
+                  where:
+                    - metavariable: $FSMOD
+                      regex: ^(?:node:)?fs(?:/promises)?$
+                    - metavariable: $ROOT_EXPR
+                      any:
+                        - pattern: $FS.realpathSync(...)
+                        - pattern: await $FS.promises.realpath(...)
+                        - pattern: await $FS.realpath(...)
+                    - metavariable: $REAL_EXPR
+                      any:
+                        - pattern: $FS.realpathSync($RESOLVED)
+                        - pattern: $FS.realpathSync($CANDIDATE_EXPR)
+                        - pattern: await $FS.promises.realpath($RESOLVED)
+                        - pattern: await $FS.promises.realpath($CANDIDATE_EXPR)
+                        - pattern: await $FS.realpath($RESOLVED)
+                        - pattern: await $FS.realpath($CANDIDATE_EXPR)
+                    - metavariable: $SEP
+                      any:
+                        - pattern: $P.sep
+                        - pattern: '"/"'
+                    - metavariable: $CONSUME
+                      all:
+                        - any:
+                            - pattern: $FS.$OP($REAL, ...)
+                            - pattern: await $FS.promises.$OP($REAL, ...)
+                            - pattern: await $FS.$OP($REAL, ...)
+                      where:
+                        - metavariable: $OP
+                          regex: ^(?:readFile|readdir|writeFile|appendFile|unlink|rm|rmdir|open|rename|copyFile|stat|mkdir)(?:Sync)?$
             - any:
                 - all:
                     - pattern: $RESOLVED.startsWith($BOUND)
@@ -283,13 +345,128 @@ rules:
                   const $BOUND = `${$R}${$P.sep}`;
                   ...
             - not:
-                inside: |
-                  const $REL = $P.relative(..., $RESOLVED);
-                  ...
+                inside:
+                  all:
+                    - any:
+                        - inside: |
+                            import * as $GUARD_PATH from "$GUARD_MODULE";
+                            ...
+                        - inside: |
+                            import $GUARD_PATH from "$GUARD_MODULE";
+                            ...
+                        - inside: |
+                            const $GUARD_PATH = require("$GUARD_MODULE");
+                            ...
+                    - pattern: |
+                        {
+                          ...
+                          const $REL = $GUARD_PATH.relative($BOUND_ROOT, $RESOLVED);
+                          if ($REL.startsWith("..") || $GUARD_PATH.isAbsolute($REL)) { throw $ERR; }
+                          return $READ($RESOLVED, ...);
+                          ...
+                        }
+                  where:
+                    - metavariable: $GUARD_MODULE
+                      regex: ^(?:node:)?path$
             - not:
-                inside: |
-                  const $REL = relative(..., $RESOLVED);
-                  ...
+                inside:
+                  all:
+                    - any:
+                        - inside: |
+                            import { ..., relative, isAbsolute, ... } from "$GUARD_MODULE";
+                            ...
+                        - inside: |
+                            const { ..., relative, isAbsolute, ... } = require("$GUARD_MODULE");
+                            ...
+                    - pattern: |
+                        {
+                          ...
+                          const $REL = relative($BOUND_ROOT, $RESOLVED);
+                          if ($REL.startsWith("..") || isAbsolute($REL)) { throw $ERR; }
+                          return $READ($RESOLVED, ...);
+                          ...
+                        }
+                  where:
+                    - metavariable: $GUARD_MODULE
+                      regex: ^(?:node:)?path$
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - inside: |
+                            import * as $PROOF_FS from "$PROOF_FSMOD";
+                            ...
+                        - inside: |
+                            import $PROOF_FS from "$PROOF_FSMOD";
+                            ...
+                        - inside: |
+                            const $PROOF_FS = require("$PROOF_FSMOD");
+                            ...
+                    - any:
+                        - inside: |
+                            import * as $PROOF_PATH from "$PROOF_PATH_MOD";
+                            ...
+                        - inside: |
+                            import $PROOF_PATH from "$PROOF_PATH_MOD";
+                            ...
+                        - inside: |
+                            const $PROOF_PATH = require("$PROOF_PATH_MOD");
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - pattern: |
+                                {
+                                  ...
+                                  $RAW_FS.$RAW_OP($RESOLVED, ...);
+                                  ...
+                                }
+                          where:
+                            - metavariable: $RAW_OP
+                              regex: ^(?:readFile|readdir|writeFile|appendFile|unlink|rm|rmdir|open|rename|copyFile|stat|mkdir)(?:Sync)?$
+                    - pattern: |
+                        {
+                          ...
+                          const $RESOLVED = $CANDIDATE_EXPR;
+                          ...
+                          const $REAL_ROOT = $ROOT_EXPR;
+                          ...
+                          const $REAL = $REAL_EXPR;
+                          if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }
+                          return $CONSUME;
+                          ...
+                        }
+                  where:
+                    - metavariable: $PROOF_PATH_MOD
+                      regex: ^(?:node:)?path$
+                    - metavariable: $PROOF_FSMOD
+                      regex: ^(?:node:)?fs(?:/promises)?$
+                    - metavariable: $ROOT_EXPR
+                      any:
+                        - pattern: $PROOF_FS.realpathSync(...)
+                        - pattern: await $PROOF_FS.promises.realpath(...)
+                        - pattern: await $PROOF_FS.realpath(...)
+                    - metavariable: $REAL_EXPR
+                      any:
+                        - pattern: $PROOF_FS.realpathSync($RESOLVED)
+                        - pattern: $PROOF_FS.realpathSync($CANDIDATE_EXPR)
+                        - pattern: await $PROOF_FS.promises.realpath($RESOLVED)
+                        - pattern: await $PROOF_FS.promises.realpath($CANDIDATE_EXPR)
+                        - pattern: await $PROOF_FS.realpath($RESOLVED)
+                        - pattern: await $PROOF_FS.realpath($CANDIDATE_EXPR)
+                    - metavariable: $SEP
+                      any:
+                        - pattern: $PROOF_PATH.sep
+                        - pattern: '"/"'
+                    - metavariable: $CONSUME
+                      all:
+                        - any:
+                            - pattern: $PROOF_FS.$OP($REAL, ...)
+                            - pattern: await $PROOF_FS.promises.$OP($REAL, ...)
+                            - pattern: await $PROOF_FS.$OP($REAL, ...)
+                      where:
+                        - metavariable: $OP
+                          regex: ^(?:readFile|readdir|writeFile|appendFile|unlink|rm|rmdir|open|rename|copyFile|stat|mkdir)(?:Sync)?$
           where:
             - metavariable: $BOUND
               regex: ^(?!(?:["'`].*[/\\]["'`]|.*\+\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\.sep|sep|["'`][/\\]["'`])|`.*(?:/|\$\{[^}]*sep\})`)$)
@@ -404,9 +581,17 @@ rules:
                         - pattern: $FS.$METHOD($JOINED, ...)
                         - pattern: $FS.promises.$METHOD($JOINED, ...)
                         - pattern: $METHOD($JOINED, ...)
+                        - all:
+                            - any:
+                                - pattern: $FS.$METHOD($SRC, $JOINED, ...)
+                                - pattern: $FS.promises.$METHOD($SRC, $JOINED, ...)
+                                - pattern: $METHOD($SRC, $JOINED, ...)
+                          where:
+                            - metavariable: $METHOD
+                              regex: ^(?:rename|copyFile|cp)(?:Sync)?$
                   where:
                     - metavariable: $METHOD
-                      regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open)(?:Sync)?$
+                      regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
           where:
             - metavariable: $MODULE
               regex: ^(?:node:)?path$
@@ -428,6 +613,14 @@ rules:
                         - pattern: $FS.$METHOD($P.join($ROOT, $ARG), ...)
                         - pattern: $FS.promises.$METHOD($P.join($ROOT, $ARG), ...)
                         - pattern: $METHOD($P.join($ROOT, $ARG), ...)
+                        - all:
+                            - any:
+                                - pattern: $FS.$METHOD($SRC, $P.join($ROOT, $ARG), ...)
+                                - pattern: $FS.promises.$METHOD($SRC, $P.join($ROOT, $ARG), ...)
+                                - pattern: $METHOD($SRC, $P.join($ROOT, $ARG), ...)
+                          where:
+                            - metavariable: $METHOD
+                              regex: ^(?:rename|copyFile|cp)(?:Sync)?$
                 - all:
                     - any:
                         - inside: |
@@ -440,11 +633,19 @@ rules:
                         - pattern: $FS.$METHOD(join($ROOT, $ARG), ...)
                         - pattern: $FS.promises.$METHOD(join($ROOT, $ARG), ...)
                         - pattern: $METHOD(join($ROOT, $ARG), ...)
+                        - all:
+                            - any:
+                                - pattern: $FS.$METHOD($SRC, join($ROOT, $ARG), ...)
+                                - pattern: $FS.promises.$METHOD($SRC, join($ROOT, $ARG), ...)
+                                - pattern: $METHOD($SRC, join($ROOT, $ARG), ...)
+                          where:
+                            - metavariable: $METHOD
+                              regex: ^(?:rename|copyFile|cp)(?:Sync)?$
           where:
             - metavariable: $MODULE
               regex: ^(?:node:)?path$
             - metavariable: $METHOD
-              regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open)(?:Sync)?$
+              regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
             - focus: $ARG
       sanitizers:
         - any:
@@ -565,7 +766,9 @@ rules:
                 - pattern: $VAL.replaceAll("..", "")
                 - pattern: $VAL.replaceAll("../", "")
                 - all:
-                    - pattern: $VAL.replace($PAT, "")
+                    - any:
+                        - pattern: $VAL.replace($PAT, "")
+                        - pattern: $VAL.replaceAll($PAT, "")
                   where:
                     - metavariable: $PAT
                       regex: ^/\\\.\\\.(?:\\/|\[[^\]]*\])?\??/[gi]*$

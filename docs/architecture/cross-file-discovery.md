@@ -37,6 +37,7 @@ flowchart TD
 
 ### 2.1 Cross-File `inputSchema` & `zodToJsonSchema` Resolution
 * **Pure-Go `schemaSummary`:** During `parse()`, immutable module-level Zod object schemas (`z.object({...})`, `.extend()`, `.merge()`, spreads), raw Zod field maps, and JSON-Schema objects (`{ type: "object", properties: {...} }`) are summarized into CST-free `schemaSummary` records storing `Parameters`, `Complete`, `UnresolvedDescriptions`, `ZodObject`, and `MetadataBytes`.
+* **Object combinators:** Literal boolean masks for `.pick()` and `.omit()` project parameter names and descriptions. `.partial()`, `.required()`, `.deepPartial()`, `.catchall()`, and `.meta()` preserve the declared field set; optionality is not represented in `model.Parameter`. `.pipe()` retains input fields with `TypeUncertain: true`. Coerced string/date fields and raw shapes wrapped in `as const` / `satisfies` resolve through the same bounded import summaries. Dynamic projection masks remain unresolved.
 * **Transparent wrappers & projections:**
   * `zodToJsonSchema(arg, ...)` and `z.toJSONSchema(arg)` unwrap directly to `arg`.
   * `<schema>.shape` projects a Zod object schema to its raw field map for spread/overload use.

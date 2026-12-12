@@ -151,3 +151,128 @@ function literalAllowlistClean(url: string) {
     // ok: ssrf-redirect-bypass
     return fetch(parsed);
 }
+
+
+async function redirectOverrides(url: string, limit: number) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-redirect-bypass
+    await safeAxios.get(url, { maxRedirects: 5 });
+    // ruleid: ssrf-redirect-bypass
+    await safeAxios.post(url, {}, { maxRedirects: limit });
+    // ok: ssrf-redirect-bypass
+    await safeAxios.get(url, { maxRedirects: 0 });
+    // ruleid: ssrf-redirect-bypass
+    await undici.request(parsed, { maxRedirections: limit });
+    const zero = 0;
+    // ok: ssrf-redirect-bypass
+    await undici.request(parsed, { maxRedirections: zero });
+}
+
+const explicitFamilies = new net.BlockList();
+explicitFamilies.addSubnet("127.0.0.0", 8, "ipv4");
+explicitFamilies.addSubnet("10.0.0.0", 8, "ipv4");
+explicitFamilies.addSubnet("172.16.0.0", 12, "ipv4");
+explicitFamilies.addSubnet("192.168.0.0", 16, "ipv4");
+explicitFamilies.addSubnet("169.254.0.0", 16, "ipv4");
+explicitFamilies.addAddress("::1", "ipv6");
+explicitFamilies.addSubnet("fc00::", 7, "ipv6");
+explicitFamilies.addSubnet("fe80::", 10, "ipv6");
+
+async function explicitFamilyGuard(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname, { verbatim: true });
+    if (explicitFamilies.check(address)) throw new Error();
+    // ruleid: ssrf-redirect-bypass
+    return fetch(parsed, { redirect: "follow" });
+}
+
+
+class FactoryClient {
+    client = axios.create({});
+    async fetch(url: string) {
+        const parsed = new URL(url);
+        const { address } = await dns.lookup(parsed.hostname);
+        if (ipaddr.process(address).range() !== "unicast") throw new Error();
+        // ruleid: ssrf-redirect-bypass
+        return this.client.get(url);
+    }
+}
+
+const extendedKy = ky.extend({});
+const createdOfetch = ofetch.create({});
+async function factoryRedirects(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-redirect-bypass
+    await extendedKy.get(url);
+    // ruleid: ssrf-redirect-bypass
+    await createdOfetch(url);
+    // ok: ssrf-redirect-bypass
+    await extendedKy.get(url, { redirect: "manual" });
+    // ok: ssrf-redirect-bypass
+    await createdOfetch(url, { redirect: "error" });
+}
+
+const disabledKy = ky.create({ redirect: "manual" });
+async function factoryRedirectOverride(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-redirect-bypass
+    await disabledKy.get(url);
+    // ruleid: ssrf-redirect-bypass
+    await disabledKy.get(url, { redirect: "follow" });
+}
+
+async function chainedRedirectOptOut(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-redirect-bypass
+    return superagent.get(url).set("Accept", "text/plain").redirects(0);
+}
+
+async function storedRedirectOptOut(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-redirect-bypass
+    const request = superagent.get(url);
+    request.redirects(0);
+    return await request;
+}
+
+async function storedRedirectReenabled(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-redirect-bypass
+    const request = superagent.get(url);
+    request.redirects(0);
+    request.redirects(3);
+    return await request;
+}
+
+async function allowlistBeforeIP(url: string) {
+    const first = new URL(url);
+    if (!allowed.includes(first.hostname)) throw new Error();
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-redirect-bypass
+    return fetch(url);
+}
+
+async function allowlistThenRebound(url: string, other: string) {
+    const first = new URL(url);
+    if (!allowed.includes(first.hostname)) throw new Error();
+    url = other;
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-redirect-bypass
+    return fetch(url);
+}

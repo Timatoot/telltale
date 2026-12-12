@@ -123,7 +123,7 @@ rules:
                               $USE
                       - metavariable-regex:
                           metavariable: $ALLOWED
-                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
                   - patterns:
                       - pattern-either:
                           - pattern: |
@@ -143,7 +143,7 @@ rules:
                           ...
                       - metavariable-regex:
                           metavariable: $LITERALS
-                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
                       - pattern-not-inside: |
                           $ALLOWED.$MUTATOR(...)
                           ...
@@ -188,7 +188,7 @@ rules:
           - metavariable-regex:
               metavariable: $FIXED
               regex: >-
-                ^(?:[fF]["'](?!(?:(?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s{])[^{"']|["'](?!(?:(?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+                ^(?:[fF]["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s{])[^{"']|["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
         exact: true
       - patterns:
           - patterns:
@@ -203,9 +203,43 @@ rules:
                       $USE
               - metavariable-regex:
                   metavariable: $USE
-                  regex: ^(?![\s\S]*["'`](?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)(?:[=\s{"'`]|\$))(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
               - focus-metavariable: $USE
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: subprocess.$RUN([$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(..., args=[$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(($BIN, ..., $INPUT, ...), ...)
+                      - pattern: subprocess.$RUN(..., args=($BIN, ..., $INPUT, ...), ...)
+                  - metavariable-regex:
+                      metavariable: $RUN
+                      regex: ^(?:run|Popen|call|check_call|check_output)$
+                  - pattern-not: subprocess.$RUN(..., shell=True, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+              - patterns:
+                  - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+          - metavariable-comparison:
+              metavariable: $INPUT
+              comparison: str($INPUT) == str($CHECKED)
           - pattern: $CHECKED
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: subprocess.$RUN([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(..., args=[$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(($BIN, ..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $CHECKED, ...)
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
         exact: true
       - patterns:
           - patterns:
@@ -220,11 +254,45 @@ rules:
                       $USE
               - metavariable-regex:
                   metavariable: $USE
-                  regex: ^(?![\s\S]*["'`](?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)(?:[=\s{"'`]|\$))(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
               - metavariable-regex:
                   metavariable: $REGEX
                   regex: >-
                     ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
               - focus-metavariable: $USE
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: subprocess.$RUN([$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(..., args=[$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(($BIN, ..., $INPUT, ...), ...)
+                      - pattern: subprocess.$RUN(..., args=($BIN, ..., $INPUT, ...), ...)
+                  - metavariable-regex:
+                      metavariable: $RUN
+                      regex: ^(?:run|Popen|call|check_call|check_output)$
+                  - pattern-not: subprocess.$RUN(..., shell=True, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+              - patterns:
+                  - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+          - metavariable-comparison:
+              metavariable: $INPUT
+              comparison: str($INPUT) == str($CHECKED)
           - pattern: $CHECKED
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: subprocess.$RUN([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(..., args=[$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(($BIN, ..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $CHECKED, ...)
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
         exact: true

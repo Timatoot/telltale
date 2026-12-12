@@ -2,6 +2,7 @@ package rules
 
 import (
 	"cmp"
+	"net/netip"
 	"path"
 	"slices"
 	"strconv"
@@ -37,7 +38,12 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 			if t.BindHost != nil {
 				host = *t.BindHost
 			}
-			switch strings.ToLower(host) {
+			canonical := strings.ToLower(strings.TrimSuffix(host, "."))
+			canonical = strings.TrimPrefix(strings.TrimSuffix(canonical, "]"), "[")
+			if addr, err := netip.ParseAddr(canonical); err == nil && addr.IsLoopback() {
+				canonical = "localhost"
+			}
+			switch canonical {
 			case "", "0.0.0.0", "::":
 				if !t.AuthDetected {
 					trigger := "bind=" + host

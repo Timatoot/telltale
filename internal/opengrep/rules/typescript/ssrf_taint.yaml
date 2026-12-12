@@ -942,6 +942,16 @@ rules:
                 - inside: '$CALL(..., { ..., maxRedirections: 0, ... }, ...)'
                 - inside: '$CALL(..., { ..., followRedirect: false, ... }, ...)'
                 - inside: '$CALL(...).redirects(0)'
+                - inside:
+                    any:
+                      - pattern: |
+                          const $REQUEST = $CALL(...);
+                          $REQUEST.redirects(0);
+                          await $REQUEST;
+                      - pattern: |
+                          const $REQUEST = $CALL(...);
+                          $REQUEST.redirects(0);
+                          return await $REQUEST;
                 - all:
                     - inside: '$H.$HM(...)'
                   where:
@@ -1155,21 +1165,41 @@ rules:
                     - inside: |
                         const $BLOCK = new BlockList();
                         ...
-            - inside: |
-                $BLOCK.addSubnet("127.0.0.0", 8);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("10.0.0.0", 8);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("172.16.0.0", 12);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("192.168.0.0", 16);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("169.254.0.0", 16);
-                ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("127.0.0.0", 8);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("127.0.0.0", 8, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("10.0.0.0", 8);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("10.0.0.0", 8, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("172.16.0.0", 12);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("172.16.0.0", 12, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("192.168.0.0", 16);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("192.168.0.0", 16, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("169.254.0.0", 16);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("169.254.0.0", 16, "ipv4");
+                    ...
             - all:
                 - any:
                     - pattern: |
@@ -1200,6 +1230,16 @@ rules:
                 - inside: '$CALL(..., { ..., maxRedirections: 0, ... }, ...)'
                 - inside: '$CALL(..., { ..., followRedirect: false, ... }, ...)'
                 - inside: '$CALL(...).redirects(0)'
+                - inside:
+                    any:
+                      - pattern: |
+                          const $REQUEST = $CALL(...);
+                          $REQUEST.redirects(0);
+                          await $REQUEST;
+                      - pattern: |
+                          const $REQUEST = $CALL(...);
+                          $REQUEST.redirects(0);
+                          return await $REQUEST;
                 - all:
                     - inside: '$H.$HM(...)'
                   where:
@@ -1415,21 +1455,41 @@ rules:
                     - inside: |
                         const $BLOCK = new BlockList();
                         ...
-            - inside: |
-                $BLOCK.addSubnet("127.0.0.0", 8);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("10.0.0.0", 8);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("172.16.0.0", 12);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("192.168.0.0", 16);
-                ...
-            - inside: |
-                $BLOCK.addSubnet("169.254.0.0", 16);
-                ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("127.0.0.0", 8);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("127.0.0.0", 8, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("10.0.0.0", 8);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("10.0.0.0", 8, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("172.16.0.0", 12);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("172.16.0.0", 12, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("192.168.0.0", 16);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("192.168.0.0", 16, "ipv4");
+                    ...
+            - any:
+                - inside: |
+                    $BLOCK.addSubnet("169.254.0.0", 16);
+                    ...
+                - inside: |
+                    $BLOCK.addSubnet("169.254.0.0", 16, "ipv4");
+                    ...
             - any:
                 - inside: |
                     $BLOCK.addAddress("::1", "ipv6");
@@ -1447,17 +1507,17 @@ rules:
                 - any:
                     - pattern: |
                         const $PARSED = new URL($URL);
-                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
                         if ($BLOCK.check($ADDR, ...)) { return ...; }
                         $USE
                     - pattern: |
                         const $PARSED = new URL($URL);
-                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
                         if ($BLOCK.check($ADDR, ...)) { throw $ERR; }
                         $USE
                     - pattern: |
                         const $PARSED = new URL($URL);
-                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
                         if (!$BLOCK.check($ADDR, ...)) {
                             $USE
                             ...
@@ -1473,6 +1533,16 @@ rules:
                 - inside: '$CALL(..., { ..., maxRedirections: 0, ... }, ...)'
                 - inside: '$CALL(..., { ..., followRedirect: false, ... }, ...)'
                 - inside: '$CALL(...).redirects(0)'
+                - inside:
+                    any:
+                      - pattern: |
+                          const $REQUEST = $CALL(...);
+                          $REQUEST.redirects(0);
+                          await $REQUEST;
+                      - pattern: |
+                          const $REQUEST = $CALL(...);
+                          $REQUEST.redirects(0);
+                          return await $REQUEST;
                 - all:
                     - inside: '$H.$HM(...)'
                   where:
@@ -1736,4 +1806,52 @@ rules:
               regex: ^[a-zA-Z0-9.:-]+$
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+
+        - all:
+            - any:
+                - inside: |
+                    import $FACTORY from "$MOD";
+                    ...
+                - inside: |
+                    import { ofetch as $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    import { $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    const $FACTORY = require("$MOD");
+                    ...
+            - inside: |
+                const $CLIENT = $FACTORY.create({ ..., baseURL: $BASE, ... });
+                ...
+            - not:
+                inside: |
+                  const $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                  ...
+            - not:
+                inside: |
+                  $CLIENT.defaults.baseURL = ...;
+                  ...
+            - any:
+                - pattern: $CLIENT($INPUT)
+                - pattern: $CLIENT.$METHOD($INPUT)
+          where:
+            - metavariable: $MOD
+              regex: ^(?:axios|ofetch)$
+            - metavariable: $BASE
+              pattern: '"..."'
+            - comparison: re.match("^https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/|$)", str($BASE))
+            - metavariable: $INPUT
+              any:
+                - all:
+                    - pattern: '`...`'
+                  where:
+                    - metavariable: $INPUT
+                      regex: ^`/[A-Za-z0-9_-]+/
+                - all:
+                    - pattern: $PREFIX + $TAIL
+                  where:
+                    - comparison: re.match("^/[A-Za-z0-9_-]+/", str($PREFIX))
+            - focus: $INPUT
           exact: true

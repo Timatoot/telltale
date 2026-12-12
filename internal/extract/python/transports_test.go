@@ -64,7 +64,10 @@ app.run(transport=choose())
 	if tr.BindHost == nil || *tr.BindHost != "localhost" || !tr.DNSRebindingProtected || r.Transports[2].DNSRebindingProtected || !r.Transports[4].BindHostUnresolved {
 		t.Fatal(r.Transports)
 	}
-	if hits := rules.EvaluateTransports(r.Transports, false); len(hits) != 6 {
+	if !r.Transports[5].BindHostUnresolved {
+		t.Fatal("unmounted session manager must have an unresolved host")
+	}
+	if hits := rules.EvaluateTransports(r.Transports, false); len(hits) != 5 {
 		t.Fatal(hits)
 	}
 }

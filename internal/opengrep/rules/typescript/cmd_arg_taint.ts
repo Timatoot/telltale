@@ -91,3 +91,71 @@ export function unknownExecutable(git: string, ref: string) {
     // ok: cmd-arg-exec
     run(git, [ref]);
 }
+
+import { execaSync as runSync } from "execa";
+import legacyExeca from "execa";
+export function synchronousArguments(ref: string) {
+    // ruleid: cmd-arg-exec
+    runSync("git", ["diff", ref]);
+    // ruleid: cmd-arg-exec
+    legacyExeca.sync("git", ["diff", ref]);
+    // ok: cmd-arg-exec
+    runSync("git", ["diff", "--", ref]);
+    // ok: cmd-arg-exec
+    legacyExeca.sync("git", [ref], {shell: true});
+}
+
+export function pathAllowlist(ref: string) {
+    if (!["feature/x", "release+1", "user@host", "main~1"].includes(ref)) return;
+    // ok: cmd-arg-exec
+    run("git", [ref]);
+}
+
+export function sensitivePrefixes(ref: string) {
+    // ruleid: cmd-arg-exec
+    run("curl", [`-K${ref}`]);
+    // ruleid: cmd-arg-exec
+    run("git", ["--upload-pac=" + ref]);
+    // ruleid: cmd-arg-exec
+    run("tar", [`--checkpoint-a=${ref}`]);
+    // ok: cmd-arg-exec
+    run("git", ["--format=" + ref]);
+}
+
+export function guardCopy(ref: string) {
+    if (ref.startsWith("-")) return;
+    const copied = ref;
+    // ruleid: cmd-arg-exec
+    run("git", ["-c", copied]);
+}
+
+export function unrelatedFlag(ref: string) {
+    if (ref.startsWith("-")) return;
+    // ok: cmd-arg-exec
+    run("git", ["-c", "fixture=value", ref]);
+}
+
+export function guardedCombined(ref: string) {
+    if (ref.startsWith("-")) return;
+    // ruleid: cmd-arg-exec
+    run("git", [`--upload-pack=${ref}`]);
+}
+
+export function guardedResult(ref: string) {
+    if (ref.startsWith("-")) throw new Error("invalid argument");
+    // ok: cmd-arg-exec
+    const output = run("git", ["diff", ref]);
+    return output;
+}
+
+export function guardedSensitiveAbbreviation(ref: string) {
+    if (ref.startsWith("-")) return;
+    // ruleid: cmd-arg-exec
+    run("git", ["--upload-pac", ref]);
+}
+
+export function guardedLegacyExeca(ref: string) {
+    if (ref.startsWith("-")) return;
+    // ok: cmd-arg-exec
+    return legacyExeca.sync("git", ["diff", ref]);
+}

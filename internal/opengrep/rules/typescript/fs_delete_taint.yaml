@@ -1085,6 +1085,32 @@ rules:
                                     const $REL = relative($REAL_ROOT, $REAL);
                                     if ($REL.startsWith("..") || isAbsolute($REL)) { return ...; }
                                     $USE
+                                - all:
+                                    - any:
+                                        - inside: |
+                                            import { ..., sep, ... } from "$MODULE";
+                                            ...
+                                        - inside: |
+                                            const { ..., sep, ... } = require("$MODULE");
+                                            ...
+                                    - any:
+                                        - pattern: |
+                                            const $REAL = $REAL_EXPR;
+                                            const $REL = relative($REAL_ROOT, $REAL);
+                                            if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { throw $ERR; }
+                                            $USE
+                                        - pattern: |
+                                            const $REAL = $REAL_EXPR;
+                                            const $REL = relative($REAL_ROOT, $REAL);
+                                            if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { return ...; }
+                                            $USE
+                                        - pattern: |
+                                            const $REAL = $REAL_EXPR;
+                                            const $REL = relative($REAL_ROOT, $REAL);
+                                            if ($REL !== ".." && !$REL.startsWith(".." + sep) && !isAbsolute($REL)) {
+                                                $USE
+                                                ...
+                                            }
                       where:
                         - focus: $USE
             - pattern: $REAL
@@ -1627,6 +1653,32 @@ rules:
                                     const $REL = relative($REAL_ROOT, $REAL);
                                     if ($REL.startsWith("..") || isAbsolute($REL)) { return ...; }
                                     $USE
+                                - all:
+                                    - any:
+                                        - inside: |
+                                            import { ..., sep, ... } from "$MODULE";
+                                            ...
+                                        - inside: |
+                                            const { ..., sep, ... } = require("$MODULE");
+                                            ...
+                                    - any:
+                                        - pattern: |
+                                            const $REAL = $REAL_EXPR;
+                                            const $REL = relative($REAL_ROOT, $REAL);
+                                            if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { throw $ERR; }
+                                            $USE
+                                        - pattern: |
+                                            const $REAL = $REAL_EXPR;
+                                            const $REL = relative($REAL_ROOT, $REAL);
+                                            if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { return ...; }
+                                            $USE
+                                        - pattern: |
+                                            const $REAL = $REAL_EXPR;
+                                            const $REL = relative($REAL_ROOT, $REAL);
+                                            if ($REL !== ".." && !$REL.startsWith(".." + sep) && !isAbsolute($REL)) {
+                                                $USE
+                                                ...
+                                            }
                       where:
                         - focus: $USE
             - pattern: $REAL
@@ -1643,4 +1695,70 @@ rules:
                 - pattern: await realpath(...)
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        # Named aliases retain the import binding and sanitize only the guarded use.
+        - all:
+            - any:
+                - all:
+                    - inside: |
+                        import { realpathSync as $CANON } from "$FS_MODULE";
+                        ...
+                    - inside: |
+                        const $REAL_ROOT = $CANON("$ROOT_LITERAL");
+                        const $REAL = $CANON(...);
+                        if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+                        return $READER($REAL, ...);
+                  where:
+                    - metavariable: $FS_MODULE
+                      regex: ^(?:node:)?fs$
+                - all:
+                    - inside: |
+                        import { realpath as $CANON } from "$FS_MODULE";
+                        ...
+                    - inside: |
+                        const $REAL_ROOT = await $CANON("$ROOT_LITERAL");
+                        const $REAL = await $CANON(...);
+                        if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+                        return $READER($REAL, ...);
+                  where:
+                    - metavariable: $FS_MODULE
+                      regex: ^(?:node:)?fs/promises$
+            - any:
+                - inside: |
+                    import * as $P from "$PATH_MODULE";
+                    ...
+                - inside: |
+                    import $P from "$PATH_MODULE";
+                    ...
+                - inside: |
+                    const $P = require("$PATH_MODULE");
+                    ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: function $F(..., $FORMAL, ...) { ... }
+                        - pattern: function (..., $FORMAL, ...) { ... }
+                        - pattern: (..., $FORMAL, ...) => { ... }
+                  where:
+                    - comparison: str($FORMAL) == str($CANON) or str($FORMAL) == str($P)
+            - not:
+                inside: |
+                    $CANON = ...;
+                    ...
+            - not:
+                inside:
+                  all:
+                    - pattern: |
+                        $P = $VALUE;
+                        ...
+                  where:
+                    - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+            - pattern: $READER($REAL, ...)
+          where:
+            - metavariable: $PATH_MODULE
+              regex: ^(?:node:)?path$
+            - metavariable: $ROOT_LITERAL
+              regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
+            - focus: $REAL
           exact: true

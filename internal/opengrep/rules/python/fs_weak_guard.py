@@ -142,3 +142,75 @@ def root_only_realpath_naive_dotdot(name: str):
     cleaned = name.replace("..", "")
     return os.path.join(real_root, cleaned)
 
+
+
+def additional_file_operations(name):
+    import shutil
+    import aiofiles
+    # ruleid: fs-weak-guard-uncanonicalized-join
+    os.open(os.path.join(ROOT, name), os.O_RDONLY)
+    # ruleid: fs-weak-guard-uncanonicalized-join
+    Path(os.path.join(ROOT, name)).read_text()
+    # ruleid: fs-weak-guard-uncanonicalized-join
+    Path(os.path.join(ROOT, name)).write_text("fixture")
+    # ruleid: fs-weak-guard-uncanonicalized-join
+    os.rename("fixed", os.path.join(ROOT, name))
+    # ruleid: fs-weak-guard-uncanonicalized-join
+    shutil.copy(os.path.join(ROOT, name), "fixed")
+    # ruleid: fs-weak-guard-uncanonicalized-join
+    aiofiles.open(os.path.join(ROOT, name))
+    # ruleid: fs-weak-guard-naive-dotdot
+    return re.compile(r"\.\.").sub("", name)
+
+
+def named_path_after_lexical(name):
+    resolved = os.path.abspath(os.path.join(ROOT, name))
+    # ok: fs-weak-guard-lexical-only
+    if not resolved.startswith(ROOT + os.sep):
+        raise ValueError()
+    real = Path(resolved).resolve()
+    if not real.is_relative_to(ROOT_PATH):
+        raise ValueError()
+    return real.read_text()
+
+
+def assigned_path_after_lexical(name):
+    resolved = os.path.abspath(os.path.join(ROOT, name))
+    # ok: fs-weak-guard-lexical-only
+    if not resolved.startswith(ROOT + os.sep):
+        raise ValueError()
+    candidate = Path(resolved)
+    real = candidate.resolve()
+    if not real.is_relative_to(ROOT_PATH):
+        raise ValueError()
+    return real.read_text()
+
+
+def unused_relative_check(name):
+    real = (ROOT_PATH / name).resolve()
+    if real.is_relative_to(ROOT_PATH):
+        print("checked")
+    # ruleid: fs-weak-guard-prefix-collision
+    if not str(real).startswith(str(ROOT_PATH)):
+        raise ValueError()
+    return real.read_text()
+
+
+def rejecting_relative_check(name):
+    real = (ROOT_PATH / name).resolve()
+    # ok: fs-weak-guard-prefix-collision
+    if not str(real).startswith(str(ROOT_PATH)):
+        raise ValueError()
+    if not real.is_relative_to(ROOT_PATH):
+        raise ValueError()
+    return real.read_text()
+
+
+def logging_commonpath_only(name):
+    resolved = os.path.realpath(os.path.join(ROOT, name))
+    if os.path.commonpath([resolved, ROOT]) != ROOT:
+        print("outside")
+    # ruleid: fs-weak-guard-prefix-collision
+    if not resolved.startswith(ROOT):
+        raise ValueError()
+    return open(resolved).read()

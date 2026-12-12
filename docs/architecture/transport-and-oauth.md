@@ -27,13 +27,13 @@ flowchart LR
     M3 -->|"LinkTransports (depth ≤ 4)"| TF["Merged TransportFact"]
 ```
 * **Depth & budget bounds:** Cross-file app/router/middleware traversal is capped at **depth 4** with a visited-node cycle set and per-file expansion budget accounting.
-* **Distinct-app isolation:** Each constructed app/router carries a unique `(file, localScopeID)` identity so two independent apps in the same repository never share listeners or middleware.
+* **Distinct-app isolation:** Each constructed app/router carries a unique `(file, localScopeID)` identity. Shared routers emit one transport fact per incoming mount chain, so mounting apps never share listeners or middleware. Single-parent transport ordinals remain unchanged. Alternative chains consume the same bounded expansion budget as graph traversal.
 * **Determinism:** All cross-file graph merges iterate in sorted `(path, scopeID)` order.
 
 ### 1.3 Env-Fallback Host Resolution
 In addition to direct string literals and omitted Node TCP hosts (`::`), extractors resolve literal fallback host values in environment expressions:
 * **Python:** `os.getenv("HOST", "0.0.0.0")`, `os.environ.get("HOST", "0.0.0.0")`, `os.getenv("HOST") or "0.0.0.0"`.
-* **TypeScript / JavaScript:** `process.env.HOST || "0.0.0.0"`, `process.env.HOST ?? "0.0.0.0"`.
+* **TypeScript / JavaScript:** `process.env.HOST || "0.0.0.0"`, `process.env.HOST ?? "0.0.0.0"`, bounded chains such as `process.env.A || process.env.B || "0.0.0.0"`, and same-variable ternaries such as `process.env.HOST ? process.env.HOST : "0.0.0.0"`.
 
 When a literal fallback resolves, `TransportFact.BindHost` records the fallback literal and `TransportFact.BindHostSource` records `"env_default"` (`omitempty` in Canonical JSON `1.2`). Dynamic host expressions with no literal fallback keep `BindHostUnresolved = true` (`bind_host: null`).
 
@@ -51,11 +51,17 @@ Every `sse` and `streamable_http` `TransportFact` is evaluated deterministically
 | Loopback bind (`"localhost"`, `"127.0.0.1"`, `"::1"`) **or** unresolved/router-only bind (`BindHostUnresolved == true`) **and** `!AuthDetected` | `TRANSPORT-MISSING-AUTH` | `medium` | CWE-306 | Catches unauthenticated local/reverse-proxied stateful HTTP/SSE MCP routes (CVE-2025-49596, CVE-2026-33032). Never duplicates `TRANSPORT-UNAUTH-EXPOSED` on the same transport. |
 | Loopback bind (`"localhost"`, `"127.0.0.1"`, `"::1"`) **and** `!DNSRebindingProtected` | `TRANSPORT-DNS-REBINDING` | `medium` | CWE-350, CWE-346 | Independent of auth; checks SDK `enableDnsRebindingProtection` / `allowedHosts` / `allowedOrigins`, `TrustedHostMiddleware`, or explicit `Host`/`Origin` validation. |
 
+Python `FastMCP` constructor and HTTP app factory (`sse_app` / `streamable_http_app`) options contribute host, middleware/dependencies, and local or imported transport-security settings. Literal falsy `auth=` values (`None`, `False`, `""`, zero, and empty containers) do not establish authentication. Loopback classification includes all of `127.0.0.0/8`, bracketed `::1`, and case-insensitive `localhost` with an optional trailing dot; evidence preserves the original host spelling.
+
+Transport objects with no listener retain an unresolved host. SDK-defaulted loopback applies only when an actual Python `run`, Uvicorn listener, or TS/JS listener/start call is present.
+
+Python SDK `RequireAuthMiddleware` establishes authentication, including bounded cross-file helpers that directly return the middleware around their app parameter. `AuthContextMiddleware` only supplies context and does not establish authentication. Unknown wrappers do not establish forwarding or protection. TS/JS negated auth helpers establish a guard only when a resolved synchronous helper directly compares the supplied header with a nonempty literal credential and rejection is unconditional; unknown helpers and optional `&&` checks remain unprotected.
+
 ### 2.2 CORS & Credentials Rules
 Detected permissive CORS configurations include:
-* **Wildcard origin:** `allow_origins=["*"]`, `origin: "*"`, `Access-Control-Allow-Origin: *`, and bare Express `cors()` (which defaults to `*`).
+* **Wildcard origin:** `allow_origins=["*"]` (including bounded stable local string-list variables and concatenations), `origin: "*"`, `Access-Control-Allow-Origin: *`, and bare Express `cors()` (which defaults to `*`).
 * **Reflected / regex-all origin:** `cors({ origin: true })`, `allow_origin_regex=".*"` (or `^.*$`), or setting `Access-Control-Allow-Origin` directly from `req.headers.origin` / `request.headers.get("origin")` without a literal allowlist check.
-* **Credentials enabled:** `credentials: true` (Express/Fastify/Hono), `allow_credentials=True` (FastAPI/Starlette), or `Access-Control-Allow-Credentials: true`.
+* **Credentials enabled:** `credentials: true` (Express/Fastify/Hono), `allow_credentials=True` (FastAPI/Starlette), or `Access-Control-Allow-Credentials: true`. The literal middleware option values `1` and `"true"` also enable credentials in both Python and TS/JS extraction.
 
 | Condition | Emitted Rule ID | Severity | CWE | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -71,8 +77,8 @@ Offline static OAuth analysis combines **Tree-sitter config/metadata extraction*
 ### 3.1 Repository Scope Guard (Zero Non-MCP Noise)
 To prevent false positives in unrelated scripts or utility code, `TRANSPORT-OAUTH-*` findings are emitted **only** when the scanned repository contains at least one of:
 1. A detected HTTP/SSE MCP transport (`sse` or `streamable_http`), **or**
-2. An explicit MCP OAuth SDK import (`@modelcontextprotocol/sdk/server/auth/*`, `mcp.server.auth.*`), **or**
-3. A declared MCP OAuth discovery route (`/.well-known/oauth-protected-resource` or `/.well-known/oauth-authorization-server`).
+2. An explicit MCP OAuth SDK import (`@modelcontextprotocol/sdk/server/auth/*` or `auth.{js,ts,mjs}`, SDK v2 server auth subpaths, `mcp.server.auth.*`), **or**
+3. A declared literal (including static TS/JS template literal) MCP OAuth discovery route (`/.well-known/oauth-protected-resource` or `/.well-known/oauth-authorization-server`).
 
 ### 3.2 Rule Contracts
 
@@ -81,12 +87,12 @@ To prevent false positives in unrelated scripts or utility code, `TRANSPORT-OAUT
   * **Sources:** Inbound OAuth authorize/callback/register request parameters (`redirect_uri`, `callback`, `return_to`, `next` from `req.query`, `req.body`, `request.query_params`, FastAPI/Starlette query/form params).
   * **Sinks:** HTTP redirect responses (`res.redirect(target)`, `reply.redirect(target)`, `c.redirect(target)`, `RedirectResponse(target)`, `Response.redirect(target)`, or setting the `Location` response header).
   * **Sanitizers:** Explicit membership/equality check against a registered client's `redirect_uris` or a literal allowlist (`if redirect_uri not in client.redirect_uris: raise` / `if (!ALLOWED_REDIRECTS.includes(redirectUri)) return ...`), or constant-origin URL construction that fixes scheme + host.
-* **Tree-sitter config:** Wildcard `"*"` or permissive catch-all regex in OAuth `redirect_uris` / `allowedRedirectUris` / dynamic client registration validation.
+* **Tree-sitter config:** Wildcard `"*"`, HTTP(S) subdomain-wildcard hosts such as `https://*.example.com/cb`, or permissive catch-all regex in OAuth `redirect_uris` / `allowedRedirectUris` / dynamic client registration validation.
 
 #### `TRANSPORT-OAUTH-INSECURE-CONFIG` (`medium`, CWE-319, CWE-345)
 * **Tree-sitter config/metadata extraction** across MCP SDK OAuth APIs (`mcpAuthRouter`, `ProxyOAuthServerProvider`, `AuthSettings`, `ClientRegistrationOptions`, `OAuthMetadata`) and `/.well-known/oauth-*` JSON responses:
   * **Plaintext non-loopback endpoints:** Literal `http://` URLs in `issuer`, `issuer_url`, `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `revocation_endpoint`, `resource_server_url`, or `jwks_uri`. Loopback URLs (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) are **explicitly exempt** per RFC 8252.
-  * **Weak or disabled PKCE:** `code_challenge_methods_supported` explicitly including `"plain"` or declared as an empty list `[]`, or explicit `require_pkce=False` / `pkceRequired: false` options.
+  * **Weak or disabled PKCE:** `code_challenge_methods_supported` explicitly including `"plain"` or declared as an empty list `[]` (including bounded stable local Python string-list variables), or explicit `require_pkce=False` / `pkceRequired: false` / `requirePKCE: false` options.
 
 #### `TRANSPORT-OAUTH-TOKEN-PASSTHROUGH` (`medium`, CWE-287)
 * **Opengrep taint (`oauth-token-passthrough`, `taint_interfile: true`):**

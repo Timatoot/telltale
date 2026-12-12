@@ -21,7 +21,7 @@ type zodCall struct {
 
 func isZodCoercedScalar(method string) bool {
 	switch method {
-	case "number", "boolean", "bigint":
+	case "string", "number", "boolean", "bigint", "date":
 		return true
 	default:
 		return false
@@ -58,14 +58,22 @@ func (f *sourceFile) zodCall(n *sitter.Node, trail constTrail) zodCall {
 					call.description = n
 				}
 			}
-		case "transform":
+		case "meta":
+			if call.description == nil {
+				metadata := f.object(first(n.ChildByFieldName("arguments")))
+				call.description = metadata.values["description"]
+				if !metadata.complete && call.description == nil {
+					call.description = n
+				}
+			}
+		case "transform", "pipe":
 			call.transformed = true
 		case "optional", "nullable", "nullish", "default", "catch", "readonly", "brand", "refine", "superRefine",
 			"min", "max", "length", "regex", "trim", "toLowerCase", "toUpperCase", "nonempty",
 			"email", "url", "uuid", "cuid", "cuid2", "ulid", "emoji", "ip", "cidr", "datetime", "date", "time", "duration", "base64",
 			"startsWith", "endsWith", "includes",
 			"int", "positive", "nonnegative", "negative", "nonpositive", "multipleOf", "finite", "safe", "gt", "gte", "lt", "lte",
-			"strict", "passthrough", "strip":
+			"strict", "passthrough", "strip", "partial", "required", "deepPartial", "catchall":
 		default:
 			return zodCall{}
 		}

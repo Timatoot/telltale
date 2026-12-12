@@ -260,8 +260,12 @@ func TestSweepAtomicPublication(t *testing.T) {
 		t.Fatalf("write failure exit %d", code)
 	}
 	entries, err := os.ReadDir(out)
-	if err != nil || len(entries) != 1 || string(readFile(t, dest)) != "existing aggregate" || string(readFile(t, previous)) != "existing canonical" {
-		t.Fatalf("rollback failed: %v, %v", entries, err)
+	if err != nil || len(entries) != 2 || string(readFile(t, dest)) != "existing aggregate" {
+		t.Fatalf("aggregate rollback or completed reports failed: %v, %v", entries, err)
+	}
+	var completed model.ScanReport
+	if err := json.Unmarshal(readFile(t, previous), &completed); err != nil || completed.SchemaVersion != model.SchemaVersion {
+		t.Fatalf("completed canonical report was not preserved: %v", err)
 	}
 	if code := run(t.Context(), args, io.Discard, io.Discard, &fakeAnalyzer{}); code != 0 {
 		t.Fatalf("exit %d", code)
@@ -480,7 +484,7 @@ func TestSweepSymlinkedHostParentAndOutDirRollback(t *testing.T) {
 	}
 
 	// Directory mode under a symlinked host ancestor succeeds, and a new nested --out-dir
-	// is removed if publication rolls back on a broken stdout pipe.
+	// retains completed reports if final publication encounters a broken stdout pipe.
 	symRepos := filepath.Join(base, "host-link", "repos")
 	rollbackParent := filepath.Join(base, "new-parent")
 	rollbackOut := filepath.Join(rollbackParent, "reports")
@@ -488,8 +492,8 @@ func TestSweepSymlinkedHostParentAndOutDirRollback(t *testing.T) {
 	if code := run(t.Context(), []string{symRepos, "--json", dest, "--out-dir", rollbackOut}, brokenConsole{}, io.Discard, &fakeAnalyzer{}); code != 2 {
 		t.Fatalf("rollback exit %d", code)
 	}
-	if _, err := os.Lstat(rollbackParent); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("newly created --out-dir parent was not removed on rollback: %v", err)
+	if entries, err := os.ReadDir(rollbackOut); err != nil || len(entries) != 1 {
+		t.Fatalf("completed report was not preserved: %v, %v", entries, err)
 	}
 	if _, err := os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("summary was not rolled back: %v", err)

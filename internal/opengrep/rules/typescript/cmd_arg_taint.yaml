@@ -78,7 +78,7 @@ rules:
             - not:
                 pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
           where:
-            - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and str($METHOD) == "execa")
+            - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
             - metavariable: $BIN
               pattern: '"..."'
             - metavariable: $BIN
@@ -98,9 +98,13 @@ rules:
                 - inside: |
                     var $CALL = require("execa");
                     ...
-            - pattern: $CALL($BIN, [..., $INPUT, ...], ...)
+            - any:
+                - pattern: $CALL($BIN, [..., $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, [..., $INPUT, ...], ...)
             - not:
                 pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+            - not:
+                pattern: '$CALL.sync($BIN, [...], { ..., shell: true, ... }, ...)'
           where:
             - metavariable: $BIN
               pattern: '"..."'
@@ -337,7 +341,7 @@ rules:
             - pattern: $CHECKED
           where:
             - metavariable: $LITERALS
-              regex: ^\[\s*["'][\w.:-]+["'](?:\s*,\s*["'][\w.:-]+["'])*\s*,?\s*\]$
+              regex: ^\[\s*["'][\w.:/+@~-]+["'](?:\s*,\s*["'][\w.:/+@~-]+["'])*\s*,?\s*\]$
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
@@ -357,7 +361,7 @@ rules:
                         $USE
               where:
                 - metavariable: $ALLOWED
-                  regex: ^\[\s*["'][\w.:-]+["'](?:\s*,\s*["'][\w.:-]+["'])*\s*,?\s*\]$
+                  regex: ^\[\s*["'][\w.:/+@~-]+["'](?:\s*,\s*["'][\w.:/+@~-]+["'])*\s*,?\s*\]$
                 - focus: $USE
             - pattern: $CHECKED
           where:
@@ -391,7 +395,7 @@ rules:
           where:
             - metavariable: $FIXED
               regex: >-
-                ^(?:`(?!(?:(?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s$])[^$`]|["'](?!(?:(?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+                ^(?:`(?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s$])[^$`]|["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
           exact: true
         - all:
             - all:
@@ -404,10 +408,112 @@ rules:
                         $USE
               where:
                 - focus: $USE
+            - any:
+                - all:
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    import * as $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    import $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    const $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var $NS = require("$MOD");
+                                    ...
+                            - pattern: $NS.$METHOD(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD as $FN } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD: $FN } = require("$MOD");
+                                    ...
+                            - pattern: $FN(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD } = require("$MOD");
+                                    ...
+                            - pattern: $METHOD(...)
+                              as: $SITE
+                        - pattern: require("$MOD").$METHOD(...)
+                          as: $SITE
+                    - pattern: $CALL($BIN, [..., $INPUT, ...], ...)
+                      as: $SITE
+                    - not:
+                        pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+                  where:
+                    - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
+                    - metavariable: $BIN
+                      pattern: '"..."'
+                    - metavariable: $BIN
+                      regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+                    - focus: $INPUT
+                - all:
+                    - any:
+                        - inside: |
+                            import $CALL from "execa";
+                            ...
+                        - inside: |
+                            const $CALL = require("execa");
+                            ...
+                        - inside: |
+                            let $CALL = require("execa");
+                            ...
+                        - inside: |
+                            var $CALL = require("execa");
+                            ...
+                    - any:
+                        - pattern: $CALL($BIN, [..., $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [..., $INPUT, ...], ...)
+                    - not:
+                        pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+                    - not:
+                        pattern: '$CALL.sync($BIN, [...], { ..., shell: true, ... }, ...)'
+                  where:
+                    - metavariable: $BIN
+                      pattern: '"..."'
+                    - metavariable: $BIN
+                      regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+                    - focus: $INPUT
             - pattern: $CHECKED
+            - not:
+                inside:
+                  all:
+                    - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+                  where:
+                    - metavariable: $FLAG
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
           where:
+            - comparison: str($INPUT) == str($CHECKED)
             - metavariable: $USE
-              regex: ^(?![\s\S]*["'`](?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)(?:[=\s{"'`]|\$))(?!(?:if|for|while|function|class|try|switch)\b)
+              regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
           exact: true
         - all:
             - all:
@@ -423,8 +529,110 @@ rules:
                   regex: >-
                     ^/\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$/$
                 - focus: $USE
+            - any:
+                - all:
+                    - any:
+                        - all:
+                            - any:
+                                - inside: |
+                                    import * as $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    import $NS from "$MOD";
+                                    ...
+                                - inside: |
+                                    const $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let $NS = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var $NS = require("$MOD");
+                                    ...
+                            - pattern: $NS.$METHOD(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD as $FN } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD: $FN } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD: $FN } = require("$MOD");
+                                    ...
+                            - pattern: $FN(...)
+                              as: $SITE
+                        - all:
+                            - any:
+                                - inside: |
+                                    import { $METHOD } from "$MOD";
+                                    ...
+                                - inside: |
+                                    const { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    let { $METHOD } = require("$MOD");
+                                    ...
+                                - inside: |
+                                    var { $METHOD } = require("$MOD");
+                                    ...
+                            - pattern: $METHOD(...)
+                              as: $SITE
+                        - pattern: require("$MOD").$METHOD(...)
+                          as: $SITE
+                    - pattern: $CALL($BIN, [..., $INPUT, ...], ...)
+                      as: $SITE
+                    - not:
+                        pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+                  where:
+                    - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
+                    - metavariable: $BIN
+                      pattern: '"..."'
+                    - metavariable: $BIN
+                      regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+                    - focus: $INPUT
+                - all:
+                    - any:
+                        - inside: |
+                            import $CALL from "execa";
+                            ...
+                        - inside: |
+                            const $CALL = require("execa");
+                            ...
+                        - inside: |
+                            let $CALL = require("execa");
+                            ...
+                        - inside: |
+                            var $CALL = require("execa");
+                            ...
+                    - any:
+                        - pattern: $CALL($BIN, [..., $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [..., $INPUT, ...], ...)
+                    - not:
+                        pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+                    - not:
+                        pattern: '$CALL.sync($BIN, [...], { ..., shell: true, ... }, ...)'
+                  where:
+                    - metavariable: $BIN
+                      pattern: '"..."'
+                    - metavariable: $BIN
+                      regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+                    - focus: $INPUT
             - pattern: $CHECKED
+            - not:
+                inside:
+                  all:
+                    - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+                  where:
+                    - metavariable: $FLAG
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
           where:
+            - comparison: str($INPUT) == str($CHECKED)
             - metavariable: $USE
-              regex: ^(?![\s\S]*["'`](?:-c|--config|--output|-o|--upload-pack|--exec|--checkpoint-action|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)(?:[=\s{"'`]|\$))(?!(?:if|for|while|function|class|try|switch)\b)
+              regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
           exact: true

@@ -376,3 +376,77 @@ function constantLookup(key: string) {
     // ruleid: ssrf-url
     axios.get(key);
 }
+
+const explicitFamilies = new net.BlockList();
+explicitFamilies.addSubnet("127.0.0.0", 8, "ipv4");
+explicitFamilies.addSubnet("10.0.0.0", 8, "ipv4");
+explicitFamilies.addSubnet("172.16.0.0", 12, "ipv4");
+explicitFamilies.addSubnet("192.168.0.0", 16, "ipv4");
+explicitFamilies.addSubnet("169.254.0.0", 16, "ipv4");
+explicitFamilies.addAddress("::1", "ipv6");
+explicitFamilies.addSubnet("fc00::", 7, "ipv6");
+explicitFamilies.addSubnet("fe80::", 10, "ipv6");
+
+async function explicitFamilyGuard(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname, { verbatim: true });
+    if (explicitFamilies.check(address)) throw new Error();
+    // ok: ssrf-url
+    return fetch(parsed, { redirect: "manual" });
+}
+
+async function chainedRedirectOptOut(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    return superagent.get(url).set("Accept", "text/plain").redirects(0);
+}
+
+async function storedRedirectOptOut(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    const request = superagent.get(url);
+    request.redirects(0);
+    return await request;
+}
+
+async function storedRedirectReenabled(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    const request = superagent.get(url);
+    request.redirects(0);
+    request.redirects(3);
+    return await request;
+}
+
+function fixedRelativeBase(item: string, host: string) {
+    const client = axios.create({ baseURL: "https://fixture.invalid" });
+    // ok: ssrf-url
+    client.get(`/v1/items/${item}`);
+    // ok: ssrf-url
+    client.get("/v1/items/" + item);
+    // ruleid: ssrf-url
+    client.get(`//${host}/v1`);
+    // ruleid: ssrf-url
+    client.get(`${item}/v1`);
+    const dynamic = axios.create({ baseURL: host });
+    // ruleid: ssrf-url
+    dynamic.get(`/v1/items/${item}`);
+    const fetcher = ofetch.create({ baseURL: "https://fixture.invalid" });
+    // ok: ssrf-url
+    fetcher(`/v1/items/${item}`);
+}
+
+function overriddenRelativeBase(item: string, host: string, options: any) {
+    const client = axios.create({ baseURL: "https://fixture.invalid" });
+    // ruleid: ssrf-url
+    client.get(`/v1/items/${item}`, { baseURL: host });
+    const spreadClient = axios.create({ baseURL: "https://fixture.invalid", ...options });
+    // ruleid: ssrf-url
+    spreadClient.get(`/v1/items/${item}`);
+}

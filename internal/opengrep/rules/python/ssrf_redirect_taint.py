@@ -150,3 +150,24 @@ def wrong_var_clean(url, other):
         raise ValueError("blocked")
     # ok: ssrf-redirect-bypass
     return requests.get(other)
+
+
+def allowlist_before_ip(url):
+    if urlparse(url).hostname not in ALLOWED_HOSTS:
+        raise ValueError("blocked")
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        raise ValueError("blocked")
+    # ok: ssrf-redirect-bypass
+    return requests.get(url)
+
+
+def allowlist_then_rebound(url, other):
+    if urlparse(url).hostname not in ALLOWED_HOSTS:
+        raise ValueError("blocked")
+    url = other
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        raise ValueError("blocked")
+    # ruleid: ssrf-redirect-bypass
+    return requests.get(url)

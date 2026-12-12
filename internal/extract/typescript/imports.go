@@ -82,6 +82,7 @@ type moduleSummary struct {
 	taintGaps             map[string]bool
 	transportSummary      facts.TransportModuleSummary
 	result                facts.Result
+	receiverGaps          []model.UnresolvedRegistration
 }
 
 type importRef struct{ file, name string }
@@ -199,6 +200,10 @@ func (m moduleIndex) probe(base string) string {
 }
 
 func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
+	return f.moduleBindingWithIndicator(source, true)
+}
+
+func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool) binding {
 	spec := f.literal(source)
 	if spec == nil {
 		return binding{}
@@ -206,8 +211,18 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	if file := f.resolvePath(*spec); file != "" {
 		return binding{ref: importRef{file: file}}
 	}
-	f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
+	if record {
+		f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
+	}
 	b := binding{role: moduleRole(spec)}
+	for _, pkg := range []string{"@modelcontextprotocol/server", "@modelcontextprotocol/node"} {
+		if *spec == pkg || strings.HasPrefix(*spec, pkg+"/") {
+			b.qualified = pkg
+			if record && strings.HasPrefix(*spec, pkg+"/auth") {
+				f.result.OAuthScopeDetected = true
+			}
+		}
+	}
 	switch strings.TrimPrefix(*spec, "node:") {
 	case "fs", "fs/promises", "path", "child_process", "http", "https", "http2", "url", "vm", "net", "tls":
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
@@ -220,15 +235,18 @@ func (f *sourceFile) moduleBinding(source *sitter.Node) binding {
 	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
 		b.qualified = *spec
 	}
-	if *spec == "@modelcontextprotocol/sdk/server/auth" || strings.HasPrefix(*spec, "@modelcontextprotocol/sdk/server/auth/") {
-		f.result.OAuthScopeDetected = true
+	authModule := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(*spec, ".js"), ".ts"), ".mjs")
+	if authModule == "@modelcontextprotocol/sdk/server/auth" || strings.HasPrefix(*spec, "@modelcontextprotocol/sdk/server/auth/") {
+		if record {
+			f.result.OAuthScopeDetected = true
+		}
 		b.qualified = strings.TrimSuffix(*spec, ".js")
 	}
 	return b
 }
 
 func (f *sourceFile) recordMCPImport(spec string, line int) {
-	if spec == "@modelcontextprotocol/sdk" || strings.HasPrefix(spec, "@modelcontextprotocol/sdk/") ||
+	if strings.HasPrefix(spec, "@modelcontextprotocol/") ||
 		spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") {
 		if f.sdkLine == 0 || line < f.sdkLine {
 			f.sdkLine = line
@@ -251,6 +269,14 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 			return
 		}
 		key = spec[:len(key)+1+len(pkg)]
+	}
+	for _, part := range []string{scope, pkg} {
+		for segment := range strings.FieldsFuncSeq(part, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {
+			switch segment {
+			case "ui", "client", "types", "spec", "schema", "react", "vue", "svelte", "cli", "inspector":
+				return
+			}
+		}
 	}
 	for _, part := range []string{scope, pkg} {
 		for segment := range strings.FieldsFuncSeq(part, func(r rune) bool { return r == '-' || r == '_' || r == '.' }) {

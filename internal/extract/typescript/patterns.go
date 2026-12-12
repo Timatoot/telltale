@@ -235,7 +235,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 			}
 		default:
 			reg.expectedRole = server
-			if method == "registerTool" && f.sdkLine != 0 {
+			if method == "registerTool" {
 				reg.fallbackGap = "unresolved_server_receiver"
 			}
 		}
@@ -298,6 +298,11 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 			}
 		}
 		reg.handler = f.value(handler, env)
+		if reg.handler.handler == nil && reg.handler.ref.file == "" {
+			if callback := inlineWrapperCallback(handler); callback != nil {
+				reg.handler = f.value(callback, env)
+			}
+		}
 	}
 	f.remaining -= 32
 	f.registrations = append(f.registrations, reg)
@@ -308,6 +313,8 @@ func (f *sourceFile) extractRegistration(reg registration) {
 	args := call.ChildByFieldName("arguments")
 	if reg.gap != "" {
 		if reg.gap == "unresolved_server_receiver" && f.sdkLine == 0 {
+			f.remaining -= 64 + len(f.path)
+			f.receiverGaps = append(f.receiverGaps, model.UnresolvedRegistration{Path: f.path, Line: int(call.StartPosition().Row) + 1, Reason: reg.gap})
 			return
 		}
 		if resourceMethod(reg.method) || resourceRequest(reg.request) {

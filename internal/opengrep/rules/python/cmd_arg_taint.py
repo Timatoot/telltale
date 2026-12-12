@@ -101,3 +101,65 @@ def reassigned(ref, other):
     ref = other
     # ruleid: cmd-arg-exec
     proc.run(["git", ref])
+
+
+def path_allowlist(ref):
+    if ref not in ("feature/x", "release+1", "user@host", "main~1"):
+        return None
+    # ok: cmd-arg-exec
+    proc.run(["git", ref])
+
+
+def sensitive_prefixes(ref):
+    # ruleid: cmd-arg-exec
+    proc.run(["curl", f"-K{ref}"])
+    # ruleid: cmd-arg-exec
+    proc.run(["git", "--upload-pac=" + ref])
+    # ruleid: cmd-arg-exec
+    proc.run(["tar", f"--checkpoint-a={ref}"])
+    # ok: cmd-arg-exec
+    proc.run(["git", "--format=" + ref])
+
+
+def guard_copy(ref):
+    if ref.startswith("-"):
+        return None
+    copied = ref
+    # ruleid: cmd-arg-exec
+    proc.run(["git", "-c", copied])
+
+
+def unrelated_flag(ref):
+    if ref.startswith("-"):
+        return None
+    # ok: cmd-arg-exec
+    proc.run(["git", "-c", "fixture=value", ref])
+
+
+def guarded_combined(ref):
+    if ref.startswith("-"):
+        return None
+    # ruleid: cmd-arg-exec
+    proc.run(["git", f"--upload-pack={ref}"])
+
+
+def guarded_result(ref):
+    if ref.startswith("-"):
+        raise ValueError("invalid argument")
+    # ok: cmd-arg-exec
+    output = proc.run(["git", "diff", ref], capture_output=True)
+    return output.stdout
+
+
+def guarded_sensitive_abbreviation(ref):
+    if ref.startswith("-"):
+        return None
+    # ruleid: cmd-arg-exec
+    proc.run(["git", "--upload-pac", ref])
+
+
+async def guarded_async(ref):
+    if ref.startswith("-"):
+        return None
+    # ok: cmd-arg-exec
+    return await asyncio.create_subprocess_exec("git", "diff", ref)

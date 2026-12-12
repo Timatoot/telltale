@@ -975,3 +975,56 @@ rules:
               regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
               constant-propagation: true
         exact: true
+
+      # A fixed relative prefix cannot replace a proven literal base authority.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $SESSION = $CTOR(..., base_url=$BASE, ...)
+                  ...
+              - pattern-inside: |
+                  with $CTOR(..., base_url=$BASE, ...) as $SESSION:
+                      ...
+              - pattern-inside: |
+                  async with $CTOR(..., base_url=$BASE, ...) as $SESSION:
+                      ...
+          - metavariable-pattern:
+              metavariable: $CTOR
+              pattern-either:
+                - pattern: httpx.Client
+                - pattern: httpx.AsyncClient
+                - pattern: aiohttp.ClientSession
+          - metavariable-pattern:
+              metavariable: $BASE
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/|$)
+              constant-propagation: true
+          - pattern-not-inside: |
+              $SESSION = ...
+              ...
+              $SESSION = ...
+              ...
+          - pattern-not-inside: |
+              $SESSION.base_url = ...
+              ...
+          - pattern-either:
+              - pattern: $SESSION.$METHOD($INPUT, ...)
+              - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
+          - metavariable-pattern:
+              metavariable: $INPUT
+              pattern-either:
+                - patterns:
+                    - pattern: f"..."
+                    - metavariable-regex:
+                        metavariable: $INPUT
+                        regex: ^[fF]["']/[A-Za-z0-9_-]+/
+                - patterns:
+                    - pattern: $PREFIX + $TAIL
+                    - metavariable-regex:
+                        metavariable: $PREFIX
+                        regex: ^/[A-Za-z0-9_-]+/
+                        constant-propagation: true
+          - focus-metavariable: $INPUT
+        exact: true

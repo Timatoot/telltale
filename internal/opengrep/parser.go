@@ -255,11 +255,11 @@ var oauthRuleIDs = map[string]bool{
 	"oauth-token-passthrough": true,
 }
 
-var weakGuardSubRuleIDs = map[string]bool{
-	"fs-weak-guard-lexical-only":         true,
-	"fs-weak-guard-prefix-collision":     true,
-	"fs-weak-guard-uncanonicalized-join": true,
-	"fs-weak-guard-naive-dotdot":         true,
+var weakGuardSubRuleIDs = map[string]string{
+	"fs-weak-guard-lexical-only":         "lexical_only_no_realpath",
+	"fs-weak-guard-prefix-collision":     "prefix_collision_no_sep",
+	"fs-weak-guard-uncanonicalized-join": "uncanonicalized_join",
+	"fs-weak-guard-naive-dotdot":         "naive_dotdot_strip",
 }
 
 func validGuardReason(reason string) bool {
@@ -276,14 +276,19 @@ func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
 // IsOAuthRule reports whether the match comes from a transport-scoped static OAuth rule.
 func (m SinkMatch) IsOAuthRule() bool { return oauthRuleIDs[m.RuleID] }
 
-func normalizeRuleID(id string) (string, bool) {
+func ruleSuffix(id string) string {
 	for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
 		if suffix, ok := strings.CutPrefix(id, prefix); ok {
 			id = suffix
 			break
 		}
 	}
-	if weakGuardSubRuleIDs[id] {
+	return id
+}
+
+func normalizeRuleID(id string) (string, bool) {
+	id = ruleSuffix(id)
+	if weakGuardSubRuleIDs[id] != "" {
 		return "fs-weak-guard", true
 	}
 	if _, known := knownRuleIDs[id]; !known {
@@ -436,18 +441,12 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 			if id != "fs-weak-guard" || !validGuardReason(reason) {
 				return Result{}, fmt.Errorf("unexpected guard_reason %q for rule %q", reason, hit.CheckID)
 			}
+			if expected := weakGuardSubRuleIDs[ruleSuffix(hit.CheckID)]; expected != "" && reason != expected {
+				return Result{}, fmt.Errorf("guard_reason %q does not match rule %q", reason, hit.CheckID)
+			}
 			m.GuardReason = reason
 		} else if id == "fs-weak-guard" {
-			suffix := hit.CheckID
-			for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
-				if trimmed, ok := strings.CutPrefix(suffix, prefix); ok {
-					suffix = trimmed
-					break
-				}
-			}
-			if weakGuardSubRuleIDs[suffix] {
-				return Result{}, fmt.Errorf("missing guard_reason for rule %q", hit.CheckID)
-			}
+			return Result{}, fmt.Errorf("missing guard_reason for rule %q", hit.CheckID)
 		}
 		v := hit.Extra.Metavars.Input.Value
 		if !validSpan(v.Start, v.End) {

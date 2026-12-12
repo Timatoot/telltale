@@ -81,3 +81,40 @@ async def safe_token_exchanged(request: Request):
     exchanged = exchange_token(inbound)
     # ok: oauth-token-passthrough
     return httpx.get("https://downstream.example.com/api", headers={"Authorization": f"Bearer {exchanged}"})
+
+
+async def next_parameter(next: str):
+    # ruleid: oauth-open-redirect
+    return RedirectResponse(next)
+
+
+def callback_parameter(callback: str):
+    # ruleid: oauth-open-redirect
+    return RedirectResponse(callback)
+
+
+def abort_allowlist(next: str):
+    from flask import abort
+    if next not in ALLOWED_REDIRECTS:
+        abort(400)
+    # ok: oauth-open-redirect
+    return RedirectResponse(next)
+
+
+def opaque_abort(next: str, abort):
+    if next not in ALLOWED_REDIRECTS:
+        abort(400)
+    # ruleid: oauth-open-redirect
+    return RedirectResponse(next)
+
+
+def client_header_config(request, session):
+    token = request.headers.get("authorization")
+    # ruleid: oauth-token-passthrough
+    httpx.Client(headers={"Authorization": token})
+    # ruleid: oauth-token-passthrough
+    httpx.AsyncClient(headers={"Authorization": token})
+    # ruleid: oauth-token-passthrough
+    session.headers["Authorization"] = token
+    # ok: oauth-token-passthrough
+    httpx.Client(headers={"Authorization": "fixture"})

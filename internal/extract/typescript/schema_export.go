@@ -41,6 +41,8 @@ const (
 	schemaExprExtend
 	schemaExprMerge
 	schemaExprObject
+	schemaExprFilter
+	schemaExprPipe
 )
 
 type schemaExpr struct {
@@ -50,6 +52,8 @@ type schemaExpr struct {
 	base    *schemaExpr
 	arg     *schemaExpr
 	parts   []schemaObjectPart
+	keys    []string
+	omit    bool
 }
 
 type schemaFieldRef struct {
@@ -108,7 +112,7 @@ func (e *schemaExpr) hasImport() bool {
 		return len(e.summary.paramDescExprs) > 0
 	case schemaExprImport:
 		return true
-	case schemaExprShape, schemaExprToJSON, schemaExprZodObj, schemaExprZodModifier:
+	case schemaExprShape, schemaExprToJSON, schemaExprZodObj, schemaExprZodModifier, schemaExprFilter, schemaExprPipe:
 		return e.base.hasImport()
 	case schemaExprExtend, schemaExprMerge:
 		return e.base.hasImport() || e.arg.hasImport()
@@ -158,7 +162,7 @@ func (f *sourceFile) isZodModifier(method string) bool {
 		"email", "url", "uuid", "cuid", "cuid2", "ulid", "emoji", "ip", "cidr", "datetime", "date", "time", "duration", "base64",
 		"startsWith", "endsWith", "includes",
 		"int", "positive", "nonnegative", "negative", "nonpositive", "multipleOf", "finite", "safe", "gt", "gte", "lt", "lte",
-		"strict", "passthrough", "strip":
+		"strict", "passthrough", "strip", "partial", "required", "deepPartial", "catchall", "meta", "pipe":
 		return true
 	default:
 		return false
@@ -215,7 +219,14 @@ func (f *sourceFile) fieldImportRef(spec *sitter.Node) *schemaFieldRef {
 					descNode = cur
 				}
 			}
-			if method == "transform" {
+			if method == "meta" && descNode == nil {
+				metadata := f.object(first(cur.ChildByFieldName("arguments")))
+				descNode = metadata.values["description"]
+				if !metadata.complete && descNode == nil {
+					descNode = cur
+				}
+			}
+			if method == "transform" || method == "pipe" {
 				transformed = true
 			}
 			cur = fn.ChildByFieldName("object")
@@ -358,6 +369,9 @@ func (f *sourceFile) buildZodCallExpr(n *sitter.Node, trail constTrail, depth in
 				return &schemaExpr{kind: schemaExprZodObj, base: argExpr}
 			}
 			break
+		}
+		if method == "pick" || method == "omit" || method == "pipe" {
+			return f.buildSchemaCombinator(cur, obj, method, trail, depth, forExport)
 		}
 		if method == "extend" || method == "merge" {
 			baseExpr := f.buildSchemaExpr(obj, trail, depth+1, false)
@@ -859,6 +873,12 @@ func (m *moduleSummary) evalSchema(index moduleIndex, expr *schemaExpr, stack []
 		out := overlaySchemaSummary(base, other)
 		m.remaining -= out.metadataBytes
 		return out, m.remaining >= 0
+	case schemaExprFilter, schemaExprPipe:
+		base, ok := m.evalSchema(index, expr.base, stack, depth+1)
+		if !ok || (base.kind != schemaZodObject && (expr.kind != schemaExprPipe || base.kind != schemaZodField)) {
+			return schemaSummary{}, false
+		}
+		return applySchemaCombinator(base, expr, &m.remaining), m.remaining >= 0
 	case schemaExprObject:
 		return foldSchemaObjectParts(expr.parts, func(part schemaObjectPart) (schemaSummary, bool) {
 			if part.spread != nil {

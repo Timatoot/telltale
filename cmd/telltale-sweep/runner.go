@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Timatoot/telltale/internal/audit"
 	"github.com/Timatoot/telltale/internal/config"
@@ -16,19 +18,61 @@ import (
 	"github.com/Timatoot/telltale/internal/report"
 )
 
-func scanAll(ctx context.Context, cfg sweepConfig, pipelines sweepPipelines, targets []targetSpec, spool string) ([]repoSummary, error) {
+func scanAll(ctx context.Context, cfg sweepConfig, pipelines sweepPipelines, targets []targetSpec, spool string, stderr io.Writer) ([]repoSummary, error) {
 	rows := make([]repoSummary, len(targets))
 	jobs := make(chan int)
 	group, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var workers sync.WaitGroup
+	var publication sync.Mutex
+	completed := 0
+	var createdDirs []string
+	defer func() {
+		// Empty directories from a failed first publication can be removed;
+		// completed reports intentionally survive cancellation and console errors.
+		for i := len(createdDirs) - 1; i >= 0; i-- {
+			_ = os.Remove(createdDirs[i])
+		}
+	}()
+	finish := func(row repoSummary, elapsed time.Duration) error {
+		publication.Lock()
+		defer publication.Unlock()
+		if row.ReportFile != "" {
+			dirs, err := mkdirAllTracked(cfg.outDir, 0700)
+			createdDirs = append(createdDirs, dirs...)
+			if err != nil {
+				return err
+			}
+			destination := filepath.Join(cfg.outDir, row.ReportFile)
+			if err := distinctAggregate(destination, cfg.audit.JSONPath); err != nil {
+				return err
+			}
+			if err := report.Publish(group, []report.Artifact{{Name: "repository", Path: destination, SourcePath: filepath.Join(spool, row.ReportFile)}}, func() error { return group.Err() }); err != nil {
+				return err
+			}
+		}
+		completed++
+		status := "complete"
+		if row.Error != "" {
+			status = row.Error
+		} else if !row.CoverageComplete {
+			status = "partial"
+		}
+		line := fmt.Sprintf("[%d/%d] %s (%.1fs) [%s]\n", completed, len(targets), row.Repository, elapsed.Seconds(), status)
+		return report.WriteConsole(group, stderr, []byte(line))
+	}
 	for range min(cfg.workers, len(targets)) {
 		workers.Go(func() {
 			for i := range jobs {
+				started := time.Now()
 				repoCtx, stop := context.WithTimeout(group, cfg.timeout)
 				row, err := scanRepo(group, repoCtx, cfg, pipelines, targets[i], i, spool)
 				stop()
 				if err != nil {
+					cancel(err)
+					return
+				}
+				if err := finish(row, time.Since(started)); err != nil {
 					cancel(err)
 					return
 				}
@@ -188,4 +232,30 @@ func scanRepo(parentCtx, repoCtx context.Context, cfg sweepConfig, pipelines swe
 		return row, context.Cause(parentCtx)
 	}
 	return row, nil
+}
+
+// Compare directory entries after resolving parent aliases, never destination links.
+func distinctAggregate(destination, aggregate string) error {
+	if aggregate == "" {
+		return nil
+	}
+	entry := func(path string) (string, error) {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		return filepath.Abs(filepath.Join(parent, filepath.Base(path)))
+	}
+	dest, err := entry(destination)
+	if err != nil {
+		return err
+	}
+	agg, err := entry(aggregate)
+	if err != nil {
+		return err
+	}
+	if dest == agg {
+		return errors.New("report destinations must be distinct")
+	}
+	return nil
 }

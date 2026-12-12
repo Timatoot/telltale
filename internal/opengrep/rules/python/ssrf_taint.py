@@ -277,3 +277,24 @@ def constant_lookup(key):
     requests.get(row["value"])
     # ruleid: ssrf-url
     requests.get(key)
+
+
+def fixed_relative_base(item, host):
+    with httpx.Client(base_url="https://fixture.invalid") as client:
+        # ok: ssrf-url
+        client.get(f"/v1/items/{item}")
+        # ok: ssrf-url
+        client.get("/v1/items/" + item)
+        # ruleid: ssrf-url
+        client.get(f"//{host}/v1")
+        # ruleid: ssrf-url
+        client.get(f"{item}/v1")
+    with httpx.Client(base_url=host) as client:
+        # ruleid: ssrf-url
+        client.get(f"/v1/items/{item}")
+
+
+async def fixed_async_base(item):
+    async with httpx.AsyncClient(base_url="https://fixture.invalid") as client:
+        # ok: ssrf-url
+        await client.get(f"/v1/items/{item}")

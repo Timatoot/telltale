@@ -3,6 +3,7 @@ package facts
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -20,6 +21,7 @@ type TransportOptions struct {
 	HostSource       string
 	UnknownHost      bool
 	ImplicitNodeHost bool
+	DefaultLoopback  bool
 	Auth             bool
 	DNS              bool
 	CORS             bool
@@ -70,6 +72,7 @@ type TransportScopeSummary struct {
 	Options           TransportOptions
 	IsExpressOrNode   bool
 	Parents           []uint32
+	MountParents      []uint32
 	Middleware        []uint32
 	ParentImports     []TransportSymbol
 	MiddlewareImports []TransportSymbol
@@ -80,6 +83,7 @@ type TransportExportEdge struct {
 	Name      string
 	LocalID   uint32
 	IsFactory bool
+	IsWrapper bool
 	ReExport  TransportSymbol
 }
 
@@ -99,18 +103,20 @@ type TransportSiteSummary struct {
 
 // TransportModuleSummary captures one file's transport graph without retaining any CST nodes.
 type TransportModuleSummary struct {
-	Path    string
-	Lang    string
-	Scopes  []TransportScopeSummary
-	Exports map[string]TransportExportEdge
-	Mounts  []TransportMountEdge
-	Sites   []TransportSiteSummary
+	Path     string
+	Lang     string
+	Scopes   []TransportScopeSummary
+	Exports  map[string]TransportExportEdge
+	Mounts   []TransportMountEdge
+	Wrappers []TransportWrapperEdge
+	Sites    []TransportSiteSummary
 }
 
 type transportScope struct {
 	TransportOptions
 	isExpressOrNode   bool
 	parents           []uintptr
+	mountParents      []uintptr
 	middleware        []uintptr
 	parentImports     []TransportSymbol
 	middlewareImports []TransportSymbol
@@ -122,9 +128,20 @@ type transportSite struct {
 	loc  model.Location
 }
 
+type TransportWrapperEdge struct {
+	Target        TransportSymbol
+	AppID, CallID uint32
+}
+
+type transportWrapper struct {
+	target        TransportSymbol
+	appID, callID uintptr
+}
+
 type transportExport struct {
 	id        uintptr
 	isFactory bool
+	isWrapper bool
 	reExport  TransportSymbol
 }
 
@@ -141,6 +158,7 @@ type TransportIndex struct {
 	sites      []transportSite
 	exports    map[string]transportExport
 	mounts     []transportMount
+	wrappers   []transportWrapper
 }
 
 func (t *TransportIndex) scope(id uintptr) *transportScope {
@@ -181,6 +199,15 @@ func (t *TransportIndex) Middleware(id, handler uintptr) {
 	}
 }
 
+// Mount records an alternative parent chain for a locally shared handler/router.
+func (t *TransportIndex) Mount(id, parent uintptr) {
+	if id != 0 && parent != 0 && id != parent {
+		t.scope(parent)
+		s := t.scope(id)
+		s.mountParents = append(s.mountParents, parent)
+	}
+}
+
 func (t *TransportIndex) InheritImport(id uintptr, target TransportSymbol) {
 	if id != 0 && target.File != "" && target.Name != "" {
 		s := t.scope(id)
@@ -204,6 +231,23 @@ func (t *TransportIndex) Export(name string, id uintptr, isFactory bool) {
 	}
 	t.scope(id)
 	t.exports[name] = transportExport{id: id, isFactory: isFactory}
+}
+
+// MarkWrapper marks a proven single-parameter app wrapper export.
+func (t *TransportIndex) MarkWrapper(name string) {
+	exp := t.exports[name]
+	exp.isWrapper = true
+	t.exports[name] = exp
+}
+
+// WrapImport defers an app-to-wrapper mount until the callee proves forwarding.
+func (t *TransportIndex) WrapImport(target TransportSymbol, appID, callID uintptr) {
+	if target.File == "" || appID == 0 || callID == 0 || appID == callID {
+		return
+	}
+	t.scope(appID)
+	t.scope(callID)
+	t.wrappers = append(t.wrappers, transportWrapper{target, appID, callID})
 }
 
 func (t *TransportIndex) ReExport(name string, target TransportSymbol) {
@@ -260,6 +304,11 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 				}
 			}
 		}
+		for _, p := range s.mountParents {
+			if pid := idMap[p]; pid != 0 {
+				summary.MountParents = append(summary.MountParents, pid)
+			}
+		}
 		scopes[i] = summary
 	}
 	var exports map[string]TransportExportEdge
@@ -270,6 +319,7 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 				Name:      name,
 				LocalID:   idMap[exp.id],
 				IsFactory: exp.isFactory,
+				IsWrapper: exp.isWrapper,
 				ReExport:  exp.reExport,
 			}
 		}
@@ -294,13 +344,18 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 			})
 		}
 	}
+	var wrappers []TransportWrapperEdge
+	for _, w := range t.wrappers {
+		wrappers = append(wrappers, TransportWrapperEdge{Target: w.target, AppID: idMap[w.appID], CallID: idMap[w.callID]})
+	}
 	return TransportModuleSummary{
-		Path:    path,
-		Lang:    lang,
-		Scopes:  scopes,
-		Exports: exports,
-		Mounts:  mounts,
-		Sites:   sites,
+		Path:     path,
+		Lang:     lang,
+		Scopes:   scopes,
+		Exports:  exports,
+		Mounts:   mounts,
+		Wrappers: wrappers,
+		Sites:    sites,
 	}
 }
 
@@ -366,9 +421,29 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 	slices.SortFunc(sortedIdx, func(a, b int) int {
 		return cmp.Compare(summaries[a].Path, summaries[b].Path)
 	})
+	provenWrappers := make(map[scopeRef]bool)
+	for _, mod := range summaries {
+		for _, exp := range mod.Exports {
+			if exp.IsWrapper {
+				provenWrappers[scopeRef{mod.Path, exp.LocalID}] = true
+			}
+		}
+	}
 	incomingMounts := make(map[scopeRef][]scopeRef)
 	for _, idx := range sortedIdx {
 		mod := &summaries[idx]
+		for _, sc := range mod.Scopes {
+			for _, parent := range sc.MountParents {
+				target := scopeRef{file: mod.Path, id: sc.ID}
+				incomingMounts[target] = append(incomingMounts[target], scopeRef{file: mod.Path, id: parent})
+			}
+		}
+		for _, w := range mod.Wrappers {
+			if target, _, ok := resolveExport(w.Target); ok && provenWrappers[target] {
+				app := scopeRef{mod.Path, w.AppID}
+				incomingMounts[app] = append(incomingMounts[app], scopeRef{mod.Path, w.CallID})
+			}
+		}
 		for _, m := range mod.Mounts {
 			if target, _, ok := resolveExport(m.Target); ok {
 				incomingMounts[target] = append(incomingMounts[target], scopeRef{file: mod.Path, id: m.ParentID})
@@ -405,129 +480,177 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 		}
 		counts := make(map[string]int)
 		for _, site := range mod.Sites {
-			loc, kind := site.Loc, site.Kind
-			counts[kind]++
-			fact := model.TransportFact{
-				Kind:        kind,
-				Location:    loc,
-				TransportID: model.TransportIDForLanguage(mod.Lang, loc.Path, kind, counts[kind]),
-			}
-			*remaining -= 192 + len(fact.TransportID)
-			if *remaining < 0 || ctx.Err() != nil {
-				return nil
-			}
-			if kind != "stdio" {
-				var options TransportOptions
-				siteRef := scopeRef{file: mod.Path, id: site.ScopeID}
-				direct := scopeAt(siteRef)
-				override := direct != nil && (direct.Options.Host != nil || direct.Options.UnknownHost)
-				isExpressOrNode := false
-				implicitNodeHostSeen := false
+			choices := []map[scopeRef]scopeRef{{}}
+			for len(choices) > 0 {
+				selected := choices[0]
+				choices = choices[1:]
+				split := false
+				loc, kind := site.Loc, site.Kind
+				counts[kind]++
+				fact := model.TransportFact{
+					Kind:        kind,
+					Location:    loc,
+					TransportID: model.TransportIDForLanguage(mod.Lang, loc.Path, kind, counts[kind]),
+				}
+				*remaining -= 192 + len(fact.TransportID)
+				if *remaining < 0 || ctx.Err() != nil {
+					return nil
+				}
+				if kind != "stdio" {
+					var options TransportOptions
+					siteRef := scopeRef{file: mod.Path, id: site.ScopeID}
+					direct := scopeAt(siteRef)
+					override := direct != nil && (direct.Options.Host != nil || direct.Options.UnknownHost)
+					isExpressOrNode := false
+					implicitNodeHostSeen := false
+					defaultLoopbackSeen := false
 
-				seenFull := make(map[scopeRef]int)
-				seenGuard := make(map[scopeRef]bool)
-				queue := []visitItem{{ref: siteRef, depth: 0}}
-				for len(queue) > 0 {
-					item := queue[0]
-					queue = queue[1:]
-					if item.middlewareOnly {
-						if seenGuard[item.ref] {
+					type fullVisit struct {
+						ref             scopeRef
+						enteredByImport bool
+					}
+					seenFull := make(map[fullVisit]int)
+					seenGuard := make(map[scopeRef]bool)
+					queue := []visitItem{{ref: siteRef, depth: 0}}
+					for len(queue) > 0 {
+						item := queue[0]
+						queue = queue[1:]
+						if item.middlewareOnly {
+							if seenGuard[item.ref] {
+								continue
+							}
+							seenGuard[item.ref] = true
+						} else {
+							key := fullVisit{item.ref, item.enteredByImport}
+							if prevDepth, ok := seenFull[key]; ok && prevDepth <= item.depth {
+								continue
+							}
+							seenFull[key] = item.depth
+						}
+						sc := scopeAt(item.ref)
+						if sc == nil {
 							continue
 						}
-						seenGuard[item.ref] = true
-					} else {
-						if prevDepth, ok := seenFull[item.ref]; ok && prevDepth <= item.depth {
+						*remaining -= 1 + len(sc.Parents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports)
+						if *remaining < 0 || ctx.Err() != nil {
+							return nil
+						}
+						options.guards(sc.Options)
+
+						if item.middlewareOnly {
+							for _, mid := range sc.Middleware {
+								queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: mid}, depth: item.depth, middlewareOnly: true})
+							}
+							if item.depth < MaxTransportCrossFileDepth {
+								for _, sym := range sc.MiddlewareImports {
+									if target, _, ok := resolveExport(sym); ok {
+										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
+									}
+								}
+							}
 							continue
 						}
-						seenFull[item.ref] = item.depth
-					}
-					sc := scopeAt(item.ref)
-					if sc == nil {
-						continue
-					}
-					*remaining -= 1 + len(sc.Parents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports)
-					if *remaining < 0 || ctx.Err() != nil {
-						return nil
-					}
-					options.guards(sc.Options)
 
-					if item.middlewareOnly {
+						defaultLoopbackSeen = defaultLoopbackSeen || sc.Options.DefaultLoopback
+						if sc.IsExpressOrNode {
+							isExpressOrNode = true
+						}
+						if !override || item.ref == siteRef {
+							options.UnknownHost = options.UnknownHost || sc.Options.UnknownHost
+							if sc.Options.Host != nil {
+								if options.Host != nil && *options.Host != *sc.Options.Host {
+									options.UnknownHost = true
+								}
+								if options.Host == nil || *options.Host != *sc.Options.Host || sc.Options.HostSource == "" {
+									options.HostSource = sc.Options.HostSource
+								}
+								options.Host = sc.Options.Host
+							}
+							if sc.Options.ImplicitNodeHost {
+								implicitNodeHostSeen = true
+							}
+						}
+
+						for _, pid := range sc.Parents {
+							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: pid}, depth: item.depth, enteredByImport: item.enteredByImport})
+						}
 						for _, mid := range sc.Middleware {
 							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: mid}, depth: item.depth, middlewareOnly: true})
 						}
 						if item.depth < MaxTransportCrossFileDepth {
+							for _, sym := range sc.ParentImports {
+								if target, isFactory, ok := resolveExport(sym); ok {
+									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, enteredByImport: isFactory})
+								}
+							}
 							for _, sym := range sc.MiddlewareImports {
 								if target, _, ok := resolveExport(sym); ok {
 									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
 								}
 							}
-						}
-						continue
-					}
 
-					if sc.IsExpressOrNode {
-						isExpressOrNode = true
-					}
-					if !override || item.ref == siteRef {
-						options.UnknownHost = options.UnknownHost || sc.Options.UnknownHost
-						if sc.Options.Host != nil {
-							if options.Host != nil && *options.Host != *sc.Options.Host {
-								options.UnknownHost = true
-							}
-							if options.Host == nil || *options.Host != *sc.Options.Host || sc.Options.HostSource == "" {
-								options.HostSource = sc.Options.HostSource
-							}
-							options.Host = sc.Options.Host
-						}
-						if sc.Options.ImplicitNodeHost {
-							implicitNodeHostSeen = true
-						}
-					}
-
-					for _, pid := range sc.Parents {
-						queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: pid}, depth: item.depth})
-					}
-					for _, mid := range sc.Middleware {
-						queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: mid}, depth: item.depth, middlewareOnly: true})
-					}
-					if item.depth < MaxTransportCrossFileDepth {
-						for _, sym := range sc.ParentImports {
-							if target, isFactory, ok := resolveExport(sym); ok {
-								queue = append(queue, visitItem{ref: target, depth: item.depth + 1, enteredByImport: isFactory})
-							}
-						}
-						for _, sym := range sc.MiddlewareImports {
-							if target, _, ok := resolveExport(sym); ok {
-								queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
-							}
 						}
 						if !item.enteredByImport {
-							for _, mp := range incomingMounts[item.ref] {
-								queue = append(queue, visitItem{ref: mp, depth: item.depth + 1})
+							parents := incomingMounts[item.ref]
+							if item.depth == MaxTransportCrossFileDepth {
+								parents = nil
+								for _, parent := range incomingMounts[item.ref] {
+									if parent.file == item.ref.file {
+										parents = append(parents, parent)
+									}
+								}
+							}
+							chosen, decided := selected[item.ref]
+							if len(parents) > 1 && !decided {
+								for _, mp := range parents {
+									*remaining -= 64 * (len(selected) + 1)
+									if *remaining < 0 || ctx.Err() != nil {
+										return nil
+									}
+									branch := maps.Clone(selected)
+									branch[item.ref] = mp
+									choices = append(choices, branch)
+								}
+								split = true
+								break
+							}
+							for _, mp := range parents {
+								if decided && mp != chosen {
+									continue
+								}
+								depth := item.depth
+								if mp.file != item.ref.file {
+									depth++
+								}
+								queue = append(queue, visitItem{ref: mp, depth: depth})
 							}
 						}
 					}
-				}
 
-				if !override && !options.UnknownHost && options.Host == nil && implicitNodeHostSeen && isExpressOrNode {
-					options.Host = new("::")
-				}
-				fact.BindHostUnresolved = options.UnknownHost
-				if !options.UnknownHost && options.Host != nil {
-					*remaining -= len(*options.Host)
-					if *remaining < 0 || ctx.Err() != nil {
-						return nil
+					if split {
+						counts[kind]--
+						continue
 					}
-					fact.BindHost = options.Host
-					fact.BindHostSource = options.HostSource
+					if !override && !options.UnknownHost && options.Host == nil && implicitNodeHostSeen && isExpressOrNode {
+						options.Host = new("::")
+					}
+					fact.BindHostUnresolved = options.UnknownHost || (options.Host == nil && !defaultLoopbackSeen)
+					if !options.UnknownHost && options.Host != nil {
+						*remaining -= len(*options.Host)
+						if *remaining < 0 || ctx.Err() != nil {
+							return nil
+						}
+						fact.BindHost = options.Host
+						fact.BindHostSource = options.HostSource
+					}
+					fact.AuthDetected = options.Auth
+					fact.DNSRebindingProtected = options.DNS
+					fact.WildcardCORS = options.CORS
+					fact.ReflectedCORS = options.ReflectedCORS
+					fact.CredentialsCORS = options.CredentialsCORS
 				}
-				fact.AuthDetected = options.Auth
-				fact.DNSRebindingProtected = options.DNS
-				fact.WildcardCORS = options.CORS
-				fact.ReflectedCORS = options.ReflectedCORS
-				fact.CredentialsCORS = options.CredentialsCORS
+				out = append(out, fact)
 			}
-			out = append(out, fact)
 		}
 	}
 	return out
@@ -553,6 +676,9 @@ func IsWildcardRedirectURI(raw string) bool {
 	s := strings.TrimSpace(raw)
 	switch strings.ToLower(s) {
 	case "*", "http://*", "https://*", "http://*/*", "https://*/*":
+		return true
+	}
+	if u, err := url.Parse(s); err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.HasPrefix(u.Hostname(), "*.") {
 		return true
 	}
 	return IsPermissiveOriginRegex(s)

@@ -264,7 +264,7 @@ func staticOnlyFinding(f model.Finding) bool {
 	case model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity:
 		return true
 	default:
-		return f.ID == "CONTRACT-OPENWORLD-NETWORK"
+		return f.ID == "CONTRACT-OPENWORLD-NETWORK" || f.ID == "FS-WEAK-PATH-GUARD"
 	}
 }
 

@@ -49,7 +49,7 @@ func runWithAnalyzers(ctx context.Context, args []string, stdout, stderr io.Writ
 		case cfg.audit.VersionOnly:
 			err = report.WriteConsole(ctx, stdout, []byte("telltale-sweep "+version.Version+"\n"))
 		default:
-			code, err = sweep(ctx, cfg, stdout, analyzers)
+			code, err = sweep(ctx, cfg, stdout, stderr, analyzers)
 		}
 		if err == nil {
 			return code
@@ -139,7 +139,7 @@ func preflightPipelines(ctx context.Context, mode interfileMode, workers int, an
 	return pipelines, nil
 }
 
-func sweep(ctx context.Context, cfg sweepConfig, stdout io.Writer, analyzers sweepAnalyzers) (_ int, err error) {
+func sweep(ctx context.Context, cfg sweepConfig, stdout, stderr io.Writer, analyzers sweepAnalyzers) (_ int, err error) {
 	paths, err := discover(ctx, cfg)
 	if err != nil {
 		return 2, err
@@ -156,9 +156,9 @@ func sweep(ctx context.Context, cfg sweepConfig, stdout io.Writer, analyzers swe
 		}
 		defer func() { err = errors.Join(err, os.RemoveAll(spool)) }()
 	}
-	rows, err := scanAll(ctx, cfg, pipelines, paths, spool)
+	rows, err := scanAll(ctx, cfg, pipelines, paths, spool, stderr)
 	if err != nil {
 		return 2, err
 	}
-	return publish(ctx, cfg, stdout, rows, spool)
+	return publish(ctx, cfg, stdout, rows)
 }

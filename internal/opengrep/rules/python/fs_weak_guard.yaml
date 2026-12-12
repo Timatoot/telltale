@@ -37,6 +37,14 @@ rules:
                   ...
                   $REAL = pathlib.Path($RESOLVED).resolve()
                   ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  $CHECK_PATH = pathlib.Path($RESOLVED)
+                  $REAL = $CHECK_PATH.resolve()
+                  if not $REAL.is_relative_to($CHECK_ROOT):
+                      raise ...
+                  return $REAL.read_text(...)
           - pattern-either:
               - patterns:
                   - pattern-either:
@@ -141,20 +149,25 @@ rules:
           - pattern-not-inside: |
               def $F(...):
                   ...
-                  if <... $RESOLVED.is_relative_to(...) ...>:
-                      ...
+                  if not $RESOLVED.is_relative_to($ROOT):
+                      raise ...
+                  return $RESOLVED.read_text(...)
           - pattern-not-inside: |
               def $F(...):
                   ...
-                  if <... os.path.commonpath(...) ...>:
-                      ...
+                  if os.path.commonpath([$RESOLVED, $ROOT]) != $ROOT:
+                      raise ...
+                  return open($RESOLVED, ...).read(...)
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  if os.path.commonpath([$ROOT, $RESOLVED]) != $ROOT:
+                      raise ...
+                  return open($RESOLVED, ...).read(...)
           - pattern-either:
               - patterns:
-                  - pattern: $TARGET.startswith($BOUND)
-                  - metavariable-pattern:
-                      metavariable: $TARGET
-                      pattern: str($RESOLVED)
-                  - focus-metavariable: $TARGET
+                  - pattern: str($RESOLVED).startswith($BOUND)
+                  - focus-metavariable: $RESOLVED
               - patterns:
                   - pattern: $RESOLVED.startswith($BOUND)
                   - focus-metavariable: $RESOLVED
@@ -282,6 +295,31 @@ rules:
               - pattern: os.unlink($JOINED, ...)
               - pattern: os.rmdir($JOINED, ...)
               - pattern: shutil.rmtree($JOINED, ...)
+              - pattern: aiofiles.open($JOINED, ...)
+              - pattern: os.stat($JOINED, ...)
+              - pattern: os.mkdir($JOINED, ...)
+              - pattern: os.makedirs($JOINED, ...)
+              - pattern: os.rename($JOINED, ...)
+              - pattern: os.rename($SRC, $JOINED, ...)
+              - pattern: os.replace($JOINED, ...)
+              - pattern: os.replace($SRC, $JOINED, ...)
+              - pattern: shutil.copy($JOINED, ...)
+              - pattern: shutil.copy($SRC, $JOINED, ...)
+              - pattern: shutil.copy2($JOINED, ...)
+              - pattern: shutil.copy2($SRC, $JOINED, ...)
+              - pattern: shutil.copyfile($JOINED, ...)
+              - pattern: shutil.copyfile($SRC, $JOINED, ...)
+              - pattern: shutil.move($JOINED, ...)
+              - pattern: shutil.move($SRC, $JOINED, ...)
+              - pattern: pathlib.Path($JOINED).read_text(...)
+              - pattern: pathlib.Path($JOINED).read_bytes(...)
+              - pattern: pathlib.Path($JOINED).write_text(...)
+              - pattern: pathlib.Path($JOINED).write_bytes(...)
+              - pattern: pathlib.Path($JOINED).open(...)
+              - pattern: pathlib.Path($JOINED).unlink(...)
+              - pattern: pathlib.Path($JOINED).rmdir(...)
+              - pattern: pathlib.Path($JOINED).mkdir(...)
+              - pattern: pathlib.Path($JOINED).stat(...)
           - focus-metavariable: $JOINED
       - patterns:
           - pattern-inside: |
@@ -315,6 +353,32 @@ rules:
               - pattern: os.remove(os.path.join($ROOT, $ARG, ...), ...)
               - pattern: os.unlink(os.path.join($ROOT, $ARG, ...), ...)
               - pattern: shutil.rmtree(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: aiofiles.open(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.stat(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.mkdir(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.makedirs(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.rename(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.rename($SRC, os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.replace(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: os.replace($SRC, os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.copy(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.copy($SRC, os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.copy2(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.copy2($SRC, os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.copyfile(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.copyfile($SRC, os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.move(os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: shutil.move($SRC, os.path.join($ROOT, $ARG, ...), ...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).read_text(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).read_bytes(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).write_text(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).write_bytes(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).open(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).unlink(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).rmdir(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).mkdir(...)
+              - pattern: pathlib.Path(os.path.join($ROOT, $ARG, ...)).stat(...)
+              - pattern: os.open(os.path.join($ROOT, $ARG, ...), ...)
           - focus-metavariable: $ARG
     pattern-sanitizers:
       - patterns:
@@ -414,6 +478,7 @@ rules:
                   - pattern-either:
                       - pattern: re.sub($PAT, "", $VAL)
                       - pattern: re.sub($PAT, "", $VAL, ...)
+                      - pattern: re.compile($PAT).sub("", $VAL, ...)
                   - metavariable-regex:
                       metavariable: $PAT
                       regex: ^[rR]?(["'])(?:\\\.\\\.|\\\.\\\.[/\\]?|\\\.\\\.\[[^\]]*\]\??)\1$

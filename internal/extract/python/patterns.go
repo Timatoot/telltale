@@ -278,7 +278,7 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 	}
 	if !factory {
 		ref = f.keyword(args, "fn")
-		if method == "tool" && isDecoratorOrFactoryCall(call, args, ref) {
+		if method == "tool" && isDecoratorOrFactoryCall(call) {
 			return true
 		}
 		if ref == nil {
@@ -318,7 +318,7 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 	return f.registerFunction(call, span, fn, imported, args, env, loop)
 }
 
-func isDecoratorOrFactoryCall(call, args, fnKw *sitter.Node) bool {
+func isDecoratorOrFactoryCall(call *sitter.Node) bool {
 	if parent := call.Parent(); parent != nil {
 		if parent.Kind() == "decorator" {
 			return true
@@ -329,15 +329,7 @@ func isDecoratorOrFactoryCall(call, args, fnKw *sitter.Node) bool {
 			}
 		}
 	}
-	if fnKw != nil {
-		return false
-	}
-	for arg := range children(args) {
-		if arg.Kind() != "keyword_argument" && arg.Kind() != "dictionary_splat" {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func (f *sourceFile) registrationName(site, args *sitter.Node) *sitter.Node {

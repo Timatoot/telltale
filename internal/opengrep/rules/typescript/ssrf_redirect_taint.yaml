@@ -212,21 +212,41 @@ rules:
                             - inside: |
                                 const $BLOCK = new BlockList();
                                 ...
-                    - inside: |
-                        $BLOCK.addSubnet("127.0.0.0", 8);
-                        ...
-                    - inside: |
-                        $BLOCK.addSubnet("10.0.0.0", 8);
-                        ...
-                    - inside: |
-                        $BLOCK.addSubnet("172.16.0.0", 12);
-                        ...
-                    - inside: |
-                        $BLOCK.addSubnet("192.168.0.0", 16);
-                        ...
-                    - inside: |
-                        $BLOCK.addSubnet("169.254.0.0", 16);
-                        ...
+                    - any:
+                        - inside: |
+                            $BLOCK.addSubnet("127.0.0.0", 8);
+                            ...
+                        - inside: |
+                            $BLOCK.addSubnet("127.0.0.0", 8, "ipv4");
+                            ...
+                    - any:
+                        - inside: |
+                            $BLOCK.addSubnet("10.0.0.0", 8);
+                            ...
+                        - inside: |
+                            $BLOCK.addSubnet("10.0.0.0", 8, "ipv4");
+                            ...
+                    - any:
+                        - inside: |
+                            $BLOCK.addSubnet("172.16.0.0", 12);
+                            ...
+                        - inside: |
+                            $BLOCK.addSubnet("172.16.0.0", 12, "ipv4");
+                            ...
+                    - any:
+                        - inside: |
+                            $BLOCK.addSubnet("192.168.0.0", 16);
+                            ...
+                        - inside: |
+                            $BLOCK.addSubnet("192.168.0.0", 16, "ipv4");
+                            ...
+                    - any:
+                        - inside: |
+                            $BLOCK.addSubnet("169.254.0.0", 16);
+                            ...
+                        - inside: |
+                            $BLOCK.addSubnet("169.254.0.0", 16, "ipv4");
+                            ...
                     - any:
                         - any:
                             - inside: |
@@ -262,17 +282,17 @@ rules:
                             - any:
                                 - inside: |
                                     const $PARSED = new URL($URL);
-                                    const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                                    const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
                                     if ($BLOCK.check($ADDR, ...)) { return ...; }
                                     ...
                                 - inside: |
                                     const $PARSED = new URL($URL);
-                                    const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                                    const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
                                     if ($BLOCK.check($ADDR, ...)) { throw $ERR; }
                                     ...
                                 - inside: |
                                     const $PARSED = new URL($URL);
-                                    const { address: $ADDR } = await $DNS.lookup($PARSED.hostname);
+                                    const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
                                     if (!$BLOCK.check($ADDR, ...)) {
                                         ...
                                     }
@@ -428,20 +448,43 @@ rules:
                                 - inside: |
                                     let $AC = $AX.create(...);
                                     ...
-                            - not:
-                                inside: |
-                                  const $AC = $AX.create({ ..., maxRedirects: 0, ... });
-                                  ...
-                            - not:
-                                inside: |
-                                  let $AC = $AX.create({ ..., maxRedirects: 0, ... });
-                                  ...
+                                - inside: |
+                                    class $C { ... $AC = $AX.create(...); ... }
+                                - inside: |
+                                    class $C { ... constructor(...) { ... this.$AC = $AX.create(...); ... } ... }
+                            - any:
+                                - all:
+                                    - any:
+                                        - pattern: $AC(...)
+                                        - pattern: $AC.$AM(...)
+                                        - pattern: this.$AC(...)
+                                        - pattern: this.$AC.$AM(...)
+                                    - not:
+                                        inside: |
+                                          const $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                                          ...
+                                    - not:
+                                        inside: |
+                                          let $AC = $AX.create({ ..., maxRedirects: 0, ... });
+                                          ...
+                                    - not:
+                                        inside: 'class $C { ... $AC = $AX.create({ ..., maxRedirects: 0, ... }); ... }'
+                                    - not:
+                                        inside: 'class $C { ... constructor(...) { ... this.$AC = $AX.create({ ..., maxRedirects: 0, ... }); ... } ... }'
+                                - pattern: '$CALL($INPUT, { ..., maxRedirects: $OVERRIDE, ... }, ...)'
+                                - pattern: '$CALL($INPUT, $DATA, { ..., maxRedirects: $OVERRIDE, ... }, ...)'
+                                - pattern: '$CALL({ ..., url: $INPUT, maxRedirects: $OVERRIDE, ... }, ...)'
                             - any:
                                 - pattern: $AC(...)
                                   as: $SITE
+                                - pattern: this.$AC(...)
+                                  as: $SITE
                                 - all:
-                                    - pattern: $AC.$AM(...)
-                                      as: $SITE
+                                    - any:
+                                        - pattern: $AC.$AM(...)
+                                          as: $SITE
+                                        - pattern: this.$AC.$AM(...)
+                                          as: $SITE
                                   where:
                                     - metavariable: $AM
                                       regex: ^(?:get|post|put|patch|delete|head|options|request)$
@@ -460,6 +503,138 @@ rules:
                               as: $SITE
                             - not:
                                 pattern: '$CALL({ ..., maxRedirects: 0, ... }, ...)'
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $AXIOS from "$MOD";
+                            ...
+                        - inside: |
+                            import $AXIOS from "$MOD";
+                            ...
+                        - inside: |
+                            import { $ORIG as $AXIOS } from "$MOD";
+                            ...
+                        - inside: |
+                            import { $AXIOS } from "$MOD";
+                            ...
+                        - inside: |
+                            const $AXIOS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $AXIOS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $AXIOS = require("$MOD");
+                            ...
+                        - inside: |
+                            const { $AXIOS } = require("$MOD");
+                            ...
+                    - any:
+                        - inside: |
+                            const $CLIENT = $AXIOS.$FACTORY(...);
+                            ...
+                        - inside: |
+                            let $CLIENT = $AXIOS.$FACTORY(...);
+                            ...
+                        - inside: |
+                            var $CLIENT = $AXIOS.$FACTORY(...);
+                            ...
+                        - inside: |
+                            class $C {
+                                ...
+                                $CLIENT = $AXIOS.$FACTORY(...);
+                                ...
+                            }
+                        - inside: |
+                            class $C {
+                                ...
+                                constructor(...) {
+                                    ...
+                                    this.$CLIENT = $AXIOS.$FACTORY(...);
+                                    ...
+                                }
+                                ...
+                            }
+                    - any:
+                        - all:
+                            - pattern: $CLIENT($INPUT, ...)
+                              as: $SITE
+                            - not:
+                                pattern: $CLIENT({ ... }, ...)
+                        - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+                          as: $SITE
+                        - all:
+                            - pattern: this.$CLIENT($INPUT, ...)
+                              as: $SITE
+                            - not:
+                                pattern: this.$CLIENT({ ... }, ...)
+                        - pattern: 'this.$CLIENT({ ..., url: $INPUT, ... }, ...)'
+                          as: $SITE
+                        - all:
+                            - any:
+                                - all:
+                                    - pattern: $CLIENT.$METHOD($INPUT, ...)
+                                      as: $SITE
+                                    - not:
+                                        pattern: $CLIENT.$METHOD({ ... }, ...)
+                                - pattern: '$CLIENT.$METHOD({ ..., url: $INPUT, ... }, ...)'
+                                  as: $SITE
+                                - all:
+                                    - pattern: this.$CLIENT.$METHOD($INPUT, ...)
+                                      as: $SITE
+                                    - not:
+                                        pattern: this.$CLIENT.$METHOD({ ... }, ...)
+                                - pattern: 'this.$CLIENT.$METHOD({ ..., url: $INPUT, ... }, ...)'
+                                  as: $SITE
+                          where:
+                            - metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|request|raw|native)$
+                    - not:
+                        pattern: '$CALL($INPUT, { ..., redirect: "manual", ... }, ...)'
+                    - not:
+                        pattern: '$CALL($INPUT, { ..., redirect: "error", ... }, ...)'
+                    - any:
+                        - pattern: '$CALL($INPUT, { ..., redirect: $OVERRIDE, ... }, ...)'
+                        - all:
+                            - pattern: $CALL(...)
+                            - not:
+                                inside: |
+                                  const $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "manual", ... });
+                                  ...
+                            - not:
+                                inside: |
+                                  let $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "manual", ... });
+                                  ...
+                            - not:
+                                inside: |
+                                  var $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "manual", ... });
+                                  ...
+                            - not:
+                                inside: |
+                                  const $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "error", ... });
+                                  ...
+                            - not:
+                                inside: |
+                                  let $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "error", ... });
+                                  ...
+                            - not:
+                                inside: |
+                                  var $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "error", ... });
+                                  ...
+                            - not:
+                                inside: 'class $C { ... $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "manual", ... }); ... }'
+                            - not:
+                                inside: 'class $C { ... constructor(...) { ... this.$CLIENT = $AXIOS.$FACTORY({ ..., redirect: "manual", ... }); ... } ... }'
+                            - not:
+                                inside: 'class $C { ... $CLIENT = $AXIOS.$FACTORY({ ..., redirect: "error", ... }); ... }'
+                            - not:
+                                inside: 'class $C { ... constructor(...) { ... this.$CLIENT = $AXIOS.$FACTORY({ ..., redirect: "error", ... }); ... } ... }'
+                  where:
+                    - metavariable: $MOD
+                      regex: ^(?:ky|ofetch)$
+                    - metavariable: $FACTORY
+                      regex: ^(?:create|extend)$
+                    - focus: $INPUT
                 # got / got.<verb> without followRedirect: false
                 - all:
                     - any:
@@ -516,8 +691,19 @@ rules:
                         - pattern: $SA($METHOD, $INPUT, ...)
                           as: $SITE
                     - not:
-                        inside: $SITE.redirects(0)
-                # undici.request with explicit maxRedirections > 0 (defaults to 0 = safe)
+                        inside: $SITE. ... .redirects(0)
+                    - not:
+                        inside:
+                          any:
+                            - pattern: |
+                                const $REQUEST = $SITE;
+                                $REQUEST.redirects(0);
+                                await $REQUEST;
+                            - pattern: |
+                                const $REQUEST = $SITE;
+                                $REQUEST.redirects(0);
+                                return await $REQUEST;
+                # undici.request with an explicit, potentially nonzero redirect limit.
                 - all:
                     - any:
                         - all:
@@ -553,8 +739,8 @@ rules:
                                     ...
                             - pattern: 'request($INPUT, { ..., maxRedirections: $MAX_REDIR, ... })'
                               as: $SITE
-                  where:
-                    - comparison: $MAX_REDIR > 0
+                    - not:
+                        pattern: '$CALL($INPUT, { ..., maxRedirections: 0, ... })'
           where:
             - metavariable: $DNSMOD
               regex: ^(?:node:)?dns/promises$
@@ -688,6 +874,125 @@ rules:
                     - pattern: |
                         const $PARSED = new URL($URL);
                         if ($PARSED.hostname !== "$HOST") { throw $ERR; }
+                        $USE
+              where:
+                - focus: $USE
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $HOST
+              regex: ^[a-zA-Z0-9.:-]+$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+
+        # Literal hostname allowlist suppresses SSRF-REDIRECT-BYPASS.
+        - all:
+            - not:
+                inside: |
+                  $URL = ...;
+                  ...
+            - inside: |
+                const $HOSTS = $LITERALS;
+                ...
+            - not:
+                inside: |
+                  $HOSTS.$CHANGE(...);
+                  ...
+            - not:
+                inside: |
+                  $HOSTS[$I] = ...;
+                  ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($HOSTS.includes($PARSED.hostname)) {
+                            ...
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { return ...; }
+                        ...
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { throw $ERR; }
+                        ...
+                        $USE
+              where:
+                - focus: $USE
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $LITERALS
+              regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        - all:
+            - not:
+                inside: |
+                  $URL = ...;
+                  ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($HOSTS.includes($PARSED.hostname)) {
+                            ...
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { return ...; }
+                        ...
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if (!$HOSTS.includes($PARSED.hostname)) { throw $ERR; }
+                        ...
+                        $USE
+              where:
+                - metavariable: $HOSTS
+                  regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
+                - focus: $USE
+            - any:
+                - pattern: $URL
+                - pattern: $PARSED
+          where:
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        # Literal single-host equality suppresses SSRF-REDIRECT-BYPASS.
+        - all:
+            - not:
+                inside: |
+                  $URL = ...;
+                  ...
+            - all:
+                - any:
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($PARSED.hostname === "$HOST") {
+                            ...
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($PARSED.hostname !== "$HOST") { return ...; }
+                        ...
+                        $USE
+                    - pattern: |
+                        const $PARSED = new URL($URL);
+                        if ($PARSED.hostname !== "$HOST") { throw $ERR; }
+                        ...
                         $USE
               where:
                 - focus: $USE

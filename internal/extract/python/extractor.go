@@ -356,6 +356,19 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		if left.Kind() == "identifier" {
 			name := f.text(left)
+			if right != nil && right.Kind() == "call" {
+				callee := right.ChildByFieldName("function")
+				args := right.ChildByFieldName("arguments")
+				app := firstChild(args)
+				if kw := f.keyword(args, "app"); kw != nil {
+					app = kw
+				}
+				appID := f.transportNode(app, env)
+				f.transports.WrapImport(f.transportSymbol(callee, env), appID, right.Id())
+				if callee != nil && callee.EndByte()-callee.StartByte() <= 256 && knownAppWrapper(env.resolve(f.text(callee))) {
+					f.transports.Mount(appID, right.Id())
+				}
+			}
 			b := f.serverValue(right, env)
 			isModStmt := env.parent == nil && moduleStatement(n.Parent())
 			if isModStmt && !f.unstable[name] {
@@ -441,6 +454,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						}
 					}
 				}
+			}
+			if (isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name]) {
+				b.configStrings = f.configStringList(right, env, 0)
 			}
 			if !f.bindToolAssignment(&b, n, right, env, name) {
 				return "resource_limit"
@@ -692,6 +708,7 @@ type binding struct {
 	transportImport facts.TransportSymbol
 	envDefaultHost  *string
 	constant        *string
+	configStrings   []string
 	constDepth      int
 	constVal        *constExpr
 	receiver        *scope

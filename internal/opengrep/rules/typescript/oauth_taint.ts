@@ -89,3 +89,28 @@ export async function safeExchangedToken(req: any, exchangeToken: (t: string) =>
     headers: { Authorization: `Bearer ${exchanged}` },
   });
 }
+
+
+function unbracedGuard(req: any, res: any) {
+  const target = req.query.next;
+  if (!ALLOWED_REDIRECTS.includes(target)) return res.status(400).end();
+  // ok: oauth-open-redirect
+  return res.redirect(target);
+}
+
+function optionalGuard(req: any, res: any, enabled: boolean) {
+  const target = req.query.next;
+  if (enabled && !ALLOWED_REDIRECTS.includes(target)) return res.status(400).end();
+  // ruleid: oauth-open-redirect
+  return res.redirect(target);
+}
+
+function headerConstruction(req: any) {
+  const token = req.getHeader("authorization");
+  // ruleid: oauth-token-passthrough
+  axios.create({ headers: { Authorization: token } });
+  // ruleid: oauth-token-passthrough
+  new Headers({ Authorization: token });
+  // ok: oauth-token-passthrough
+  new Headers({ Authorization: "fixture" });
+}

@@ -109,6 +109,32 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			modules[filename] = summary
 		}
 	}
+	hasSDK := false
+	for _, m := range modules {
+		if m != nil {
+			for _, indicator := range m.result.MCPIndicators {
+				hasSDK = hasSDK || indicator.Registration.Reason == facts.MCPNoTools
+			}
+		}
+	}
+	if hasSDK {
+		for _, m := range modules {
+			if m == nil {
+				continue
+			}
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, m.receiverGaps...)
+		}
+	} else {
+		for _, m := range modules {
+			if m != nil {
+				for i := range m.deferredRegs {
+					if m.deferredRegs[i].fallbackGap == "unresolved_server_receiver" {
+						m.deferredRegs[i].fallbackGap = ""
+					}
+				}
+			}
+		}
+	}
 	propagateServers(ctx, files, modules)
 	globalDispatchers, globalReaders, globalLists := buildGlobalDispatchMaps(files, modules)
 	for _, filename := range files {
@@ -421,6 +447,7 @@ type role uint8
 const (
 	unknown role = iota
 	sdkModule
+	sdkV2Module
 	constructor
 	server
 	zod
@@ -699,7 +726,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.deferTransport(func() {
 			f.inspectOAuthObject(n)
 		})
-	case "string":
+	case "string", "template_string":
 		f.recordDispatchLiteral(n)
 		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
 			f.result.OAuthScopeDetected = true
@@ -828,6 +855,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 
 func moduleRole(name *string) role {
 	if name != nil {
+		if *name == "@modelcontextprotocol/server" || strings.HasPrefix(*name, "@modelcontextprotocol/server/") {
+			return sdkV2Module
+		}
 		switch *name {
 		case "@modelcontextprotocol/sdk/server/mcp", "@modelcontextprotocol/sdk/server/mcp.js":
 			return sdkModule
@@ -851,6 +881,16 @@ func moduleRole(name *string) role {
 }
 
 func member(module binding, name string) binding {
+	if module.role == sdkV2Module {
+		switch name {
+		case "McpServer", "ResourceTemplate":
+			module.role = sdkModule
+		case "Server":
+			module.role = lowModule
+		case "ListToolsRequestSchema", "CallToolRequestSchema", "ListResourcesRequestSchema", "ListResourceTemplatesRequestSchema", "ReadResourceRequestSchema":
+			module.role = schemaModule
+		}
+	}
 	if module.paramOwner != 0 && module.public == "" && name == "params" {
 		return binding{reqParamsOwner: module.paramOwner}
 	}
@@ -933,6 +973,9 @@ func requestParamsOwner(b binding) uintptr {
 }
 
 func memberTypeRole(modRole role, name string) role {
+	if modRole == sdkV2Module {
+		return member(binding{role: sdkV2Module}, name).typeRole
+	}
 	switch {
 	case modRole == sdkModule && name == "McpServer":
 		return constructor
@@ -1283,8 +1326,8 @@ func hasTypeModifier(n *sitter.Node) bool {
 
 func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	typeOnly := hasTypeModifier(n)
-	module := f.moduleBinding(n.ChildByFieldName("source"))
 	clause := first(n)
+	module := f.moduleBindingWithIndicator(n.ChildByFieldName("source"), !typeOnly && !allTypeSpecifiers(clause))
 	if kind(clause) != "import_clause" {
 		return
 	}
@@ -1357,6 +1400,22 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 			}
 		}
 	}
+}
+
+func allTypeSpecifiers(clause *sitter.Node) bool {
+	if kind(clause) != "import_clause" || childCount(clause) != 1 {
+		return false
+	}
+	named := first(clause)
+	if kind(named) != "named_imports" || childCount(named) == 0 {
+		return false
+	}
+	for spec := range children(named) {
+		if !hasTypeModifier(spec) {
+			return false
+		}
+	}
+	return true
 }
 
 // Bind only actual names, never identifiers used in defaults or type annotations.

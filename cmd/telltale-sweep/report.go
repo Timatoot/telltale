@@ -120,7 +120,7 @@ func compareRepos(a, b repoSummary) int {
 	)
 }
 
-func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repoSummary, spool string) (int, error) {
+func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repoSummary) (int, error) {
 	slices.SortFunc(rows, compareRepos)
 	var files []report.Artifact
 	if cfg.audit.JSONPath != "" {
@@ -152,32 +152,17 @@ func publish(ctx context.Context, cfg sweepConfig, stdout io.Writer, rows []repo
 			r.TargetIndex, r.Repository, r.BySeverity[model.Critical], r.BySeverity[model.High],
 			r.BySeverity[model.Medium], r.BySeverity[model.Low], r.BySeverity[model.Info],
 			r.UnattributedLeads, r.UnannotatedSinks, r.Tools, r.Resources, r.Unresolved, r.HelperCalls, r.ParseErrors, interfileStatus(r), status)
-		if r.ReportFile != "" {
-			files = append(files, report.Artifact{Name: "repository", Path: filepath.Join(cfg.outDir, r.ReportFile), SourcePath: filepath.Join(spool, r.ReportFile)})
-		}
 	}
 	if err := w.Flush(); err != nil {
 		return 2, err
 	}
-	var createdDirs []string
-	if cfg.outDir != "" {
-		var err error
-		createdDirs, err = mkdirAllTracked(cfg.outDir, 0700)
-		if err != nil {
-			return 2, err
-		}
-	}
+
 	err := report.Publish(ctx, files, func() error {
 		if err := report.WriteConsole(ctx, stdout, table.Bytes()); err != nil {
 			return err
 		}
 		return ctx.Err()
 	})
-	if err != nil {
-		for i := len(createdDirs) - 1; i >= 0; i-- {
-			_ = os.Remove(createdDirs[i])
-		}
-	}
 	return code, err
 }
 
@@ -200,13 +185,13 @@ func mkdirAllTracked(dir string, perm os.FileMode) ([]string, error) {
 	var missing []string
 	cur := abs
 	for {
-		info, err := os.Lstat(cur)
+		info, err := os.Lstat(cur) //nolint:gosec // G703: absolute user-selected output directory; repository names never determine this path.
 		if err == nil {
 			if cur == abs {
 				if info.IsDir() {
 					return nil, nil
 				}
-				if st, statErr := os.Stat(cur); statErr == nil && st.IsDir() {
+				if st, statErr := os.Stat(cur); statErr == nil && st.IsDir() { //nolint:gosec // G703: user-selected host output directory aliases are explicitly supported.
 					return nil, nil
 				}
 				return nil, &os.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
@@ -225,14 +210,14 @@ func mkdirAllTracked(dir string, perm os.FileMode) ([]string, error) {
 	}
 	var created []string
 	for i := len(missing) - 1; i >= 0; i-- {
-		if err := os.Mkdir(missing[i], perm); err != nil {
+		if err := os.Mkdir(missing[i], perm); err != nil { //nolint:gosec // G703: components of the validated absolute CLI output path, never target-repo input.
 			if errors.Is(err, os.ErrExist) {
-				if st, statErr := os.Stat(missing[i]); statErr == nil && st.IsDir() {
+				if st, statErr := os.Stat(missing[i]); statErr == nil && st.IsDir() { //nolint:gosec // G703: user-selected output directory component, checked after a concurrent mkdir.
 					continue
 				}
 			}
 			for j := len(created) - 1; j >= 0; j-- {
-				_ = os.Remove(created[j])
+				_ = os.Remove(created[j]) //nolint:gosec // G703: remove only empty directories successfully created by this invocation.
 			}
 			return nil, err
 		}

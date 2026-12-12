@@ -186,3 +186,107 @@ function safeDotDotFollowedByRealpath(name: string) {
     return fs.readFileSync(real, "utf8");
 }
 
+
+function additionalFileOperations(name: string) {
+    // ruleid: fs-weak-guard-uncanonicalized-join
+    fs.copyFileSync(path.join(ROOT, name), "fixed");
+    // ruleid: fs-weak-guard-uncanonicalized-join
+    fs.renameSync("fixed", path.join(ROOT, name));
+    // ruleid: fs-weak-guard-uncanonicalized-join
+    fs.statSync(path.join(ROOT, name));
+    // ruleid: fs-weak-guard-uncanonicalized-join
+    fs.mkdirSync(path.join(ROOT, name));
+    // ruleid: fs-weak-guard-naive-dotdot
+    return name.replaceAll(/\.\./g, "");
+}
+
+function unusedRealpath(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    const real = fs.realpathSync(resolved);
+    // ruleid: fs-weak-guard-lexical-only
+    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
+    return fs.readFileSync(resolved, "utf8");
+}
+function fakeRealpath(name: string, fake: any) {
+    const resolved = path.resolve(ROOT, name);
+    const real = fake.realpathSync(resolved);
+    // ruleid: fs-weak-guard-lexical-only
+    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
+    return fs.readFileSync(resolved, "utf8");
+}
+function lateRealpath(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ruleid: fs-weak-guard-lexical-only
+    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
+    const result = fs.readFileSync(resolved, "utf8");
+    const real = fs.realpathSync(resolved);
+    return result;
+}
+
+function unusedRelativeCheck(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ruleid: fs-weak-guard-lexical-only
+    const rel = path.relative(ROOT, resolved);
+    // ruleid: fs-weak-guard-prefix-collision
+    if (!resolved.startsWith(ROOT)) throw new Error();
+    return fs.readFileSync(resolved);
+}
+function checkedRelativeAfterPrefix(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ok: fs-weak-guard-prefix-collision
+    if (!resolved.startsWith(ROOT)) throw new Error();
+    // ruleid: fs-weak-guard-lexical-only
+    const rel = path.relative(ROOT, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
+    return fs.readFileSync(resolved);
+}
+
+function prefixBeforeRealpath(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ok: fs-weak-guard-prefix-collision
+    if (!resolved.startsWith(ROOT)) throw new Error();
+    const realRoot = fs.realpathSync(ROOT);
+    const real = fs.realpathSync(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}
+function prefixBeforeUnusedRealpath(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ruleid: fs-weak-guard-prefix-collision
+    if (!resolved.startsWith(ROOT)) throw new Error();
+    const realRoot = fs.realpathSync(ROOT);
+    const real = fs.realpathSync(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(resolved);
+}
+
+function rawReadBeforeCanonicalGuard(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ruleid: fs-weak-guard-lexical-only
+    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
+    fs.readFileSync(resolved);
+    const realRoot = fs.realpathSync(ROOT);
+    const real = fs.realpathSync(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+function prefixBeforeInlineRealpath(name: string) {
+    const resolved = path.resolve(ROOT, name);
+    // ok: fs-weak-guard-prefix-collision
+    if (!resolved.startsWith(ROOT)) throw new Error();
+    const realRoot = fs.realpathSync(ROOT);
+    const real = fs.realpathSync(path.resolve(ROOT, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}
+
+function fakeCanonicalProof(name: string, fake: any) {
+    const resolved = path.resolve(ROOT, name);
+    // ruleid: fs-weak-guard-lexical-only
+    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
+    const realRoot = fake.realpathSync(ROOT);
+    const real = fake.realpathSync(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    return fs.readFileSync(real);
+}

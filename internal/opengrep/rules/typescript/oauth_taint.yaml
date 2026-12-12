@@ -71,7 +71,13 @@ rules:
                       if (!$ALLOWED.includes($CHECKED)) { return ...; }
                       $USE
                   - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) return ...;
+                      $USE
+                  - pattern: |
                       if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) throw $ERR;
                       $USE
                   - pattern: |
                       if ($ALLOWED.includes($CHECKED)) {
@@ -82,7 +88,13 @@ rules:
                       if (!$ALLOWED.has($CHECKED)) { return ...; }
                       $USE
                   - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) return ...;
+                      $USE
+                  - pattern: |
                       if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) throw $ERR;
                       $USE
                   - pattern: |
                       if ($ALLOWED.has($CHECKED)) {
@@ -93,7 +105,13 @@ rules:
                       if ($CHECKED !== $EXPECTED) { return ...; }
                       $USE
                   - pattern: |
+                      if ($CHECKED !== $EXPECTED) return ...;
+                      $USE
+                  - pattern: |
                       if ($CHECKED !== $EXPECTED) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if ($CHECKED !== $EXPECTED) throw $ERR;
                       $USE
                   - pattern: |
                       if ($CHECKED === $EXPECTED) {
@@ -110,22 +128,43 @@ rules:
                       if (new URL($CHECKED).$PART !== $EXPECTED) { return ...; }
                       $USE
                   - pattern: |
+                      if (new URL($CHECKED).$PART !== $EXPECTED) return ...;
+                      $USE
+                  - pattern: |
                       if (new URL($CHECKED).$PART !== $EXPECTED) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (new URL($CHECKED).$PART !== $EXPECTED) throw $ERR;
                       $USE
                   - pattern: |
                       if (!$ALLOWED.includes(new URL($CHECKED).$PART)) { return ...; }
                       $USE
                   - pattern: |
+                      if (!$ALLOWED.includes(new URL($CHECKED).$PART)) return ...;
+                      $USE
+                  - pattern: |
                       if (!$ALLOWED.has(new URL($CHECKED).$PART)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has(new URL($CHECKED).$PART)) return ...;
                       $USE
                   - pattern: |
                       if ($PARSED.$PART !== $EXPECTED) { return ...; }
                       $USE
                   - pattern: |
+                      if ($PARSED.$PART !== $EXPECTED) return ...;
+                      $USE
+                  - pattern: |
                       if (!$ALLOWED.includes($PARSED.$PART)) { return ...; }
                       $USE
                   - pattern: |
+                      if (!$ALLOWED.includes($PARSED.$PART)) return ...;
+                      $USE
+                  - pattern: |
                       if (!$ALLOWED.has($PARSED.$PART)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($PARSED.$PART)) return ...;
                       $USE
               - metavariable-regex:
                   metavariable: $PART
@@ -140,7 +179,13 @@ rules:
                       if (!$CHECKED.startsWith($PREFIX)) { return ...; }
                       $USE
                   - pattern: |
+                      if (!$CHECKED.startsWith($PREFIX)) return ...;
+                      $USE
+                  - pattern: |
                       if (!$CHECKED.startsWith($PREFIX)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$CHECKED.startsWith($PREFIX)) throw $ERR;
                       $USE
               - metavariable-regex:
                   metavariable: $PREFIX
@@ -168,6 +213,7 @@ rules:
               - pattern: $REQ.headers[$HDR]
               - pattern: $REQ.header($HDR)
               - pattern: $REQ.get($HDR)
+              - pattern: $REQ.getHeader($HDR)
               - pattern: $C.req.header($HDR)
               - pattern: $REQ.headers.get($HDR)
           - metavariable-regex:
@@ -210,6 +256,14 @@ rules:
               - pattern: 'ky($URL, { ..., headers: $INPUT, ... })'
               - pattern: 'undici.request($URL, { ..., headers: $INPUT, ... })'
           - pattern-not: '$F(..., { ..., headers: { ... }, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: 'axios.create({ ..., headers: { ..., $HDR: $INPUT, ... }, ... })'
+              - pattern: 'new Headers({ ..., $HDR: $INPUT, ... })'
+          - metavariable-regex:
+              metavariable: $HDR
+              regex: (?i)^["'`]?authorization["'`]?$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern: $CLIENT.$METHOD($URL).set($HDR, $INPUT)

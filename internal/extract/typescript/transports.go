@@ -139,6 +139,15 @@ func (f *sourceFile) isProcessEnvExpr(n *sitter.Node) bool {
 
 func (f *sourceFile) envDefaultHost(n *sitter.Node) (*string, bool) {
 	u := unwrapExpr(f.constantValue(n))
+	if kind(u) == "ternary_expression" {
+		condition := unwrapExpr(u.ChildByFieldName("condition"))
+		consequence := unwrapExpr(u.ChildByFieldName("consequence"))
+		if f.isProcessEnvExpr(condition) && f.isProcessEnvExpr(consequence) && f.text(condition) == f.text(consequence) {
+			lit := f.literal(f.constantValue(u.ChildByFieldName("alternative")))
+			return lit, lit != nil
+		}
+		return nil, false
+	}
 	if kind(u) != "binary_expression" {
 		return nil, false
 	}
@@ -146,13 +155,29 @@ func (f *sourceFile) envDefaultHost(n *sitter.Node) (*string, bool) {
 	if op != "||" && op != "??" {
 		return nil, false
 	}
-	if !f.isProcessEnvExpr(u.ChildByFieldName("left")) {
+	if !f.envHostChain(u.ChildByFieldName("left"), 0) {
 		return nil, false
 	}
 	if lit := f.literal(f.constantValue(u.ChildByFieldName("right"))); lit != nil {
 		return lit, true
 	}
 	return nil, false
+}
+
+func (f *sourceFile) envHostChain(n *sitter.Node, depth int) bool {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return false
+	}
+	f.remaining--
+	u := unwrapExpr(f.constantValue(n))
+	if f.isProcessEnvExpr(u) {
+		return true
+	}
+	if kind(u) != "binary_expression" {
+		return false
+	}
+	op := f.text(u.ChildByFieldName("operator"))
+	return (op == "||" || op == "??") && f.envHostChain(u.ChildByFieldName("left"), depth+1) && f.envHostChain(u.ChildByFieldName("right"), depth+1)
 }
 
 func (f *sourceFile) transportHost(id uintptr, n *sitter.Node) {
@@ -294,7 +319,10 @@ func (f *sourceFile) applyCORSOptions(id uintptr, optsNode *sitter.Node, bareDef
 	}
 	obj := f.object(resolved)
 	opts := f.transports.Options(id)
-	if kind(f.constantValue(obj.values["credentials"])) == "true" {
+	creds := f.constantValue(obj.values["credentials"])
+	credentialString := f.literal(creds)
+	if kind(creds) == "true" || (kind(creds) == "number" && f.text(creds) == "1") ||
+		(credentialString != nil && *credentialString == "true") {
 		opts.CredentialsCORS = true
 	}
 	originNode := obj.values["origin"]
@@ -367,15 +395,24 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 	}
 	var kindName string
 	switch ref.qualified {
-	case "@modelcontextprotocol/sdk/server/stdio.StdioServerTransport":
+	case "@modelcontextprotocol/sdk/server/stdio.StdioServerTransport", "@modelcontextprotocol/server.StdioServerTransport", "@modelcontextprotocol/node.StdioServerTransport":
 		kindName = "stdio"
-	case "@modelcontextprotocol/sdk/server/sse.SSEServerTransport":
+	case "@modelcontextprotocol/sdk/server/sse.SSEServerTransport", "@modelcontextprotocol/server.SSEServerTransport", "@modelcontextprotocol/node.SSEServerTransport":
 		kindName = "sse"
-	case "@modelcontextprotocol/sdk/server/streamableHttp.StreamableHTTPServerTransport":
+	case "@modelcontextprotocol/sdk/server/streamableHttp.StreamableHTTPServerTransport",
+		"@modelcontextprotocol/server.WebStandardStreamableHTTPServerTransport", "@modelcontextprotocol/server.StreamableHTTPServerTransport",
+		"@modelcontextprotocol/node.NodeStreamableHTTPServerTransport", "@modelcontextprotocol/node.StreamableHTTPServerTransport":
 		kindName = "streamable_http"
 		f.deferTransport(func() {
 			f.dnsOptions(id, f.object(f.constantValue(firstArg)))
 		})
+	case "@modelcontextprotocol/server.createMcpHandler":
+		kindName = "streamable_http"
+	case "@modelcontextprotocol/node.toNodeHandler":
+		f.transports.Inherit(f.transportNode(firstArg, env), id)
+		if sym := f.transportSymbol(firstArg, env); sym.File != "" {
+			f.transports.MountImport(sym, id)
+		}
 	case "express":
 		if f.expressApps == nil {
 			f.expressApps = make(map[uintptr]bool)
@@ -472,6 +509,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 				if host == nil {
 					host = config.values["host"]
 				}
+				f.transports.Options(id).DefaultLoopback = true
 				f.transportHost(id, host)
 				f.dnsOptions(id, http)
 				f.transports.Inherit(id, recv)
@@ -490,6 +528,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 				second := nth(args, 1)
 				secondIsHandler := second != nil && (isFunction(second) || f.reference(second, env).handler != nil)
 				f.deferTransport(func() {
+					f.transports.Options(targetID).DefaultLoopback = true
 					options := f.constantValue(firstArg)
 					fields := f.object(options)
 					host := fields.values["host"]
@@ -690,7 +729,7 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 		h := f.transportNode(arg, env)
 		if h != 0 {
 			f.transports.Middleware(dest, h)
-			f.transports.Inherit(h, dest)
+			f.transports.Mount(h, dest)
 		}
 		if sym := f.transportSymbol(arg, env); sym.File != "" {
 			f.transports.MiddlewareImport(dest, sym)
@@ -753,6 +792,7 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope, owner *sitter.Node) 
 func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) {
 	auth := key != "origin" && key != "host"
 	compared, rejectsMissing, disjunction := false, false, false
+	var predicateCall uintptr
 	child := n
 	for p := n.Parent(); p != nil; child, p = p, p.Parent() {
 		switch p.Kind() {
@@ -819,13 +859,23 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 				}
 			}
 		case "call_expression":
+			if auth && p.Id() == predicateCall {
+				continue
+			}
 			if !auth && kind(p.ChildByFieldName("function")) == "member_expression" {
 				continue
 			}
 		case "arguments":
 			call := p.Parent()
-			if auth || kind(call) != "call_expression" {
+			if kind(call) != "call_expression" {
 				return
+			}
+			if auth {
+				if !f.provenAuthPredicate(call, child, env) {
+					return
+				}
+				predicateCall = call.Id()
+				continue
 			}
 			fn := call.ChildByFieldName("function")
 			if kind(fn) == "member_expression" {
@@ -1067,7 +1117,7 @@ func (f *sourceFile) inspectOAuthObject(n *sitter.Node) {
 						"OAuth "+key+" is empty", "[]")
 				}
 			}
-		case "requirePkce", "require_pkce", "pkceRequired", "enforcePkce":
+		case "requirePkce", "requirePKCE", "require_pkce", "pkceRequired", "enforcePkce":
 			if kind(f.constantValue(val)) == "false" {
 				f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", val,
 					"OAuth PKCE enforcement is explicitly disabled", key+": false")

@@ -43,3 +43,29 @@ function dictionaryLookup(value: string) {
     // ok: sql-query
     return dictionary.query(`term: ${value}`);
 }
+
+function mergeCommand(branch: string) {
+    // ok: sql-query
+    runner.exec(`MERGE ${branch}`);
+    // ok: sql-query
+    /MERGE/.exec(`MERGE ${branch}`);
+    // ok: sql-query
+    runner.exec("CREATE " + branch);
+    // ruleid: sql-query
+    db.exec(`MERGE INTO records USING changes ON records.id = ${branch} WHEN MATCHED THEN DELETE`);
+    // ruleid: sql-query
+    db.exec(`CREATE TABLE ${branch} (id integer)`);
+    // ruleid: sql-query
+    db.exec(`DELETE FROM records WHERE id = ${branch}`);
+}
+
+function sqlVariants(value: string) {
+    // ruleid: sql-query
+    db.exec(`INSERT OR IGNORE INTO records VALUES (${value})`);
+    // ruleid: sql-query
+    db.exec(`CREATE UNIQUE INDEX idx ON records (${value})`);
+    // ruleid: sql-query
+    db.exec(`CALL lookup( ${value})`);
+    // ruleid: sql-query
+    db.exec(`SET item = ${value}`);
+}

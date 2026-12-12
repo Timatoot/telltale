@@ -302,8 +302,12 @@ func TestCheckIDNormalization(t *testing.T) {
 		} {
 			checkID := prefix + id
 			t.Run(checkID, func(t *testing.T) {
-				const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
-				out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID)))
+				const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2},"extra":{"metadata":{"guard_reason":%q}}}],"paths":{"scanned":["source"]},"errors":[]}`
+				reason := ""
+				if id == "fs-weak-guard" {
+					reason = "lexical_only_no_realpath"
+				}
+				out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID, reason)))
 				if err != nil {
 					t.Fatal(err)
 				}

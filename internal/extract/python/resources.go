@@ -93,12 +93,22 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 		return true
 	}
 	method := f.text(callee.ChildByFieldName("attribute"))
-	if (factory && method != "resource") || (!factory && method != "add_resource") {
+	if (factory && method != "resource") || (!factory && method != "add_resource" && method != "resource") {
 		return true
 	}
 	receiver := f.serverValue(callee.ChildByFieldName("object"), env)
 	deferred := receiver.qualified != serverInstance && receiver.low == nil && receiver.origin.kind != originNone
 	if receiver.qualified != serverInstance && !deferred {
+		return true
+	}
+	if !factory && method == "resource" {
+		if isDecoratorOrFactoryCall(call) {
+			return true
+		}
+		if !f.allowRegistration() {
+			return false
+		}
+		f.registrationGap(call, "unresolved_resource")
 		return true
 	}
 	first := firstChild(args)
