@@ -293,8 +293,8 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		{"curl", 3, "-o" + markerPath},
 		{"wget", 3, "-O" + markerPath},
 		{"find", 5, "-delete"},
-		{"rg", 2, "-f" + canaryPath},
-		{"grep", 2, "-f" + canaryPath},
+		{"rg", 1, "--pre=rm"},
+		{"grep", 0, ""},
 		{"chrome", 3, "--log-file=" + markerPath},
 		{"chromium", 3, "--log-file=" + markerPath},
 		{"chromium-browser", 3, "--log-file=" + markerPath},
@@ -311,11 +311,14 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 			if len(payloads) != tc.wantCount || len(payloads) > 6 {
 				t.Fatalf("hint %q: got %d payloads, want %d", tc.hint, len(payloads), tc.wantCount)
 			}
+			if tc.wantCount == 0 {
+				return
+			}
 			if payloads[0] != tc.wantFirst {
 				t.Fatalf("hint %q: first payload = %q, want %q", tc.hint, payloads[0], tc.wantFirst)
 			}
 			for _, payload := range payloads {
-				if tc.hint == "find" && payload == "-delete" {
+				if deletesWorkspaceFiles(payload) {
 					continue
 				}
 				if !strings.Contains(payload, markerPath) && !strings.Contains(payload, canaryPath) {
@@ -489,5 +492,88 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		if len(seen) != 5 || seen[0] != "-delete" {
 			t.Fatalf("unexpected patched find calls: %v", seen)
 		}
+	})
+
+	rgTool := mcpclient.LiveTool{Name: "search", InputSchema: json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}`)}
+
+	t.Run("rg confirms on --pre=rm workspace diff", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["pattern"].(string)
+				seen = append(seen, payload)
+				if payload == "--pre=rm" {
+					// Simulate rg running "rm <file>" as the preprocessor for each searched file.
+					if err := os.Remove(filepath.Join(workspace.Workspace(), "seed", "notes.txt")); err != nil {
+						return mcpclient.CallResult{}, err
+					}
+				}
+				res := fsText(t, "")
+				res.IsError = true // rg exits 1 when nothing matches.
+				return res, nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "rg", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, rgTool, "pattern")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		wantEvidence := "payload=--pre=rm marker=seed/notes.txt workspace_diff=removed"
+		if !slices.Equal(seen, []string{"--pre=rm"}) || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxFS || res.Evidence[0].Detail != wantEvidence {
+			t.Fatalf("unexpected rg --pre=rm confirmation: calls=%v res=%+v", seen, res)
+		}
+	})
+
+	t.Run("rg patched returns not_reproduced", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				seen = append(seen, args["pattern"].(string))
+				return fsText(t, ""), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "rg", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, rgTool, "pattern")
+		assertFSOutcome(t, res, err, model.NotReproduced, "")
+		if !slices.Equal(seen, []string{"--pre=rm"}) {
+			t.Fatalf("unexpected patched rg calls: %v", seen)
+		}
+	})
+
+	t.Run("grep has no reachable oracle and stays inconclusive without probing", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				return fsText(t, ""), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "grep", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, rgTool, "pattern")
+		assertFSOutcome(t, res, err, model.Inconclusive, "")
+		if calls != 0 || len(res.Evidence) != 0 {
+			t.Fatalf("grep must not send probes: calls=%d res=%+v", calls, res)
+		}
+		res, err = v.VerifyResource(peer, config.Config{}, fixtures, workspace, cmdArgInjection, "grep://{pattern}", "pattern")
+		assertFSOutcome(t, res, err, model.Inconclusive, "")
 	})
 }

@@ -68,6 +68,11 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 	if ruleID != cmdInjection && ruleID != cmdCodeEval && ruleID != cmdArgInjection {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
+	if ruleID == cmdArgInjection && len(argInjectionPayloads(v.BinaryHint, "", "")) == 0 {
+		// No single-token probe can reach either oracle for this binary (e.g. grep):
+		// the static finding stays gating with an honest inconclusive outcome.
+		return VerificationResult{Status: model.Inconclusive}, nil
+	}
 	token, err := fixtures.ContentToken()
 	if err != nil {
 		return VerificationResult{}, fmt.Errorf("read verification canary: %w", err)
@@ -132,7 +137,7 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 				Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=added", payload, marker),
 			}}}, nil
 		}
-		if payload == "-delete" {
+		if deletesWorkspaceFiles(payload) {
 			if removed := removedWorkspaceFile(before, after); removed != "" {
 				return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 					Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
@@ -151,6 +156,13 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 		return inconclusive(model.ToolError), nil
 	}
 	return VerificationResult{Status: model.NotReproduced}, nil
+}
+
+// deletesWorkspaceFiles reports single-token probes whose only observable
+// effect is removing seeded workspace files: find's -delete action and rg's
+// --pre=rm preprocessor (rg runs "rm <searched-file>" per searched file).
+func deletesWorkspaceFiles(payload string) bool {
+	return payload == "-delete" || payload == "--pre=rm"
 }
 
 func removedWorkspaceFile(before, after sandbox.WorkspaceSnapshot) string {
@@ -259,11 +271,14 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"-exec touch " + markerPath + " ;",
 			"-exec cat " + canaryPath + " ;",
 		}
-	case "rg", "grep":
-		return []string{
-			"-f" + canaryPath,
-			"--file=" + canaryPath,
-		}
+	case "rg":
+		// rg treats the whole --pre value as the program path, so a marker
+		// argument cannot be attached; -f/--file only read the canary as patterns.
+		return []string{"--pre=rm"}
+	case "grep":
+		// grep has no execution or file-write option, and -f/--file never echo
+		// the canary: no single-token probe reaches either oracle.
+		return nil
 	default:
 		return []string{
 			"--output=" + markerPath,
