@@ -301,12 +301,14 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		if !info.IsDir() && (name == ".gitignore" || name == ".semgrepignore") {
 			continue
 		}
-		if info.IsDir() {
+		if info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 			switch name {
-			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache", "tests", "test", "__tests__":
+			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache", "tests", "test", "__tests__",
+				"vendor", "bench", "benchmarks", "eval", "evals", "docs", "demos", "public",
+				".codex", ".claude", ".cursor", ".github", ".vscode", ".idea":
 				continue
 			case "dist", "build", "out":
-				if !w.opts.IncludeBuild && !inBuild {
+				if info.IsDir() && !w.opts.IncludeBuild && !inBuild {
 					builds = append(builds, info)
 					continue
 				}
@@ -342,6 +344,12 @@ func typeReason(mode fs.FileMode) model.SkipReason {
 
 func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*os.Root, model.SkipReason, error) {
 	if reason := typeReason(info.Mode()); reason != "" {
+		// Extensionless links may hide directories. Classify by name alone.
+		if reason == model.Symlink && name != "tsconfig.json" && filepath.Ext(name) != "" {
+			if lang, ok := LanguageForPath(name); !ok || !w.opts.includes(lang) {
+				return nil, "", nil
+			}
+		}
 		return nil, reason, nil
 	}
 	config := name == "tsconfig.json" && info.Mode().IsRegular()
