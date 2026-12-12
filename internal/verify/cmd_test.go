@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,7 +291,7 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		{"sftp", 3, "-oProxyCommand=touch " + markerPath},
 		{"rsync", 3, "-oProxyCommand=touch " + markerPath},
 		{"curl", 3, "-o" + markerPath},
-		{"wget", 3, "-o" + markerPath},
+		{"wget", 3, "-O" + markerPath},
 		{"find", 4, "-fprint " + markerPath},
 		{"rg", 2, "-f" + canaryPath},
 		{"grep", 2, "-f" + canaryPath},
@@ -349,6 +350,51 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		}
 		if canaryVariants(token).match(fsJSON(t, res.Evidence)) != "" {
 			t.Fatal("canary leaked into evidence")
+		}
+	})
+
+	t.Run("curl and wget payloads split cleanly", func(t *testing.T) {
+		wantCurl := []string{"-o" + markerPath, "--output=" + markerPath, "file://" + canaryPath}
+		if got := argInjectionPayloads("curl", marker, fileID); !slices.Equal(got, wantCurl) {
+			t.Fatalf("curl payloads = %v, want %v", got, wantCurl)
+		}
+		wantWget := []string{"-O" + markerPath, "--output-document=" + markerPath, "-o" + markerPath}
+		if got := argInjectionPayloads("wget", marker, fileID); !slices.Equal(got, wantWget) {
+			t.Fatalf("wget payloads = %v, want %v", got, wantWget)
+		}
+	})
+
+	t.Run("wget rejects curl flags and confirms on -o log", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["url"].(string)
+				seen = append(seen, payload)
+				if strings.HasPrefix(payload, "--output=") || strings.HasPrefix(payload, "file://") {
+					t.Fatalf("wget received invalid curl-only payload %q", payload)
+				}
+				if strings.HasPrefix(payload, "-o/workspace/") {
+					name := strings.TrimPrefix(payload, "-o/workspace/")
+					if err := os.WriteFile(filepath.Join(workspace.Workspace(), name), []byte("wget log\n"), 0o600); err != nil {
+						return mcpclient.CallResult{}, err
+					}
+				}
+				return fsText(t, "done"), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "wget", wait: func(context.Context, time.Duration) error { return nil }}
+		tool := mcpclient.LiveTool{Name: "fetch", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`)}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, tool, "url")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if len(seen) != 3 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxFS {
+			t.Fatalf("unexpected wget confirmation: calls=%v res=%+v", seen, res)
 		}
 	})
 }

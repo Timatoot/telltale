@@ -198,11 +198,17 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"--rsh=touch " + markerPath,
 			"-e touch " + markerPath,
 		}
-	case "curl", "wget":
+	case "curl":
 		return []string{
 			"-o" + markerPath,
 			"--output=" + markerPath,
 			"file://" + canaryPath,
+		}
+	case "wget":
+		return []string{
+			"-O" + markerPath,
+			"--output-document=" + markerPath,
+			"-o" + markerPath,
 		}
 	case "find":
 		return []string{
