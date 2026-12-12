@@ -333,17 +333,19 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if !f.bindImport(n, env) {
 			return "resource_limit"
 		}
+	case "if_statement":
+		return f.walkIfStatement(ctx, c, depth, env, state)
 	case "delete_statement":
 		for target := range children(n) {
 			if target.Kind() == "identifier" {
-				env.names[f.text(target)] = binding{}
+				env.bind(f.text(target), binding{})
 			}
 			f.setServerField(target, env, binding{})
 		}
 	case "augmented_assignment":
 		left := n.ChildByFieldName("left")
 		if left.Kind() == "identifier" {
-			env.names[f.text(left)] = binding{}
+			env.bind(f.text(left), binding{})
 		}
 		f.setServerField(left, env, binding{})
 	case "assignment":
@@ -353,6 +355,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		if left.Kind() == "subscript" {
 			f.responseHeaderAssign(left, right, env, state.body)
+		}
+		if left.Kind() == "pattern_list" || left.Kind() == "tuple_pattern" {
+			if key, _ := f.derivedHeaderInfo(right, env, 0); key != "" && key != "origin" && key != "host" {
+				for target := range children(left) {
+					if target.Kind() == "identifier" {
+						if ident := f.text(target); ident != "_" {
+							env.bind(ident, binding{header: key})
+						}
+					}
+				}
+			}
 		}
 		if left.Kind() == "identifier" {
 			name := f.text(left)
@@ -367,6 +380,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.transports.WrapImport(f.transportSymbol(callee, env), appID, right.Id())
 				if callee != nil && callee.EndByte()-callee.StartByte() <= 256 && knownAppWrapper(env.resolve(f.text(callee))) {
 					f.transports.Mount(appID, right.Id())
+				}
+				if mwBody := f.middlewareClassBody(callee, env); mwBody != 0 {
+					f.transports.Options(right.Id())
+					f.transports.Middleware(right.Id(), mwBody)
+					f.transports.Mount(appID, right.Id())
+					if sym := f.transportSymbol(app, env); sym.File != "" {
+						f.transports.MountImport(sym, right.Id())
+					}
 				}
 			}
 			b := f.serverValue(right, env)
@@ -410,6 +431,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			b.transportNode = f.transportNode(right, env)
 			b.transportImport = f.transportSymbol(right, env)
+			if right != nil && right.Kind() == "identifier" {
+				b.middlewareClass = env.lookup(f.text(right)).middlewareClass
+			}
 			if b.transportImport.File != "" && right != nil && right.Kind() == "call" {
 				b.transportNode = right.Id()
 				f.transports.InheritImport(right.Id(), b.transportImport)
@@ -417,7 +441,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if envHost, ok := f.envDefaultHost(right, env); ok {
 				b.envDefaultHost = envHost
 			}
-			b.header = f.headerName(right, env)
+			b.header, b.headerParts = f.derivedHeaderInfo(right, env, 0)
+			b.requestPath = f.isRequestPathExpr(right, env)
 			if !env.writes[name] {
 				b.dispatchLookup = f.observePyLookupBinding(right, env, state)
 			}
@@ -461,7 +486,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if !f.bindToolAssignment(&b, n, right, env, name) {
 				return "resource_limit"
 			}
-			env.names[name] = b
+			env.bind(name, b)
 		}
 	case "for_statement":
 		if !state.loop {
@@ -471,7 +496,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		state.loop = true
 		if target := n.ChildByFieldName("left"); target.Kind() == "identifier" {
-			env.names[f.text(target)] = binding{}
+			env.bind(f.text(target), binding{})
 		}
 	case "while_statement", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression":
 		state.loop = true
@@ -491,11 +516,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.oauthScope = true
 		}
 	case "identifier":
-		if key := env.lookup(f.text(n)).header; key != "" {
-			f.headerGuard(n, state.body, key, env)
+		if b := env.lookup(f.text(n)); b.header != "" {
+			f.headerGuard(n, state.body, b.header, b.headerParts, env)
 		}
 	case "subscript":
-		f.headerGuard(n, state.body, f.headerName(n, env), env)
+		f.headerGuard(n, state.body, f.headerName(n, env), false, env)
 	case "decorator":
 		if !f.decorator(n, env, state.loop) {
 			return "resource_limit"
@@ -547,8 +572,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		case "class_definition":
 			// Installed class-based HTTP middleware checks headers in dispatch().
 			for method := range children(n.ChildByFieldName("body")) {
-				if method.Kind() == "function_definition" && f.text(method.ChildByFieldName("name")) == "dispatch" {
-					b.transportNode = method.ChildByFieldName("body").Id()
+				if method.Kind() == "decorated_definition" {
+					method = method.ChildByFieldName("definition")
+				}
+				if method != nil && method.Kind() == "function_definition" && f.text(method.ChildByFieldName("name")) == "dispatch" {
+					if body := method.ChildByFieldName("body"); body != nil {
+						b.transportNode = body.Id()
+						b.middlewareClass = true
+					}
 				}
 			}
 			b.subclass = f.serverSubclass(n, env)
@@ -571,7 +602,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			b.export = env.parent == nil && moduleStatement(n)
 		}
 		className := f.text(n.ChildByFieldName("name"))
-		env.names[className] = b
+		env.bind(className, b)
 		parentScope := env
 		env = &scope{parent: env, names: make(map[string]binding), writes: f.localWrites[n.Id()]}
 		if n.Kind() == "class_definition" {
@@ -589,12 +620,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			entry := parentScope.names[className]
 			entry.class = cls
-			parentScope.names[className] = entry
+			parentScope.bind(className, entry)
 			env.fields = f.indexServerFields(n, env)
 			if ctorID := f.classCtors[b.classID]; ctorID != 0 {
 				entry := parentScope.names[className]
 				entry.ctorFnID = ctorID
-				parentScope.names[className] = entry
+				parentScope.bind(className, entry)
 			}
 		}
 		if params := n.ChildByFieldName("parameters"); params != nil {
@@ -686,6 +717,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	return ""
 }
 
+type branchUndo struct {
+	existed bool
+	prev    binding
+}
+
 // Bind imported symbols to qualified names and invalidate a binding on
 // reassignment. An unrelated object with a .tool method is not an MCP server.
 type scope struct {
@@ -695,6 +731,168 @@ type scope struct {
 	fields        map[string]binding
 	initialFields map[string]binding
 	parent        *scope
+	branchUndo    map[string]branchUndo
+}
+
+func (s *scope) bind(name string, b binding) {
+	if s.branchUndo != nil {
+		if _, recorded := s.branchUndo[name]; !recorded {
+			prev, existed := s.names[name]
+			s.branchUndo[name] = branchUndo{existed: existed, prev: prev}
+		}
+	}
+	s.names[name] = b
+}
+
+func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, depth int, env *scope, state walkState) string {
+	if !c.GotoFirstChild() {
+		return ""
+	}
+	outerUndo := env.branchUndo
+	hasElse := false
+	touched := make(map[string]bool)
+	var branchMaps []map[string]binding
+	lastBinding := make(map[string]binding)
+
+	walkBranch := func(branchDepth int) string {
+		undo := make(map[string]branchUndo)
+		env.branchUndo = undo
+		reason := f.walk(ctx, c, branchDepth, env, state)
+		env.branchUndo = outerUndo
+		if reason != "" {
+			for name, u := range undo {
+				if u.existed {
+					env.names[name] = u.prev
+				} else {
+					delete(env.names, name)
+				}
+			}
+			return reason
+		}
+		res := make(map[string]binding, len(undo))
+		for name, u := range undo {
+			touched[name] = true
+			b := env.names[name]
+			res[name] = b
+			lastBinding[name] = b
+			if u.existed {
+				env.names[name] = u.prev
+			} else {
+				delete(env.names, name)
+			}
+		}
+		branchMaps = append(branchMaps, res)
+		return ""
+	}
+
+	for {
+		child := c.Node()
+		switch child.Kind() {
+		case "block":
+			if reason := walkBranch(depth + 1); reason != "" {
+				c.GotoParent()
+				return reason
+			}
+		case "else_clause":
+			hasElse = true
+			if reason := walkBranch(depth + 1); reason != "" {
+				c.GotoParent()
+				return reason
+			}
+		case "elif_clause":
+			if depth+1 > maxDepth {
+				c.GotoParent()
+				return "depth_exceeded"
+			}
+			if c.GotoFirstChild() {
+				for {
+					ec := c.Node()
+					var reason string
+					if ec.Kind() == "block" {
+						reason = walkBranch(depth + 2)
+					} else {
+						env.branchUndo = outerUndo
+						reason = f.walk(ctx, c, depth+2, env, state)
+					}
+					if reason != "" {
+						c.GotoParent()
+						c.GotoParent()
+						return reason
+					}
+					if !c.GotoNextSibling() {
+						break
+					}
+				}
+				c.GotoParent()
+			}
+		default:
+			env.branchUndo = outerUndo
+			if reason := f.walk(ctx, c, depth+1, env, state); reason != "" {
+				c.GotoParent()
+				return reason
+			}
+		}
+		if !c.GotoNextSibling() {
+			break
+		}
+	}
+	c.GotoParent()
+	env.branchUndo = outerUndo
+
+	for _, name := range slices.Sorted(maps.Keys(touched)) {
+		pre := env.names[name]
+		var localIDs []uintptr
+		var imports []facts.TransportSymbol
+		var singleImportNode uintptr
+		addBranch := func(b binding) {
+			if b.middlewareClass || b.fn != nil {
+				return
+			}
+			if b.transportImport.File != "" {
+				if !slices.Contains(imports, b.transportImport) {
+					if len(imports) == 0 {
+						singleImportNode = b.transportNode
+					}
+					imports = append(imports, b.transportImport)
+				}
+				return
+			}
+			if b.transportNode != 0 && !slices.Contains(localIDs, b.transportNode) {
+				localIDs = append(localIDs, b.transportNode)
+			}
+		}
+		for _, bm := range branchMaps {
+			if b, ok := bm[name]; ok {
+				addBranch(b)
+			} else {
+				addBranch(pre)
+			}
+		}
+		if !hasElse {
+			addBranch(pre)
+		}
+		merged := lastBinding[name]
+		if !merged.middlewareClass && merged.fn == nil {
+			switch {
+			case len(localIDs)+len(imports) >= 2:
+				if joined := f.joinTransportBranches(localIDs, imports); joined != 0 {
+					merged.transportNode = joined
+					merged.transportImport = facts.TransportSymbol{}
+				}
+			case len(localIDs) == 1:
+				merged.transportNode = localIDs[0]
+				merged.transportImport = facts.TransportSymbol{}
+			case len(imports) == 1:
+				merged.transportNode = singleImportNode
+				merged.transportImport = imports[0]
+			}
+		}
+		env.bind(name, merged)
+	}
+	if f.remaining < 0 {
+		return "resource_limit"
+	}
+	return ""
 }
 
 const serverInstance = "<MCP instance>"
@@ -704,6 +902,9 @@ type binding struct {
 	owner           *facts.FunctionSummary
 	parameter       bool
 	header          string
+	headerParts     bool
+	requestPath     bool
+	middlewareClass bool
 	transportNode   uintptr
 	transportImport facts.TransportSymbol
 	envDefaultHost  *string
@@ -1104,7 +1305,7 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 			f.oauthScope = true
 		}
 		b.qualified = name
-		env.names[alias] = b
+		env.bind(alias, b)
 	}
 	return true
 }

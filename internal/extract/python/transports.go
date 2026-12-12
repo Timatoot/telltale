@@ -18,6 +18,8 @@ func (f *sourceFile) transportNode(n *sitter.Node, env *scope) uintptr {
 		return 0
 	}
 	switch n.Kind() {
+	case "parenthesized_expression":
+		return f.transportNode(firstChild(n), env)
 	case "identifier":
 		b := env.lookup(f.text(n))
 		if b.fn != nil {
@@ -28,6 +30,61 @@ func (f *sourceFile) transportNode(n *sitter.Node, env *scope) uintptr {
 		return f.serverField(n, env).transportNode
 	case "call":
 		return n.Id()
+	case "conditional_expression":
+		return f.joinTransportNodes(f.transportNode(nthChild(n, 0), env), f.transportNode(nthChild(n, 2), env))
+	}
+	return 0
+}
+
+func (f *sourceFile) joinTransportNodes(ids ...uintptr) uintptr {
+	return f.joinTransportBranches(ids, nil)
+}
+
+func (f *sourceFile) joinTransportBranches(localIDs []uintptr, imports []facts.TransportSymbol) uintptr {
+	var uniqueIDs []uintptr
+	for _, id := range localIDs {
+		if id == 0 || slices.Contains(uniqueIDs, id) {
+			continue
+		}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	var uniqueImports []facts.TransportSymbol
+	for _, sym := range imports {
+		if sym.File == "" || sym.Name == "" || slices.Contains(uniqueImports, sym) {
+			continue
+		}
+		uniqueImports = append(uniqueImports, sym)
+	}
+	total := len(uniqueIDs) + len(uniqueImports)
+	if total == 0 {
+		return 0
+	}
+	if len(uniqueIDs) == 1 && len(uniqueImports) == 0 {
+		return uniqueIDs[0]
+	}
+	if !f.allowExpansion(32 * total) {
+		return 0
+	}
+	joinID := f.transports.NewScope()
+	for _, id := range uniqueIDs {
+		f.transports.Inherit(id, joinID)
+	}
+	for _, sym := range uniqueImports {
+		f.transports.MountImport(sym, joinID)
+	}
+	return joinID
+}
+
+func (f *sourceFile) middlewareClassBody(fn *sitter.Node, env *scope) uintptr {
+	for depth := 0; fn != nil && fn.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		fn = firstChild(fn)
+	}
+	if fn == nil || fn.Kind() != "identifier" {
+		return 0
+	}
+	b := env.lookup(f.text(fn))
+	if b.middlewareClass && b.transportNode != 0 {
+		return b.transportNode
 	}
 	return 0
 }
@@ -102,7 +159,10 @@ func (f *sourceFile) exportTransports(global *scope) {
 		case b.imported.file != "" && b.transportImport.File != "":
 			f.transports.ReExport(name, b.transportImport)
 		case b.transportNode != 0:
-			f.transports.Export(name, b.transportNode, false)
+			f.transports.Export(name, b.transportNode, b.middlewareClass)
+			if b.middlewareClass {
+				f.transports.MarkWrapper(name)
+			}
 		}
 	}
 }
@@ -385,9 +445,13 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			f.transports.MiddlewareImport(id, sym)
 		}
 	case method == "add_middleware" && receiver != 0:
-		f.transportMiddleware(receiver, env.resolve(f.text(first)), args, env)
-		f.transports.Middleware(receiver, f.transportNode(first, env))
-		if sym := f.transportSymbol(first, env); sym.File != "" {
+		mw := first
+		if kw := f.keyword(args, "middleware_class"); kw != nil {
+			mw = kw
+		}
+		f.transportMiddleware(receiver, env.resolve(f.text(mw)), args, env)
+		f.transports.Middleware(receiver, f.transportNode(mw, env))
+		if sym := f.transportSymbol(mw, env); sym.File != "" {
 			f.transports.MiddlewareImport(receiver, sym)
 		}
 		if receiverSym.File != "" {
@@ -443,7 +507,29 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case method == "connect_sse" || method == "handle_request" || method == "handle_post_message":
 		f.transports.Inherit(receiver, body)
 	case method == "get":
-		f.headerGuard(n, body, f.headerName(n, env), env)
+		f.headerGuard(n, body, f.headerName(n, env), false, env)
+	default:
+		if mwBody := f.middlewareClassBody(fn, env); mwBody != 0 {
+			f.transports.Options(id)
+			f.transports.Middleware(id, mwBody)
+			target := first
+			if app := f.keyword(args, "app"); app != nil {
+				target = app
+			}
+			f.transports.Mount(f.transportNode(target, env), id)
+			if sym := f.transportSymbol(target, env); sym.File != "" {
+				f.transports.MountImport(sym, id)
+			}
+		} else if calleeSym := f.transportSymbol(fn, env); calleeSym.File != "" {
+			target := first
+			if app := f.keyword(args, "app"); app != nil {
+				target = app
+			}
+			if targetID := f.transportNode(target, env); targetID != 0 {
+				f.transports.WrapImport(calleeSym, targetID, id)
+				f.transports.MiddlewareImport(id, calleeSym)
+			}
+		}
 	}
 	if kind != "" {
 		f.transports.Declare(id, kind, *f.location(n))
@@ -710,31 +796,286 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 		return ""
 	}
 	if s := f.literal(key); s != nil {
-		switch strings.ToLower(*s) {
-		case "origin", "host", "authorization", "x-api-key", "api-key":
-			return strings.ToLower(*s)
+		lower := strings.ToLower(*s)
+		switch lower {
+		case "origin", "host":
+			return lower
+		case "authorization", "x-api-key", "api-key":
+			if n.Kind() == "call" {
+				args := n.ChildByFieldName("arguments")
+				for arg := range children(args) {
+					if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+						return ""
+					}
+				}
+				def := f.keyword(args, "default")
+				if def == nil {
+					if second := nthChild(args, 1); second != nil && second.Kind() != "keyword_argument" {
+						def = second
+					}
+				}
+				if def != nil && !f.isAbsentAuthLiteral(def) {
+					return ""
+				}
+			}
+			return lower
 		}
 	}
 	return ""
 }
 
-func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, env *scope) {
+func (f *sourceFile) isAbsentAuthLiteral(n *sitter.Node) bool {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "none":
+		return true
+	case "string":
+		if value := f.literal(n); value != nil {
+			return *value == ""
+		}
+		txt := strings.ToLower(f.text(n))
+		return txt == `b""` || txt == `b''` || txt == `rb""` || txt == `rb''` || txt == `br""` || txt == `br''`
+	}
+	return false
+}
+
+func isAuthScalarTransform(method string) bool {
+	switch method {
+	case "removeprefix", "strip", "lstrip", "rstrip", "lower", "upper", "encode":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAuthSequenceTransform(method string) bool {
+	switch method {
+	case "split", "rsplit", "partition", "rpartition":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) isNonEmptyStringPrefixArg(args *sitter.Node) bool {
+	if args == nil {
+		return false
+	}
+	for arg := range children(args) {
+		if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" || arg.Kind() == "keyword_argument" {
+			return false
+		}
+	}
+	prefix := firstChild(args)
+	for depth := 0; prefix != nil && prefix.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		prefix = firstChild(prefix)
+	}
+	if prefix == nil {
+		return false
+	}
+	if lit := f.literal(prefix); lit != nil {
+		return *lit != ""
+	}
+	if prefix.Kind() == "tuple" {
+		count := 0
+		for item := range children(prefix) {
+			count++
+			lit := f.literal(item)
+			if lit == nil || *lit == "" {
+				return false
+			}
+		}
+		return count > 0
+	}
+	return false
+}
+
+func (f *sourceFile) derivedHeaderInfo(n *sitter.Node, env *scope, depth int) (string, bool) {
+	if n == nil || depth > 8 {
+		return "", false
+	}
+	if key := f.headerName(n, env); key != "" {
+		return key, false
+	}
+	switch n.Kind() {
+	case "parenthesized_expression":
+		return f.derivedHeaderInfo(firstChild(n), env, depth+1)
+	case "identifier":
+		b := env.lookup(f.text(n))
+		return b.header, b.headerParts
+	case "subscript":
+		key, _ := f.derivedHeaderInfo(n.ChildByFieldName("value"), env, depth+1)
+		if key != "" && key != "origin" && key != "host" {
+			return key, false
+		}
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" {
+			attr := f.text(fn.ChildByFieldName("attribute"))
+			switch {
+			case isAuthScalarTransform(attr):
+				key, seq := f.derivedHeaderInfo(fn.ChildByFieldName("object"), env, depth+1)
+				if !seq && key != "" && key != "origin" && key != "host" {
+					return key, false
+				}
+			case isAuthSequenceTransform(attr):
+				key, seq := f.derivedHeaderInfo(fn.ChildByFieldName("object"), env, depth+1)
+				if !seq && key != "" && key != "origin" && key != "host" {
+					return key, true
+				}
+			}
+		}
+	case "boolean_operator":
+		if op := n.ChildByFieldName("operator"); op != nil && op.Kind() == "or" {
+			if f.isAbsentAuthLiteral(n.ChildByFieldName("right")) {
+				key, seq := f.derivedHeaderInfo(n.ChildByFieldName("left"), env, depth+1)
+				if !seq {
+					return key, false
+				}
+			}
+		}
+	case "conditional_expression":
+		leftKey, leftSeq := f.derivedHeaderInfo(nthChild(n, 0), env, depth+1)
+		rightKey, rightSeq := f.derivedHeaderInfo(nthChild(n, 2), env, depth+1)
+		if !leftSeq && leftKey != "" && leftKey != "origin" && leftKey != "host" {
+			if (!rightSeq && rightKey == leftKey) || f.isAbsentAuthLiteral(nthChild(n, 2)) {
+				return leftKey, false
+			}
+		}
+		if !rightSeq && rightKey != "" && rightKey != "origin" && rightKey != "host" && f.isAbsentAuthLiteral(nthChild(n, 0)) {
+			return rightKey, false
+		}
+	}
+	return "", false
+}
+
+func (f *sourceFile) isRequestPathExpr(n *sitter.Node, env *scope) bool {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return false
+	}
+	if n.Kind() == "identifier" {
+		return env.lookup(f.text(n)).requestPath
+	}
+	if n.Kind() != "attribute" || f.text(n.ChildByFieldName("attribute")) != "path" {
+		return false
+	}
+	urlObj := n.ChildByFieldName("object")
+	if urlObj == nil || urlObj.Kind() != "attribute" || f.text(urlObj.ChildByFieldName("attribute")) != "url" {
+		return false
+	}
+	req := urlObj.ChildByFieldName("object")
+	return req != nil && req.Kind() == "identifier" && env.lookup(f.text(req)).parameter
+}
+
+func (f *sourceFile) isRequestMethodExpr(n *sitter.Node, env *scope) bool {
+	for depth := 0; n != nil && n.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		n = firstChild(n)
+	}
+	if n == nil || n.Kind() != "attribute" || f.text(n.ChildByFieldName("attribute")) != "method" {
+		return false
+	}
+	req := n.ChildByFieldName("object")
+	return req != nil && req.Kind() == "identifier" && env.lookup(f.text(req)).parameter
+}
+
+func (f *sourceFile) isCompareDigestCall(call, arg *sitter.Node, env *scope) bool {
+	if call == nil || call.Kind() != "call" || arg == nil || call.EndByte()-call.StartByte() > 1024 {
+		return false
+	}
+	fn := call.ChildByFieldName("function")
+	if fn == nil || fn.EndByte()-fn.StartByte() > 256 {
+		return false
+	}
+	resolved := env.resolve(f.text(fn))
+	if resolved != "secrets.compare_digest" && resolved != "hmac.compare_digest" {
+		return false
+	}
+	args := call.ChildByFieldName("arguments")
+	a0, a1 := nthChild(args, 0), nthChild(args, 1)
+	if a0 == nil || a1 == nil || nthChild(args, 2) != nil {
+		return false
+	}
+	for _, a := range []*sitter.Node{a0, a1} {
+		if a.Kind() == "keyword_argument" || a.Kind() == "list_splat" || a.Kind() == "dictionary_splat" {
+			return false
+		}
+	}
+	var other *sitter.Node
+	switch {
+	case a0.Id() == arg.Id():
+		other = a1
+	case a1.Id() == arg.Id():
+		other = a0
+	default:
+		return false
+	}
+	if f.text(a0) == f.text(a1) || f.isAbsentAuthLiteral(other) {
+		return false
+	}
+	if otherKey, _ := f.derivedHeaderInfo(other, env, 0); otherKey != "" {
+		return false
+	}
+	return true
+}
+
+func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq bool, env *scope) {
 	if body == 0 || key == "" {
 		return
 	}
 	auth := key != "origin" && key != "host"
-	compared, rejectsMissing, disjunction := false, false, false
+	compared, boolExpr, absentCompare, rejectsMissing, disjunction, conjunction := false, false, false, false, false, false
 	child, p := n, n.Parent()
 	for p != nil {
 		switch p.Kind() {
 		case "attribute":
-			if key != "authorization" || f.text(p.ChildByFieldName("attribute")) != "startswith" {
+			if !auth || boolExpr || isSeq {
+				return
+			}
+			attr := f.text(p.ChildByFieldName("attribute"))
+			call := p.Parent()
+			if call == nil || call.Kind() != "call" || p.ChildByFieldName("object") == nil || p.ChildByFieldName("object").Id() != child.Id() {
+				return
+			}
+			switch {
+			case key == "authorization" && attr == "startswith":
+				if !f.isNonEmptyStringPrefixArg(call.ChildByFieldName("arguments")) {
+					return
+				}
+				boolExpr = true
+			case isAuthScalarTransform(attr):
+			case isAuthSequenceTransform(attr):
+				isSeq = true
+			default:
+				return
+			}
+			child, p = call, call.Parent()
+			continue
+		case "subscript":
+			if !auth || boolExpr || p.ChildByFieldName("value") == nil || p.ChildByFieldName("value").Id() != child.Id() {
+				return
+			}
+			isSeq = false
+			child, p = p, p.Parent()
+			continue
+		case "argument_list":
+			if !auth || boolExpr || isSeq || disjunction || conjunction {
 				return
 			}
 			call := p.Parent()
-			if call == nil || call.Kind() != "call" {
+			if !f.isCompareDigestCall(call, child, env) {
 				return
 			}
+			compared = true
+			boolExpr = true
+			rejectsMissing = false
 			child, p = call, call.Parent()
 			continue
 		case "comparison_operator":
@@ -750,7 +1091,7 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, env *
 			}
 			if auth {
 				op, left, right := p.ChildByFieldName("operators"), firstChild(p), nthChild(p, 1)
-				if disjunction || op == nil || left == nil || right == nil || nthChild(p, 2) != nil ||
+				if boolExpr || isSeq || disjunction || conjunction || op == nil || left == nil || right == nil || nthChild(p, 2) != nil ||
 					p.EndByte()-p.StartByte() > 1024 || f.text(left) == f.text(right) {
 					return
 				}
@@ -758,34 +1099,64 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, env *
 				if left.Id() == child.Id() {
 					other = right
 				}
+				if other.Kind() == "true" || other.Kind() == "false" {
+					return
+				}
 				switch op.Kind() {
 				case "not in":
-					rejectsMissing = left.Id() == child.Id()
-				case "!=", "is not", "==", "is":
-					absent := other.Kind() == "none" || other.Kind() == "false"
-					if value := f.literal(other); value != nil && *value == "" {
-						absent = true
+					if left.Id() != child.Id() {
+						return
 					}
+					rejectsMissing = true
+				case "!=", "is not", "==", "is":
+					absent := f.isAbsentAuthLiteral(other)
+					absentCompare = absent
 					rejectsMissing = absent != (op.Kind() == "!=" || op.Kind() == "is not")
 				default:
 					return
 				}
+				boolExpr = true
 			}
 			child, p = p, p.Parent()
 			continue
 		case "not_operator", "parenthesized_expression", "boolean_operator":
+			if auth && isSeq && p.Kind() != "parenthesized_expression" {
+				return
+			}
 			if p.Kind() == "not_operator" {
 				if auth && disjunction {
 					return
 				}
 				rejectsMissing = !rejectsMissing
+				if auth {
+					boolExpr = true
+					if conjunction {
+						conjunction = false
+						disjunction = true
+					}
+				}
 			}
 			if p.Kind() == "boolean_operator" && auth {
 				op := p.ChildByFieldName("operator")
-				if op == nil || op.Kind() != "or" || !rejectsMissing {
+				if op == nil {
 					return
 				}
-				disjunction = true
+				switch op.Kind() {
+				case "or":
+					if !rejectsMissing || conjunction {
+						return
+					}
+					disjunction = true
+					boolExpr = true
+				case "and":
+					if rejectsMissing || disjunction {
+						return
+					}
+					conjunction = true
+					boolExpr = true
+				default:
+					return
+				}
 			}
 			child, p = p, p.Parent()
 			continue
@@ -795,11 +1166,18 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, env *
 			case "origin", "host":
 				opts.DNS = opts.DNS || compared
 			case "authorization", "x-api-key", "api-key":
-				if p.Kind() == "if_statement" && rejectsMissing &&
+				if isSeq {
+					return
+				}
+				if p.Kind() == "if_statement" &&
 					p.ChildByFieldName("condition").Id() == child.Id() &&
 					p.Parent() != nil && p.Parent().Id() == body &&
-					f.rejectsAuthentication(p.ChildByFieldName("consequence")) && f.authBeforeDispatch(p, env) {
-					opts.Auth = true
+					f.authBeforeDispatch(p, env) {
+					if rejectsMissing && f.rejectsAuthentication(p.ChildByFieldName("consequence"), env) {
+						opts.Auth = true
+					} else if !rejectsMissing && !absentCompare && f.rejectsFallthrough(p, env) {
+						opts.Auth = true
+					}
 				}
 			}
 		}
@@ -807,42 +1185,336 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, env *
 	}
 }
 
-// An HTTP rejection must finish the branch before it can call downstream.
-func (f *sourceFile) rejectsAuthentication(block *sitter.Node) bool {
-	stmt := firstChild(block)
-	if stmt == nil {
+func (f *sourceFile) isStarletteResponseCall(call *sitter.Node, env *scope) bool {
+	fn := call.ChildByFieldName("function")
+	if fn == nil || fn.EndByte()-fn.StartByte() > 256 {
 		return false
 	}
-	if stmt.Kind() == "raise_statement" {
+	resolved := env.resolve(f.text(fn))
+	switch resolved {
+	case "starlette.responses.Response", "starlette.responses.JSONResponse",
+		"starlette.responses.PlainTextResponse", "starlette.responses.HTMLResponse",
+		"fastapi.responses.Response", "fastapi.responses.JSONResponse",
+		"fastapi.responses.PlainTextResponse", "fastapi.responses.HTMLResponse",
+		"fastapi.Response":
 		return true
 	}
-	if stmt.Kind() != "return_statement" {
+	last := f.text(fn)
+	if idx := strings.LastIndexByte(last, '.'); idx >= 0 {
+		last = last[idx+1:]
+	}
+	switch last {
+	case "Response", "JSONResponse", "PlainTextResponse", "HTMLResponse":
+		return resolved == ""
+	}
+	return false
+}
+
+func (f *sourceFile) isAuthRejectStatus(status *sitter.Node, env *scope) bool {
+	for depth := 0; status != nil && status.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		status = firstChild(status)
+	}
+	if status == nil {
 		return false
 	}
+	if status.Kind() == "integer" {
+		txt := f.text(status)
+		return txt == "401" || txt == "403"
+	}
+	if (status.Kind() == "attribute" || status.Kind() == "identifier") && status.EndByte()-status.StartByte() <= 256 {
+		switch env.resolve(f.text(status)) {
+		case "starlette.status.HTTP_401_UNAUTHORIZED", "starlette.status.HTTP_403_FORBIDDEN",
+			"fastapi.status.HTTP_401_UNAUTHORIZED", "fastapi.status.HTTP_403_FORBIDDEN",
+			"http.HTTPStatus.UNAUTHORIZED", "http.HTTPStatus.FORBIDDEN":
+			return true
+		}
+	}
+	return false
+}
+
+// rejectsFallthrough reports whether an early-allow `if valid_auth:` statement
+// immediately rejects authentication when the condition is false (via `else:`
+// or the immediately following statement in the same block).
+func (f *sourceFile) rejectsFallthrough(ifStmt *sitter.Node, env *scope) bool {
+	if alt := ifStmt.ChildByFieldName("alternative"); alt != nil {
+		if alt.Kind() == "else_clause" {
+			return f.rejectsAuthentication(alt.ChildByFieldName("body"), env)
+		}
+		return false
+	}
+	for next, steps := ifStmt.NextNamedSibling(), 0; next != nil && steps < 8; next, steps = next.NextNamedSibling(), steps+1 {
+		if next.Kind() == "comment" {
+			continue
+		}
+		if next.Kind() == "raise_statement" {
+			return true
+		}
+		if next.Kind() == "return_statement" {
+			return f.rejectsReturnStmt(next, env)
+		}
+		if next.Kind() == "expression_statement" && f.isBenignRejectPrelude(firstChild(next), env) {
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+func (f *sourceFile) rejectsReturnStmt(stmt *sitter.Node, env *scope) bool {
 	response := firstChild(stmt)
 	if response == nil || response.Kind() != "call" {
 		return false
 	}
 	args := response.ChildByFieldName("arguments")
 	status := f.keyword(args, "status_code")
-	return status != nil && status.Kind() == "integer" && (f.text(status) == "401" || f.text(status) == "403")
+	if status == nil && f.isStarletteResponseCall(response, env) {
+		firstArg, secondArg := nthChild(args, 0), nthChild(args, 1)
+		if firstArg != nil && secondArg != nil &&
+			firstArg.Kind() != "keyword_argument" && firstArg.Kind() != "list_splat" && firstArg.Kind() != "dictionary_splat" &&
+			secondArg.Kind() != "keyword_argument" && secondArg.Kind() != "list_splat" && secondArg.Kind() != "dictionary_splat" {
+			status = secondArg
+		}
+	}
+	return f.isAuthRejectStatus(status, env)
+}
+
+// An HTTP rejection must finish the branch before it can call downstream.
+func (f *sourceFile) rejectsAuthentication(block *sitter.Node, env *scope) bool {
+	if block == nil {
+		return false
+	}
+	steps := 0
+	for stmt := range children(block) {
+		steps++
+		if steps > 4 {
+			return false
+		}
+		switch stmt.Kind() {
+		case "raise_statement":
+			return true
+		case "return_statement":
+			return f.rejectsReturnStmt(stmt, env)
+		case "expression_statement":
+			inner := firstChild(stmt)
+			if inner == nil || !f.isBenignRejectPrelude(inner, env) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) isBenignRejectPrelude(n *sitter.Node, env *scope) bool {
+	if n == nil || n.EndByte()-n.StartByte() > 1024 {
+		return false
+	}
+	if n.Kind() == "assignment" {
+		left := n.ChildByFieldName("left")
+		return left != nil && left.Kind() == "identifier" && f.isBenignPreGuardExpr(n.ChildByFieldName("right"), env, 0)
+	}
+	// Allow logging calls such as logger.warning(...) before returning 401/403.
+	if n.Kind() == "call" {
+		fn := n.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" {
+			switch f.text(fn.ChildByFieldName("attribute")) {
+			case "debug", "info", "warning", "warn", "error":
+				return f.isBenignPreGuardExpr(fn.ChildByFieldName("object"), env, 0) &&
+					f.benignChildren(n.ChildByFieldName("arguments"), env, 1)
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) benignChildren(n *sitter.Node, env *scope, depth int) bool {
+	for child := range children(n) {
+		if child.Kind() == "keyword_argument" {
+			if !f.isBenignPreGuardExpr(child.ChildByFieldName("value"), env, depth+1) {
+				return false
+			}
+			continue
+		}
+		if !f.isBenignPreGuardExpr(child, env, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPurePreGuardMethod(method string) bool {
+	switch method {
+	case "removeprefix", "removesuffix", "strip", "lstrip", "rstrip",
+		"split", "rsplit", "partition", "rpartition",
+		"startswith", "endswith", "lower", "upper",
+		"encode", "decode", "replace", "get":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) isBenignPreGuardExpr(n *sitter.Node, env *scope, depth int) bool {
+	if n == nil || depth > 16 {
+		return false
+	}
+	switch n.Kind() {
+	case "identifier", "integer", "float", "true", "false", "none", "string_start", "string_content", "string_end", "escape_sequence", "format_specifier", "type_conversion":
+		return true
+	case "string", "concatenated_string", "interpolation", "parenthesized_expression",
+		"list", "tuple", "set", "dictionary", "pair", "slice", "subscript",
+		"unary_operator", "not_operator", "binary_operator", "boolean_operator",
+		"comparison_operator", "conditional_expression":
+		return f.benignChildren(n, env, depth)
+	case "attribute":
+		return f.isBenignPreGuardExpr(n.ChildByFieldName("object"), env, depth+1)
+	case "call":
+		if f.headerName(n, env) != "" || f.isEnvReadExpr(n, env) {
+			return f.benignChildren(n.ChildByFieldName("arguments"), env, depth+1)
+		}
+		fn := n.ChildByFieldName("function")
+		if fn == nil {
+			return false
+		}
+		if fn.Kind() == "attribute" && isPurePreGuardMethod(f.text(fn.ChildByFieldName("attribute"))) {
+			return f.isBenignPreGuardExpr(fn.ChildByFieldName("object"), env, depth+1) &&
+				f.benignChildren(n.ChildByFieldName("arguments"), env, depth+1)
+		}
+		if fn.Kind() == "identifier" {
+			switch f.text(fn) {
+			case "str", "len", "bool", "bytes":
+				if env.lookup(f.text(fn)).fn == nil && !env.lookup(f.text(fn)).parameter {
+					return f.benignChildren(n.ChildByFieldName("arguments"), env, depth+1)
+				}
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func isHealthProbePath(path string) bool {
+	switch path {
+	case "/health", "/healthz", "/ready", "/readyz", "/live", "/livez", "/ping":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) isHealthProbeExemption(ifStmt *sitter.Node, env *scope) bool {
+	if ifStmt == nil || ifStmt.Kind() != "if_statement" || ifStmt.ChildByFieldName("alternative") != nil {
+		return false
+	}
+	consequence := ifStmt.ChildByFieldName("consequence")
+	stmt := firstChild(consequence)
+	if stmt == nil || nthChild(consequence, 1) != nil || stmt.Kind() != "return_statement" {
+		return false
+	}
+	cond := ifStmt.ChildByFieldName("condition")
+	for depth := 0; cond != nil && cond.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		cond = firstChild(cond)
+	}
+	if cond == nil || cond.Kind() != "comparison_operator" {
+		return false
+	}
+	op, left, right := cond.ChildByFieldName("operators"), firstChild(cond), nthChild(cond, 1)
+	if op == nil || left == nil || right == nil || nthChild(cond, 2) != nil {
+		return false
+	}
+	switch op.Kind() {
+	case "==":
+		if f.isRequestPathExpr(left, env) {
+			lit := f.literal(right)
+			return lit != nil && isHealthProbePath(*lit)
+		}
+		if f.isRequestPathExpr(right, env) {
+			lit := f.literal(left)
+			return lit != nil && isHealthProbePath(*lit)
+		}
+		if f.isRequestMethodExpr(left, env) {
+			lit := f.literal(right)
+			return lit != nil && *lit == "OPTIONS"
+		}
+		if f.isRequestMethodExpr(right, env) {
+			lit := f.literal(left)
+			return lit != nil && *lit == "OPTIONS"
+		}
+	case "in":
+		if !f.isRequestPathExpr(left, env) {
+			return false
+		}
+		if right.Kind() != "tuple" && right.Kind() != "list" && right.Kind() != "set" {
+			return false
+		}
+		count := 0
+		for item := range children(right) {
+			count++
+			lit := f.literal(item)
+			if lit == nil || !isHealthProbePath(*lit) {
+				return false
+			}
+		}
+		return count > 0
+	}
+	return false
+}
+
+func (f *sourceFile) isBenignPreGuardAssign(assign *sitter.Node, env *scope) bool {
+	if assign == nil || assign.Kind() != "assignment" || assign.EndByte()-assign.StartByte() > 1024 {
+		return false
+	}
+	left, right := assign.ChildByFieldName("left"), assign.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return false
+	}
+	switch left.Kind() {
+	case "identifier":
+	case "pattern_list", "tuple_pattern":
+		for target := range children(left) {
+			if target.Kind() != "identifier" {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	return f.isBenignPreGuardExpr(right, env, 0)
 }
 
 func (f *sourceFile) authBeforeDispatch(guard *sitter.Node, env *scope) bool {
-	for prev, steps := guard.PrevNamedSibling(), 0; prev != nil; prev, steps = prev.PrevNamedSibling(), steps+1 {
-		if steps == 8 {
+	stmts := 0
+	for prev, total := guard.PrevNamedSibling(), 0; prev != nil; prev, total = prev.PrevNamedSibling(), total+1 {
+		if total >= 32 {
+			return false
+		}
+		if prev.Kind() == "comment" {
+			continue
+		}
+		stmts++
+		if stmts > 12 {
 			return false
 		}
 		switch prev.Kind() {
-		case "comment":
 		case "expression_statement":
-			assign := firstChild(prev)
-			if assign == nil || assign.Kind() != "assignment" || f.headerName(assign.ChildByFieldName("right"), env) == "" {
+			inner := firstChild(prev)
+			if inner == nil {
+				return false
+			}
+			if inner.Kind() == "string" || inner.Kind() == "concatenated_string" {
+				continue // Docstring.
+			}
+			if !f.isBenignPreGuardAssign(inner, env) {
 				return false
 			}
 		case "if_statement":
-			if prev.ChildByFieldName("alternative") != nil ||
-				!f.rejectsAuthentication(prev.ChildByFieldName("consequence")) {
+			if prev.ChildByFieldName("alternative") != nil {
+				return false
+			}
+			if !f.rejectsAuthentication(prev.ChildByFieldName("consequence"), env) &&
+				!f.isHealthProbeExemption(prev, env) {
 				return false
 			}
 		default:
@@ -1058,7 +1730,7 @@ func (f *sourceFile) simpleAppWrapper(fn *sitter.Node, env *scope) bool {
 			return false
 		}
 	}
-	if !knownAppWrapper(env.resolve(f.text(callee))) {
+	if !knownAppWrapper(env.resolve(f.text(callee))) && f.middlewareClassBody(callee, env) == 0 {
 		return false
 	}
 	args := call.ChildByFieldName("arguments")

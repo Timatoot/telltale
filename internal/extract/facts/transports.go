@@ -153,12 +153,21 @@ type transportMount struct {
 // TransportIndex is local to one parsed file. CST identities associate a
 // declaration with its listener and installed middleware, in either source order.
 type TransportIndex struct {
-	scopes     map[uintptr]*transportScope
-	scopeOrder []uintptr
-	sites      []transportSite
-	exports    map[string]transportExport
-	mounts     []transportMount
-	wrappers   []transportWrapper
+	scopes        map[uintptr]*transportScope
+	scopeOrder    []uintptr
+	nextSynthetic uintptr
+	sites         []transportSite
+	exports       map[string]transportExport
+	mounts        []transportMount
+	wrappers      []transportWrapper
+}
+
+// NewScope allocates a synthetic scope ID distinct from Tree-sitter node addresses.
+func (t *TransportIndex) NewScope() uintptr {
+	t.nextSynthetic++
+	id := (^uintptr(0)) - t.nextSynthetic
+	t.scope(id)
+	return id
 }
 
 func (t *TransportIndex) scope(id uintptr) *transportScope {

@@ -362,3 +362,575 @@ disabled = {
 		}
 	})
 }
+
+func TestPythonBaseHTTPMiddlewareConditionalAppAuth(t *testing.T) {
+	t.Run("if-else streamable_http and sse with add_middleware and direct wrapping", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			attach string
+		}{
+			{
+				name: "add_middleware",
+				attach: `
+    inner_app.add_middleware(BearerAuthMiddleware)
+    uvicorn.run(inner_app, host="127.0.0.1")`,
+			},
+			{
+				name: "direct_wrap_new_var",
+				attach: `
+    app = BearerAuthMiddleware(inner_app)
+    uvicorn.run(app, host="127.0.0.1")`,
+			},
+			{
+				name: "direct_wrap_self_reassign",
+				attach: `
+    inner_app = BearerAuthMiddleware(inner_app)
+    uvicorn.run(inner_app, host="127.0.0.1")`,
+			},
+			{
+				name: "direct_wrap_inline",
+				attach: `
+    uvicorn.run(BearerAuthMiddleware(inner_app), host="127.0.0.1")`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := extract(t, map[string]string{"server.py": `
+import secrets
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+mcp = FastMCP("thick")
+AUTH_TOKEN = "expected-token"
+
+def serve(transport: str):
+    if transport == "streamable-http":
+        inner_app = mcp.streamable_http_app()
+    else:
+        inner_app = mcp.sse_app()
+
+    class BearerAuthMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            """Require bearer auth on MCP endpoints."""
+            if request.url.path == "/health":
+                return await call_next(request)
+            auth = request.headers.get("authorization", "")
+            token = auth.removeprefix("Bearer ").strip()
+            if not auth.startswith("Bearer ") or not secrets.compare_digest(token, AUTH_TOKEN):
+                return JSONResponse({"error": "Unauthorized"}, 401)
+            return await call_next(request)
+` + tc.attach + "\n"})
+				if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+					t.Fatalf("unexpected result: %+v", r)
+				}
+				for _, tr := range r.Transports {
+					if !tr.AuthDetected || tr.BindHost == nil || *tr.BindHost != "127.0.0.1" {
+						t.Fatalf("expected auth+host on both branches, got %+v", tr)
+					}
+				}
+				for _, hit := range rules.EvaluateTransports(r.Transports, false) {
+					if hit.ID == "TRANSPORT-MISSING-AUTH" || hit.ID == "TRANSPORT-UNAUTH-EXPOSED" {
+						t.Fatalf("unexpected auth finding: %+v", hit)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("branch isolation and ternary conditional app", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+import secrets
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse
+
+mcp = FastMCP("branch")
+
+class BearerAuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if not secrets.compare_digest(token, "tok"):
+            return PlainTextResponse("Unauthorized", 401)
+        return await call_next(request)
+
+if mode == "http":
+    inner_app = mcp.streamable_http_app()
+    inner_app.add_middleware(CORSMiddleware, allow_origins=["*"])
+else:
+    inner_app = mcp.sse_app()
+
+inner_app.add_middleware(BearerAuthMiddleware)
+uvicorn.run(inner_app, host="127.0.0.1")
+
+ternary_app = mcp.streamable_http_app() if use_http else mcp.sse_app()
+ternary_app = BearerAuthMiddleware(ternary_app)
+uvicorn.run(ternary_app, host="127.0.0.1")
+`})
+		if len(r.Transports) != 4 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		if !r.Transports[0].WildcardCORS || r.Transports[1].WildcardCORS {
+			t.Fatalf("branch-specific CORS leaked across if/else: %+v", r.Transports[:2])
+		}
+		for i, tr := range r.Transports {
+			if !tr.AuthDetected || tr.BindHost == nil || *tr.BindHost != "127.0.0.1" {
+				t.Fatalf("transport[%d] missing auth or host: %+v", i, tr)
+			}
+		}
+	})
+
+	t.Run("imported BaseHTTPMiddleware isolates distinct callers", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"auth.py": `
+import hmac
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
+
+class BearerAuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        auth = request.headers.get("authorization", "")
+        if not hmac.compare_digest(auth, "Bearer secret"):
+            return Response("Forbidden", 403)
+        return await call_next(request)
+`,
+			"s1.py": `
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from auth import BearerAuthMiddleware
+
+mcp = FastMCP("one")
+app = BearerAuthMiddleware(mcp.streamable_http_app())
+uvicorn.run(app, host="127.0.0.1")
+`,
+			"s2.py": `
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from auth import BearerAuthMiddleware
+
+mcp = FastMCP("two")
+app = BearerAuthMiddleware(mcp.sse_app())
+uvicorn.run(app, host="0.0.0.0")
+`,
+		})
+		if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		hosts := make(map[string]bool)
+		for _, tr := range r.Transports {
+			if !tr.AuthDetected || tr.BindHost == nil {
+				t.Fatalf("expected auth and host: %+v", tr)
+			}
+			hosts[*tr.BindHost] = true
+		}
+		if !hosts["127.0.0.1"] || !hosts["0.0.0.0"] {
+			t.Fatalf("expected isolated hosts across callers, got %+v", r.Transports)
+		}
+	})
+
+	t.Run("dispatch auth guard patterns accepted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{
+				name: "split_and_compare_digest",
+				body: `
+        expected = os.getenv("MCP_TOKEN", "")
+        auth = request.headers.get("authorization", "")
+        parts = auth.split(" ", 1)
+        if len(parts) != 2 or not secrets.compare_digest(parts[1], expected):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "partition_tuple_unpack_and_health_set",
+				body: `
+        path = request.url.path
+        if path in ("/health", "/ready"):
+            return await call_next(request)
+        auth = request.headers.get("authorization", "")
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer" or not secrets.compare_digest(token, TOKEN):
+            logger.warning("denied")
+            return JSONResponse({"error": "Unauthorized"}, status.HTTP_401_UNAUTHORIZED)
+        return await call_next(request)`,
+			},
+			{
+				name: "demorgan_not_and",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if not (auth.startswith("Bearer ") and secrets.compare_digest(auth[7:], TOKEN)):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "early_allow_with_fallthrough_401",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if auth.startswith("Bearer ") and secrets.compare_digest(auth.removeprefix("Bearer "), TOKEN):
+            return await call_next(request)
+        return JSONResponse({"error": "Unauthorized"}, 401)`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := extract(t, map[string]string{"server.py": `
+import os
+import secrets
+import uvicorn
+from fastapi import status
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+TOKEN = "secret"
+mcp = FastMCP("guard")
+
+class AuthMW(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+` + tc.body + `
+
+app = AuthMW(mcp.streamable_http_app())
+uvicorn.run(app, host="127.0.0.1")
+`})
+				if len(r.Transports) != 1 || len(r.ParseErrors) != 0 || !r.Transports[0].AuthDetected {
+					t.Fatalf("%s: expected AuthDetected=true, got %+v", tc.name, r)
+				}
+			})
+		}
+	})
+
+	t.Run("fail-closed dispatch rejection cases remain unauthenticated", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{
+				name: "non_401_403_positional_status",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, TOKEN):
+            return JSONResponse({"ok": True}, 200)
+        return await call_next(request)`,
+			},
+			{
+				name: "optional_auth_bypass_before_guard",
+				body: `
+        if not self.token:
+            return await call_next(request)
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, self.token):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "non_health_path_bypass",
+				body: `
+        if request.url.path == "/sse":
+            return await call_next(request)
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, TOKEN):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "optional_and_guard",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if self.token and not secrets.compare_digest(auth, self.token):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "inverted_compare_digest",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if secrets.compare_digest(auth, TOKEN):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "tautological_compare_digest",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, auth):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "empty_compare_digest",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, ""):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "non_empty_or_fallback_header",
+				body: `
+        auth = request.headers.get("authorization") or "default"
+        if not secrets.compare_digest(auth, TOKEN):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "post_dispatch_auth_check",
+				body: `
+        response = await call_next(request)
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, TOKEN):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return response`,
+			},
+			{
+				name: "passthrough_middleware_without_auth",
+				body: `
+        return await call_next(request)`,
+			},
+			{
+				name: "rhs_not_in_fallthrough_bypass",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if "admin" not in auth:
+            return await call_next(request)
+        return JSONResponse({"error": "Unauthorized"}, 401)`,
+			},
+			{
+				name: "split_sequence_truthiness_bypass",
+				body: `
+        parts = request.headers.get("authorization", "").split(" ")
+        if not parts:
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "partition_sequence_truthiness_bypass",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if not auth.partition(" "):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "chained_not_eq_false_bypass",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if (not auth) == False:
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "string_ne_false_fallthrough_bypass",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if auth != False:
+            return await call_next(request)
+        return JSONResponse({"error": "Unauthorized"}, 401)`,
+			},
+			{
+				name: "is_not_none_fallthrough_bypass",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if auth is not None:
+            return await call_next(request)
+        return JSONResponse({"error": "Unauthorized"}, 401)`,
+			},
+			{
+				name: "tautological_derived_compare_digest",
+				body: `
+        auth = request.headers.get("authorization", "")
+        token = auth.strip()
+        if not secrets.compare_digest(token, (auth)):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "startswith_tuple_with_empty_prefix",
+				body: `
+        auth = request.headers.get("authorization", "")
+        if not auth.startswith(("Bearer ", "")):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "non_empty_headers_get_default",
+				body: `
+        auth = request.headers.get("authorization", TOKEN)
+        if not secrets.compare_digest(auth, TOKEN):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+			{
+				name: "pre_guard_env_default_calls_call_next",
+				body: `
+        expected = os.getenv("TOKEN", await call_next(request))
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, expected):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := extract(t, map[string]string{"server.py": `
+import os
+import secrets
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+TOKEN = "secret"
+mcp = FastMCP("weak")
+
+class WeakMW(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+` + tc.body + `
+
+app = WeakMW(mcp.streamable_http_app())
+uvicorn.run(app, host="127.0.0.1")
+`})
+				if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+					t.Fatalf("%s: unexpected result: %+v", tc.name, r)
+				}
+				if r.Transports[0].AuthDetected {
+					t.Fatalf("%s: expected AuthDetected=false, got %+v", tc.name, r.Transports[0])
+				}
+				if r.Transports[0].BindHost == nil || *r.Transports[0].BindHost != "127.0.0.1" {
+					t.Fatalf("%s: expected BindHost=127.0.0.1 preserved, got %+v", tc.name, r.Transports[0])
+				}
+			})
+		}
+	})
+
+	t.Run("elif nested if and if-without-else branch joins", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+import secrets
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+mcp = FastMCP("branches")
+
+class AuthMW(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, "Bearer tok"):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)
+
+if mode == "http":
+    if nested:
+        app1 = mcp.streamable_http_app()
+    else:
+        app1 = mcp.sse_app()
+elif mode == "sse":
+    app1 = mcp.sse_app()
+else:
+    app1 = mcp.streamable_http_app()
+
+app1.add_middleware(AuthMW)
+uvicorn.run(app1, host="127.0.0.1")
+
+app2 = mcp.sse_app()
+if upgrade:
+    app2 = mcp.streamable_http_app()
+app2 = AuthMW(app2)
+uvicorn.run(app2, host="127.0.0.1")
+`})
+		if len(r.Transports) != 6 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		for i, tr := range r.Transports {
+			if !tr.AuthDetected || tr.BindHost == nil || *tr.BindHost != "127.0.0.1" {
+				t.Fatalf("transport[%d] missing auth or host: %+v", i, tr)
+			}
+		}
+	})
+
+	t.Run("local function shadowing does not leak auth to outer module app", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+import secrets
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+mcp = FastMCP("shadow")
+
+class AuthMW(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, "Bearer tok"):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)
+
+app = mcp.streamable_http_app()
+
+def configure_other(mode: str):
+    if mode == "sse":
+        app = mcp.sse_app()
+    app.add_middleware(AuthMW)
+
+uvicorn.run(app, host="127.0.0.1")
+`})
+		if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		if r.Transports[0].AuthDetected {
+			t.Fatalf("module app wrongly inherited local function auth: %+v", r.Transports)
+		}
+		if !r.Transports[1].AuthDetected {
+			t.Fatalf("local function app should be authenticated: %+v", r.Transports)
+		}
+	})
+
+	t.Run("mixed local and imported branch isolates local-only middleware", func(t *testing.T) {
+		r := extract(t, map[string]string{
+			"other.py": `
+from mcp.server.fastmcp import FastMCP
+other_app = FastMCP("other").streamable_http_app()
+`,
+			"server.py": `
+import secrets
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+import other
+
+mcp = FastMCP("local")
+
+class AuthMW(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        auth = request.headers.get("authorization", "")
+        if not secrets.compare_digest(auth, "Bearer tok"):
+            return JSONResponse({"error": "Unauthorized"}, 401)
+        return await call_next(request)
+
+if cond:
+    app = mcp.streamable_http_app()
+    app.add_middleware(AuthMW)
+else:
+    app = other.other_app
+
+uvicorn.run(app, host="127.0.0.1")
+`,
+		})
+		if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		byPath := make(map[string]bool)
+		for _, tr := range r.Transports {
+			if tr.BindHost == nil || *tr.BindHost != "127.0.0.1" {
+				t.Fatalf("expected shared listener host on both branches: %+v", tr)
+			}
+			byPath[tr.Location.Path] = tr.AuthDetected
+		}
+		if !byPath["server.py"] || byPath["other.py"] {
+			t.Fatalf("expected server.py AuthDetected=true and other.py AuthDetected=false, got %+v", r.Transports)
+		}
+	})
+}
