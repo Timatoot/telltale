@@ -245,6 +245,12 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"--output-document=" + markerPath,
 			"-o" + markerPath,
 		}
+	case "chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer":
+		return []string{
+			"--log-file=" + markerPath,
+			"--user-data-dir=" + markerPath,
+			"--disk-cache-dir=" + markerPath,
+		}
 	case "find":
 		return []string{
 			"-delete",
