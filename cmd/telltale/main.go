@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -180,6 +181,20 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 	}
 	defer func() { err = errors.Join(err, result.Snapshot.Close()) }()
 	scan := result.Report
+	if cfg.Interfile {
+		for _, problem := range scan.Coverage.ParseErrors {
+			if problem.Engine != string(model.SourceOpengrep) {
+				continue
+			}
+			reason := strings.ToLower(problem.Reason)
+			switch {
+			case strings.Contains(reason, "timeout"):
+				return auditOutput{}, errors.New("opengrep interfile timeout")
+			case strings.Contains(reason, "outofmemory"):
+				return auditOutput{}, errors.New("opengrep interfile ran out of memory")
+			}
+		}
+	}
 	token := ""
 	if orchestrator != nil {
 		scan.Target.Mode = "verify"

@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +26,7 @@ import (
 type SinkAnalyzer struct {
 	RunDir    string
 	Interfile bool
+	Jobs      int // Intrafile worker limit. Zero uses up to four CPUs.
 }
 
 // FatalError signals an execution failure to the CLI.
@@ -49,7 +52,7 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 		return "", &FatalError{err}
 	}
 	defer finishStage(stage, &err)
-	data, err := command(ctx, stage, 4096, false, "--version")
+	data, err := SinkAnalyzer{}.command(ctx, stage, 4096, false, "--version")
 	if err != nil {
 		return "", err
 	}
@@ -58,7 +61,7 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 		return "", errors.New("expected Opengrep version >= 2.0.0 and < 3.0.0")
 	}
 	fixtures := []string{"selftest_fixture.py", "selftest_fixture.ts", "selftest_fixture.js"}
-	matches, err := fixtureScan(ctx, stage, "fixture", fixtures, false)
+	matches, err := SinkAnalyzer{Jobs: a.Jobs}.fixtureScan(ctx, stage, "fixture", fixtures)
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +86,7 @@ var interfileFixtures = []string{
 }
 
 func preflightInterfile(ctx context.Context, stage string) error {
-	matches, err := fixtureScan(ctx, stage, "interfile", interfileFixtures, true)
+	matches, err := SinkAnalyzer{Interfile: true}.fixtureScan(ctx, stage, "interfile", interfileFixtures)
 	if err != nil {
 		return err
 	}
@@ -98,7 +101,7 @@ func preflightInterfile(ctx context.Context, stage string) error {
 	return nil
 }
 
-func fixtureScan(ctx context.Context, stage, dir string, fixtures []string, interfile bool) ([]SinkMatch, error) {
+func (a SinkAnalyzer) fixtureScan(ctx context.Context, stage, dir string, fixtures []string) ([]SinkMatch, error) {
 	target := filepath.Join(stage, dir)
 	if err := os.Mkdir(target, 0o700); err != nil {
 		return nil, err
@@ -112,7 +115,7 @@ func fixtureScan(ctx context.Context, stage, dir string, fixtures []string, inte
 			return nil, err
 		}
 	}
-	out, err := scan(ctx, stage, target, false, interfile)
+	out, err := a.scan(ctx, stage, target, false)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +144,7 @@ func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_
 		return Result{}, &FatalError{err}
 	}
 	defer finishStage(stage, &err)
-	out, err := scan(ctx, stage, snapshot.Dir(), true, a.Interfile)
+	out, err := a.scan(ctx, stage, snapshot.Dir(), true)
 	if err != nil {
 		return Result{}, err
 	}
@@ -181,24 +184,38 @@ func (a SinkAnalyzer) stage() (string, error) {
 	return stage, nil
 }
 
-func scan(ctx context.Context, stage, target string, partial, interfile bool) (scanOutput, error) {
+func (a SinkAnalyzer) commandTimeout() time.Duration {
+	if a.Interfile {
+		return 2 * time.Minute
+	}
+	return 10 * time.Minute
+}
+
+func (a SinkAnalyzer) scan(ctx context.Context, stage, target string, partial bool) (scanOutput, error) {
+	jobs := min(4, runtime.NumCPU())
+	if a.Jobs > 0 {
+		jobs = min(jobs, a.Jobs)
+	}
+	if a.Interfile {
+		jobs = 1
+	}
 	args := []string{"scan", "--config", filepath.Join(stage, "rules"),
-		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "30",
+		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "15", "-j", strconv.Itoa(jobs),
 		"--project-root", target}
-	if interfile {
+	if a.Interfile {
 		// Keep the entry-point source even if the helper parameter also matches a source.
-		args = append(args, "--enable-interfile", "--interfile-dedup-by=source-sink")
+		args = append(args, "--enable-interfile", "--interfile-dedup-by=source-sink", "--max-memory", "2048", "--interfile-timeout", "30")
 	}
 	args = append(args, target)
-	data, err := command(ctx, stage, 64<<20, partial, args...)
+	data, err := a.command(ctx, stage, 64<<20, partial, args...)
 	if err != nil {
 		return scanOutput{}, err
 	}
 	return decodeScan(data)
 }
 
-func command(ctx context.Context, stage string, limit int, partial bool, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+func (a SinkAnalyzer) command(ctx context.Context, stage string, limit int, partial bool, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.commandTimeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "opengrep", args...)
 	cmd.Dir = stage
@@ -212,10 +229,16 @@ func command(ctx context.Context, stage string, limit int, partial bool, args ..
 	if stdout.overflow {
 		return nil, fmt.Errorf("stdout exceeds %d bytes", limit)
 	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%s timeout: %w", args[0], ctx.Err())
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.Sys() == syscall.WaitStatus(syscall.SIGKILL) {
+		return nil, fmt.Errorf("%s killed (possible out of memory): %w", args[0], err)
+	}
 	if err != nil && (!partial || !errors.As(err, &exit) || exit.ExitCode() != 3) {
 		return nil, fmt.Errorf("run %s: %w (%s)", args[0], err, report.Sanitize(stderr.String(), "", 4096))
 	}

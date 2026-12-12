@@ -1,13 +1,17 @@
 package opengrep
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
@@ -36,23 +40,28 @@ for f in fs_read contract_exec_net contract_fs_write cmd_taint fs_write_taint fs
 done
 [ ! -e "$3/typescript/v3_taint.js" ]
 [ "${PWD%/*}" = "$RUN_DIR" ]
-[ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 30" ]
-[ "${11}" = "--project-root" ]
-target=${12}
+[ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 15" ]
+[ "${11}" = "-j" ]
+[ "${13}" = "--project-root" ]
+target=${14}
 if [ "${EXPECT_INTERFILE:-0}" = 1 ] && [ "$target" != "$PWD/fixture" ]; then
-    [ "$#" = 15 ]
-    [ "${13}" = --enable-interfile ]
-    [ "${14}" = --interfile-dedup-by=source-sink ]
-    [ "${15}" = "$target" ]
+    [ "$#" = 21 ]
+    [ "${12}" = 1 ]
+    [ "${15}" = --enable-interfile ]
+    [ "${16}" = --interfile-dedup-by=source-sink ]
+    [ "${17} ${18} ${19} ${20}" = "--max-memory 2048 --interfile-timeout 30" ]
+    [ "${21}" = "$target" ]
 else
-    [ "$#" = 13 ]
-    [ "${13}" = "$target" ]
+    [ "$#" = 15 ]
+    [ "${12}" = "$EXPECT_JOBS" ]
+    [ "${15}" = "$target" ]
 fi
 ` + body
 	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	t.Setenv("EXPECT_JOBS", strconv.Itoa(min(4, runtime.NumCPU())))
 	t.Setenv("VERSION", "2.0.0")
 	t.Setenv("EXPECT_INTERFILE", "0")
 }
@@ -443,5 +452,36 @@ printf '{"results":[{"check_id":"rules.fs-read","path":"%s/read.py","start":{"li
 	result, err := a.Analyze(t.Context(), s)
 	if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != "fs-read" {
 		t.Fatalf("analyze = %+v, %v", result, err)
+	}
+}
+
+func TestResourceLimits(t *testing.T) {
+	a := analyzer(t)
+	a.Jobs = 1
+	fake(t, cleanScan)
+	t.Setenv("EXPECT_JOBS", "1")
+	if _, err := a.Preflight(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a.Interfile = true
+	if a.commandTimeout() != 2*time.Minute {
+		t.Fatal(a.commandTimeout())
+	}
+	s := snapshot(t, a)
+	fake(t, "exec /usr/bin/sleep 10")
+	t.Setenv("EXPECT_INTERFILE", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_, err := a.Analyze(ctx, s)
+	fatal(t, err)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timeout") {
+		t.Fatal(err)
+	}
+	fake(t, "kill -9 $$")
+	t.Setenv("EXPECT_INTERFILE", "1")
+	_, err = a.Analyze(t.Context(), s)
+	fatal(t, err)
+	if !strings.Contains(err.Error(), "possible out of memory") {
+		t.Fatal(err)
 	}
 }

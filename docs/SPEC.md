@@ -157,7 +157,7 @@ A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**
 | :--- | :--- | :--- |
 | `0` | **Pass** | Analysis completed, artifacts written, no gating findings, and (if `--strict`) coverage complete with no strict-failing dynamic outcomes; or `--version` / `--help` query printed to `stdout`. |
 | `1` | **Policy Violation** | One or more gating findings. |
-| `2` | **Fatal Execution Error** | Invalid CLI flags (rejected `--run-cmd`, `--lang`, `--target-env`), unreadable repo path, traversal limits exceeded (1,000,000 entries / 256 levels / 2m), missing/incompatible/crashed `opengrep` or unsupported `--interfile`, invalid embedded rules, failed Podman preflight, post-create isolation mismatch, post-start cgroup mismatch, `SIGINT`/`SIGTERM`, cleanup failure, artifact write failure, or unhandled internal error. Never exits `0`. |
+| `2` | **Fatal Execution Error** | Invalid CLI flags (rejected `--run-cmd`, `--lang`, `--target-env`), unreadable repo path, traversal limits exceeded (1,000,000 entries / 256 levels / 2m), missing/incompatible/crashed `opengrep`, unsupported `--interfile`, standalone interfile timeout or memory exhaustion (no fallback), invalid embedded rules, failed Podman preflight, post-create isolation mismatch, post-start cgroup mismatch, `SIGINT`/`SIGTERM`, cleanup failure, artifact write failure, or unhandled internal error. Never exits `0`. |
 | `3` | **Strict Coverage Failure** | Only with `--strict`: `coverage_complete` is `false`, or (verify mode) any finding ended with `dynamic_status` `inconclusive` or `skipped`. `not_applicable` never triggers exit `3`. |
 
 * **Precedence:** `2` > `1` > `3` > `0`.
