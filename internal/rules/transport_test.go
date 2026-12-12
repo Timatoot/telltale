@@ -23,6 +23,7 @@ func TestTransportFindings(t *testing.T) {
 		{"empty wildcard unauth", "sse", new(""), "", false, false, false, false, false, false, []string{unauthExposed}},
 		{"env default wildcard unauth", "sse", new("0.0.0.0"), "env_default", false, false, false, false, false, false, []string{unauthExposed}},
 		{"wildcard unauth + wildcard cors", "sse", new("::"), "", false, false, true, false, false, false, []string{unauthExposed, wildcardCORS}},
+		{"specific non-loopback IP unauth", "sse", new("192.0.2.1"), "", false, false, false, false, false, false, []string{missingAuth}},
 		{"loopback unauth + no dns", "streamable_http", new("127.0.0.1"), "", false, false, false, false, false, false, []string{missingAuth, dnsRebinding}},
 		{"loopback auth + dns", "streamable_http", new("localhost"), "", true, true, false, false, false, false, nil},
 		{"loopback unauth + dns", "streamable_http", new("localhost"), "", false, true, false, false, false, false, []string{missingAuth}},

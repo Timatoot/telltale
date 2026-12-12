@@ -2,9 +2,12 @@ package audit
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
@@ -88,6 +91,34 @@ func collectUnattributedLeads(matches []opengrep.SinkMatch, enriched map[facts.S
 	if len(leads) > maxUnattributedLeads {
 		leads = leads[:maxUnattributedLeads]
 	}
+	for i, lead := range leads {
+		leads[i].TaintedParameter = displayLeadParameter(lead.Span.Path, lead.TaintedParameter)
+	}
 	model.SortUnattributedLeads(leads)
 	return leads
+}
+
+var shorthandIdentifier = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]*$`)
+
+// Opengrep renders shorthand properties as key/value pairs. Only collapse
+// unambiguous pairs for display, leaving the original match key intact.
+func displayLeadParameter(path, raw string) string {
+	if len(raw) < 5 || len(raw) > 4096 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return raw
+	}
+	lang, _ := ingest.LanguageForPath(path)
+	if lang != model.LangJavaScript && lang != model.LangTypeScript {
+		return raw
+	}
+	parts := strings.Split(strings.Trim(raw[1:len(raw)-1], " "), " ")
+	if len(parts)%2 != 0 {
+		return raw
+	}
+	for i := 0; i < len(parts); i += 2 {
+		if parts[i] != parts[i+1] || !shorthandIdentifier.MatchString(parts[i]) {
+			return raw
+		}
+		parts[i/2] = parts[i]
+	}
+	return "{" + strings.Join(parts[:len(parts)/2], ", ") + "}"
 }

@@ -47,6 +47,7 @@ Every `sse` and `streamable_http` `TransportFact` is evaluated deterministically
 | Condition | Emitted Rule ID | Severity | CWE | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | Wildcard bind (`""`, `"0.0.0.0"`, `"::"`, omitted Node TCP host, or env-default wildcard) **and** `!AuthDetected` | `TRANSPORT-UNAUTH-EXPOSED` | `high` | CWE-306, CWE-284 | Anchor: `bind=<host>` (or `bind=env_default:<host>`). |
+| Explicit non-loopback IP bind (e.g. `192.0.2.1`) **and** `!AuthDetected` | `TRANSPORT-MISSING-AUTH` | `medium` | CWE-306 | A specific address does not establish wildcard exposure. |
 | Loopback bind (`"localhost"`, `"127.0.0.1"`, `"::1"`) **or** unresolved/router-only bind (`BindHostUnresolved == true`) **and** `!AuthDetected` | `TRANSPORT-MISSING-AUTH` | `medium` | CWE-306 | Catches unauthenticated local/reverse-proxied stateful HTTP/SSE MCP routes (CVE-2025-49596, CVE-2026-33032). Never duplicates `TRANSPORT-UNAUTH-EXPOSED` on the same transport. |
 | Loopback bind (`"localhost"`, `"127.0.0.1"`, `"::1"`) **and** `!DNSRebindingProtected` | `TRANSPORT-DNS-REBINDING` | `medium` | CWE-350, CWE-346 | Independent of auth; checks SDK `enableDnsRebindingProtection` / `allowedHosts` / `allowedOrigins`, `TrustedHostMiddleware`, or explicit `Host`/`Origin` validation. |
 

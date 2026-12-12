@@ -14,7 +14,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * `javascript`: `.js`, `.jsx`, `.mjs`, `.cjs`
   * Non-candidate files (`.d.*ts`, `.json`, `.md`, binaries) are ignored without appearing in `files_skipped`. Arbitrary JS filenames such as `*.min.js` are **not** excluded by name heuristic so targets cannot evade scanning.
 * **Always-excluded directories, test files & ignore files (never walked/copied, never in `files_skipped`):**
-  * Directories: `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`. Test directories `tests`, `test`, `__tests__` at any depth.
+  * At any depth, ingest skips directories and symlinks named `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`, `tests`, `test`, `__tests__`, `vendor`, `bench`, `benchmarks`, `eval`, `evals`, `docs`, `demos`, `public`, `.codex`, `.claude`, `.cursor`, `.github`, `.vscode`, or `.idea`. Source files under `examples/` remain eligible.
   * Regular test source files: `test_*.py`, `*_test.py`, and `*.test.<ext>` / `*.spec.<ext>` for supported JS/TS extensions (exact basename patterns so production files such as `latest.ts`, `contest.py`, or `attest.py` are preserved).
   * `scripts/` stays in the snapshot so entrypoints there remain auditable (see §2.4 for coverage-diagnostic filtering).
   * Target ignore files: `.gitignore`, `.semgrepignore`.
@@ -26,7 +26,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * When `--include-build` is true, `dist`, `build`, and `out` are walked eagerly.
   * Symlinks or non-regular entries named `dist`, `build`, or `out` are classified immediately and recorded in `files_skipped` (`symlink` / `non_regular`).
 * **Budgets & safety:**
-  * Ingest budgets: ≤ 10,000 candidate files, ≤ 1 MiB per file, ≤ 64 MiB total. Symlinks, FIFOs, sockets, and devices are never opened and are recorded in `files_skipped`.
+  * Ingest budgets: ≤ 10,000 candidate files, ≤ 1 MiB per file, ≤ 64 MiB total. Ingest never follows symlinks. After exclusions, it records links in `files_skipped` only for selected source extensions, `tsconfig.json`, and extensionless names that could represent directories. It records FIFOs, sockets, and devices as `non_regular` without opening them for I/O.
   * Traversal budget: ≤ 1,000,000 directory entries, ≤ 256 levels below repository root, and 2-minute wall-clock deadline. Exceeding any traversal limit discards the partial snapshot and exits `2`.
   * Snapshot directory is a fresh `0700` temp dir containing only copied candidate source files at repo-relative paths plus one empty `.semgrepignore` at its root (neutralizing Opengrep's built-in defaults).
   * Tree-sitter and Opengrep both read exclusively from this snapshot, eliminating file-set divergence and TOCTOU. Snapshot paths are mapped back to repo-relative POSIX paths in all output; snapshot is removed on exit.
