@@ -255,7 +255,9 @@ func TestZeroSurfaceIndicatorDeduplication(t *testing.T) {
 }
 
 func TestUnattributedLeadsPartialRepos(t *testing.T) {
-	taintRules := []string{"cmd-exec", "cmd-arg-exec", "cmd-eval", "sql-query", "fs-write-taint", "fs-delete-taint", "fs-read", "ssrf-redirect-bypass", "ssrf-url"}
+	wantRules := []string{"cmd-arg-exec", "cmd-eval", "cmd-exec", "fs-delete-taint", "fs-read", "fs-write-taint", "sql-query", "ssrf-redirect-bypass"}
+	// The generic SSRF match shares the redirect-bypass span and parameter.
+	taintRules := append(slices.Clone(wantRules), "ssrf-url")
 	structuralRules := []string{"exec", "fs-write", "fs-delete", "fs-overwrite", "network"}
 
 	pySource := "import subprocess\ndef run(arg):\n    subprocess.check_output(arg)\n"
@@ -391,19 +393,17 @@ func TestUnattributedLeadsPartialRepos(t *testing.T) {
 					r.Summary.CoverageComplete || r.Summary.AnalysisExitCode != wantExit {
 					t.Fatalf("strict=%v unexpected policy/findings: summary=%+v findings=%+v", strict, r.Summary, r.Findings)
 				}
-				if len(r.UnattributedLeads) != len(taintRules) {
-					t.Fatalf("got %d leads, want %d: %+v", len(r.UnattributedLeads), len(taintRules), r.UnattributedLeads)
+				if len(r.UnattributedLeads) != len(wantRules) {
+					t.Fatalf("got %d leads, want %d: %+v", len(r.UnattributedLeads), len(wantRules), r.UnattributedLeads)
 				}
-				sortedRules := slices.Clone(taintRules)
-				slices.Sort(sortedRules)
 				for i, lead := range r.UnattributedLeads {
 					wantCallee := tc.wantCallee
 					if wantCallee == "" {
-						wantCallee = sortedRules[i]
+						wantCallee = wantRules[i]
 					}
-					if lead.RuleID != sortedRules[i] || lead.Category != strings.ReplaceAll(sortedRules[i], "-", "_") ||
+					if lead.RuleID != wantRules[i] || lead.Category != strings.ReplaceAll(wantRules[i], "-", "_") ||
 						lead.Span.Path != tc.targetPath || lead.NormalizedCallee != wantCallee || lead.TaintedParameter != "arg" {
-						t.Fatalf("lead[%d] = %+v, want rule=%s callee=%s", i, lead, sortedRules[i], wantCallee)
+						t.Fatalf("lead[%d] = %+v, want rule=%s callee=%s", i, lead, wantRules[i], wantCallee)
 					}
 				}
 			}

@@ -44,11 +44,27 @@ func leadRulePriority(ruleID string) int {
 }
 
 func collectUnattributedLeads(matches []opengrep.SinkMatch, enriched map[facts.SinkKey]string) []model.UnattributedLead {
+	type ssrfKey struct {
+		span             model.Location
+		taintedParameter string
+	}
+	redirectBypassKeys := make(map[ssrfKey]struct{})
+	for _, m := range matches {
+		if m.RuleID == "ssrf-redirect-bypass" && m.TaintedParameter != "" && !isScriptsPath(m.Span.Path) {
+			redirectBypassKeys[ssrfKey{m.Span, m.TaintedParameter}] = struct{}{}
+		}
+	}
+
 	seen := make(map[leadKey]struct{})
 	var leads []model.UnattributedLead
 	for _, m := range matches {
 		if !m.IsTaintRule() || m.RuleID == "fs-weak-guard" || m.IsOAuthRule() || isScriptsPath(m.Span.Path) {
 			continue
+		}
+		if m.RuleID == "ssrf-url" {
+			if _, exists := redirectBypassKeys[ssrfKey{m.Span, m.TaintedParameter}]; exists {
+				continue
+			}
 		}
 		key := leadKey{
 			ruleID:           m.RuleID,
