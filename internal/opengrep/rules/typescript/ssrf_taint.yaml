@@ -1808,13 +1808,21 @@ rules:
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
 
+        # A fixed relative prefix cannot replace a proven non-tainted baseURL authority.
+        # 1. Direct literal, constant-propagated literal, or process.env baseURL.
         - all:
             - any:
                 - inside: |
                     import $FACTORY from "$MOD";
                     ...
                 - inside: |
+                    import * as $FACTORY from "$MOD";
+                    ...
+                - inside: |
                     import { ofetch as $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    import { $fetch as $FACTORY } from "$MOD";
                     ...
                 - inside: |
                     import { $FACTORY } from "$MOD";
@@ -1822,36 +1830,2282 @@ rules:
                 - inside: |
                     const $FACTORY = require("$MOD");
                     ...
-            - inside: |
-                const $CLIENT = $FACTORY.create({ ..., baseURL: $BASE, ... });
-                ...
-            - not:
-                inside: |
-                  const $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
-                  ...
-            - not:
-                inside: |
-                  $CLIENT.defaults.baseURL = ...;
-                  ...
+                - inside: |
+                    const { $FACTORY } = require("$MOD");
+                    ...
+                - inside: |
+                    const { ofetch: $FACTORY } = require("$MOD");
+                    ...
             - any:
-                - pattern: $CLIENT($INPUT)
-                - pattern: $CLIENT.$METHOD($INPUT)
+                - all:
+                    - inside: |
+                        const $CLIENT = $FACTORY.create({ ..., baseURL: $BASE, ... });
+                        ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                          ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                          ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                          ...
+                    - not:
+                        inside: |
+                          $CLIENT.defaults.baseURL = ...;
+                          ...
+                    - not:
+                        inside: |
+                          $CLIENT.defaults = ...;
+                          ...
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults.baseURL = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults.baseURL = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            const $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            let $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            var $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., $CLIENT, ...) {
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., { ..., $CLIENT, ... }, ...) {
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., { ..., $DK: $CLIENT, ... }, ...) {
+                            ...
+                          }
+                    - any:
+                      - all:
+                          - pattern: $CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: '$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: '$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: $CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: '$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: $CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                - all:
+                    - inside: |
+                        class $CLS {
+                          ...
+                          $CLIENT = $FACTORY.create({ ..., baseURL: $BASE, ... });
+                          ...
+                        }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults.baseURL = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - any:
+                      - all:
+                          - pattern: this.$CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                - all:
+                    - inside: |
+                        class $CLS {
+                          ...
+                          constructor(...) {
+                            ...
+                            this.$CLIENT = $FACTORY.create({ ..., baseURL: $BASE, ... });
+                            ...
+                          }
+                          ...
+                        }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults.baseURL = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                      where:
+                        - metavariable: $M2
+                          regex: ^(?!constructor$)
+                    - any:
+                      - all:
+                          - pattern: this.$CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
           where:
             - metavariable: $MOD
               regex: ^(?:axios|ofetch)$
             - metavariable: $BASE
-              pattern: '"..."'
-            - comparison: re.match("^https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/|$)", str($BASE))
-            - metavariable: $INPUT
               any:
                 - all:
-                    - pattern: '`...`'
+                    - pattern: '"..."'
                   where:
-                    - metavariable: $INPUT
-                      regex: ^`/[A-Za-z0-9_-]+/
+                    - metavariable: $BASE
+                      regex: ^(?:["']?https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:/[^"']*)?["']?|[A-Za-z_$][A-Za-z0-9_$]*)$
+                    - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($BASE))
                 - all:
-                    - pattern: $PREFIX + $TAIL
+                    - any:
+                        - pattern: process.env.$ENV
+                        - pattern: process.env.$ENV.trim()
+                        - pattern: process.env["..."]
+                        - pattern: process.env["..."].trim()
                   where:
-                    - comparison: re.match("^/[A-Za-z0-9_-]+/", str($PREFIX))
+                    - metavariable: $BASE
+                      regex: ^process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])(?:\.trim\(\))?$
+                - all:
+                    - any:
+                        - pattern: process.env.$ENV || $DEF
+                        - pattern: (process.env.$ENV || $DEF).trim()
+                        - pattern: process.env.$ENV ?? $DEF
+                        - pattern: (process.env.$ENV ?? $DEF).trim()
+                        - pattern: process.env["..."] || $DEF
+                        - pattern: (process.env["..."] || $DEF).trim()
+                        - pattern: process.env["..."] ?? $DEF
+                        - pattern: (process.env["..."] ?? $DEF).trim()
+                  where:
+                    - metavariable: $DEF
+                      pattern: '"..."'
+                    - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($DEF))
+                    - metavariable: $BASE
+                      regex: ^\(?process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])\s*(?:\|\||\?\?)\s*(?:["'][^"']+["']|[A-Za-z_$][A-Za-z0-9_$]*)\)?(?:\.trim\(\))?$
+            - focus: $INPUT
+          exact: true
+
+        # 2. Unmutated const variable bound to process.env as baseURL.
+        - all:
+            - any:
+                - inside: |
+                    import $FACTORY from "$MOD";
+                    ...
+                - inside: |
+                    import * as $FACTORY from "$MOD";
+                    ...
+                - inside: |
+                    import { ofetch as $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    import { $fetch as $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    import { $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    const $FACTORY = require("$MOD");
+                    ...
+                - inside: |
+                    const { $FACTORY } = require("$MOD");
+                    ...
+                - inside: |
+                    const { ofetch: $FACTORY } = require("$MOD");
+                    ...
+            - inside: |
+                const $BASE_VAR = $ENV_VAL;
+                ...
+            - not:
+                inside: |
+                  const $BASE_VAR = ...;
+                  ...
+                  {
+                    ...
+                    const $BASE_VAR = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  const $BASE_VAR = ...;
+                  ...
+                  {
+                    ...
+                    let $BASE_VAR = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  const $BASE_VAR = ...;
+                  ...
+                  {
+                    ...
+                    var $BASE_VAR = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $SHADOW(..., $BASE_VAR, ...) {
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $SHADOW(..., { ..., $BASE_VAR, ... }, ...) {
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $SHADOW(..., { ..., $DK: $BASE_VAR, ... }, ...) {
+                    ...
+                  }
+            - any:
+                - all:
+                    - inside: |
+                        const $CLIENT = $FACTORY.create({ ..., baseURL: $BASE_VAR, ... });
+                        ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                          ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                          ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                          ...
+                    - not:
+                        inside: |
+                          $CLIENT.defaults.baseURL = ...;
+                          ...
+                    - not:
+                        inside: |
+                          $CLIENT.defaults = ...;
+                          ...
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults.baseURL = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults.baseURL = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            const $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            let $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            var $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., $CLIENT, ...) {
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., { ..., $CLIENT, ... }, ...) {
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., { ..., $DK: $CLIENT, ... }, ...) {
+                            ...
+                          }
+                    - any:
+                      - all:
+                          - pattern: $CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: '$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: '$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: $CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: '$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: $CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                - all:
+                    - inside: |
+                        class $CLS {
+                          ...
+                          $CLIENT = $FACTORY.create({ ..., baseURL: $BASE_VAR, ... });
+                          ...
+                        }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults.baseURL = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - any:
+                      - all:
+                          - pattern: this.$CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                - all:
+                    - inside: |
+                        class $CLS {
+                          ...
+                          constructor(...) {
+                            ...
+                            this.$CLIENT = $FACTORY.create({ ..., baseURL: $BASE_VAR, ... });
+                            ...
+                          }
+                          ...
+                        }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults.baseURL = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                      where:
+                        - metavariable: $M2
+                          regex: ^(?!constructor$)
+                    - any:
+                      - all:
+                          - pattern: this.$CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+          where:
+            - metavariable: $MOD
+              regex: ^(?:axios|ofetch)$
+            - metavariable: $ENV_VAL
+              any:
+                - all:
+                    - any:
+                        - pattern: process.env.$ENV
+                        - pattern: process.env.$ENV.trim()
+                        - pattern: process.env["..."]
+                        - pattern: process.env["..."].trim()
+                  where:
+                    - metavariable: $ENV_VAL
+                      regex: ^process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])(?:\.trim\(\))?$
+                - all:
+                    - any:
+                        - pattern: process.env.$ENV || $DEF
+                        - pattern: (process.env.$ENV || $DEF).trim()
+                        - pattern: process.env.$ENV ?? $DEF
+                        - pattern: (process.env.$ENV ?? $DEF).trim()
+                        - pattern: process.env["..."] || $DEF
+                        - pattern: (process.env["..."] || $DEF).trim()
+                        - pattern: process.env["..."] ?? $DEF
+                        - pattern: (process.env["..."] ?? $DEF).trim()
+                  where:
+                    - metavariable: $DEF
+                      pattern: '"..."'
+                    - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($DEF))
+                    - metavariable: $ENV_VAL
+                      regex: ^\(?process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])\s*(?:\|\||\?\?)\s*(?:["'][^"']+["']|[A-Za-z_$][A-Za-z0-9_$]*)\)?(?:\.trim\(\))?$
+            - focus: $INPUT
+          exact: true
+
+        # 3. Zero-arg top-level helper returning a literal or process.env baseURL.
+        - all:
+            - any:
+                - inside: |
+                    import $FACTORY from "$MOD";
+                    ...
+                - inside: |
+                    import * as $FACTORY from "$MOD";
+                    ...
+                - inside: |
+                    import { ofetch as $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    import { $fetch as $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    import { $FACTORY } from "$MOD";
+                    ...
+                - inside: |
+                    const $FACTORY = require("$MOD");
+                    ...
+                - inside: |
+                    const { $FACTORY } = require("$MOD");
+                    ...
+                - inside: |
+                    const { ofetch: $FACTORY } = require("$MOD");
+                    ...
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            function $HELPER() {
+                              return $RET;
+                            }
+                            ...
+                        - inside: |
+                            ...
+                            function $HELPER() {
+                              return $RET;
+                            }
+                    - not:
+                        inside: |
+                          $HELPER = ...;
+                          ...
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $HELPER = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $HELPER = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $HELPER(...) {
+                            ...
+                          }
+                          ...
+                          function $HELPER(...) {
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $HELPER(...) {
+                            ...
+                          }
+                          ...
+                          function $HELPER(...) {
+                            ...
+                          }
+                - inside: |
+                    const $HELPER = () => $RET;
+                    ...
+                - inside: |
+                    ...
+                    const $HELPER = () => $RET;
+                - inside: |
+                    const $HELPER = () => {
+                      return $RET;
+                    };
+                    ...
+                - inside: |
+                    ...
+                    const $HELPER = () => {
+                      return $RET;
+                    };
+            - not:
+                inside: |
+                  function $OUTER(...) {
+                    ...
+                    const $HELPER = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $OUTER(...) {
+                    ...
+                    let $HELPER = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $OUTER(...) {
+                    ...
+                    var $HELPER = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $OUTER(...) {
+                    ...
+                    function $HELPER(...) {
+                      ...
+                    }
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $OUTER(..., $HELPER, ...) {
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $OUTER(..., { ..., $HELPER, ... }, ...) {
+                    ...
+                  }
+            - not:
+                inside: |
+                  function $OUTER(..., { ..., $DK: $HELPER, ... }, ...) {
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    const $HELPER = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    let $HELPER = ...;
+                    ...
+                  }
+            - not:
+                inside: |
+                  {
+                    ...
+                    var $HELPER = ...;
+                    ...
+                  }
+            - any:
+                - all:
+                    - inside: |
+                        const $CLIENT = $FACTORY.create({ ..., baseURL: $HELPER(), ... });
+                        ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                          ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                          ...
+                    - not:
+                        inside: |
+                          const $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                          ...
+                    - not:
+                        inside: |
+                          $CLIENT.defaults.baseURL = ...;
+                          ...
+                    - not:
+                        inside: |
+                          $CLIENT.defaults = ...;
+                          ...
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults.baseURL = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults.baseURL = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults = ...;
+                            ...
+                          }
+                          ...
+                    - not:
+                        inside: |
+                          ...
+                          function $MUT(...) {
+                            ...
+                            $CLIENT.defaults = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            const $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            let $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          const $CLIENT = ...;
+                          ...
+                          {
+                            ...
+                            var $CLIENT = ...;
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., $CLIENT, ...) {
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., { ..., $CLIENT, ... }, ...) {
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          function $SHADOW(..., { ..., $DK: $CLIENT, ... }, ...) {
+                            ...
+                          }
+                    - any:
+                      - all:
+                          - pattern: $CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: '$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: '$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: $CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: '$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: $CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: $CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: '$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: '$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                - all:
+                    - inside: |
+                        class $CLS {
+                          ...
+                          $CLIENT = $FACTORY.create({ ..., baseURL: $HELPER(), ... });
+                          ...
+                        }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults.baseURL = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - any:
+                      - all:
+                          - pattern: this.$CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                - all:
+                    - inside: |
+                        class $CLS {
+                          ...
+                          constructor(...) {
+                            ...
+                            this.$CLIENT = $FACTORY.create({ ..., baseURL: $HELPER(), ... });
+                            ...
+                          }
+                          ...
+                        }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            constructor(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults.baseURL = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT.defaults = ...;
+                              ...
+                            }
+                            ...
+                          }
+                    - not:
+                        inside: |
+                          class $CLS {
+                            ...
+                            $M2(...) {
+                              ...
+                              this.$CLIENT = ...;
+                              ...
+                            }
+                            ...
+                          }
+                      where:
+                        - metavariable: $M2
+                          regex: ^(?!constructor$)
+                    - any:
+                      - all:
+                          - pattern: this.$CLIENT($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:get|delete|head|options|raw|native)$
+                      - all:
+                          - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                            as: $CALL
+                          - any:
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($INPUT, $BODY)
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY)'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY)
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+                      - all:
+                          - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                            as: $CALL
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., baseURL: $OVR, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., [$K]: $V, ... })'
+                          - not:
+                              pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ..., ...$OPT_SPREAD, ... })'
+                          - any:
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($INPUT, $BODY, { ... })'
+                                    as: $CALL
+                                  - pattern: 'this.$CLIENT.$METHOD(`...`, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - metavariable: $INPUT
+                                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - all:
+                                  - pattern: 'this.$CLIENT.$METHOD($PREFIX + $TAIL, $BODY, { ... })'
+                                    as: $CALL
+                                where:
+                                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                        where:
+                          - metavariable: $METHOD
+                            regex: ^(?:post|put|patch)$
+          where:
+            - metavariable: $MOD
+              regex: ^(?:axios|ofetch)$
+            - metavariable: $RET
+              any:
+                - all:
+                    - pattern: '"..."'
+                  where:
+                    - metavariable: $RET
+                      regex: ^(?:["']?https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:/[^"']*)?["']?|[A-Za-z_$][A-Za-z0-9_$]*)$
+                    - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($RET))
+                - all:
+                    - any:
+                        - pattern: process.env.$ENV
+                        - pattern: process.env.$ENV.trim()
+                        - pattern: process.env["..."]
+                        - pattern: process.env["..."].trim()
+                  where:
+                    - metavariable: $RET
+                      regex: ^process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])(?:\.trim\(\))?$
+                - all:
+                    - any:
+                        - pattern: process.env.$ENV || $DEF
+                        - pattern: (process.env.$ENV || $DEF).trim()
+                        - pattern: process.env.$ENV ?? $DEF
+                        - pattern: (process.env.$ENV ?? $DEF).trim()
+                        - pattern: process.env["..."] || $DEF
+                        - pattern: (process.env["..."] || $DEF).trim()
+                        - pattern: process.env["..."] ?? $DEF
+                        - pattern: (process.env["..."] ?? $DEF).trim()
+                  where:
+                    - metavariable: $DEF
+                      pattern: '"..."'
+                    - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($DEF))
+                    - metavariable: $RET
+                      regex: ^\(?process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])\s*(?:\|\||\?\?)\s*(?:["'][^"']+["']|[A-Za-z_$][A-Za-z0-9_$]*)\)?(?:\.trim\(\))?$
             - focus: $INPUT
           exact: true

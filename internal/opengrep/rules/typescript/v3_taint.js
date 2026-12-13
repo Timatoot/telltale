@@ -43,3 +43,27 @@ class Notes {
         disk.writeFileSync(name, "");
     }
 }
+
+const axios = require("axios");
+function apiBase() {
+    return process.env.API_URL || "https://fixture.invalid";
+}
+exports.fetchRelative = function (item, host) {
+    const client = axios.create({ baseURL: apiBase() });
+    // ok: ssrf-url
+    client.get(`/v1/items/${item}`);
+    // ruleid: ssrf-url
+    client.get(`//${host}/v1`);
+};
+
+function dupBase() {
+    return "https://fixture.invalid";
+}
+function dupBase() {
+    return getUntrustedUrl();
+}
+exports.fetchDupBase = function (item) {
+    const client = axios.create({ baseURL: dupBase() });
+    // ruleid: ssrf-url
+    client.get(`/v1/items/${item}`);
+};

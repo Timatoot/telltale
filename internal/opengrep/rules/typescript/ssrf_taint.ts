@@ -450,3 +450,231 @@ function overriddenRelativeBase(item: string, host: string, options: any) {
     // ruleid: ssrf-url
     spreadClient.get(`/v1/items/${item}`);
 }
+
+function getApiBase(): string {
+    return process.env.API_URL || "https://fixture.invalid";
+}
+
+const getApiBaseArrow = () => process.env.API_URL ?? "https://fixture.invalid";
+const ENV_API_BASE = process.env.API_URL || "https://fixture.invalid";
+
+function helperRelativeBase(item: string, host: string) {
+    const client = axios.create({ baseURL: getApiBase() });
+    // ok: ssrf-url
+    client.get(`/v1/items/${item}`);
+    // ok: ssrf-url
+    client.get(`/v1.0/items/${item}`, { headers: { Accept: "application/json" } });
+    // ok: ssrf-url
+    client.post(`/v1/items/${item}`, { item });
+    // ruleid: ssrf-url
+    client.get(`/${item}`);
+    // ruleid: ssrf-url
+    client.get(`//${host}/v1`);
+    const arrowClient = ofetch.create({ baseURL: getApiBaseArrow() });
+    // ok: ssrf-url
+    arrowClient(`/v1/items/${item}`);
+    const envClient = axios.create({ baseURL: ENV_API_BASE });
+    // ok: ssrf-url
+    envClient.get(`/v1/items/${item}`);
+    const afterClient = axios.create({ baseURL: getApiBaseAfter() });
+    // ok: ssrf-url
+    afterClient.get(`/v1/items/${item}`);
+}
+
+function getApiBaseAfter(): string {
+    return "https://fixture.invalid";
+}
+
+class FixedAxiosService {
+    private client = axios.create({ baseURL: getApiBase() });
+
+    fetch(item: string, host: string) {
+        // ok: ssrf-url
+        this.client.get(`/v1/items/${item}`);
+        // ruleid: ssrf-url
+        this.client.get(`//${host}/v1`);
+    }
+}
+
+function unsafeHelperBases(item: string, host: string, options: any) {
+    const getApiBase = () => host;
+    const shadowed = axios.create({ baseURL: getApiBase() });
+    // ruleid: ssrf-url
+    shadowed.get(`/v1/items/${item}`);
+    const envFallback = axios.create({ baseURL: process.env.API_URL || host });
+    // ruleid: ssrf-url
+    envFallback.get(`/v1/items/${item}`);
+    const hostOrLit = axios.create({ baseURL: host || "https://fixture.invalid" });
+    // ruleid: ssrf-url
+    hostOrLit.get(`/v1/items/${item}`);
+    const envPlusHost = axios.create({ baseURL: (process.env.API_URL || "https://fixture.invalid") + host });
+    // ruleid: ssrf-url
+    envPlusHost.get(`/v1/items/${item}`);
+    const fixed = axios.create({ baseURL: "https://fixture.invalid" });
+    // ruleid: ssrf-url
+    fixed.get(`/v1/items/${item}`, options);
+    // ruleid: ssrf-url
+    fixed.get(`/v1/items/${item}`, { headers: {}, ...options });
+    // ruleid: ssrf-url
+    fixed.post(`/v1/items/${item}`, { item }, { baseURL: host });
+    // ruleid: ssrf-url
+    fixed.get(host + ("/v1/items/" + item));
+    // ruleid: ssrf-url
+    fixed.get(host + `/v1/items/${item}`);
+}
+
+function moduleClientRelativeBase(item: string) {
+    // ok: ssrf-url
+    apiClient.get(`/v1/items/${item}`);
+}
+
+function shadowedModuleClient(item: string, host: string) {
+    const apiClient = axios.create({ baseURL: host });
+    // ruleid: ssrf-url
+    apiClient.get(`/v1/items/${item}`);
+}
+
+const arrowShadowHelper = (item: string, host: string) => {
+    const getApiBase = () => host;
+    const c = axios.create({ baseURL: getApiBase() });
+    // ruleid: ssrf-url
+    c.get(`/v1/items/${item}`);
+};
+
+const arrowShadowClient = (item: string, host: string) => {
+    const apiClient = axios.create({ baseURL: host });
+    // ruleid: ssrf-url
+    apiClient.get(`/v1/items/${item}`);
+};
+
+const arrowParamShadow = (getApiBase: () => string, item: string) => {
+    const c = axios.create({ baseURL: getApiBase() });
+    // ruleid: ssrf-url
+    c.get(`/v1/items/${item}`);
+};
+
+const arrowParamEnv = (ENV_API_BASE: string, item: string) => {
+    const c = axios.create({ baseURL: ENV_API_BASE });
+    // ruleid: ssrf-url
+    c.get(`/v1/items/${item}`);
+};
+
+const arrowShadowEnv = (host: string, item: string) => {
+    const ENV_API_BASE = host;
+    const c = axios.create({ baseURL: ENV_API_BASE });
+    // ruleid: ssrf-url
+    c.get(`/v1/items/${item}`);
+};
+
+class ReboundAxiosService {
+    private client = axios.create({ baseURL: "https://fixture.invalid" });
+
+    override(host: string) {
+        this.client.defaults.baseURL = host;
+    }
+
+    fetch(item: string) {
+        // ruleid: ssrf-url
+        this.client.get(`/v1/items/${item}`);
+    }
+}
+
+const LIT_API_BASE = "https://fixture.invalid";
+
+function constLiteralBase(item: string) {
+    const c = axios.create({ baseURL: LIT_API_BASE });
+    // ok: ssrf-url
+    c.get(`/v1/items/${item}`);
+}
+
+class FieldOverwrittenInCtor {
+    private client = axios.create({ baseURL: "https://fixture.invalid" });
+
+    constructor(host: string) {
+        this.client = axios.create({ baseURL: host });
+    }
+
+    fetch(item: string) {
+        // ruleid: ssrf-url
+        this.client.get(`/v1/items/${item}`);
+    }
+}
+
+class ConditionalCtorClient {
+    private client: any;
+
+    constructor(host?: string) {
+        this.client = axios.create({ baseURL: "https://fixture.invalid" });
+        if (host) {
+            this.client = axios.create({ baseURL: host });
+        }
+    }
+
+    fetch(item: string) {
+        // ruleid: ssrf-url
+        this.client.get(`/v1/items/${item}`);
+    }
+}
+
+const envClientMod = axios.create({ baseURL: ENV_API_BASE });
+
+function letAndBlockShadow(host: string, item: string, custom: boolean) {
+    let ENV_API_BASE = host;
+    const c = axios.create({ baseURL: ENV_API_BASE });
+    // ruleid: ssrf-url
+    c.get(`/v1/items/${item}`);
+    let envClientMod = axios.create({ baseURL: host });
+    // ruleid: ssrf-url
+    envClientMod.get(`/v1/items/${item}`);
+    const client = axios.create({ baseURL: "https://fixture.invalid" });
+    if (custom) {
+        const client = axios.create({ baseURL: host });
+        // ruleid: ssrf-url
+        client.get(`/v1/items/${item}`);
+    }
+}
+
+function destructuredParamShadow({ getApiBase, ENV_API_BASE }: any, item: string) {
+    const c1 = axios.create({ baseURL: getApiBase() });
+    // ruleid: ssrf-url
+    c1.get(`/v1/items/${item}`);
+    const c2 = axios.create({ baseURL: ENV_API_BASE });
+    // ruleid: ssrf-url
+    c2.get(`/v1/items/${item}`);
+}
+
+const sharedMutableClient = axios.create({ baseURL: "https://fixture.invalid" });
+function mutateSharedClient(host: string) {
+    sharedMutableClient.defaults.baseURL = host;
+}
+function useSharedMutableClient(item: string) {
+    // ruleid: ssrf-url
+    sharedMutableClient.get(`/v1/items/${item}`);
+}
+
+function computedAndCompoundBypasses(item: string, host: string, key: string) {
+    const client = axios.create({ baseURL: "https://fixture.invalid" });
+    // ruleid: ssrf-url
+    client.get(`/v1/items/${item}`, { [key]: host });
+    // ruleid: ssrf-url
+    client.get(`/v1/items/${item}`, { "baseURL": host });
+    // ruleid: ssrf-url
+    client.get(`/v1/items/${item}`.replace("/v1/items/", host));
+    // ruleid: ssrf-url
+    client.get(`/v1/items/${item}` && host);
+    // ruleid: ssrf-url
+    client.get(`/\\${host}/v1`);
+    // ruleid: ssrf-url
+    client.get(`/@${host}/v1`);
+    const computedFactory = axios.create({ baseURL: "https://fixture.invalid", [key]: host });
+    // ruleid: ssrf-url
+    computedFactory.get(`/v1/items/${item}`);
+    const replacedDefaults = axios.create({ baseURL: "https://fixture.invalid" });
+    replacedDefaults.defaults = { baseURL: host } as any;
+    // ruleid: ssrf-url
+    replacedDefaults.get(`/v1/items/${item}`);
+    const baseURL = host;
+    const shorthand = axios.create({ baseURL });
+    // ruleid: ssrf-url
+    shorthand.get(`/v1/items/${item}`);
+}

@@ -1,5 +1,6 @@
 import http.client
 import ipaddress
+import os
 import socket
 import urllib.request
 from urllib.parse import urlparse
@@ -298,3 +299,339 @@ async def fixed_async_base(item):
     async with httpx.AsyncClient(base_url="https://fixture.invalid") as client:
         # ok: ssrf-url
         await client.get(f"/v1/items/{item}")
+
+
+DEFAULT_API = "https://fixture.invalid"
+ENV_BASE = os.environ.get("API_URL", DEFAULT_API).rstrip("/")
+
+
+def _api() -> str:
+    return os.environ.get("API_URL", DEFAULT_API).rstrip("/")
+
+
+async def helper_env_base(chain_id, address):
+    async with httpx.AsyncClient(base_url=_api()) as c:
+        # ok: ssrf-url
+        await c.get(f"/v1/contract/{chain_id}/{address}")
+        # ok: ssrf-url
+        await c.get(f"/v1.0/contract/{chain_id}/{address}")
+        # ok: ssrf-url
+        await c.get(f"/contract?address={address}")
+        # ok: ssrf-url
+        await c.request("GET", f"/v1/contract/{chain_id}/{address}")
+        # ok: ssrf-url
+        await c.get("/v1/contract/{}".format(address))
+        # ok: ssrf-url
+        await c.get("/v1/contract/%s" % address)
+        path = f"/v1/contract/{chain_id}/{address}"
+        # ok: ssrf-url
+        await c.get(path)
+
+
+async def helper_defined_after(item):
+    async with httpx.AsyncClient(base_url=_api_after()) as c:
+        # ok: ssrf-url
+        await c.get(f"/v1/items/{item}")
+    async with aiohttp.ClientSession(base_url=_api_multiline()) as session:
+        # ok: ssrf-url
+        await session.get(f"/v1/items/{item}")
+
+
+def _api_after() -> str:
+    """Configured base URL."""
+    return os.getenv("API_URL") or "https://fixture.invalid"
+
+
+def _api_multiline() -> str:
+    url = os.environ.get("API_URL", "https://fixture.invalid")
+    return url.rstrip("/")
+
+
+async def env_const_base(item):
+    async with httpx.AsyncClient(base_url=ENV_BASE) as c:
+        # ok: ssrf-url
+        await c.get(f"/v1/items/{item}")
+    async with httpx.AsyncClient(base_url=os.environ["API_URL"]) as c:
+        # ok: ssrf-url
+        await c.get(f"/v1/items/{item}")
+
+
+class FixedBaseClient:
+    def __init__(self):
+        self.http = httpx.AsyncClient(base_url=_api())
+
+    async def fetch(self, item, host):
+        # ok: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
+        # ruleid: ssrf-url
+        await self.http.get(f"//{host}/v1")
+
+
+async def unsafe_relative_paths(item, host):
+    async with httpx.AsyncClient(base_url=_api()) as c:
+        # ruleid: ssrf-url
+        await c.get(f"/{item}")
+        # ruleid: ssrf-url
+        await c.get(f"//{host}/v1")
+        # ruleid: ssrf-url
+        await c.get(f"/../{item}")
+        # ruleid: ssrf-url
+        await c.get(f"{item}/v1")
+        # ruleid: ssrf-url
+        await c.get(item)
+
+
+def _api_param(host):
+    return host
+
+
+def helper_takes_arg(host, item):
+    with httpx.Client(base_url=_api_param(host)) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+def closure_shadow_api(host, item):
+    def _api():
+        return host
+
+    with httpx.Client(base_url=_api()) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+def param_shadow_api(_api, item):
+    with httpx.Client(base_url=_api()) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+def param_shadow_env(ENV_BASE, item):
+    with httpx.Client(base_url=ENV_BASE) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+def _api_dynamic():
+    return get_untrusted_url()
+
+
+def _api_branching(flag=False):
+    if flag:
+        return get_untrusted_url()
+    return "https://fixture.invalid"
+
+
+def dynamic_helper_base(item):
+    with httpx.Client(base_url=_api_dynamic()) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url=_api_branching()) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+def env_tainted_fallback(host, item, override):
+    with httpx.Client(base_url=os.environ.get("API_URL", host)) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url=os.getenv("API_URL") or host) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url=os.getenv("API_URL", "https://fixture.invalid") or host) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url=os.getenv("API_URL") + host) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url=host or "https://fixture.invalid") as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url=host if override else "https://fixture.invalid") as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+    with httpx.Client(base_url="https://fixture.invalid") as c:
+        # ruleid: ssrf-url
+        c.get(host + ("/v1/items/" + item))
+        # ruleid: ssrf-url
+        c.get(host + "/v1/items/{}".format(item))
+
+
+def reassigned_with_client(host, item):
+    with httpx.Client(base_url="https://fixture.invalid") as client:
+        client = httpx.Client(base_url=host)
+        # ruleid: ssrf-url
+        client.get(f"/v1/items/{item}")
+
+
+def mutated_base_url(host, item):
+    client = httpx.Client(base_url="https://fixture.invalid")
+    client.base_url = host
+    # ruleid: ssrf-url
+    client.get(f"/v1/items/{item}")
+
+
+def reassigned_path(item, host, override):
+    with httpx.Client(base_url=_api()) as c:
+        path = f"/v1/items/{item}"
+        if override:
+            path = host
+        # ruleid: ssrf-url
+        c.get(path)
+
+
+MOD_SESSION = httpx.Client(base_url="https://fixture.invalid")
+
+
+def mod_session_safe(item):
+    # ok: ssrf-url
+    MOD_SESSION.get(f"/v1/items/{item}")
+
+
+def shadowed_mod_session(host, item):
+    with httpx.Client(base_url=host) as MOD_SESSION:
+        # ruleid: ssrf-url
+        MOD_SESSION.get(f"/v1/items/{item}")
+
+
+def nested_with_shadow(host, item):
+    with httpx.Client(base_url="https://fixture.invalid") as client:
+        with httpx.Client(base_url=host) as client:
+            # ruleid: ssrf-url
+            client.get(f"/v1/items/{item}")
+
+
+def conditional_path_taint(item, host, flag):
+    with httpx.Client(base_url=_api()) as c:
+        if flag:
+            path = f"/v1/items/{item}"
+        else:
+            path = host
+        # ruleid: ssrf-url
+        c.get(path)
+
+
+class ReboundFieldClient:
+    def __init__(self):
+        self.http = httpx.AsyncClient(base_url="https://fixture.invalid")
+
+    def override(self, host):
+        self.http.base_url = host
+
+    async def fetch(self, item):
+        # ruleid: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
+
+
+class ReassignedFieldClient:
+    def __init__(self):
+        self.http = httpx.AsyncClient(base_url="https://fixture.invalid")
+
+    def override(self, host):
+        self.http = httpx.AsyncClient(base_url=host)
+
+    async def fetch(self, item):
+        # ruleid: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
+
+
+class ClsAttrReassigned:
+    http = httpx.AsyncClient(base_url="https://fixture.invalid")
+
+    def override(self, host):
+        self.http = httpx.AsyncClient(base_url=host)
+
+    async def fetch(self, item):
+        # ruleid: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
+
+
+def rebind_mod_session(host, item):
+    MOD_SESSION = httpx.Client(base_url=host)
+    # ruleid: ssrf-url
+    MOD_SESSION.get(f"/v1/items/{item}")
+
+
+def bypass_cross_arg(item, host):
+    with httpx.Client(base_url="https://fixture.invalid") as c:
+        # ruleid: ssrf-url
+        c.request("/v1/x/" + item, host)
+        # ruleid: ssrf-url
+        c.request("/v1/x/" + item, url=host)
+        # ruleid: ssrf-url
+        c.post(host, "/v1/items/" + item)
+        # ruleid: ssrf-url
+        c.post(host, "/v1/items/{}".format(item))
+        # ruleid: ssrf-url
+        c.post(host, "/v1/items/%s" % item)
+
+
+def bypass_fstring_compound(item, host, override):
+    with httpx.Client(base_url="https://fixture.invalid") as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}" if not override else host)
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}" and host)
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}".replace("/v1/items/", host))
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}".lstrip("/v1/items/"))
+        path = f"/v1/items/{item}" if not override else host
+        # ruleid: ssrf-url
+        c.get(path)
+        # ruleid: ssrf-url
+        c.get(f"/\\{host}/v1")
+        # ruleid: ssrf-url
+        c.get(f"/@{host}/v1")
+
+
+class ReassignedInInit:
+    def __init__(self, host, use_custom=False):
+        self.http = httpx.AsyncClient(base_url="https://fixture.invalid")
+        if use_custom:
+            self.http = httpx.AsyncClient(base_url=host)
+
+    async def fetch(self, item):
+        # ruleid: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
+
+
+class ReverseClsAttrReassigned:
+    def override(self, host):
+        self.http = httpx.AsyncClient(base_url=host)
+
+    async def fetch(self, item):
+        # ruleid: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
+
+    http = httpx.AsyncClient(base_url="https://fixture.invalid")
+
+
+def same_fn_with_shadow(host, item):
+    client = httpx.Client(base_url="https://fixture.invalid")
+    with httpx.Client(base_url=host) as client:
+        # ruleid: ssrf-url
+        client.get(f"/v1/items/{item}")
+
+
+def augmented_env_base(host, item):
+    base = os.environ.get("API_URL", "https://fixture.invalid")
+    base += host
+    with httpx.Client(base_url=base) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+def param_shadow_lit(DEFAULT_API, item):
+    with httpx.Client(base_url=DEFAULT_API) as c:
+        # ruleid: ssrf-url
+        c.get(f"/v1/items/{item}")
+
+
+class StrippedHelperFieldClient:
+    def __init__(self):
+        self.http = httpx.AsyncClient(base_url=_api().rstrip("/"))
+
+    async def fetch(self, item):
+        # ok: ssrf-url
+        await self.http.get(f"/v1/items/{item}")
