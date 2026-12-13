@@ -443,6 +443,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			b.header, b.headerParts = f.derivedHeaderInfo(right, env, 0)
 			b.requestPath = f.isRequestPathExpr(right, env)
+			if right != nil {
+				if kind, follow := f.httpClientValue(right, env); kind != "" {
+					b.httpClient, b.httpFollowRedir = kind, follow
+				}
+			}
 			if !env.writes[name] {
 				b.dispatchLookup = f.observePyLookupBinding(right, env, state)
 			}
@@ -487,6 +492,20 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				return "resource_limit"
 			}
 			env.bind(name, b)
+		}
+	case "as_pattern":
+		if n.Parent() != nil && n.Parent().Kind() == "with_item" {
+			target := n.ChildByFieldName("alias")
+			if target != nil && target.Kind() == "as_pattern_target" {
+				target = firstChild(target)
+			}
+			if target != nil && target.Kind() == "identifier" {
+				var b binding
+				if kind, follow := f.httpClientValue(firstChild(n), env); kind != "" {
+					b.httpClient, b.httpFollowRedir = kind, follow
+				}
+				env.bind(f.text(target), b)
+			}
 		}
 	case "for_statement":
 		if !state.loop {
@@ -672,6 +691,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					pb.parameter, pb.owner, pb.slot = true, graph, facts.Slot{Position: len(graph.Params)}
 					if inst := f.classTypeRef(param.ChildByFieldName("type"), signature, 0); inst.local != nil || inst.imported.file != "" {
 						pb.instanceClass = inst
+					}
+					if kind := f.httpClientType(param.ChildByFieldName("type"), signature); kind != "" {
+						pb.httpClient = kind
 					}
 					env.names[ident] = pb
 					paramPos++
@@ -933,6 +955,8 @@ type binding struct {
 	instanceClass   classRef
 	classID         uint64
 	ctorFnID        uint64
+	httpClient      string
+	httpFollowRedir bool
 }
 
 func (s *scope) lookup(name string) binding {

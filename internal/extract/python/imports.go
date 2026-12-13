@@ -23,9 +23,10 @@ type sinkKey struct {
 }
 
 type enrichedSink struct {
-	callee     string
-	callSpan   model.Location
-	binaryHint string
+	callee          string
+	callSpan        model.Location
+	binaryHint      string
+	followsRedirect bool
 }
 
 type interfileSpan struct {

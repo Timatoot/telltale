@@ -671,3 +671,614 @@ export class C4 { go(target: string) { return new C5().go(target); } }
 		t.Fatalf("expected depth limit recorded for c5.ts, got %+v", r.CrossFileHelperCalls)
 	}
 }
+
+func TestTSIPGuardedCallChain(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import * as dns from "node:dns/promises";
+import { BlockList } from "node:net";
+import ipaddr from "ipaddr.js";
+import { HttpClient } from "./client";
+
+const v4Block = new BlockList();
+v4Block.addSubnet("127.0.0.0", 8);
+v4Block.addSubnet("10.0.0.0", 8);
+v4Block.addSubnet("172.16.0.0", 12);
+v4Block.addSubnet("192.168.0.0", 16);
+v4Block.addSubnet("169.254.0.0", 16);
+
+const dualBlock = new BlockList();
+dualBlock.addSubnet("127.0.0.0", 8, "ipv4");
+dualBlock.addSubnet("10.0.0.0", 8, "ipv4");
+dualBlock.addSubnet("172.16.0.0", 12, "ipv4");
+dualBlock.addSubnet("192.168.0.0", 16, "ipv4");
+dualBlock.addSubnet("169.254.0.0", 16, "ipv4");
+dualBlock.addAddress("::1", "ipv6");
+dualBlock.addSubnet("fc00::", 7, "ipv6");
+dualBlock.addSubnet("fe80::", 10, "ipv6");
+
+const incompleteBlock = new BlockList();
+incompleteBlock.addSubnet("127.0.0.0", 8);
+incompleteBlock.addSubnet("10.0.0.0", 8);
+
+const ALLOWED = ["fixture.invalid"];
+const api = new HttpClient();
+
+s.tool("ipaddrToFetchDefault", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchDefault(url);
+});
+
+s.tool("ipaddrToFetchManual", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("ipaddrVarToAxiosDefault", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address: addr } = await dns.lookup(parsed.hostname);
+  const ip = ipaddr.parse(addr);
+  if (ip.range() !== "unicast") {
+    return;
+  }
+  return api.axiosDefault(url);
+});
+
+s.tool("ipaddrToAxiosSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.parse(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.axiosSafe(url);
+});
+
+s.tool("ipaddrToThisAxiosSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.parse(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.thisAxiosSafe(url);
+});
+
+s.tool("ipaddrToUndiciDefault", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.parse(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.undiciDefault(url);
+});
+
+s.tool("ipaddrToUndiciFollow", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.parse(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.undiciFollow(url);
+});
+
+s.tool("ipaddrPositiveBranch", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() === "unicast") {
+    return api.fetchDefault(url);
+  }
+});
+
+s.tool("blockV4Family4ToManual", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (v4Block.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockV4Family4ToDefault", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (v4Block.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchDefault(url);
+});
+
+s.tool("blockDualToManual", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (dualBlock.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockV4WithoutFamily4StillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (v4Block.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockIncompleteStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (incompleteBlock.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("literalAllowlistBlocksAll", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  if (!ALLOWED.includes(parsed.hostname)) {
+    throw new Error("blocked");
+  }
+  return api.fetchDefault(url);
+});
+`,
+		"client.ts": `import axios from "axios";
+import * as undici from "undici";
+
+const defaultAx = axios.create({ timeout: 5000 });
+const safeAx = axios.create({ maxRedirects: 0 });
+
+export class HttpClient {
+  private http = axios.create({ maxRedirects: 0 });
+
+  fetchDefault(target: string) {
+    return fetch(target);
+  }
+
+  fetchManual(target: string) {
+    return fetch(target, { redirect: "manual" });
+  }
+
+  axiosDefault(target: string) {
+    return defaultAx.get(target);
+  }
+
+  axiosSafe(target: string) {
+    return safeAx.get(target);
+  }
+
+  thisAxiosSafe(target: string) {
+    return this.http.get(target);
+  }
+
+  undiciDefault(target: string) {
+    return undici.request(target);
+  }
+
+  undiciFollow(target: string) {
+    return undici.request(target, { maxRedirections: 5 });
+  }
+}
+`,
+	}
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "return fetch(target);", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `redirect: "manual"`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "return defaultAx.get(target);", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "return safeAx.get(target);", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "return this.http.get(target);", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "return undici.request(target);", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "maxRedirections: 5", "target"), TaintedParameter: "target"},
+	}
+	r := scan(t, files, hits...)
+	clean(t, r)
+	want := map[string]string{
+		"ts:server.ts:ipaddrToFetchDefault":           "ssrf-redirect-bypass",
+		"ts:server.ts:ipaddrVarToAxiosDefault":        "ssrf-redirect-bypass",
+		"ts:server.ts:ipaddrToUndiciFollow":           "ssrf-redirect-bypass",
+		"ts:server.ts:ipaddrPositiveBranch":           "ssrf-redirect-bypass",
+		"ts:server.ts:blockV4Family4ToDefault":        "ssrf-redirect-bypass",
+		"ts:server.ts:blockV4WithoutFamily4StillSSRF": "ssrf-url",
+		"ts:server.ts:blockIncompleteStillSSRF":       "ssrf-url",
+	}
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		if prev, dup := got[m.SurfaceID]; dup {
+			t.Fatalf("duplicate match on %s: prev=%s, cur=%+v", m.SurfaceID, prev, m)
+		}
+		got[m.SurfaceID] = m.RuleID
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+	for id, rule := range want {
+		if got[id] != rule {
+			t.Fatalf("%s: got %q, want %q (all=%v)", id, got[id], rule, got)
+		}
+	}
+
+	// Verify --interfile trace attribution respects the same caller IP guard semantics.
+	interfileHits := append(slices.Clone(hits),
+		opengrep.SinkMatch{
+			RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `redirect: "manual"`, "target"), TaintedParameter: "{ url }",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "server.ts", files["server.ts"], `s.tool("ipaddrToFetchManual"`, "{ url }"),
+				sourceSpan(t, "server.ts", files["server.ts"], `return api.fetchManual(url);`, "url"),
+			},
+		},
+		opengrep.SinkMatch{
+			RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "return fetch(target);", "target"), TaintedParameter: "{ url }",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "server.ts", files["server.ts"], `s.tool("ipaddrToFetchDefault"`, "{ url }"),
+				sourceSpan(t, "server.ts", files["server.ts"], `return api.fetchDefault(url);`, "url"),
+			},
+		},
+	)
+	ri := scan(t, files, interfileHits...)
+	clean(t, ri)
+	gotInterfile := make(map[string]string, len(ri.Matches))
+	for _, m := range ri.Matches {
+		if prev, dup := gotInterfile[m.SurfaceID]; dup {
+			t.Fatalf("interfile duplicate match on %s: prev=%s, cur=%+v", m.SurfaceID, prev, m)
+		}
+		gotInterfile[m.SurfaceID] = m.RuleID
+	}
+	if len(gotInterfile) != len(want) {
+		t.Fatalf("interfile matches = %v, want %v", gotInterfile, want)
+	}
+	for id, rule := range want {
+		if gotInterfile[id] != rule {
+			t.Fatalf("interfile %s: got %q, want %q", id, gotInterfile[id], rule)
+		}
+	}
+}
+
+func TestTSIPGuardAdversarialCases(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import * as dns from "node:dns/promises";
+import { BlockList } from "node:net";
+import ipaddr from "ipaddr.js";
+import { HttpClient, midIpGuardManual, midIpGuardDefault } from "./client";
+
+const condBlock = new BlockList();
+condBlock.addSubnet("127.0.0.0", 8);
+condBlock.addSubnet("10.0.0.0", 8);
+condBlock.addSubnet("172.16.0.0", 12);
+condBlock.addSubnet("192.168.0.0", 16);
+if (process.env.STRICT) {
+  condBlock.addSubnet("169.254.0.0", 16);
+}
+
+const afterBlock = new BlockList();
+afterBlock.addSubnet("127.0.0.0", 8);
+afterBlock.addSubnet("10.0.0.0", 8);
+afterBlock.addSubnet("172.16.0.0", 12);
+afterBlock.addSubnet("192.168.0.0", 16);
+
+const api = new HttpClient();
+
+s.tool("condBlockStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (condBlock.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("afterBlockStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (afterBlock.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+afterBlock.addSubnet("169.254.0.0", 16);
+
+s.tool("mutatedOptsFamilyStillSSRF", { url: z.string() }, async ({ url }) => {
+  const opts = { family: 4 };
+  opts.family = 0;
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, opts);
+  if (afterBlock.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("midGuardMutateStillSSRF", { url: z.string(), other: z.string() }, async ({ url, other }) => {
+  const parsed = new URL(url);
+  const _ = (url = other);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("dnsResPropMutateStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const res = await dns.lookup(parsed.hostname);
+  const _ = (res.address = "8.8.8.8");
+  if (ipaddr.process(res.address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("commentPaddedReassignStillSSRF", { url: z.string(), other: z.string() }, async ({ url, other }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() === "unicast") {
+    url = other;
+    // c1
+    // c2
+    // c3
+    // c4
+    // c5
+    // c6
+    // c7
+    // c8
+    // c9
+    // c10
+    return api.fetchManual(url);
+  }
+});
+
+s.tool("destructureReassignStillSSRF", { url: z.string(), other: z.string() }, async ({ url, other }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() === "unicast") {
+    ({ url } = { url: other });
+    return api.fetchManual(url);
+  }
+});
+
+s.tool("siblingArgMutateStillSSRF", { url: z.string(), other: z.string() }, async ({ url, other }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchManualTwo((url = other), url);
+});
+
+s.tool("mutatedFetchOptsRedir", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchMutatedOpts(url);
+});
+
+s.tool("axiosPostBodyNotConfig", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.axiosPostBody(url);
+});
+
+s.tool("superagentOverrideRedir", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.superagentOverride(url);
+});
+
+s.tool("letAxiosFailClosed", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.letAxios(url);
+});
+
+s.tool("namedOfetchManualSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.ofetchManual(url);
+});
+
+s.tool("interfileMultiArgSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchManualTwo("token", url);
+});
+
+s.tool("interfileObjArgSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return api.fetchManualObj({ url });
+});
+
+s.tool("multihopMidManualSafe", { url: z.string() }, async ({ url }) => {
+  return midIpGuardManual(url);
+});
+
+s.tool("multihopMidDefaultRedir", { url: z.string() }, async ({ url }) => {
+  return midIpGuardDefault(url);
+});
+`,
+		"client.ts": `import * as dns from "node:dns/promises";
+import axios from "axios";
+import ipaddr from "ipaddr.js";
+import { ofetch } from "ofetch";
+import superagent from "superagent";
+
+const ofetchSafe = ofetch.create({ redirect: "manual" });
+
+export class HttpClient {
+  fetchDefault(target: string) {
+    return fetch(target);
+  }
+
+  fetchManual(target: string) {
+    return fetch(target, { redirect: "manual" });
+  }
+
+  fetchManualTwo(_tok: string, target: string) {
+    return fetch(target, { redirect: "manual" });
+  }
+
+  fetchManualObj(opts: { url: string }) {
+    return fetch(opts.url, { redirect: "manual" });
+  }
+
+  fetchMutatedOpts(target: string) {
+    const reqOpts: any = { redirect: "manual" };
+    reqOpts.redirect = "follow";
+    return fetch(target, reqOpts);
+  }
+
+  axiosPostBody(target: string) {
+    return axios.post(target, { maxRedirects: 0 });
+  }
+
+  superagentOverride(target: string) {
+    return superagent.get(target).redirects(0).redirects(5);
+  }
+
+  letAxios(target: string) {
+    let client = axios.create();
+    return client.get(target);
+  }
+
+  ofetchManual(target: string) {
+    return ofetchSafe(target);
+  }
+}
+
+const innerApi = new HttpClient();
+
+export async function midIpGuardManual(u: string) {
+  const parsed = new URL(u);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return innerApi.fetchManual(u);
+}
+
+export async function midIpGuardDefault(u: string) {
+  const parsed = new URL(u);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") {
+    throw new Error("blocked");
+  }
+  return innerApi.fetchDefault(u);
+}
+`,
+	}
+	manualSpan := sourceSpan(t, "client.ts", files["client.ts"], `return fetch(target, { redirect: "manual" });`, "target")
+	// Locate second fetchManualTwo span explicitly.
+	var manualTwoSpan model.Location
+	for i, line := range strings.Split(files["client.ts"], "\n") {
+		if strings.Contains(line, `fetchManualTwo`) {
+			nextLine := strings.Split(files["client.ts"], "\n")[i+1]
+			col := strings.Index(nextLine, "target")
+			manualTwoSpan = model.Location{Path: "client.ts", StartLine: i + 2, EndLine: i + 2, StartColumn: col + 1, EndColumn: col + 7}
+			break
+		}
+	}
+	manualObjSpan := sourceSpan(t, "client.ts", files["client.ts"], `return fetch(opts.url, { redirect: "manual" });`, "opts.url")
+	defaultSpan := sourceSpan(t, "client.ts", files["client.ts"], `return fetch(target);`, "target")
+
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: defaultSpan, TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: manualSpan, TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: manualTwoSpan, TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: manualObjSpan, TaintedParameter: "opts"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `return fetch(target, reqOpts);`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `return axios.post(target, { maxRedirects: 0 });`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `return superagent.get(target)`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `return client.get(target);`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `return ofetchSafe(target);`, "target"), TaintedParameter: "target"},
+		// Interfile traces for multi-arg, object-arg, and multi-hop intermediate guards.
+		{
+			RuleID: "ssrf-url", Span: manualTwoSpan, TaintedParameter: "{ url }",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "server.ts", files["server.ts"], `s.tool("interfileMultiArgSafe"`, "{ url }"),
+				sourceSpan(t, "server.ts", files["server.ts"], `return api.fetchManualTwo("token", url);`, "url"),
+			},
+		},
+		{
+			RuleID: "ssrf-url", Span: manualObjSpan, TaintedParameter: "{ url }",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "server.ts", files["server.ts"], `s.tool("interfileObjArgSafe"`, "{ url }"),
+				sourceSpan(t, "server.ts", files["server.ts"], `return api.fetchManualObj({ url });`, "url"),
+			},
+		},
+		{
+			RuleID: "ssrf-url", Span: manualSpan, TaintedParameter: "{ url }",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "server.ts", files["server.ts"], `s.tool("multihopMidManualSafe"`, "{ url }"),
+				sourceSpan(t, "server.ts", files["server.ts"], `return midIpGuardManual(url);`, "url"),
+				sourceSpan(t, "client.ts", files["client.ts"], `return innerApi.fetchManual(u);`, "(u)"),
+			},
+		},
+		{
+			RuleID: "ssrf-url", Span: defaultSpan, TaintedParameter: "{ url }",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "server.ts", files["server.ts"], `s.tool("multihopMidDefaultRedir"`, "{ url }"),
+				sourceSpan(t, "server.ts", files["server.ts"], `return midIpGuardDefault(url);`, "url"),
+				sourceSpan(t, "client.ts", files["client.ts"], `return innerApi.fetchDefault(u);`, "(u)"),
+			},
+		},
+	}
+
+	r := scan(t, files, hits...)
+	clean(t, r)
+	want := map[string]string{
+		"ts:server.ts:condBlockStillSSRF":             "ssrf-url",
+		"ts:server.ts:afterBlockStillSSRF":            "ssrf-url",
+		"ts:server.ts:mutatedOptsFamilyStillSSRF":     "ssrf-url",
+		"ts:server.ts:midGuardMutateStillSSRF":        "ssrf-url",
+		"ts:server.ts:dnsResPropMutateStillSSRF":      "ssrf-url",
+		"ts:server.ts:commentPaddedReassignStillSSRF": "ssrf-url",
+		"ts:server.ts:destructureReassignStillSSRF":   "ssrf-url",
+		"ts:server.ts:siblingArgMutateStillSSRF":      "ssrf-url",
+		"ts:server.ts:mutatedFetchOptsRedir":          "ssrf-redirect-bypass",
+		"ts:server.ts:axiosPostBodyNotConfig":         "ssrf-redirect-bypass",
+		"ts:server.ts:superagentOverrideRedir":        "ssrf-redirect-bypass",
+		"ts:server.ts:letAxiosFailClosed":             "ssrf-redirect-bypass",
+		"ts:server.ts:multihopMidDefaultRedir":        "ssrf-redirect-bypass",
+	}
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		if prev, dup := got[m.SurfaceID]; dup {
+			t.Fatalf("duplicate match on %s: prev=%s, cur=%+v", m.SurfaceID, prev, m)
+		}
+		got[m.SurfaceID] = m.RuleID
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+	for id, rule := range want {
+		if got[id] != rule {
+			t.Fatalf("%s: got %q, want %q (all=%v)", id, got[id], rule, got)
+		}
+	}
+}

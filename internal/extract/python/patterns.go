@@ -1241,11 +1241,17 @@ func (f *sourceFile) fieldAssignment(n *sitter.Node, env *scope) binding {
 		if inst := f.classInstanceValue(right, env); inst.local != nil || inst.imported.file != "" {
 			b.instanceClass = inst
 		}
+		if kind, follow := f.httpClientValue(right, env); kind != "" {
+			b.httpClient, b.httpFollowRedir = kind, follow
+		}
 		return b
 	}
 	b := f.serverBinding(f.serverType(n.ChildByFieldName("type"), env), n)
 	if inst := f.classTypeRef(n.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
 		b.instanceClass = inst
+	}
+	if kind := f.httpClientType(n.ChildByFieldName("type"), env); kind != "" {
+		b.httpClient = kind
 	}
 	return b
 }
@@ -1316,6 +1322,9 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 			}
 			if inst := f.classTypeRef(param.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
 				pb.instanceClass = inst
+			}
+			if kind := f.httpClientType(param.ChildByFieldName("type"), env); kind != "" {
+				pb.httpClient = kind
 			}
 			initEnv.names[ident] = pb
 			paramPos++

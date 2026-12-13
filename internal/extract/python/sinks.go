@@ -154,11 +154,14 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			}
 			hit.BinaryHint = binaryHint
 		}
+		followsRedirect := hit.RuleID == "ssrf-url" && f.ssrfFollowsRedirects(call, callee, env)
 		if hit.IsTaintRule() {
 			if f.enrichedSinks == nil {
 				f.enrichedSinks = make(map[sinkKey]enrichedSink)
 			}
-			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: callee, callSpan: span, binaryHint: hit.BinaryHint}
+			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{
+				callee: callee, callSpan: span, binaryHint: hit.BinaryHint, followsRedirect: followsRedirect,
+			}
 		}
 		var recordedSlot facts.Slot
 		if g := f.graphs[state.body]; g != nil {
@@ -183,7 +186,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 				}
 			}
 			recordedSlot = slot
-			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot})
+			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot, FollowsRedirect: followsRedirect})
 			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource {
 				continue
 			}

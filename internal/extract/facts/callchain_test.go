@@ -128,7 +128,7 @@ func TestCallChainClassMethodResolutionAndURLGuard(t *testing.T) {
 			},
 			{
 				File: "client.ts", Class: "ApiClient", Export: "get",
-				Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuarded: true}},
+				Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuard: URLGuardAllowlist}},
 			},
 		},
 	}
@@ -172,5 +172,92 @@ func TestCallChainClassMethodResolutionAndURLGuard(t *testing.T) {
 	Propagate(t.Context(), &guardedOnly, s, resolve, &rg, &budget)
 	if len(rg.Matches) != 0 {
 		t.Fatalf("expected URL-guarded edge to suppress ssrf-url and ssrf-redirect-bypass, got %+v", rg.Matches)
+	}
+}
+
+func TestCallChainIPGuardSemantics(t *testing.T) {
+	entryLoc := model.Location{Path: "server.py", StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 4}
+	redirSinkLoc := model.Location{Path: "client.py", StartLine: 4, EndLine: 4, StartColumn: 10, EndColumn: 16}
+	safeSinkLoc := model.Location{Path: "client.py", StartLine: 7, EndLine: 7, StartColumn: 10, EndColumn: 16}
+	s := Surface{ID: "py:server.py:t", ToolID: "py:server.py:t", Name: "t", Location: entryLoc, EntryParam: func(Slot) string { return "url" }}
+
+	redirCallee := FunctionSummary{
+		Path:   "client.py",
+		Class:  "ApiClient",
+		Name:   "fetch",
+		Params: []Formal{{Name: "target", Span: redirSinkLoc}},
+		Sinks: []FunctionSink{
+			{Match: opengrep.SinkMatch{RuleID: "ssrf-url", Span: redirSinkLoc, NormalizedCallee: "requests.get"}, Input: Slot{Position: 1}, FollowsRedirect: true},
+		},
+	}
+	safeCallee := FunctionSummary{
+		Path:   "client.py",
+		Class:  "ApiClient",
+		Name:   "fetch_safe",
+		Params: []Formal{{Name: "target", Span: safeSinkLoc}},
+		Sinks: []FunctionSink{
+			{Match: opengrep.SinkMatch{RuleID: "ssrf-url", Span: safeSinkLoc, NormalizedCallee: "requests.get"}, Input: Slot{Position: 1}, FollowsRedirect: false},
+		},
+	}
+	alreadyRedirCallee := FunctionSummary{
+		Path:   "client.py",
+		Class:  "ApiClient",
+		Name:   "fetch_redir",
+		Params: []Formal{{Name: "target", Span: redirSinkLoc}},
+		Sinks: []FunctionSink{
+			{Match: opengrep.SinkMatch{RuleID: "ssrf-redirect-bypass", Span: redirSinkLoc, NormalizedCallee: "requests.get"}, Input: Slot{Position: 1}},
+		},
+	}
+
+	// IP-guarded caller -> redirect-following callee rewrites ssrf-url to ssrf-redirect-bypass.
+	ipToRedir := FunctionSummary{
+		Path: "server.py", Name: "t", Params: []Formal{{Name: "url", Span: entryLoc}},
+		Edges: []CallEdge{{Local: &redirCallee, Class: "ApiClient", Export: "fetch", Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuard: URLGuardIP}}}},
+	}
+	var r1 Result
+	budget := 1 << 20
+	Propagate(t.Context(), &ipToRedir, s, nil, &r1, &budget)
+	if len(r1.Matches) != 1 || r1.Matches[0].RuleID != "ssrf-redirect-bypass" {
+		t.Fatalf("IP-guarded -> redirect-following callee: got %+v, want single ssrf-redirect-bypass", r1.Matches)
+	}
+
+	// IP-guarded caller -> redirect-disabled callee emits clean (0 matches).
+	ipToSafe := FunctionSummary{
+		Path: "server.py", Name: "t", Params: []Formal{{Name: "url", Span: entryLoc}},
+		Edges: []CallEdge{{Local: &safeCallee, Class: "ApiClient", Export: "fetch_safe", Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuard: URLGuardIP}}}},
+	}
+	var r2 Result
+	budget = 1 << 20
+	Propagate(t.Context(), &ipToSafe, s, nil, &r2, &budget)
+	if len(r2.Matches) != 0 {
+		t.Fatalf("IP-guarded -> redirect-disabled callee: got %+v, want 0", r2.Matches)
+	}
+
+	// IP-guarded caller -> callee already emitting ssrf-redirect-bypass preserves it.
+	ipToAlreadyRedir := FunctionSummary{
+		Path: "server.py", Name: "t", Params: []Formal{{Name: "url", Span: entryLoc}},
+		Edges: []CallEdge{{Local: &alreadyRedirCallee, Class: "ApiClient", Export: "fetch_redir", Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuard: URLGuardIP}}}},
+	}
+	var r3 Result
+	budget = 1 << 20
+	Propagate(t.Context(), &ipToAlreadyRedir, s, nil, &r3, &budget)
+	if len(r3.Matches) != 1 || r3.Matches[0].RuleID != "ssrf-redirect-bypass" {
+		t.Fatalf("IP-guarded -> ssrf-redirect-bypass callee: got %+v, want single ssrf-redirect-bypass", r3.Matches)
+	}
+
+	// Multi-hop: IP guard in caller + literal allowlist in intermediate helper -> strongest (allowlist) blocks both.
+	mid := FunctionSummary{
+		Path: "mid.py", Name: "mid", Params: []Formal{{Name: "u", Span: entryLoc}},
+		Edges: []CallEdge{{Local: &redirCallee, Class: "ApiClient", Export: "fetch", Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuard: URLGuardAllowlist}}}},
+	}
+	ipThenAllow := FunctionSummary{
+		Path: "server.py", Name: "t", Params: []Formal{{Name: "url", Span: entryLoc}},
+		Edges: []CallEdge{{Local: &mid, Export: "mid", Args: []Forward{{From: Slot{Position: 1}, To: Slot{Position: 1}, URLGuard: URLGuardIP}}}},
+	}
+	var r4 Result
+	budget = 1 << 20
+	Propagate(t.Context(), &ipThenAllow, s, nil, &r4, &budget)
+	if len(r4.Matches) != 0 {
+		t.Fatalf("IP guard + allowlist in chain: got %+v, want 0", r4.Matches)
 	}
 }

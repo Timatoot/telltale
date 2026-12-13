@@ -239,6 +239,8 @@ type sourceFile struct {
 	objectFreezeCalls      map[uintptr]bool
 	mutated                map[uintptr]bool
 	mutatedImports         map[importRef]bool
+	blockLists             map[uintptr][]blockListEntry
+	programID              uintptr
 	writes                 []*sitter.Node
 	exportSchemaCandidates map[string]schemaExportCandidate
 	exportConstCandidates  map[string]schemaExportCandidate
@@ -295,6 +297,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if root.HasError() {
 		return "syntax_error"
 	}
+	f.programID = root.Id()
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
@@ -497,6 +500,7 @@ type binding struct {
 	reqURIOwner     uintptr
 	reqArgsOwner    uintptr
 	dispatchLookup  *dispatchLookupBinding
+	httpFactory     *sitter.Node
 	mutable         bool
 }
 
@@ -775,6 +779,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			case "push", "pop", "splice", "shift", "unshift", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear":
 				f.recordWrite(obj)
+			case "addSubnet", "addAddress":
+				f.observeBlockListCall(n, obj, method, n.ChildByFieldName("arguments"), env)
 			}
 		}
 		f.observeCall(n, env, owner)
@@ -1238,6 +1244,8 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			}
 			if mutatedFields[propName] {
 				b.instanceClass = classRef{}
+			} else if initCall := f.httpFactoryCall(initializer, receiver); initCall != nil {
+				b.httpFactory = initCall
 			}
 			if b.role == unknown && b.origin.kind != originNone {
 				f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
@@ -1298,6 +1306,10 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			}
 			if mutatedFields[prop] || seenCtorFields[prop] {
 				b.instanceClass = classRef{}
+			} else if assign.Kind() == "assignment_expression" {
+				if initCall := f.httpFactoryCall(assign.ChildByFieldName("right"), params); initCall != nil {
+					b.httpFactory = initCall
+				}
 			}
 			seenCtorFields[prop] = true
 			if b.role == unknown && b.handler == nil && b.instanceClass.local == nil && b.instanceClass.imported.file == "" && typedFields[prop] {

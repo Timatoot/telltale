@@ -185,6 +185,134 @@ func testV7StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string
 		}
 	})
 
+	t.Run("ssrf_cross_file_ip_guard", func(t *testing.T) {
+		dir := t.TempDir()
+		write := func(rel, content string) {
+			t.Helper()
+			full := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("py_client.py", `import requests
+
+class ApiClient:
+    def fetch_default(self, target: str) -> str:
+        return requests.get(target).text
+
+    def fetch_safe(self, target: str) -> str:
+        return requests.get(target, allow_redirects=False).text
+`)
+		write("server.py", `import ipaddress
+import socket
+from urllib.parse import urlparse
+from mcp.server.fastmcp import FastMCP
+from py_client import ApiClient
+
+app = FastMCP("rev24-py")
+
+@app.tool()
+def py_ip_guarded_redir(url: str) -> str:
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_default(url)
+
+@app.tool()
+def py_ip_guarded_safe(url: str) -> str:
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    resp = ApiClient().fetch_safe(url)
+    return resp
+
+@app.tool()
+def py_incomplete_guard(url: str) -> str:
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if ipaddress.ip_address(addr).is_private:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+`)
+		write("src/http_client.ts", `export class HttpClient {
+  fetchDefault(target: string) {
+    return fetch(target);
+  }
+  fetchManual(target: string) {
+    return fetch(target, { redirect: "manual" });
+  }
+}
+`)
+		write("src/index.ts", `import * as dns from "node:dns/promises";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import ipaddr from "ipaddr.js";
+import { z } from "zod";
+import { HttpClient } from "./http_client.js";
+
+const server = new McpServer({ name: "rev24-ts", version: "1.0.0" });
+const client = new HttpClient();
+
+server.registerTool(
+  "ts_ip_guarded_redir",
+  { description: "IP-guarded cross-file fetch leaving redirects enabled.", inputSchema: { url: z.string() } },
+  async ({ url }) => {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") {
+      throw new Error("blocked");
+    }
+    const res = await client.fetchDefault(url);
+    return res.text();
+  },
+);
+
+server.registerTool(
+  "ts_ip_guarded_safe",
+  { description: "IP-guarded cross-file fetch disabling redirects.", inputSchema: { url: z.string() } },
+  async ({ url }) => {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") {
+      throw new Error("blocked");
+    }
+    const res = await client.fetchManual(url);
+    return res.text();
+  },
+);
+`)
+		want := map[string]string{
+			"py:server.py:py_ip_guarded_redir":    "SSRF-REDIRECT-BYPASS",
+			"py:server.py:py_incomplete_guard":    "SSRF-UNRESTRICTED-URL",
+			"ts:src/index.ts:ts_ip_guarded_redir": "SSRF-REDIRECT-BYPASS",
+		}
+		for _, mode := range []struct {
+			name string
+			args []string
+		}{
+			{"intrafile", []string{"--strict"}},
+			{"interfile", []string{"--strict", "--interfile"}},
+		} {
+			t.Run(mode.name, func(t *testing.T) {
+				report, _ := audit(t, dir, 1, mode.args...)
+				if !report.Summary.CoverageComplete || report.Coverage.ToolsDiscovered != 5 {
+					t.Fatalf("%s unexpected coverage: %+v", mode.name, report.Coverage)
+				}
+				got := make(map[string]string, len(report.Findings))
+				for _, f := range report.Findings {
+					if prev, dup := got[f.SurfaceID]; dup {
+						t.Fatalf("%s duplicate finding on %s: prev=%s, cur=%+v", mode.name, f.SurfaceID, prev, f)
+					}
+					got[f.SurfaceID] = f.ID
+				}
+				if !maps.Equal(got, want) {
+					t.Fatalf("%s findings = %v, want %v", mode.name, got, want)
+				}
+			})
+		}
+	})
+
 	t.Run("transport_oauth", func(t *testing.T) {
 		vuln, first := audit(t, copyStaticFixture(t, "v7_transport_oauth_vuln"), 1, "--strict")
 		_, second := audit(t, copyStaticFixture(t, "v7_transport_oauth_vuln"), 1, "--strict")

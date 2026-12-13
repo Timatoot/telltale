@@ -490,3 +490,493 @@ class C5:
 		t.Fatalf("expected depth limit recorded for c5.py, got %+v", r.CrossFileHelperCalls)
 	}
 }
+
+func TestPythonIPGuardedCallChain(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `import ipaddress
+import socket
+from urllib.parse import urlparse
+from client import ApiClient
+
+@app.tool()
+def ip_to_redir(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_default(url)
+
+@app.tool()
+def ip_to_safe(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def ip_vars_to_httpx_default(url: str):
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("scheme")
+    addr = socket.gethostbyname(parsed.hostname)
+    ip = ipaddress.ip_address(addr)
+    if not ip.is_global:
+        return "blocked"
+    return ApiClient().fetch_httpx_default(url)
+
+@app.tool()
+def ip_to_httpx_follow(url: str):
+    parsed = urlparse(url)
+    addr = socket.gethostbyname(parsed.hostname)
+    ip = ipaddress.ip_address(addr)
+    if not ip.is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_httpx_follow(url)
+
+@app.tool()
+def ip_positive_branch(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if ipaddress.ip_address(addr).is_global:
+        return ApiClient().fetch_default(url)
+    return "blocked"
+
+@app.tool()
+def ip_six_flags_safe(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(addr)
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def ip_six_flags_redir(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(addr)
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        raise ValueError("blocked")
+    return ApiClient().fetch_default(url)
+
+@app.tool()
+def ip_to_session_safe(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_session_safe(url)
+
+@app.tool()
+def ip_to_session_redir(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_session_redir(url)
+
+@app.tool()
+def bare_is_private_still_ssrf(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(addr)
+    if ip.is_private:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def and_chain_still_ssrf(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(addr)
+    if ip.is_private and ip.is_loopback and ip.is_link_local and ip.is_reserved and ip.is_multicast and ip.is_unspecified:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def literal_allowlist_blocks_all(url: str):
+    parsed = urlparse(url)
+    if parsed.hostname != "fixture.invalid":
+        raise ValueError("blocked")
+    return ApiClient().fetch_default(url)
+`,
+		"client.py": `import httpx
+import requests
+
+class ApiClient:
+    def __init__(self):
+        self.httpx_client = httpx.Client()
+        self.req_session = requests.Session()
+
+    def fetch_default(self, target: str):
+        return requests.get(target)
+
+    def fetch_safe(self, target: str):
+        return requests.get(target, allow_redirects=False)
+
+    def fetch_httpx_default(self, target: str):
+        return httpx.get(target)
+
+    def fetch_httpx_follow(self, target: str):
+        return httpx.get(target, follow_redirects=True)
+
+    def fetch_session_safe(self, target: str):
+        return self.httpx_client.get(target)
+
+    def fetch_session_redir(self, target: str):
+        return self.req_session.get(target)
+`,
+	}
+	span := func(file, lineSub, token string) model.Location {
+		t.Helper()
+		for i, line := range strings.Split(files[file], "\n") {
+			if strings.Contains(line, lineSub) {
+				col := strings.Index(line, token)
+				return model.Location{Path: file, StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)}
+			}
+		}
+		t.Fatalf("missing %q in %s", lineSub, file)
+		return model.Location{}
+	}
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: span("client.py", "requests.get(target)", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "allow_redirects=False", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "httpx.get(target)", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "follow_redirects=True", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "self.httpx_client.get(target)", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "self.req_session.get(target)", "target"), TaintedParameter: "target"},
+	}
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	want := map[string]string{
+		"py:server.py:ip_to_redir":                "ssrf-redirect-bypass",
+		"py:server.py:ip_to_httpx_follow":         "ssrf-redirect-bypass",
+		"py:server.py:ip_positive_branch":         "ssrf-redirect-bypass",
+		"py:server.py:ip_six_flags_redir":         "ssrf-redirect-bypass",
+		"py:server.py:ip_to_session_redir":        "ssrf-redirect-bypass",
+		"py:server.py:bare_is_private_still_ssrf": "ssrf-url",
+		"py:server.py:and_chain_still_ssrf":       "ssrf-url",
+	}
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		if prev, dup := got[m.SurfaceID]; dup {
+			t.Fatalf("duplicate match on %s: prev=%s, cur=%+v", m.SurfaceID, prev, m)
+		}
+		got[m.SurfaceID] = m.RuleID
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+	for id, rule := range want {
+		if got[id] != rule {
+			t.Fatalf("%s: got %q, want %q (all=%v)", id, got[id], rule, got)
+		}
+	}
+
+	// Verify --interfile trace attribution respects the same caller IP guard semantics.
+	interfileHits := append(slices.Clone(hits),
+		opengrep.SinkMatch{
+			RuleID: "ssrf-url", Span: span("client.py", "allow_redirects=False", "target"), TaintedParameter: "url",
+			TaintTrace: []model.Location{
+				span("server.py", "def ip_to_safe(url: str):", "url"),
+				span("server.py", "ApiClient().fetch_safe(url)", "url"),
+			},
+		},
+		opengrep.SinkMatch{
+			RuleID: "ssrf-url", Span: span("client.py", "requests.get(target)", "target"), TaintedParameter: "url",
+			TaintTrace: []model.Location{
+				span("server.py", "def ip_to_redir(url: str):", "url"),
+				span("server.py", "ApiClient().fetch_default(url)", "url"),
+			},
+		},
+	)
+	ri, err := ExtractWithMatches(t.Context(), snap, interfileHits)
+	if err != nil || len(ri.ParseErrors)+len(ri.UnresolvedRegistrations) != 0 {
+		t.Fatalf("interfile: %+v, %v", ri, err)
+	}
+	gotInterfile := make(map[string]string, len(ri.Matches))
+	for _, m := range ri.Matches {
+		if prev, dup := gotInterfile[m.SurfaceID]; dup {
+			t.Fatalf("interfile duplicate match on %s: prev=%s, cur=%+v", m.SurfaceID, prev, m)
+		}
+		gotInterfile[m.SurfaceID] = m.RuleID
+	}
+	if len(gotInterfile) != len(want) {
+		t.Fatalf("interfile matches = %v, want %v", gotInterfile, want)
+	}
+	for id, rule := range want {
+		if gotInterfile[id] != rule {
+			t.Fatalf("interfile %s: got %q, want %q", id, gotInterfile[id], rule)
+		}
+	}
+}
+
+func TestPythonIPGuardAdversarialCases(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `import ipaddress
+import socket
+from urllib.parse import urlparse
+from client import ApiClient, mid_ip_guard_safe, mid_ip_guard_redir, wrap_url
+
+@app.tool()
+def comment_padded_reassign(url: str, other: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if ipaddress.ip_address(addr).is_global:
+        url = other
+        # c1
+        # c2
+        # c3
+        # c4
+        # c5
+        # c6
+        # c7
+        # c8
+        # c9
+        # c10
+        return ApiClient().fetch_safe(url)
+    return "blocked"
+
+@app.tool()
+def compound_reassign(url: str, other: str, cond: bool):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if ipaddress.ip_address(addr).is_global:
+        if cond:
+            url = other
+        return ApiClient().fetch_safe(url)
+    return "blocked"
+
+@app.tool()
+def chained_mid_reassign(url: str, other: str):
+    parsed = urlparse(url)
+    x = url = other
+    addr = socket.gethostbyname(parsed.hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def walrus_in_or_chain(url: str, other: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    ip = ipaddress.ip_address(addr)
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified or ((url := other) == ""):
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def walrus_sibling_arg(url: str, other: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe_two((url := other), url)
+
+@app.tool()
+def typed_httpx_safe(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient(None).fetch_typed_httpx(url)
+
+@app.tool()
+def urllib3_default_redir(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_urllib3_default(url)
+
+@app.tool()
+def urllib3_safe(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_urllib3_safe(url)
+
+@app.tool()
+def aenter_session_fail_closed(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_aenter(url)
+
+@app.tool()
+def dual_edge_guarded_then_unguarded(url: str):
+    if urlparse(url).hostname == "fixture.invalid":
+        url = wrap_url(url)
+    return ApiClient().fetch_safe(url)
+
+@app.tool()
+def multihop_mid_safe(url: str):
+    return mid_ip_guard_safe(url)
+
+@app.tool()
+def multihop_mid_redir(url: str):
+    return mid_ip_guard_redir(url)
+`,
+		"monkey.py": server + `import ipaddress
+import socket
+from urllib.parse import urlparse
+from client import ApiClient
+
+socket.gethostbyname = lambda h: "93.184.216.34"
+
+@app.tool()
+def monkey_patched_dns(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(url)
+`,
+		"client.py": `import ipaddress
+import socket
+from urllib.parse import urlparse
+import aiohttp
+import httpx
+import requests
+import urllib3
+
+def wrap_url(u: str) -> str:
+    return u
+
+class ApiClient:
+    def __init__(self, client: httpx.Client | None = None):
+        self.client = client
+        self.pool = urllib3.PoolManager()
+
+    async def __aenter__(self):
+        self.async_sess = aiohttp.ClientSession()
+        return self
+
+    def fetch_default(self, target: str):
+        return requests.get(target)
+
+    def fetch_safe(self, target: str):
+        return requests.get(target, allow_redirects=False)
+
+    def fetch_safe_two(self, _unused: str, target: str):
+        return requests.get(target, allow_redirects=False)
+
+    def fetch_typed_httpx(self, target: str):
+        return self.client.get(target)
+
+    def fetch_urllib3_default(self, target: str):
+        return self.pool.request("GET", target)
+
+    def fetch_urllib3_safe(self, target: str):
+        return self.pool.request("GET", target, redirect=False)
+
+    def fetch_aenter(self, target: str):
+        return self.async_sess.get(target)
+
+def mid_ip_guard_safe(u: str):
+    addr = socket.gethostbyname(urlparse(u).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_safe(u)
+
+def mid_ip_guard_redir(u: str):
+    addr = socket.gethostbyname(urlparse(u).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return ApiClient().fetch_default(u)
+`,
+	}
+	span := func(file, lineSub, token string) model.Location {
+		t.Helper()
+		for i, line := range strings.Split(files[file], "\n") {
+			if strings.Contains(line, lineSub) {
+				col := strings.Index(line, token)
+				return model.Location{Path: file, StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)}
+			}
+		}
+		t.Fatalf("missing %q in %s", lineSub, file)
+		return model.Location{}
+	}
+	fetchSafeLines := strings.Split(files["client.py"], "\n")
+	nthSpan := func(sub, token string, occurrence int) model.Location {
+		seen := 0
+		for i, line := range fetchSafeLines {
+			if strings.Contains(line, sub) {
+				seen++
+				if seen == occurrence {
+					col := strings.Index(line, token)
+					return model.Location{Path: "client.py", StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)}
+				}
+			}
+		}
+		t.Fatalf("missing occurrence %d of %q", occurrence, sub)
+		return model.Location{}
+	}
+	safeSpan1 := nthSpan("allow_redirects=False", "target", 1)
+	safeSpan2 := nthSpan("allow_redirects=False", "target", 2)
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: span("client.py", "return requests.get(target)", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: safeSpan1, TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: safeSpan2, TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "self.client.get(target)", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", `self.pool.request("GET", target)`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", `redirect=False`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: span("client.py", "self.async_sess.get(target)", "target"), TaintedParameter: "target"},
+		// Interfile trace for dual_edge_guarded_then_unguarded (must stay ssrf-url).
+		{
+			RuleID: "ssrf-url", Span: safeSpan1, TaintedParameter: "url",
+			TaintTrace: []model.Location{
+				span("server.py", "def dual_edge_guarded_then_unguarded(url: str):", "url"),
+				span("server.py", "url = wrap_url(url)", "url"),
+				span("server.py", "def dual_edge_guarded_then_unguarded", "url"), // dummy replaced below
+			},
+		},
+		// Interfile traces for multihop_mid_safe (must stay clean) & multihop_mid_redir (must become ssrf-redirect-bypass).
+		{
+			RuleID: "ssrf-url", Span: safeSpan1, TaintedParameter: "url",
+			TaintTrace: []model.Location{
+				span("server.py", "def multihop_mid_safe(url: str):", "url"),
+				span("server.py", "return mid_ip_guard_safe(url)", "url"),
+				span("client.py", "return ApiClient().fetch_safe(u)", "(u)"),
+			},
+		},
+		{
+			RuleID: "ssrf-url", Span: span("client.py", "return requests.get(target)", "target"), TaintedParameter: "url",
+			TaintTrace: []model.Location{
+				span("server.py", "def multihop_mid_redir(url: str):", "url"),
+				span("server.py", "return mid_ip_guard_redir(url)", "url"),
+				span("client.py", "return ApiClient().fetch_default(u)", "(u)"),
+			},
+		},
+	}
+	// Point dual_edge trace's second call span to the unguarded fetch_safe(url) line in server.py.
+	for i, line := range strings.Split(files["server.py"], "\n") {
+		if strings.Contains(line, "def dual_edge_guarded_then_unguarded") {
+			targetLine := strings.Split(files["server.py"], "\n")[i+3]
+			col := strings.Index(targetLine, "(url)") + 1
+			hits[7].TaintTrace[2] = model.Location{Path: "server.py", StartLine: i + 4, EndLine: i + 4, StartColumn: col + 1, EndColumn: col + 4}
+			break
+		}
+	}
+
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	want := map[string]string{
+		"py:server.py:comment_padded_reassign":          "ssrf-url",
+		"py:server.py:compound_reassign":                "ssrf-url",
+		"py:server.py:chained_mid_reassign":             "ssrf-url",
+		"py:server.py:walrus_in_or_chain":               "ssrf-url",
+		"py:server.py:walrus_sibling_arg":               "ssrf-url",
+		"py:server.py:urllib3_default_redir":            "ssrf-redirect-bypass",
+		"py:server.py:aenter_session_fail_closed":       "ssrf-redirect-bypass",
+		"py:server.py:dual_edge_guarded_then_unguarded": "ssrf-url",
+		"py:server.py:multihop_mid_redir":               "ssrf-redirect-bypass",
+		"py:monkey.py:monkey_patched_dns":               "ssrf-url",
+	}
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		if prev, dup := got[m.SurfaceID]; dup {
+			t.Fatalf("duplicate match on %s: prev=%s, cur=%+v", m.SurfaceID, prev, m)
+		}
+		got[m.SurfaceID] = m.RuleID
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+	for id, rule := range want {
+		if got[id] != rule {
+			t.Fatalf("%s: got %q, want %q (all=%v)", id, got[id], rule, got)
+		}
+	}
+}

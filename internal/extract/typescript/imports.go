@@ -25,9 +25,10 @@ type sinkKey struct {
 }
 
 type enrichedSink struct {
-	callee     string
-	callSpan   model.Location
-	binaryHint string
+	callee          string
+	callSpan        model.Location
+	binaryHint      string
+	followsRedirect bool
 }
 
 type classSummary struct {
@@ -224,7 +225,7 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 		}
 	}
 	switch strings.TrimPrefix(*spec, "node:") {
-	case "fs", "fs/promises", "path", "child_process", "http", "https", "http2", "url", "vm", "net", "tls":
+	case "fs", "fs/promises", "path", "child_process", "http", "https", "http2", "url", "vm", "net", "tls", "dns/promises":
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
 	}
 	switch *spec {
@@ -232,7 +233,7 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 		b.qualified = *spec
 	case "@modelcontextprotocol/sdk/server/stdio.js", "@modelcontextprotocol/sdk/server/sse.js", "@modelcontextprotocol/sdk/server/streamableHttp.js":
 		b.qualified = strings.TrimSuffix(*spec, ".js")
-	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
+	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "ipaddr.js", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
 		b.qualified = *spec
 	}
 	authModule := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(*spec, ".js"), ".ts"), ".mjs")

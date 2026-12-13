@@ -35,9 +35,19 @@ type FunctionSummary struct {
 	Sinks             []FunctionSink
 }
 
+// URLGuard distinguishes caller-side SSRF URL guards.
+type URLGuard uint8
+
+const (
+	URLGuardNone      URLGuard = iota
+	URLGuardIP                 // Private-IP / DNS guard: blocks ssrf-url, preserves redirect evaluation on the callee.
+	URLGuardAllowlist          // Literal hostname allowlist: blocks both ssrf-url and ssrf-redirect-bypass.
+)
+
 type FunctionSink struct {
-	Match opengrep.SinkMatch
-	Input Slot
+	Match           opengrep.SinkMatch
+	Input           Slot
+	FollowsRedirect bool // For ssrf-url sinks: whether the underlying HTTP client call follows redirects.
 }
 
 type CallEdge struct {
@@ -49,9 +59,9 @@ type CallEdge struct {
 }
 
 type Forward struct {
-	From, To   Slot
-	Keyword    string // Python keyword in place of To.Position
-	URLGuarded bool   // This argument passed a rejecting URL guard in the caller.
+	From, To Slot
+	Keyword  string   // Python keyword in place of To.Position
+	URLGuard URLGuard // Strongest rejecting/enclosing URL guard passed by this argument in the caller.
 }
 
 // Surface describes just the registered inputs. EntryParam rejects context and
@@ -185,6 +195,7 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	var slots [maxCallDepth + 1]Slot
 	input := sink.Input
 	taint := m.IsTaintRule()
+	var urlGuard URLGuard
 	if taint {
 		for i := len(stack) - 1; i > 0; i-- {
 			step := stack[i]
@@ -192,10 +203,30 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 				return
 			}
 			slots[i] = input
-			input = t.callerSlot(step, input, m.RuleID)
+			var stepGuard URLGuard
+			input, stepGuard = t.callerSlot(step, input, m.RuleID)
+			if stepGuard > urlGuard {
+				urlGuard = stepGuard
+			}
 		}
 		if input.Position < 1 || input.Position > len(stack[0].fn.Params) {
 			return
+		}
+		switch m.RuleID {
+		case "ssrf-redirect-bypass":
+			if urlGuard == URLGuardAllowlist {
+				return
+			}
+		case "ssrf-url":
+			switch urlGuard {
+			case URLGuardAllowlist:
+				return
+			case URLGuardIP:
+				if !sink.FollowsRedirect {
+					return
+				}
+				m.RuleID = "ssrf-redirect-bypass"
+			}
 		}
 		param := t.surface.EntryParam(input)
 		if param == "" {
@@ -252,13 +283,14 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	t.result.Matches = append(t.result.Matches, m)
 }
 
-func (t *traversal) callerSlot(step chainStep, input Slot, ruleID string) Slot {
+func (t *traversal) callerSlot(step chainStep, input Slot, ruleID string) (Slot, URLGuard) {
 	var from Slot
+	var guard URLGuard
 	formal := step.fn.Params[input.Position-1]
 	for _, arg := range step.via.Args {
 		*t.budget -= 1
 		if *t.budget < 0 {
-			return Slot{}
+			return Slot{}, URLGuardNone
 		}
 		if arg.Keyword != "" {
 			if formal.NoKeyword || arg.Keyword != formal.Name {
@@ -274,10 +306,13 @@ func (t *traversal) callerSlot(step chainStep, input Slot, ruleID string) Slot {
 			}
 			value.Field = input.Field
 		}
-		if from.Position != 0 || ((ruleID == "ssrf-url" || ruleID == "ssrf-redirect-bypass") && arg.URLGuarded && value.Field == arg.From.Field) {
-			return Slot{}
+		if from.Position != 0 {
+			return Slot{}, URLGuardNone
 		}
 		from = value
+		if (ruleID == "ssrf-url" || ruleID == "ssrf-redirect-bypass") && value.Field == arg.From.Field {
+			guard = arg.URLGuard
+		}
 	}
-	return from
+	return from, guard
 }

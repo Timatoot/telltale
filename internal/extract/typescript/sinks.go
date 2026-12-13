@@ -70,11 +70,11 @@ type handlerBody struct {
 }
 
 type interfileHit struct {
-	match      opengrep.SinkMatch
-	slot       facts.Slot
-	isURI      bool
-	urlGuarded bool
-	callSpan   model.Location
+	match    opengrep.SinkMatch
+	slot     facts.Slot
+	isURI    bool
+	urlGuard facts.URLGuard
+	callSpan model.Location
 }
 
 type callEvidence struct {
@@ -258,14 +258,19 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 				}
 				i := len(body.interfile)
 				body.interfile = append(body.interfile, interfileHit{match: hit.match, slot: slot, isURI: isURI, callSpan: callSpan})
-				// An interfile trace identifies a call and a source slot. With
-				// multiple arguments it may not distinguish the forwarded value.
-				arg := onlyArgument(n.ChildByFieldName("arguments"))
-				if (hit.match.RuleID == "ssrf-url" || hit.match.RuleID == "ssrf-redirect-bypass") && guard.matches(f, arg) && slot == f.inputSlot(arg, env, owner) {
-					f.remaining -= 32
-					f.urlGuardChecks = append(f.urlGuardChecks, func() {
-						body.interfile[i].urlGuarded = guard.proven(f)
-					})
+				// Check all positional and object-property arguments matching slot;
+				// apply the guard only when at least one matches and every matching
+				// argument satisfies the guard without sibling-arg mutation.
+				if hit.match.RuleID == "ssrf-url" || hit.match.RuleID == "ssrf-redirect-bypass" {
+					if guard.kind != facts.URLGuardNone && f.interfileCallGuarded(n, env, owner, slot, guard) {
+						f.remaining -= 32
+						guardKind := guard.kind
+						f.urlGuardChecks = append(f.urlGuardChecks, func() {
+							if guard.proven(f) {
+								body.interfile[i].urlGuard = guardKind
+							}
+						})
+					}
 				}
 			}
 		}
@@ -286,11 +291,18 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		if m.RuleID == "cmd-arg-exec" {
 			m.BinaryHint = f.argBinaryHint(n, m.NormalizedCallee, env)
 		}
+		var followsRedirect bool
+		var redirectOptionRefs []*sitter.Node
+		if m.RuleID == "ssrf-url" {
+			followsRedirect, redirectOptionRefs = f.ssrfFollowsRedirects(n, fn, m.NormalizedCallee, env)
+		}
 		if m.IsTaintRule() {
 			if f.enrichedSinks == nil {
 				f.enrichedSinks = make(map[sinkKey]enrichedSink)
 			}
-			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{callee: m.NormalizedCallee, callSpan: span, binaryHint: m.BinaryHint}
+			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{
+				callee: m.NormalizedCallee, callSpan: span, binaryHint: m.BinaryHint, followsRedirect: followsRedirect,
+			}
 		}
 		bound := boundHit{match: m}
 		var slot facts.Slot
@@ -306,7 +318,26 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 				bound.match.TaintedParameter = slot.Field
 			}
 		}
-		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot})
+		sinkIdx := len(body.graph.Sinks)
+		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot, FollowsRedirect: followsRedirect})
+		if m.RuleID == "ssrf-url" && !followsRedirect && len(redirectOptionRefs) > 0 {
+			sKey := sinkKey{m.RuleID, m.Span}
+			refs := redirectOptionRefs
+			f.remaining -= 32
+			f.urlGuardChecks = append(f.urlGuardChecks, func() {
+				for _, ref := range refs {
+					resolved := f.constantValue(ref)
+					if resolved == nil || resolved.Id() == ref.Id() || f.mutated[resolved.Id()] {
+						body.graph.Sinks[sinkIdx].FollowsRedirect = true
+						if e, ok := f.enrichedSinks[sKey]; ok {
+							e.followsRedirect = true
+							f.enrichedSinks[sKey] = e
+						}
+						return
+					}
+				}
+			})
+		}
 		// A helper may itself be registered as a tool. Only its own
 		// sources belong to the existing direct-handler join.
 		if len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
@@ -879,11 +910,19 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 				}
 				keys[key] = true
 				if from := f.inputSlot(value, env, owner); from.Position != 0 {
-					edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos, Field: key}, URLGuarded: guard.matches(f, value)})
+					var argGuard facts.URLGuard
+					if guard.matchesCallArg(f, n, value) {
+						argGuard = guard.kind
+					}
+					edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos, Field: key}, URLGuard: argGuard})
 				}
 			}
 		} else if from := f.inputSlot(arg, env, owner); from.Position != 0 {
-			edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}, URLGuarded: guard.matches(f, arg)})
+			var argGuard facts.URLGuard
+			if guard.matchesCallArg(f, n, arg) {
+				argGuard = guard.kind
+			}
+			edge.Args = append(edge.Args, facts.Forward{From: from, To: facts.Slot{Position: pos}, URLGuard: argGuard})
 		}
 	}
 	if edge.Local == nil && module == "" && len(edge.Args) == 0 && kind(fn) != "subscript_expression" && kind(fn) != "call_expression" {
@@ -892,12 +931,13 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 	f.remaining -= 16 + len(edge.Args)*16
 	body := f.body(owner)
 	body.graph.Edges = append(body.graph.Edges, edge)
-	if guard.name != "" && slices.ContainsFunc(edge.Args, func(arg facts.Forward) bool { return arg.URLGuarded }) {
+	if guard.kind != facts.URLGuardNone && slices.ContainsFunc(edge.Args, func(arg facts.Forward) bool { return arg.URLGuard != facts.URLGuardNone }) {
 		f.remaining -= 32
+		edgeIdx := len(body.graph.Edges) - 1
 		f.urlGuardChecks = append(f.urlGuardChecks, func() {
 			if !guard.proven(f) {
-				for i := range edge.Args {
-					edge.Args[i].URLGuarded = false
+				for i := range body.graph.Edges[edgeIdx].Args {
+					body.graph.Edges[edgeIdx].Args[i].URLGuard = facts.URLGuardNone
 				}
 			}
 		})
@@ -953,7 +993,7 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		if ctx.Err() != nil {
 			return
 		}
-		if hit.urlGuarded || (s.Branch != nil && !facts.Encloses(*s.Branch, hit.callSpan)) {
+		if s.Branch != nil && !facts.Encloses(*s.Branch, hit.callSpan) {
 			continue
 		}
 		if s.ToolID != "" && hit.isURI {
@@ -971,7 +1011,30 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		if !ok {
 			continue
 		}
-		key := dedupKey{hit.match.RuleID, hit.match.GuardReason, param, hit.match.Span}
+		ruleID := hit.match.RuleID
+		if ruleID == "ssrf-url" || ruleID == "ssrf-redirect-bypass" {
+			guard := hit.urlGuard
+			if g := tsInterfileTraceGuard(index, body, hit.match.TaintTrace); g > guard {
+				guard = g
+			}
+			switch ruleID {
+			case "ssrf-redirect-bypass":
+				if guard == facts.URLGuardAllowlist {
+					continue
+				}
+			case "ssrf-url":
+				switch guard {
+				case facts.URLGuardAllowlist:
+					continue
+				case facts.URLGuardIP:
+					if !enriched.followsRedirect {
+						continue
+					}
+					ruleID = "ssrf-redirect-bypass"
+				}
+			}
+		}
+		key := dedupKey{ruleID, hit.match.GuardReason, param, hit.match.Span}
 		if seen[key] {
 			continue
 		}
@@ -981,6 +1044,7 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 			return
 		}
 		out := hit.match
+		out.RuleID = ruleID
 		out.NormalizedCallee, out.CallSpan = enriched.callee, enriched.callSpan
 		out.BinaryHint = enriched.binaryHint
 		out.TaintedParameter = param
@@ -988,6 +1052,105 @@ func (m *moduleSummary) joinInterfile(ctx context.Context, index moduleIndex, bo
 		out.InterfileAttributed = true
 		m.result.Matches = append(m.result.Matches, out)
 	}
+}
+
+func (f *sourceFile) interfileCallGuarded(call *sitter.Node, env *scope, owner *sitter.Node, slot facts.Slot, guard urlGuard) bool {
+	matched := false
+	for arg := range children(call.ChildByFieldName("arguments")) {
+		if kind(arg) == "spread_element" {
+			return false
+		}
+		if kind(arg) == "object" {
+			for field := range children(arg) {
+				var value *sitter.Node
+				switch field.Kind() {
+				case "shorthand_property_identifier":
+					value = field
+				case "pair":
+					value = field.ChildByFieldName("value")
+				case "spread_element":
+					return false
+				}
+				if value != nil && f.inputSlot(value, env, owner) == slot {
+					if !guard.matchesCallArg(f, call, value) {
+						return false
+					}
+					matched = true
+				}
+			}
+			continue
+		}
+		if f.inputSlot(arg, env, owner) == slot {
+			if !guard.matchesCallArg(f, call, arg) {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
+}
+
+// Compute the effective URLGuard from intermediate helper functions along an
+// interfile trace (minimum within any single helper, maximum across distinct helpers).
+func tsInterfileTraceGuard(index moduleIndex, entryBody *handlerBody, trace []model.Location) facts.URLGuard {
+	if len(trace) <= 1 {
+		return facts.URLGuardNone
+	}
+	byBody := make(map[*handlerBody][]model.Location)
+	for _, loc := range trace[1:] {
+		mod := index[loc.Path]
+		if mod == nil {
+			continue
+		}
+		var owner *handlerBody
+		for _, b := range mod.bodiesList {
+			if b == entryBody || b.location == nil || !facts.Encloses(*b.location, loc) {
+				continue
+			}
+			if owner == nil || facts.Encloses(*owner.location, *b.location) {
+				owner = b
+			}
+		}
+		if owner != nil {
+			byBody[owner] = append(byBody[owner], loc)
+		}
+	}
+	best := facts.URLGuardNone
+	for b, spans := range byBody {
+		matched := false
+		weakest := facts.URLGuardAllowlist
+		for i := range b.graph.Edges {
+			edge := &b.graph.Edges[i]
+			matchedSpan := false
+			for _, loc := range spans {
+				if facts.Encloses(edge.Span, loc) {
+					matchedSpan = true
+					break
+				}
+			}
+			if !matchedSpan {
+				continue
+			}
+			edgeMatched := false
+			edgeWeakest := facts.URLGuardAllowlist
+			for _, arg := range edge.Args {
+				edgeMatched = true
+				if arg.URLGuard < edgeWeakest {
+					edgeWeakest = arg.URLGuard
+				}
+			}
+			if edgeMatched {
+				matched = true
+				if edgeWeakest < weakest {
+					weakest = edgeWeakest
+				}
+			}
+		}
+		if matched && weakest > best {
+			best = weakest
+		}
+	}
+	return best
 }
 
 func unwrapTSType(n *sitter.Node) *sitter.Node {

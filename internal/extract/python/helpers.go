@@ -330,7 +330,7 @@ arguments:
 		if from.Position != 0 {
 			ref.edge.Args = append(ref.edge.Args, facts.Forward{
 				From: from, To: facts.Slot{Position: pos}, Keyword: kw,
-				URLGuarded: f.guardedHelperURL(call, arg, env),
+				URLGuard: f.guardedHelperURL(call, arg, env),
 			})
 		}
 	}
@@ -573,7 +573,27 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		if !params[param] {
 			continue
 		}
-		key := dedupKey{cand.match.RuleID, cand.match.GuardReason, param, cand.match.Span}
+		ruleID := cand.match.RuleID
+		if ruleID == "ssrf-url" || ruleID == "ssrf-redirect-bypass" {
+			guard := interfileURLGuard(modules, lookup, cand, branch, dispatchArgPos, param)
+			switch ruleID {
+			case "ssrf-redirect-bypass":
+				if guard == facts.URLGuardAllowlist {
+					continue
+				}
+			case "ssrf-url":
+				switch guard {
+				case facts.URLGuardAllowlist:
+					continue
+				case facts.URLGuardIP:
+					if !enriched.followsRedirect {
+						continue
+					}
+					ruleID = "ssrf-redirect-bypass"
+				}
+			}
+		}
+		key := dedupKey{ruleID, cand.match.GuardReason, param, cand.match.Span}
 		if seen[key] {
 			continue
 		}
@@ -582,6 +602,7 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 			return
 		}
 		m := cand.match
+		m.RuleID = ruleID
 		m.NormalizedCallee, m.CallSpan = enriched.callee, enriched.callSpan
 		m.BinaryHint = enriched.binaryHint
 		m.TaintedParameter = param
@@ -589,4 +610,100 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 		m.InterfileAttributed = true
 		result.Matches = append(result.Matches, m)
 	}
+}
+
+// Compute the effective URLGuard along an interfile trace. Within any single
+// function, take the minimum (weakest) guard across all edges matching the
+// trace so an unguarded call cannot be hidden by a sibling guarded call.
+// Across distinct functions in the trace chain, take the maximum guard.
+func interfileURLGuard(modules map[string]*moduleSummary, entry *facts.FunctionSummary, cand interfileCandidate, branch *model.Location, dispatchArgPos int, param string) facts.URLGuard {
+	fnGuard := func(fn *facts.FunctionSummary, spans []model.Location, filterParam bool) facts.URLGuard {
+		matched := false
+		weakest := facts.URLGuardAllowlist
+		for i := range fn.Edges {
+			edge := &fn.Edges[i]
+			if filterParam && branch != nil && !facts.Encloses(*branch, edge.Span) {
+				continue
+			}
+			matchedSpan := false
+			for _, loc := range spans {
+				if facts.Encloses(edge.Span, loc) {
+					matchedSpan = true
+					break
+				}
+			}
+			if !matchedSpan {
+				continue
+			}
+			edgeMatched := false
+			edgeWeakest := facts.URLGuardAllowlist
+			for _, arg := range edge.Args {
+				if filterParam {
+					if arg.From.Position != cand.paramPos {
+						continue
+					}
+					if dispatchArgPos > 0 {
+						if arg.From.Field != param {
+							continue
+						}
+					} else if arg.From.Field != "" {
+						continue
+					}
+				}
+				edgeMatched = true
+				if arg.URLGuard < edgeWeakest {
+					edgeWeakest = arg.URLGuard
+				}
+			}
+			if edgeMatched {
+				matched = true
+				if edgeWeakest < weakest {
+					weakest = edgeWeakest
+				}
+			}
+		}
+		if !matched {
+			return facts.URLGuardNone
+		}
+		return weakest
+	}
+
+	entrySpans := make([]model.Location, 0, len(cand.spans))
+	for _, sp := range cand.spans {
+		entrySpans = append(entrySpans, sp.loc)
+	}
+	best := fnGuard(entry, entrySpans, true)
+	if len(cand.match.TaintTrace) <= 1 || best == facts.URLGuardAllowlist {
+		return best
+	}
+
+	// Check intermediate helper functions touched by the interfile trace.
+	byFn := make(map[*facts.FunctionSummary][]model.Location)
+	for _, loc := range cand.match.TaintTrace[1:] {
+		mod := modules[loc.Path]
+		if mod == nil {
+			continue
+		}
+		// Pick the innermost function enclosing loc.
+		var owner *facts.FunctionSummary
+		var ownerLoc model.Location
+		for fnLoc, fn := range mod.locations {
+			if fn == entry || !facts.Encloses(fnLoc, loc) {
+				continue
+			}
+			if owner == nil || facts.Encloses(ownerLoc, fnLoc) {
+				owner = fn
+				ownerLoc = fnLoc
+			}
+		}
+		if owner != nil {
+			byFn[owner] = append(byFn[owner], loc)
+		}
+	}
+	for fn, spans := range byFn {
+		if g := fnGuard(fn, spans, false); g > best {
+			best = g
+		}
+	}
+	return best
 }
