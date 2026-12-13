@@ -116,6 +116,7 @@ type fieldAssignEdge struct {
 type stagedModule struct {
 	tools                   []model.ToolFact
 	targets                 map[int]handlerRef
+	targetPositions         map[int]int
 	pendingSchemas          map[int]pendingSchema
 	listings                map[int]dispatchKey
 	dispatchers             map[serverInstanceKey]handlerRef
@@ -140,6 +141,7 @@ type deferredReadResEntry struct {
 type deferredRegistration struct {
 	regOrder        int
 	origin          serverOrigin
+	originFile      string
 	expectedRole    role
 	fallbackGap     string
 	fallbackRes     bool
@@ -594,89 +596,15 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, owner *sit
 }
 
 func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
-	savedCounts := maps.Clone(f.counts)
-	savedUnnamed := f.unnamed
-	savedResIDs := f.resourceIDs
-	savedResult := f.result
-	savedTargets := f.targets
-	savedPendingSchemas := f.pendingSchemas
-	savedListings := f.listings
-	savedDispatchers := f.dispatchers
-	savedResourceTargets := f.resourceTargets
-	savedResourceReaders := f.resourceReaders
-	savedResourceLists := f.resourceLists
-	savedPendingDescs := f.pendingDescs
-	savedPendingToolNames := f.pendingToolNames
-	savedUnresolvedToolNames := f.unresolvedToolNames
-	savedPendingListings := f.pendingListings
-	savedPendingLoops := f.pendingLoops
-	savedBodiesList := f.bodiesList
-
-	f.counts = make(map[string]int)
-	f.unnamed = 0
-	f.resourceIDs = facts.ResourceIDs{}
-	f.result = facts.Result{}
-	f.targets = make(map[int]handlerRef)
-	f.pendingSchemas = make(map[int]pendingSchema)
-	f.listings = make(map[int]dispatchKey)
-	f.dispatchers = make(map[serverInstanceKey]handlerRef)
-	f.resourceTargets = nil
-	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
-	f.resourceLists = make(map[serverInstanceKey]bool)
-	f.pendingDescs = nil
-	f.pendingToolNames = make(map[int]*constExpr)
-	f.unresolvedToolNames = make(map[int]bool)
-	f.pendingListings = nil
-	f.pendingLoops = nil
-
-	if reg.hasResourceList && reg.expectedRole == lowServer {
-		f.resourceLists[reg.instance] = true
-	}
-
-	regCopy := reg
-	regCopy.deferred = false
-	regCopy.gap = reg.deferredGap
-	f.extractRegistration(regCopy)
-
-	staged := stagedModule{
-		tools:                   f.result.Tools,
-		targets:                 f.targets,
-		pendingSchemas:          f.pendingSchemas,
-		listings:                f.listings,
-		dispatchers:             f.dispatchers,
-		resources:               f.result.Resources,
-		resourceTargets:         f.resourceTargets,
-		resourceReaders:         f.resourceReaders,
-		resourceLists:           f.resourceLists,
-		pendingDescs:            f.pendingDescs,
-		pendingToolNames:        f.pendingToolNames,
-		unresolvedToolNames:     f.unresolvedToolNames,
-		pendingListings:         f.pendingListings,
-		pendingLoops:            f.pendingLoops,
-		unresolvedRegistrations: f.result.UnresolvedRegistrations,
-		unresolvedDescriptions:  f.result.UnresolvedDescriptions,
-	}
-
-	newBodies := f.bodiesList[len(savedBodiesList):]
-	f.counts = savedCounts
-	f.unnamed = savedUnnamed
-	f.resourceIDs = savedResIDs
-	f.result = savedResult
-	f.targets = savedTargets
-	f.pendingSchemas = savedPendingSchemas
-	f.listings = savedListings
-	f.dispatchers = savedDispatchers
-	f.resourceTargets = savedResourceTargets
-	f.resourceReaders = savedResourceReaders
-	f.resourceLists = savedResourceLists
-	f.pendingDescs = savedPendingDescs
-	f.pendingToolNames = savedPendingToolNames
-	f.unresolvedToolNames = savedUnresolvedToolNames
-	f.pendingListings = savedPendingListings
-	f.pendingLoops = savedPendingLoops
-	savedBodiesList = append(savedBodiesList, newBodies...)
-	f.bodiesList = savedBodiesList
-
+	staged := f.runStaged(func() {
+		if reg.hasResourceList && reg.expectedRole == lowServer {
+			f.resourceLists[reg.instance] = true
+		}
+		regCopy := reg
+		regCopy.deferred = false
+		regCopy.gap = reg.deferredGap
+		f.extractRegistration(regCopy)
+	})
 	f.remaining -= 64
 	if f.remaining < 0 {
 		return
@@ -871,9 +799,9 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 		queue = append(queue, propQueueItem{isField: true, field: slot, val: val})
 	}
 
-	var resolveStaticOrigin func(mod *moduleSummary, origin serverOrigin, seen []importRef, depth int) []propResolvedServer
-	resolveStaticOrigin = func(mod *moduleSummary, origin serverOrigin, seen []importRef, depth int) []propResolvedServer {
-		if depth > maxPropDepth || mod == nil {
+	var resolveStaticOrigin func(mod *moduleSummary, origin serverOrigin, seen []importRef, depth int, budget *int) []propResolvedServer
+	resolveStaticOrigin = func(mod *moduleSummary, origin serverOrigin, seen []importRef, depth int, budget *int) []propResolvedServer {
+		if depth > maxPropDepth || mod == nil || *budget < 0 {
 			return nil
 		}
 		applyUnwrap := func(r role, inst serverInstanceKey) (role, serverInstanceKey, bool) {
@@ -892,9 +820,9 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 				return []propResolvedServer{{role: r, instance: inst, depth: 0}}
 			}
 		case originImport:
-			tmod, exp, nextSeen := resolveServerExportStack(index, origin.ref, seen, &mod.remaining)
+			tmod, exp, nextSeen := resolveServerExportStack(index, origin.ref, seen, budget)
 			if tmod != nil && exp.origin.kind != originNone {
-				nested := resolveStaticOrigin(tmod, exp.origin, nextSeen, depth+1)
+				nested := resolveStaticOrigin(tmod, exp.origin, nextSeen, depth+1, budget)
 				var out []propResolvedServer
 				for _, v := range nested {
 					if r, inst, ok := applyUnwrap(v.role, v.instance); ok {
@@ -906,11 +834,11 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 		case originFactoryCall:
 			var r role
 			if origin.localFnID != 0 {
-				r = resolveFactoryRole(index, mod.path, origin.localFnID, nil, 0, &mod.remaining)
+				r = resolveFactoryRole(index, mod.path, origin.localFnID, nil, 0, budget)
 			} else if origin.ref.file != "" {
-				tmod, exp := resolveServerExport(index, origin.ref, &mod.remaining)
+				tmod, exp := resolveServerExport(index, origin.ref, budget)
 				if tmod != nil && exp.fnID != 0 {
-					r = resolveFactoryRole(index, tmod.path, exp.fnID, nil, 0, &mod.remaining)
+					r = resolveFactoryRole(index, tmod.path, exp.fnID, nil, 0, budget)
 				}
 			}
 			r, inst, ok := applyUnwrap(r, origin.instance)
@@ -947,7 +875,7 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 			continue
 		}
 		for _, fe := range mod.fieldAssignEdges {
-			for _, v := range resolveStaticOrigin(mod, fe.origin, nil, 0) {
+			for _, v := range resolveStaticOrigin(mod, fe.origin, nil, 0, &mod.remaining) {
 				enqueueField(propFieldSlot{file: file, classID: fe.classID, field: fe.field}, v)
 			}
 		}
@@ -957,7 +885,7 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 				continue
 			}
 			for _, arg := range ce.args {
-				for _, v := range resolveStaticOrigin(mod, arg.origin, nil, 0) {
+				for _, v := range resolveStaticOrigin(mod, arg.origin, nil, 0, &mod.remaining) {
 					enqueueParam(propParamSlot{file: targetFile, fnID: targetFnID, paramIdx: arg.paramIdx, prop: arg.prop}, propResolvedServer{
 						role:     v.role,
 						instance: v.instance,
@@ -1108,8 +1036,11 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 		}
 	}
 
-	resolveOriginBindings := func(mod *moduleSummary, origin serverOrigin) []propResolvedServer {
-		if res := resolveStaticOrigin(mod, origin, nil, 0); len(res) > 0 {
+	resolveOriginBindings := func(mod *moduleSummary, origin serverOrigin, budget *int) []propResolvedServer {
+		if mod == nil {
+			return nil
+		}
+		if res := resolveStaticOrigin(mod, origin, nil, 0, budget); len(res) > 0 {
 			return res
 		}
 		var out []propResolvedServer
@@ -1173,7 +1104,11 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 			if ctx.Err() != nil || mod.remaining < 0 {
 				return
 			}
-			resolved := resolveOriginBindings(mod, def.origin)
+			originMod := mod
+			if def.originFile != "" {
+				originMod = index[def.originFile]
+			}
+			resolved := resolveOriginBindings(originMod, def.origin, &mod.remaining)
 			var matched []propResolvedServer
 			seenInst := make(map[serverInstanceKey]bool)
 			for _, v := range resolved {
@@ -1277,6 +1212,12 @@ func (m *moduleSummary) commitStaged(st stagedModule, inst serverInstanceKey, de
 		m.result.Tools = append(m.result.Tools, t)
 		if ref, ok := st.targets[i]; ok {
 			m.targets[newIdx] = ref
+		}
+		if pos, ok := st.targetPositions[i]; ok && pos > 0 {
+			if m.targetPositions == nil {
+				m.targetPositions = make(map[int]int)
+			}
+			m.targetPositions[newIdx] = pos
 		}
 		if ps, ok := st.pendingSchemas[i]; ok {
 			m.pendingSchemas[newIdx] = ps

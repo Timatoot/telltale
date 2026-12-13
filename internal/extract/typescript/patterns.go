@@ -14,21 +14,23 @@ type dispatchKey struct {
 }
 
 type registration struct {
-	call            *sitter.Node
-	method          string
-	instance        serverInstanceKey
-	request         role
-	handler         binding
-	gap             string
-	deferred        bool
-	deferredGap     string
-	origin          serverOrigin
-	expectedRole    role
-	fallbackGap     string
-	hasResourceList bool
-	isReadResource  bool
-	loopSpec        *loopRegSpec
-	loopList        *sitter.Node
+	call             *sitter.Node
+	owner            *sitter.Node
+	wrapperOwnerFnID uint64
+	method           string
+	instance         serverInstanceKey
+	request          role
+	handler          binding
+	gap              string
+	deferred         bool
+	deferredGap      string
+	origin           serverOrigin
+	expectedRole     role
+	fallbackGap      string
+	hasResourceList  bool
+	isReadResource   bool
+	loopSpec         *loopRegSpec
+	loopList         *sitter.Node
 }
 
 type factoryReturn struct {
@@ -178,7 +180,7 @@ func (f *sourceFile) boundRegistration(fn, arg *sitter.Node, env *scope, depth i
 	return binding{}
 }
 
-func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
+func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitter.Node) {
 	fn := unwrapExpr(call.ChildByFieldName("function"))
 	var method string
 	var receiver binding
@@ -207,7 +209,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope) {
 	if kind(args) != "arguments" {
 		return
 	}
-	reg := registration{call: call, method: method, instance: receiver.instance}
+	reg := registration{call: call, owner: owner, method: method, instance: receiver.instance}
 	if method == "setRequestHandler" {
 		reg.request = f.value(first(args), env).role
 	}

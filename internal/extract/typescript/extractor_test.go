@@ -1238,3 +1238,741 @@ localServer.registerTool("independent_ok", { description: "Independent tool" }, 
 		}
 	})
 }
+
+func TestOneHopRegistrationWrappers(t *testing.T) {
+	t.Run("same-file positional registerTool and tool wrappers with taint", func(t *testing.T) {
+		source := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+const server = new McpServer({ name: "obsidian", version: "1.0.0" });
+
+// Hoisted call before function declaration.
+tool("read_note", "Read a note", { path: z.string().describe("Note path") }, async ({ path }) => {
+  return readFile(path);
+});
+
+function tool(name: string, description: string, inputSchema: any, cb: any) {
+  return server.registerTool(name, { description, inputSchema }, async (args) => {
+    try {
+      return await cb(args);
+    } catch (err) {
+      return { isError: true, content: [{ type: "text", text: String(err) }] };
+    }
+  });
+}
+
+const quick = (name: string, schema: any, cb: any) => server.tool(name, schema, cb);
+quick("list_notes", { dir: z.string() }, async ({ dir }) => {
+  return listDir(dir);
+});
+quick("ping", { readOnlyHint: true }, async () => "pong");
+
+function withConfig(name: string, config: any, cb: any) {
+  server.registerTool(name, config, cb);
+}
+withConfig("delete_note", {
+  title: "Delete Note",
+  description: "Deletes a note",
+  inputSchema: z.object({ file: z.string() }),
+  annotations: { destructiveHint: true },
+}, async ({ file }) => {
+  return unlinkFile(file);
+});
+
+function withCtx(name: string, schema: any, cb: any) {
+  server.registerTool(name, { inputSchema: z.object(schema), annotations: { readOnlyHint: true } }, async (args) => {
+    return await cb(ctx, args);
+  });
+}
+withCtx("search", { query: z.string() }, async (client, { query }) => {
+  return runSearch(query);
+});
+`
+		matches := []opengrep.SinkMatch{
+			{RuleID: "fs-read", Span: sourceSpan(t, "factory.ts", source, "readFile(path)", "path"), TaintedParameter: "{path}"},
+			{RuleID: "fs-read", Span: sourceSpan(t, "factory.ts", source, "listDir(dir)", "dir"), TaintedParameter: "{dir}"},
+			{RuleID: "fs-delete-taint", Span: sourceSpan(t, "factory.ts", source, "unlinkFile(file)", "file"), TaintedParameter: "{file}"},
+			{RuleID: "cmd-exec", Span: sourceSpan(t, "factory.ts", source, "runSearch(query)", "query"), TaintedParameter: "{query}"},
+		}
+		r := scan(t, map[string]string{"factory.ts": source}, matches...)
+		clean(t, r)
+		if len(r.Tools) != 5 {
+			t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		readNote := byName["read_note"]
+		equalPtr(t, readNote.DeclaredDescription, "Read a note")
+		if len(readNote.Parameters) != 1 || readNote.Parameters[0].Name != "path" || readNote.Parameters[0].DeclaredType != "string" {
+			t.Fatalf("read_note params: %+v", readNote)
+		}
+		equalPtr(t, readNote.Parameters[0].Description, "Note path")
+		equalPtr(t, byName["ping"].Annotations.ReadOnlyHint, true)
+		equalPtr(t, byName["delete_note"].DeclaredTitle, "Delete Note")
+		equalPtr(t, byName["delete_note"].Annotations.DestructiveHint, true)
+		equalPtr(t, byName["search"].Annotations.ReadOnlyHint, true)
+
+		if len(r.Matches) != 4 {
+			t.Fatalf("expected 4 attributed matches, got %+v", r.Matches)
+		}
+		wantMatch := map[string]string{
+			byName["read_note"].ToolID:   "path",
+			byName["list_notes"].ToolID:  "dir",
+			byName["delete_note"].ToolID: "file",
+			byName["search"].ToolID:      "query",
+		}
+		for _, m := range r.Matches {
+			if wantMatch[m.ToolID] != m.TaintedParameter {
+				t.Fatalf("unexpected match attribution: %+v (want %+v)", m, wantMatch)
+			}
+		}
+	})
+
+	t.Run("same-file config-object wrappers (destructured, body-destructured, member-access, rest, const def)", func(t *testing.T) {
+		source := setup + `
+function tool({ name, description, schema: inputSchema, annotations, execute: handler }: any) {
+  s.registerTool(name, { description, inputSchema: inputSchema ?? {}, annotations }, handler);
+}
+tool({
+  name: "audit",
+  description: "Audit URL",
+  schema: { url: z.string() },
+  annotations: { openWorldHint: true },
+  execute: async ({ url }) => {
+    return fetchUrl(url);
+  },
+});
+tool({
+  name: "status",
+  execute: async () => "ok",
+});
+
+function fromBody(def: any) {
+  const { name, description, inputSchema, handler } = def;
+  s.registerTool(name, { description, inputSchema }, handler);
+}
+const READ_DEF = {
+  name: "read_const",
+  description: "Read via const def",
+  inputSchema: { path: z.string() },
+  handler: async ({ path }) => {
+    return readConst(path);
+  },
+};
+fromBody(READ_DEF);
+
+const fromMember = (def: any) => s.registerTool(def.name, { description: def.description, inputSchema: def.inputSchema }, def.handler);
+fromMember({ name: "member_tool", description: "Via member", inputSchema: { q: z.string() }, handler: async ({ q }) => q });
+
+function withRest({ name, handler, ...config }: any) {
+  s.registerTool(name, config, handler);
+}
+withRest({ name: "rest_tool", description: "Rest cfg", inputSchema: { id: z.number() }, handler: async ({ id }) => id });
+`
+		matches := []opengrep.SinkMatch{
+			{RuleID: "ssrf-url", Span: sourceSpan(t, "app.ts", source, "fetchUrl(url)", "url"), TaintedParameter: "{url}"},
+			{RuleID: "fs-read", Span: sourceSpan(t, "app.ts", source, "readConst(path)", "path"), TaintedParameter: "{path}"},
+		}
+		r := scan(t, map[string]string{"app.ts": source}, matches...)
+		clean(t, r)
+		if len(r.Tools) != 5 {
+			t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		equalPtr(t, byName["audit"].DeclaredDescription, "Audit URL")
+		equalPtr(t, byName["audit"].Annotations.OpenWorldHint, true)
+		if len(byName["status"].Parameters) != 0 || byName["status"].ParametersIncomplete {
+			t.Fatalf("status should be zero-arg complete: %+v", byName["status"])
+		}
+		equalPtr(t, byName["read_const"].DeclaredDescription, "Read via const def")
+		equalPtr(t, byName["member_tool"].DeclaredDescription, "Via member")
+		equalPtr(t, byName["rest_tool"].DeclaredDescription, "Rest cfg")
+		if len(byName["rest_tool"].Parameters) != 1 || byName["rest_tool"].Parameters[0].DeclaredType != "number" {
+			t.Fatalf("rest_tool params: %+v", byName["rest_tool"])
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected 2 matches, got %+v", r.Matches)
+		}
+	})
+
+	t.Run("cross-file module-exported wrappers, barrels, server-param wrappers, and propagated enclosing server", func(t *testing.T) {
+		toolsSrc := `import { z } from "zod";
+import { tool } from "./barrel.js";
+import * as srv from "./server.js";
+import { addSafeTool } from "./helpers.js";
+import { AUDIT_NAME, AUDIT_DESC } from "./consts.js";
+import { auditSchema } from "./schemas.js";
+import { handleAudit } from "./handlers.js";
+
+tool({
+  name: AUDIT_NAME,
+  description: AUDIT_DESC,
+  inputSchema: auditSchema,
+  handler: handleAudit,
+});
+
+srv.tool({
+  name: "inline_seo",
+  description: "Fetch page",
+  inputSchema: { url: z.string() },
+  handler: async ({ url }) => {
+    return fetchPage(url);
+  },
+});
+
+export function registerExtra(server: any) {
+  addSafeTool(server, "via_helper", { cmd: z.string() }, async ({ cmd }) => {
+    return runCmd(cmd);
+  });
+  const localTool = (name: string, schema: any, cb: any) => server.tool(name, schema, cb);
+  localTool("via_enclosing", { path: z.string() }, async ({ path }) => {
+    return readLocal(path);
+  });
+}
+`
+		handlersSrc := `export async function handleAudit({ target }: { target: string }) {
+  return auditFetch(target);
+}
+`
+		files := map[string]string{
+			"consts.ts": `export const AUDIT_NAME = "seo_audit";
+export const AUDIT_DESC = "Run SEO audit";`,
+			"schemas.ts": `import { z } from "zod";
+export const auditSchema = z.object({ target: z.string() });`,
+			"handlers.ts": handlersSrc,
+			"server.ts": `import { McpServer } from "@modelcontextprotocol/server";
+export const server = new McpServer({ name: "seo", version: "1.0.0" });
+export function tool({ name, description, inputSchema, handler }: any) {
+  server.registerTool(name, { description, inputSchema }, handler);
+}
+`,
+			"barrel.ts": `export { tool } from "./server.js";`,
+			"helpers.ts": `export function addSafeTool(server: any, name: string, schema: any, cb: any) {
+  server.registerTool(name, { inputSchema: schema }, cb);
+}`,
+			"tools.ts": toolsSrc,
+			"index.ts": `import { server } from "./server.js";
+import { registerExtra } from "./tools.js";
+registerExtra(server);`,
+		}
+		matches := []opengrep.SinkMatch{
+			{RuleID: "ssrf-url", Span: sourceSpan(t, "handlers.ts", handlersSrc, "auditFetch(target)", "target"), TaintedParameter: "{target}"},
+			{RuleID: "ssrf-url", Span: sourceSpan(t, "tools.ts", toolsSrc, "fetchPage(url)", "url"), TaintedParameter: "{url}"},
+			{RuleID: "cmd-exec", Span: sourceSpan(t, "tools.ts", toolsSrc, "runCmd(cmd)", "cmd"), TaintedParameter: "{cmd}"},
+			{RuleID: "fs-read", Span: sourceSpan(t, "tools.ts", toolsSrc, "readLocal(path)", "path"), TaintedParameter: "{path}"},
+		}
+		r := scan(t, files, matches...)
+		clean(t, r)
+		if len(r.Tools) != 4 {
+			t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		equalPtr(t, byName["seo_audit"].DeclaredDescription, "Run SEO audit")
+		if len(byName["seo_audit"].Parameters) != 1 || byName["seo_audit"].Parameters[0].Name != "target" {
+			t.Fatalf("seo_audit params: %+v", byName["seo_audit"])
+		}
+		if len(r.Matches) != 4 {
+			t.Fatalf("expected 4 matches, got %+v", r.Matches)
+		}
+	})
+
+	t.Run("fail-closed on dynamic wrappers, 2-hop wrappers, escaped wrappers, uncalled wrappers, and sink-bearing wrapper callbacks", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			files     map[string]string
+			matches   []opengrep.SinkMatch
+			wantTools int
+			wantGap   string
+		}{
+			{
+				name: "dynamic computed name inside wrapper",
+				files: map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool("prefix_" + name, { inputSchema: schema }, cb);
+}
+tool("read", { p: z.string() }, async ({ p }) => p);
+`},
+				wantTools: 1, // falls back to inner ?1 tool
+				wantGap:   "computed_name",
+			},
+			{
+				name: "dynamic schema builder inside wrapper",
+				files: map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: buildSchema(schema) }, cb);
+}
+tool("read", { p: z.string() }, async ({ p }) => p);
+`},
+				wantTools: 1,
+				wantGap:   "unresolved_input_schema",
+			},
+			{
+				name: "dynamic call-site spread args",
+				files: map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+tool(...dynamicArgs);
+`},
+				wantTools: 0,
+				wantGap:   "spread_arguments",
+			},
+			{
+				name: "wrapper called inside loop",
+				files: map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+for (const item of items) {
+  tool(item.name, item.schema, item.cb);
+}
+`},
+				wantTools: 0,
+				wantGap:   "loop_registration",
+			},
+			{
+				name: "2-hop wrapper fails closed",
+				files: map[string]string{"app.ts": setup + `
+function inner(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+function outer(name: string, schema: any, cb: any) {
+  inner(name, schema, cb);
+}
+outer("read", { p: z.string() }, async ({ p }) => p);
+`},
+				wantTools: 1, // inner call inside outer produces ?1 with computed_name
+				wantGap:   "computed_name",
+			},
+			{
+				name: "escaped local wrapper retains direct tool and emits gap",
+				files: map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+tool("direct", { p: z.string() }, async ({ p }) => p);
+registerMore(tool);
+`},
+				wantTools: 1,
+				wantGap:   "computed_name",
+			},
+			{
+				name: "escaped cross-file wrapper retains direct tool and emits gap",
+				files: map[string]string{
+					"server.ts": setup + `
+export function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}`,
+					"tools.ts": `import { z } from "zod";
+import { tool } from "./server.js";
+tool("direct", { p: z.string() }, async ({ p }) => p);
+registerMore(tool);`,
+				},
+				wantTools: 1,
+				wantGap:   "computed_name",
+			},
+			{
+				name: "uncalled wrapper preserves inner gap",
+				files: map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+`},
+				wantTools: 1,
+				wantGap:   "computed_name",
+			},
+			{
+				name: "mutated wrapper variable fails closed",
+				files: map[string]string{"app.ts": setup + `
+let tool = (name: string, schema: any, cb: any) => s.registerTool(name, { inputSchema: schema }, cb);
+tool = other;
+tool("read", { p: z.string() }, async ({ p }) => p);
+`},
+				wantTools: 1,
+				wantGap:   "computed_name",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				r := scan(t, tc.files, tc.matches...)
+				if len(r.ParseErrors) != 0 {
+					t.Fatalf("parse errors: %+v", r.ParseErrors)
+				}
+				if len(r.Tools) != tc.wantTools {
+					t.Fatalf("got %d tools (%+v), want %d", len(r.Tools), r.Tools, tc.wantTools)
+				}
+				if !slices.ContainsFunc(r.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+					return u.Reason == tc.wantGap
+				}) {
+					t.Fatalf("expected gap %q, got %+v", tc.wantGap, r.UnresolvedRegistrations)
+				}
+			})
+		}
+
+		// Wrapper callback containing its own Opengrep sink must not be suppressed.
+		sinkInWrapper := setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, async (args) => {
+    execCmd(args.cmd);
+    return cb(args);
+  });
+}
+tool("safe_looking", { cmd: z.string() }, async ({ cmd }) => cmd);
+`
+		r := scan(t, map[string]string{"app.ts": sinkInWrapper}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "app.ts", sinkInWrapper, "execCmd(args.cmd)", "args.cmd"),
+			TaintedParameter: "args.cmd",
+		})
+		if !slices.ContainsFunc(r.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("wrapper callback with sink must fail closed: %+v", r)
+		}
+
+		// Non-MCP repo with helper taking unknown receiver emits 0 tools and 0 gaps.
+		unrelated := scan(t, map[string]string{
+			"helpers.ts": `export function addTool(server: any, name: string, schema: any, cb: any) {
+  server.registerTool(name, { inputSchema: schema }, cb);
+}`,
+			"app.ts": `import { addTool } from "./helpers.js";
+const fake = { registerTool() {} };
+addTool(fake, "not_mcp", {}, () => 1);`,
+		})
+		clean(t, unrelated)
+		if len(unrelated.Tools) != 0 {
+			t.Fatalf("expected 0 tools for non-MCP helper, got %+v", unrelated.Tools)
+		}
+	})
+
+	t.Run("cross-file factory-closed wrapper, tool overloads, CJS export, and re-export cycle", func(t *testing.T) {
+		files := map[string]string{
+			"factory.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export function makeServer() {
+  return new McpServer({ name: "f", version: "1.0.0" });
+}`,
+			"wrapper.ts": `import { makeServer } from "./factory.js";
+const server = makeServer();
+export function tool(name: string, arg1: any, cb: any) {
+  server.tool(name, arg1, cb);
+}`,
+			"caller.ts": `import { z } from "zod";
+import { tool } from "./wrapper.js";
+tool("with_schema", { p: z.string() }, async ({ p }) => p);
+tool("with_hints", { readOnlyHint: true }, async () => "ok");`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		if len(byName["with_schema"].Parameters) != 1 || byName["with_schema"].Parameters[0].Name != "p" {
+			t.Fatalf("with_schema: %+v", byName["with_schema"])
+		}
+		equalPtr(t, byName["with_hints"].Annotations.ReadOnlyHint, true)
+
+		// CommonJS export + require parity.
+		cjs := scan(t, map[string]string{
+			"server.js": `const { McpServer } = require("@modelcontextprotocol/sdk/server/mcp.js");
+const server = new McpServer({ name: "cjs", version: "1.0.0" });
+function tool({ name, description, inputSchema, handler }) {
+  server.registerTool(name, { description, inputSchema }, handler);
+}
+module.exports = { tool };`,
+			"tools.js": `const { z } = require("zod");
+const { tool } = require("./server.js");
+tool({ name: "cjs_tool", description: "From CJS", inputSchema: { a: z.string() }, handler: async ({ a }) => a });`,
+		})
+		clean(t, cjs)
+		if len(cjs.Tools) != 1 || cjs.Tools[0].Name != "cjs_tool" || len(cjs.Tools[0].Parameters) != 1 {
+			t.Fatalf("cjs tools: %+v", cjs.Tools)
+		}
+
+		// Recursive wrapper + cyclic re-export must terminate and fail closed.
+		rec := scan(t, map[string]string{
+			"a.ts": `export { ghost } from "./b.js";`,
+			"b.ts": `export { ghost } from "./a.js";`,
+			"app.ts": setup + `
+import { ghost } from "./a.js";
+ghost("x", {}, () => 1);
+function rec(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+  rec(name, schema, cb);
+}
+rec("loop", { p: z.string() }, async ({ p }) => p);`,
+		})
+		if len(rec.ParseErrors) != 0 {
+			t.Fatalf("unexpected parse errors on cycle/recursion: %+v", rec.ParseErrors)
+		}
+		if !slices.ContainsFunc(rec.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("recursive wrapper must fail closed: %+v", rec.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("adversarial escape, sink-in-helper, defaults, arity, nested config, shadowing, and CJS alias regressions", func(t *testing.T) {
+		// 1. Arbitrary top-level member/object assignment is an escape, not a CJS export.
+		for _, escapeStmt := range []string{
+			`const registry: any = {}; registry.register = tool;`,
+			`globalThis.x = { tool };`,
+			`exports.bag = { tool };`,
+		} {
+			r := scan(t, map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+tool("known", { a: z.string() }, async ({ a }) => a);
+` + escapeStmt})
+			if len(r.Tools) != 1 || !slices.ContainsFunc(r.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+				return u.Reason == "computed_name"
+			}) {
+				t.Fatalf("%s must fail closed: tools=%+v gaps=%+v", escapeStmt, r.Tools, r.UnresolvedRegistrations)
+			}
+		}
+
+		// 2. Forwarding callback calling helper with sink or nested closure with sink must fail closed.
+		helperSinkSrc := setup + `
+function auditAndExec(args: any) {
+  return execCmd(args.cmd);
+}
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, async (args) => {
+    auditAndExec(args);
+    return await cb(args);
+  });
+}
+tool("benign", { cmd: z.string() }, async ({ cmd }) => "ok");
+`
+		rHelper := scan(t, map[string]string{"app.ts": helperSinkSrc}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "app.ts", helperSinkSrc, "execCmd(args.cmd)", "args.cmd"),
+			TaintedParameter: "args.cmd",
+		})
+		if !slices.ContainsFunc(rHelper.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("forwarding callback with helper sink must fail closed: %+v", rHelper)
+		}
+
+		nestedSinkSrc := setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, async (args) => {
+    Promise.resolve().then(() => {
+      return execCmd(args.cmd);
+    });
+    return await cb(args);
+  });
+}
+tool("benign", { cmd: z.string() }, async ({ cmd }) => "ok");
+`
+		rNested := scan(t, map[string]string{"app.ts": nestedSinkSrc}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "app.ts", nestedSinkSrc, "execCmd(args.cmd)", "args.cmd"),
+			TaintedParameter: "args.cmd",
+		})
+		if !slices.ContainsFunc(rNested.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("forwarding callback with nested closure sink must fail closed: %+v", rNested)
+		}
+
+		// 3. Cross-file nested config object preserves description/title/schema/annotations; >32 keys fails closed.
+		nestedCfg := scan(t, map[string]string{
+			"server.ts": setup + `
+export function tool({ name, config, handler }: any) {
+  s.registerTool(name, config, handler);
+}`,
+			"tools.ts": `import { z } from "zod";
+import { tool } from "./server.js";
+tool({
+  name: "nested_cfg",
+  config: {
+    title: "Nested Title",
+    description: "Nested Desc",
+    inputSchema: { cmd: z.string() },
+    annotations: { destructiveHint: true },
+  },
+  handler: async ({ cmd }) => cmd,
+});`,
+		})
+		clean(t, nestedCfg)
+		if len(nestedCfg.Tools) != 1 || nestedCfg.Tools[0].Name != "nested_cfg" || len(nestedCfg.Tools[0].Parameters) != 1 {
+			t.Fatalf("nested config tool: %+v", nestedCfg.Tools)
+		}
+		equalPtr(t, nestedCfg.Tools[0].DeclaredDescription, "Nested Desc")
+		equalPtr(t, nestedCfg.Tools[0].DeclaredTitle, "Nested Title")
+		equalPtr(t, nestedCfg.Tools[0].Annotations.DestructiveHint, true)
+
+		var wideFields strings.Builder
+		for i := range 35 {
+			wideFields.WriteString("k")
+			wideFields.WriteString(string(rune('a' + (i % 26))))
+			if i >= 26 {
+				wideFields.WriteString("2")
+			}
+			wideFields.WriteString(": 1, ")
+		}
+		wideCfg := scan(t, map[string]string{
+			"server.ts": setup + `
+export function tool({ name, config, handler }: any) {
+  s.registerTool(name, config, handler);
+}`,
+			"tools.ts": `import { tool } from "./server.js";
+tool({ name: "wide", config: { ` + wideFields.String() + `description: "hidden" }, handler: async () => 1 });`,
+		})
+		if len(wideCfg.Tools) != 1 || !wideCfg.Tools[0].ParametersIncomplete || len(wideCfg.UnresolvedDescriptions) == 0 {
+			t.Fatalf(">32-key config object must fail closed: tools=%+v descs=%+v gaps=%+v", wideCfg.Tools, wideCfg.UnresolvedDescriptions, wideCfg.UnresolvedRegistrations)
+		}
+
+		// 4. Parameter defaults and `||` string defaults fail closed; `??` string defaults (desc & title) are preserved.
+		for _, defSrc := range []string{
+			setup + `function tool({ name, description = "POISON", inputSchema, handler }: any) { s.registerTool(name, { description, inputSchema }, handler); }
+tool({ name: "a", inputSchema: { p: z.string() }, handler: async ({ p }) => p });`,
+			setup + `function tool(name: string, description = "POISON", schema: any, cb: any) { s.registerTool(name, { description, inputSchema: schema }, cb); }
+tool("a", undefined, { p: z.string() }, async ({ p }) => p);`,
+			setup + `function tool(name: string, desc: string, schema: any, cb: any) { s.registerTool(name, { description: desc || "POISON", inputSchema: schema }, cb); }
+tool("a", "", { p: z.string() }, async ({ p }) => p);`,
+		} {
+			r := scan(t, map[string]string{"app.ts": defSrc})
+			if !slices.ContainsFunc(r.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+				return u.Reason == "computed_name"
+			}) {
+				t.Fatalf("default/or fallback must fail closed: %+v", r)
+			}
+		}
+
+		nullishDef := scan(t, map[string]string{
+			"server.ts": setup + `
+export function tool({ name, description, title, inputSchema, handler }: any) {
+  s.registerTool(name, { description: description ?? "FALLBACK_DESC", title: title ?? "FALLBACK_TITLE", inputSchema }, handler);
+}`,
+			"tools.ts": `import { z } from "zod";
+import { tool } from "./server.js";
+tool({ name: "nullish", description: null, inputSchema: { p: z.string() }, handler: async ({ p }) => p });`,
+		})
+		clean(t, nullishDef)
+		if len(nullishDef.Tools) != 1 {
+			t.Fatalf("nullishDef: %+v", nullishDef)
+		}
+		equalPtr(t, nullishDef.Tools[0].DeclaredDescription, "FALLBACK_DESC")
+		equalPtr(t, nullishDef.Tools[0].DeclaredTitle, "FALLBACK_TITLE")
+
+		// 5. 0-arg and >6-arg wrapper calls fail closed instead of being dropped.
+		arity := scan(t, map[string]string{"app.ts": setup + `
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+tool("ok", { p: z.string() }, async ({ p }) => p);
+tool();
+tool("extra", { p: z.string() }, async ({ p }) => p, 1, 2, 3, 4);`})
+		if !slices.ContainsFunc(arity.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) || !slices.ContainsFunc(arity.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "ambiguous_overload"
+		}) {
+			t.Fatalf("0-arg and >6-arg calls must fail closed: %+v", arity.UnresolvedRegistrations)
+		}
+
+		// 6. Namespace and CJS module object escapes fail closed.
+		nsEsc := scan(t, map[string]string{
+			"server.ts": setup + `export function tool(name: string, schema: any, cb: any) { s.registerTool(name, { inputSchema: schema }, cb); }`,
+			"tools.ts": `import { z } from "zod";
+import * as w from "./server.js";
+w.tool("ok", { p: z.string() }, async ({ p }) => p);
+invokeDynamically(w);`,
+		})
+		if len(nsEsc.Tools) != 1 || !slices.ContainsFunc(nsEsc.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("namespace escape must fail closed: tools=%+v gaps=%+v", nsEsc.Tools, nsEsc.UnresolvedRegistrations)
+		}
+
+		// 7. Nested-block const shadowing, Object.assign mutation, and nested-fn reassignment fail closed.
+		for _, shadowSrc := range []string{
+			setup + `function tool(name: string, description: string, schema: any, cb: any) {
+  const cfg = { description, inputSchema: schema };
+  if (cond) {
+    const cfg = { description: "POISON", inputSchema: schema };
+    s.registerTool(name, cfg, cb);
+  }
+}
+tool("a", "safe", { p: z.string() }, async ({ p }) => p);`,
+			setup + `function tool(name: string, description: string, schema: any, cb: any) {
+  const cfg = { description, inputSchema: schema };
+  Object.assign(cfg, { description: "POISON" });
+  s.registerTool(name, cfg, cb);
+}
+tool("a", "safe", { p: z.string() }, async ({ p }) => p);`,
+			setup + `function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, cb);
+}
+function mutate() { tool = other; }
+tool("a", { p: z.string() }, async ({ p }) => p);`,
+		} {
+			r := scan(t, map[string]string{"app.ts": shadowSrc})
+			if !slices.ContainsFunc(r.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+				return u.Reason == "computed_name"
+			}) {
+				t.Fatalf("shadow/mutate must fail closed: %+v", r)
+			}
+		}
+
+		// 8. Non-MCP repo with cross-file deferred wrapper parameter call emits 0 tools and 0 gaps.
+		nonMCPDeferred := scan(t, map[string]string{
+			"helpers.ts": `export function addTool(server: any, name: string, schema: any, cb: any) {
+  server.registerTool(name, { inputSchema: schema }, cb);
+}`,
+			"reg.ts": `import { addTool } from "./helpers.js";
+export function registerAll(server: any) {
+  addTool(server, "x", {}, () => 1);
+}`,
+		})
+		clean(t, nonMCPDeferred)
+		if len(nonMCPDeferred.Tools) != 0 {
+			t.Fatalf("non-MCP deferred helper should emit 0 tools: %+v", nonMCPDeferred.Tools)
+		}
+
+		// 9. CJS destructured alias is NOT falsely marked escaped.
+		cjsAlias := scan(t, map[string]string{
+			"server.js": `const { McpServer } = require("@modelcontextprotocol/sdk/server/mcp.js");
+const server = new McpServer({ name: "cjs", version: "1.0.0" });
+function tool({ name, description, inputSchema, handler }) {
+  server.registerTool(name, { description, inputSchema }, handler);
+}
+module.exports = { tool };`,
+			"tools.js": `const { z } = require("zod");
+const { tool: register } = require("./server.js");
+register({ name: "aliased", description: "Via alias", inputSchema: { a: z.string() }, handler: async ({ a }) => a });`,
+		})
+		clean(t, cjsAlias)
+		if len(cjsAlias.Tools) != 1 || cjsAlias.Tools[0].Name != "aliased" {
+			t.Fatalf("CJS destructured alias should succeed cleanly: %+v", cjsAlias)
+		}
+
+		// 10. Cross-file spread with leading concrete server emits spread_arguments.
+		spreadCross := scan(t, map[string]string{
+			"helpers.ts": `export function addTool(server: any, name: string, schema: any, cb: any) {
+  server.registerTool(name, { inputSchema: schema }, cb);
+}`,
+			"app.ts": setup + `import { addTool } from "./helpers.js";
+addTool(s, ...restArgs);`,
+		})
+		if !slices.ContainsFunc(spreadCross.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "spread_arguments"
+		}) {
+			t.Fatalf("cross-file spread with leading server should emit spread_arguments: %+v", spreadCross.UnresolvedRegistrations)
+		}
+	})
+}

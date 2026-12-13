@@ -132,9 +132,16 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 						m.deferredRegs[i].fallbackGap = ""
 					}
 				}
+				for fnID, inner := range m.wrapperInnerRegs {
+					if inner.fallbackGap == "unresolved_server_receiver" {
+						inner.fallbackGap = ""
+						m.wrapperInnerRegs[fnID] = inner
+					}
+				}
 			}
 		}
 	}
+	resolveCrossFileWrapperCalls(files, modules, hasSDK)
 	propagateServers(ctx, files, modules)
 	globalDispatchers, globalReaders, globalLists := buildGlobalDispatchMaps(files, modules)
 	for _, filename := range files {
@@ -217,45 +224,51 @@ type sourceFile struct {
 	exportsDetached   bool
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
-	transportMiddleware    map[transportRoute]uintptr
-	nodeListeners          map[uintptr]bool
-	expressApps            map[uintptr]bool
-	expressRouters         map[uintptr]bool
-	importTransportProxy   map[importRef]uintptr
-	fnTransportReturn      map[uintptr]uintptr
-	fnTransportConf        map[uintptr]bool
-	transports             facts.TransportIndex
-	transportActions       []func()
-	urlGuardChecks         []func()
-	routerActions          []func()
-	resourceIDs            facts.ResourceIDs
-	resourceTemplates      map[uintptr]bool
-	resourceLists          map[serverInstanceKey]bool
-	constRefs              map[uintptr]*sitter.Node
-	importRefs             map[uintptr]importRef
-	nodeHandlers           map[uintptr]handlerRef
-	zodCalls               map[uintptr]bool
-	zodToJsonSchemaCalls   map[uintptr]bool
-	objectFreezeCalls      map[uintptr]bool
-	mutated                map[uintptr]bool
-	mutatedImports         map[importRef]bool
-	blockLists             map[uintptr][]blockListEntry
-	programID              uintptr
-	writes                 []*sitter.Node
-	exportSchemaCandidates map[string]schemaExportCandidate
-	exportConstCandidates  map[string]schemaExportCandidate
-	registrations          []registration
-	factories              map[uintptr]factoryReturn
-	instanceIDs            map[uintptr]uint64
-	nextInstanceID         uint64
-	fnIDs                  map[uintptr]uint64
-	nextFnID               uint64
-	classIDs               map[uintptr]uint64
-	nextClassID            uint64
-	sdkLine                int
-	wrapperLines           map[string]int
-	listLine               int
-	callLine               int
+	transportMiddleware      map[transportRoute]uintptr
+	nodeListeners            map[uintptr]bool
+	expressApps              map[uintptr]bool
+	expressRouters           map[uintptr]bool
+	importTransportProxy     map[importRef]uintptr
+	fnTransportReturn        map[uintptr]uintptr
+	fnTransportConf          map[uintptr]bool
+	transports               facts.TransportIndex
+	transportActions         []func()
+	urlGuardChecks           []func()
+	routerActions            []func()
+	resourceIDs              facts.ResourceIDs
+	resourceTemplates        map[uintptr]bool
+	resourceLists            map[serverInstanceKey]bool
+	constRefs                map[uintptr]*sitter.Node
+	importRefs               map[uintptr]importRef
+	nodeHandlers             map[uintptr]handlerRef
+	zodCalls                 map[uintptr]bool
+	zodToJsonSchemaCalls     map[uintptr]bool
+	objectFreezeCalls        map[uintptr]bool
+	mutated                  map[uintptr]bool
+	mutatedImports           map[importRef]bool
+	blockLists               map[uintptr][]blockListEntry
+	programID                uintptr
+	writes                   []*sitter.Node
+	exportSchemaCandidates   map[string]schemaExportCandidate
+	exportConstCandidates    map[string]schemaExportCandidate
+	exportWrapperCandidates  map[string]wrapperExportCandidate
+	localWrappers            map[uintptr]*localRegWrapper
+	localWrapperCalls        []localWrapperCall
+	importedWrapperCallNodes []importedWrapperCallNode
+	escapedFns               map[uintptr]bool
+	mutatedFns               map[uintptr]bool
+	registrations            []registration
+	factories                map[uintptr]factoryReturn
+	instanceIDs              map[uintptr]uint64
+	nextInstanceID           uint64
+	fnIDs                    map[uintptr]uint64
+	nextFnID                 uint64
+	classIDs                 map[uintptr]uint64
+	nextClassID              uint64
+	sdkLine                  int
+	wrapperLines             map[string]int
+	listLine                 int
+	callLine                 int
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -333,6 +346,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.materializeSchemaExports()
 	f.materializeToolExports()
 	f.materializeHandlerMapExports()
+	f.analyzeRegWrappers()
+	f.materializeWrapperExports()
+	f.materializeImportedWrapperCalls()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
@@ -358,14 +374,21 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
-		if reg.deferred {
+		switch {
+		case reg.wrapperOwnerFnID != 0:
+			f.stageWrapperInnerReg(reg)
+		case reg.deferred:
 			f.extractDeferred(reg, i)
-		} else {
+		default:
 			f.extractRegistration(reg)
 		}
 		if f.remaining < 0 {
 			return "resource_limit"
 		}
+	}
+	f.expandLocalWrapperCalls()
+	if f.remaining < 0 {
+		return "resource_limit"
 	}
 	if ctx.Err() != nil {
 		return "timeout"
@@ -637,6 +660,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
+		f.observeWrapperEscape(n, b, env)
 		if b.ref.file != "" && !b.mutable {
 			f.importRefs[n.Id()] = b.ref
 		}
@@ -688,6 +712,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		if kind(left) == "identifier" {
 			name := f.text(left)
+			if outer, ok := env.lookup(name); ok {
+				f.recordFunctionMutation(outer)
+			}
 			for s := env; s != nil; s = s.parent {
 				// A write in a function affects subsequent uses there. Visiting
 				// its declaration does not execute that write in the outer scope.
@@ -700,6 +727,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "member_expression", "subscript_expression":
 		if n.Kind() == "member_expression" {
 			if b := f.reference(n, env); !b.mutable {
+				f.observeWrapperEscape(n, b, env)
 				if b.ref.file != "" {
 					f.importRefs[n.Id()] = b.ref
 				}
@@ -786,7 +814,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.observeCall(n, env, owner)
 		f.observeRouterCall(n, env, owner)
 		f.observeServerCall(n, env, owner)
-		f.registrationCall(n, env)
+		f.observeWrapperCall(n, env, owner)
+		f.registrationCall(n, env, owner)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
 			env = &scope{parent: env, names: make(map[string]binding), function: isFunction(n)}

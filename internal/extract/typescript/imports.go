@@ -77,9 +77,15 @@ type moduleSummary struct {
 	fallbackResourceIDs   facts.ResourceIDs
 	stars                 []string
 	targets               map[int]handlerRef
+	targetPositions       map[int]int
 	pendingSchemas        map[int]pendingSchema
 	listings              map[int]dispatchKey
 	dispatchers           map[serverInstanceKey]handlerRef
+	wrapperExports        map[string]wrapperExport
+	wrapperInnerRegs      map[uint64]wrapperInnerReg
+	calledLocalWrappers   map[uint64]bool
+	escapedImportWrappers map[importRef]bool
+	importedWrapperCalls  []importedWrapperCall
 	taintGaps             map[string]bool
 	transportSummary      facts.TransportModuleSummary
 	result                facts.Result
@@ -396,6 +402,28 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 			f.exportSchemaCandidates[name] = cand
 			f.exportConstCandidates[name] = cand
 		}
+		if !b.mutable {
+			var fnNode *sitter.Node
+			switch {
+			case b.handler != nil:
+				fnNode = b.handler
+			case b.constant != nil && isFunction(unwrapExpr(b.constant)):
+				fnNode = unwrapExpr(b.constant)
+			case node != nil && isFunction(unwrapExpr(node)):
+				fnNode = unwrapExpr(node)
+			}
+			if fnNode != nil {
+				if f.exportWrapperCandidates == nil {
+					f.exportWrapperCandidates = make(map[string]wrapperExportCandidate)
+				}
+				f.exportWrapperCandidates[name] = wrapperExportCandidate{fnNode: fnNode}
+			} else if b.ref.file != "" && b.ref.name != "" && b.ref.name != "*" {
+				if f.exportWrapperCandidates == nil {
+					f.exportWrapperCandidates = make(map[string]wrapperExportCandidate)
+				}
+				f.exportWrapperCandidates[name] = wrapperExportCandidate{imported: b.ref}
+			}
+		}
 	}
 }
 
@@ -525,6 +553,7 @@ func (f *sourceFile) commonJSExport(n *sitter.Node, env *scope) {
 		clear(f.instanceExports)
 		clear(f.exportSchemaCandidates)
 		clear(f.exportConstCandidates)
+		clear(f.exportWrapperCandidates)
 		clear(f.serverExports)
 		for name, field := range f.object(value).values {
 			f.storeExportWithNode(name, field, f.value(field, env))
@@ -643,6 +672,9 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		var body *handlerBody
 		var branch *model.Location
 		position := 1
+		if p := m.targetPositions[i]; p > 0 {
+			position = p
+		}
 		hasArgs := true
 		reason := "unresolved_handler"
 		switch {
