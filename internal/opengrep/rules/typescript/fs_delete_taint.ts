@@ -195,3 +195,140 @@ function realpathDeleteLocalShadowRoot(base: string, name: string) {
         fs.unlinkSync(real);
     }
 }
+
+// REV-12: let/var/split-assign, fsp = fs.promises, plain { promises }, import/CJS aliases, inline args, callbacks.
+import { realpathSync as rps, realpath as rpCb, promises } from "node:fs";
+import { realpath as rpAsync } from "node:fs/promises";
+const fspDel = fs.promises;
+
+async function rev12LetSplitAssignFspDelete(name: string) {
+    const realRoot = await fspDel.realpath(root);
+    const resolved = path.resolve(root, name);
+    let real: string;
+    real = await fspDel.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    await fspDel.unlink(real);
+}
+
+function rev12ImportAliasRpsDelete(name: string) {
+    const realRoot = rps(root);
+    const real = rps(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    fs.unlinkSync(real);
+}
+
+async function rev12ImportAliasAsyncDelete(name: string) {
+    const realRoot = await rpAsync(root);
+    let real = await rpAsync(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    await disk.unlink(real);
+}
+
+async function rev12PlainPromisesDelete(name: string) {
+    const realRoot = await promises.realpath(root);
+    const real = await promises.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    await promises.unlink(real);
+}
+
+function rev12CallbackDelete(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}
+
+function rev12NamedCallbackDelete(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-delete-taint
+        fs.unlink(real, cb);
+    };
+    rpCb(resolved, onReal);
+}
+
+function rev12CallbackUncheckedDelete(name: string, cb: any) {
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        // ruleid: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}
+
+function rev12CallbackWrongVarDelete(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-delete-taint
+        fs.unlink(resolved, cb);
+    });
+}
+
+function rev12CallbackReassignedDelete(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    fs.realpath(path.resolve(root, name), (err, real) => {
+        if (err) return cb(err);
+        real = name;
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}
+
+async function rev12AdvFakePromisesPropDelete(name: string, fake: any) {
+    const fspDel = fake.promises;
+    const realRoot = await fspDel.realpath(root);
+    const real = await fspDel.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-delete-taint
+    await disk.unlink(real);
+}
+
+async function rev12AdvLocalShadowBaseRootFspDelete(base: string, name: string) {
+    const root = base;
+    const realRoot = await fspDel.realpath(root);
+    const real = await fspDel.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-delete-taint
+    await fspDel.unlink(real);
+}
+
+function rev12AdvCallbackUntrustedRootDelete(root: string, name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    fs.realpath(path.resolve(root, name), (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}
+
+function rev12AdvNamedCallbackUnrelatedArrowDelete(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-delete-taint
+        fs.unlink(real, cb);
+    };
+    fs.realpath(path.resolve(root, name), onReal);
+    otherApi(name, (err: any, real: string) => {
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}

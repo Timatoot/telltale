@@ -109,3 +109,69 @@ function namedStrictPositive(name) {
     fs.writeFileSync(real, "data");
     }
 }
+
+// REV-12 JS parity: let/var/split-assign, fsp = fs.promises, plain { promises }, CJS alias, callback.
+const jsRoot = "/workspace";
+const jsFsp = fs.promises;
+
+async function jsRev12LetFspWrite(name) {
+    const path = require("node:path");
+    const realRoot = await jsFsp.realpath(jsRoot);
+    let real;
+    real = await jsFsp.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    await jsFsp.writeFile(real, "data");
+}
+
+function jsRev12CjsAliasWrite(name) {
+    const path = require("node:path");
+    const { realpathSync: rps } = require("node:fs");
+    const realRoot = rps(jsRoot);
+    const real = rps(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    fs.writeFileSync(real, "data");
+}
+
+async function jsRev12RequirePromisesWrite(name) {
+    const path = require("node:path");
+    const { promises } = require("node:fs");
+    const realRoot = await promises.realpath(jsRoot);
+    const real = await promises.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    await promises.writeFile(real, "data");
+}
+
+function jsRev12CallbackWrite(name, cb) {
+    const path = require("node:path");
+    const realRoot = fs.realpathSync(jsRoot);
+    fs.realpath(path.resolve(jsRoot, name), function (err, real) {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}
+
+function jsRev12CallbackPrefixOnlyWrite(name, cb) {
+    const path = require("node:path");
+    const realRoot = fs.realpathSync(jsRoot);
+    fs.realpath(path.resolve(jsRoot, name), function (err, real) {
+        if (err) return cb(err);
+        if (!real.startsWith(realRoot)) return cb(new Error());
+        // ruleid: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}
+
+async function jsRev12AdvFakePromisesPropWrite(name, fake) {
+    const path = require("node:path");
+    const jsFsp = fake.promises;
+    const realRoot = await jsFsp.realpath(jsRoot);
+    const real = await jsFsp.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-write-taint
+    fs.writeFileSync(real, "data");
+}

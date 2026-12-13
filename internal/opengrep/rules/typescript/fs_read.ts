@@ -468,3 +468,243 @@ function realpathNamedLocalShadow(args: { path: string }) {
     // ruleid: fs-read
     return fs.readFileSync(real, "utf8");
 }
+
+// REV-12: let/var/split-assign, fsp = fs.promises, plain { promises }, import/CJS aliases, inline args, callbacks.
+import { realpathSync as rps, realpath as rpCb } from "node:fs";
+import { realpath as rpAsync } from "node:fs/promises";
+
+function rev12InlineRealpathRead(name: string) {
+    const realRoot = fs.realpathSync(root);
+    const real = fs.realpathSync(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+async function rev12LetSplitAssignFspRead(name: string) {
+    const realRoot = await fspLocal.realpath(root);
+    const resolved = path.resolve(root, name);
+    let real: string;
+    real = await fspLocal.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return await fspLocal.readFile(real, "utf8");
+}
+
+async function rev12VarTryCatchFspRead(name: string) {
+    const realRoot = await fspLocal.realpath(root);
+    var real: string;
+    try {
+        real = await fspLocal.realpath(path.resolve(root, name));
+    } catch {
+        throw new Error();
+    }
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return await fspLocal.readFile(real, "utf8");
+}
+
+function rev12ImportAliasRpsRead(name: string) {
+    const realRoot = rps(root);
+    const resolved = path.resolve(root, name);
+    const real = rps(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+async function rev12ImportAliasAsyncRead(name: string) {
+    const realRoot = await rpAsync(root);
+    const resolved = path.resolve(root, name);
+    let real = await rpAsync(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return await fspLocal.readFile(real, "utf8");
+}
+
+async function rev12PlainPromisesRead(name: string) {
+    const realRoot = await promises.realpath(root);
+    const resolved = path.resolve(root, name);
+    const real = await promises.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return await promises.readFile(real, "utf8");
+}
+
+function rev12CallbackRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+            return cb(new Error("outside root"));
+        }
+        // ok: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function rev12NamedCallbackRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+            return cb(new Error("outside root"));
+        }
+        // ok: fs-read
+        fs.readFile(real, "utf8", cb);
+    };
+    rpCb(resolved, onReal);
+}
+
+function rev12CallbackUncheckedRead(name: string, cb: any) {
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        // ruleid: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function rev12CallbackWrongVarRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+            return cb(new Error("outside root"));
+        }
+        // ruleid: fs-read
+        fs.readFile(resolved, "utf8", cb);
+    });
+}
+
+function rev12CallbackReassignedRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        real = name;
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+            return cb(new Error("outside root"));
+        }
+        // ruleid: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+async function rev12ShadowedFspRead(name: string, fake: any) {
+    const fspLocal = fake;
+    const realRoot = await fspLocal.realpath(root);
+    let real;
+    real = await fspLocal.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+// Adversarial controls for REV-12 taint sanitizers:
+async function rev12AdvFakePromisesPropRead(name: string, fake: any) {
+    const fspLocal = fake.promises;
+    const realRoot = await fspLocal.realpath(root);
+    const real = await fspLocal.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+async function rev12AdvLocalShadowBaseRootFspRead(args: { base: string; path: string }) {
+    const root = args.base;
+    const realRoot = await fspLocal.realpath(root);
+    const real = await fspLocal.realpath(path.resolve(root, args.path));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-read
+    return await fspLocal.readFile(real, "utf8");
+}
+
+const rev12AdvDestructShadowFspRead = async ({ root, name }: { root: string; name: string }) => {
+    const realRoot = await fspLocal.realpath(root);
+    const real = await fspLocal.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-read
+    return await fspLocal.readFile(real, "utf8");
+};
+
+function rev12AdvCallbackUntrustedRootParamRead(root: string, name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    fs.realpath(path.resolve(root, name), (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function rev12AdvNamedCallbackUnrelatedArrowRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-read
+        fs.readFile(real, "utf8", cb);
+    };
+    fs.realpath(path.resolve(root, name), onReal);
+    otherApi(name, (err: any, real: string) => {
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function rev12AdvNamedCallbackReusedRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-read
+        fs.readFile(real, "utf8", cb);
+    };
+    fs.realpath(path.resolve(root, name), onReal);
+    otherApi(name, onReal);
+}
+
+function rev12AdvSplitShadowRpsRead(name: string, fake: any) {
+    let rps;
+    rps = fake;
+    const realRoot = rps(root);
+    const real = rps(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+// Additional REV-12 positive controls:
+async function rev12PlainPromisesMcpReturn(name: string) {
+    const realRoot = await promises.realpath(root);
+    const real = await promises.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return { content: [{ type: "text", text: await promises.readFile(real, "utf8") }] };
+}
+
+function rev12CallbackOptsAndDeclRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    fs.realpath(path.resolve(root, name), "utf8", (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function rev12FunctionDeclCallbackRead(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    function onReal(err: any, real: string) {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-read
+        fs.readFile(real, "utf8", cb);
+    }
+    fs.realpath(path.resolve(root, name), onReal);
+}

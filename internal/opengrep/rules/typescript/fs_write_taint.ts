@@ -205,3 +205,140 @@ function realpathWriteLocalShadowRoot(base: string, name: string) {
     // ruleid: fs-write-taint
     fs.writeFileSync(real, "data");
 }
+
+// REV-12: let/var/split-assign, fsp = fs.promises, plain { promises }, import/CJS aliases, inline args, callbacks.
+import { realpathSync as rps, realpath as rpCb } from "node:fs";
+import { realpath as rpAsync } from "node:fs/promises";
+const fspWrite = fs.promises;
+
+async function rev12LetSplitAssignFspWrite(name: string) {
+    const realRoot = await fspWrite.realpath(root);
+    const resolved = path.resolve(root, name);
+    let real: string;
+    real = await fspWrite.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    await fspWrite.writeFile(real, "data");
+}
+
+function rev12ImportAliasRpsWrite(name: string) {
+    const realRoot = rps(root);
+    const real = rps(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    fs.writeFileSync(real, "data");
+}
+
+async function rev12ImportAliasAsyncWrite(name: string) {
+    const realRoot = await rpAsync(root);
+    let real = await rpAsync(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    await fspWrite.writeFile(real, "data");
+}
+
+async function rev12PlainPromisesWrite(name: string) {
+    const realRoot = await promises.realpath(root);
+    const real = await promises.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-write-taint
+    await promises.writeFile(real, "data");
+}
+
+function rev12CallbackWrite(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}
+
+function rev12NamedCallbackWrite(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    };
+    rpCb(resolved, onReal);
+}
+
+function rev12CallbackUncheckedWrite(name: string, cb: any) {
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        // ruleid: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}
+
+function rev12CallbackWrongVarWrite(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const resolved = path.resolve(root, name);
+    fs.realpath(resolved, (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-write-taint
+        fs.writeFile(resolved, "data", cb);
+    });
+}
+
+function rev12CallbackReassignedWrite(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    fs.realpath(path.resolve(root, name), (err, real) => {
+        if (err) return cb(err);
+        real = name;
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}
+
+async function rev12AdvFakePromisesPropWrite(name: string, fake: any) {
+    const fspWrite = fake.promises;
+    const realRoot = await fspWrite.realpath(root);
+    const real = await fspWrite.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-write-taint
+    await fs.promises.writeFile(real, "data");
+}
+
+async function rev12AdvLocalShadowBaseRootFspWrite(base: string, name: string) {
+    const root = base;
+    const realRoot = await fspWrite.realpath(root);
+    const real = await fspWrite.realpath(path.resolve(root, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-write-taint
+    await fspWrite.writeFile(real, "data");
+}
+
+function rev12AdvCallbackUntrustedRootWrite(root: string, name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    fs.realpath(path.resolve(root, name), (err, real) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}
+
+function rev12AdvNamedCallbackUnrelatedArrowWrite(name: string, cb: any) {
+    const realRoot = fs.realpathSync(root);
+    const onReal = (err: any, real: string) => {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    };
+    fs.realpath(path.resolve(root, name), onReal);
+    otherApi(name, (err: any, real: string) => {
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ruleid: fs-write-taint
+        fs.writeFile(real, "data", cb);
+    });
+}

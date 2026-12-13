@@ -194,3 +194,84 @@ function namedStrictPositive(name) {
     return fs.readFileSync(real);
     }
 }
+
+// REV-12 JS parity: let/var/split-assign, fsp = fs.promises, plain { promises }, CJS alias, inline, callback.
+const jsRoot = "/workspace";
+const jsFsp = fs.promises;
+
+async function jsRev12LetFspRead(name) {
+    const path = require("node:path");
+    const realRoot = await jsFsp.realpath(jsRoot);
+    const resolved = path.resolve(jsRoot, name);
+    let real;
+    real = await jsFsp.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return await jsFsp.readFile(real, "utf8");
+}
+
+function jsRev12CjsAliasRead(name) {
+    const path = require("node:path");
+    const { realpathSync: rps } = require("node:fs");
+    const realRoot = rps(jsRoot);
+    const resolved = path.resolve(jsRoot, name);
+    const real = rps(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return fs.readFileSync(real, "utf8");
+}
+
+async function jsRev12RequirePromisesRead(name) {
+    const path = require("node:path");
+    const { promises } = require("node:fs");
+    const realRoot = await promises.realpath(jsRoot);
+    const resolved = path.resolve(jsRoot, name);
+    const real = await promises.realpath(resolved);
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return await promises.readFile(real, "utf8");
+}
+
+function jsRev12CallbackRead(name, cb) {
+    const path = require("node:path");
+    const realRoot = fs.realpathSync(jsRoot);
+    const resolved = path.resolve(jsRoot, name);
+    fs.realpath(resolved, function (err, real) {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function jsRev12CallbackPrefixOnlyRead(name, cb) {
+    const path = require("node:path");
+    const realRoot = fs.realpathSync(jsRoot);
+    const resolved = path.resolve(jsRoot, name);
+    fs.realpath(resolved, function (err, real) {
+        if (err) return cb(err);
+        if (!real.startsWith(realRoot)) return cb(new Error());
+        // ruleid: fs-read
+        fs.readFile(real, "utf8", cb);
+    });
+}
+
+function jsRev12MultiPropCjsAliasRead(name) {
+    const path = require("node:path");
+    const { readFileSync, realpathSync: rps } = require("node:fs");
+    const realRoot = rps(jsRoot);
+    const real = rps(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-read
+    return readFileSync(real, "utf8");
+}
+
+async function jsRev12AdvFakePromisesPropRead(name, fake) {
+    const path = require("node:path");
+    const jsFsp = fake.promises;
+    const realRoot = await jsFsp.realpath(jsRoot);
+    const real = await jsFsp.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-read
+    return fs.readFileSync(real, "utf8");
+}

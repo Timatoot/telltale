@@ -109,3 +109,69 @@ function namedStrictPositive(name) {
     fs.unlinkSync(real);
     }
 }
+
+// REV-12 JS parity: let/var/split-assign, fsp = fs.promises, plain { promises }, CJS alias, callback.
+const jsRoot = "/workspace";
+const jsFsp = fs.promises;
+
+async function jsRev12LetFspDelete(name) {
+    const path = require("node:path");
+    const realRoot = await jsFsp.realpath(jsRoot);
+    let real;
+    real = await jsFsp.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    await jsFsp.unlink(real);
+}
+
+function jsRev12CjsAliasDelete(name) {
+    const path = require("node:path");
+    const { realpathSync: rps } = require("node:fs");
+    const realRoot = rps(jsRoot);
+    const real = rps(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    fs.unlinkSync(real);
+}
+
+async function jsRev12RequirePromisesDelete(name) {
+    const path = require("node:path");
+    const { promises } = require("node:fs");
+    const realRoot = await promises.realpath(jsRoot);
+    const real = await promises.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ok: fs-delete-taint
+    await promises.unlink(real);
+}
+
+function jsRev12CallbackDelete(name, cb) {
+    const path = require("node:path");
+    const realRoot = fs.realpathSync(jsRoot);
+    fs.realpath(path.resolve(jsRoot, name), function (err, real) {
+        if (err) return cb(err);
+        if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
+        // ok: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}
+
+function jsRev12CallbackPrefixOnlyDelete(name, cb) {
+    const path = require("node:path");
+    const realRoot = fs.realpathSync(jsRoot);
+    fs.realpath(path.resolve(jsRoot, name), function (err, real) {
+        if (err) return cb(err);
+        if (!real.startsWith(realRoot)) return cb(new Error());
+        // ruleid: fs-delete-taint
+        fs.unlink(real, cb);
+    });
+}
+
+async function jsRev12AdvFakePromisesPropDelete(name, fake) {
+    const path = require("node:path");
+    const jsFsp = fake.promises;
+    const realRoot = await jsFsp.realpath(jsRoot);
+    const real = await jsFsp.realpath(path.resolve(jsRoot, name));
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(real);
+}
