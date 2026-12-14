@@ -654,3 +654,66 @@ esac
 		t.Fatalf("unexpected merged matches: %+v", res.Matches)
 	}
 }
+
+func TestMergeResultsDeduplicatesMatches(t *testing.T) {
+	span := model.Location{Path: "app.ts", StartLine: 10, StartColumn: 1, EndLine: 10, EndColumn: 20}
+	pathA := model.Location{Path: "app.ts", StartLine: 10, StartColumn: 8, EndLine: 10, EndColumn: 12}
+	pathB := model.Location{Path: "app.ts", StartLine: 10, StartColumn: 13, EndLine: 10, EndColumn: 18}
+	trace := []model.Location{{Path: "app.ts", StartLine: 2, StartColumn: 1, EndLine: 2, EndColumn: 5}}
+
+	dup := SinkMatch{RuleID: "fs-read", Span: span, TaintedParameter: "p", PathValueSpan: pathA, TaintTrace: trace}
+	distinct := SinkMatch{RuleID: "fs-read", Span: span, TaintedParameter: "p", PathValueSpan: pathB, TaintTrace: trace}
+
+	merged := mergeResults([]Result{
+		{Matches: []SinkMatch{distinct, dup}},
+		{Matches: []SinkMatch{dup}},
+	})
+	if len(merged.Matches) != 2 {
+		t.Fatalf("got %d matches, want 2: %+v", len(merged.Matches), merged.Matches)
+	}
+	if !equalSinkMatch(merged.Matches[0], dup) || !equalSinkMatch(merged.Matches[1], distinct) {
+		t.Fatalf("unexpected merged matches order/content: %+v", merged.Matches)
+	}
+}
+
+func TestAnalyzeShardedOverallTimeout(t *testing.T) {
+	if runtime.NumCPU() < 2 {
+		t.Skip("sharding requires at least 2 CPUs")
+	}
+	repo := t.TempDir()
+	big := strings.Repeat("// pad\n", 10000) // > 64 KiB
+	for _, name := range []string{"big1.ts", "big2.ts", "big3.ts"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(big), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := analyzer(t)
+	a.Jobs = 2
+	a.timeout = 300 * time.Millisecond
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	dir := t.TempDir()
+	// Each task sleeps 150ms (< 300ms per-command timeout), so only the overall
+	// sharded deadline across the 6 tasks (2 workers * 3 rounds = 450ms+) triggers.
+	script := `#!/bin/sh
+sleep 0.15
+printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "${15}"
+`
+	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err = a.Analyze(t.Context(), snap)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got err = %v, want context.DeadlineExceeded", err)
+	}
+}

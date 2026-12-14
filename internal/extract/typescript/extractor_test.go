@@ -2532,4 +2532,51 @@ export { type McpServer as ServerType } from "@modelcontextprotocol/server";
 			t.Fatalf("expected 0 tools and 0 indicators, got tools=%+v indicators=%+v", r.Tools, r.MCPIndicators)
 		}
 	})
+
+	t.Run("imported type-alias factory return propagates via BFS into untyped helper and field", func(t *testing.T) {
+		files := map[string]string{
+			"types.ts": `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export type ToolServer = McpServer;
+`,
+			"factory.ts": `import type { ToolServer } from "./types.js";
+declare function buildInternal(): any;
+export function createApp(): ToolServer {
+  return buildInternal();
+}
+`,
+			"tools.ts": `import { z } from "zod";
+export function registerTools(server: any) {
+  server.tool("bfs_helper_tool", "Helper tool", { q: z.string() }, async ({ q }: any) => q);
+}
+`,
+			"index.ts": `import { createApp } from "./factory.js";
+import { registerTools } from "./tools.js";
+
+const s = createApp();
+registerTools(s);
+
+class App {
+  server: any;
+  constructor() {
+    this.server = createApp();
+  }
+  mount() {
+    this.server.tool("bfs_field_tool", {}, async () => "ok");
+  }
+}
+new App().mount();
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		want := []string{"bfs_field_tool", "bfs_helper_tool"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("tools = %v, want %v", names, want)
+		}
+	})
 }

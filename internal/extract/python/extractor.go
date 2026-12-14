@@ -714,7 +714,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						pb.instanceClass = inst
 					}
 					if kind := f.httpClientType(param.ChildByFieldName("type"), signature); kind != "" {
-						pb.httpClient = kind
+						pb.httpClient, pb.httpFollowRedir = kind, true
 					}
 					env.names[ident] = pb
 					paramPos++

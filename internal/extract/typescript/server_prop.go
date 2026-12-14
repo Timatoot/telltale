@@ -973,23 +973,6 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 		file string
 		edge fieldAssignEdge
 	})
-	for _, file := range files {
-		mod := index[file]
-		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
-			continue
-		}
-		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
-			if mod.remaining < 0 {
-				break
-			}
-			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
-				continue
-			}
-			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
-				mod.fnDeclaredRoles[fnID] = r
-			}
-		}
-	}
 
 	for _, file := range files {
 		mod := index[file]
@@ -1198,24 +1181,6 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 	}
 
 	// Materialize deferred registrations and update typed parameter aliases.
-	for _, file := range files {
-		mod := index[file]
-		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
-			continue
-		}
-		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
-			if mod.remaining < 0 {
-				break
-			}
-			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
-				continue
-			}
-			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
-				mod.fnDeclaredRoles[fnID] = r
-			}
-		}
-	}
-
 	for _, file := range files {
 		mod := index[file]
 		if mod == nil {
@@ -1446,23 +1411,6 @@ func buildGlobalDispatchMaps(files []string, index moduleIndex) (map[serverInsta
 	dispatchers := make(map[serverInstanceKey]handlerRef)
 	readers := make(map[serverInstanceKey]handlerRef)
 	lists := make(map[serverInstanceKey]bool)
-	for _, file := range files {
-		mod := index[file]
-		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
-			continue
-		}
-		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
-			if mod.remaining < 0 {
-				break
-			}
-			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
-				continue
-			}
-			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
-				mod.fnDeclaredRoles[fnID] = r
-			}
-		}
-	}
 
 	for _, file := range files {
 		mod := index[file]

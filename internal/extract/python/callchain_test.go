@@ -958,6 +958,7 @@ def mid_ip_guard_redir(u: str):
 		"py:server.py:chained_mid_reassign":             "ssrf-url",
 		"py:server.py:walrus_in_or_chain":               "ssrf-url",
 		"py:server.py:walrus_sibling_arg":               "ssrf-url",
+		"py:server.py:typed_httpx_safe":                 "ssrf-redirect-bypass",
 		"py:server.py:urllib3_default_redir":            "ssrf-redirect-bypass",
 		"py:server.py:aenter_session_fail_closed":       "ssrf-redirect-bypass",
 		"py:server.py:dual_edge_guarded_then_unguarded": "ssrf-url",
@@ -1158,6 +1159,111 @@ class Transport:
 	for id, want := range wantChains {
 		if !slices.Equal(got[id], want) {
 			t.Fatalf("%s: chain = %v, want %v", id, got[id], want)
+		}
+	}
+}
+
+func TestPythonTypedHttpxRedirectFailClosed(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `import ipaddress
+import socket
+from urllib.parse import urlparse
+import httpx
+from client import FieldClient, CtorClient, fetch_param, fetch_param_no_redir
+
+@app.tool()
+def typed_param_default(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return fetch_param(None, url)
+
+@app.tool()
+def typed_param_explicit_false(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return fetch_param_no_redir(None, url)
+
+@app.tool()
+def uninit_field_default(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return FieldClient().fetch(url)
+
+@app.tool()
+def observed_ctor_field(url: str):
+    addr = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(addr).is_global:
+        raise ValueError("blocked")
+    return CtorClient().fetch(url)
+`,
+		"client.py": `import httpx
+
+def fetch_param(client: httpx.Client, target: str):
+    return client.get(target)
+
+def fetch_param_no_redir(client: httpx.Client, target: str):
+    return client.get(target, follow_redirects=False)
+
+class FieldClient:
+    client: httpx.Client
+
+    def fetch(self, target: str):
+        return self.client.get(target)
+
+class CtorClient:
+    client: httpx.Client
+
+    def __init__(self):
+        self.client = httpx.Client()
+
+    def fetch(self, target: str):
+        return self.client.get(target)
+`,
+	}
+	clientLines := strings.Split(files["client.py"], "\n")
+	nthSpan := func(sub, token string, occ int) model.Location {
+		t.Helper()
+		seen := 0
+		for i, line := range clientLines {
+			if strings.Contains(line, sub) {
+				seen++
+				if seen == occ {
+					col := strings.Index(line, token)
+					return model.Location{Path: "client.py", StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)}
+				}
+			}
+		}
+		t.Fatalf("missing occurrence %d of %q", occ, sub)
+		return model.Location{}
+	}
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: nthSpan("return client.get(target)", "target", 1), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: nthSpan("follow_redirects=False", "target", 1), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: nthSpan("return self.client.get(target)", "target", 1), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: nthSpan("return self.client.get(target)", "target", 2), TaintedParameter: "target"},
+	}
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	want := map[string]string{
+		"py:server.py:typed_param_default":  "ssrf-redirect-bypass",
+		"py:server.py:uninit_field_default": "ssrf-redirect-bypass",
+	}
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		got[m.SurfaceID] = m.RuleID
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+	for id, rule := range want {
+		if got[id] != rule {
+			t.Fatalf("%s: got %q, want %q", id, got[id], rule)
 		}
 	}
 }

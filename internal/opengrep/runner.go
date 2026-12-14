@@ -28,6 +28,7 @@ type SinkAnalyzer struct {
 	RunDir    string
 	Interfile bool
 	Jobs      int // Intrafile worker limit. Zero uses up to four CPUs.
+	timeout   time.Duration
 }
 
 // FatalError signals an execution failure to the CLI.
@@ -317,12 +318,12 @@ func (a SinkAnalyzer) analyzeSharded(ctx context.Context, snapshot *ingest.Snaps
 		}
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithTimeout(ctx, a.commandTimeout())
 	defer cancel()
 
 	results := make([]Result, len(tasks))
 	errs := make([]error, len(tasks))
-	shardAnalyzer := SinkAnalyzer{RunDir: a.RunDir, Jobs: 1}
+	shardAnalyzer := SinkAnalyzer{RunDir: a.RunDir, Jobs: 1, timeout: a.timeout}
 	work := make(chan int, len(tasks))
 	for i := range tasks {
 		work <- i
@@ -337,7 +338,11 @@ func (a SinkAnalyzer) analyzeSharded(ctx context.Context, snapshot *ingest.Snaps
 			defer wg.Done()
 			for idx := range work {
 				if runCtx.Err() != nil {
-					errs[idx] = runCtx.Err()
+					if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+						errs[idx] = fmt.Errorf("scan timeout: %w", runCtx.Err())
+					} else {
+						errs[idx] = runCtx.Err()
+					}
 					return
 				}
 				task := tasks[idx]
@@ -432,6 +437,9 @@ func (a SinkAnalyzer) stage() (string, error) {
 }
 
 func (a SinkAnalyzer) commandTimeout() time.Duration {
+	if a.timeout > 0 {
+		return a.timeout
+	}
 	if a.Interfile {
 		return 2 * time.Minute
 	}

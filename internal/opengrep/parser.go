@@ -483,9 +483,27 @@ func sortMatches(matches []SinkMatch) {
 			cmp.Compare(a.RuleID, b.RuleID),
 			cmp.Compare(a.GuardReason, b.GuardReason),
 			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
+			compareLocation(a.PathValueSpan, b.PathValueSpan),
 			compareLocations(a.TaintTrace, b.TaintTrace),
 		)
 	})
+}
+
+func equalSinkMatch(a, b SinkMatch) bool {
+	return a.RuleID == b.RuleID &&
+		a.Span == b.Span &&
+		a.TaintedParameter == b.TaintedParameter &&
+		a.PathValueSpan == b.PathValueSpan &&
+		slices.Equal(a.TaintTrace, b.TaintTrace) &&
+		a.ToolID == b.ToolID &&
+		a.SurfaceID == b.SurfaceID &&
+		slices.Equal(a.CallChain, b.CallChain) &&
+		a.InterfileAttributed == b.InterfileAttributed &&
+		a.HandlerSpan == b.HandlerSpan &&
+		a.NormalizedCallee == b.NormalizedCallee &&
+		a.BinaryHint == b.BinaryHint &&
+		a.GuardReason == b.GuardReason &&
+		a.CallSpan == b.CallSpan
 }
 
 func mergeResults(shards []Result) Result {
@@ -515,6 +533,7 @@ func mergeResults(shards []Result) Result {
 		}
 	}
 	sortMatches(merged.Matches)
+	merged.Matches = slices.CompactFunc(merged.Matches, equalSinkMatch)
 	slices.SortFunc(merged.FilesSkipped, func(a, b model.SkippedFile) int {
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))
 	})

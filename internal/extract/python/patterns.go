@@ -1304,7 +1304,7 @@ func (f *sourceFile) fieldAssignment(n *sitter.Node, env *scope) binding {
 		b.instanceClass = inst
 	}
 	if kind := f.httpClientType(n.ChildByFieldName("type"), env); kind != "" {
-		b.httpClient = kind
+		b.httpClient, b.httpFollowRedir = kind, true
 	}
 	return b
 }
@@ -1377,7 +1377,7 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 				pb.instanceClass = inst
 			}
 			if kind := f.httpClientType(param.ChildByFieldName("type"), env); kind != "" {
-				pb.httpClient = kind
+				pb.httpClient, pb.httpFollowRedir = kind, true
 			}
 			initEnv.names[ident] = pb
 			paramPos++

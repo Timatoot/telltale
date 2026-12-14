@@ -1489,3 +1489,147 @@ export default class DefaultClient {
 		}
 	}
 }
+
+func TestTSUndiciRequestRedirectFailClosed(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import * as dns from "node:dns/promises";
+import ipaddr from "ipaddr.js";
+import { UndiciClient } from "./client";
+
+const api = new UndiciClient();
+
+s.tool("dynamicOpts", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withCallOpts(url);
+});
+
+s.tool("memberOpts", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withMemberOpts(url);
+});
+
+s.tool("spreadOpts", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withSpreadOpts(url);
+});
+
+s.tool("spreadAfterZero", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withSpreadAfterZero(url);
+});
+
+s.tool("mutatedConstOpts", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withMutatedConst(url);
+});
+
+s.tool("completeLiteralSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withCompleteLiteral(url);
+});
+
+s.tool("spreadThenZeroSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withSpreadThenZero(url);
+});
+
+s.tool("unmutatedConstSafe", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return api.withUnmutatedConst(url);
+});
+`,
+		"client.ts": `import * as undici from "undici";
+
+declare function getOpts(): any;
+declare const extra: any;
+
+const mutatedOpts: any = { method: "GET" };
+mutatedOpts.maxRedirections = 5;
+
+const cleanOpts = { method: "GET" };
+
+export class UndiciClient {
+  opts: any;
+
+  withCallOpts(target: string) {
+    return undici.request(target, getOpts());
+  }
+
+  withMemberOpts(target: string) {
+    return undici.request(target, this.opts);
+  }
+
+  withSpreadOpts(target: string) {
+    return undici.request(target, { ...extra });
+  }
+
+  withSpreadAfterZero(target: string) {
+    return undici.request(target, { maxRedirections: 0, ...extra });
+  }
+
+  withMutatedConst(target: string) {
+    return undici.request(target, mutatedOpts);
+  }
+
+  withCompleteLiteral(target: string) {
+    return undici.request(target, { method: "GET" });
+  }
+
+  withSpreadThenZero(target: string) {
+    return undici.request(target, { ...extra, maxRedirections: 0 });
+  }
+
+  withUnmutatedConst(target: string) {
+    return undici.request(target, cleanOpts);
+  }
+}
+`,
+	}
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "getOpts()", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "this.opts", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "{ ...extra }", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "{ maxRedirections: 0, ...extra }", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "mutatedOpts);", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], `undici.request(target, { method: "GET" })`, "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "{ ...extra, maxRedirections: 0 }", "target"), TaintedParameter: "target"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "cleanOpts);", "target"), TaintedParameter: "target"},
+	}
+	r := scan(t, files, hits...)
+	clean(t, r)
+	want := map[string]string{
+		"ts:server.ts:dynamicOpts":      "ssrf-redirect-bypass",
+		"ts:server.ts:memberOpts":       "ssrf-redirect-bypass",
+		"ts:server.ts:spreadOpts":       "ssrf-redirect-bypass",
+		"ts:server.ts:spreadAfterZero":  "ssrf-redirect-bypass",
+		"ts:server.ts:mutatedConstOpts": "ssrf-redirect-bypass",
+	}
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		got[m.SurfaceID] = m.RuleID
+	}
+	if len(got) != len(want) {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+	for id, rule := range want {
+		if got[id] != rule {
+			t.Fatalf("%s: got %q, want %q", id, got[id], rule)
+		}
+	}
+}

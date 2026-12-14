@@ -1246,15 +1246,26 @@ func (f *sourceFile) ssrfFollowsRedirects(call, fn *sitter.Node, callee string, 
 		if arg1 == nil {
 			return false, nil
 		}
-		isZero, present, ref := f.tsOptionZero(arg1, "maxRedirections", env)
-		if !present {
-			// If arg1 is a non-inline object variable, verify it isn't mutated later.
-			if raw := unwrapExpr(arg1); kind(raw) == "identifier" {
-				return false, []*sitter.Node{raw}
-			}
-			return false, nil
+		raw := unwrapExpr(arg1)
+		resolved := f.resolveExpr(raw, env)
+		if kind(resolved) != "object" {
+			return true, nil
 		}
-		return !isZero, collect(ref)
+		var ref *sitter.Node
+		if raw.Id() != resolved.Id() {
+			ref = raw
+		}
+		opts := f.object(resolved)
+		if val, ok := opts.values["maxRedirections"]; ok {
+			if f.text(f.resolveExpr(val, env)) == "0" {
+				return false, collect(ref)
+			}
+			return true, nil
+		}
+		if !opts.complete {
+			return true, nil
+		}
+		return false, collect(ref)
 	case callee == "fetch" || callee == "globalThis.fetch" || callee == "node-fetch" || callee == "undici.fetch" ||
 		callee == "ky" || strings.HasPrefix(callee, "ky.") ||
 		callee == "ofetch" || strings.HasPrefix(callee, "ofetch.") || callee == "$fetch":
