@@ -41,6 +41,23 @@ type classRef struct {
 	imported importRef
 }
 
+type typeExport struct {
+	ctor     role
+	imported importRef
+}
+
+type typedParamTypeRef struct {
+	slot     propParamSlot
+	instance serverInstanceKey
+	ref      importRef
+}
+
+type typedFieldTypeRef struct {
+	slot     propFieldSlot
+	instance serverInstanceKey
+	ref      importRef
+}
+
 type moduleSummary struct {
 	path                  string
 	lang                  string
@@ -50,6 +67,7 @@ type moduleSummary struct {
 	enrichedSinks         map[sinkKey]enrichedSink
 	remaining             int
 	exports               map[string]handlerRef
+	typeExports           map[string]typeExport
 	classExports          map[string]classRef
 	instanceExports       map[string]classRef
 	schemaExports         map[string]*schemaExpr
@@ -62,8 +80,11 @@ type moduleSummary struct {
 	fnReturnOrigins       map[uint64]serverOrigin
 	fnReturnConflict      map[uint64]bool
 	fnDeclaredRoles       map[uint64]role
+	fnDeclaredTypeRefs    map[uint64]importRef
 	classCtors            map[uint64]uint64
 	typedParamSlots       map[serverInstanceKey]propParamSlot
+	typedParamTypeRefs    []typedParamTypeRef
+	typedFieldTypeRefs    []typedFieldTypeRef
 	deferredRegs          []deferredRegistration
 	deferredReadPending   []deferredReadResEntry
 	pendingDescs          []pendingDesc
@@ -427,19 +448,89 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 	}
 }
 
+func (f *sourceFile) storeTypeExport(name string, exp typeExport) {
+	if name == "" || (exp.ctor == unknown && exp.imported.file == "") {
+		return
+	}
+	f.remaining -= 48 + len(name)
+	if f.remaining < 0 {
+		return
+	}
+	if f.typeExports == nil {
+		f.typeExports = make(map[string]typeExport)
+	}
+	f.typeExports[name] = exp
+}
+
+func (f *sourceFile) exportTypeSpecifiers(clause, source *sitter.Node, env *scope, module binding) {
+	for spec := range children(clause) {
+		if f.remaining < 0 {
+			return
+		}
+		name := f.text(spec.ChildByFieldName("name"))
+		alias := spec.ChildByFieldName("alias")
+		key := name
+		if alias != nil {
+			key = f.text(alias)
+		}
+		f.storeTypeExport(key, f.resolveTypeExportSpecifier(name, source, env, module))
+	}
+}
+
+func (f *sourceFile) resolveTypeExportSpecifier(name string, source *sitter.Node, env *scope, module binding) typeExport {
+	if source != nil {
+		if tr := memberTypeRole(module.role, name); tr != unknown {
+			return typeExport{ctor: tr}
+		}
+		if module.ref.file != "" {
+			return typeExport{imported: importRef{file: module.ref.file, name: name}}
+		}
+		return typeExport{}
+	}
+	return f.resolveTypeName(name, env, 0, 0, nil)
+}
+
+func allTypeExportSpecifiers(clause *sitter.Node) bool {
+	if kind(clause) != "export_clause" || childCount(clause) == 0 {
+		return false
+	}
+	for spec := range children(clause) {
+		if !hasTypeModifier(spec) {
+			return false
+		}
+	}
+	return true
+}
+
 func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 	for stmt := range children(root) {
 		if f.remaining < 0 {
 			return
 		}
-		if stmt.Kind() != "export_statement" || hasTypeModifier(stmt) {
+		if stmt.Kind() != "export_statement" {
+			continue
+		}
+		source := stmt.ChildByFieldName("source")
+		if hasTypeModifier(stmt) {
+			if clause := first(stmt); kind(clause) == "export_clause" {
+				var module binding
+				if source != nil {
+					module = f.moduleBindingWithIndicator(source, false)
+				}
+				f.exportTypeSpecifiers(clause, source, env, module)
+			}
 			continue
 		}
 		decl := stmt.ChildByFieldName("declaration")
 		value := stmt.ChildByFieldName("value")
-		source := stmt.ChildByFieldName("source")
 		switch {
 		case decl != nil:
+			if decl.Kind() == "type_alias_declaration" {
+				if name := decl.ChildByFieldName("name"); name != nil {
+					f.storeTypeExport(f.text(name), f.resolveTypeAliasDecl(decl, env))
+				}
+				continue
+			}
 			if name := decl.ChildByFieldName("name"); name != nil {
 				key := f.text(name)
 				if hasToken(stmt, "default") {
@@ -456,20 +547,25 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 			}
 		case value != nil:
 			f.storeExportWithNode("default", value, f.value(value, env))
+			if u := unwrapExpr(value); kind(u) == "identifier" {
+				f.storeTypeExport("default", f.resolveTypeName(f.text(u), env, 0, 0, nil))
+			}
 		case kind(first(stmt)) == "export_clause":
-			module := f.moduleBinding(source)
-			for spec := range children(first(stmt)) {
+			clause := first(stmt)
+			module := f.moduleBindingWithIndicator(source, !allTypeExportSpecifiers(clause))
+			for spec := range children(clause) {
 				if f.remaining < 0 {
 					return
-				}
-				if hasTypeModifier(spec) {
-					continue
 				}
 				name := f.text(spec.ChildByFieldName("name"))
 				alias := spec.ChildByFieldName("alias")
 				key := name
 				if alias != nil {
 					key = f.text(alias)
+				}
+				f.storeTypeExport(key, f.resolveTypeExportSpecifier(name, source, env, module))
+				if hasTypeModifier(spec) {
+					continue
 				}
 				b, _ := env.lookup(name)
 				if source != nil {

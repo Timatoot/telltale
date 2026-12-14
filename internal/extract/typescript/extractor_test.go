@@ -1,6 +1,7 @@
 package typescript_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2106,6 +2107,327 @@ func TestREV53GrammarCharacterization(t *testing.T) {
 					t.Fatalf("syntax_error file must not publish partial facts: %+v", r)
 				}
 			})
+		}
+	})
+}
+
+func TestTypedRegistrarAliases(t *testing.T) {
+	t.Run("same-file type aliases and safe utility wrappers", func(t *testing.T) {
+		src := `import type * as sdk from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import type { FastMCP } from "fastmcp";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+
+export function registerForward(server: ToolRegistrar) {
+  server.registerTool("forward_pick", { description: "Forward", inputSchema: { id: z.string() } }, () => 1);
+}
+
+type ToolRegistrar = Pick<McpServer, "registerTool">;
+type OmitRegistrar = Omit<McpServer, "connect">;
+type ReadonlyRegistrar = Readonly<McpServer>;
+type NestedRegistrar = Readonly<Pick<(sdk.McpServer), "registerTool" | "tool">>;
+type LowRegistrar = Pick<Server, "setRequestHandler">;
+type FastRegistrar = Pick<FastMCP, "addTool">;
+
+// Coexisting value binding with same name must not clobber the type alias.
+const ToolRegistrar = { unrelated: true };
+void ToolRegistrar;
+
+export function registerOmit(server: OmitRegistrar) {
+  server.tool("from_omit", "Omit desc", () => 1);
+}
+export function registerReadonly(server: ReadonlyRegistrar) {
+  server.registerTool("from_readonly", { description: "RO" }, () => 1);
+}
+export function registerNested(server: NestedRegistrar) {
+  server.registerTool("from_nested", { description: "Nested" }, () => 1);
+}
+export function registerInline(server: Pick<McpServer, "registerTool">) {
+  server.registerTool("from_inline", { description: "Inline" }, () => 1);
+}
+export function registerLow(server: LowRegistrar) {
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: "from_low_pick", inputSchema: { type: "object" } }],
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    if (req.params.name === "from_low_pick") return "ok";
+  });
+}
+export function registerFast(server: FastRegistrar) {
+  server.addTool({ name: "from_fast_pick", execute: async () => "ok" });
+}
+function makeRegistrar(): ToolRegistrar {
+  return externalFactory();
+}
+makeRegistrar().registerTool("from_factory_alias", { description: "Factory" }, () => 1);
+
+class FieldHolder {
+  private server: ToolRegistrar;
+  setup() {
+    this.server.registerTool("from_field_alias", { description: "Field" }, () => 1);
+  }
+}
+void FieldHolder;
+`
+		r := extractSource(t, "registrar.ts", src)
+		clean(t, r)
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		want := []string{
+			"forward_pick",
+			"from_factory_alias",
+			"from_fast_pick",
+			"from_field_alias",
+			"from_inline",
+			"from_low_pick",
+			"from_nested",
+			"from_omit",
+			"from_readonly",
+		}
+		if !slices.Equal(names, want) {
+			t.Fatalf("tools = %v, want %v", names, want)
+		}
+	})
+
+	t.Run("cross-file Pick<McpServer, registerTool> order-independent with sink attribution", func(t *testing.T) {
+		// Alphabetically aliases.ts and contacts.ts parse BEFORE index.ts.
+		aliasesSrc := `import { execSync } from "node:child_process";
+import { z } from "zod";
+import type { ToolRegistrar } from "./index.js";
+
+export function registerAliasTools(server: ToolRegistrar) {
+  server.registerTool(
+    "alias_list",
+    {
+      description: "List aliases",
+      inputSchema: { page: z.number() },
+    },
+    async ({ page }) => String(page),
+  );
+  server.registerTool(
+    "alias_exec",
+    {
+      description: "Run alias command",
+      inputSchema: { cmd: z.string() },
+    },
+    async ({ cmd }) => {
+      return execSync(cmd);
+    },
+  );
+}
+`
+		contactsSrc := `import { ToolRegistrar } from "./index.js";
+import type * as regTypes from "./index.js";
+
+function registerSubContact(srv) {
+  srv.registerTool("contact_sub", { description: "Sub contact" }, async () => "ok");
+}
+
+export function registerContactTools(server: ToolRegistrar) {
+  server.registerTool("contact_list", { description: "List contacts" }, async () => "ok");
+  registerSubContact(server);
+}
+
+export function registerNamespaced(server: Readonly<regTypes.ToolRegistrar>) {
+  server.registerTool("contact_ns", { description: "Namespaced" }, async () => "ok");
+}
+
+export class ContactHolder {
+  private server: ToolRegistrar;
+  setup() {
+    this.server.registerTool("contact_field", { description: "Class field" }, async () => "ok");
+  }
+}
+
+function makeImportedRegistrar(): ToolRegistrar {
+  return buildExternal();
+}
+makeImportedRegistrar().registerTool("contact_factory", { description: "Imported factory" }, async () => "ok");
+`
+		indexSrc := `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+export type ToolRegistrar = Pick<McpServer, "registerTool">;
+`
+		r := scan(t, map[string]string{
+			"src/tools/aliases.ts":  aliasesSrc,
+			"src/tools/contacts.ts": contactsSrc,
+			"src/tools/index.ts":    indexSrc,
+		}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "src/tools/aliases.ts", aliasesSrc, "execSync(cmd)", "cmd"),
+			TaintedParameter: "{ cmd }",
+		})
+		clean(t, r)
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		want := []string{
+			"alias_exec",
+			"alias_list",
+			"contact_factory",
+			"contact_field",
+			"contact_list",
+			"contact_ns",
+			"contact_sub",
+		}
+		if !slices.Equal(names, want) {
+			t.Fatalf("tools = %v, want %v", names, want)
+		}
+		evalRes := rules.Evaluate(r.Tools, r.Matches, false)
+		if len(evalRes.Findings) != 1 || evalRes.Findings[0].ID != "CMD-INJECTION" || evalRes.Findings[0].ToolID != "ts:src/tools/aliases.ts:alias_exec" {
+			t.Fatalf("findings = %+v", evalRes.Findings)
+		}
+	})
+
+	t.Run("cross-file low-level Server alias preserves instance pairing without duplication", func(t *testing.T) {
+		files := map[string]string{
+			"a_list.ts": `import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { LowRegistrar } from "./z_types.js";
+export function registerList(srv: LowRegistrar) {
+  srv.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: "split_low", inputSchema: { type: "object" } }],
+  }));
+}
+`,
+			"b_call.ts": `import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { LowRegistrar } from "./z_types.js";
+export function registerCall(srv: LowRegistrar) {
+  srv.setRequestHandler(CallToolRequestSchema, async (req) => {
+    if (req.params.name === "split_low") return "ok";
+  });
+}
+`,
+			"c_standalone.ts": `import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { LowRegistrar } from "./z_types.js";
+export function registerStandalone(srv: LowRegistrar) {
+  srv.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [{ name: "standalone_low", inputSchema: { type: "object" } }],
+  }));
+  srv.setRequestHandler(CallToolRequestSchema, async (req) => {
+    if (req.params.name === "standalone_low") return "ok";
+  });
+}
+`,
+			"m_app.ts": `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { registerList } from "./a_list.js";
+import { registerCall } from "./b_call.js";
+const low = new Server({ name: "low", version: "1.0.0" });
+registerList(low);
+registerCall(low);
+`,
+			"z_types.ts": `import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
+export type LowRegistrar = Pick<Server, "setRequestHandler">;
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"split_low", "standalone_low"}) {
+			t.Fatalf("tools = %v, want [split_low standalone_low]", names)
+		}
+	})
+
+	t.Run("cross-file re-exports barrels depth cap and cycles", func(t *testing.T) {
+		for _, depth := range []int{4, 5} {
+			t.Run(fmt.Sprintf("reexport_depth_%d", depth), func(t *testing.T) {
+				files := map[string]string{
+					"a_use.ts": `import type { ToolRegistrar } from "./h1.js";
+export function register(s: ToolRegistrar) {
+  s.registerTool("chained", { description: "Chained" }, () => 1);
+}
+`,
+					"z_leaf.ts": `import type { McpServer } from "@modelcontextprotocol/server";
+type Base = McpServer;
+export type { Base as ToolRegistrar };
+`,
+				}
+				for i := 1; i <= depth; i++ {
+					next := fmt.Sprintf("./h%d.js", i+1)
+					if i == depth {
+						next = "./z_leaf.js"
+					}
+					switch i % 3 {
+					case 1:
+						files[fmt.Sprintf("h%d.ts", i)] = fmt.Sprintf("export type { ToolRegistrar } from %q;\n", next)
+					case 2:
+						files[fmt.Sprintf("h%d.ts", i)] = fmt.Sprintf("export { type ToolRegistrar } from %q;\n", next)
+					default:
+						files[fmt.Sprintf("h%d.ts", i)] = fmt.Sprintf("export * from %q;\n", next)
+					}
+				}
+				r := scan(t, files)
+				clean(t, r)
+				if depth <= 4 {
+					if len(r.Tools) != 1 || r.Tools[0].Name != "chained" {
+						t.Fatalf("depth %d: tools = %+v", depth, r.Tools)
+					}
+				} else if len(r.Tools) != 0 {
+					t.Fatalf("depth %d should fail closed: tools = %+v", depth, r.Tools)
+				}
+			})
+		}
+
+		t.Run("cycles and ambiguous wildcard barrels fail closed", func(t *testing.T) {
+			files := map[string]string{
+				"a_use.ts": `import type { LoopA } from "./c1.js";
+import type { Ambig } from "./barrel.js";
+type LocalA = LocalB;
+type LocalB = LocalA;
+export function f1(s: LoopA) { s.registerTool("cycle_xfile", {}, () => 1); }
+export function f2(s: LocalA) { s.registerTool("cycle_local", {}, () => 1); }
+export function f3(s: Ambig) { s.registerTool("ambig_star", {}, () => 1); }
+`,
+				"c1.ts":     `import type { LoopB } from "./c2.js"; export type LoopA = Pick<LoopB, "registerTool">;`,
+				"c2.ts":     `import type { LoopA } from "./c1.js"; export type LoopB = Readonly<LoopA>;`,
+				"s1.ts":     `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"; export type Ambig = Pick<McpServer, "registerTool">;`,
+				"s2.ts":     `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"; export type Ambig = Readonly<McpServer>;`,
+				"barrel.ts": `export * from "./s1.js"; export * from "./s2.js";`,
+			}
+			r := scan(t, files)
+			clean(t, r)
+			if len(r.Tools) != 0 {
+				t.Fatalf("expected 0 tools, got %+v", r.Tools)
+			}
+		})
+	})
+
+	t.Run("negative controls shadowing and type-only re-export indicators", func(t *testing.T) {
+		files := map[string]string{
+			"other_sdk.ts": `import type { McpServer } from "other-sdk/server/mcp.js";
+export type OtherRegistrar = Pick<McpServer, "registerTool">;
+export function f(s: OtherRegistrar) { s.registerTool("fake_other", {}, () => 1); }
+`,
+			"shadowed.ts": `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+type Pick<T, K> = { nope: true };
+type ShadowedPick = Pick<McpServer, "registerTool">;
+type Box<T> = McpServer;
+type UnionReg = McpServer | { registerTool: any };
+type PartialReg = Partial<McpServer>;
+export function f1(s: ShadowedPick) { s.registerTool("fake_pick", {}, () => 1); }
+export function f2(s: UnionReg) { s.registerTool("fake_union", {}, () => 1); }
+export function f3(s: PartialReg) { s.registerTool("fake_partial", {}, () => 1); }
+export function f4<McpServer>(s: McpServer) { s.registerTool("fake_tparam", {}, () => 1); }
+export function f5(s: Box<string>) { s.registerTool("fake_generic", {}, () => 1); }
+`,
+			"reexport_only.ts": `export type { McpServer } from "@modelcontextprotocol/server";
+export { type McpServer as ServerType } from "@modelcontextprotocol/server";
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		if len(r.Tools) != 0 || len(r.MCPIndicators) != 0 {
+			t.Fatalf("expected 0 tools and 0 indicators, got tools=%+v indicators=%+v", r.Tools, r.MCPIndicators)
 		}
 	})
 }

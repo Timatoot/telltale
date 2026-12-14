@@ -648,6 +648,50 @@ type propQueueItem struct {
 	val     propResolvedServer
 }
 
+func resolveTypeExport(index moduleIndex, ref importRef, budget *int) role {
+	return resolveTypeExportStack(index, ref, nil, budget)
+}
+
+func resolveTypeExportStack(index moduleIndex, ref importRef, stack []importRef, budget *int) role {
+	*budget -= 16
+	if *budget < 0 {
+		return unknown
+	}
+	mod := index[ref.file]
+	if mod == nil || len(stack) >= maxPropDepth+1 || slices.Contains(stack, ref) {
+		return unknown
+	}
+	next := make([]importRef, len(stack)+1)
+	copy(next, stack)
+	next[len(stack)] = ref
+	if exp, ok := mod.typeExports[ref.name]; ok {
+		if exp.ctor != unknown {
+			return exp.ctor
+		}
+		if exp.imported.file != "" {
+			return resolveTypeExportStack(index, exp.imported, next, budget)
+		}
+		return unknown
+	}
+	if ref.name == "default" || ref.name == "" {
+		return unknown
+	}
+	var found role
+	for _, star := range mod.stars {
+		r := resolveTypeExportStack(index, importRef{file: star, name: ref.name}, next, budget)
+		if *budget < 0 {
+			return unknown
+		}
+		if r != unknown {
+			if found != unknown {
+				return unknown
+			}
+			found = r
+		}
+	}
+	return found
+}
+
 func resolveServerExport(index moduleIndex, ref importRef, budget *int) (*moduleSummary, serverExport) {
 	mod, exp, _ := resolveServerExportStack(index, ref, nil, budget)
 	return mod, exp
@@ -871,6 +915,24 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 
 	for _, file := range files {
 		mod := index[file]
+		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
+			continue
+		}
+		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
+			if mod.remaining < 0 {
+				break
+			}
+			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
+				continue
+			}
+			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
+				mod.fnDeclaredRoles[fnID] = r
+			}
+		}
+	}
+
+	for _, file := range files {
+		mod := index[file]
 		if mod == nil {
 			continue
 		}
@@ -913,6 +975,24 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 	})
 	for _, file := range files {
 		mod := index[file]
+		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
+			continue
+		}
+		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
+			if mod.remaining < 0 {
+				break
+			}
+			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
+				continue
+			}
+			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
+				mod.fnDeclaredRoles[fnID] = r
+			}
+		}
+	}
+
+	for _, file := range files {
+		mod := index[file]
 		if mod == nil {
 			continue
 		}
@@ -947,45 +1027,72 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 		}
 	}
 
-	for head := 0; head < len(queue); head++ {
-		if ctx.Err() != nil {
-			return
-		}
-		item := queue[head]
-		if !item.isField {
-			// Also satisfy options-object reads or .server unwrap if applicable:
-			for _, fe := range paramToFields[item.param] {
-				mod := index[fe.file]
-				if mod == nil || mod.remaining < 0 {
-					continue
-				}
-				r, inst := item.val.role, item.val.instance
-				if fe.edge.origin.unwrapLow {
-					if r != server {
+	head := 0
+	drainBFS := func() {
+		for ; head < len(queue); head++ {
+			if ctx.Err() != nil {
+				return
+			}
+			item := queue[head]
+			if !item.isField {
+				// Also satisfy options-object reads or .server unwrap if applicable:
+				for _, fe := range paramToFields[item.param] {
+					mod := index[fe.file]
+					if mod == nil || mod.remaining < 0 {
 						continue
 					}
-					r = lowServer
+					r, inst := item.val.role, item.val.instance
+					if fe.edge.origin.unwrapLow {
+						if r != server {
+							continue
+						}
+						r = lowServer
+					}
+					enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
+						role: r, instance: inst, depth: item.val.depth,
+					})
 				}
-				enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
-					role: r, instance: inst, depth: item.val.depth,
-				})
-			}
-			// If item.param.prop == "" and val.role == server, check prop == "server" fields/calls too.
-			var slotsToCheck []propParamSlot
-			slotsToCheck = append(slotsToCheck, item.param)
-			if item.param.prop == "" && item.val.role == server {
-				slotsToCheck = append(slotsToCheck, propParamSlot{file: item.param.file, fnID: item.param.fnID, paramIdx: item.param.paramIdx, prop: "server"})
-			}
-			for _, checkSlot := range slotsToCheck {
-				isLowUnwrap := checkSlot.prop == "server" && item.param.prop == ""
-				for _, fe := range paramToFields[checkSlot] {
-					if isLowUnwrap {
-						enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
-							role: lowServer, instance: item.val.instance, depth: item.val.depth,
+				// If item.param.prop == "" and val.role == server, check prop == "server" fields/calls too.
+				var slotsToCheck []propParamSlot
+				slotsToCheck = append(slotsToCheck, item.param)
+				if item.param.prop == "" && item.val.role == server {
+					slotsToCheck = append(slotsToCheck, propParamSlot{file: item.param.file, fnID: item.param.fnID, paramIdx: item.param.paramIdx, prop: "server"})
+				}
+				for _, checkSlot := range slotsToCheck {
+					isLowUnwrap := checkSlot.prop == "server" && item.param.prop == ""
+					for _, fe := range paramToFields[checkSlot] {
+						if isLowUnwrap {
+							enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
+								role: lowServer, instance: item.val.instance, depth: item.val.depth,
+							})
+						}
+					}
+					for _, entry := range paramToCalls[checkSlot] {
+						mod := index[entry.file]
+						if mod == nil || mod.remaining < 0 {
+							continue
+						}
+						mod.remaining -= 16
+						targetFile, targetFnID := resolveCallTarget(mod, entry.edge)
+						if targetFnID == 0 {
+							continue
+						}
+						r, inst := item.val.role, item.val.instance
+						if isLowUnwrap || entry.arg.origin.unwrapLow {
+							if r != server {
+								continue
+							}
+							r = lowServer
+						}
+						enqueueParam(propParamSlot{file: targetFile, fnID: targetFnID, paramIdx: entry.arg.paramIdx, prop: entry.arg.prop}, propResolvedServer{
+							role:     r,
+							instance: inst,
+							depth:    item.val.depth + 1,
 						})
 					}
 				}
-				for _, entry := range paramToCalls[checkSlot] {
+			} else {
+				for _, entry := range fieldToCalls[item.field] {
 					mod := index[entry.file]
 					if mod == nil || mod.remaining < 0 {
 						continue
@@ -996,7 +1103,7 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 						continue
 					}
 					r, inst := item.val.role, item.val.instance
-					if isLowUnwrap || entry.arg.origin.unwrapLow {
+					if entry.arg.origin.unwrapLow {
 						if r != server {
 							continue
 						}
@@ -1009,31 +1116,50 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 					})
 				}
 			}
-		} else {
-			for _, entry := range fieldToCalls[item.field] {
-				mod := index[entry.file]
-				if mod == nil || mod.remaining < 0 {
-					continue
-				}
-				mod.remaining -= 16
-				targetFile, targetFnID := resolveCallTarget(mod, entry.edge)
-				if targetFnID == 0 {
-					continue
-				}
-				r, inst := item.val.role, item.val.instance
-				if entry.arg.origin.unwrapLow {
-					if r != server {
-						continue
-					}
-					r = lowServer
-				}
-				enqueueParam(propParamSlot{file: targetFile, fnID: targetFnID, paramIdx: entry.arg.paramIdx, prop: entry.arg.prop}, propResolvedServer{
-					role:     r,
-					instance: inst,
-					depth:    item.val.depth + 1,
-				})
+		}
+	}
+	drainBFS()
+	if ctx.Err() != nil {
+		return
+	}
+
+	hasRoleBinding := func(vals []propResolvedServer, r role) bool {
+		for _, v := range vals {
+			if v.role == r {
+				return true
 			}
 		}
+		return false
+	}
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil || mod.remaining < 0 {
+			continue
+		}
+		for _, ref := range mod.typedParamTypeRefs {
+			if mod.remaining < 0 {
+				break
+			}
+			r := roleFromCtor(resolveTypeExport(index, ref.ref, &mod.remaining))
+			if r == unknown || hasRoleBinding(paramBindings[ref.slot], r) {
+				continue
+			}
+			enqueueParam(ref.slot, propResolvedServer{role: r, instance: ref.instance, depth: 0})
+		}
+		for _, ref := range mod.typedFieldTypeRefs {
+			if mod.remaining < 0 {
+				break
+			}
+			r := roleFromCtor(resolveTypeExport(index, ref.ref, &mod.remaining))
+			if r == unknown || hasRoleBinding(fieldBindings[ref.slot], r) {
+				continue
+			}
+			enqueueField(ref.slot, propResolvedServer{role: r, instance: ref.instance, depth: 0})
+		}
+	}
+	drainBFS()
+	if ctx.Err() != nil {
+		return
 	}
 
 	resolveOriginBindings := func(mod *moduleSummary, origin serverOrigin, budget *int) []propResolvedServer {
@@ -1072,6 +1198,24 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 	}
 
 	// Materialize deferred registrations and update typed parameter aliases.
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
+			continue
+		}
+		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
+			if mod.remaining < 0 {
+				break
+			}
+			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
+				continue
+			}
+			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
+				mod.fnDeclaredRoles[fnID] = r
+			}
+		}
+	}
+
 	for _, file := range files {
 		mod := index[file]
 		if mod == nil {
@@ -1302,6 +1446,24 @@ func buildGlobalDispatchMaps(files []string, index moduleIndex) (map[serverInsta
 	dispatchers := make(map[serverInstanceKey]handlerRef)
 	readers := make(map[serverInstanceKey]handlerRef)
 	lists := make(map[serverInstanceKey]bool)
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil || len(mod.fnDeclaredTypeRefs) == 0 {
+			continue
+		}
+		for _, fnID := range slices.Sorted(maps.Keys(mod.fnDeclaredTypeRefs)) {
+			if mod.remaining < 0 {
+				break
+			}
+			if _, exists := mod.fnDeclaredRoles[fnID]; exists {
+				continue
+			}
+			if r := roleFromCtor(resolveTypeExport(index, mod.fnDeclaredTypeRefs[fnID], &mod.remaining)); r != unknown {
+				mod.fnDeclaredRoles[fnID] = r
+			}
+		}
+	}
+
 	for _, file := range files {
 		mod := index[file]
 		if mod == nil {

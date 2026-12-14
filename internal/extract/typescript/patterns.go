@@ -64,10 +64,16 @@ func hoistedConstructor(fn *sitter.Node) *sitter.Node {
 
 func (f *sourceFile) startFactory(fn *sitter.Node, env *scope) {
 	f.remaining -= 32
-	ann := f.typeAnnotationRole(fn.ChildByFieldName("return_type"), env)
-	f.factories[fn.Id()] = factoryReturn{annotation: ann}
-	if r := roleFromCtor(ann); r != unknown {
+	res := f.resolveTypeAnnotation(fn.ChildByFieldName("return_type"), env)
+	f.factories[fn.Id()] = factoryReturn{annotation: res.ctor}
+	if r := roleFromCtor(res.ctor); r != unknown {
 		f.fnDeclaredRoles[f.fnID(fn)] = r
+	} else if res.imported.file != "" {
+		if f.fnDeclaredTypeRefs == nil {
+			f.fnDeclaredTypeRefs = make(map[uint64]importRef)
+		}
+		f.remaining -= 48
+		f.fnDeclaredTypeRefs[f.fnID(fn)] = res.imported
 	}
 }
 
@@ -139,7 +145,12 @@ func (f *sourceFile) factoryRole(fn *sitter.Node) role {
 	}
 	if env := summary.definingScope; env != nil {
 		// A hoisted declaration can be called before its body is visited.
-		if ctor := f.typeAnnotationRole(fn.ChildByFieldName("return_type"), env); ctor != unknown {
+		retEnv := env
+		if fn.ChildByFieldName("type_parameters") != nil {
+			retEnv = &scope{parent: env}
+			f.shadowTypeParameters(fn, retEnv)
+		}
+		if ctor := f.typeAnnotationRole(fn.ChildByFieldName("return_type"), retEnv); ctor != unknown {
 			return ctor
 		}
 		return f.reference(summary.hoistedConstructor, env).role

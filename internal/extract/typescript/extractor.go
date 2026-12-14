@@ -527,6 +527,12 @@ type binding struct {
 	mutable         bool
 }
 
+type typeBinding struct {
+	ctor    role
+	modRole role
+	ref     importRef
+}
+
 type scope struct {
 	function       bool
 	ownReceiver    bool
@@ -534,6 +540,45 @@ type scope struct {
 	parent         *scope
 	names          map[string]binding
 	classFields    map[string]binding
+	typeAliases    map[string]*sitter.Node
+	typeImports    map[string]typeBinding
+}
+
+func (s *scope) setTypeAlias(name string, decl *sitter.Node) {
+	if name == "" {
+		return
+	}
+	if s.typeAliases == nil {
+		s.typeAliases = make(map[string]*sitter.Node)
+	}
+	s.typeAliases[name] = decl
+}
+
+func (s *scope) setTypeImport(name string, tb typeBinding) {
+	if name == "" {
+		return
+	}
+	if s.typeImports == nil {
+		s.typeImports = make(map[string]typeBinding)
+	}
+	s.typeImports[name] = tb
+}
+
+func (f *sourceFile) shadowTypeParameters(n *sitter.Node, env *scope) {
+	if n == nil || env == nil {
+		return
+	}
+	tps := n.ChildByFieldName("type_parameters")
+	if kind(tps) != "type_parameters" {
+		return
+	}
+	for tp := range children(tps) {
+		if tp.Kind() == "type_parameter" {
+			if name := tp.ChildByFieldName("name"); name != nil {
+				env.setTypeAlias(f.text(name), nil)
+			}
+		}
+	}
 }
 
 func (s *scope) lookup(name string) (binding, bool) {
@@ -624,12 +669,28 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				if name := stmt.ChildByFieldName("name"); name != nil {
 					env.names[f.text(name)] = binding{constant: stmt}
 				}
+			case "type_alias_declaration":
+				if name := stmt.ChildByFieldName("name"); name != nil {
+					if stmt.ChildByFieldName("type_parameters") == nil {
+						env.setTypeAlias(f.text(name), stmt)
+					} else {
+						env.setTypeAlias(f.text(name), nil)
+					}
+				}
+			case "interface_declaration":
+				if name := stmt.ChildByFieldName("name"); name != nil {
+					env.setTypeAlias(f.text(name), nil)
+				}
 			case "class_declaration":
-				env.names[f.text(stmt.ChildByFieldName("name"))] = binding{classID: f.classID(stmt), classSummary: f.getClassSummary(stmt)}
+				if name := stmt.ChildByFieldName("name"); name != nil {
+					env.names[f.text(name)] = binding{classID: f.classID(stmt), classSummary: f.getClassSummary(stmt)}
+					env.setTypeAlias(f.text(name), nil)
+				}
 			}
 		}
 	case "class_declaration", "class":
 		env = &scope{parent: env, names: make(map[string]binding), classFields: make(map[string]binding), ownReceiver: true}
+		f.shadowTypeParameters(n, env)
 		env.staticReceiver = &scope{parent: env.parent, classFields: make(map[string]binding), ownReceiver: true}
 		f.scanClassFields(n, n.ChildByFieldName("body"), env)
 	case "variable_declarator":
@@ -829,7 +890,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.bindPattern(env, n.ChildByFieldName("name"), binding{handler: n}, 0)
 			}
 			if isFunction(n) {
-				f.startFactory(n, env.parent)
+				f.shadowTypeParameters(n, env)
+				f.startFactory(n, env)
 			}
 			fnID := uint64(0)
 			if isFunction(n) {
@@ -837,9 +899,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			pos := 0
 			for param := range children(n.ChildByFieldName("parameters")) {
-				pb := f.parameterTypeBinding(param, env)
+				pb, typeRef := f.parameterTypeBinding(param, env)
 				if pb.role == unknown && fnID != 0 {
 					pb.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: pos}
+					if typeRef.file != "" {
+						f.remaining -= 48
+						f.typedParamTypeRefs = append(f.typedParamTypeRefs, typedParamTypeRef{
+							slot:     propParamSlot{file: f.path, fnID: fnID, paramIdx: pos},
+							instance: f.instanceKey(param.Id()),
+							ref:      typeRef,
+						})
+					}
 				} else if pb.role == lowServer && fnID != 0 {
 					f.typedParamSlots[pb.instance] = propParamSlot{file: f.path, fnID: fnID, paramIdx: pos}
 				}
@@ -1042,24 +1112,118 @@ func serverRoleBinding(ctor role, id serverInstanceKey) binding {
 	}
 }
 
+func isServerCtorRole(r role) bool {
+	return r == constructor || r == lowConstructor || r == fastConstructor
+}
+
 func (f *sourceFile) typeAnnotationRole(typeNode *sitter.Node, env *scope) role {
+	return f.resolveTypeAnnotation(typeNode, env).ctor
+}
+
+func (f *sourceFile) resolveTypeAnnotation(typeNode *sitter.Node, env *scope) typeExport {
+	return f.resolveTypeNode(typeNode, env, 0, 0, nil)
+}
+
+func (f *sourceFile) resolveTypeAliasDecl(decl *sitter.Node, env *scope) typeExport {
+	if kind(decl) != "type_alias_declaration" || decl.ChildByFieldName("type_parameters") != nil {
+		return typeExport{}
+	}
+	return f.resolveTypeNode(decl.ChildByFieldName("value"), env, 0, 0, []uintptr{decl.Id()})
+}
+
+func (f *sourceFile) isTypeNameShadowed(name string, env *scope) bool {
+	for s := env; s != nil; s = s.parent {
+		if _, ok := s.typeAliases[name]; ok {
+			return true
+		}
+		if _, ok := s.typeImports[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) resolveTypeName(name string, env *scope, depth, aliasHops int, visited []uintptr) typeExport {
+	if name == "" || f.remaining < 0 {
+		return typeExport{}
+	}
+	for s := env; s != nil; s = s.parent {
+		if decl, ok := s.typeAliases[name]; ok {
+			if decl == nil || aliasHops >= maxPropDepth || slices.Contains(visited, decl.Id()) {
+				return typeExport{}
+			}
+			return f.resolveTypeNode(decl.ChildByFieldName("value"), s, depth+1, aliasHops+1, append(visited, decl.Id()))
+		}
+		if tb, ok := s.typeImports[name]; ok {
+			if isServerCtorRole(tb.ctor) {
+				return typeExport{ctor: tb.ctor}
+			}
+			if tb.ref.file != "" && tb.ref.name != "*" {
+				return typeExport{imported: tb.ref}
+			}
+			return typeExport{}
+		}
+		if b, ok := s.names[name]; ok && isServerCtorRole(b.typeRole) {
+			return typeExport{ctor: b.typeRole}
+		}
+	}
+	return typeExport{}
+}
+
+func (f *sourceFile) resolveTypeNode(typeNode *sitter.Node, env *scope, depth, aliasHops int, visited []uintptr) typeExport {
+	if typeNode == nil || depth > 16 || aliasHops > maxPropDepth || typeNode.EndByte()-typeNode.StartByte() > 4096 || f.remaining < 0 {
+		return typeExport{}
+	}
+	f.remaining--
 	t := typeNode
 	if kind(t) == "type_annotation" {
 		t = first(t)
 	}
+	t = unwrapTSType(t)
 	switch kind(t) {
 	case "type_identifier":
-		b, _ := env.lookup(f.text(t))
-		return b.typeRole
+		return f.resolveTypeName(f.text(t), env, depth, aliasHops, visited)
 	case "nested_type_identifier":
 		mod := t.ChildByFieldName("module")
 		name := t.ChildByFieldName("name")
 		if kind(mod) == "identifier" && name != nil {
-			b, _ := env.lookup(f.text(mod))
-			return memberTypeRole(b.typeRole, f.text(name))
+			modName := f.text(mod)
+			memberName := f.text(name)
+			for s := env; s != nil; s = s.parent {
+				if tb, ok := s.typeImports[modName]; ok {
+					if tr := memberTypeRole(tb.modRole, memberName); tr != unknown {
+						return typeExport{ctor: tr}
+					}
+					if tb.ref.file != "" && (tb.ref.name == "" || tb.ref.name == "*") {
+						return typeExport{imported: importRef{file: tb.ref.file, name: memberName}}
+					}
+					return typeExport{}
+				}
+				if b, ok := s.names[modName]; ok && b.typeRole != unknown {
+					if tr := memberTypeRole(b.typeRole, memberName); tr != unknown {
+						return typeExport{ctor: tr}
+					}
+				}
+			}
+		}
+	case "generic_type":
+		nameNode := t.ChildByFieldName("name")
+		typeArgs := t.ChildByFieldName("type_arguments")
+		if kind(nameNode) == "type_identifier" && kind(typeArgs) == "type_arguments" {
+			utilName := f.text(nameNode)
+			wantArgs := 0
+			switch utilName {
+			case "Pick", "Omit":
+				wantArgs = 2
+			case "Readonly":
+				wantArgs = 1
+			}
+			if wantArgs > 0 && childCount(typeArgs) == wantArgs && !f.isTypeNameShadowed(utilName, env) {
+				return f.resolveTypeNode(first(typeArgs), env, depth+1, aliasHops, visited)
+			}
 		}
 	}
-	return unknown
+	return typeExport{}
 }
 
 func (f *sourceFile) getClassSummary(n *sitter.Node) *classSummary {
@@ -1166,18 +1330,20 @@ func (f *sourceFile) typeAnnotationClass(typeNode *sitter.Node, env *scope, dept
 	return classRef{}
 }
 
-func (f *sourceFile) parameterTypeBinding(param *sitter.Node, env *scope) binding {
+func (f *sourceFile) parameterTypeBinding(param *sitter.Node, env *scope) (binding, importRef) {
 	if kind(param) != "required_parameter" && kind(param) != "optional_parameter" {
-		return binding{}
+		return binding{}, importRef{}
 	}
 	if kind(param.ChildByFieldName("pattern")) != "identifier" {
-		return binding{}
+		return binding{}, importRef{}
 	}
-	b := serverRoleBinding(f.typeAnnotationRole(param.ChildByFieldName("type"), env), f.instanceKey(param.Id()))
-	if inst := f.typeAnnotationClass(param.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
+	typeNode := param.ChildByFieldName("type")
+	typeRes := f.resolveTypeAnnotation(typeNode, env)
+	b := serverRoleBinding(typeRes.ctor, f.instanceKey(param.Id()))
+	if inst := f.typeAnnotationClass(typeNode, env, 0); inst.local != nil || inst.imported.file != "" {
 		b.instanceClass = inst
 	}
-	return b
+	return b, typeRes.imported
 }
 
 func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
@@ -1256,10 +1422,20 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		initializer := m.ChildByFieldName("value")
 		b := f.value(initializer, receiver)
 		if initializer == nil {
-			b = serverRoleBinding(f.typeAnnotationRole(m.ChildByFieldName("type"), env), f.instanceKey(m.Id()))
+			typeRes := f.resolveTypeAnnotation(m.ChildByFieldName("type"), env)
+			b = serverRoleBinding(typeRes.ctor, f.instanceKey(m.Id()))
 			if receiver == env {
 				if b.role != unknown {
 					typedFields[propName] = true
+				} else if typeRes.imported.file != "" {
+					typedFields[propName] = true
+					b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
+					f.remaining -= 48 + len(propName)
+					f.typedFieldTypeRefs = append(f.typedFieldTypeRefs, typedFieldTypeRef{
+						slot:     propFieldSlot{file: f.path, classID: clsID, field: propName},
+						instance: f.instanceKey(m.Id()),
+						ref:      typeRes.imported,
+					})
 				}
 				if !mutatedFields[propName] {
 					b.instanceClass = f.typeAnnotationClass(m.ChildByFieldName("type"), env, 0)
@@ -1292,7 +1468,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 	params := &scope{parent: env, names: make(map[string]binding)}
 	pos := 0
 	for param := range children(constructor.ChildByFieldName("parameters")) {
-		b := f.parameterTypeBinding(param, env)
+		b, _ := f.parameterTypeBinding(param, env)
 		if b.role == unknown {
 			b.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: pos}
 		}
@@ -1341,7 +1517,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 				}
 			}
 			seenCtorFields[prop] = true
-			if b.role == unknown && b.handler == nil && b.instanceClass.local == nil && b.instanceClass.imported.file == "" && typedFields[prop] {
+			if b.role == unknown && b.origin.kind == originNone && b.handler == nil && b.instanceClass.local == nil && b.instanceClass.imported.file == "" && typedFields[prop] {
 				continue
 			}
 			if b.role == unknown && b.origin.kind != originNone {
@@ -1375,9 +1551,15 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	for item := range children(clause) {
 		switch item.Kind() {
 		case "identifier":
+			local := f.text(item)
+			var ti typeBinding
+			if module.ref.file != "" {
+				ti.ref = importRef{file: module.ref.file, name: "default"}
+			}
+			env.setTypeImport(local, ti)
 			if typeOnly {
 				if module.ref.file != "" {
-					env.names[f.text(item)] = binding{typeClass: classRef{imported: importRef{file: module.ref.file, name: "default"}}}
+					env.names[local] = binding{typeClass: classRef{imported: importRef{file: module.ref.file, name: "default"}}}
 				}
 				continue
 			}
@@ -1397,9 +1579,14 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 					f.transports.InheritImport(proxyID, b.transportImport)
 				}
 			}
-			env.names[f.text(item)] = b
+			env.names[local] = b
 		case "namespace_import":
 			local := f.text(first(item))
+			ti := typeBinding{modRole: module.role}
+			if module.ref.file != "" {
+				ti.ref = importRef{file: module.ref.file, name: "*"}
+			}
+			env.setTypeImport(local, ti)
 			if typeOnly {
 				if module.role != unknown {
 					env.names[local] = binding{typeRole: module.role}
@@ -1417,27 +1604,36 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 				if local == nil {
 					local = name
 				}
+				origName := f.text(name)
+				localName := f.text(local)
+				var ti typeBinding
+				if tr := memberTypeRole(module.role, origName); tr != unknown {
+					ti.ctor = tr
+				} else if module.ref.file != "" {
+					ti.ref = importRef{file: module.ref.file, name: origName}
+				}
+				env.setTypeImport(localName, ti)
 				if typeOnly || hasTypeModifier(spec) {
 					var tb binding
-					if tr := memberTypeRole(module.role, f.text(name)); tr != unknown {
+					if tr := memberTypeRole(module.role, origName); tr != unknown {
 						tb.typeRole = tr
 					}
 					if module.ref.file != "" {
-						tb.typeClass = classRef{imported: importRef{file: module.ref.file, name: f.text(name)}}
+						tb.typeClass = classRef{imported: importRef{file: module.ref.file, name: origName}}
 					}
 					if tb.typeRole != unknown || tb.typeClass.imported.file != "" {
-						env.names[f.text(local)] = tb
+						env.names[localName] = tb
 					}
 					continue
 				}
-				mb := member(module, f.text(name))
+				mb := member(module, origName)
 				if mb.ref.file != "" && mb.ref.name != "" {
 					proxyID := f.proxyForImport(mb.ref, spec.Id())
 					mb.transportNode = proxyID
 					mb.transportImport = facts.TransportSymbol{File: mb.ref.file, Name: mb.ref.name}
 					f.transports.InheritImport(proxyID, mb.transportImport)
 				}
-				env.names[f.text(local)] = mb
+				env.names[localName] = mb
 			}
 		}
 	}
