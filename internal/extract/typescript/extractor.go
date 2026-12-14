@@ -1237,9 +1237,36 @@ func (f *sourceFile) getClassSummary(n *sitter.Node) *classSummary {
 	if nameNode := n.ChildByFieldName("name"); nameNode != nil {
 		name = f.text(nameNode)
 	}
-	cls := &classSummary{name: name, methods: make(map[string]*handlerBody)}
+	cls := &classSummary{
+		name:          name,
+		methods:       make(map[string]*handlerBody),
+		staticMethods: make(map[string]*handlerBody),
+	}
 	f.classes[n.Id()] = cls
 	f.remaining -= 64 + len(name)
+	if body := n.ChildByFieldName("body"); kind(body) == "class_body" {
+		for m := range children(body) {
+			if m.Kind() != "method_definition" || hasToken(m, "get") || hasToken(m, "set") {
+				continue
+			}
+			mNameNode := m.ChildByFieldName("name")
+			if kind(mNameNode) != "property_identifier" && kind(mNameNode) != "private_property_identifier" {
+				continue
+			}
+			mName := f.text(mNameNode)
+			isStatic := hasToken(m, "static")
+			if mName == "constructor" && !isStatic {
+				continue
+			}
+			mb := f.body(m)
+			mb.graph.Class = cls.name
+			if isStatic {
+				cls.staticMethods[mName] = mb
+			} else {
+				cls.methods[mName] = mb
+			}
+		}
+	}
 	return cls
 }
 
@@ -1353,6 +1380,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 	clsID := f.classID(classNode)
 	cls := f.getClassSummary(classNode)
 	mutatedFields := make(map[string]bool)
+	mutatedStaticFields := make(map[string]bool)
 	var constructor *sitter.Node
 	for m := range children(body) {
 		if m.Kind() != "method_definition" {
@@ -1368,20 +1396,27 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		} else if (kind(name) == "property_identifier" || kind(name) == "private_property_identifier") && !hasToken(m, "get") && !hasToken(m, "set") {
 			mName := f.text(name)
 			receiver.setField(mName, binding{handler: m})
+			mb := f.body(m)
+			mb.graph.Class = cls.name
 			if receiver == env {
-				mb := f.body(m)
-				mb.graph.Class = cls.name
 				cls.methods[mName] = mb
 				f.collectMutatedThisFields(m.ChildByFieldName("body"), mutatedFields, 0)
+			} else {
+				cls.staticMethods[mName] = mb
+				f.collectMutatedThisFields(m.ChildByFieldName("body"), mutatedStaticFields, 0)
 			}
 		}
 	}
 	// Pre-scan arrow/function class fields and non-straight-line constructor
 	// statements for `this.<prop>` mutations before resolving immutable fields.
 	for m := range children(body) {
-		if (m.Kind() == "public_field_definition" || m.Kind() == "field_definition") && !hasToken(m, "static") {
+		if m.Kind() == "public_field_definition" || m.Kind() == "field_definition" {
 			if init := unwrapExpr(m.ChildByFieldName("value")); isFunction(init) {
-				f.collectMutatedThisFields(init.ChildByFieldName("body"), mutatedFields, 0)
+				if hasToken(m, "static") {
+					f.collectMutatedThisFields(init.ChildByFieldName("body"), mutatedStaticFields, 0)
+				} else {
+					f.collectMutatedThisFields(init.ChildByFieldName("body"), mutatedFields, 0)
+				}
 			}
 		}
 	}
@@ -1421,7 +1456,8 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		propName := f.text(name)
 		initializer := m.ChildByFieldName("value")
 		b := f.value(initializer, receiver)
-		if initializer == nil {
+		switch {
+		case initializer == nil:
 			typeRes := f.resolveTypeAnnotation(m.ChildByFieldName("type"), env)
 			b = serverRoleBinding(typeRes.ctor, f.instanceKey(m.Id()))
 			if receiver == env {
@@ -1441,7 +1477,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 					b.instanceClass = f.typeAnnotationClass(m.ChildByFieldName("type"), env, 0)
 				}
 			}
-		} else if receiver == env {
+		case receiver == env:
 			if b.handler != nil && !mutatedFields[propName] {
 				mb := f.body(b.handler)
 				mb.graph.Class = cls.name
@@ -1455,6 +1491,17 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			if b.role == unknown && b.origin.kind != originNone {
 				f.fieldAssignEdges = append(f.fieldAssignEdges, fieldAssignEdge{classID: clsID, field: propName, origin: b.origin})
 				b.origin = serverOrigin{kind: originClassField, classID: clsID, field: propName}
+			}
+		case receiver == env.staticReceiver:
+			if b.handler != nil && !mutatedStaticFields[propName] {
+				mb := f.body(b.handler)
+				mb.graph.Class = cls.name
+				cls.staticMethods[propName] = mb
+			}
+			if !mutatedStaticFields[propName] {
+				if initCall := f.httpFactoryCall(initializer, receiver); initCall != nil {
+					b.httpFactory = initCall
+				}
 			}
 		}
 		receiver.setField(propName, b)

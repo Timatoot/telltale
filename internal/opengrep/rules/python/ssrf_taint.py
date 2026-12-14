@@ -635,3 +635,68 @@ class StrippedHelperFieldClient:
     async def fetch(self, item):
         # ok: ssrf-url
         await self.http.get(f"/v1/items/{item}")
+
+
+async def aiohttp_sessionless_and_aliases(url, item):
+    import aiohttp as ah
+    import requests as rq
+    from aiohttp import ClientSession as AioSession
+    from httpx import AsyncClient as HxAsyncClient
+    from pycurl import Curl, URL
+    from requests import Session as ReqSession, get as req_get
+    from urllib3 import PoolManager
+
+    # ruleid: ssrf-url
+    await aiohttp.get(url)
+    # ruleid: ssrf-url
+    await aiohttp.post(url)
+    # ruleid: ssrf-url
+    await aiohttp.request("GET", url)
+    # ruleid: ssrf-url
+    await ah.request("POST", url=url)
+    # ok: ssrf-url
+    await aiohttp.get("https://fixture.invalid/items/" + item)
+    # ruleid: ssrf-url
+    req_get(url)
+    # ruleid: ssrf-url
+    rq.get(url)
+    sess = ReqSession()
+    # ruleid: ssrf-url
+    sess.post(url)
+    async with AioSession() as aio_s:
+        # ruleid: ssrf-url
+        await aio_s.get(url)
+    async with HxAsyncClient(base_url="https://fixture.invalid") as hx_c:
+        # ok: ssrf-url
+        await hx_c.get(f"/v1/items/{item}")
+        # ruleid: ssrf-url
+        await hx_c.get(url)
+    pool = PoolManager()
+    # ruleid: ssrf-url
+    pool.request("GET", url)
+    curl = Curl()
+    # ruleid: ssrf-url
+    curl.setopt(URL, url)
+
+
+async def aiohttp_sessionless_ip_guarded(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        raise ValueError("blocked")
+    # ok: ssrf-url
+    return await aiohttp.get(url, allow_redirects=False)
+
+
+async def aiohttp_sessionless_ip_guarded_default_redirect(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        raise ValueError("blocked")
+    # ruleid: ssrf-url
+    return await aiohttp.request("GET", url)
+
+
+def from_requests_import_get(url):
+    from requests import get
+
+    # ruleid: ssrf-url
+    return get(url)

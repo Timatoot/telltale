@@ -593,7 +593,7 @@ rules:
             regex: ^(?:get|post|put|patch|delete|head|options|request|raw|native)$
       where:
       - metavariable: $MOD
-        regex: ^(?:axios|ky|ofetch)$
+        regex: ^(?:axios|got|ky|ofetch)$
       - metavariable: $FACTORY
         regex: ^(?:create|extend)$
       - focus: $INPUT
@@ -1223,6 +1223,59 @@ rules:
                   inside: '$AC(..., { ..., maxRedirects: $N, ... }, ...)'
               - not:
                   inside: '$AC.$AM(..., { ..., maxRedirects: $N, ... }, ...)'
+            - all:
+              - any:
+                - inside: 'import * as $GOT from "got";
+
+                    ...
+
+                    '
+                - inside: 'import $GOT from "got";
+
+                    ...
+
+                    '
+                - inside: 'import { got as $GOT } from "got";
+
+                    ...
+
+                    '
+                - inside: 'import { $GOT } from "got";
+
+                    ...
+
+                    '
+                - inside: '$GOT = require("got");
+
+                    ...
+
+                    '
+                - inside: 'const { $GOT } = require("got");
+
+                    ...
+
+                    '
+              - any:
+                - inside: '$GC = $GOT.extend({ ..., followRedirect: false, ... });
+
+                    ...
+
+                    '
+                - inside: 'class $C { ... $GC = $GOT.extend({ ..., followRedirect: false, ... }); ... }'
+                - inside: 'class $C { ... constructor(...) { ... this.$GC = $GOT.extend({ ..., followRedirect: false, ... }); ... } ... }'
+              - any:
+                - inside: $GC(...)
+                - inside: $GC.$GM(...)
+                - inside: this.$GC(...)
+                - inside: this.$GC.$GM(...)
+              - not:
+                  inside: '$GC(..., { ..., followRedirect: $N, ... }, ...)'
+              - not:
+                  inside: '$GC.$GM(..., { ..., followRedirect: $N, ... }, ...)'
+              - not:
+                  inside: 'this.$GC(..., { ..., followRedirect: $N, ... }, ...)'
+              - not:
+                  inside: 'this.$GC.$GM(..., { ..., followRedirect: $N, ... }, ...)'
           - any:
             - pattern: $URL
             - pattern: $PARSED

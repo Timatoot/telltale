@@ -276,3 +276,45 @@ async function allowlistThenRebound(url: string, other: string) {
     // ruleid: ssrf-redirect-bypass
     return fetch(url);
 }
+
+const extendedGot = got.extend({});
+const disabledGot = got.extend({ followRedirect: false });
+
+class GotFactoryClient {
+    private client = got.extend({});
+    private safeClient = got.extend({ followRedirect: false });
+
+    async fetch(url: string) {
+        const parsed = new URL(url);
+        const { address } = await dns.lookup(parsed.hostname);
+        if (ipaddr.process(address).range() !== "unicast") throw new Error();
+        // ruleid: ssrf-redirect-bypass-clients
+        await this.client.get(url);
+        // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
+        await this.safeClient.get(url);
+        // ruleid: ssrf-redirect-bypass-clients
+        await this.safeClient.get(url, { followRedirect: true });
+    }
+}
+
+async function gotExtendRedirects(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-redirect-bypass-clients
+    await extendedGot(url);
+    // ruleid: ssrf-redirect-bypass-clients
+    await extendedGot.get(url);
+    // ruleid: ssrf-redirect-bypass-clients
+    await extendedGot({ url });
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
+    await extendedGot.get(url, { followRedirect: false });
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
+    await disabledGot(url);
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
+    await disabledGot.get(url);
+    // ruleid: ssrf-redirect-bypass-clients
+    await disabledGot(url, { followRedirect: true });
+    // ruleid: ssrf-redirect-bypass-clients
+    await disabledGot({ url, followRedirect: true });
+}

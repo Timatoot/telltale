@@ -132,8 +132,9 @@ func (f *sourceFile) recordIndicator(line int, reason string) {
 }
 
 type classSummary struct {
-	name    string
-	methods map[string]*facts.FunctionSummary
+	name          string
+	methods       map[string]*facts.FunctionSummary
+	staticMethods map[string]*facts.FunctionSummary
 }
 
 type classRef struct {
@@ -304,7 +305,7 @@ func resolveToolDescriptor(modules map[string]*moduleSummary, ref symbol) *toolD
 	return resolveExport(modules, ref, true).tool
 }
 
-func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method string) *facts.FunctionSummary {
+func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method string, static bool) *facts.FunctionSummary {
 	if ref.file == "" || ref.name == "" || method == "" {
 		return nil
 	}
@@ -320,6 +321,9 @@ func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method st
 			break
 		}
 		if e.class != nil {
+			if static {
+				return e.class.staticMethods[method]
+			}
 			return e.class.methods[method]
 		}
 		if e.instanceClass.local != nil {
@@ -327,6 +331,7 @@ func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method st
 		}
 		if e.instanceClass.imported.file != "" {
 			ref = e.instanceClass.imported
+			static = false
 			continue
 		}
 		if e.ref.file != "" {

@@ -53,6 +53,7 @@ type FunctionSink struct {
 type CallEdge struct {
 	Local               *FunctionSummary
 	File, Class, Export string
+	Static              bool   // true when calling Class.method directly (not on an instance)
 	LimitModule         string // language-specific module identifier for analysis_limits
 	Span                model.Location
 	Args                []Forward
@@ -92,7 +93,7 @@ type matchKey struct {
 type traversal struct {
 	ctx     context.Context
 	surface Surface
-	resolve func(file, class, export string) *FunctionSummary
+	resolve func(file, class, export string, static bool) *FunctionSummary
 	result  *Result
 	budget  *int
 	seen    map[matchKey]bool
@@ -102,7 +103,7 @@ type traversal struct {
 
 // Propagate joins direct resource sinks and reachable helper sinks. The
 // language extractors handle direct tool matches and their coverage gaps.
-func Propagate(ctx context.Context, entry *FunctionSummary, s Surface, resolve func(string, string, string) *FunctionSummary, result *Result, budget *int) {
+func Propagate(ctx context.Context, entry *FunctionSummary, s Surface, resolve func(string, string, string, bool) *FunctionSummary, result *Result, budget *int) {
 	if entry == nil {
 		return
 	}
@@ -163,7 +164,7 @@ func (t *traversal) walk(stack []chainStep) {
 		}
 		target := e.Local
 		if target == nil && e.File != "" {
-			target = t.resolve(e.File, e.Class, e.Export)
+			target = t.resolve(e.File, e.Class, e.Export, e.Static)
 		}
 		if target == nil {
 			t.limit(module)

@@ -47,7 +47,7 @@ func TestCallChainBounds(t *testing.T) {
 func TestCallChainEdgeBudgetIsPerSurface(t *testing.T) {
 	entry := FunctionSummary{Path: "app.ts"}
 	var calls int
-	resolve := func(file, _, name string) *FunctionSummary {
+	resolve := func(file, _, name string, _ bool) *FunctionSummary {
 		calls++
 		return &FunctionSummary{Path: file, Name: name, Sinks: []FunctionSink{{Match: opengrep.SinkMatch{
 			RuleID: "fs-write", Span: model.Location{Path: file, StartLine: calls}, NormalizedCallee: "write"}}}}
@@ -104,7 +104,10 @@ func TestCallChainActiveCycle(t *testing.T) {
 	b.Sinks = []FunctionSink{{Match: opengrep.SinkMatch{RuleID: "network", NormalizedCallee: "send"}}}
 	modules := map[string]*FunctionSummary{"a.py": &a, "b.py": &b}
 	var lookups []string
-	resolve := func(file, _, _ string) *FunctionSummary { lookups = append(lookups, file); return modules[file] }
+	resolve := func(file, _, _ string, _ bool) *FunctionSummary {
+		lookups = append(lookups, file)
+		return modules[file]
+	}
 	var r Result
 	budget := 1 << 20
 	Propagate(t.Context(), &entry, Surface{ID: "py:app.py:entry", ToolID: "py:app.py:entry"}, resolve, &r, &budget)
@@ -142,7 +145,7 @@ func TestCallChainClassMethodResolutionAndURLGuard(t *testing.T) {
 			{Match: opengrep.SinkMatch{RuleID: "ssrf-redirect-bypass", Span: sinkLoc, NormalizedCallee: "fetch"}, Input: Slot{Position: 1}},
 		},
 	}
-	resolve := func(file, class, name string) *FunctionSummary {
+	resolve := func(file, class, name string, _ bool) *FunctionSummary {
 		if file == "client.ts" && class == "ApiClient" && name == "get" {
 			return &method
 		}

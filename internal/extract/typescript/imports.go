@@ -32,8 +32,9 @@ type enrichedSink struct {
 }
 
 type classSummary struct {
-	name    string
-	methods map[string]*handlerBody
+	name          string
+	methods       map[string]*handlerBody
+	staticMethods map[string]*handlerBody
 }
 
 type classRef struct {
@@ -699,7 +700,7 @@ func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []impor
 	return found, true
 }
 
-func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, method string, stack []importRef) (*handlerBody, bool) {
+func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, method string, static bool, stack []importRef) (*handlerBody, bool) {
 	m.remaining -= 16
 	if m.remaining < 0 || method == "" {
 		return nil, false
@@ -716,10 +717,13 @@ func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, met
 	stack = append(stack, ref)
 	if cls, ok := mod.classExports[ref.name]; ok {
 		if cls.local != nil {
+			if static {
+				return cls.local.staticMethods[method], true
+			}
 			return cls.local.methods[method], true
 		}
 		if cls.imported.file != "" {
-			return m.resolveClassMethod(index, cls.imported, method, stack)
+			return m.resolveClassMethod(index, cls.imported, method, static, stack)
 		}
 		return nil, true
 	}
@@ -728,7 +732,7 @@ func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, met
 			return inst.local.methods[method], true
 		}
 		if inst.imported.file != "" {
-			return m.resolveClassMethod(index, inst.imported, method, stack)
+			return m.resolveClassMethod(index, inst.imported, method, false, stack)
 		}
 		return nil, true
 	}
@@ -737,7 +741,7 @@ func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, met
 	}
 	var found *handlerBody
 	for _, file := range mod.stars {
-		b, ok := m.resolveClassMethod(index, importRef{file: file, name: ref.name}, method, stack)
+		b, ok := m.resolveClassMethod(index, importRef{file: file, name: ref.name}, method, static, stack)
 		if !ok || (found != nil && b != nil && found != b) {
 			return nil, false
 		}

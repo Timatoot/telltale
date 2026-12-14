@@ -1282,3 +1282,149 @@ export async function midIpGuardDefault(u: string) {
 		}
 	}
 }
+
+func TestTSStaticMethodPropagation(t *testing.T) {
+	files := map[string]string{
+		"server.ts": setup + `import { ApiClient } from "./barrel";
+import * as clientMod from "./client";
+import DefaultClient from "./default_client";
+
+class LocalStatic {
+  static fetch(target: string) {
+    return fetch(target);
+  }
+  static fetchArrow = (target: string) => {
+    return fetch(target);
+  };
+  static viaThis(target: string) {
+    return this.fetch(target);
+  }
+  static mutatedArrow = (target: string) => {
+    return fetch(target);
+  };
+  static reset(other: any) {
+    this.mutatedArrow = other;
+  }
+  instanceOnly(target: string) {
+    return fetch(target);
+  }
+}
+
+s.tool("sameFileStatic", { url: z.string() }, ({ url }) => LocalStatic.fetch(url));
+s.tool("sameFileStaticArrow", { url: z.string() }, ({ url }) => LocalStatic.fetchArrow(url));
+s.tool("sameFileStaticThis", { url: z.string() }, ({ url }) => LocalStatic.viaThis(url));
+s.tool("sameFileForwardStatic", { url: z.string() }, ({ url }) => ForwardStatic.fetch(url));
+s.tool("crossFileBarrelStatic", { url: z.string() }, ({ url }) => ApiClient.fetch(url));
+s.tool("crossFileNamespaceStatic", { url: z.string() }, ({ url }) => clientMod.ApiClient.fetch(url));
+s.tool("crossFileDefaultStatic", { url: z.string() }, ({ url }) => DefaultClient.fetch(url));
+s.tool("sameNameStaticHits", { url: z.string() }, ({ url }) => ApiClient.dualStaticVuln(url));
+s.tool("sameNameInstanceClean", { url: z.string() }, ({ url }) => new ApiClient().dualStaticVuln(url));
+s.tool("sameNameInstanceHits", { url: z.string() }, ({ url }) => new ApiClient().dualInstanceVuln(url));
+s.tool("sameNameStaticClean", { url: z.string() }, ({ url }) => ApiClient.dualInstanceVuln(url));
+
+// Negative controls: wrong receiver kind, mutated binding/field, or allowlist guard.
+s.tool("classCallsInstanceOnly", { url: z.string() }, ({ url }) => LocalStatic.instanceOnly(url));
+s.tool("instanceCallsStaticOnly", { url: z.string() }, ({ url }) => (new LocalStatic() as any).fetch(url));
+s.tool("mutatedStaticArrow", { url: z.string() }, ({ url }) => LocalStatic.mutatedArrow(url));
+s.tool("mutatedClassAlias", { url: z.string(), other: z.string() }, ({ url, other }) => {
+  let cls: any = ApiClient;
+  cls = other;
+  return cls.fetch(url);
+});
+s.tool("guardedStatic", { url: z.string() }, ({ url }) => {
+  if (new URL(url).hostname !== "fixture.invalid") return;
+  return ApiClient.fetch(url);
+});
+
+class ForwardStatic {
+  static fetch(target: string) {
+    return fetch(target);
+  }
+}
+`,
+		"barrel.ts": `export { ApiClient } from "./client";
+`,
+		"client.ts": `import { Transport } from "./transport";
+
+export class ApiClient {
+  static fetch(target: string) {
+    return Transport.send(target);
+  }
+
+  static dualStaticVuln(target: string) {
+    return Transport.send(target);
+  }
+
+  dualStaticVuln(_target: string) {
+    return "safe";
+  }
+
+  static dualInstanceVuln(_target: string) {
+    return "safe";
+  }
+
+  dualInstanceVuln(target: string) {
+    return Transport.send(target);
+  }
+}
+`,
+		"default_client.ts": `import { Transport } from "./transport";
+
+export default class DefaultClient {
+  static fetch(target: string) {
+    return Transport.send(target);
+  }
+}
+`,
+		"transport.ts": `export class Transport {
+  static send(endpoint: string) {
+    return fetch(endpoint);
+  }
+}
+`,
+	}
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "transport.ts", files["transport.ts"], "return fetch(endpoint);", "endpoint"), TaintedParameter: "endpoint"},
+	}
+	for i, line := range strings.Split(files["server.ts"], "\n") {
+		if strings.Contains(line, "return fetch(target);") {
+			col := strings.Index(line, "target")
+			hits = append(hits, opengrep.SinkMatch{
+				RuleID:           "ssrf-url",
+				Span:             model.Location{Path: "server.ts", StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len("target")},
+				TaintedParameter: "target",
+			})
+		}
+	}
+	r := scan(t, files, hits...)
+	clean(t, r)
+	wantChains := map[string][]string{
+		"ts:server.ts:sameFileStatic":           {"sameFileStatic(url)", "server.ts:LocalStatic.fetch(target)", "fetch"},
+		"ts:server.ts:sameFileStaticArrow":      {"sameFileStaticArrow(url)", "server.ts:LocalStatic.fetchArrow(target)", "fetch"},
+		"ts:server.ts:sameFileStaticThis":       {"sameFileStaticThis(url)", "server.ts:LocalStatic.viaThis(target)", "server.ts:fetch(target)", "fetch"},
+		"ts:server.ts:sameFileForwardStatic":    {"sameFileForwardStatic(url)", "server.ts:ForwardStatic.fetch(target)", "fetch"},
+		"ts:server.ts:crossFileBarrelStatic":    {"crossFileBarrelStatic(url)", "client.ts:ApiClient.fetch(target)", "transport.ts:Transport.send(endpoint)", "fetch"},
+		"ts:server.ts:crossFileNamespaceStatic": {"crossFileNamespaceStatic(url)", "client.ts:ApiClient.fetch(target)", "transport.ts:Transport.send(endpoint)", "fetch"},
+		"ts:server.ts:crossFileDefaultStatic":   {"crossFileDefaultStatic(url)", "default_client.ts:DefaultClient.fetch(target)", "transport.ts:Transport.send(endpoint)", "fetch"},
+		"ts:server.ts:sameNameStaticHits":       {"sameNameStaticHits(url)", "client.ts:ApiClient.dualStaticVuln(target)", "transport.ts:Transport.send(endpoint)", "fetch"},
+		"ts:server.ts:sameNameInstanceHits":     {"sameNameInstanceHits(url)", "client.ts:ApiClient.dualInstanceVuln(target)", "transport.ts:Transport.send(endpoint)", "fetch"},
+	}
+	got := make(map[string][]string, len(r.Matches))
+	for _, m := range r.Matches {
+		if _, dup := got[m.SurfaceID]; dup {
+			t.Fatalf("duplicate match on %s: %+v", m.SurfaceID, m)
+		}
+		if m.TaintedParameter != "url" {
+			t.Fatalf("match %+v: tainted parameter = %q, want url", m, m.TaintedParameter)
+		}
+		got[m.SurfaceID] = m.CallChain
+	}
+	if len(got) != len(wantChains) {
+		t.Fatalf("matches = %v, want %v", got, wantChains)
+	}
+	for id, want := range wantChains {
+		if !slices.Equal(got[id], want) {
+			t.Fatalf("%s: chain = %v, want %v", id, got[id], want)
+		}
+	}
+}

@@ -171,3 +171,47 @@ def allowlist_then_rebound(url, other):
         raise ValueError("blocked")
     # ruleid: ssrf-redirect-bypass
     return requests.get(url)
+
+
+async def aiohttp_sessionless_redirect_cases(url):
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        raise ValueError("blocked")
+    # ruleid: ssrf-redirect-bypass
+    await aiohttp.get(url)
+    # ruleid: ssrf-redirect-bypass
+    await aiohttp.post(url)
+    # ruleid: ssrf-redirect-bypass
+    await aiohttp.request("GET", url)
+    # ok: ssrf-redirect-bypass
+    await aiohttp.get(url, allow_redirects=False)
+    # ok: ssrf-redirect-bypass
+    await aiohttp.request("GET", url, allow_redirects=False)
+
+
+def alias_import_redirect_cases(url):
+    import requests as rq
+    from requests import Session as ReqSession, get as req_get
+    from urllib3 import PoolManager
+
+    address = socket.gethostbyname(urlparse(url).hostname)
+    if not ipaddress.ip_address(address).is_global:
+        raise ValueError("blocked")
+    # ruleid: ssrf-redirect-bypass
+    req_get(url)
+    # ok: ssrf-redirect-bypass
+    req_get(url, allow_redirects=False)
+    # ruleid: ssrf-redirect-bypass
+    rq.get(url)
+    # ok: ssrf-redirect-bypass
+    rq.get(url, allow_redirects=False)
+    sess = ReqSession()
+    # ruleid: ssrf-redirect-bypass
+    sess.get(url)
+    # ok: ssrf-redirect-bypass
+    sess.get(url, allow_redirects=False)
+    pool = PoolManager()
+    # ruleid: ssrf-redirect-bypass
+    pool.request("GET", url)
+    # ok: ssrf-redirect-bypass
+    pool.request("GET", url, redirect=False)

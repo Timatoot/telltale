@@ -1392,6 +1392,133 @@ rules:
                   pattern: '$CALL({ ..., followRedirect: false, ... }, ...)'
         - all:
           - any:
+            - inside: 'import * as $GOT from "got";
+
+                ...
+
+                '
+            - inside: 'import $GOT from "got";
+
+                ...
+
+                '
+            - inside: 'import { got as $GOT } from "got";
+
+                ...
+
+                '
+            - inside: 'import { $GOT } from "got";
+
+                ...
+
+                '
+            - inside: '$GOT = require("got");
+
+                ...
+
+                '
+            - inside: 'const { $GOT } = require("got");
+
+                ...
+
+                '
+          - any:
+            - inside: '$CLIENT = $GOT.extend(...);
+
+                ...
+
+                '
+            - inside: "class $C {\n    ...\n    $CLIENT = $GOT.extend(...);\n    ...\n}\n"
+            - inside: "class $C {\n    ...\n    constructor(...) {\n        ...\n        this.$CLIENT = $GOT.extend(...);\n        ...\n    }\n    ...\n}\n"
+          - any:
+            - all:
+              - pattern: $CLIENT($INPUT, ...)
+                as: $SITE
+              - not:
+                  pattern: $CLIENT({ ... }, ...)
+              - not:
+                  pattern: '$CLIENT($INPUT, { ..., followRedirect: false, ... }, ...)'
+            - all:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+                as: $SITE
+              - not:
+                  pattern: '$CLIENT({ ..., followRedirect: false, ... }, ...)'
+            - all:
+              - pattern: this.$CLIENT($INPUT, ...)
+                as: $SITE
+              - not:
+                  pattern: this.$CLIENT({ ... }, ...)
+              - not:
+                  pattern: 'this.$CLIENT($INPUT, { ..., followRedirect: false, ... }, ...)'
+            - all:
+              - pattern: 'this.$CLIENT({ ..., url: $INPUT, ... }, ...)'
+                as: $SITE
+              - not:
+                  pattern: 'this.$CLIENT({ ..., followRedirect: false, ... }, ...)'
+            - all:
+              - any:
+                - all:
+                  - pattern: $CLIENT.$METHOD($INPUT, ...)
+                    as: $SITE
+                  - not:
+                      pattern: $CLIENT.$METHOD({ ... }, ...)
+                  - not:
+                      pattern: '$CLIENT.$METHOD($INPUT, { ..., followRedirect: false, ... }, ...)'
+                - all:
+                  - pattern: '$CLIENT.$METHOD({ ..., url: $INPUT, ... }, ...)'
+                    as: $SITE
+                  - not:
+                      pattern: '$CLIENT.$METHOD({ ..., followRedirect: false, ... }, ...)'
+                - all:
+                  - pattern: this.$CLIENT.$METHOD($INPUT, ...)
+                    as: $SITE
+                  - not:
+                      pattern: this.$CLIENT.$METHOD({ ... }, ...)
+                  - not:
+                      pattern: 'this.$CLIENT.$METHOD($INPUT, { ..., followRedirect: false, ... }, ...)'
+                - all:
+                  - pattern: 'this.$CLIENT.$METHOD({ ..., url: $INPUT, ... }, ...)'
+                    as: $SITE
+                  - not:
+                      pattern: 'this.$CLIENT.$METHOD({ ..., followRedirect: false, ... }, ...)'
+              where:
+              - metavariable: $METHOD
+                regex: ^(?:get|post|put|patch|delete|head|options)$
+          - any:
+            - pattern: '$CALL($INPUT, { ..., followRedirect: $OVERRIDE, ... }, ...)'
+            - pattern: '$CALL({ ..., url: $INPUT, followRedirect: $OVERRIDE, ... }, ...)'
+            - all:
+              - any:
+                - pattern: $CLIENT(...)
+                - pattern: $CLIENT.$METHOD(...)
+                - pattern: this.$CLIENT(...)
+                - pattern: this.$CLIENT.$METHOD(...)
+              - not:
+                  inside: 'const $CLIENT = $GOT.extend({ ..., followRedirect: false, ... });
+
+                    ...
+
+                    '
+              - not:
+                  inside: 'let $CLIENT = $GOT.extend({ ..., followRedirect: false, ... });
+
+                    ...
+
+                    '
+              - not:
+                  inside: 'var $CLIENT = $GOT.extend({ ..., followRedirect: false, ... });
+
+                    ...
+
+                    '
+              - not:
+                  inside: 'class $C { ... $CLIENT = $GOT.extend({ ..., followRedirect: false, ... }); ... }'
+              - not:
+                  inside: 'class $C { ... constructor(...) { ... this.$CLIENT = $GOT.extend({ ..., followRedirect: false, ... }); ... } ... }'
+          where:
+          - focus: $INPUT
+        - all:
+          - any:
             - inside: 'import * as $SA from "superagent";
 
                 ...

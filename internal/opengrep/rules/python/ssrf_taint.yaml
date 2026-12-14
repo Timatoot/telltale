@@ -26,6 +26,8 @@ rules:
               - pattern: httpx.$VERB(..., url=$INPUT, ...)
               - pattern: curl_cffi.requests.$VERB($INPUT, ...)
               - pattern: curl_cffi.requests.$VERB(..., url=$INPUT, ...)
+              - pattern: aiohttp.$VERB($INPUT, ...)
+              - pattern: aiohttp.$VERB(..., url=$INPUT, ...)
           - metavariable-regex:
               metavariable: $VERB
               regex: ^(get|post|put|patch|delete|head|options|ws_connect)$
@@ -38,6 +40,8 @@ rules:
               - pattern: httpx.$VERB(..., url=$INPUT, ...)
               - pattern: curl_cffi.requests.$VERB($METHOD, $INPUT, ...)
               - pattern: curl_cffi.requests.$VERB(..., url=$INPUT, ...)
+              - pattern: aiohttp.$VERB($METHOD, $INPUT, ...)
+              - pattern: aiohttp.$VERB(..., url=$INPUT, ...)
           - metavariable-regex:
               metavariable: $VERB
               regex: ^(request|stream)$
@@ -63,9 +67,6 @@ rules:
                   async with $CLIENT(...) as $SESSION:
                       ...
               - pattern: $CLIENT(...).$M(...)
-          - metavariable-regex:
-              metavariable: $CLIENT
-              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -97,9 +98,6 @@ rules:
                   async with $CLIENT(...) as $SESSION:
                       ...
               - pattern: $CLIENT(...).$M(...)
-          - metavariable-regex:
-              metavariable: $CLIENT
-              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -144,9 +142,6 @@ rules:
                       ...
                       $FIELD: $CLIENT
                       ...
-          - metavariable-regex:
-              metavariable: $CLIENT
-              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -191,9 +186,6 @@ rules:
                       ...
                       $FIELD: $CLIENT
                       ...
-          - metavariable-regex:
-              metavariable: $CLIENT
-              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -1604,9 +1596,6 @@ rules:
                           - pattern-not-inside: |
                               for $INPUT in ...:
                                   ...
-          - metavariable-regex:
-              metavariable: $CTOR
-              regex: ^(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:
@@ -2428,9 +2417,6 @@ rules:
                           - pattern-not-inside: |
                               for $INPUT in ...:
                                   ...
-          - metavariable-regex:
-              metavariable: $CTOR
-              regex: ^(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:
@@ -3282,9 +3268,6 @@ rules:
                           - pattern-not-inside: |
                               for $INPUT in ...:
                                   ...
-          - metavariable-regex:
-              metavariable: $CTOR
-              regex: ^(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:

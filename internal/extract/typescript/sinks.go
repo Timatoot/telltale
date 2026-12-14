@@ -829,6 +829,7 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 	}
 	var localClassMethod *handlerBody
 	var classFile, edgeClass, classExport string
+	var classStatic bool
 	if target.handler == nil && target.ref.file == "" && kind(fn) == "member_expression" {
 		objNode := unwrapExpr(fn.ChildByFieldName("object"))
 		prop := f.text(fn.ChildByFieldName("property"))
@@ -846,10 +847,18 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 					classFile = obj.instanceClass.imported.file
 					edgeClass = obj.instanceClass.imported.name
 					classExport = prop
+				case obj.classSummary != nil:
+					if mb := obj.classSummary.staticMethods[prop]; mb != nil {
+						localClassMethod = mb
+						edgeClass = obj.classSummary.name
+						classExport = prop
+						classStatic = true
+					}
 				case obj.ref.file != "" && obj.ref.name != "" && obj.ref.name != "*":
 					classFile = obj.ref.file
 					edgeClass = obj.ref.name
 					classExport = prop
+					classStatic = true
 				}
 			}
 		}
@@ -875,10 +884,12 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 		edge.Local = &localClassMethod.graph
 		edge.Class = edgeClass
 		edge.Export = classExport
+		edge.Static = classStatic
 	case classFile != "":
 		edge.File = classFile
 		edge.Class = edgeClass
 		edge.Export = classExport
+		edge.Static = classStatic
 	}
 	pos := 0
 	for arg := range children(n.ChildByFieldName("arguments")) {
@@ -962,9 +973,9 @@ func (m *moduleSummary) propagate(ctx context.Context, index moduleIndex, body *
 		return ""
 	}
 	startMatches := len(m.result.Matches)
-	facts.Propagate(ctx, &body.graph, s, func(file, class, name string) *facts.FunctionSummary {
+	facts.Propagate(ctx, &body.graph, s, func(file, class, name string, static bool) *facts.FunctionSummary {
 		if class != "" {
-			if b, _ := m.resolveClassMethod(index, importRef{file, class}, name, nil); b != nil {
+			if b, _ := m.resolveClassMethod(index, importRef{file, class}, name, static, nil); b != nil {
 				return &b.graph
 			}
 			return nil

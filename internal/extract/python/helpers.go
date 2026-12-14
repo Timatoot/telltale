@@ -388,6 +388,13 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 					edge.LimitModule = f.path
 				}
 			}
+		case ref.suffix != "" && !strings.Contains(ref.suffix, ".") && b.class != nil && !f.isVarMutated(ref.root, ref.scope):
+			if method := b.class.staticMethods[ref.suffix]; method != nil {
+				edge.Local = method
+				edge.Class = b.class.name
+				edge.Export = ref.suffix
+				edge.Static = true
+			}
 		case ref.suffix != "" && !strings.Contains(ref.suffix, ".") && b.instanceClass.local != nil && !f.isVarMutated(ref.root, ref.scope):
 			if method := b.instanceClass.local.methods[ref.suffix]; method != nil {
 				edge.Local = method
@@ -421,7 +428,7 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 					edge.File = f.modules[mod]
 					remainder := qualified[dot+1:]
 					if cls, meth, ok := strings.Cut(remainder, "."); ok && !strings.Contains(meth, ".") {
-						edge.Class, edge.Export = cls, meth
+						edge.Class, edge.Export, edge.Static = cls, meth, true
 					} else {
 						edge.Export = remainder
 					}
@@ -471,9 +478,9 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 	}
 	startMatches := len(result.Matches)
 	start := len(result.CrossFileHelperCalls)
-	facts.Propagate(ctx, g, s, func(file, class, name string) *facts.FunctionSummary {
+	facts.Propagate(ctx, g, s, func(file, class, name string, static bool) *facts.FunctionSummary {
 		if class != "" {
-			return resolveClassMethod(modules, symbol{file, class}, name)
+			return resolveClassMethod(modules, symbol{file, class}, name, static)
 		}
 		if fn := resolveHandler(modules, symbol{file, name}); fn != nil {
 			return fn.body.graph

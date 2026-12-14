@@ -678,3 +678,69 @@ function computedAndCompoundBypasses(item: string, host: string, key: string) {
     // ruleid: ssrf-url
     shorthand.get(`/v1/items/${item}`);
 }
+
+const extendedGot = got.extend({ timeout: { request: 5000 } });
+const safeGot = got.extend({ followRedirect: false });
+
+class GotService {
+    private client = got.extend({ retry: { limit: 0 } });
+    private safeClient = got.extend({ followRedirect: false });
+
+    async fetch(url: string) {
+        // ruleid: ssrf-url
+        await this.client.get(url);
+        // ruleid: ssrf-url
+        await this.client(url);
+    }
+
+    async fetchGuardedSafe(url: string) {
+        const parsed = new URL(url);
+        const { address } = await dns.lookup(parsed.hostname);
+        if (ipaddr.process(address).range() !== "unicast") throw new Error();
+        // ok: ssrf-url
+        return this.safeClient.get(url);
+    }
+
+    async fetchGuardedOverride(url: string) {
+        const parsed = new URL(url);
+        const { address } = await dns.lookup(parsed.hostname);
+        if (ipaddr.process(address).range() !== "unicast") throw new Error();
+        // ruleid: ssrf-url
+        return this.safeClient.get(url, { followRedirect: true });
+    }
+}
+
+async function gotExtendCases(url: string) {
+    // ruleid: ssrf-url
+    await extendedGot(url);
+    // ruleid: ssrf-url
+    await extendedGot.get(url);
+    // ruleid: ssrf-url
+    await extendedGot({ url });
+    // ok: ssrf-url
+    await extendedGot("https://fixture.invalid/" + url);
+}
+
+async function gotExtendIPGuardedSafe(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ok: ssrf-url
+    return safeGot.get(url);
+}
+
+async function gotExtendIPGuardedDefault(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    return extendedGot.get(url);
+}
+
+async function gotExtendIPGuardedOverride(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (ipaddr.process(address).range() !== "unicast") throw new Error();
+    // ruleid: ssrf-url
+    return safeGot(url, { followRedirect: true });
+}

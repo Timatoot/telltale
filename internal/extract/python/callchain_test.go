@@ -980,3 +980,184 @@ def mid_ip_guard_redir(u: str):
 		}
 	}
 }
+
+func TestPythonStaticAndClassMethodPropagation(t *testing.T) {
+	files := map[string]string{
+		"server.py": server + `from urllib.parse import urlparse
+import requests
+import client as client_mod
+from barrel import ApiClient, shared_api
+
+class LocalClient:
+    @staticmethod
+    def fetch(target):
+        return requests.get(target)
+
+    @classmethod
+    def fetch_via_cls(cls, target):
+        return cls.fetch(target)
+
+    @staticmethod
+    def mutated_static(target):
+        return requests.get(target)
+
+    @classmethod
+    def reset(cls, other):
+        cls.mutated_static = other
+
+    def instance_only(self, target):
+        return requests.get(target)
+
+    @custom_wrap
+    @staticmethod
+    def wrapped_static(target):
+        return requests.get(target)
+
+ClientAlias = LocalClient
+
+@app.tool()
+def same_file_static(url):
+    return LocalClient.fetch(url)
+
+@app.tool()
+def same_file_classmethod(url):
+    return LocalClient.fetch_via_cls(url)
+
+@app.tool()
+def same_file_alias(url):
+    return ClientAlias.fetch(url)
+
+@app.tool()
+def same_file_forward(url):
+    return ForwardClient.fetch(url)
+
+@app.tool()
+def cross_file_barrel_static(url):
+    return ApiClient.fetch(url)
+
+@app.tool()
+def cross_file_module_static(url):
+    return client_mod.ApiClient.fetch(url)
+
+@app.tool()
+def cross_file_classmethod(url):
+    return ApiClient.fetch_cls(url)
+
+@app.tool()
+def instance_calls_static(url):
+    return ApiClient().fetch(url)
+
+@app.tool()
+def singleton_calls_classmethod(url):
+    return shared_api.fetch_cls(url)
+
+# Negative controls: class calling instance method, wrapped decorator, mutated method/alias, allowlist guard.
+@app.tool()
+def class_calls_instance_only(url):
+    return LocalClient.instance_only(url)
+
+@app.tool()
+def cross_class_calls_instance_only(url):
+    return ApiClient.instance_only(url)
+
+@app.tool()
+def wrapped_decorator_skipped(url):
+    return LocalClient.wrapped_static(url)
+
+@app.tool()
+def mutated_static_skipped(url):
+    return LocalClient.mutated_static(url)
+
+@app.tool()
+def mutated_class_var_skipped(url, other):
+    c = ApiClient
+    c = other
+    return c.fetch(url)
+
+@app.tool()
+def guarded_static(url):
+    if urlparse(url).hostname != "fixture.invalid":
+        raise ValueError("blocked")
+    return ApiClient.fetch(url)
+
+class ForwardClient:
+    @staticmethod
+    def fetch(target):
+        return requests.get(target)
+`,
+		"barrel.py": `from client import ApiClient, shared_api
+`,
+		"client.py": `from transport import Transport
+
+class ApiClient:
+    @staticmethod
+    def fetch(target):
+        return Transport.send(target)
+
+    @classmethod
+    def fetch_cls(cls, target):
+        return cls.fetch(target)
+
+    def instance_only(self, target):
+        return Transport.send(target)
+
+shared_api = ApiClient()
+`,
+		"transport.py": `import requests
+
+class Transport:
+    @classmethod
+    def send(cls, endpoint):
+        return requests.get(endpoint)
+`,
+	}
+	var hits []opengrep.SinkMatch
+	for file, src := range files {
+		for i, line := range strings.Split(src, "\n") {
+			for _, token := range []string{"target", "endpoint"} {
+				if strings.Contains(line, "requests.get("+token+")") {
+					col := strings.Index(line, "requests.get("+token+")") + len("requests.get(")
+					hits = append(hits, opengrep.SinkMatch{
+						RuleID:           "ssrf-url",
+						Span:             model.Location{Path: file, StartLine: i + 1, EndLine: i + 1, StartColumn: col + 1, EndColumn: col + 1 + len(token)},
+						TaintedParameter: token,
+					})
+				}
+			}
+		}
+	}
+	snap, _ := snapshot(t, files)
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil || len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	wantChains := map[string][]string{
+		"py:server.py:same_file_static":            {"same_file_static(url)", "server.py:LocalClient.fetch(target)", "requests.get"},
+		"py:server.py:same_file_classmethod":       {"same_file_classmethod(url)", "server.py:LocalClient.fetch_via_cls(target)", "server.py:LocalClient.fetch(target)", "requests.get"},
+		"py:server.py:same_file_alias":             {"same_file_alias(url)", "server.py:LocalClient.fetch(target)", "requests.get"},
+		"py:server.py:same_file_forward":           {"same_file_forward(url)", "server.py:ForwardClient.fetch(target)", "requests.get"},
+		"py:server.py:cross_file_barrel_static":    {"cross_file_barrel_static(url)", "client.py:ApiClient.fetch(target)", "transport.py:Transport.send(endpoint)", "requests.get"},
+		"py:server.py:cross_file_module_static":    {"cross_file_module_static(url)", "client.py:ApiClient.fetch(target)", "transport.py:Transport.send(endpoint)", "requests.get"},
+		"py:server.py:cross_file_classmethod":      {"cross_file_classmethod(url)", "client.py:ApiClient.fetch_cls(target)", "client.py:ApiClient.fetch(target)", "transport.py:Transport.send(endpoint)", "requests.get"},
+		"py:server.py:instance_calls_static":       {"instance_calls_static(url)", "client.py:ApiClient.fetch(target)", "transport.py:Transport.send(endpoint)", "requests.get"},
+		"py:server.py:singleton_calls_classmethod": {"singleton_calls_classmethod(url)", "client.py:ApiClient.fetch_cls(target)", "client.py:ApiClient.fetch(target)", "transport.py:Transport.send(endpoint)", "requests.get"},
+	}
+	got := make(map[string][]string, len(r.Matches))
+	for _, m := range r.Matches {
+		if _, dup := got[m.SurfaceID]; dup {
+			t.Fatalf("duplicate match on %s: %+v", m.SurfaceID, m)
+		}
+		if m.TaintedParameter != "url" {
+			t.Fatalf("match %+v: tainted parameter = %q, want url", m, m.TaintedParameter)
+		}
+		got[m.SurfaceID] = m.CallChain
+	}
+	if len(got) != len(wantChains) {
+		t.Fatalf("matches = %v, want %v", got, wantChains)
+	}
+	for id, want := range wantChains {
+		if !slices.Equal(got[id], want) {
+			t.Fatalf("%s: chain = %v, want %v", id, got[id], want)
+		}
+	}
+}

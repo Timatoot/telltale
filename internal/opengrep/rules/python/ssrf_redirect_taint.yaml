@@ -131,26 +131,32 @@ rules:
                 - pattern: urllib.parse.urlparse
                 - pattern: urllib.parse.urlsplit
           - pattern-either:
-              # Default-follow requests.* / curl_cffi.requests.* without allow_redirects=False
+              # Default-follow requests.* / curl_cffi.requests.* / aiohttp.* without allow_redirects=False
               - patterns:
                   - pattern-either:
                       - pattern: requests.$VERB($URL, ...)
                       - pattern: requests.$VERB(..., url=$URL, ...)
                       - pattern: curl_cffi.requests.$VERB($URL, ...)
                       - pattern: curl_cffi.requests.$VERB(..., url=$URL, ...)
+                      - pattern: aiohttp.$VERB($URL, ...)
+                      - pattern: aiohttp.$VERB(..., url=$URL, ...)
                   - metavariable-regex:
                       metavariable: $VERB
                       regex: ^(get|post|put|patch|delete|head|options)$
                   - pattern-not: requests.$VERB(..., allow_redirects=False, ...)
                   - pattern-not: curl_cffi.requests.$VERB(..., allow_redirects=False, ...)
+                  - pattern-not: aiohttp.$VERB(..., allow_redirects=False, ...)
               - patterns:
                   - pattern-either:
                       - pattern: requests.request($METHOD, $URL, ...)
                       - pattern: requests.request(..., url=$URL, ...)
                       - pattern: curl_cffi.requests.request($METHOD, $URL, ...)
                       - pattern: curl_cffi.requests.request(..., url=$URL, ...)
+                      - pattern: aiohttp.request($METHOD, $URL, ...)
+                      - pattern: aiohttp.request(..., url=$URL, ...)
                   - pattern-not: requests.request(..., allow_redirects=False, ...)
                   - pattern-not: curl_cffi.requests.request(..., allow_redirects=False, ...)
+                  - pattern-not: aiohttp.request(..., allow_redirects=False, ...)
               # Explicit opt-in follow_redirects=True on httpx.*
               - patterns:
                   - pattern-either:

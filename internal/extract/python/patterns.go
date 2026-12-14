@@ -1188,29 +1188,82 @@ func (f *sourceFile) toolDescription(t *registration, n *sitter.Node, env *scope
 
 // Index ordinary instance methods before visiting their bodies, including
 // methods declared after setup_tools. Decorated descriptors are opaque.
-func (f *sourceFile) indexMethods(class *sitter.Node) map[string]*sitter.Node {
+func (f *sourceFile) methodDecoratorKind(decorated *sitter.Node, env *scope) string {
+	if decorated == nil || decorated.Kind() != "decorated_definition" {
+		return ""
+	}
+	def := decorated.ChildByFieldName("definition")
+	if def == nil || def.Kind() != "function_definition" {
+		return ""
+	}
+	var decKind string
+	decCount := 0
+	for child := range children(decorated) {
+		if child.Kind() != "decorator" {
+			continue
+		}
+		decCount++
+		expr := firstChild(child)
+		if expr == nil {
+			return ""
+		}
+		txt := f.text(expr)
+		switch {
+		case (txt == "staticmethod" || txt == "classmethod") && (!env.isBound(txt) || env.resolve(txt) == "builtins."+txt) && !f.isVarMutated(txt, env):
+			decKind = txt
+		case env.resolve(txt) == "builtins.staticmethod":
+			decKind = "staticmethod"
+		case env.resolve(txt) == "builtins.classmethod":
+			decKind = "classmethod"
+		default:
+			return ""
+		}
+	}
+	if decCount != 1 {
+		return ""
+	}
+	return decKind
+}
+
+func (f *sourceFile) indexMethods(class *sitter.Node, env *scope) (map[string]*sitter.Node, map[string]*sitter.Node) {
 	methods := make(map[string]*sitter.Node)
+	staticMethods := make(map[string]*sitter.Node)
 	for stmt := range children(class.ChildByFieldName("body")) {
 		var fn *sitter.Node
+		isStaticOrClass := false
 		name := stmt.ChildByFieldName("name")
 		switch stmt.Kind() {
 		case "function_definition":
 			fn = stmt
 		case "decorated_definition":
-			name = stmt.ChildByFieldName("definition").ChildByFieldName("name")
+			def := stmt.ChildByFieldName("definition")
+			if def != nil {
+				name = def.ChildByFieldName("name")
+				if kind := f.methodDecoratorKind(stmt, env); kind == "staticmethod" || kind == "classmethod" {
+					fn = def
+					isStaticOrClass = true
+				}
+			}
 		case "expression_statement":
 			if expr := firstChild(stmt); expr != nil {
 				name = expr.ChildByFieldName("left")
 			}
 		}
 		if name != nil {
-			methods[f.text(name)] = fn
+			mName := f.text(name)
+			methods[mName] = fn
+			if isStaticOrClass {
+				staticMethods[mName] = fn
+			} else {
+				delete(staticMethods, mName)
+			}
 		}
 	}
 	for name := range f.methodWrites[class.Id()] {
 		delete(methods, name)
+		delete(staticMethods, name)
 	}
-	return methods
+	return methods, staticMethods
 }
 
 func (f *sourceFile) serverField(n *sitter.Node, env *scope) binding {
@@ -1411,6 +1464,9 @@ func (f *sourceFile) recordMethodWrite(target *sitter.Node) {
 			continue
 		}
 		class := f.methodClass(fn)
+		if class == nil {
+			class = f.classMethodClass(fn)
+		}
 		receiver := firstChild(fn.ChildByFieldName("parameters"))
 		if class != nil && receiver != nil && f.text(parameterName(receiver)) == f.text(target.ChildByFieldName("object")) {
 			attr := f.text(target.ChildByFieldName("attribute"))

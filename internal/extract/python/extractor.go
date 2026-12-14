@@ -457,6 +457,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					if isModStmt {
 						b.export = true
 					}
+				} else if right.Kind() == "identifier" && !f.isVarMutated(f.text(right), env) {
+					if prev := env.lookup(f.text(right)); prev.class != nil {
+						b.class = prev.class
+						if isModStmt {
+							b.export = true
+						}
+					}
 				}
 			}
 			if right != nil && ((isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name])) {
@@ -625,8 +632,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		parentScope := env
 		env = &scope{parent: env, names: make(map[string]binding), writes: f.localWrites[n.Id()]}
 		if n.Kind() == "class_definition" {
-			env.methods = f.indexMethods(n)
-			cls := &classSummary{name: className, methods: make(map[string]*facts.FunctionSummary, len(env.methods))}
+			var staticMethods map[string]*sitter.Node
+			env.methods, staticMethods = f.indexMethods(n, env)
+			cls := &classSummary{
+				name:          className,
+				methods:       make(map[string]*facts.FunctionSummary, len(env.methods)),
+				staticMethods: make(map[string]*facts.FunctionSummary, len(staticMethods)),
+			}
 			for _, mName := range slices.Sorted(maps.Keys(env.methods)) {
 				if mNode := env.methods[mName]; mNode != nil {
 					if !f.allowExpansion(32 + len(className) + len(mName)) {
@@ -635,8 +647,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					g := f.graph(mNode)
 					g.Class = className
 					cls.methods[mName] = g
+					if staticMethods[mName] == mNode {
+						cls.staticMethods[mName] = g
+					}
 				}
 			}
+			env.classSummary = cls
 			entry := parentScope.names[className]
 			entry.class = cls
 			parentScope.bind(className, entry)
@@ -651,8 +667,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			graph := f.graph(n)
 			keywordOnly := false
 			receiverClass := f.methodClass(n)
-			first := firstChild(params)
 			signature := env.parent
+			classMethod := receiverClass == nil && signature != nil && signature.classSummary != nil && f.methodDecoratorKind(n.Parent(), signature) == "classmethod"
+			first := firstChild(params)
 			fnID := uint64(0)
 			if n.Kind() == "function_definition" {
 				fnID = b.fn.id
@@ -671,8 +688,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 				if name := parameterName(param); name != nil {
 					ident := f.text(name)
-					if receiverClass != nil && param.Id() == first.Id() {
-						env.names[ident] = binding{parameter: true}
+					if (receiverClass != nil || classMethod) && param.Id() == first.Id() {
+						pb := binding{parameter: true}
+						if classMethod {
+							pb.class = signature.classSummary
+						}
+						env.names[ident] = pb
 						continue
 					}
 					pattern := param
@@ -748,6 +769,7 @@ type branchUndo struct {
 // reassignment. An unrelated object with a .tool method is not an MCP server.
 type scope struct {
 	methods       map[string]*sitter.Node
+	classSummary  *classSummary
 	names         map[string]binding
 	writes        map[string]bool
 	fields        map[string]binding
@@ -966,6 +988,15 @@ func (s *scope) lookup(name string) binding {
 		}
 	}
 	return binding{}
+}
+
+func (s *scope) isBound(name string) bool {
+	for ; s != nil; s = s.parent {
+		if _, ok := s.names[name]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *scope) resolve(name string) string {
@@ -1269,8 +1300,11 @@ func (f *sourceFile) methodClass(fn *sitter.Node) *sitter.Node {
 				continue
 			}
 			expr := firstChild(child)
-			if expr != nil && (f.text(expr) == "staticmethod" || f.text(expr) == "classmethod") {
-				return nil
+			if expr != nil {
+				switch f.text(expr) {
+				case "staticmethod", "classmethod", "builtins.staticmethod", "builtins.classmethod":
+					return nil
+				}
 			}
 		}
 		parent = parent.Parent()
@@ -1279,6 +1313,38 @@ func (f *sourceFile) methodClass(fn *sitter.Node) *sitter.Node {
 		return nil
 	}
 	classDef := parent.Parent()
+	if classDef != nil && classDef.Kind() == "class_definition" {
+		return classDef
+	}
+	return nil
+}
+
+func (f *sourceFile) classMethodClass(fn *sitter.Node) *sitter.Node {
+	if fn == nil {
+		return nil
+	}
+	parent := fn.Parent()
+	if parent == nil || parent.Kind() != "decorated_definition" {
+		return nil
+	}
+	hasClassMethod := false
+	for child := range children(parent) {
+		if child.Kind() != "decorator" {
+			continue
+		}
+		expr := firstChild(child)
+		if expr != nil && (f.text(expr) == "classmethod" || f.text(expr) == "builtins.classmethod") {
+			hasClassMethod = true
+		}
+	}
+	if !hasClassMethod {
+		return nil
+	}
+	block := parent.Parent()
+	if block == nil || block.Kind() != "block" {
+		return nil
+	}
+	classDef := block.Parent()
 	if classDef != nil && classDef.Kind() == "class_definition" {
 		return classDef
 	}
