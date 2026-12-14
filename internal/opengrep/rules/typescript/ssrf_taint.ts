@@ -239,6 +239,7 @@ blocked.addSubnet("10.0.0.0", 8);
 blocked.addSubnet("172.16.0.0", 12);
 blocked.addSubnet("192.168.0.0", 16);
 blocked.addSubnet("169.254.0.0", 16);
+blocked.addSubnet("0.0.0.0", 8);
 
 const blockedDual = new net.BlockList();
 blockedDual.addSubnet("127.0.0.0", 8);
@@ -246,9 +247,18 @@ blockedDual.addSubnet("10.0.0.0", 8);
 blockedDual.addSubnet("172.16.0.0", 12);
 blockedDual.addSubnet("192.168.0.0", 16);
 blockedDual.addSubnet("169.254.0.0", 16);
+blockedDual.addSubnet("0.0.0.0", 8);
 blockedDual.addAddress("::1", "ipv6");
+blockedDual.addAddress("::", "ipv6");
 blockedDual.addSubnet("fc00::", 7, "ipv6");
 blockedDual.addSubnet("fe80::", 10, "ipv6");
+
+const blockedMissingUnspec = new net.BlockList();
+blockedMissingUnspec.addSubnet("127.0.0.0", 8);
+blockedMissingUnspec.addSubnet("10.0.0.0", 8);
+blockedMissingUnspec.addSubnet("172.16.0.0", 12);
+blockedMissingUnspec.addSubnet("192.168.0.0", 16);
+blockedMissingUnspec.addSubnet("169.254.0.0", 16);
 
 async function blockedIPv4(value: string) {
     const parsed = new URL(value);
@@ -257,24 +267,52 @@ async function blockedIPv4(value: string) {
     // ok: ssrf-url
     return http.get({ hostname: address });
 }
+async function blockedIPv4WrongFamilyArg(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+    if (blocked.check(address, "ipv6")) throw new Error();
+    // ruleid: ssrf-url
+    return fetch(parsed, { redirect: "manual" });
+}
+async function blockedMissingUnspecV4(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+    if (blockedMissingUnspec.check(address)) throw new Error();
+    // ruleid: ssrf-url
+    return fetch(parsed, { redirect: "manual" });
+}
 async function blockedDualStackManual(value: string) {
+    const parsed = new URL(value);
+    const { address, family } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error();
+    // ok: ssrf-url
+    return fetch(parsed, { redirect: "error" });
+}
+async function blockedDualStackSingleArgBypass(value: string) {
     const parsed = new URL(value);
     const { address } = await dns.lookup(parsed.hostname);
     if (blockedDual.check(address)) throw new Error();
-    // ok: ssrf-url
+    // ruleid: ssrf-url
+    return fetch(parsed, { redirect: "error" });
+}
+async function blockedDualStackHardcodedV4Bypass(value: string) {
+    const parsed = new URL(value);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address, "ipv4")) throw new Error();
+    // ruleid: ssrf-url
     return fetch(parsed, { redirect: "error" });
 }
 async function blockedDualStackDefaultFollow(value: string) {
     const parsed = new URL(value);
-    const { address } = await dns.lookup(parsed.hostname);
-    if (blockedDual.check(address)) throw new Error();
+    const { address, family } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error();
     // ruleid: ssrf-url
     return fetch(parsed);
 }
 async function blockedIPv4MissingIPv6OnDualLookup(value: string) {
     const parsed = new URL(value);
-    const { address } = await dns.lookup(parsed.hostname);
-    if (blocked.check(address)) throw new Error();
+    const { address, family } = await dns.lookup(parsed.hostname);
+    if (blocked.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error();
     // ruleid: ssrf-url
     return fetch(parsed, { redirect: "manual" });
 }
@@ -383,14 +421,16 @@ explicitFamilies.addSubnet("10.0.0.0", 8, "ipv4");
 explicitFamilies.addSubnet("172.16.0.0", 12, "ipv4");
 explicitFamilies.addSubnet("192.168.0.0", 16, "ipv4");
 explicitFamilies.addSubnet("169.254.0.0", 16, "ipv4");
+explicitFamilies.addAddress("0.0.0.0", "ipv4");
 explicitFamilies.addAddress("::1", "ipv6");
+explicitFamilies.addAddress("::", "ipv6");
 explicitFamilies.addSubnet("fc00::", 7, "ipv6");
 explicitFamilies.addSubnet("fe80::", 10, "ipv6");
 
 async function explicitFamilyGuard(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname, { verbatim: true });
-    if (explicitFamilies.check(address)) throw new Error();
+    if (explicitFamilies.check(address, net.isIPv6(address) ? "ipv6" : "ipv4")) throw new Error();
     // ok: ssrf-url
     return fetch(parsed, { redirect: "manual" });
 }

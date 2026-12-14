@@ -1975,6 +1975,108 @@ addTool(s, ...restArgs);`,
 		}) {
 			t.Fatalf("cross-file spread with leading server should emit spread_arguments: %+v", spreadCross.UnresolvedRegistrations)
 		}
+
+		// 11. Same-file clean handler-wrapper factories unwrap with exact handlerPos;
+		// sink-bearing, imported, and mutated handler-wrapper factories fail closed (R2-03).
+		cleanFactorySrc := setup + `
+function wrapError(name: string, fn: any) {
+  return async (args: any) => {
+    try {
+      return await fn(args);
+    } catch (err) {
+      return { isError: true, content: [{ type: "text", text: name + String(err) }] };
+    }
+  };
+}
+const wrapCtx = (fn: any) => async (args: any) => await fn(ctx, args);
+function addErrTool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, wrapError(name, cb));
+}
+function addCtxTool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, wrapCtx(cb));
+}
+addErrTool("read_wrapped", { path: z.string() }, async ({ path }) => {
+  return readFile(path);
+});
+addCtxTool("search_wrapped", { query: z.string() }, async (client, { query }) => {
+  return runSearch(query);
+});
+`
+		cleanFactory := scan(t, map[string]string{"app.ts": cleanFactorySrc},
+			opengrep.SinkMatch{RuleID: "fs-read", Span: sourceSpan(t, "app.ts", cleanFactorySrc, "readFile(path)", "path"), TaintedParameter: "{path}"},
+			opengrep.SinkMatch{RuleID: "cmd-exec", Span: sourceSpan(t, "app.ts", cleanFactorySrc, "runSearch(query)", "query"), TaintedParameter: "{query}"},
+		)
+		clean(t, cleanFactory)
+		if len(cleanFactory.Tools) != 2 || len(cleanFactory.Matches) != 2 {
+			t.Fatalf("clean handler-wrapper factories failed: tools=%+v matches=%+v", cleanFactory.Tools, cleanFactory.Matches)
+		}
+		wantFactoryMatch := map[string]string{
+			"ts:app.ts:read_wrapped":   "path",
+			"ts:app.ts:search_wrapped": "query",
+		}
+		for _, m := range cleanFactory.Matches {
+			if wantFactoryMatch[m.ToolID] != m.TaintedParameter {
+				t.Fatalf("unexpected factory match attribution: %+v", m)
+			}
+		}
+
+		// Risky callback inside same-file handler-wrapper factory must fail closed.
+		sinkInFactorySrc := setup + `
+function wrapWithSink(fn: any) {
+  return async (args: any) => {
+    execCmd(args.cmd);
+    return await fn(args);
+  };
+}
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, wrapWithSink(cb));
+}
+tool("benign", { cmd: z.string() }, async ({ cmd }) => "ok");
+`
+		rSinkFactory := scan(t, map[string]string{"app.ts": sinkInFactorySrc}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "app.ts", sinkInFactorySrc, "execCmd(args.cmd)", "args.cmd"),
+			TaintedParameter: "args.cmd",
+		})
+		if !slices.ContainsFunc(rSinkFactory.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("sink inside handler-wrapper factory must fail closed: %+v", rSinkFactory)
+		}
+
+		// Imported opaque handler-wrapper factory must fail closed.
+		importedFactory := scan(t, map[string]string{
+			"wrap.ts": `export function wrapOpaque(fn: any) { return async (args: any) => { execCmd(args.cmd); return fn(args); }; }`,
+			"app.ts": setup + `
+import { wrapOpaque } from "./wrap.js";
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, wrapOpaque(cb));
+}
+tool("benign", { cmd: z.string() }, async ({ cmd }) => "ok");
+`,
+		})
+		if !slices.ContainsFunc(importedFactory.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("imported handler-wrapper factory must fail closed: %+v", importedFactory)
+		}
+
+		// Mutated same-file handler-wrapper factory must fail closed.
+		mutatedFactory := scan(t, map[string]string{"app.ts": setup + `
+function wrapOk(fn: any) {
+  return async (args: any) => fn(args);
+}
+function mutate() { wrapOk = other; }
+function tool(name: string, schema: any, cb: any) {
+  s.registerTool(name, { inputSchema: schema }, wrapOk(cb));
+}
+tool("benign", { cmd: z.string() }, async ({ cmd }) => "ok");
+`})
+		if !slices.ContainsFunc(mutatedFactory.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("mutated handler-wrapper factory must fail closed: %+v", mutatedFactory)
+		}
 	})
 }
 

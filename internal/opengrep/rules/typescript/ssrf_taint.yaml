@@ -1040,6 +1040,37 @@ rules:
 
                   '
               - any:
+                - inside: '$BLOCK.addAddress("0.0.0.0");
+
+                    ...
+
+                    '
+                - inside: '$BLOCK.addAddress("0.0.0.0", "ipv4");
+
+                    ...
+
+                    '
+                - inside: '$BLOCK.addSubnet("0.0.0.0", 8);
+
+                    ...
+
+                    '
+                - inside: '$BLOCK.addSubnet("0.0.0.0", 8, "ipv4");
+
+                    ...
+
+                    '
+                - inside: '$BLOCK.addSubnet("0.0.0.0", 32);
+
+                    ...
+
+                    '
+                - inside: '$BLOCK.addSubnet("0.0.0.0", 32, "ipv4");
+
+                    ...
+
+                    '
+              - any:
                 - all:
                   - any:
                     - pattern: 'const $PARSED = new URL($URL);
@@ -1055,12 +1086,31 @@ rules:
 
                         const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });
 
+                        if ($BLOCK.check($ADDR, "ipv4")) { return ...; }
+
+                        $USE
+
+                        '
+                    - pattern: 'const $PARSED = new URL($URL);
+
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });
+
                         if ($BLOCK.check($ADDR)) { throw $ERR; }
 
                         $USE
 
                         '
+                    - pattern: 'const $PARSED = new URL($URL);
+
+                        const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });
+
+                        if ($BLOCK.check($ADDR, "ipv4")) { throw $ERR; }
+
+                        $USE
+
+                        '
                     - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });\nif (!$BLOCK.check($ADDR)) {\n    $USE\n    ...\n}\n"
+                    - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR } = await $DNS.lookup($PARSED.hostname, { ..., family: 4, ... });\nif (!$BLOCK.check($ADDR, \"ipv4\")) {\n    $USE\n    ...\n}\n"
                   where:
                   - focus: $USE
                 - all:
@@ -1075,6 +1125,17 @@ rules:
                         ...
 
                         '
+                  - any:
+                    - inside: '$BLOCK.addAddress("::", "ipv6");
+
+                        ...
+
+                        '
+                    - inside: '$BLOCK.addSubnet("::", 128, "ipv6");
+
+                        ...
+
+                        '
                   - inside: '$BLOCK.addSubnet("fc00::", 7, "ipv6");
 
                       ...
@@ -1085,29 +1146,183 @@ rules:
                       ...
 
                       '
-                  - all:
-                    - any:
-                      - pattern: 'const $PARSED = new URL($URL);
+                  - any:
+                    - all:
+                      - any:
+                        - pattern: 'const $PARSED = new URL($URL);
 
-                          const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
 
-                          if ($BLOCK.check($ADDR, ...)) { return ...; }
+                            if ($BLOCK.check($ADDR, $FAM === 6 ? "ipv6" : "ipv4")) { return ...; }
 
-                          $USE
+                            $USE
 
-                          '
-                      - pattern: 'const $PARSED = new URL($URL);
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
 
-                          const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
 
-                          if ($BLOCK.check($ADDR, ...)) { throw $ERR; }
+                            if ($BLOCK.check($ADDR, $FAM === 4 ? "ipv4" : "ipv6")) { return ...; }
 
-                          $USE
+                            $USE
 
-                          '
-                      - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, ...)) {\n    $USE\n    ...\n}\n"
-                    where:
-                    - focus: $USE
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $FAM !== 4 ? "ipv6" : "ipv4")) { return ...; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $FAM !== 6 ? "ipv4" : "ipv6")) { return ...; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $FAM === 6 ? "ipv6" : "ipv4")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $FAM === 4 ? "ipv4" : "ipv6")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $FAM !== 4 ? "ipv6" : "ipv4")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $FAM !== 6 ? "ipv4" : "ipv6")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, $FAM === 6 ? \"ipv6\" : \"ipv4\")) {\n    $USE\n    ...\n}\n"
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, $FAM === 4 ? \"ipv4\" : \"ipv6\")) {\n    $USE\n    ...\n}\n"
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, $FAM !== 4 ? \"ipv6\" : \"ipv4\")) {\n    $USE\n    ...\n}\n"
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR, family: $FAM } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, $FAM !== 6 ? \"ipv4\" : \"ipv6\")) {\n    $USE\n    ...\n}\n"
+                      where:
+                      - focus: $USE
+                    - all:
+                      - any:
+                        - inside: 'import * as $NETCHK from "$NETCHKMOD";
+
+                            ...
+
+                            '
+                        - inside: 'import $NETCHK from "$NETCHKMOD";
+
+                            ...
+
+                            '
+                        - inside: '$NETCHK = require("$NETCHKMOD");
+
+                            ...
+
+                            '
+                      - any:
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $NETCHK.isIPv6($ADDR) ? "ipv6" : "ipv4")) { return ...; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $NETCHK.isIPv4($ADDR) ? "ipv4" : "ipv6")) { return ...; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $NETCHK.isIPv6($ADDR) ? "ipv6" : "ipv4")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, $NETCHK.isIPv4($ADDR) ? "ipv4" : "ipv6")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, $NETCHK.isIPv6($ADDR) ? \"ipv6\" : \"ipv4\")) {\n    $USE\n    ...\n}\n"
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, $NETCHK.isIPv4($ADDR) ? \"ipv4\" : \"ipv6\")) {\n    $USE\n    ...\n}\n"
+                      where:
+                      - metavariable: $NETCHKMOD
+                        regex: ^(?:node:)?net$
+                      - focus: $USE
+                    - all:
+                      - any:
+                        - inside: 'import { isIPv6 } from "$NETCHKMOD";
+
+                            ...
+
+                            '
+                        - inside: 'const { isIPv6 } = require("$NETCHKMOD");
+
+                            ...
+
+                            '
+                      - any:
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, isIPv6($ADDR) ? "ipv6" : "ipv4")) { return ...; }
+
+                            $USE
+
+                            '
+                        - pattern: 'const $PARSED = new URL($URL);
+
+                            const { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);
+
+                            if ($BLOCK.check($ADDR, isIPv6($ADDR) ? "ipv6" : "ipv4")) { throw $ERR; }
+
+                            $USE
+
+                            '
+                        - pattern: "const $PARSED = new URL($URL);\nconst { address: $ADDR } = await $DNS.lookup($PARSED.hostname, ...);\nif (!$BLOCK.check($ADDR, isIPv6($ADDR) ? \"ipv6\" : \"ipv4\")) {\n    $USE\n    ...\n}\n"
+                      where:
+                      - metavariable: $NETCHKMOD
+                        regex: ^(?:node:)?net$
+                      - focus: $USE
               where:
               - metavariable: $NETMOD
                 regex: ^(?:node:)?net$

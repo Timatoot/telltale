@@ -241,6 +241,7 @@ type sourceFile struct {
 	constRefs                map[uintptr]*sitter.Node
 	importRefs               map[uintptr]importRef
 	nodeHandlers             map[uintptr]handlerRef
+	nodeFuncNodes            map[uintptr]*sitter.Node
 	zodCalls                 map[uintptr]bool
 	zodToJsonSchemaCalls     map[uintptr]bool
 	objectFreezeCalls        map[uintptr]bool
@@ -320,6 +321,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.constRefs = make(map[uintptr]*sitter.Node)
 	f.importRefs = make(map[uintptr]importRef)
 	f.nodeHandlers = make(map[uintptr]handlerRef)
+	f.nodeFuncNodes = make(map[uintptr]*sitter.Node)
 	f.zodCalls = make(map[uintptr]bool)
 	f.zodToJsonSchemaCalls = make(map[uintptr]bool)
 	f.objectFreezeCalls = make(map[uintptr]bool)
@@ -729,8 +731,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			switch {
 			case b.handler != nil:
 				f.nodeHandlers[n.Id()] = handlerRef{body: f.body(b.handler)}
+				f.nodeFuncNodes[n.Id()] = b.handler
 			case b.constant != nil && isFunction(unwrapExpr(b.constant)):
-				f.nodeHandlers[n.Id()] = handlerRef{body: f.body(unwrapExpr(b.constant))}
+				fnNode := unwrapExpr(b.constant)
+				f.nodeHandlers[n.Id()] = handlerRef{body: f.body(fnNode)}
+				f.nodeFuncNodes[n.Id()] = fnNode
 			case b.ref.file != "":
 				f.nodeHandlers[n.Id()] = handlerRef{imported: b.ref}
 			}

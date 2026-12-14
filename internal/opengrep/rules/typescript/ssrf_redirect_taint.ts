@@ -19,7 +19,9 @@ blockedDual.addSubnet("10.0.0.0", 8);
 blockedDual.addSubnet("172.16.0.0", 12);
 blockedDual.addSubnet("192.168.0.0", 16);
 blockedDual.addSubnet("169.254.0.0", 16);
+blockedDual.addSubnet("0.0.0.0", 8);
 blockedDual.addAddress("::1", "ipv6");
+blockedDual.addAddress("::", "ipv6");
 blockedDual.addSubnet("fc00::", 7, "ipv6");
 blockedDual.addSubnet("fe80::", 10, "ipv6");
 
@@ -60,8 +62,8 @@ async function fetchErrorSafe(url: string) {
 
 async function nodeFetchAndRequest(url: string) {
     const parsed = new URL(url);
-    const { address } = await dns.lookup(parsed.hostname);
-    if (blockedDual.check(address)) throw new Error();
+    const { address, family } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error();
     // ruleid: ssrf-redirect-bypass
     await nodeFetch(url);
     // ruleid: ssrf-redirect-bypass
@@ -88,8 +90,8 @@ async function axiosCases(url: string) {
 
 async function gotKySuperagentOfetch(url: string) {
     const parsed = new URL(url);
-    const { address } = await dns.lookup(parsed.hostname);
-    if (blockedDual.check(address)) throw new Error();
+    const { address, family } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error();
     // ruleid: ssrf-redirect-bypass-clients
     await got(url);
     // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
@@ -126,8 +128,8 @@ async function undiciCases(url: string) {
 
 async function httpNativeSafe(url: string) {
     const parsed = new URL(url);
-    const { address } = await dns.lookup(parsed.hostname);
-    if (blockedDual.check(address)) throw new Error();
+    const { address, family } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) throw new Error();
     // ok: ssrf-redirect-bypass
     return http.get(parsed);
 }
@@ -176,15 +178,25 @@ explicitFamilies.addSubnet("10.0.0.0", 8, "ipv4");
 explicitFamilies.addSubnet("172.16.0.0", 12, "ipv4");
 explicitFamilies.addSubnet("192.168.0.0", 16, "ipv4");
 explicitFamilies.addSubnet("169.254.0.0", 16, "ipv4");
+explicitFamilies.addAddress("0.0.0.0", "ipv4");
 explicitFamilies.addAddress("::1", "ipv6");
+explicitFamilies.addAddress("::", "ipv6");
 explicitFamilies.addSubnet("fc00::", 7, "ipv6");
 explicitFamilies.addSubnet("fe80::", 10, "ipv6");
 
 async function explicitFamilyGuard(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname, { verbatim: true });
-    if (explicitFamilies.check(address)) throw new Error();
+    if (explicitFamilies.check(address, net.isIPv6(address) ? "ipv6" : "ipv4")) throw new Error();
     // ruleid: ssrf-redirect-bypass
+    return fetch(parsed, { redirect: "follow" });
+}
+
+async function singleArgDualBlockNotGuarded(url: string) {
+    const parsed = new URL(url);
+    const { address } = await dns.lookup(parsed.hostname);
+    if (blockedDual.check(address)) throw new Error();
+    // ok: ssrf-redirect-bypass
     return fetch(parsed, { redirect: "follow" });
 }
 

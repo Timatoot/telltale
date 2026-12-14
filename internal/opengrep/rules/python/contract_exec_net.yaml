@@ -46,32 +46,61 @@ rules:
       - pattern: socket.create_connection(...)
       - patterns:
           - pattern-either:
-              - pattern: $CLIENT(...).$METHOD(...)
+              - pattern: requests.Session(...).$METHOD(...)
+              - pattern: httpx.Client(...).$METHOD(...)
+              - pattern: httpx.AsyncClient(...).$METHOD(...)
+              - pattern: aiohttp.ClientSession(...).$METHOD(...)
               - patterns:
                   - pattern: $OBJ.$METHOD(...)
                   - pattern-either:
                       - pattern-inside: |
-                          $OBJ = $CLIENT(...)
+                          $OBJ = requests.Session(...)
                           ...
                       - pattern-inside: |
-                          def $F(..., $OBJ: $CLIENT, ...):
+                          $OBJ = httpx.Client(...)
+                          ...
+                      - pattern-inside: |
+                          $OBJ = httpx.AsyncClient(...)
+                          ...
+                      - pattern-inside: |
+                          $OBJ = aiohttp.ClientSession(...)
+                          ...
+                      - pattern-inside: |
+                          def $F(..., $OBJ: requests.Session, ...):
                               ...
                       - pattern-inside: |
-                          with $CLIENT(...) as $OBJ:
+                          def $F(..., $OBJ: httpx.Client, ...):
                               ...
                       - pattern-inside: |
-                          async with $CLIENT(...) as $OBJ:
+                          def $F(..., $OBJ: httpx.AsyncClient, ...):
                               ...
-          - metavariable-regex:
-              metavariable: $CLIENT
-              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
-          - metavariable-pattern:
-              metavariable: $CLIENT
-              pattern-either:
-                - pattern: requests.Session
-                - pattern: httpx.Client
-                - pattern: httpx.AsyncClient
-                - pattern: aiohttp.ClientSession
+                      - pattern-inside: |
+                          def $F(..., $OBJ: aiohttp.ClientSession, ...):
+                              ...
+                      - pattern-inside: |
+                          with requests.Session(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          with httpx.Client(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          with httpx.AsyncClient(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          with aiohttp.ClientSession(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          async with requests.Session(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          async with httpx.Client(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          async with httpx.AsyncClient(...) as $OBJ:
+                              ...
+                      - pattern-inside: |
+                          async with aiohttp.ClientSession(...) as $OBJ:
+                              ...
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^(get|post|put|patch|delete|head|options|request|stream|send|ws_connect)$

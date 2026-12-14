@@ -843,7 +843,7 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 
 	// Resolve handler argument (last argument of registerTool/tool).
 	handlerArg := callArgs[len(callArgs)-1]
-	hSrc, hPos, hOK := f.resolveWrapperHandlerArg(handlerArg, resolveLocal, resolveParam, nameSrc)
+	hSrc, hPos, hOK := f.resolveWrapperHandlerArg(fn, handlerArg, resolveLocal, resolveParam, nameSrc)
 	if !hOK {
 		return nil
 	}
@@ -1000,6 +1000,7 @@ func isHintsOnlyObject(f *sourceFile, n *sitter.Node) bool {
 }
 
 func (f *sourceFile) resolveWrapperHandlerArg(
+	ownerFn *sitter.Node,
 	arg *sitter.Node,
 	resolveLocal func(*sitter.Node) *sitter.Node,
 	resolveParam func(*sitter.Node) (wrapperArgSource, bool),
@@ -1014,40 +1015,217 @@ func (f *sourceFile) resolveWrapperHandlerArg(
 		return src, 1, true
 	}
 	// 2. Single-level wrapper call around handler param: `wrapError(handler)` or `wrapError(name, handler)`.
+	// Fail closed unless `wrapError` resolves to a non-mutated same-file function whose
+	// returned callback passes the same non-risky forwarding validation as Case 3.
 	if kind(n) == "call_expression" {
-		var found wrapperArgSource
-		foundAny := false
-		argCount := 0
-		for a := range children(n.ChildByFieldName("arguments")) {
-			argCount++
-			if argCount > 2 || kind(a) == "spread_element" {
-				return wrapperArgSource{}, 0, false
-			}
-			ua := unwrapExpr(a)
-			if kind(ua) == "call_expression" {
-				return wrapperArgSource{}, 0, false
-			}
-			if src, ok := resolveParam(ua); ok {
-				if src == nameSrc {
-					continue
-				}
-				if foundAny {
-					return wrapperArgSource{}, 0, false
-				}
-				found = src
-				foundAny = true
-			}
-		}
-		if foundAny {
-			return found, 1, true
-		}
-		return wrapperArgSource{}, 0, false
+		return f.matchHandlerWrapperCall(ownerFn, n, resolveLocal, resolveParam, nameSrc)
 	}
 	// 3. Inline forwarding callback: `async (args, extra) => { try { return await handler(args, extra); } catch ... }`.
 	if kind(n) == "arrow_function" || kind(n) == "function_expression" {
 		return f.matchForwardingCallback(n, resolveParam)
 	}
 	return wrapperArgSource{}, 0, false
+}
+
+func (f *sourceFile) matchHandlerWrapperCall(
+	ownerFn *sitter.Node,
+	call *sitter.Node,
+	resolveLocal func(*sitter.Node) *sitter.Node,
+	resolveParam func(*sitter.Node) (wrapperArgSource, bool),
+	nameSrc wrapperArgSource,
+) (wrapperArgSource, int, bool) {
+	if call.ChildByFieldName("optional_chain") != nil {
+		return wrapperArgSource{}, 0, false
+	}
+	var found wrapperArgSource
+	foundArgIdx := -1
+	argCount := 0
+	for a := range children(call.ChildByFieldName("arguments")) {
+		if argCount >= 2 || kind(a) == "spread_element" {
+			return wrapperArgSource{}, 0, false
+		}
+		ua := unwrapExpr(a)
+		if kind(ua) == "call_expression" {
+			return wrapperArgSource{}, 0, false
+		}
+		if src, ok := resolveParam(ua); ok {
+			if src != nameSrc {
+				if foundArgIdx >= 0 {
+					return wrapperArgSource{}, 0, false
+				}
+				found = src
+				foundArgIdx = argCount
+			}
+		} else if f.constString(ua) == nil {
+			switch kind(ua) {
+			case "number", "true", "false", "null", "undefined":
+			default:
+				return wrapperArgSource{}, 0, false
+			}
+		}
+		argCount++
+	}
+	if foundArgIdx < 0 {
+		return wrapperArgSource{}, 0, false
+	}
+
+	callee := resolveLocal(call.ChildByFieldName("function"))
+	if callee == nil {
+		return wrapperArgSource{}, 0, false
+	}
+	var wrapFn *sitter.Node
+	switch {
+	case isFunction(callee):
+		wrapFn = callee
+	case kind(callee) == "identifier":
+		if f.importRefs[callee.Id()].file != "" {
+			return wrapperArgSource{}, 0, false
+		}
+		wrapFn = f.nodeFuncNodes[callee.Id()]
+		if wrapFn == nil {
+			if cv := f.constantValue(callee); isFunction(cv) {
+				wrapFn = cv
+			}
+		}
+	default:
+		return wrapperArgSource{}, 0, false
+	}
+	if wrapFn == nil || (ownerFn != nil && wrapFn.Id() == ownerFn.Id()) {
+		return wrapperArgSource{}, 0, false
+	}
+	switch wrapFn.Kind() {
+	case "function_declaration", "function_expression", "arrow_function":
+	default:
+		return wrapperArgSource{}, 0, false
+	}
+	if f.mutated[wrapFn.Id()] || f.mutatedFns[wrapFn.Id()] {
+		return wrapperArgSource{}, 0, false
+	}
+	if bodyHasRiskyBehavior(f.bodies[wrapFn.Id()]) {
+		return wrapperArgSource{}, 0, false
+	}
+
+	// Extract wrapFn's formal parameter receiving the handler; reject defaults,
+	// rest parameters, and destructured patterns.
+	var wrapParamName string
+	if single := wrapFn.ChildByFieldName("parameter"); single != nil {
+		if foundArgIdx != 0 || kind(single) != "identifier" {
+			return wrapperArgSource{}, 0, false
+		}
+		wrapParamName = f.text(single)
+	} else if params := wrapFn.ChildByFieldName("parameters"); params != nil {
+		idx := 0
+		for param := range children(params) {
+			pat := param
+			if kind(pat) == "required_parameter" || kind(pat) == "optional_parameter" {
+				pat = pat.ChildByFieldName("pattern")
+			}
+			if kind(pat) != "identifier" {
+				return wrapperArgSource{}, 0, false
+			}
+			if idx == foundArgIdx {
+				wrapParamName = f.text(pat)
+			}
+			idx++
+		}
+		if idx < argCount {
+			return wrapperArgSource{}, 0, false
+		}
+	}
+	if wrapParamName == "" {
+		return wrapperArgSource{}, 0, false
+	}
+
+	wrapBody := wrapFn.ChildByFieldName("body")
+	if wrapBody == nil {
+		return wrapperArgSource{}, 0, false
+	}
+	var retCb *sitter.Node
+	switch kind(wrapBody) {
+	case "arrow_function", "function_expression":
+		retCb = wrapBody
+	case "statement_block":
+		retCount := 0
+		invalid := false
+		var scan func(*sitter.Node, int)
+		scan = func(node *sitter.Node, depth int) {
+			if node == nil || invalid || depth > maxDepth || f.remaining < 0 {
+				return
+			}
+			f.remaining--
+			if node.Id() != wrapBody.Id() && (isFunction(node) || kind(node) == "class" || kind(node) == "class_declaration") {
+				if name := node.ChildByFieldName("name"); kind(name) == "identifier" && f.text(name) == wrapParamName {
+					invalid = true
+					return
+				}
+				if f.subtreeHasBodyRisk(node, depth) {
+					invalid = true
+				}
+				return
+			}
+			switch node.Kind() {
+			case "return_statement":
+				retCount++
+				if retCount > 1 || node.Parent() == nil || node.Parent().Id() != wrapBody.Id() {
+					invalid = true
+					return
+				}
+				expr := unwrapExpr(first(node))
+				if kind(expr) != "arrow_function" && kind(expr) != "function_expression" {
+					invalid = true
+					return
+				}
+				retCb = expr
+				return
+			case "call_expression", "new_expression":
+				invalid = true
+				return
+			case "assignment_expression", "augmented_assignment_expression":
+				left := unwrapExpr(node.ChildByFieldName("left"))
+				if kind(left) == "identifier" && f.text(left) == wrapParamName {
+					invalid = true
+					return
+				}
+			case "update_expression":
+				if ua := unwrapExpr(node.ChildByFieldName("argument")); kind(ua) == "identifier" && f.text(ua) == wrapParamName {
+					invalid = true
+					return
+				}
+			case "variable_declarator":
+				names := make(map[string]bool)
+				f.collectPatternNames(node.ChildByFieldName("name"), names, 0)
+				if names[wrapParamName] {
+					invalid = true
+					return
+				}
+			case "catch_clause":
+				names := make(map[string]bool)
+				f.collectPatternNames(node.ChildByFieldName("parameter"), names, 0)
+				if names[wrapParamName] {
+					invalid = true
+					return
+				}
+			}
+			for child := range children(node) {
+				scan(child, depth+1)
+			}
+		}
+		scan(wrapBody, 0)
+		if invalid || retCount != 1 || retCb == nil || f.remaining < 0 {
+			return wrapperArgSource{}, 0, false
+		}
+	default:
+		return wrapperArgSource{}, 0, false
+	}
+
+	resolveWrapParam := func(node *sitter.Node) (wrapperArgSource, bool) {
+		node = unwrapExpr(node)
+		if kind(node) == "identifier" && f.text(node) == wrapParamName {
+			return found, true
+		}
+		return wrapperArgSource{}, false
+	}
+	return f.matchForwardingCallback(retCb, resolveWrapParam)
 }
 
 func bodyHasRiskyBehavior(b *handlerBody) bool {

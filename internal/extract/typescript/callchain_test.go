@@ -675,7 +675,7 @@ export class C4 { go(target: string) { return new C5().go(target); } }
 func TestTSIPGuardedCallChain(t *testing.T) {
 	files := map[string]string{
 		"server.ts": setup + `import * as dns from "node:dns/promises";
-import { BlockList } from "node:net";
+import { BlockList, isIPv6 } from "node:net";
 import ipaddr from "ipaddr.js";
 import { HttpClient } from "./client";
 
@@ -685,6 +685,7 @@ v4Block.addSubnet("10.0.0.0", 8);
 v4Block.addSubnet("172.16.0.0", 12);
 v4Block.addSubnet("192.168.0.0", 16);
 v4Block.addSubnet("169.254.0.0", 16);
+v4Block.addSubnet("0.0.0.0", 8);
 
 const dualBlock = new BlockList();
 dualBlock.addSubnet("127.0.0.0", 8, "ipv4");
@@ -692,9 +693,18 @@ dualBlock.addSubnet("10.0.0.0", 8, "ipv4");
 dualBlock.addSubnet("172.16.0.0", 12, "ipv4");
 dualBlock.addSubnet("192.168.0.0", 16, "ipv4");
 dualBlock.addSubnet("169.254.0.0", 16, "ipv4");
+dualBlock.addAddress("0.0.0.0", "ipv4");
 dualBlock.addAddress("::1", "ipv6");
+dualBlock.addAddress("::", "ipv6");
 dualBlock.addSubnet("fc00::", 7, "ipv6");
 dualBlock.addSubnet("fe80::", 10, "ipv6");
+
+const missingUnspecBlock = new BlockList();
+missingUnspecBlock.addSubnet("127.0.0.0", 8);
+missingUnspecBlock.addSubnet("10.0.0.0", 8);
+missingUnspecBlock.addSubnet("172.16.0.0", 12);
+missingUnspecBlock.addSubnet("192.168.0.0", 16);
+missingUnspecBlock.addSubnet("169.254.0.0", 16);
 
 const incompleteBlock = new BlockList();
 incompleteBlock.addSubnet("127.0.0.0", 8);
@@ -795,6 +805,24 @@ s.tool("blockV4Family4ToDefault", { url: z.string() }, async ({ url }) => {
 
 s.tool("blockDualToManual", { url: z.string() }, async ({ url }) => {
   const parsed = new URL(url);
+  const { address, family } = await dns.lookup(parsed.hostname);
+  if (dualBlock.check(address, family === 6 ? "ipv6" : "ipv4")) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockDualIsIPv6ToManual", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname);
+  if (dualBlock.check(address, isIPv6(address) ? "ipv6" : "ipv4")) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockDualSingleArgStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
   const { address } = await dns.lookup(parsed.hostname);
   if (dualBlock.check(address)) {
     throw new Error("blocked");
@@ -802,10 +830,37 @@ s.tool("blockDualToManual", { url: z.string() }, async ({ url }) => {
   return api.fetchManual(url);
 });
 
-s.tool("blockV4WithoutFamily4StillSSRF", { url: z.string() }, async ({ url }) => {
+s.tool("blockDualHardcodedV4StillSSRF", { url: z.string() }, async ({ url }) => {
   const parsed = new URL(url);
   const { address } = await dns.lookup(parsed.hostname);
-  if (v4Block.check(address)) {
+  if (dualBlock.check(address, "ipv4")) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockV4WrongFamilyArgStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (v4Block.check(address, "ipv6")) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockMissingUnspecStillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address } = await dns.lookup(parsed.hostname, { family: 4 });
+  if (missingUnspecBlock.check(address)) {
+    throw new Error("blocked");
+  }
+  return api.fetchManual(url);
+});
+
+s.tool("blockV4WithoutFamily4StillSSRF", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  const { address, family } = await dns.lookup(parsed.hostname);
+  if (v4Block.check(address, family === 6 ? "ipv6" : "ipv4")) {
     throw new Error("blocked");
   }
   return api.fetchManual(url);
@@ -884,6 +939,10 @@ export class HttpClient {
 		"ts:server.ts:ipaddrToUndiciFollow":           "ssrf-redirect-bypass",
 		"ts:server.ts:ipaddrPositiveBranch":           "ssrf-redirect-bypass",
 		"ts:server.ts:blockV4Family4ToDefault":        "ssrf-redirect-bypass",
+		"ts:server.ts:blockDualSingleArgStillSSRF":    "ssrf-url",
+		"ts:server.ts:blockDualHardcodedV4StillSSRF":  "ssrf-url",
+		"ts:server.ts:blockV4WrongFamilyArgStillSSRF": "ssrf-url",
+		"ts:server.ts:blockMissingUnspecStillSSRF":    "ssrf-url",
 		"ts:server.ts:blockV4WithoutFamily4StillSSRF": "ssrf-url",
 		"ts:server.ts:blockIncompleteStillSSRF":       "ssrf-url",
 	}
@@ -951,6 +1010,7 @@ condBlock.addSubnet("127.0.0.0", 8);
 condBlock.addSubnet("10.0.0.0", 8);
 condBlock.addSubnet("172.16.0.0", 12);
 condBlock.addSubnet("192.168.0.0", 16);
+condBlock.addSubnet("0.0.0.0", 8);
 if (process.env.STRICT) {
   condBlock.addSubnet("169.254.0.0", 16);
 }
@@ -960,6 +1020,7 @@ afterBlock.addSubnet("127.0.0.0", 8);
 afterBlock.addSubnet("10.0.0.0", 8);
 afterBlock.addSubnet("172.16.0.0", 12);
 afterBlock.addSubnet("192.168.0.0", 16);
+afterBlock.addSubnet("0.0.0.0", 8);
 
 const api = new HttpClient();
 

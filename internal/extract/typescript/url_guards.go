@@ -9,21 +9,23 @@ import (
 )
 
 const (
-	blockV4Loopback uint8 = 1 << iota
+	blockV4Loopback uint16 = 1 << iota
 	blockV4Ten
 	blockV4OneSevenTwo
 	blockV4OneNineTwo
 	blockV4LinkLocal
+	blockV4Unspecified
 	blockV6Loopback
 	blockV6ULA
 	blockV6LinkLocal
+	blockV6Unspecified
 
-	blockListIPv4All = blockV4Loopback | blockV4Ten | blockV4OneSevenTwo | blockV4OneNineTwo | blockV4LinkLocal
-	blockListIPv6All = blockV6Loopback | blockV6ULA | blockV6LinkLocal
+	blockListIPv4All = blockV4Loopback | blockV4Ten | blockV4OneSevenTwo | blockV4OneNineTwo | blockV4LinkLocal | blockV4Unspecified
+	blockListIPv6All = blockV6Loopback | blockV6ULA | blockV6LinkLocal | blockV6Unspecified
 )
 
 type blockListEntry struct {
-	bit     uint8
+	bit     uint16
 	endByte uint
 	blockID uintptr
 }
@@ -467,6 +469,13 @@ func (f *sourceFile) matchIPAddrGuard(test, guard *sitter.Node, env *scope, posi
 	return hostGuard
 }
 
+type dnsLookupInfo struct {
+	ipv4Only      bool
+	familyIdent   string
+	dnsObjIdent   string
+	declStartByte uint
+}
+
 func (f *sourceFile) matchBlockListGuard(test, guard *sitter.Node, env *scope, positive bool) urlGuard {
 	checkCall := test
 	if positive {
@@ -488,21 +497,185 @@ func (f *sourceFile) matchBlockListGuard(test, guard *sitter.Node, env *scope, p
 	if kind(ctor) != "new_expression" || f.calleeName(ctor.ChildByFieldName("constructor"), env, 0) != "node:net.BlockList" {
 		return urlGuard{}
 	}
-	addrArg := unwrapExpr(first(checkCall.ChildByFieldName("arguments")))
-	hostGuard, ipv4Only, ok := f.matchDNSLookup(addrArg, guard, guard, env)
+	args := checkCall.ChildByFieldName("arguments")
+	if args == nil || nth(args, 2) != nil {
+		return urlGuard{}
+	}
+	rawAddrArg := first(args)
+	rawTypeArg := nth(args, 1)
+	if rawAddrArg == nil || kind(rawAddrArg) == "spread_element" || kind(rawTypeArg) == "spread_element" {
+		return urlGuard{}
+	}
+	addrArg := unwrapExpr(rawAddrArg)
+	typeArg := unwrapExpr(rawTypeArg)
+	hostGuard, lookup, ok := f.matchDNSLookup(addrArg, guard, guard, env)
 	if !ok {
 		return urlGuard{}
 	}
+	if lookup.ipv4Only {
+		if typeArg != nil {
+			if lit := f.literal(f.resolveExpr(typeArg, env)); lit != nil {
+				if *lit != "ipv4" {
+					return urlGuard{}
+				}
+			} else if !f.isBlockListFamilyDispatch(typeArg, addrArg, lookup, env) {
+				return urlGuard{}
+			}
+		}
+	} else {
+		// In Node.js net.BlockList.check(address[, type]), omitted `type` defaults
+		// to "ipv4" and returns false for all IPv6 addresses. Require an explicit
+		// IPv4/IPv6 family dispatch for dual-stack dns.lookup results.
+		if typeArg == nil || !f.isBlockListFamilyDispatch(typeArg, addrArg, lookup, env) {
+			return urlGuard{}
+		}
+	}
 	hostGuard.kind = facts.URLGuardIP
 	hostGuard.blockList = blockObj
-	hostGuard.requireIPv6 = !ipv4Only
+	hostGuard.requireIPv6 = !lookup.ipv4Only
 	return hostGuard
+}
+
+func (f *sourceFile) isBlockListFamilyDispatch(typeArg, addrArg *sitter.Node, lookup dnsLookupInfo, env *scope) bool {
+	expr := unwrapExpr(typeArg)
+	if kind(expr) == "identifier" {
+		resolved := f.resolveExpr(expr, env)
+		if resolved == nil || resolved.StartByte() < lookup.declStartByte {
+			return false
+		}
+		expr = resolved
+	}
+	if kind(expr) != "ternary_expression" {
+		return false
+	}
+	consLit := f.literal(f.resolveExpr(expr.ChildByFieldName("consequence"), env))
+	altLit := f.literal(f.resolveExpr(expr.ChildByFieldName("alternative"), env))
+	if consLit == nil || altLit == nil {
+		return false
+	}
+	var trueMeansV6 bool
+	switch {
+	case *consLit == "ipv6" && *altLit == "ipv4":
+		trueMeansV6 = true
+	case *consLit == "ipv4" && *altLit == "ipv6":
+		trueMeansV6 = false
+	default:
+		return false
+	}
+	cond := unwrapExpr(expr.ChildByFieldName("condition"))
+	if kind(cond) == "unary_expression" && kind(cond.ChildByFieldName("operator")) == "!" {
+		trueMeansV6 = !trueMeansV6
+		cond = unwrapExpr(cond.ChildByFieldName("argument"))
+	}
+	switch kind(cond) {
+	case "binary_expression":
+		op := f.text(cond.ChildByFieldName("operator"))
+		var negated bool
+		switch op {
+		case "===", "==":
+		case "!==", "!=":
+			negated = true
+		default:
+			return false
+		}
+		left := unwrapExpr(cond.ChildByFieldName("left"))
+		right := unwrapExpr(cond.ChildByFieldName("right"))
+		var lhs, num *sitter.Node
+		switch {
+		case kind(right) == "number":
+			lhs, num = left, right
+		case kind(left) == "number":
+			lhs, num = right, left
+		default:
+			return false
+		}
+		var numMeansV6 bool
+		switch f.text(num) {
+		case "6":
+			numMeansV6 = true
+		case "4":
+			numMeansV6 = false
+		default:
+			return false
+		}
+		if negated {
+			numMeansV6 = !numMeansV6
+		}
+		if numMeansV6 != trueMeansV6 {
+			return false
+		}
+		return f.isLookupFamilyExpr(lhs, lookup) || f.isNetIsIPCall(lhs, addrArg, env)
+	case "call_expression":
+		if cond.ChildByFieldName("optional_chain") != nil {
+			return false
+		}
+		arg := unwrapExpr(onlyArgument(cond.ChildByFieldName("arguments")))
+		if !f.sameDNSAddrExpr(arg, addrArg) {
+			return false
+		}
+		switch f.calleeName(cond.ChildByFieldName("function"), env, 0) {
+		case "node:net.isIPv6":
+			return trueMeansV6
+		case "node:net.isIPv4":
+			return !trueMeansV6
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) isLookupFamilyExpr(n *sitter.Node, lookup dnsLookupInfo) bool {
+	n = unwrapExpr(n)
+	if lookup.familyIdent != "" && kind(n) == "identifier" && f.text(n) == lookup.familyIdent {
+		return true
+	}
+	if lookup.dnsObjIdent != "" && kind(n) == "member_expression" && n.ChildByFieldName("optional_chain") == nil &&
+		f.text(n.ChildByFieldName("property")) == "family" {
+		obj := unwrapExpr(n.ChildByFieldName("object"))
+		return kind(obj) == "identifier" && f.text(obj) == lookup.dnsObjIdent
+	}
+	return false
+}
+
+func (f *sourceFile) isNetIsIPCall(n, addrArg *sitter.Node, env *scope) bool {
+	n = unwrapExpr(n)
+	if kind(n) != "call_expression" || n.ChildByFieldName("optional_chain") != nil {
+		return false
+	}
+	if f.calleeName(n.ChildByFieldName("function"), env, 0) != "node:net.isIP" {
+		return false
+	}
+	return f.sameDNSAddrExpr(unwrapExpr(onlyArgument(n.ChildByFieldName("arguments"))), addrArg)
+}
+
+func (f *sourceFile) sameDNSAddrExpr(a, b *sitter.Node) bool {
+	a, b = unwrapExpr(a), unwrapExpr(b)
+	if a == nil || b == nil || kind(a) != kind(b) {
+		return false
+	}
+	switch kind(a) {
+	case "identifier":
+		return f.text(a) == f.text(b)
+	case "member_expression":
+		if a.ChildByFieldName("optional_chain") != nil || b.ChildByFieldName("optional_chain") != nil {
+			return false
+		}
+		if f.text(a.ChildByFieldName("property")) != f.text(b.ChildByFieldName("property")) {
+			return false
+		}
+		ao, bo := unwrapExpr(a.ChildByFieldName("object")), unwrapExpr(b.ChildByFieldName("object"))
+		return kind(ao) == "identifier" && kind(bo) == "identifier" && f.text(ao) == f.text(bo)
+	default:
+		return false
+	}
 }
 
 // matchDNSLookup verifies that addrExpr comes from an immediately preceding
 // `const { address[: addr] } = await dns.lookup(parsed.hostname, ...)` (or
 // `const res = await dns.lookup(...); res.address`) using node:dns/promises.
-func (f *sourceFile) matchDNSLookup(addrExpr, beforeStmt, guardStmt *sitter.Node, env *scope) (urlGuard, bool, bool) {
+func (f *sourceFile) matchDNSLookup(addrExpr, beforeStmt, guardStmt *sitter.Node, env *scope) (urlGuard, dnsLookupInfo, bool) {
 	addrExpr = unwrapExpr(addrExpr)
 	var lookupIdent string
 	var dnsVar *sitter.Node
@@ -513,32 +686,32 @@ func (f *sourceFile) matchDNSLookup(addrExpr, beforeStmt, guardStmt *sitter.Node
 		expectDestructured = true
 	case "member_expression":
 		if addrExpr.ChildByFieldName("optional_chain") != nil || f.text(addrExpr.ChildByFieldName("property")) != "address" {
-			return urlGuard{}, false, false
+			return urlGuard{}, dnsLookupInfo{}, false
 		}
 		obj := unwrapExpr(addrExpr.ChildByFieldName("object"))
 		if kind(obj) != "identifier" {
-			return urlGuard{}, false, false
+			return urlGuard{}, dnsLookupInfo{}, false
 		}
 		lookupIdent = f.text(obj)
 		dnsVar = obj
 	default:
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 
 	var decl, declStmt *sitter.Node
 	for cur, steps := precedingStatement(beforeStmt), 0; cur != nil && steps < 3; cur, steps = precedingStatement(cur), steps+1 {
 		if kind(cur) == "if_statement" {
 			if !isRejectingTSIf(cur) {
-				return urlGuard{}, false, false
+				return urlGuard{}, dnsLookupInfo{}, false
 			}
 			continue
 		}
 		if !isConstDecl(cur) {
-			return urlGuard{}, false, false
+			return urlGuard{}, dnsLookupInfo{}, false
 		}
 		d := first(cur)
 		if kind(d) != "variable_declarator" || nth(cur, 1) != nil {
-			return urlGuard{}, false, false
+			return urlGuard{}, dnsLookupInfo{}, false
 		}
 		lhs := d.ChildByFieldName("name")
 		if expectDestructured {
@@ -552,48 +725,86 @@ func (f *sourceFile) matchDNSLookup(addrExpr, beforeStmt, guardStmt *sitter.Node
 		}
 	}
 	if decl == nil {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 
 	val := unwrapExpr(decl.ChildByFieldName("value"))
 	if kind(val) != "await_expression" {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	call := unwrapExpr(first(val))
 	if kind(call) != "call_expression" || call.ChildByFieldName("optional_chain") != nil {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	if f.calleeName(call.ChildByFieldName("function"), env, 0) != "node:dns/promises.lookup" {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	args := call.ChildByFieldName("arguments")
 	hostArg := first(args)
 	if hostArg == nil {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	hostGuard := f.hostnameGuard(hostArg, declStmt, env)
 	if hostGuard.name == "" {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	// Ensure neither the dns.lookup call nor any statement between declStmt
 	// and guardStmt mutates the checked URL identifier (or lookupIdent).
 	if f.tsNodeWritesIdent(declStmt, hostGuard.name, 0) || f.tsMutatedBetween(declStmt, guardStmt, hostGuard.name) {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	if !expectDestructured && f.tsMutatedBetween(declStmt, guardStmt, lookupIdent) {
-		return urlGuard{}, false, false
+		return urlGuard{}, dnsLookupInfo{}, false
 	}
 	hostGuard.dnsVar = dnsVar
+	info := dnsLookupInfo{declStartByte: declStmt.StartByte()}
+	if expectDestructured {
+		if famIdent := f.objectPatternBoundIdent(decl.ChildByFieldName("name"), "family"); famIdent != "" &&
+			!f.tsMutatedBetween(declStmt, guardStmt, famIdent) {
+			info.familyIdent = famIdent
+		}
+	} else {
+		info.dnsObjIdent = lookupIdent
+	}
 	// Require inline object literal `{ family: 4 }` so a mutated options object
 	// cannot disable the IPv6 blocklist requirement.
-	ipv4Only := false
 	if optsNode := unwrapExpr(nth(args, 1)); kind(optsNode) == "object" {
 		opts := f.object(optsNode)
 		if fam := unwrapExpr(opts.values["family"]); kind(fam) == "number" && f.text(fam) == "4" {
-			ipv4Only = true
+			info.ipv4Only = true
 		}
 	}
-	return hostGuard, ipv4Only, true
+	return hostGuard, info, true
+}
+
+func (f *sourceFile) objectPatternBoundIdent(pat *sitter.Node, key string) string {
+	if kind(pat) != "object_pattern" {
+		return ""
+	}
+	for field := range children(pat) {
+		switch kind(field) {
+		case "shorthand_property_identifier_pattern":
+			if f.text(field) == key {
+				return key
+			}
+		case "pair_pattern":
+			k := field.ChildByFieldName("key")
+			v := field.ChildByFieldName("value")
+			var kName string
+			switch kind(k) {
+			case "property_identifier", "shorthand_property_identifier_pattern":
+				kName = f.text(k)
+			case "string":
+				if lit := f.literal(k); lit != nil {
+					kName = *lit
+				}
+			}
+			if kName == key && kind(v) == "identifier" {
+				return f.text(v)
+			}
+		}
+	}
+	return ""
 }
 
 func (f *sourceFile) objectPatternBindsKey(pat *sitter.Node, key, local string) bool {
@@ -670,7 +881,7 @@ func (f *sourceFile) observeBlockListCall(call, obj *sitter.Node, method string,
 	if addr == nil {
 		return
 	}
-	var bit uint8
+	var bit uint16
 	switch method {
 	case "addAddress":
 		fam := "ipv4"
@@ -681,8 +892,13 @@ func (f *sourceFile) observeBlockListCall(call, obj *sitter.Node, method string,
 				return
 			}
 		}
-		if *addr == "::1" && fam == "ipv6" {
+		switch {
+		case *addr == "0.0.0.0" && fam == "ipv4":
+			bit = blockV4Unspecified
+		case *addr == "::1" && fam == "ipv6":
 			bit = blockV6Loopback
+		case *addr == "::" && fam == "ipv6":
+			bit = blockV6Unspecified
 		}
 	case "addSubnet":
 		prefixNode := f.resolveExpr(nth(args, 1), env)
@@ -711,11 +927,15 @@ func (f *sourceFile) observeBlockListCall(call, obj *sitter.Node, method string,
 				bit = blockV4OneNineTwo
 			case "169.254.0.0/16":
 				bit = blockV4LinkLocal
+			case "0.0.0.0/8", "0.0.0.0/32":
+				bit = blockV4Unspecified
 			}
 		case "ipv6":
 			switch *addr + "/" + prefix {
 			case "::1/128":
 				bit = blockV6Loopback
+			case "::/128":
+				bit = blockV6Unspecified
 			case "fc00::/7":
 				bit = blockV6ULA
 			case "fe80::/10":
@@ -779,7 +999,7 @@ func (g urlGuard) proven(f *sourceFile) bool {
 		if kind(ctor) != "new_expression" {
 			return false
 		}
-		var mask uint8
+		var mask uint16
 		for _, entry := range f.blockLists[ctor.Id()] {
 			if (entry.blockID == f.programID || (g.guardBlockID != 0 && entry.blockID == g.guardBlockID)) &&
 				entry.endByte <= g.guardStartByte {

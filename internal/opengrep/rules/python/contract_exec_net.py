@@ -6,7 +6,11 @@ import urllib.request
 
 import aiohttp
 import httpx
+import httpx as hx
 import requests
+from aiohttp import ClientSession
+from httpx import AsyncClient
+from requests import Session
 
 
 async def operations(argv, url, addr):
@@ -39,5 +43,21 @@ async def operations(argv, url, addr):
     async with aiohttp.ClientSession() as session:
         # ruleid: network
         await session.post(url)
+    async with ClientSession() as imported_session:
+        # ruleid: network
+        await imported_session.get(url)
+    async with AsyncClient() as imported_client:
+        # ruleid: network
+        await imported_client.get(url)
+    req_session = Session()
+    # ruleid: network
+    req_session.get(url)
+    # ruleid: network
+    hx.Client().get(url)
     # ok: network
     {"a": 1}.get("a")
+
+
+def typed_client_param(client: AsyncClient, url: str):
+    # ruleid: network
+    return client.get(url)
