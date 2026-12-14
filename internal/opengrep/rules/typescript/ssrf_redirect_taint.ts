@@ -90,21 +90,21 @@ async function gotKySuperagentOfetch(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (blockedDual.check(address)) throw new Error();
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await got(url);
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await got(url, { followRedirect: false });
     // ruleid: ssrf-redirect-bypass
     await ky.get(url);
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await ky.get(url, { redirect: "manual" });
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await superagent.get(url);
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await superagent.get(url).redirects(0);
     // ruleid: ssrf-redirect-bypass
     await ofetch(url);
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await ofetch(url, { redirect: "error" });
 }
 
@@ -112,11 +112,11 @@ async function undiciCases(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (ipaddr.process(address).range() !== "unicast") throw new Error();
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await undici.request(parsed);
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await undici.request(parsed, { maxRedirections: 0 });
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await undici.request(parsed, { maxRedirections: 3 });
     // ruleid: ssrf-redirect-bypass
     await undici.fetch(parsed);
@@ -163,10 +163,10 @@ async function redirectOverrides(url: string, limit: number) {
     await safeAxios.post(url, {}, { maxRedirects: limit });
     // ok: ssrf-redirect-bypass
     await safeAxios.get(url, { maxRedirects: 0 });
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await undici.request(parsed, { maxRedirections: limit });
     const zero = 0;
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await undici.request(parsed, { maxRedirections: zero });
 }
 
@@ -206,13 +206,13 @@ async function factoryRedirects(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (ipaddr.process(address).range() !== "unicast") throw new Error();
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await extendedKy.get(url);
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await createdOfetch(url);
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await extendedKy.get(url, { redirect: "manual" });
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await createdOfetch(url, { redirect: "error" });
 }
 
@@ -221,9 +221,9 @@ async function factoryRedirectOverride(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (ipaddr.process(address).range() !== "unicast") throw new Error();
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     await disabledKy.get(url);
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     await disabledKy.get(url, { redirect: "follow" });
 }
 
@@ -231,7 +231,7 @@ async function chainedRedirectOptOut(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (ipaddr.process(address).range() !== "unicast") throw new Error();
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     return superagent.get(url).set("Accept", "text/plain").redirects(0);
 }
 
@@ -239,7 +239,7 @@ async function storedRedirectOptOut(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (ipaddr.process(address).range() !== "unicast") throw new Error();
-    // ok: ssrf-redirect-bypass
+    // ok: ssrf-redirect-bypass, ssrf-redirect-bypass-clients
     const request = superagent.get(url);
     request.redirects(0);
     return await request;
@@ -249,7 +249,7 @@ async function storedRedirectReenabled(url: string) {
     const parsed = new URL(url);
     const { address } = await dns.lookup(parsed.hostname);
     if (ipaddr.process(address).range() !== "unicast") throw new Error();
-    // ruleid: ssrf-redirect-bypass
+    // ruleid: ssrf-redirect-bypass-clients
     const request = superagent.get(url);
     request.redirects(0);
     request.redirects(3);

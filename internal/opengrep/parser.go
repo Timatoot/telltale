@@ -262,6 +262,11 @@ var weakGuardSubRuleIDs = map[string]string{
 	"fs-weak-guard-naive-dotdot":         "naive_dotdot_strip",
 }
 
+// subRuleAliases maps prefilter-split YAML rule IDs back to their canonical rule ID.
+var subRuleAliases = map[string]string{ //nolint:gosec // G101: static Opengrep rule ID alias, not a credential.
+	"ssrf-redirect-bypass-clients": "ssrf-redirect-bypass",
+}
+
 func validGuardReason(reason string) bool {
 	switch reason {
 	case "lexical_only_no_realpath", "prefix_collision_no_sep", "uncanonicalized_join", "naive_dotdot_strip":
@@ -290,6 +295,9 @@ func normalizeRuleID(id string) (string, bool) {
 	id = ruleSuffix(id)
 	if weakGuardSubRuleIDs[id] != "" {
 		return "fs-weak-guard", true
+	}
+	if canonical, ok := subRuleAliases[id]; ok {
+		return canonical, true
 	}
 	if _, known := knownRuleIDs[id]; !known {
 		return "", false
@@ -462,7 +470,14 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		}
 		result.Matches = append(result.Matches, m)
 	}
-	slices.SortFunc(result.Matches, func(a, b SinkMatch) int {
+	sortMatches(result.Matches)
+	result.ParseErrors = model.SortParseErrors(result.ParseErrors)
+	result.EngineWarnings = model.SortEngineWarnings(result.EngineWarnings)
+	return result, nil
+}
+
+func sortMatches(matches []SinkMatch) {
+	slices.SortFunc(matches, func(a, b SinkMatch) int {
 		return cmp.Or(
 			compareLocation(a.Span, b.Span),
 			cmp.Compare(a.RuleID, b.RuleID),
@@ -471,7 +486,39 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 			compareLocations(a.TaintTrace, b.TaintTrace),
 		)
 	})
-	result.ParseErrors = model.SortParseErrors(result.ParseErrors)
-	result.EngineWarnings = model.SortEngineWarnings(result.EngineWarnings)
-	return result, nil
+}
+
+func mergeResults(shards []Result) Result {
+	var merged Result
+	seenSkipped := make(map[model.SkippedFile]bool)
+	seenErrs := make(map[model.ParseError]bool)
+	seenWarns := make(map[model.EngineWarning]bool)
+	for _, r := range shards {
+		merged.Matches = append(merged.Matches, r.Matches...)
+		for _, sf := range r.FilesSkipped {
+			if !seenSkipped[sf] {
+				seenSkipped[sf] = true
+				merged.FilesSkipped = append(merged.FilesSkipped, sf)
+			}
+		}
+		for _, pe := range r.ParseErrors {
+			if !seenErrs[pe] {
+				seenErrs[pe] = true
+				merged.ParseErrors = append(merged.ParseErrors, pe)
+			}
+		}
+		for _, ew := range r.EngineWarnings {
+			if !seenWarns[ew] {
+				seenWarns[ew] = true
+				merged.EngineWarnings = append(merged.EngineWarnings, ew)
+			}
+		}
+	}
+	sortMatches(merged.Matches)
+	slices.SortFunc(merged.FilesSkipped, func(a, b model.SkippedFile) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Reason, b.Reason))
+	})
+	merged.ParseErrors = model.SortParseErrors(merged.ParseErrors)
+	merged.EngineWarnings = model.SortEngineWarnings(merged.EngineWarnings)
+	return merged
 }

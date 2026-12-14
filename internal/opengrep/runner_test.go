@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -320,6 +321,22 @@ func TestCheckIDNormalization(t *testing.T) {
 			})
 		}
 	}
+	t.Run("sub-rule-aliases", func(t *testing.T) {
+		for _, prefix := range []string{"", "rules.", "rules.typescript."} {
+			checkID := prefix + "ssrf-redirect-bypass-clients"
+			const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
+			out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := out.result([]string{"source"}, func(path string) (string, bool) {
+				return path, path == "source"
+			})
+			if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != "ssrf-redirect-bypass" || !result.Matches[0].IsTaintRule() {
+				t.Fatalf("parse %q: matches %+v, err %v", checkID, result.Matches, err)
+			}
+		}
+	})
 }
 
 func TestDiagnosticTail(t *testing.T) {
@@ -487,5 +504,153 @@ func TestResourceLimits(t *testing.T) {
 	fatal(t, err)
 	if !strings.Contains(err.Error(), "possible out of memory") {
 		t.Fatal(err)
+	}
+}
+
+func TestRuleShardGroupsPartition(t *testing.T) {
+	rulesFS, err := fs.Sub(assets, "rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[string]bool)
+	if err := fs.WalkDir(rulesFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		want[rel] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, shards := range []int{2, 3, 4} {
+		groups, err := ruleShardGroups(shards)
+		if err != nil {
+			t.Fatalf("shards=%d: %v", shards, err)
+		}
+		if len(groups) != shards {
+			t.Fatalf("shards=%d: got %d groups", shards, len(groups))
+		}
+		seen := make(map[string]int, len(want))
+		for gi, g := range groups {
+			if len(g) == 0 {
+				t.Fatalf("shards=%d: group %d is empty", shards, gi)
+			}
+			for _, f := range g {
+				seen[f]++
+			}
+		}
+		if len(seen) != len(want) {
+			t.Fatalf("shards=%d: covered %d files, want %d", shards, len(seen), len(want))
+		}
+		for f := range want {
+			if seen[f] != 1 {
+				t.Fatalf("shards=%d: file %q appeared %d times", shards, f, seen[f])
+			}
+		}
+	}
+}
+
+func TestMergeResultsDeterministic(t *testing.T) {
+	a := Result{
+		Matches: []SinkMatch{
+			{RuleID: "ssrf-url", Span: model.Location{Path: "b.ts", StartLine: 10, StartColumn: 1, EndLine: 10, EndColumn: 5}},
+			{RuleID: "fs-read", Span: model.Location{Path: "a.ts", StartLine: 2, StartColumn: 1, EndLine: 2, EndColumn: 5}},
+		},
+		FilesSkipped:   []model.SkippedFile{{Path: "b.ts", Reason: model.EngineSkipped}, {Path: "a.ts", Reason: model.EngineSkipped}},
+		ParseErrors:    []model.ParseError{{Path: "b.ts", Engine: "opengrep", Reason: "Timeout"}},
+		EngineWarnings: []model.EngineWarning{{Engine: "opengrep", Kind: "semgrep_warning", Detail: "engine warning"}},
+	}
+	b := Result{
+		Matches:        []SinkMatch{{RuleID: "cmd-exec", Span: model.Location{Path: "a.ts", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 5}}},
+		FilesSkipped:   []model.SkippedFile{{Path: "a.ts", Reason: model.EngineSkipped}},
+		ParseErrors:    []model.ParseError{{Path: "b.ts", Engine: "opengrep", Reason: "Timeout"}, {Path: "a.ts", Engine: "opengrep", Reason: "SyntaxError"}},
+		EngineWarnings: []model.EngineWarning{{Engine: "opengrep", Kind: "semgrep_warning", Detail: "engine warning"}},
+	}
+	ab := mergeResults([]Result{a, b})
+	ba := mergeResults([]Result{b, a})
+	if !reflect.DeepEqual(ab, ba) {
+		t.Fatalf("merge not order-independent:\nab=%+v\nba=%+v", ab, ba)
+	}
+	if len(ab.Matches) != 3 || ab.Matches[0].RuleID != "cmd-exec" || ab.Matches[1].RuleID != "fs-read" || ab.Matches[2].RuleID != "ssrf-url" {
+		t.Fatalf("unexpected match order: %+v", ab.Matches)
+	}
+	if len(ab.FilesSkipped) != 2 || ab.FilesSkipped[0].Path != "a.ts" || ab.FilesSkipped[1].Path != "b.ts" {
+		t.Fatalf("unexpected skipped dedup: %+v", ab.FilesSkipped)
+	}
+	if len(ab.ParseErrors) != 2 || len(ab.EngineWarnings) != 1 {
+		t.Fatalf("unexpected errors/warnings dedup: errs=%+v warns=%+v", ab.ParseErrors, ab.EngineWarnings)
+	}
+}
+
+func TestAnalyzeShardedLargeFile(t *testing.T) {
+	a := analyzer(t)
+	a.Jobs = 4
+	repo := t.TempDir()
+	// Create one >= 64 KiB file and one small file to exercise both sharded and batched paths.
+	large := strings.Repeat("export const v = 1;\n", (largeFileShardBytes/20)+10)
+	if err := os.WriteFile(filepath.Join(repo, "big.ts"), []byte(large), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "small.ts"), []byte("export const s = 2;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	dir := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+[ "$1" = scan ]
+[ "$2" = --config ]
+[ "$3" = "$PWD/rules" ]
+[ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 15" ]
+[ "${11}" = "-j" ]
+[ "${12}" = "1" ]
+[ "${13}" = "--project-root" ]
+target="${15}"
+case "$target" in
+  */big.ts)
+    if [ -f "$3/typescript/fs_read.yaml" ]; then
+      printf '{"results":[{"check_id":"rules.typescript.fs-read","path":"%s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
+    elif [ -f "$3/typescript/ssrf_taint.yaml" ]; then
+      printf '{"results":[{"check_id":"rules.typescript.ssrf-url","path":"%s","start":{"line":2,"col":1},"end":{"line":2,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
+    else
+      printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "$target"
+    fi
+    ;;
+  */small.ts)
+    printf '{"results":[{"check_id":"rules.typescript.cmd-exec","path":"%s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
+    ;;
+  *)
+    exit 9
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	res, err := a.Analyze(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("Analyze sharded: %v", err)
+	}
+	if len(res.FilesSkipped) != 0 || len(res.ParseErrors) != 0 {
+		t.Fatalf("unexpected skipped=%+v errs=%+v", res.FilesSkipped, res.ParseErrors)
+	}
+	if len(res.Matches) != 3 {
+		t.Fatalf("got %d matches, want 3: %+v", len(res.Matches), res.Matches)
+	}
+	if res.Matches[0].Span.Path != "big.ts" || res.Matches[0].RuleID != "fs-read" ||
+		res.Matches[1].Span.Path != "big.ts" || res.Matches[1].RuleID != "ssrf-url" ||
+		res.Matches[2].Span.Path != "small.ts" || res.Matches[2].RuleID != "cmd-exec" {
+		t.Fatalf("unexpected merged matches: %+v", res.Matches)
 	}
 }

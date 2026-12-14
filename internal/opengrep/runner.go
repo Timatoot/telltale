@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -138,7 +139,33 @@ func (a SinkAnalyzer) fixtureScan(ctx context.Context, stage, dir string, fixtur
 	return result.Matches, nil
 }
 
+// largeFileShardBytes triggers parallel rule-pack sharding during intrafile
+// scans when a snapshot contains at least one file of this size or larger.
+// Opengrep parallelizes -j across files rather than rules, so large source
+// files otherwise serialize all rules onto one CPU core.
+const (
+	largeFileShardBytes = 64 << 10
+	smallFileBatchSize  = 256
+)
+
+func (a SinkAnalyzer) effectiveJobs() int {
+	jobs := min(4, runtime.NumCPU())
+	if a.Jobs > 0 {
+		jobs = min(jobs, a.Jobs)
+	}
+	if a.Interfile {
+		return 1
+	}
+	return jobs
+}
+
 func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_ Result, err error) {
+	if jobs := a.effectiveJobs(); !a.Interfile && jobs > 1 {
+		largeFiles, smallFiles := partitionSnapshotFiles(snapshot)
+		if len(largeFiles) > 0 {
+			return a.analyzeSharded(ctx, snapshot, largeFiles, smallFiles, jobs)
+		}
+	}
 	stage, err := a.stage()
 	if err != nil {
 		return Result{}, &FatalError{err}
@@ -151,13 +178,229 @@ func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_
 	return out.result(snapshot.Files, snapshot.RepoRelPath)
 }
 
+type sizedFile struct {
+	rel  string
+	size int64
+}
+
+func partitionSnapshotFiles(snapshot *ingest.Snapshot) (large, small []string) {
+	if snapshot == nil || snapshot.Root() == nil {
+		return nil, nil
+	}
+	root := snapshot.Root()
+	var sizedLarge []sizedFile
+	for _, rel := range snapshot.Files {
+		info, err := root.Lstat(rel)
+		if err != nil {
+			small = append(small, rel)
+			continue
+		}
+		if info.Size() >= largeFileShardBytes {
+			sizedLarge = append(sizedLarge, sizedFile{rel: rel, size: info.Size()})
+		} else {
+			small = append(small, rel)
+		}
+	}
+	if len(sizedLarge) == 0 {
+		return nil, nil
+	}
+	// Schedule largest files first (LPT) to minimize tail stragglers across workers.
+	slices.SortFunc(sizedLarge, func(a, b sizedFile) int {
+		if a.size != b.size {
+			if a.size > b.size {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.rel, b.rel)
+	})
+	large = make([]string, len(sizedLarge))
+	for i, f := range sizedLarge {
+		large[i] = f.rel
+	}
+	return large, small
+}
+
+// ruleShardGroups partitions embedded rule files into up to shardCount
+// balanced groups (2 <= shardCount <= 4) so the heaviest rules run on separate
+// cores without exceeding the caller's concurrency budget.
+func ruleShardGroups(shardCount int) ([][]string, error) {
+	rulesFS, err := fs.Sub(assets, "rules")
+	if err != nil {
+		return nil, err
+	}
+	var buckets [4][]string
+	err = fs.WalkDir(rulesFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		switch filepath.Base(rel) {
+		case "fs_read.yaml":
+			buckets[0] = append(buckets[0], rel)
+		case "fs_weak_guard.yaml":
+			buckets[1] = append(buckets[1], rel)
+		case "ssrf_taint.yaml":
+			buckets[2] = append(buckets[2], rel)
+		default:
+			buckets[3] = append(buckets[3], rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch shardCount {
+	case 2:
+		return [][]string{
+			append(slices.Clone(buckets[0]), buckets[2]...),
+			append(slices.Clone(buckets[1]), buckets[3]...),
+		}, nil
+	case 3:
+		return [][]string{
+			buckets[0],
+			buckets[1],
+			append(slices.Clone(buckets[2]), buckets[3]...),
+		}, nil
+	default:
+		return [][]string{buckets[0], buckets[1], buckets[2], buckets[3]}, nil
+	}
+}
+
+type scanTask struct {
+	stageDir string
+	files    []string
+}
+
+func (a SinkAnalyzer) analyzeSharded(ctx context.Context, snapshot *ingest.Snapshot, largeFiles, smallFiles []string, jobs int) (_ Result, err error) {
+	shardCount := min(jobs, 4)
+	groups, err := ruleShardGroups(shardCount)
+	if err != nil {
+		return Result{}, &FatalError{err}
+	}
+	parent, err := a.stageParent()
+	if err != nil {
+		return Result{}, &FatalError{err}
+	}
+	stage, err := os.MkdirTemp(parent, "telltale-opengrep-*")
+	if err != nil {
+		return Result{}, &FatalError{err}
+	}
+	defer finishStage(stage, &err)
+
+	shardDirs := make([]string, len(groups))
+	for i, files := range groups {
+		dir := filepath.Join(stage, "shard-"+strconv.Itoa(i))
+		if err := stageRuleSubset(dir, files); err != nil {
+			return Result{}, &FatalError{err}
+		}
+		shardDirs[i] = dir
+	}
+
+	var tasks []scanTask
+	for _, rel := range largeFiles {
+		for _, dir := range shardDirs {
+			tasks = append(tasks, scanTask{stageDir: dir, files: []string{rel}})
+		}
+	}
+	if len(smallFiles) > 0 {
+		allDir := filepath.Join(stage, "all")
+		rulesFS, err := fs.Sub(assets, "rules")
+		if err != nil {
+			return Result{}, &FatalError{err}
+		}
+		if err := os.CopyFS(filepath.Join(allDir, "rules"), rulesFS); err != nil {
+			return Result{}, &FatalError{err}
+		}
+		for start := 0; start < len(smallFiles); start += smallFileBatchSize {
+			end := min(start+smallFileBatchSize, len(smallFiles))
+			tasks = append(tasks, scanTask{stageDir: allDir, files: smallFiles[start:end]})
+		}
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make([]Result, len(tasks))
+	errs := make([]error, len(tasks))
+	shardAnalyzer := SinkAnalyzer{RunDir: a.RunDir, Jobs: 1}
+	work := make(chan int, len(tasks))
+	for i := range tasks {
+		work <- i
+	}
+	close(work)
+
+	workers := min(jobs, len(tasks))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range work {
+				if runCtx.Err() != nil {
+					errs[idx] = runCtx.Err()
+					return
+				}
+				task := tasks[idx]
+				targets := make([]string, len(task.files))
+				for i, rel := range task.files {
+					targets[i] = filepath.Join(snapshot.Dir(), filepath.FromSlash(rel))
+				}
+				out, scanErr := shardAnalyzer.scanTargets(runCtx, task.stageDir, snapshot.Dir(), true, targets)
+				if scanErr != nil {
+					errs[idx] = scanErr
+					cancel()
+					return
+				}
+				res, resErr := out.result(task.files, snapshot.RepoRelPath)
+				if resErr != nil {
+					errs[idx] = resErr
+					cancel()
+					return
+				}
+				results[idx] = res
+			}
+		}()
+	}
+	wg.Wait()
+
+	for _, shardErr := range errs {
+		if shardErr != nil && !errors.Is(shardErr, context.Canceled) {
+			return Result{}, shardErr
+		}
+	}
+	for _, shardErr := range errs {
+		if shardErr != nil {
+			return Result{}, shardErr
+		}
+	}
+	return mergeResults(results), nil
+}
+
+func stageRuleSubset(shardDir string, files []string) error {
+	rulesRoot := filepath.Join(shardDir, "rules")
+	for _, rel := range files {
+		data, err := assets.ReadFile("rules/" + rel)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(rulesRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func finishStage(stage string, err *error) {
 	if cause := errors.Join(*err, os.RemoveAll(stage)); cause != nil {
 		*err = &FatalError{cause}
 	}
 }
 
-func (a SinkAnalyzer) stage() (string, error) {
+func (a SinkAnalyzer) stageParent() (string, error) {
 	parent := a.RunDir
 	if parent == "" {
 		parent = os.TempDir()
@@ -166,7 +409,11 @@ func (a SinkAnalyzer) stage() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	parent, err = filepath.EvalSymlinks(parent)
+	return filepath.EvalSymlinks(parent)
+}
+
+func (a SinkAnalyzer) stage() (string, error) {
+	parent, err := a.stageParent()
 	if err != nil {
 		return "", err
 	}
@@ -192,21 +439,19 @@ func (a SinkAnalyzer) commandTimeout() time.Duration {
 }
 
 func (a SinkAnalyzer) scan(ctx context.Context, stage, target string, partial bool) (scanOutput, error) {
-	jobs := min(4, runtime.NumCPU())
-	if a.Jobs > 0 {
-		jobs = min(jobs, a.Jobs)
-	}
-	if a.Interfile {
-		jobs = 1
-	}
+	return a.scanTargets(ctx, stage, target, partial, []string{target})
+}
+
+func (a SinkAnalyzer) scanTargets(ctx context.Context, stage, projectRoot string, partial bool, targets []string) (scanOutput, error) {
+	jobs := a.effectiveJobs()
 	args := []string{"scan", "--config", filepath.Join(stage, "rules"),
 		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "15", "-j", strconv.Itoa(jobs),
-		"--project-root", target}
+		"--project-root", projectRoot}
 	if a.Interfile {
 		// Keep the entry-point source even if the helper parameter also matches a source.
 		args = append(args, "--enable-interfile", "--interfile-dedup-by=source-sink", "--max-memory", "2048", "--interfile-timeout", "30")
 	}
-	args = append(args, target)
+	args = append(args, targets...)
 	data, err := a.command(ctx, stage, 64<<20, partial, args...)
 	if err != nil {
 		return scanOutput{}, err

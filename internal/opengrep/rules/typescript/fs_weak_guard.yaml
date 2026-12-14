@@ -23,17 +23,32 @@ rules:
     sinks:
     - all:
       - any:
-        - inside: 'import $P from "$MODULE";
+        - inside: 'import $P from "node:path";
 
             ...
 
             '
-        - inside: 'import * as $P from "$MODULE";
+        - inside: 'import $P from "path";
 
             ...
 
             '
-        - inside: '$P = require("$MODULE");
+        - inside: 'import * as $P from "node:path";
+
+            ...
+
+            '
+        - inside: 'import * as $P from "path";
+
+            ...
+
+            '
+        - inside: '$P = require("node:path");
+
+            ...
+
+            '
+        - inside: '$P = require("path");
 
             ...
 
@@ -743,14 +758,19 @@ rules:
             - metavariable: $CANDIDATE_EXPR
               pattern: $P.resolve(...)
       - any:
-        - all:
-          - pattern: $RESOLVED.startsWith($BOUND)
-          - any:
-            - pattern: $RESOLVED.startsWith($R + $P.sep)
-            - pattern: $RESOLVED.startsWith($R + "/")
-            - pattern: $RESOLVED.startsWith($R + "\\")
-            - pattern: $RESOLVED.startsWith(`${$R}/`)
-            - pattern: $RESOLVED.startsWith(`${$R}${$P.sep}`)
+        - pattern: $RESOLVED.startsWith($R + $P.sep)
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith($R + "/")
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith($R + "\\")
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith(`${$R}/`)
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith(`${$R}${$P.sep}`)
           where:
           - focus: $RESOLVED
         - all:
@@ -758,28 +778,46 @@ rules:
           where:
           - focus: $RESOLVED
       where:
-      - metavariable: $MODULE
-        regex: ^(?:node:)?path$
       - metavariable: $RESOLVED
         regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
     - all:
       - any:
-        - inside: 'import { ..., resolve, ... } from "$MODULE";
+        - inside: 'import { ..., resolve, ... } from "node:path";
 
             ...
 
             '
-        - inside: 'const { ..., resolve, ... } = require("$MODULE");
+        - inside: 'import { ..., resolve, ... } from "path";
 
             ...
 
             '
-        - inside: 'let { ..., resolve, ... } = require("$MODULE");
+        - inside: 'const { ..., resolve, ... } = require("node:path");
 
             ...
 
             '
-        - inside: 'var { ..., resolve, ... } = require("$MODULE");
+        - inside: 'const { ..., resolve, ... } = require("path");
+
+            ...
+
+            '
+        - inside: 'let { ..., resolve, ... } = require("node:path");
+
+            ...
+
+            '
+        - inside: 'let { ..., resolve, ... } = require("path");
+
+            ...
+
+            '
+        - inside: 'var { ..., resolve, ... } = require("node:path");
+
+            ...
+
+            '
+        - inside: 'var { ..., resolve, ... } = require("path");
 
             ...
 
@@ -1304,14 +1342,19 @@ rules:
             - metavariable: $CANDIDATE_EXPR
               pattern: resolve(...)
       - any:
-        - all:
-          - pattern: $RESOLVED.startsWith($BOUND)
-          - any:
-            - pattern: $RESOLVED.startsWith($R + sep)
-            - pattern: $RESOLVED.startsWith($R + "/")
-            - pattern: $RESOLVED.startsWith($R + "\\")
-            - pattern: $RESOLVED.startsWith(`${$R}/`)
-            - pattern: $RESOLVED.startsWith(`${$R}${sep}`)
+        - pattern: $RESOLVED.startsWith($R + sep)
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith($R + "/")
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith($R + "\\")
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith(`${$R}/`)
+          where:
+          - focus: $RESOLVED
+        - pattern: $RESOLVED.startsWith(`${$R}${sep}`)
           where:
           - focus: $RESOLVED
         - all:
@@ -1319,8 +1362,6 @@ rules:
           where:
           - focus: $RESOLVED
       where:
-      - metavariable: $MODULE
-        regex: ^(?:node:)?path$
       - metavariable: $RESOLVED
         regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
     sanitizers:
@@ -2217,13 +2258,33 @@ rules:
                 ...
 
                 '
-            - inside: '$P = require("$MODULE");
+            - inside: 'const $P = require("$MODULE");
+
+                ...
+
+                '
+            - inside: 'let $P = require("$MODULE");
+
+                ...
+
+                '
+            - inside: 'var $P = require("$MODULE");
 
                 ...
 
                 '
           - any:
-            - inside: '$JOINED = $P.join($ROOT, ...);
+            - inside: 'const $JOINED = $P.join($ROOT, ...);
+
+                ...
+
+                '
+            - inside: 'let $JOINED = $P.join($ROOT, ...);
+
+                ...
+
+                '
+            - inside: 'var $JOINED = $P.join($ROOT, ...);
 
                 ...
 
@@ -2251,7 +2312,17 @@ rules:
 
                 '
           - any:
-            - inside: '$JOINED = join($ROOT, ...);
+            - inside: 'const $JOINED = join($ROOT, ...);
+
+                ...
+
+                '
+            - inside: 'let $JOINED = join($ROOT, ...);
+
+                ...
+
+                '
+            - inside: 'var $JOINED = join($ROOT, ...);
 
                 ...
 
@@ -2304,9 +2375,11 @@ rules:
                   inside:
                     all:
                     - any:
-                      - pattern: "{\n  ...\n  $RP = $VALUE;\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  const $LOCAL = $VALUE;\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  let $LOCAL = $VALUE;\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  var $LOCAL = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$", str($VALUE))
+                    - comparison: str($LOCAL) == str($RP) and not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$", str($VALUE))
               - any:
                 - pattern: "{\n  ...\n  $REAL = $RP($REAL_ARG);\n  ...\n}\n"
                 - pattern: "{\n  ...\n  $REAL = await $RP($REAL_ARG);\n  ...\n}\n"
