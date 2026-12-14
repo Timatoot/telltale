@@ -60,6 +60,12 @@ rules:
                           ...
                   - pattern: $METHOD(...)
               - pattern: require("$MOD").$METHOD(...)
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?(?:child_process|vm)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:(?:exec|execFile|spawn)(?:Sync)?|fork|runIn(?:ThisContext|NewContext|Context))$
           - metavariable-comparison:
               metavariable: $METHOD
               comparison: >-
@@ -248,6 +254,12 @@ rules:
                           ...
                   - pattern: $METHOD(...)
               - pattern: require("$MOD").$METHOD(...)
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?(?:https?|net|tls)|undici|axios|got)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:request|get|post|put|patch|head|delete|options|connect|createConnection|fetch|stream|pipeline|upgrade)$
           - metavariable-comparison:
               metavariable: $METHOD
               comparison: >-
@@ -401,6 +413,12 @@ rules:
                           - metavariable-regex:
                               metavariable: $METHOD
                               regex: ^(?:request|get|post|put|patch|head|delete|options)$
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:axios|got)$
+          - metavariable-regex:
+              metavariable: $FACTORY
+              regex: ^(?:create|extend)$
           - metavariable-comparison:
               metavariable: $FACTORY
               comparison: >-

@@ -62,6 +62,9 @@ rules:
                       - pattern-inside: |
                           async with $CLIENT(...) as $OBJ:
                               ...
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:

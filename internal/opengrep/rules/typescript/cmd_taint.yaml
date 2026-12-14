@@ -77,6 +77,10 @@ rules:
             - pattern: $CALL($INPUT, ...)
               as: $SITE
           where:
+            - metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+            - metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
             - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^exec(?:Sync)?$", str($METHOD))) or (str($MOD) == "shelljs"
                 and str($METHOD) == "exec") or (str($MOD) == "execa" and str($METHOD) == "execaCommand")
             - focus: $INPUT
@@ -151,6 +155,10 @@ rules:
                     - pattern: $CALL("/bin/bash", ["-c", $INPUT, ...], ...)
                       as: $SITE
           where:
+            - metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|execa)$
+            - metavariable: $METHOD
+              regex: ^(?:(?:spawn|execFile)(?:Sync)?|execa)$
             - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD)
                 == "execa" and str($METHOD) == "execa")
             - focus: $INPUT

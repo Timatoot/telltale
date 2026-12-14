@@ -78,6 +78,10 @@ rules:
             - not:
                 pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
           where:
+            - metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|execa)$
+            - metavariable: $METHOD
+              regex: ^(?:(?:spawn|execFile|execa)(?:Sync)?)$
             - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
             - metavariable: $BIN
               pattern: '"..."'
@@ -223,7 +227,10 @@ rules:
                 - pattern: '$CALL($DIR, { ..., args: [..., $INPUT, ...], ... }, ...)'
                   as: $SITE
           where:
-            - comparison: re.match("^(?:playwright(?:-core)?|puppeteer(?:-core)?)$", str($MOD)) and re.match("^(?:launch|launchPersistentContext)$", str($METHOD))
+            - metavariable: $MOD
+              regex: ^(?:playwright(?:-core)?|puppeteer(?:-core)?)$
+            - metavariable: $METHOD
+              regex: ^(?:launch|launchPersistentContext)$
             - focus: $INPUT
         - all:
             - any:
@@ -469,6 +476,10 @@ rules:
                     - not:
                         pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
                   where:
+                    - metavariable: $MOD
+                      regex: ^(?:(?:node:)?child_process|execa)$
+                    - metavariable: $METHOD
+                      regex: ^(?:(?:spawn|execFile|execa)(?:Sync)?)$
                     - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
                     - metavariable: $BIN
                       pattern: '"..."'
@@ -590,6 +601,10 @@ rules:
                     - not:
                         pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
                   where:
+                    - metavariable: $MOD
+                      regex: ^(?:(?:node:)?child_process|execa)$
+                    - metavariable: $METHOD
+                      regex: ^(?:(?:spawn|execFile|execa)(?:Sync)?)$
                     - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
                     - metavariable: $BIN
                       pattern: '"..."'

@@ -63,6 +63,9 @@ rules:
                   async with $CLIENT(...) as $SESSION:
                       ...
               - pattern: $CLIENT(...).$M(...)
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -94,6 +97,9 @@ rules:
                   async with $CLIENT(...) as $SESSION:
                       ...
               - pattern: $CLIENT(...).$M(...)
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -138,6 +144,9 @@ rules:
                       ...
                       $FIELD: $CLIENT
                       ...
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -182,6 +191,9 @@ rules:
                       ...
                       $FIELD: $CLIENT
                       ...
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: ^(?:requests\.Session|httpx\.(?:Async)?Client|aiohttp\.ClientSession|curl_cffi\.requests\.(?:Async)?Session)$
           - metavariable-pattern:
               metavariable: $CLIENT
               pattern-either:
@@ -998,78 +1010,92 @@ rules:
                       async def $F(..., $SESSION, ...):
                           ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       $SESSION = ...
                       ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       with ... as $SESSION:
                           ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async with ... as $SESSION:
                           ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           $SESSION = ...
                           ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           $SESSION = ...
                           ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       def $F(...):
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async def $F(...):
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       def $F(...):
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async def $F(...):
                           ...
                           async with ... as $SESSION:
                               ...
+                  - pattern-not-inside: |
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
+                      ...
+                      def $F(...):
+                          ...
+                          $SESSION = ...
+                          ...
+                  - pattern-not-inside: |
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
+                      ...
+                      async def $F(...):
+                          ...
+                          $SESSION = ...
+                          ...
                   - pattern-not-inside: |
                       for $SESSION in ...:
                           ...
@@ -1078,19 +1104,16 @@ rules:
                       ...
                   - pattern-either:
                       - patterns:
-                          - pattern: $SESSION.$METHOD($INPUT, ...)
-                          - metavariable-regex:
-                              metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - pattern: $SESSION.$METHOD(f"...", ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD($PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1099,76 +1122,25 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD($FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD($FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:request|stream)$
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - pattern: $SESSION.$METHOD($HTTP_VERB, f"...", ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD($HTTP_VERB, $PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1177,76 +1149,25 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD($HTTP_VERB, $FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD($HTTP_VERB, $FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                              regex: ^(?:request|stream)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - pattern: $SESSION.$METHOD(..., url=f"...", ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD(..., url=$PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1255,62 +1176,106 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD(..., url=$FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD(..., url=$FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                      - patterns:
+                          - pattern-either:
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:request|stream)$
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                          - metavariable-regex:
+                              metavariable: $INPUT
+                              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+                          - pattern-either:
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = f"..."
+                                      ...
+                                  - pattern-inside: |
+                                      $INPUT = $REL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $REL
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = $PREFIX + $TAIL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $PREFIX
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
                               - patterns:
                                   - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
+                                      - pattern-inside: |
+                                          $INPUT = $FMT.format(...)
+                                          ...
+                                      - pattern-inside: |
+                                          $INPUT = $FMT % $ARGS
+                                          ...
                                   - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
+                                      metavariable: $FMT
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
+                          - pattern-not-inside: |
+                              def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              async def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT = f"..."
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X + $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X.format(...)
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X % $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              if $C:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                              else:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT += ...
+                              ...
+                          - pattern-not-inside: |
+                              for $INPUT in ...:
+                                  ...
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
@@ -1339,7 +1304,7 @@ rules:
                           ...
                           def $M(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                               self.$FIELD = ...
                               ...
@@ -1349,7 +1314,7 @@ rules:
                           ...
                           async def $M(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                               self.$FIELD = ...
                               ...
@@ -1359,7 +1324,7 @@ rules:
                           ...
                           def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           def $M2(self, ...):
@@ -1372,7 +1337,7 @@ rules:
                           ...
                           def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           async def $M2(self, ...):
@@ -1385,7 +1350,7 @@ rules:
                           ...
                           async def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           def $M2(self, ...):
@@ -1398,7 +1363,7 @@ rules:
                           ...
                           async def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           async def $M2(self, ...):
@@ -1409,7 +1374,7 @@ rules:
                   - pattern-not-inside: |
                       class $CLS:
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                           def $M2(self, ...):
                               ...
@@ -1419,7 +1384,7 @@ rules:
                   - pattern-not-inside: |
                       class $CLS:
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                           async def $M2(self, ...):
                               ...
@@ -1434,7 +1399,7 @@ rules:
                               self.$FIELD = ...
                               ...
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                   - pattern-not-inside: |
                       class $CLS:
@@ -1444,7 +1409,7 @@ rules:
                               self.$FIELD = ...
                               ...
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                   - pattern-not-inside: |
                       class $CLS:
@@ -1467,19 +1432,16 @@ rules:
                       ...
                   - pattern-either:
                       - patterns:
-                          - pattern: self.$FIELD.$METHOD($INPUT, ...)
-                          - metavariable-regex:
-                              metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD(f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD($PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1488,76 +1450,25 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD($FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD($FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:request|stream)$
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD($HTTP_VERB, f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD($HTTP_VERB, $PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1566,76 +1477,25 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD($HTTP_VERB, $FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD($HTTP_VERB, $FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                              regex: ^(?:request|stream)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD(..., url=f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD(..., url=$PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1644,62 +1504,109 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD(..., url=$FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD(..., url=$FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                      - patterns:
+                          - pattern-either:
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:request|stream)$
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                          - metavariable-regex:
+                              metavariable: $INPUT
+                              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+                          - pattern-either:
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = f"..."
+                                      ...
+                                  - pattern-inside: |
+                                      $INPUT = $REL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $REL
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = $PREFIX + $TAIL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $PREFIX
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
                               - patterns:
                                   - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
+                                      - pattern-inside: |
+                                          $INPUT = $FMT.format(...)
+                                          ...
+                                      - pattern-inside: |
+                                          $INPUT = $FMT % $ARGS
+                                          ...
                                   - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
+                                      metavariable: $FMT
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
+                          - pattern-not-inside: |
+                              def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              async def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT = f"..."
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X + $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X.format(...)
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X % $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              if $C:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                              else:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT += ...
+                              ...
+                          - pattern-not-inside: |
+                              for $INPUT in ...:
+                                  ...
+          - metavariable-regex:
+              metavariable: $CTOR
+              regex: ^(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:
@@ -1728,7 +1635,7 @@ rules:
                         constant-propagation: true
                     - metavariable-regex:
                         metavariable: $BASE
-                        regex: ^(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*)\.r?strip\([^)]*\)$
+                        regex: ^(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*)\.r?strip\([^)]*\)$
                 - patterns:
                     - pattern-either:
                         - pattern: os.environ["..."]
@@ -1742,7 +1649,7 @@ rules:
                         - pattern: os.getenv("...").strip(...)
                     - metavariable-regex:
                         metavariable: $BASE
-                        regex: ^(?:os\.)?(?:environ(?:\.get\(\s*["\'][^"\']+["\']\s*\)|\[\s*["\'][^"\']+["\']\s*\])|getenv\(\s*["\'][^"\']+["\']\s*\))(?:\.r?strip\([^)]*\))?$
+                        regex: ^(?:os\.)?(?:environ(?:\.get\(\s*["'][^"']+["']\s*\)|\[\s*["'][^"']+["']\s*\])|getenv\(\s*["'][^"']+["']\s*\))(?:\.r?strip\([^)]*\))?$
                 - patterns:
                     - pattern-either:
                         - pattern: os.environ.get("...", $DEF)
@@ -1766,12 +1673,58 @@ rules:
                         constant-propagation: true
                     - metavariable-regex:
                         metavariable: $BASE
-                        regex: ^\(?(?:os\.)?(?:environ\.get|getenv)\(\s*["\'][^"\']+["\'](?:\s*,\s*(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*)\s*\)|\s*\)\s+or\s+(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*))\)?(?:\.r?strip\([^)]*\))?$
+                        regex: ^\(?(?:os\.)?(?:environ\.get|getenv)\(\s*["'][^"']+["'](?:\s*,\s*(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*)\s*\)|\s*\)\s+or\s+(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*))\)?(?:\.r?strip\([^)]*\))?$
           - focus-metavariable: $INPUT
         exact: true
 
       # 2. Unmutated variable bound to a literal-keyed env expression as base_url.
       - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $BASE_VAR = os.environ["..."]
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.environ["..."].rstrip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.environ["..."].strip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.environ.get(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.environ.get(...).rstrip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.environ.get(...).strip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.getenv(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.getenv(...).rstrip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.getenv(...).strip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.environ.get("...") or $DEF0
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = (os.environ.get("...") or $DEF0).rstrip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = (os.environ.get("...") or $DEF0).strip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = os.getenv("...") or $DEF0
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = (os.getenv("...") or $DEF0).rstrip(...)
+                  ...
+              - pattern-inside: |
+                  $BASE_VAR = (os.getenv("...") or $DEF0).strip(...)
+                  ...
           - pattern-inside: |
               $BASE_VAR = $ENV_VAL
               ...
@@ -1782,7 +1735,17 @@ rules:
               async def $F(..., $BASE_VAR, ...):
                   ...
           - pattern-not-inside: |
+              $BASE_VAR = os.environ.get(...)
+              ...
               $BASE_VAR = ...
+              ...
+          - pattern-not-inside: |
+              $BASE_VAR = os.getenv(...)
+              ...
+              $BASE_VAR = ...
+              ...
+          - pattern-not-inside: |
+              $BASE_VAR = os.environ[...]
               ...
               $BASE_VAR = ...
               ...
@@ -1829,78 +1792,92 @@ rules:
                       async def $F(..., $SESSION, ...):
                           ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       $SESSION = ...
                       ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       with ... as $SESSION:
                           ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async with ... as $SESSION:
                           ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           $SESSION = ...
                           ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           $SESSION = ...
                           ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       def $F(...):
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async def $F(...):
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       def $F(...):
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async def $F(...):
                           ...
                           async with ... as $SESSION:
                               ...
+                  - pattern-not-inside: |
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
+                      ...
+                      def $F(...):
+                          ...
+                          $SESSION = ...
+                          ...
+                  - pattern-not-inside: |
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
+                      ...
+                      async def $F(...):
+                          ...
+                          $SESSION = ...
+                          ...
                   - pattern-not-inside: |
                       for $SESSION in ...:
                           ...
@@ -1909,19 +1886,16 @@ rules:
                       ...
                   - pattern-either:
                       - patterns:
-                          - pattern: $SESSION.$METHOD($INPUT, ...)
-                          - metavariable-regex:
-                              metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - pattern: $SESSION.$METHOD(f"...", ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD($PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -1930,76 +1904,25 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD($FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD($FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:request|stream)$
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - pattern: $SESSION.$METHOD($HTTP_VERB, f"...", ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD($HTTP_VERB, $PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2008,76 +1931,25 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD($HTTP_VERB, $FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD($HTTP_VERB, $FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                              regex: ^(?:request|stream)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - pattern: $SESSION.$METHOD(..., url=f"...", ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD(..., url=$PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2086,62 +1958,106 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD(..., url=$FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD(..., url=$FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                      - patterns:
+                          - pattern-either:
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:request|stream)$
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                          - metavariable-regex:
+                              metavariable: $INPUT
+                              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+                          - pattern-either:
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = f"..."
+                                      ...
+                                  - pattern-inside: |
+                                      $INPUT = $REL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $REL
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = $PREFIX + $TAIL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $PREFIX
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
                               - patterns:
                                   - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
+                                      - pattern-inside: |
+                                          $INPUT = $FMT.format(...)
+                                          ...
+                                      - pattern-inside: |
+                                          $INPUT = $FMT % $ARGS
+                                          ...
                                   - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
+                                      metavariable: $FMT
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
+                          - pattern-not-inside: |
+                              def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              async def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT = f"..."
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X + $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X.format(...)
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X % $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              if $C:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                              else:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT += ...
+                              ...
+                          - pattern-not-inside: |
+                              for $INPUT in ...:
+                                  ...
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
@@ -2212,7 +2128,7 @@ rules:
                           ...
                           def $M(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                               self.$FIELD = ...
                               ...
@@ -2222,7 +2138,7 @@ rules:
                           ...
                           async def $M(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                               self.$FIELD = ...
                               ...
@@ -2232,7 +2148,7 @@ rules:
                           ...
                           def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           def $M2(self, ...):
@@ -2245,7 +2161,7 @@ rules:
                           ...
                           def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           async def $M2(self, ...):
@@ -2258,7 +2174,7 @@ rules:
                           ...
                           async def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           def $M2(self, ...):
@@ -2271,7 +2187,7 @@ rules:
                           ...
                           async def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           async def $M2(self, ...):
@@ -2282,7 +2198,7 @@ rules:
                   - pattern-not-inside: |
                       class $CLS:
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                           def $M2(self, ...):
                               ...
@@ -2292,7 +2208,7 @@ rules:
                   - pattern-not-inside: |
                       class $CLS:
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                           async def $M2(self, ...):
                               ...
@@ -2307,7 +2223,7 @@ rules:
                               self.$FIELD = ...
                               ...
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                   - pattern-not-inside: |
                       class $CLS:
@@ -2317,7 +2233,7 @@ rules:
                               self.$FIELD = ...
                               ...
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                   - pattern-not-inside: |
                       class $CLS:
@@ -2340,19 +2256,16 @@ rules:
                       ...
                   - pattern-either:
                       - patterns:
-                          - pattern: self.$FIELD.$METHOD($INPUT, ...)
-                          - metavariable-regex:
-                              metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD(f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD($PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2361,76 +2274,25 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD($FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD($FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:request|stream)$
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD($HTTP_VERB, f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD($HTTP_VERB, $PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2439,76 +2301,25 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD($HTTP_VERB, $FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD($HTTP_VERB, $FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                              regex: ^(?:request|stream)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD(..., url=f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD(..., url=$PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2517,62 +2328,109 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD(..., url=$FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD(..., url=$FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                      - patterns:
+                          - pattern-either:
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:request|stream)$
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                          - metavariable-regex:
+                              metavariable: $INPUT
+                              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+                          - pattern-either:
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = f"..."
+                                      ...
+                                  - pattern-inside: |
+                                      $INPUT = $REL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $REL
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = $PREFIX + $TAIL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $PREFIX
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
                               - patterns:
                                   - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
+                                      - pattern-inside: |
+                                          $INPUT = $FMT.format(...)
+                                          ...
+                                      - pattern-inside: |
+                                          $INPUT = $FMT % $ARGS
+                                          ...
                                   - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
+                                      metavariable: $FMT
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
+                          - pattern-not-inside: |
+                              def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              async def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT = f"..."
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X + $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X.format(...)
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X % $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              if $C:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                              else:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT += ...
+                              ...
+                          - pattern-not-inside: |
+                              for $INPUT in ...:
+                                  ...
+          - metavariable-regex:
+              metavariable: $CTOR
+              regex: ^(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:
@@ -2595,7 +2453,7 @@ rules:
                         - pattern: os.getenv("...").strip(...)
                     - metavariable-regex:
                         metavariable: $ENV_VAL
-                        regex: ^(?:os\.)?(?:environ(?:\.get\(\s*["\'][^"\']+["\']\s*\)|\[\s*["\'][^"\']+["\']\s*\])|getenv\(\s*["\'][^"\']+["\']\s*\))(?:\.r?strip\([^)]*\))?$
+                        regex: ^(?:os\.)?(?:environ(?:\.get\(\s*["'][^"']+["']\s*\)|\[\s*["'][^"']+["']\s*\])|getenv\(\s*["'][^"']+["']\s*\))(?:\.r?strip\([^)]*\))?$
                 - patterns:
                     - pattern-either:
                         - pattern: os.environ.get("...", $DEF)
@@ -2619,7 +2477,7 @@ rules:
                         constant-propagation: true
                     - metavariable-regex:
                         metavariable: $ENV_VAL
-                        regex: ^\(?(?:os\.)?(?:environ\.get|getenv)\(\s*["\'][^"\']+["\'](?:\s*,\s*(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*)\s*\)|\s*\)\s+or\s+(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*))\)?(?:\.r?strip\([^)]*\))?$
+                        regex: ^\(?(?:os\.)?(?:environ\.get|getenv)\(\s*["'][^"']+["'](?:\s*,\s*(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*)\s*\)|\s*\)\s+or\s+(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*))\)?(?:\.r?strip\([^)]*\))?$
           - focus-metavariable: $INPUT
         exact: true
 
@@ -2631,6 +2489,20 @@ rules:
                       return $RET
                   ...
               - pattern-inside: |
+                  def $CALLER(...):
+                      ...
+                      with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
+                  ...
+                  def $HELPER():
+                      return $RET
+              - pattern-inside: |
+                  async def $CALLER(...):
+                      ...
+                      async with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
                   ...
                   def $HELPER():
                       return $RET
@@ -2640,6 +2512,21 @@ rules:
                       return $RET
                   ...
               - pattern-inside: |
+                  def $CALLER(...):
+                      ...
+                      with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
+                  ...
+                  def $HELPER():
+                      "$DOC"
+                      return $RET
+              - pattern-inside: |
+                  async def $CALLER(...):
+                      ...
+                      async with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
                   ...
                   def $HELPER():
                       "$DOC"
@@ -2650,6 +2537,21 @@ rules:
                       return $TMP.rstrip(...)
                   ...
               - pattern-inside: |
+                  def $CALLER(...):
+                      ...
+                      with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
+                  ...
+                  def $HELPER():
+                      $TMP = $RET
+                      return $TMP.rstrip(...)
+              - pattern-inside: |
+                  async def $CALLER(...):
+                      ...
+                      async with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
                   ...
                   def $HELPER():
                       $TMP = $RET
@@ -2660,6 +2562,21 @@ rules:
                       return $TMP.strip(...)
                   ...
               - pattern-inside: |
+                  def $CALLER(...):
+                      ...
+                      with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
+                  ...
+                  def $HELPER():
+                      $TMP = $RET
+                      return $TMP.strip(...)
+              - pattern-inside: |
+                  async def $CALLER(...):
+                      ...
+                      async with $CTOR(..., base_url=$HELPER(), ...) as $CS:
+                          ...
+                      ...
                   ...
                   def $HELPER():
                       $TMP = $RET
@@ -2686,7 +2603,7 @@ rules:
               $HELPER = ...
               ...
           - pattern-not-inside: |
-              def $HELPER(...):
+              def $HELPER():
                   ...
               ...
               def $HELPER(...):
@@ -2729,78 +2646,92 @@ rules:
                       async def $F(..., $SESSION, ...):
                           ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       $SESSION = ...
                       ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       with ... as $SESSION:
                           ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async with ... as $SESSION:
                           ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           $SESSION = ...
                           ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           $SESSION = ...
                           ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      with ... as $SESSION:
+                      with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      async with ... as $SESSION:
+                      async with $CTOR(..., base_url=$B1, ...) as $SESSION:
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       def $F(...):
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async def $F(...):
                           ...
                           with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       def $F(...):
                           ...
                           async with ... as $SESSION:
                               ...
                   - pattern-not-inside: |
-                      $SESSION = ...
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
                       ...
                       async def $F(...):
                           ...
                           async with ... as $SESSION:
                               ...
+                  - pattern-not-inside: |
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
+                      ...
+                      def $F(...):
+                          ...
+                          $SESSION = ...
+                          ...
+                  - pattern-not-inside: |
+                      $SESSION = $CTOR(..., base_url=$B1, ...)
+                      ...
+                      async def $F(...):
+                          ...
+                          $SESSION = ...
+                          ...
                   - pattern-not-inside: |
                       for $SESSION in ...:
                           ...
@@ -2809,19 +2740,16 @@ rules:
                       ...
                   - pattern-either:
                       - patterns:
-                          - pattern: $SESSION.$METHOD($INPUT, ...)
-                          - metavariable-regex:
-                              metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - pattern: $SESSION.$METHOD(f"...", ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD($PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2830,76 +2758,25 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD($FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD($FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:request|stream)$
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - pattern: $SESSION.$METHOD($HTTP_VERB, f"...", ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD($HTTP_VERB, $PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2908,76 +2785,25 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD($HTTP_VERB, $FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD($HTTP_VERB, $FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                              regex: ^(?:request|stream)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - pattern: $SESSION.$METHOD(..., url=f"...", ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: $SESSION.$METHOD(..., url=$PREFIX + $TAIL, ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -2986,62 +2812,106 @@ rules:
                                   - pattern-either:
                                       - pattern: $SESSION.$METHOD(..., url=$FMT.format(...), ...)
                                       - pattern: $SESSION.$METHOD(..., url=$FMT % $ARGS, ...)
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                      - patterns:
+                          - pattern-either:
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD($INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD($HTTP_VERB, $INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:request|stream)$
+                              - patterns:
+                                  - pattern: $SESSION.$METHOD(..., url=$INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                          - metavariable-regex:
+                              metavariable: $INPUT
+                              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+                          - pattern-either:
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = f"..."
+                                      ...
+                                  - pattern-inside: |
+                                      $INPUT = $REL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $REL
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = $PREFIX + $TAIL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $PREFIX
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
                               - patterns:
                                   - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
+                                      - pattern-inside: |
+                                          $INPUT = $FMT.format(...)
+                                          ...
+                                      - pattern-inside: |
+                                          $INPUT = $FMT % $ARGS
+                                          ...
                                   - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
+                                      metavariable: $FMT
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
+                          - pattern-not-inside: |
+                              def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              async def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT = f"..."
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X + $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X.format(...)
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X % $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              if $C:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                              else:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT += ...
+                              ...
+                          - pattern-not-inside: |
+                              for $INPUT in ...:
+                                  ...
               - patterns:
                   - pattern-either:
                       - pattern-inside: |
@@ -3112,7 +2982,7 @@ rules:
                           ...
                           def $M(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                               self.$FIELD = ...
                               ...
@@ -3122,7 +2992,7 @@ rules:
                           ...
                           async def $M(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                               self.$FIELD = ...
                               ...
@@ -3132,7 +3002,7 @@ rules:
                           ...
                           def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           def $M2(self, ...):
@@ -3145,7 +3015,7 @@ rules:
                           ...
                           def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           async def $M2(self, ...):
@@ -3158,7 +3028,7 @@ rules:
                           ...
                           async def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           def $M2(self, ...):
@@ -3171,7 +3041,7 @@ rules:
                           ...
                           async def $M1(self, ...):
                               ...
-                              self.$FIELD = ...
+                              self.$FIELD = $CTOR(..., base_url=$B1, ...)
                               ...
                           ...
                           async def $M2(self, ...):
@@ -3182,7 +3052,7 @@ rules:
                   - pattern-not-inside: |
                       class $CLS:
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                           def $M2(self, ...):
                               ...
@@ -3192,7 +3062,7 @@ rules:
                   - pattern-not-inside: |
                       class $CLS:
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                           async def $M2(self, ...):
                               ...
@@ -3207,7 +3077,7 @@ rules:
                               self.$FIELD = ...
                               ...
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                   - pattern-not-inside: |
                       class $CLS:
@@ -3217,7 +3087,7 @@ rules:
                               self.$FIELD = ...
                               ...
                           ...
-                          $FIELD = ...
+                          $FIELD = $CTOR(..., base_url=$B1, ...)
                           ...
                   - pattern-not-inside: |
                       class $CLS:
@@ -3240,19 +3110,16 @@ rules:
                       ...
                   - pattern-either:
                       - patterns:
-                          - pattern: self.$FIELD.$METHOD($INPUT, ...)
-                          - metavariable-regex:
-                              metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD(f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD($PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -3261,76 +3128,25 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD($FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD($FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:request|stream)$
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD($HTTP_VERB, f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD($HTTP_VERB, $PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -3339,76 +3155,25 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD($HTTP_VERB, $FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD($HTTP_VERB, $FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
-                              - patterns:
-                                  - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                  - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
-                      - patterns:
-                          - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                           - metavariable-regex:
                               metavariable: $METHOD
-                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                              regex: ^(?:request|stream)$
+                      - patterns:
                           - pattern-either:
                               - patterns:
-                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - pattern: self.$FIELD.$METHOD(..., url=f"...", ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $INPUT
-                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                               - patterns:
                                   - pattern: self.$FIELD.$METHOD(..., url=$PREFIX + $TAIL, ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $PREFIX
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
@@ -3417,62 +3182,109 @@ rules:
                                   - pattern-either:
                                       - pattern: self.$FIELD.$METHOD(..., url=$FMT.format(...), ...)
                                       - pattern: self.$FIELD.$METHOD(..., url=$FMT % $ARGS, ...)
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
                                   - metavariable-regex:
                                       metavariable: $FMT
                                       regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
                                       constant-propagation: true
+                          - metavariable-regex:
+                              metavariable: $METHOD
+                              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                      - patterns:
+                          - pattern-either:
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD($INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD($HTTP_VERB, $INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:request|stream)$
+                              - patterns:
+                                  - pattern: self.$FIELD.$METHOD(..., url=$INPUT, ...)
+                                  - metavariable-regex:
+                                      metavariable: $METHOD
+                                      regex: ^(?:get|post|put|patch|delete|head|options|ws_connect|request|stream)$
+                          - metavariable-regex:
+                              metavariable: $INPUT
+                              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+                          - pattern-either:
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = f"..."
+                                      ...
+                                  - pattern-inside: |
+                                      $INPUT = $REL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $REL
+                                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                              - patterns:
+                                  - pattern-inside: |
+                                      $INPUT = $PREFIX + $TAIL
+                                      ...
+                                  - metavariable-regex:
+                                      metavariable: $PREFIX
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
                               - patterns:
                                   - pattern-either:
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = f"..."
-                                              ...
-                                          - pattern-inside: |
-                                              $INPUT = $REL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $REL
-                                              regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|\'\'\'|"|\')/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                      - patterns:
-                                          - pattern-inside: |
-                                              $INPUT = $PREFIX + $TAIL
-                                              ...
-                                          - metavariable-regex:
-                                              metavariable: $PREFIX
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
-                                      - patterns:
-                                          - pattern-either:
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT.format(...)
-                                                  ...
-                                              - pattern-inside: |
-                                                  $INPUT = $FMT % $ARGS
-                                                  ...
-                                          - metavariable-regex:
-                                              metavariable: $FMT
-                                              regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
-                                              constant-propagation: true
+                                      - pattern-inside: |
+                                          $INPUT = $FMT.format(...)
+                                          ...
+                                      - pattern-inside: |
+                                          $INPUT = $FMT % $ARGS
+                                          ...
                                   - metavariable-regex:
-                                      metavariable: $INPUT
-                                      regex: ^[A-Za-z_][A-Za-z0-9_]*$
-                                  - pattern-not-inside: |
-                                      def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      async def $F(..., $INPUT, ...):
-                                          ...
-                                  - pattern-not-inside: |
-                                      $INPUT = ...
-                                      ...
-                                      $INPUT = ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      $INPUT += ...
-                                      ...
-                                  - pattern-not-inside: |
-                                      for $INPUT in ...:
-                                          ...
+                                      metavariable: $FMT
+                                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                                      constant-propagation: true
+                          - pattern-not-inside: |
+                              def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              async def $F(..., $INPUT, ...):
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT = f"..."
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X + $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X.format(...)
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              $INPUT = $X % $Y
+                              ...
+                              $INPUT = ...
+                              ...
+                          - pattern-not-inside: |
+                              if $C:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                              else:
+                                  ...
+                                  $INPUT = ...
+                                  ...
+                          - pattern-not-inside: |
+                              $INPUT += ...
+                              ...
+                          - pattern-not-inside: |
+                              for $INPUT in ...:
+                                  ...
+          - metavariable-regex:
+              metavariable: $CTOR
+              regex: ^(?:httpx\.(?:Async)?Client|aiohttp\.ClientSession)$
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:
@@ -3501,7 +3313,7 @@ rules:
                         constant-propagation: true
                     - metavariable-regex:
                         metavariable: $RET
-                        regex: ^(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*)\.r?strip\([^)]*\)$
+                        regex: ^(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*)\.r?strip\([^)]*\)$
                 - patterns:
                     - pattern-either:
                         - pattern: os.environ["..."]
@@ -3515,7 +3327,7 @@ rules:
                         - pattern: os.getenv("...").strip(...)
                     - metavariable-regex:
                         metavariable: $RET
-                        regex: ^(?:os\.)?(?:environ(?:\.get\(\s*["\'][^"\']+["\']\s*\)|\[\s*["\'][^"\']+["\']\s*\])|getenv\(\s*["\'][^"\']+["\']\s*\))(?:\.r?strip\([^)]*\))?$
+                        regex: ^(?:os\.)?(?:environ(?:\.get\(\s*["'][^"']+["']\s*\)|\[\s*["'][^"']+["']\s*\])|getenv\(\s*["'][^"']+["']\s*\))(?:\.r?strip\([^)]*\))?$
                 - patterns:
                     - pattern-either:
                         - pattern: os.environ.get("...", $DEF)
@@ -3539,6 +3351,6 @@ rules:
                         constant-propagation: true
                     - metavariable-regex:
                         metavariable: $RET
-                        regex: ^\(?(?:os\.)?(?:environ\.get|getenv)\(\s*["\'][^"\']+["\'](?:\s*,\s*(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*)\s*\)|\s*\)\s+or\s+(?:["\'][^"\']+["\']|[A-Za-z_][A-Za-z0-9_]*))\)?(?:\.r?strip\([^)]*\))?$
+                        regex: ^\(?(?:os\.)?(?:environ\.get|getenv)\(\s*["'][^"']+["'](?:\s*,\s*(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*)\s*\)|\s*\)\s+or\s+(?:["'][^"']+["']|[A-Za-z_][A-Za-z0-9_]*))\)?(?:\.r?strip\([^)]*\))?$
           - focus-metavariable: $INPUT
         exact: true
