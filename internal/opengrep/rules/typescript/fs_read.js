@@ -275,3 +275,24 @@ async function jsRev12AdvFakePromisesPropRead(name, fake) {
     // ruleid: fs-read
     return fs.readFileSync(real, "utf8");
 }
+
+// REV-51 JS parity: CJS require("file-type") and dot-allowing .replace() with same-segment literal prefix/suffix.
+const { fileTypeFromBuffer: jsDetectBuf } = require("file-type");
+
+async function jsRev51FileTypeRead(buf) {
+    const path = require("node:path");
+    const detected = await jsDetectBuf(buf);
+    // ok: fs-read
+    fs.readFileSync(path.join(jsRoot, `audio_${detected?.ext || "bin"}`));
+    // ruleid: fs-read
+    fs.readFileSync(path.join(jsRoot, `${detected?.mime}`));
+}
+
+function jsRev51DotReplaceRead(name) {
+    const path = require("node:path");
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-read
+    fs.readFileSync(path.join(jsRoot, `media_${clean}`));
+    // ruleid: fs-read
+    fs.readFileSync(path.join(jsRoot, clean));
+}

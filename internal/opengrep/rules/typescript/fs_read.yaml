@@ -461,6 +461,651 @@ rules:
             - metavariable: $TRIM
               regex: ^/\^(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\|(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\$/g$
           exact: true
+        # file-type magic-byte extensions (.ext) from direct named imports cannot inject separators or dotdot.
+        - all:
+            - any:
+                - inside: |
+                    import { $FTFN } from "file-type";
+                    ...
+                - inside: |
+                    const { $FTFN } = require("file-type");
+                    ...
+                - inside: |
+                    let { $FTFN } = require("file-type");
+                    ...
+                - inside: |
+                    var { $FTFN } = require("file-type");
+                    ...
+                - inside: |
+                    const { $FTFN } = await import("file-type");
+                    ...
+                - inside: |
+                    let { $FTFN } = await import("file-type");
+                    ...
+                - inside: |
+                    var { $FTFN } = await import("file-type");
+                    ...
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., $FTFN, ...) { ... }
+                    - pattern: function (..., $FTFN, ...) { ... }
+                    - pattern: (..., $FTFN, ...) => { ... }
+                    - pattern: (..., $FTFN, ...) => $EXPR
+                    - pattern: class $C { ... $F(..., $FTFN, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., $FTFN, ... }, ...) { ... }
+                    - pattern: function (..., { ..., $FTFN, ... }, ...) { ... }
+                    - pattern: (..., { ..., $FTFN, ... }, ...) => { ... }
+                    - pattern: 'function $F(..., { ..., $K: $FTFN, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: $FTFN, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: $FTFN, ... }, ...) => { ... }'
+                    - pattern: 'function $F(..., { ..., $FTFN, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $FTFN, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $FTFN, ... }: $T, ...) => { ... }'
+                    - pattern: 'function $F(..., { ..., $K: $FTFN, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: $FTFN, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: $FTFN, ... }: $T, ...) => { ... }'
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            const $FTFN = $VALUE;
+                            ...
+                        - pattern: |
+                            let $FTFN = $VALUE;
+                            ...
+                        - pattern: |
+                            var $FTFN = $VALUE;
+                            ...
+                        - pattern: |
+                            const { ..., $FTFN, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            let { ..., $FTFN, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            var { ..., $FTFN, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            const { ..., $K: $FTFN, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            let { ..., $K: $FTFN, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            var { ..., $K: $FTFN, ... } = $VALUE;
+                            ...
+                  where:
+                    - comparison: >-
+                        not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$", str($VALUE))
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        let $FTFN;
+                        ...
+                    - pattern: |
+                        var $FTFN;
+                        ...
+            - any:
+                - pattern: (await $FTFN(...))?.ext
+                - pattern: (await $FTFN(...)).ext
+                - all:
+                    - any:
+                        - all:
+                            - inside: |
+                                const $DET = await $FTFN(...);
+                                ...
+                            - not:
+                                inside: |
+                                    const $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    let $DET = await $FTFN(...);
+                                    ...
+                                - inside: |
+                                    var $DET = await $FTFN(...);
+                                    ...
+                            - not:
+                                inside: |
+                                    let $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    let $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - inside: |
+                                $DET = await $FTFN(...);
+                                ...
+                            - not:
+                                inside: |
+                                    $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    $DET = await $FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                    - any:
+                        - pattern: $DET?.ext
+                        - pattern: $DET.ext
+          where:
+            - metavariable: $FTFN
+              regex: ^fileTypeFrom(?:Buffer|File)$
+          exact: true
+        # file-type magic-byte extensions (.ext) from aliased named imports.
+        - all:
+            - any:
+                - inside: |
+                    import { $FTFN as $FTCALL } from "file-type";
+                    ...
+                - inside: |
+                    const { $FTFN: $FTCALL } = require("file-type");
+                    ...
+                - inside: |
+                    let { $FTFN: $FTCALL } = require("file-type");
+                    ...
+                - inside: |
+                    var { $FTFN: $FTCALL } = require("file-type");
+                    ...
+                - inside: |
+                    const { $FTFN: $FTCALL } = await import("file-type");
+                    ...
+                - inside: |
+                    let { $FTFN: $FTCALL } = await import("file-type");
+                    ...
+                - inside: |
+                    var { $FTFN: $FTCALL } = await import("file-type");
+                    ...
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., $FTCALL, ...) { ... }
+                    - pattern: function (..., $FTCALL, ...) { ... }
+                    - pattern: (..., $FTCALL, ...) => { ... }
+                    - pattern: (..., $FTCALL, ...) => $EXPR
+                    - pattern: class $C { ... $F(..., $FTCALL, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., $FTCALL, ... }, ...) { ... }
+                    - pattern: function (..., { ..., $FTCALL, ... }, ...) { ... }
+                    - pattern: (..., { ..., $FTCALL, ... }, ...) => { ... }
+                    - pattern: 'function $F(..., { ..., $K: $FTCALL, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: $FTCALL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: $FTCALL, ... }, ...) => { ... }'
+                    - pattern: 'function $F(..., { ..., $FTCALL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $FTCALL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $FTCALL, ... }: $T, ...) => { ... }'
+                    - pattern: 'function $F(..., { ..., $K: $FTCALL, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: $FTCALL, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: $FTCALL, ... }: $T, ...) => { ... }'
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            const $FTCALL = $VALUE;
+                            ...
+                        - pattern: |
+                            let $FTCALL = $VALUE;
+                            ...
+                        - pattern: |
+                            var $FTCALL = $VALUE;
+                            ...
+                        - pattern: |
+                            const { ..., $FTCALL, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            let { ..., $FTCALL, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            var { ..., $FTCALL, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            const { ..., $K: $FTCALL, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            let { ..., $K: $FTCALL, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            var { ..., $K: $FTCALL, ... } = $VALUE;
+                            ...
+                  where:
+                    - comparison: >-
+                        not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$", str($VALUE))
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        let $FTCALL;
+                        ...
+                    - pattern: |
+                        var $FTCALL;
+                        ...
+            - any:
+                - pattern: (await $FTCALL(...))?.ext
+                - pattern: (await $FTCALL(...)).ext
+                - all:
+                    - any:
+                        - all:
+                            - inside: |
+                                const $DET = await $FTCALL(...);
+                                ...
+                            - not:
+                                inside: |
+                                    const $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    let $DET = await $FTCALL(...);
+                                    ...
+                                - inside: |
+                                    var $DET = await $FTCALL(...);
+                                    ...
+                            - not:
+                                inside: |
+                                    let $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    let $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - inside: |
+                                $DET = await $FTCALL(...);
+                                ...
+                            - not:
+                                inside: |
+                                    $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    $DET = await $FTCALL(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                    - any:
+                        - pattern: $DET?.ext
+                        - pattern: $DET.ext
+          where:
+            - metavariable: $FTFN
+              regex: ^fileTypeFrom(?:Buffer|File)$
+          exact: true
+        # file-type magic-byte extensions (.ext) from namespace/default/CJS module bindings.
+        - all:
+            - any:
+                - inside: |
+                    import * as $FTNS from "file-type";
+                    ...
+                - inside: |
+                    import $FTNS from "file-type";
+                    ...
+                - inside: |
+                    const $FTNS = require("file-type");
+                    ...
+                - inside: |
+                    let $FTNS = require("file-type");
+                    ...
+                - inside: |
+                    var $FTNS = require("file-type");
+                    ...
+                - inside: |
+                    const $FTNS = await import("file-type");
+                    ...
+                - inside: |
+                    let $FTNS = await import("file-type");
+                    ...
+                - inside: |
+                    var $FTNS = await import("file-type");
+                    ...
+            - not:
+                inside:
+                  any:
+                    - pattern: function $F(..., $FTNS, ...) { ... }
+                    - pattern: function (..., $FTNS, ...) { ... }
+                    - pattern: (..., $FTNS, ...) => { ... }
+                    - pattern: (..., $FTNS, ...) => $EXPR
+                    - pattern: class $C { ... $F(..., $FTNS, ...) { ... } ... }
+                    - pattern: function $F(..., { ..., $FTNS, ... }, ...) { ... }
+                    - pattern: function (..., { ..., $FTNS, ... }, ...) { ... }
+                    - pattern: (..., { ..., $FTNS, ... }, ...) => { ... }
+                    - pattern: 'function $F(..., { ..., $K: $FTNS, ... }, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: $FTNS, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $K: $FTNS, ... }, ...) => { ... }'
+                    - pattern: 'function $F(..., { ..., $FTNS, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $FTNS, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $FTNS, ... }: $T, ...) => { ... }'
+                    - pattern: 'function $F(..., { ..., $K: $FTNS, ... }: $T, ...) { ... }'
+                    - pattern: 'function (..., { ..., $K: $FTNS, ... }: $T, ...) { ... }'
+                    - pattern: '(..., { ..., $K: $FTNS, ... }: $T, ...) => { ... }'
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: |
+                            const $FTNS = $VALUE;
+                            ...
+                        - pattern: |
+                            let $FTNS = $VALUE;
+                            ...
+                        - pattern: |
+                            var $FTNS = $VALUE;
+                            ...
+                        - pattern: |
+                            const { ..., $FTNS, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            let { ..., $FTNS, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            var { ..., $FTNS, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            const { ..., $K: $FTNS, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            let { ..., $K: $FTNS, ... } = $VALUE;
+                            ...
+                        - pattern: |
+                            var { ..., $K: $FTNS, ... } = $VALUE;
+                            ...
+                  where:
+                    - comparison: >-
+                        not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$", str($VALUE))
+            - not:
+                inside:
+                  any:
+                    - pattern: |
+                        let $FTNS;
+                        ...
+                    - pattern: |
+                        var $FTNS;
+                        ...
+            - any:
+                - pattern: (await $FTNS.$FTFN(...))?.ext
+                - pattern: (await $FTNS.$FTFN(...)).ext
+                - all:
+                    - any:
+                        - all:
+                            - inside: |
+                                const $DET = await $FTNS.$FTFN(...);
+                                ...
+                            - not:
+                                inside: |
+                                    const $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    let $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                - inside: |
+                                    var $DET = await $FTNS.$FTFN(...);
+                                    ...
+                            - not:
+                                inside: |
+                                    let $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    let $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - inside: |
+                                $DET = await $FTNS.$FTFN(...);
+                                ...
+                            - not:
+                                inside: |
+                                    $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    $DET = await $FTNS.$FTFN(...);
+                                    ...
+                                    <... $DET.ext = $REASSIGN ...>
+                                    ...
+                    - any:
+                        - pattern: $DET?.ext
+                        - pattern: $DET.ext
+          where:
+            - metavariable: $FTFN
+              regex: ^fileTypeFrom(?:Buffer|File)$
+          exact: true
+        # A dot-allowing separator-free .replace() is safe inside a template literal when anchored to a non-dot literal character in the same path segment.
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            const $CLEAN = $VAL.replace($PAT, $REPL);
+                            ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    let $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                - inside: |
+                                    var $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                            - not:
+                                inside: |
+                                    let $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                    <... $CLEAN = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                    <... $CLEAN = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - inside: |
+                                $CLEAN = $VAL.replace($PAT, $REPL);
+                                ...
+                            - not:
+                                inside: |
+                                    $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                    <... $CLEAN = $REASSIGN ...>
+                                    ...
+                    - any:
+                        - all:
+                            - pattern: '`...${$CLEAN}...`'
+                              as: $TPL
+                          where:
+                            - metavariable: $TPL
+                              regex: ^(?s)(?!.*[^A-Za-z0-9_.-]\.*+\$\{[^`{}]++\}(?!\.*+[A-Za-z0-9_-]))`(?:[^`$\\]++|\$(?!\{))*+(?:\$\{[^`{}]++\}(?:[^`$\\]++|\$(?!\{))*+)++`$
+                        - all:
+                            - pattern: '`...${$CLEAN}`'
+                              as: $TPL
+                          where:
+                            - metavariable: $TPL
+                              regex: ^(?s)(?=.*[A-Za-z0-9_-]\.*+\$\{[^`{}]++\}`$)`(?:[^`$\\]++|\$(?!\{))*+(?:\$\{[^`{}]++\}(?:[^`$\\]++|\$(?!\{))*+)++`$
+                - any:
+                    - all:
+                        - pattern: '`...${$VAL.replace($PAT, $REPL)}...`'
+                          as: $TPL
+                        - pattern: '`...${$CLEAN}...`'
+                          as: $TPL
+                      where:
+                        - metavariable: $CLEAN
+                          pattern: $VAL.replace($PAT, $REPL)
+                        - metavariable: $TPL
+                          regex: ^(?s)(?!.*[^A-Za-z0-9_.-]\.*+\$\{[^`{}]++\}(?!\.*+[A-Za-z0-9_-]))`(?:[^`$\\]++|\$(?!\{))*+(?:\$\{[^`{}]++\}(?:[^`$\\]++|\$(?!\{))*+)++`$
+                    - all:
+                        - pattern: '`...${$VAL.replace($PAT, $REPL)}`'
+                          as: $TPL
+                        - pattern: '`...${$CLEAN}`'
+                          as: $TPL
+                      where:
+                        - metavariable: $CLEAN
+                          pattern: $VAL.replace($PAT, $REPL)
+                        - metavariable: $TPL
+                          regex: ^(?s)(?=.*[A-Za-z0-9_-]\.*+\$\{[^`{}]++\}`$)`(?:[^`$\\]++|\$(?!\{))*+(?:\$\{[^`{}]++\}(?:[^`$\\]++|\$(?!\{))*+)++`$
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_.]|\\[w.-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+            - focus: $CLEAN
+          exact: true
+        # A dot-allowing separator-free .replace() concatenated via + with a non-dot, non-separator literal in the same path segment.
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            const $CLEAN = $VAL.replace($PAT, $REPL);
+                            ...
+                        - all:
+                            - any:
+                                - inside: |
+                                    let $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                - inside: |
+                                    var $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                            - not:
+                                inside: |
+                                    let $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                    <... $CLEAN = $REASSIGN ...>
+                                    ...
+                            - not:
+                                inside: |
+                                    var $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                    <... $CLEAN = $REASSIGN ...>
+                                    ...
+                        - all:
+                            - inside: |
+                                $CLEAN = $VAL.replace($PAT, $REPL);
+                                ...
+                            - not:
+                                inside: |
+                                    $CLEAN = $VAL.replace($PAT, $REPL);
+                                    ...
+                                    <... $CLEAN = $REASSIGN ...>
+                                    ...
+                    - any:
+                        - all:
+                            - any:
+                                - pattern: $PREFIX + $CLEAN
+                                - pattern: ($LHS + $PREFIX) + $CLEAN
+                          where:
+                            - metavariable: $PREFIX
+                              pattern: '"..."'
+                            - metavariable: $PREFIX
+                              regex: '^[^\\\r\n]*[A-Za-z0-9_-]\.*$'
+                        - all:
+                            - pattern: $CLEAN + $SUFFIX
+                          where:
+                            - metavariable: $SUFFIX
+                              pattern: '"..."'
+                            - metavariable: $SUFFIX
+                              regex: '^\.*[A-Za-z0-9_-]'
+                - all:
+                    - any:
+                        - all:
+                            - any:
+                                - pattern: $PREFIX + $VAL.replace($PAT, $REPL)
+                                - pattern: ($LHS + $PREFIX) + $VAL.replace($PAT, $REPL)
+                              as: $CONCAT
+                            - any:
+                                - pattern: $PREFIX + $CLEAN
+                                - pattern: ($LHS + $PREFIX) + $CLEAN
+                              as: $CONCAT
+                          where:
+                            - metavariable: $PREFIX
+                              pattern: '"..."'
+                            - metavariable: $PREFIX
+                              regex: '^[^\\\r\n]*[A-Za-z0-9_-]\.*$'
+                        - all:
+                            - pattern: $VAL.replace($PAT, $REPL) + $SUFFIX
+                              as: $CONCAT
+                            - pattern: $CLEAN + $SUFFIX
+                              as: $CONCAT
+                          where:
+                            - metavariable: $SUFFIX
+                              pattern: '"..."'
+                            - metavariable: $SUFFIX
+                              regex: '^\.*[A-Za-z0-9_-]'
+          where:
+            - metavariable: $PAT
+              regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_.]|\\[w.-])+-?\]\+?/g$
+            - metavariable: $REPL
+              pattern: '"..."'
+            - metavariable: $REPL
+              regex: ^[^/\\.$\r\n]*$
+            - focus: $CLEAN
+          exact: true
         # Limit the exception to the path argument at the guarded read.
         - all:
             - any:

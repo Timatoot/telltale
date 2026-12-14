@@ -175,3 +175,43 @@ async function jsRev12AdvFakePromisesPropDelete(name, fake) {
     // ruleid: fs-delete-taint
     fs.unlinkSync(real);
 }
+
+// REV-51 JS parity: CJS require("file-type") and dot-allowing .replace() with same-segment literal prefix/suffix.
+const { fileTypeFromBuffer: jsDetectBuf } = require("file-type");
+const jsFt = require("file-type");
+
+async function jsRev51FileTypeDelete(buf, name) {
+    const path = require("node:path");
+    const ext1 = (await jsDetectBuf(buf))?.ext || "bin";
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `audio_${Date.now()}.${ext1}`));
+
+    const detected = await jsFt.fileTypeFromFile(name);
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `audio_${detected?.ext || "bin"}`));
+
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `${detected?.mime}`));
+}
+
+async function jsRev51FileTypeShadowDelete(jsFt, buf) {
+    const path = require("node:path");
+    const ext = (await jsFt.fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `audio_${ext}`));
+}
+
+function jsRev51DotReplaceDelete(name, other) {
+    const path = require("node:path");
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `media_${clean}`));
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, clean + ".tmp"));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, clean));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `sub/${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(jsRoot, `${other}_${clean}`));
+}

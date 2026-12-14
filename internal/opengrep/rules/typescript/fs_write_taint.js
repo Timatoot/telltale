@@ -175,3 +175,43 @@ async function jsRev12AdvFakePromisesPropWrite(name, fake) {
     // ruleid: fs-write-taint
     fs.writeFileSync(real, "data");
 }
+
+// REV-51 JS parity: CJS require("file-type") and dot-allowing .replace() with same-segment literal prefix/suffix.
+const { fileTypeFromBuffer: jsDetectBuf } = require("file-type");
+const jsFt = require("file-type");
+
+async function jsRev51FileTypeWrite(buf, name) {
+    const path = require("node:path");
+    const ext1 = (await jsDetectBuf(buf))?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `audio_${Date.now()}.${ext1}`), buf);
+
+    const detected = await jsFt.fileTypeFromFile(name);
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `audio_${detected?.ext || "bin"}`), buf);
+
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `${detected?.mime}`), buf);
+}
+
+async function jsRev51FileTypeShadowWrite(jsDetectBuf, buf) {
+    const path = require("node:path");
+    const ext = (await jsDetectBuf(buf))?.ext || "bin";
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `audio_${ext}`), buf);
+}
+
+function jsRev51DotReplaceWrite(name, other) {
+    const path = require("node:path");
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `media_${clean}`), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, "media_" + clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `sub/${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(jsRoot, `${other}_${clean}`), "");
+}

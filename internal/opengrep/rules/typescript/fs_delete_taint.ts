@@ -332,3 +332,111 @@ function rev12AdvNamedCallbackUnrelatedArrowDelete(name: string, cb: any) {
         fs.unlink(real, cb);
     });
 }
+
+// REV-51: file-type .ext sanitizers and dot-allowing .replace() with same-segment literal prefix/suffix.
+import { fileTypeFromBuffer, fileTypeFromFile, fileTypeFromBuffer as detectBuf } from "file-type";
+import * as ftNs from "file-type";
+import ftDefault from "file-type";
+
+async function rev51FileTypeDeleteSafe(buf: Buffer, name: string) {
+    const ext1 = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `whatsapp_audio_${Date.now()}.${ext1}`));
+
+    const detected = await fileTypeFromBuffer(buf);
+    const ext2 = detected?.ext || "bin";
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `whatsapp_audio_${Date.now()}.${ext2}`));
+
+    let detectedSplit;
+    detectedSplit = await fileTypeFromFile(name);
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${detectedSplit?.ext ?? "bin"}`));
+
+    const extAlias = (await detectBuf(buf))?.ext || "bin";
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${extAlias}`));
+
+    const extNs = (await ftNs.fileTypeFromBuffer(buf))?.ext || "bin";
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${extNs}`));
+
+    const extDefault = (await ftDefault.fileTypeFromFile(name))?.ext || "bin";
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${extDefault}`));
+}
+
+async function rev51FileTypeDeleteUnsafe(buf: Buffer, name: string, cond: boolean) {
+    const detected = await fileTypeFromBuffer(buf);
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `${detected?.mime}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `${detected?.ext || name}`));
+
+    let reassigned = await fileTypeFromBuffer(buf);
+    if (cond) {
+        reassigned = { ext: name } as any;
+    }
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${reassigned?.ext}`));
+
+    const mutated: any = await fileTypeFromBuffer(buf);
+    mutated.ext = name;
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${mutated.ext}`));
+}
+
+async function rev51FileTypeShadowDelete(fileTypeFromBuffer: any, buf: Buffer) {
+    const ext = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `audio_${ext}`));
+}
+
+function rev51DotReplaceDeleteSafe(name: string) {
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `media_${clean}`));
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `${clean}_${Date.now()}`));
+    // ok: fs-delete-taint
+    fs.unlinkSync(`${root}/media_${clean}`);
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, `media_${name.replace(/[^a-zA-Z0-9._-]/g, "_")}`));
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, "media_" + clean));
+    // ok: fs-delete-taint
+    fs.unlinkSync(path.join(root, clean + ".jpg"));
+}
+
+function rev51DotReplaceDeleteUnsafe(name: string, other: string, cond: boolean) {
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, clean));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `.${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `sub/${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `${clean}/file`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `media_${other}/${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `${other}_${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `media_${clean}/${clean}`));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(`${clean}/media_${clean}`);
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, "sub/" + clean));
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, other + "_" + clean));
+
+    let reassigned = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    if (cond) {
+        reassigned = other;
+    }
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(path.join(root, `media_${reassigned}`));
+}

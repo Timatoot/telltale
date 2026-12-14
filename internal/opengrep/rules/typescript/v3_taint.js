@@ -67,3 +67,14 @@ exports.fetchDupBase = function (item) {
     // ruleid: ssrf-url
     client.get(`/v1/items/${item}`);
 };
+
+const { fileTypeFromBuffer } = require("./fake-file-type");
+exports.fakeFileType = async function (buf) {
+    const ext = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-read
+    disk.readFileSync(`/tmp/audio_${ext}`);
+    // ruleid: fs-write-taint
+    disk.writeFileSync(`/tmp/audio_${ext}`, buf);
+    // ruleid: fs-delete-taint
+    disk.unlinkSync(`/tmp/audio_${ext}`);
+};

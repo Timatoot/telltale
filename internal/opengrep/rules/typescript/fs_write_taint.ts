@@ -342,3 +342,189 @@ function rev12AdvNamedCallbackUnrelatedArrowWrite(name: string, cb: any) {
         fs.writeFile(real, "data", cb);
     });
 }
+
+// REV-51: file-type .ext sanitizers and dot-allowing .replace() with same-segment literal prefix/suffix.
+import { fileTypeFromBuffer, fileTypeFromFile, fileTypeFromBuffer as detectBuf } from "file-type";
+import * as ftNs from "file-type";
+import ftDefault from "file-type";
+
+async function rev51FileTypeWriteSafe(buf: Buffer, name: string, cb: () => void) {
+    cb();
+    const ext1 = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `whatsapp_audio_${Date.now()}.${ext1}`), buf);
+
+    const detected = await fileTypeFromBuffer(buf);
+    const ext2 = detected?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `whatsapp_audio_${Date.now()}.${ext2}`), buf);
+
+    let extBranch = "bin";
+    if (detected?.ext) {
+        extBranch = detected.ext;
+    }
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${Date.now()}.${extBranch}`), buf);
+
+    let detectedSplit;
+    detectedSplit = await fileTypeFromFile(name);
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${detectedSplit?.ext ?? "bin"}`), buf);
+
+    const extAlias = (await detectBuf(buf))?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${extAlias}`), buf);
+
+    const extNs = (await ftNs.fileTypeFromBuffer(buf))?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${extNs}`), buf);
+
+    const extDefault = (await ftDefault.fileTypeFromFile(name))?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${extDefault}`), buf);
+
+    const { fileTypeFromBuffer: dynDetect } = await import("file-type");
+    const extDyn = (await dynDetect(buf))?.ext || "bin";
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${extDyn}`), buf);
+}
+
+async function rev51FileTypeWriteUnsafe(buf: Buffer, name: string, cond: boolean) {
+    const detected = await fileTypeFromBuffer(buf);
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `${detected?.mime}`), buf);
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `${detected?.ext || name}`), buf);
+
+    let reassigned = await fileTypeFromBuffer(buf);
+    reassigned = { ext: name } as any;
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${reassigned?.ext}`), buf);
+
+    let condReassigned = await fileTypeFromBuffer(buf);
+    if (cond) {
+        condReassigned = { ext: name } as any;
+    }
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${condReassigned?.ext}`), buf);
+
+    const mutated: any = await fileTypeFromBuffer(buf);
+    mutated.ext = name;
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${mutated.ext}`), buf);
+}
+
+async function rev51FileTypeShadowParamWrite(fileTypeFromBuffer: any, buf: Buffer) {
+    const ext = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${ext}`), buf);
+}
+
+async function rev51FileTypeShadowLocalWrite(buf: Buffer, fake: any) {
+    const { fileTypeFromBuffer } = fake;
+    const ext = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${ext}`), buf);
+}
+
+async function rev51FileTypeShadowDefaultWrite(ftDefault: any, buf: Buffer) {
+    const ext = (await ftDefault.fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `audio_${ext}`), buf);
+}
+
+function rev51DotReplaceWriteSafe(name: string) {
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${clean}`), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `${clean}_${Date.now()}`), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `${Date.now()}_${clean}`), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `${clean}.jpg`), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(`${root}/media_${clean}`, "");
+    // ok: fs-write-taint
+    fs.writeFileSync(`${root}/${Date.now()}_${clean}`, "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${name.replace(/[^a-zA-Z0-9._-]/g, "_")}`), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, "media_" + clean), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, Date.now() + "_" + clean), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, clean + ".jpg"), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, "media_" + name.replace(/[^a-zA-Z0-9._-]/g, "_")), "");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, name.replace(/[^a-zA-Z0-9._-]/g, "_") + ".jpg"), "");
+
+    let splitClean: string;
+    splitClean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${splitClean}`), "");
+}
+
+function rev51DotReplaceWriteUnsafe(name: string, other: string, cond: boolean) {
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `.${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `${clean}.`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `sub/${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `${clean}/file`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${other}/${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `${other}_${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${clean}/${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(`${clean}/media_${clean}`, "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(`${other}/media_${clean}`, "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media${path.sep}${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `\x2f${clean}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, "sub/" + clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, "\x2f" + clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, "media\\" + clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, clean + "\\file"), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, "." + clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, clean + "."), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, other + "_" + clean), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${name.replace(/[^a-zA-Z0-9.-_]/g, "_")}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${name.replace(/[^a-zA-Z0-9._\/-]/g, "_")}`), "");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${name.replace(/[^a-zA-Z0-9._-]/, "_")}`), "");
+
+    let reassigned = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    if (cond) {
+        reassigned = other;
+    }
+    // ruleid: fs-write-taint
+    fs.writeFileSync(path.join(root, `media_${reassigned}`), "");
+
+    if (other) {
+        const clean = other;
+        // ruleid: fs-write-taint
+        fs.writeFileSync(path.join(root, `media_${clean}`), "");
+    }
+}

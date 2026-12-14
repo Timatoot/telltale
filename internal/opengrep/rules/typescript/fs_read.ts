@@ -708,3 +708,57 @@ function rev12FunctionDeclCallbackRead(name: string, cb: any) {
     }
     fs.realpath(path.resolve(root, name), onReal);
 }
+
+// REV-51: file-type .ext sanitizers and dot-allowing .replace() with same-segment literal prefix/suffix.
+import { fileTypeFromBuffer, fileTypeFromFile } from "file-type";
+
+async function rev51FileTypeReadSafe(buf: Buffer, name: string) {
+    const ext1 = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ok: fs-read
+    fs.readFileSync(path.join(root, `whatsapp_audio_${Date.now()}.${ext1}`));
+
+    const detected = await fileTypeFromFile(name);
+    const ext2 = detected?.ext || "bin";
+    // ok: fs-read
+    fs.readFileSync(path.join(root, `audio_${ext2}`));
+}
+
+async function rev51FileTypeReadUnsafe(buf: Buffer, name: string) {
+    const detected = await fileTypeFromBuffer(buf);
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, `${detected?.mime}`));
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, `${detected?.ext || name}`));
+    // ruleid: fs-read
+    fs.readFileSync(name);
+}
+
+async function rev51FileTypeShadowRead(fileTypeFromBuffer: any, buf: Buffer) {
+    const ext = (await fileTypeFromBuffer(buf))?.ext || "bin";
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, `audio_${ext}`));
+}
+
+function rev51DotReplaceReadSafe(name: string) {
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ok: fs-read
+    fs.readFileSync(path.join(root, `media_${clean}`));
+    // ok: fs-read
+    fs.readFileSync(path.join(root, `${clean}_${Date.now()}`));
+    // ok: fs-read
+    fs.readFileSync(path.join(root, "media_" + clean));
+    // ok: fs-read
+    fs.readFileSync(path.join(root, clean + ".txt"));
+}
+
+function rev51DotReplaceReadUnsafe(name: string, other: string) {
+    const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, clean));
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, `${clean}`));
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, `sub/${clean}`));
+    // ruleid: fs-read
+    fs.readFileSync(path.join(root, `${other}_${clean}`));
+}
