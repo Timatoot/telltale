@@ -677,16 +677,32 @@ func resolveTypeExportStack(index moduleIndex, ref importRef, stack []importRef,
 		return unknown
 	}
 	var found role
-	for _, star := range mod.stars {
+	checkStar := func(star string) bool {
 		r := resolveTypeExportStack(index, importRef{file: star, name: ref.name}, next, budget)
 		if *budget < 0 {
-			return unknown
+			found = unknown
+			return false
 		}
 		if r != unknown {
 			if found != unknown {
-				return unknown
+				found = unknown
+				return false
 			}
 			found = r
+		}
+		return true
+	}
+	for _, star := range mod.stars {
+		if !checkStar(star) {
+			return unknown
+		}
+	}
+	for _, star := range mod.typeStars {
+		if slices.Contains(mod.stars, star) {
+			continue
+		}
+		if !checkStar(star) {
+			return unknown
 		}
 	}
 	return found

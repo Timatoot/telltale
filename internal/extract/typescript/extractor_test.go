@@ -2580,3 +2580,200 @@ new App().mount();
 		}
 	})
 }
+
+func TestReview2LowSeverityTSFixes(t *testing.T) {
+	t.Run("constructor param imported type aliases propagate to class fields", func(t *testing.T) {
+		files := map[string]string{
+			"types.ts": `import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export type ImportedServerAlias = McpServer;
+`,
+			"app.ts": `import type { ImportedServerAlias } from "./types.js";
+
+export class AssignedApp {
+  server: any;
+  constructor(server: ImportedServerAlias) {
+    this.server = server;
+  }
+  mount() {
+    this.server.registerTool("ctor_assigned", { description: "Assigned" }, async () => "ok");
+  }
+}
+
+export class ParamPropApp {
+  constructor(private server: ImportedServerAlias) {}
+  mount() {
+    this.server.registerTool("ctor_param_prop", { description: "ParamProp" }, async () => "ok");
+  }
+}
+`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		want := []string{"ctor_assigned", "ctor_param_prop"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("tools = %v, want %v", names, want)
+		}
+	})
+
+	t.Run("export type star barrel grammar characterization in v0.23.2", func(t *testing.T) {
+		// tree-sitter-typescript v0.23.2 does not yet support TS 5.0 `export type * from "..."`,
+		// failing closed with syntax_error before collectExports runs.
+		r := extractSource(t, "type_barrel.ts", `export type * from "./types.js";`+"\n")
+		wantErr := model.ParseError{Path: "type_barrel.ts", Engine: string(model.SourceTreeSitter), Reason: "syntax_error"}
+		if len(r.ParseErrors) != 1 || r.ParseErrors[0] != wantErr {
+			t.Fatalf("ParseErrors = %+v, want [%+v] (if an upgraded grammar supports `export type *`, promote to end-to-end scan test)", r.ParseErrors, wantErr)
+		}
+	})
+
+	t.Run("destructured rest config excludes stripped keys in local and imported wrappers", func(t *testing.T) {
+		files := map[string]string{
+			"wrap.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+export const server = new McpServer({ name: "demo", version: "1.0.0" });
+
+export function addImported({ name, description, title: customTitle, annotations: { readOnlyHint } = {}, handler, ...config }: any) {
+  server.registerTool(name, config, handler);
+}
+
+export function addImportedBodyDestructure(def: any) {
+  const { name, description, inputSchema, handler, ...config } = def;
+  server.registerTool(name, config, handler);
+}
+`,
+			"index.ts": `import { z } from "zod";
+import { server, addImported, addImportedBodyDestructure } from "./wrap.js";
+
+function addLocal({ name, description, title = "def", handler, ...config }: any) {
+  server.registerTool(name, config, handler);
+}
+
+function addLocalOpaque({ name, description, handler, ...config }: any) {
+  server.registerTool(name, config, handler);
+}
+
+addLocal({
+  name: "local_stripped",
+  description: "MUST_NOT_APPEAR",
+  title: "MUST_NOT_APPEAR_TITLE",
+  inputSchema: { q: z.string() },
+  handler: async ({ q }: any) => q,
+});
+
+declare const dynamicDef: any;
+addLocalOpaque({
+  ...dynamicDef,
+  name: "local_spread_stripped",
+  description: "MUST_NOT_APPEAR",
+  handler: async () => "ok",
+});
+
+addImported({
+  name: "imported_stripped",
+  description: "MUST_NOT_APPEAR",
+  title: "MUST_NOT_APPEAR_TITLE",
+  annotations: { readOnlyHint: true },
+  inputSchema: { q: z.string() },
+  handler: async ({ q }: any) => q,
+});
+
+addImportedBodyDestructure({
+  name: "imported_body_stripped",
+  description: "MUST_NOT_APPEAR",
+  title: "KEPT_TITLE",
+  inputSchema: { q: z.string() },
+  handler: async () => "ok",
+});
+`,
+		}
+		r := scan(t, files)
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+
+		local, ok := byName["local_stripped"]
+		if !ok {
+			t.Fatalf("missing local_stripped tool; got %+v", r.Tools)
+		}
+		if local.DeclaredDescription != nil || !local.DescriptionResolved {
+			t.Fatalf("local_stripped description should be stripped & resolved, got desc=%v resolved=%v", local.DeclaredDescription, local.DescriptionResolved)
+		}
+		if local.DeclaredTitle != nil || local.TitleOpaque {
+			t.Fatalf("local_stripped title should be stripped, got title=%v opaque=%v", local.DeclaredTitle, local.TitleOpaque)
+		}
+		if len(local.Parameters) != 1 || local.Parameters[0].Name != "q" {
+			t.Fatalf("local_stripped should keep inputSchema q, got %+v", local.Parameters)
+		}
+
+		localSpread, ok := byName["local_spread_stripped"]
+		if !ok {
+			t.Fatalf("missing local_spread_stripped tool")
+		}
+		if localSpread.DeclaredDescription != nil || !localSpread.DescriptionResolved {
+			t.Fatalf("local_spread_stripped description should be stripped & resolved even with spread, got desc=%v resolved=%v", localSpread.DeclaredDescription, localSpread.DescriptionResolved)
+		}
+
+		imp, ok := byName["imported_stripped"]
+		if !ok {
+			t.Fatalf("missing imported_stripped tool")
+		}
+		if imp.DeclaredDescription != nil || !imp.DescriptionResolved {
+			t.Fatalf("imported_stripped description should be stripped & resolved, got desc=%v resolved=%v", imp.DeclaredDescription, imp.DescriptionResolved)
+		}
+		if imp.DeclaredTitle != nil || imp.TitleOpaque {
+			t.Fatalf("imported_stripped title should be stripped, got title=%v opaque=%v", imp.DeclaredTitle, imp.TitleOpaque)
+		}
+		if imp.Annotations.ReadOnlyHint != nil {
+			t.Fatalf("imported_stripped annotations should be stripped, got %+v", imp.Annotations)
+		}
+		if len(imp.Parameters) != 1 || imp.Parameters[0].Name != "q" {
+			t.Fatalf("imported_stripped should keep inputSchema q, got %+v", imp.Parameters)
+		}
+
+		impBody, ok := byName["imported_body_stripped"]
+		if !ok {
+			t.Fatalf("missing imported_body_stripped tool")
+		}
+		if impBody.DeclaredDescription != nil || !impBody.DescriptionResolved {
+			t.Fatalf("imported_body_stripped description should be stripped, got desc=%v resolved=%v", impBody.DeclaredDescription, impBody.DescriptionResolved)
+		}
+		if impBody.DeclaredTitle == nil || *impBody.DeclaredTitle != "KEPT_TITLE" {
+			t.Fatalf("imported_body_stripped should keep title KEPT_TITLE, got %v", impBody.DeclaredTitle)
+		}
+		if len(impBody.Parameters) != 0 {
+			t.Fatalf("imported_body_stripped should strip inputSchema, got %+v", impBody.Parameters)
+		}
+	})
+
+	t.Run("destructured rest config fails closed on computed key", func(t *testing.T) {
+		files := map[string]string{
+			"index.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+declare const dynKey: string;
+
+function addComputed({ [dynKey]: removed, name, handler, ...config }: any) {
+  server.registerTool(name, config, handler);
+}
+
+addComputed({
+  name: "computed_tool",
+  description: "maybe stripped",
+  handler: async () => "ok",
+});
+`,
+		}
+		r := scan(t, files)
+		for _, tool := range r.Tools {
+			if tool.Name == "computed_tool" {
+				t.Fatalf("wrapper with computed destructuring key must fail closed, but materialized computed_tool")
+			}
+		}
+		if len(r.UnresolvedRegistrations) == 0 {
+			t.Fatalf("expected unresolved registration when computed destructuring key fails closed")
+		}
+	})
+}

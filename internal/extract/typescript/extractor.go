@@ -1569,7 +1569,11 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 				}
 			}
 			seenCtorFields[prop] = true
-			if b.role == unknown && b.origin.kind == originNone && b.handler == nil && b.instanceClass.local == nil && b.instanceClass.imported.file == "" && typedFields[prop] {
+			if b.role == unknown && b.origin.kind == originNone && b.handler == nil && b.instanceClass.local == nil && b.instanceClass.imported.file == "" && b.httpFactory == nil && typedFields[prop] {
+				if prev, ok := env.classFields[prop]; ok && prev.httpFactory != nil {
+					prev.httpFactory = nil
+					env.setField(prop, prev)
+				}
 				continue
 			}
 			if b.role == unknown && b.origin.kind != originNone {

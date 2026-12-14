@@ -1633,3 +1633,80 @@ export class UndiciClient {
 		}
 	}
 }
+
+func TestReview2TypedFieldHTTPFactoryInConstructor(t *testing.T) {
+	files := map[string]string{
+		"types.ts": `export interface LocalAxiosClient {
+  get(url: string): Promise<any>;
+}
+`,
+		"client.ts": `import axios from "axios";
+import type { LocalAxiosClient } from "./types.js";
+
+declare function makeDynamicClient(): LocalAxiosClient;
+
+export class SafeTypedClient {
+  private client: LocalAxiosClient;
+  constructor() {
+    this.client = axios.create({ maxRedirects: 0 });
+  }
+  fetchSafe(safeTarget: string) {
+    return this.client.get(safeTarget);
+  }
+}
+
+export class ReassignedTypedClient {
+  private client: LocalAxiosClient;
+  constructor() {
+    this.client = axios.create({ maxRedirects: 0 });
+    this.client = makeDynamicClient();
+  }
+  fetchReassigned(reassignedTarget: string) {
+    return this.client.get(reassignedTarget);
+  }
+}
+`,
+		"server.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import * as dns from "node:dns/promises";
+import * as ipaddr from "ipaddr.js";
+import { SafeTypedClient, ReassignedTypedClient } from "./client.js";
+
+const server = new McpServer({ name: "demo", version: "1.0.0" });
+const safe = new SafeTypedClient();
+const reassigned = new ReassignedTypedClient();
+
+server.tool("safeTypedCtor", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") throw new Error("scheme");
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return safe.fetchSafe(url);
+});
+
+server.tool("reassignedTypedCtor", { url: z.string() }, async ({ url }) => {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") throw new Error("scheme");
+  const { address } = await dns.lookup(parsed.hostname);
+  if (ipaddr.process(address).range() !== "unicast") throw new Error("blocked");
+  return reassigned.fetchReassigned(url);
+});
+`,
+	}
+	hits := []opengrep.SinkMatch{
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "this.client.get(safeTarget)", "safeTarget"), TaintedParameter: "safeTarget"},
+		{RuleID: "ssrf-url", Span: sourceSpan(t, "client.ts", files["client.ts"], "this.client.get(reassignedTarget)", "reassignedTarget"), TaintedParameter: "reassignedTarget"},
+	}
+	r := scan(t, files, hits...)
+	clean(t, r)
+	got := make(map[string]string, len(r.Matches))
+	for _, m := range r.Matches {
+		got[m.SurfaceID] = m.RuleID
+	}
+	want := map[string]string{
+		"ts:server.ts:reassignedTypedCtor": "ssrf-redirect-bypass",
+	}
+	if len(got) != len(want) || got["ts:server.ts:reassignedTypedCtor"] != "ssrf-redirect-bypass" {
+		t.Fatalf("matches = %v, want %v", got, want)
+	}
+}

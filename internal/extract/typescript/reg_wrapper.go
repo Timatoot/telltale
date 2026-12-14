@@ -64,21 +64,22 @@ type regWrapperSpec struct {
 	nameSrc wrapperArgSource
 
 	// For server.registerTool(name, config, handler):
-	configWholeSrc wrapperArgSource
-	hasDesc        bool
-	descSrc        wrapperArgSource
-	staticDesc     *string
-	descDefault    *string
-	hasTitle       bool
-	titleSrc       wrapperArgSource
-	staticTitle    *string
-	titleDefault   *string
-	hasSchema      bool
-	schemaSrc      wrapperArgSource
-	staticSchema   *schemaExpr
-	hasAnn         bool
-	annSrc         wrapperArgSource
-	staticAnn      *annotationSummary
+	configWholeSrc      wrapperArgSource
+	configWholeExcluded []string
+	hasDesc             bool
+	descSrc             wrapperArgSource
+	staticDesc          *string
+	descDefault         *string
+	hasTitle            bool
+	titleSrc            wrapperArgSource
+	staticTitle         *string
+	titleDefault        *string
+	hasSchema           bool
+	schemaSrc           wrapperArgSource
+	staticSchema        *schemaExpr
+	hasAnn              bool
+	annSrc              wrapperArgSource
+	staticAnn           *annotationSummary
 
 	// For server.tool(name, ...midArgs, handler):
 	toolMidArgs []wrapperMidArg
@@ -581,7 +582,12 @@ func (f *sourceFile) collectPatternNames(n *sitter.Node, out map[string]bool, de
 	}
 }
 
-func (f *sourceFile) extractWrapperParamPattern(n *sitter.Node, paramIdx int, out map[string]wrapperArgSource, restNames map[string]int) {
+type restConfigBinding struct {
+	paramIdx int
+	excluded []string
+}
+
+func (f *sourceFile) extractWrapperParamPattern(n *sitter.Node, paramIdx int, out map[string]wrapperArgSource, restNames map[string]restConfigBinding) {
 	if n == nil {
 		return
 	}
@@ -599,14 +605,22 @@ func (f *sourceFile) extractWrapperParamPattern(n *sitter.Node, paramIdx int, ou
 	case "identifier":
 		out[f.text(n)] = wrapperArgSource{kind: wrapSrcParam, paramIdx: paramIdx}
 	case "object_pattern":
+		var restName string
+		var excluded []string
+		unknownExcluded := false
 		for field := range children(n) {
 			if field.Kind() == "rest_pattern" {
 				if id := first(field); kind(id) == "identifier" {
-					restNames[f.text(id)] = paramIdx
+					restName = f.text(id)
 				}
 				continue
 			}
 			key := f.pairPatternKey(field)
+			if key != "" {
+				excluded = append(excluded, key)
+			} else {
+				unknownExcluded = true
+			}
 			local := field
 			if kind(local) == "pair_pattern" {
 				local = local.ChildByFieldName("value")
@@ -619,6 +633,11 @@ func (f *sourceFile) extractWrapperParamPattern(n *sitter.Node, paramIdx int, ou
 				continue
 			}
 			out[f.text(local)] = wrapperArgSource{kind: wrapSrcParamField, paramIdx: paramIdx, field: key}
+		}
+		if restName != "" && !unknownExcluded {
+			slices.Sort(excluded)
+			excluded = slices.Compact(excluded)
+			restNames[restName] = restConfigBinding{paramIdx: paramIdx, excluded: excluded}
 		}
 	}
 }
@@ -647,7 +666,7 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 	}
 
 	paramMap := make(map[string]wrapperArgSource)
-	restConfigMap := make(map[string]int) // `...config` in `{ name, handler, ...config }`
+	restConfigMap := make(map[string]restConfigBinding) // `...config` in `{ name, handler, ...config }`
 	if single := fn.ChildByFieldName("parameter"); single != nil {
 		f.extractWrapperParamPattern(single, 0, paramMap, restConfigMap)
 	} else if params := fn.ChildByFieldName("parameters"); params != nil {
@@ -720,7 +739,7 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 					if kind(valNode) == "identifier" {
 						if src, ok := paramMap[f.text(valNode)]; ok && src.kind == wrapSrcParam {
 							sub := make(map[string]wrapperArgSource)
-							subRest := make(map[string]int)
+							subRest := make(map[string]restConfigBinding)
 							f.extractWrapperParamPattern(nameNode, src.paramIdx, sub, subRest)
 							for k, v := range sub {
 								if !badNames[k] && !paramNames[k] {
@@ -858,8 +877,9 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 		case cfgOK:
 			spec.configWholeSrc = cfgSrc
 		case kind(cfgNode) == "identifier":
-			if restIdx, isRest := restConfigMap[f.text(cfgNode)]; isRest {
-				spec.configWholeSrc = wrapperArgSource{kind: wrapSrcParam, paramIdx: restIdx}
+			if restBind, isRest := restConfigMap[f.text(cfgNode)]; isRest {
+				spec.configWholeSrc = wrapperArgSource{kind: wrapSrcParam, paramIdx: restBind.paramIdx}
+				spec.configWholeExcluded = restBind.excluded
 			} else {
 				return nil
 			}
@@ -1732,10 +1752,34 @@ func (f *sourceFile) extractLocalWrapperCall(lwc localWrapperCall, lw *localRegW
 	case "registerTool":
 		if spec.configWholeSrc.kind != wrapSrcNone {
 			cfgNode, cfgOpaque := f.resolveCallSiteNode(callArgs, spec.configWholeSrc)
-			if cfgOpaque {
-				f.readConfig(&tool, fields{}, "inputSchema", false)
-			} else if cfgNode != nil {
-				f.readConfig(&tool, f.object(f.constantValue(cfgNode)), "inputSchema", false)
+			if len(spec.configWholeExcluded) == 0 {
+				if cfgOpaque {
+					f.readConfig(&tool, fields{}, "inputSchema", false)
+				} else if cfgNode != nil {
+					f.readConfig(&tool, f.object(f.constantValue(cfgNode)), "inputSchema", false)
+				}
+			} else if cfgOpaque || cfgNode != nil {
+				excluded := func(k string) bool { return slices.Contains(spec.configWholeExcluded, k) }
+				var cfg fields
+				if !cfgOpaque {
+					cfg = f.object(f.constantValue(cfgNode))
+				}
+				incomplete := cfgOpaque || !cfg.complete
+				if !excluded("description") {
+					tool.DeclaredDescription, tool.DescriptionResolved = f.description(&tool, "description", cfg.values["description"], incomplete)
+				} else {
+					tool.DescriptionResolved = true
+				}
+				if !excluded("title") {
+					title, known := f.description(&tool, "title", cfg.values["title"], incomplete)
+					tool.DeclaredTitle, tool.TitleOpaque = title, !known
+				}
+				if !excluded("annotations") {
+					f.annotations(&tool, cfg.values["annotations"], incomplete)
+				}
+				if !excluded("inputSchema") && (incomplete || cfg.values["inputSchema"] != nil) {
+					f.schema(&tool, cfg.values["inputSchema"])
+				}
 			}
 		} else {
 			// Description
@@ -2408,25 +2452,46 @@ func (m *moduleSummary) materializeImportedWrapperCall(iwc importedWrapperCall, 
 	switch spec.method {
 	case "registerTool":
 		if spec.configWholeSrc.kind != wrapSrcNone {
+			excluded := func(k string) bool { return slices.Contains(spec.configWholeExcluded, k) }
 			cfgArg, cfgOpaque := resolveImportedWrapperArg(iwc.args, spec.configWholeSrc)
 			if cfgOpaque || (cfgArg != nil && !cfgArg.isObjectLit) {
-				applyDescArg("description", nil, true, nil)
-				applyDescArg("title", nil, true, nil)
-				applyAnnSummary(nil, true)
-				applySchemaExpr(nil)
-			} else if cfgArg != nil {
-				incomplete := !cfgArg.fieldsComplete
-				applyDescArg("description", cfgArg.fields["description"], incomplete, nil)
-				applyDescArg("title", cfgArg.fields["title"], incomplete, nil)
-				if annField := cfgArg.fields["annotations"]; annField != nil {
-					applyAnnSummary(annField.annotations, !annField.isObjectLit)
-				} else if incomplete {
+				if !excluded("description") {
+					applyDescArg("description", nil, true, nil)
+				} else {
+					t.DescriptionResolved = true
+				}
+				if !excluded("title") {
+					applyDescArg("title", nil, true, nil)
+				}
+				if !excluded("annotations") {
 					applyAnnSummary(nil, true)
 				}
-				if schemaField := cfgArg.fields["inputSchema"]; schemaField != nil {
-					applySchemaExpr(schemaField.schemaExpr)
-				} else if incomplete {
+				if !excluded("inputSchema") {
 					applySchemaExpr(nil)
+				}
+			} else if cfgArg != nil {
+				incomplete := !cfgArg.fieldsComplete
+				if !excluded("description") {
+					applyDescArg("description", cfgArg.fields["description"], incomplete, nil)
+				} else {
+					t.DescriptionResolved = true
+				}
+				if !excluded("title") {
+					applyDescArg("title", cfgArg.fields["title"], incomplete, nil)
+				}
+				if !excluded("annotations") {
+					if annField := cfgArg.fields["annotations"]; annField != nil {
+						applyAnnSummary(annField.annotations, !annField.isObjectLit)
+					} else if incomplete {
+						applyAnnSummary(nil, true)
+					}
+				}
+				if !excluded("inputSchema") {
+					if schemaField := cfgArg.fields["inputSchema"]; schemaField != nil {
+						applySchemaExpr(schemaField.schemaExpr)
+					} else if incomplete {
+						applySchemaExpr(nil)
+					}
 				}
 			}
 		} else {

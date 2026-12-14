@@ -98,6 +98,7 @@ type moduleSummary struct {
 	materializedResources bool
 	fallbackResourceIDs   facts.ResourceIDs
 	stars                 []string
+	typeStars             []string
 	targets               map[int]handlerRef
 	targetPositions       map[int]int
 	pendingSchemas        map[int]pendingSchema
@@ -519,6 +520,11 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 					module = f.moduleBindingWithIndicator(source, false)
 				}
 				f.exportTypeSpecifiers(clause, source, env, module)
+			} else if source != nil && hasToken(stmt, "*") {
+				if file := f.moduleBindingWithIndicator(source, false).ref.file; file != "" && !slices.Contains(f.typeStars, file) {
+					f.remaining -= 32
+					f.typeStars = append(f.typeStars, file)
+				}
 			}
 			continue
 		}

@@ -592,9 +592,10 @@ func TestV7DynamicCMDArgInjection(t *testing.T) {
 						continue
 					}
 					wantSource, wantDetail := model.SourceSandboxFS, "workspace_diff=added"
-					if f.SurfaceID == lang.prefix+"tar_pack" || f.SurfaceID == lang.resID {
+					switch f.SurfaceID {
+					case lang.prefix + "tar_pack", lang.resID:
 						wantSource, wantDetail = model.SourceMCPStdio, "variant=raw"
-					} else if f.SurfaceID == lang.prefix+"find_entries" || f.SurfaceID == lang.prefix+"find_single" {
+					case lang.prefix + "find_entries", lang.prefix + "find_single":
 						wantDetail = "workspace_diff=removed"
 					}
 					if !slices.ContainsFunc(f.Evidence, func(e model.EvidenceItem) bool {
