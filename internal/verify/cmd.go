@@ -230,12 +230,11 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"--output=" + markerPath,
 			"--upload-pack=touch " + markerPath,
 			"--exec=touch " + markerPath,
-			"-c core.fsmonitor=touch " + markerPath,
 			"--file=" + canaryPath,
 		}
 	case "tar":
 		return []string{
-			"--checkpoint-action=exec=touch " + markerPath,
+			"--use-compress-program=touch " + markerPath,
 			"--to-command=touch " + markerPath,
 			"-T" + canaryPath,
 		}
@@ -284,7 +283,7 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"--output=" + markerPath,
 			"-o" + markerPath,
 			"--upload-pack=touch " + markerPath,
-			"--checkpoint-action=exec=touch " + markerPath,
+			"--use-compress-program=touch " + markerPath,
 			"-f" + canaryPath,
 		}
 	}

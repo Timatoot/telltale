@@ -281,11 +281,11 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		wantCount int
 		wantFirst string
 	}{
-		{"git", 5, "--output=" + markerPath},
-		{" GIT ", 5, "--output=" + markerPath},
-		{"gitpython", 5, "--output=" + markerPath},
-		{"simple-git", 5, "--output=" + markerPath},
-		{"tar", 3, "--checkpoint-action=exec=touch " + markerPath},
+		{"git", 4, "--output=" + markerPath},
+		{" GIT ", 4, "--output=" + markerPath},
+		{"gitpython", 4, "--output=" + markerPath},
+		{"simple-git", 4, "--output=" + markerPath},
+		{"tar", 3, "--use-compress-program=touch " + markerPath},
 		{"ssh", 3, "-oProxyCommand=touch " + markerPath},
 		{"scp", 3, "-oProxyCommand=touch " + markerPath},
 		{"sftp", 3, "-oProxyCommand=touch " + markerPath},
@@ -327,6 +327,66 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("git tar and fallback payloads omit dead single-argv flags", func(t *testing.T) {
+		wantGit := []string{
+			"--output=" + markerPath,
+			"--upload-pack=touch " + markerPath,
+			"--exec=touch " + markerPath,
+			"--file=" + canaryPath,
+		}
+		if got := argInjectionPayloads("git", marker, fileID); !slices.Equal(got, wantGit) {
+			t.Fatalf("git payloads = %v, want %v", got, wantGit)
+		}
+		wantTar := []string{
+			"--use-compress-program=touch " + markerPath,
+			"--to-command=touch " + markerPath,
+			"-T" + canaryPath,
+		}
+		if got := argInjectionPayloads("tar", marker, fileID); !slices.Equal(got, wantTar) {
+			t.Fatalf("tar payloads = %v, want %v", got, wantTar)
+		}
+		wantDefault := []string{
+			"--output=" + markerPath,
+			"-o" + markerPath,
+			"--upload-pack=touch " + markerPath,
+			"--use-compress-program=touch " + markerPath,
+			"-f" + canaryPath,
+		}
+		if got := argInjectionPayloads("unknown", marker, fileID); !slices.Equal(got, wantDefault) {
+			t.Fatalf("default payloads = %v, want %v", got, wantDefault)
+		}
+	})
+
+	t.Run("tar first payload confirms create-mode marker via --use-compress-program", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["entry"].(string)
+				seen = append(seen, payload)
+				if name, ok := strings.CutPrefix(payload, "--use-compress-program=touch /workspace/"); ok {
+					if err := os.WriteFile(filepath.Join(workspace.Workspace(), name), nil, 0o600); err != nil {
+						return mcpclient.CallResult{}, err
+					}
+				}
+				return fsText(t, ""), nil
+			},
+		}
+		v := CMDVerifier{BinaryHint: "tar", wait: func(context.Context, time.Duration) error { return nil }}
+		tool := mcpclient.LiveTool{Name: "pack", InputSchema: json.RawMessage(`{"type":"object","properties":{"entry":{"type":"string"}},"required":["entry"]}`)}
+		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, tool, "entry")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if len(seen) != 1 || !strings.HasPrefix(seen[0], "--use-compress-program=touch /workspace/") || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxFS || !strings.Contains(res.Evidence[0].Detail, "workspace_diff=added") {
+			t.Fatalf("unexpected tar create-mode confirmation: calls=%v res=%+v", seen, res)
+		}
+	})
 
 	t.Run("tar later payload output canary", func(t *testing.T) {
 		fixtures, token := fsFixtures(t)
