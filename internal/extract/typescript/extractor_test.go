@@ -1976,3 +1976,136 @@ addTool(s, ...restArgs);`,
 		}
 	})
 }
+
+// TestREV53GrammarCharacterization verifies TS/TSX/malformed controls with exact
+// source spans and characterizes confirmed upstream tree-sitter-typescript
+// v0.23.2 grammar limits (REV-53). When a future grammar release resolves any
+// of the upstream cases below, its subtest will fail loudly so it can be
+// promoted to a positive span-checked control.
+func TestREV53GrammarCharacterization(t *testing.T) {
+	t.Run("controls_valid_with_exact_spans", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			path         string
+			snippet      string
+			wantMetaLine int
+			wantMetaCol  int
+			wantSrcLine  int
+		}{
+			{
+				name:         "ts_angle_bracket_assertion",
+				path:         "assert.ts",
+				snippet:      "const one = <number>1;\n",
+				wantMetaLine: 5, wantMetaCol: 1, wantSrcLine: 6,
+			},
+			{
+				name:         "tsx_jsx_element",
+				path:         "view.tsx",
+				snippet:      "const View = (n: number) => <p>{n}</p>;\n",
+				wantMetaLine: 5, wantMetaCol: 1, wantSrcLine: 6,
+			},
+			{
+				name:         "ts_non_generic_import_type",
+				path:         "import_type.ts",
+				snippet:      "type DirEntry = import('node:fs').Dirent;\n",
+				wantMetaLine: 5, wantMetaCol: 1, wantSrcLine: 6,
+			},
+			{
+				name:         "ts_non_generic_tagged_template",
+				path:         "template.ts",
+				snippet:      "declare function sql(s: TemplateStringsArray, ...v: unknown[]): unknown;\nconst q = sql`${'col'} -> 'oauth'`;\n",
+				wantMetaLine: 6, wantMetaCol: 1, wantSrcLine: 7,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := setup + tc.snippet + "s.tool('ok', () => handler());\nfunction handler() { return {}; }\n"
+				r := extractSource(t, tc.path, src)
+				clean(t, r)
+				if len(r.Tools) != 1 {
+					t.Fatalf("tools: %+v", r.Tools)
+				}
+				got := r.Tools[0]
+				if got.MetadataLocation().StartLine != tc.wantMetaLine || got.MetadataLocation().StartColumn != tc.wantMetaCol {
+					t.Fatalf("metadata span = %+v, want line %d col %d", got.MetadataLocation(), tc.wantMetaLine, tc.wantMetaCol)
+				}
+				if got.SourceLocation.StartLine != tc.wantMetaLine {
+					t.Fatalf("handler span = %+v, want line %d", got.SourceLocation, tc.wantMetaLine)
+				}
+				// Also verify a named function handler resolves to the exact declaration line.
+				namedSrc := setup + tc.snippet + "s.tool('named', handler);\nfunction handler() { return {}; }\n"
+				r2 := extractSource(t, tc.path, namedSrc)
+				clean(t, r2)
+				if len(r2.Tools) != 1 || r2.Tools[0].MetadataLocation().StartLine != tc.wantMetaLine || r2.Tools[0].SourceLocation.StartLine != tc.wantSrcLine {
+					t.Fatalf("named handler spans = %+v, want meta line %d src line %d", r2.Tools, tc.wantMetaLine, tc.wantSrcLine)
+				}
+			})
+		}
+	})
+
+	t.Run("controls_malformed_fail_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, path, snippet string
+		}{
+			{"malformed_ts", "broken.ts", "const = ;\n"},
+			{"malformed_tsx", "broken.tsx", "const View = () => <p>unclosed;\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := extractSource(t, tc.path, setup+"s.tool('skip', () => 1);\n"+tc.snippet)
+				want := model.ParseError{Path: tc.path, Engine: string(model.SourceTreeSitter), Reason: "syntax_error"}
+				if len(r.ParseErrors) != 1 || r.ParseErrors[0] != want {
+					t.Fatalf("ParseErrors = %+v, want [%+v]", r.ParseErrors, want)
+				}
+				if len(r.Tools)+len(r.Resources)+len(r.UnresolvedDescriptions)+len(r.UnresolvedRegistrations) != 0 {
+					t.Fatalf("malformed file must not publish partial facts: %+v", r)
+				}
+			})
+		}
+	})
+
+	t.Run("upstream_v0_23_2_limits_fail_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			snippet string
+		}{
+			{
+				// shinpr__mcp-local-rag src/utils/scan.ts:262
+				// Requires BOTH upstream #322/#365 (type arguments) AND #352/#384 (primary_type for []).
+				name:    "generic_import_type_array_in_promise",
+				snippet: "async function readDirEntries(): Promise<{ entries: import('node:fs').Dirent<string>[] } | { code: string }> { return { code: 'OK' }; }\n",
+			},
+			{
+				// shinpr__mcp-local-rag src/utils/scan.ts:290
+				// Requires BOTH upstream #322/#365 (type arguments) AND #352/#384 (primary_type for []).
+				name:    "readonly_generic_import_type_array",
+				snippet: "function sortEntries(entries: readonly import('node:fs').Dirent<string>[]): void { void entries; }\n",
+			},
+			{
+				// Isolated upstream #322 / PR #365 (type arguments on import() member without array suffix).
+				name:    "generic_import_type_member_only",
+				snippet: "type DirEntry = import('node:fs').Dirent<string>;\n",
+			},
+			{
+				// Isolated upstream #352 / PR #384 (array suffix on non-generic import() member).
+				name:    "non_generic_import_type_array_only",
+				snippet: "type DirEntries = import('node:fs').Dirent[];\n",
+			},
+			{
+				// leandro-jm__mcp-gateway packages/db/src/repositories/auth.ts:70
+				// Upstream PR #350 / PR #382 (type arguments on tagged template literal).
+				name:    "generic_tagged_template_literal",
+				snippet: "declare function sql<T>(s: TemplateStringsArray, ...v: unknown[]): T;\nconst q = sql<unknown>`${'col'} -> 'oauth'`;\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := extractSource(t, "case.ts", setup+"s.tool('skip', () => 1);\n"+tc.snippet)
+				want := model.ParseError{Path: "case.ts", Engine: string(model.SourceTreeSitter), Reason: "syntax_error"}
+				if len(r.ParseErrors) != 1 || r.ParseErrors[0] != want {
+					t.Fatalf("ParseErrors = %+v, want [%+v] (if an upgraded grammar fixed this, promote to controls_valid_with_exact_spans)", r.ParseErrors, want)
+				}
+				if len(r.Tools)+len(r.Resources)+len(r.UnresolvedDescriptions)+len(r.UnresolvedRegistrations) != 0 {
+					t.Fatalf("syntax_error file must not publish partial facts: %+v", r)
+				}
+			})
+		}
+	})
+}
