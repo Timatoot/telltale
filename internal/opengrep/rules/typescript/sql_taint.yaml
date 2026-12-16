@@ -41,6 +41,11 @@ rules:
               - pattern: $DB.raw($INPUT, ...)
               - pattern: sql.unsafe($INPUT, ...)
               - pattern: $DB.exec($INPUT, ...)
+              - pattern: $DB.prepare($INPUT, ...)
+              - pattern: $DB.$queryRawUnsafe($INPUT, ...)
+              - pattern: $DB.$executeRawUnsafe($INPUT, ...)
+              - pattern: $DB.queryRawUnsafe($INPUT, ...)
+              - pattern: $DB.executeRawUnsafe($INPUT, ...)
           - focus-metavariable: $INPUT
         requires: SQL_TEXT
     pattern-sanitizers:
