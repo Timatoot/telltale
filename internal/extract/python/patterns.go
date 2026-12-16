@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -129,6 +130,366 @@ func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imp
 	return true
 }
 
+func (f *sourceFile) fallbackWalk(root *sitter.Node, visit func(*sitter.Node)) {
+ if root == nil { return }
+ stack := []*sitter.Node{root}
+ for len(stack) > 0 {
+  n := stack[len(stack)-1]
+  stack = stack[:len(stack)-1]
+  if n == nil { continue }
+  if visit != nil { visit(n) }
+  var childs []*sitter.Node
+  for c := range children(n) {
+   if c != nil { childs = append(childs, c) }
+  }
+  for i := len(childs) - 1; i >= 0; i-- { stack = append(stack, childs[i]) }
+  if len(stack) > 20000 { return }
+ }
+}
+func fallbackRoot(n *sitter.Node) *sitter.Node {
+ for n != nil && n.Parent() != nil { n = n.Parent() }
+ return n
+}
+func (f *sourceFile) fallbackIsToolCall(n *sitter.Node) bool {
+ if n == nil || n.Kind() != "call" { return false }
+ callee := n.ChildByFieldName("function")
+ if callee == nil { callee = firstChild(n) }
+ if callee == nil { return false }
+ if callee.Kind() == "identifier" { return f.text(callee) == "Tool" }
+ if callee.Kind() == "attribute" { return f.text(callee.ChildByFieldName("attribute")) == "Tool" }
+ return false
+}
+func (f *sourceFile) fallbackHasDirectToolReturn(fn *sitter.Node) bool {
+ found := false
+ f.fallbackWalk(fn, func(n *sitter.Node) {
+  if found || n.Kind() != "return_statement" { return }
+  for c := range children(n) {
+   if f.fallbackIsToolCall(c) { found = true; return }
+   if c.Kind() == "list" || c.Kind() == "tuple" || c.Kind() == "expression_list" {
+    for e := range children(c) {
+     if f.fallbackIsToolCall(e) { found = true; return }
+    }
+   }
+   if c.Kind() == "call" {
+    if args := c.ChildByFieldName("arguments"); args != nil {
+     if kw := f.keyword(args, "tools"); kw != nil && (kw.Kind() == "list" || kw.Kind() == "tuple") {
+      for e := range children(kw) {
+       if f.fallbackIsToolCall(e) { found = true; return }
+      }
+     }
+    }
+   }
+  }
+ })
+ return found
+}
+func fallbackEnclosing(n *sitter.Node, kind string) *sitter.Node {
+ for p := n; p != nil; p = p.Parent() {
+  if p.Kind() == kind { return p }
+ }
+ return nil
+}
+func (f *sourceFile) fallbackFindAssignment(name string, root *sitter.Node, before *sitter.Node) *sitter.Node {
+ var best *sitter.Node
+ var first *sitter.Node
+ f.fallbackWalk(root, func(n *sitter.Node) {
+  if n.Kind() != "assignment" { return }
+  left := n.ChildByFieldName("left")
+  if left == nil { left = firstChild(n) }
+  if left == nil { return }
+  matched := false
+  if left.Kind() == "identifier" && f.text(left) == name { matched = true }
+  if left.Kind() == "pattern_binding" || left.Kind() == "tuple_pattern" {
+   for c := range children(left) {
+    if c.Kind() == "identifier" && f.text(c) == name { matched = true }
+   }
+  }
+  if !matched { return }
+  right := n.ChildByFieldName("right")
+  if right == nil {
+   var childs []*sitter.Node
+   for c := range children(n) { childs = append(childs, c) }
+   if len(childs) >= 2 { right = childs[len(childs)-1] }
+  }
+  if right == nil { return }
+  if first == nil { first = right }
+  if before != nil && right.StartByte() < before.StartByte() { best = right }
+ })
+ if best != nil { return best }
+ return first
+}
+func (f *sourceFile) fallbackClassAttr(classNode *sitter.Node, attr string) *string {
+ var result *string
+ f.fallbackWalk(classNode, func(n *sitter.Node) {
+  if result != nil || n.Kind() != "assignment" { return }
+  left := n.ChildByFieldName("left")
+  if left == nil { left = firstChild(n) }
+  if left == nil { return }
+  right := n.ChildByFieldName("right")
+  if right == nil {
+   var childs []*sitter.Node
+   for c := range children(n) { childs = append(childs, c) }
+   if len(childs) >= 2 { right = childs[len(childs)-1] }
+  }
+  if right == nil { return }
+  if left.Kind() == "identifier" && f.text(left) == attr {
+   if lit := f.literal(right); lit != nil { result = lit }
+   return
+  }
+  if left.Kind() == "attribute" && f.text(left.ChildByFieldName("attribute")) == attr {
+   obj := left.ChildByFieldName("object")
+   if obj != nil && f.text(obj) == "self" {
+    if lit := f.literal(right); lit != nil { result = lit }
+   }
+  }
+ })
+ return result
+}
+func (f *sourceFile) fallbackLoopIterable(varName string, root *sitter.Node, before *sitter.Node) *sitter.Node {
+ var result *sitter.Node
+ f.fallbackWalk(root, func(n *sitter.Node) {
+  if result != nil { return }
+  if n.Kind() != "for_statement" && n.Kind() != "for_in_clause" { return }
+  left := n.ChildByFieldName("left")
+  if left == nil { left = firstChild(n) }
+  if left == nil { return }
+  matched := false
+  if left.Kind() == "identifier" && f.text(left) == varName { matched = true }
+  if !matched {
+   for c := range children(left) {
+    if c.Kind() == "identifier" && f.text(c) == varName { matched = true }
+    for cc := range children(c) {
+     if cc.Kind() == "identifier" && f.text(cc) == varName { matched = true }
+    }
+   }
+  }
+  if !matched { return }
+  right := n.ChildByFieldName("right")
+  if right == nil {
+   var childs []*sitter.Node
+   for c := range children(n) { childs = append(childs, c) }
+   if len(childs) >= 2 { right = childs[1] }
+  }
+  if right == nil { return }
+  if right.Kind() == "identifier" {
+   if v := f.fallbackFindAssignment(f.text(right), root, before); v != nil { result = v; return }
+  }
+  if right.Kind() == "call" {
+   callee := right.ChildByFieldName("function")
+   if callee != nil && callee.Kind() == "attribute" {
+    obj := callee.ChildByFieldName("object")
+    if obj != nil && obj.Kind() == "identifier" {
+     if v := f.fallbackFindAssignment(f.text(obj), root, before); v != nil { result = v; return }
+    }
+   }
+  }
+  result = right
+ })
+ return result
+}
+func fallbackFieldIndex(name string) int {
+ switch name {
+ case "name":
+  return 0
+ case "description":
+  return 1
+ case "input_schema", "inputSchema", "schema":
+  return 2
+ case "handler":
+  return 3
+ }
+ return -1
+}
+func (f *sourceFile) fallbackDictValue(dict *sitter.Node, key string) *string {
+ if dict == nil || dict.Kind() != "dict" { return nil }
+ for pair := range children(dict) {
+  if pair.Kind() != "pair" { continue }
+  var childs []*sitter.Node
+  for c := range children(pair) { childs = append(childs, c) }
+  if len(childs) < 2 { continue }
+  k := f.literal(childs[0])
+  if k != nil && *k == key { return f.literal(childs[1]) }
+ }
+ return nil
+}
+func (f *sourceFile) fallbackFirstElement(listNode *sitter.Node) *sitter.Node {
+ if listNode == nil { return nil }
+ if listNode.Kind() == "list" || listNode.Kind() == "tuple" || listNode.Kind() == "expression_list" || listNode.Kind() == "dict" {
+  for c := range children(listNode) { return c }
+ }
+ return nil
+}
+func (f *sourceFile) fallbackResolveExpr(expr *sitter.Node, root *sitter.Node, ctx *sitter.Node) *string {
+ if expr == nil { return nil }
+ if lit := f.literal(expr); lit != nil { return lit }
+ switch expr.Kind() {
+ case "identifier":
+  name := f.text(expr)
+  if iterVal := f.fallbackLoopIterable(name, root, ctx); iterVal != nil {
+   if el := f.fallbackFirstElement(iterVal); el != nil {
+    if lit := f.literal(el); lit != nil { return lit }
+   }
+  }
+  if v := f.fallbackFindAssignment(name, root, ctx); v != nil {
+   if lit := f.literal(v); lit != nil { return lit }
+  }
+  return nil
+ case "attribute":
+  obj := expr.ChildByFieldName("object")
+  attr := f.text(expr.ChildByFieldName("attribute"))
+  if obj == nil || attr == "" { return nil }
+  if obj.Kind() == "identifier" && f.text(obj) == "self" {
+   if classNode := fallbackEnclosing(ctx, "class_definition"); classNode != nil { return f.fallbackClassAttr(classNode, attr) }
+   return nil
+  }
+  if obj.Kind() == "identifier" {
+   varName := f.text(obj)
+   if iterVal := f.fallbackLoopIterable(varName, root, ctx); iterVal != nil {
+    if el := f.fallbackFirstElement(iterVal); el != nil {
+     if el.Kind() == "dict" { return f.fallbackDictValue(el, attr) }
+     if el.Kind() == "call" {
+      if args := el.ChildByFieldName("arguments"); args != nil {
+       idx := fallbackFieldIndex(attr)
+       if idx >= 0 {
+        p2 := 0
+        for a := range children(args) {
+         if a.Kind() == "keyword_argument" { continue }
+         if p2 == idx {
+          if lit := f.literal(a); lit != nil { return lit }
+          break
+         }
+         p2++
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+  return nil
+ case "subscript":
+  obj := expr.ChildByFieldName("value")
+  if obj == nil { obj = firstChild(expr) }
+  var keyLit *string
+  var childs []*sitter.Node
+  for c := range children(expr) { childs = append(childs, c) }
+  if len(childs) >= 2 { keyLit = f.literal(childs[len(childs)-1]) }
+  if obj != nil && obj.Kind() == "identifier" && keyLit != nil {
+   varName := f.text(obj)
+   if iterVal := f.fallbackLoopIterable(varName, root, ctx); iterVal != nil {
+    if el := f.fallbackFirstElement(iterVal); el != nil && el.Kind() == "dict" { return f.fallbackDictValue(el, *keyLit) }
+   }
+   if v := f.fallbackFindAssignment(varName, root, ctx); v != nil && v.Kind() == "dict" { return f.fallbackDictValue(v, *keyLit) }
+  }
+  return nil
+ }
+ return nil
+}
+func (f *sourceFile) fallbackResolveToolField(call *sitter.Node, root *sitter.Node, field string, pos int) *string {
+ args := call.ChildByFieldName("arguments")
+ if args == nil { return nil }
+ if kw := f.keyword(args, field); kw != nil {
+  if lit := f.literal(kw); lit != nil { return lit }
+  return f.fallbackResolveExpr(kw, root, call)
+ }
+ p := 0
+ for a := range children(args) {
+  if a.Kind() == "keyword_argument" { continue }
+  if p == pos {
+   if lit := f.literal(a); lit != nil { return lit }
+   return f.fallbackResolveExpr(a, root, call)
+  }
+  p++
+ }
+ return nil
+}
+func (f *sourceFile) fallbackEmitListTools(fn *sitter.Node) {
+ if fn == nil || f.fallbackHasDirectToolReturn(fn) { return }
+ root := fallbackRoot(fn)
+ if root == nil { return }
+ var toolCalls []*sitter.Node
+ f.fallbackWalk(root, func(n *sitter.Node) {
+  if f.fallbackIsToolCall(n) { toolCalls = append(toolCalls, n) }
+ })
+ if len(toolCalls) == 0 { return }
+ existing := make(map[string]bool)
+ for _, t := range f.tools {
+  if t.Name != "" { existing[t.Name] = true }
+  if t.name != nil && *t.name != "" { existing[*t.name] = true }
+ }
+ emitted := make(map[string]bool)
+ for i, tc := range toolCalls {
+  if i >= maxStaticListItems { break }
+  if !f.allowExpansion(64) { return }
+  namePtr := f.fallbackResolveToolField(tc, root, "name", 0)
+  toolName := ""
+  if namePtr != nil && *namePtr != "" { toolName = *namePtr } else {
+   toolName = "tool"
+   if i > 0 { toolName = "tool_" + strconv.Itoa(i) }
+  }
+  if existing[toolName] || emitted[toolName] { continue }
+  loc := f.location(tc)
+  if loc == nil { continue }
+  siteCopy := *loc
+  descPtr := f.fallbackResolveToolField(tc, root, "description", 1)
+  reg := registration{ToolFact: model.ToolFact{DeclarationLocation: &siteCopy, SourceLocation: &siteCopy, DescriptionResolved: descPtr != nil, DeclaredDescription: descPtr, ParametersIncomplete: true}}
+  reg.Name = toolName
+  n := toolName
+  reg.name = &n
+  f.tools = append(f.tools, reg)
+  f.materializedTools = true
+  emitted[toolName] = true
+ }
+}
+func (f *sourceFile) fallbackCollectLoopNames(expr *loopCollectionExpr, names *[]string, depth int) {
+ if expr == nil || depth > 4 || expr.opaque { return }
+ if expr.kind == loopCollConcat {
+  f.fallbackCollectLoopNames(expr.left, names, depth+1)
+  f.fallbackCollectLoopNames(expr.right, names, depth+1)
+  return
+ }
+ for _, elem := range expr.elements {
+  if elem.item != nil && elem.item.name != nil && *elem.item.name != "" {
+   *names = append(*names, *elem.item.name)
+   continue
+  }
+  if elem.expr != nil { f.fallbackCollectLoopNames(elem.expr, names, depth+1) }
+ }
+}
+func (f *sourceFile) fallbackEmitLoopAddTool(call *sitter.Node, loopCtx *staticLoopCtx, deferred bool, origin serverOrigin, fallbackName *string) bool {
+ if loopCtx != nil && loopCtx.collExpr != nil && loopCtx.collExpr.opaque { return false }
+ var names []string
+ if loopCtx != nil {
+  if loopCtx.collExpr != nil && !loopCtx.collExpr.opaque { f.fallbackCollectLoopNames(loopCtx.collExpr, &names, 0) }
+  if len(names) == 0 && loopCtx.mapExpr != nil {
+   for _, e := range loopCtx.mapExpr.entries {
+    if e.key != "" { names = append(names, e.key) }
+   }
+  }
+ }
+ if len(names) == 0 {
+  if fallbackName != nil && *fallbackName != "" { names = []string{*fallbackName} } else { names = []string{"tool"} }
+ }
+ loc := f.location(call)
+ if loc == nil { return false }
+ siteCopy := *loc
+ for i, toolName := range names {
+  if i >= maxStaticListItems { break }
+  reg := registration{ToolFact: model.ToolFact{DeclarationLocation: &siteCopy, SourceLocation: &siteCopy, DescriptionResolved: false, ParametersIncomplete: true}}
+  reg.Name = toolName
+  n := toolName
+  reg.name = &n
+  if deferred {
+   gap := ""
+   if f.sdkLine != 0 { gap = "unresolved_server_receiver" }
+   f.deferredTools = append(f.deferredTools, deferredToolReg{origin: origin, fallbackGap: gap, site: siteCopy, reg: reg, handlerBodyID: 0})
+  } else {
+   f.tools = append(f.tools, reg)
+   f.materializedTools = true
+  }
+ }
+ return true
+}
 func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	def := dec.Parent()
 	fn := def.ChildByFieldName("definition")
@@ -230,6 +591,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		f.resourceReaders = append(f.resourceReaders, fn)
 	case "list_tools":
 		h.list = true
+		f.fallbackEmitListTools(fn)
 	case "call_tool":
 		h.server.dispatchers++
 		h.server.callFnID = f.fnID(fn)
@@ -304,6 +666,13 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 		}
 	}
 	fn, imported := f.handler(ref, env)
+	if fn == nil && imported.file == "" && loop && method == "add_tool" && state.staticLoop != nil {
+		var fallbackName *string
+		if args != nil {
+			if kw := f.keyword(args, "name"); kw != nil { fallbackName = f.literal(kw) }
+		}
+		if f.fallbackEmitLoopAddTool(call, state.staticLoop, deferred, receiver.origin, fallbackName) { return f.remaining >= 0 }
+	}
 	span := call
 	if fn != nil {
 		span = fn.node
