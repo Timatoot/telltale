@@ -191,6 +191,7 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 	if err := ctx.Err(); err != nil {
 		return facts.Result{}, err
 	}
+	applyLowLevelListTools(snap, files, &result)
 	return result, nil
 }
 
