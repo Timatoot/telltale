@@ -393,6 +393,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	f.expandLocalWrapperCalls()
 	f.ftMaterializeFactoryLoopTools()
+	f.extFBFallbackTools()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
