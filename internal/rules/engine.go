@@ -521,7 +521,10 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 			return
 		}
 	}
-	fp := model.TaintSinkFingerprint(ruleID, m.Span.Path, name, m.TaintedParameter, m.NormalizedCallee, ordinal)
+	if (ruleID == traversal || ruleID == traversalWrite || ruleID == traversalDelete) && isSafeFSPathContext(m) {
+return
+}
+fp := model.TaintSinkFingerprint(ruleID, m.Span.Path, name, m.TaintedParameter, m.NormalizedCallee, ordinal)
 	declared := "Resource parameter"
 	var toolID string
 	if tool != nil {
