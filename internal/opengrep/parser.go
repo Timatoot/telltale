@@ -239,7 +239,7 @@ var knownRuleIDs = map[string]bool{
 	"fs-read":                 true,
 	"cmd-exec":                true,
 	"cmd-arg-exec":            true,
-	"cmd-eval":                true,
+	"code-eval-bridge": true, "cmd-eval":                true,
 	"fs-write-taint":          true,
 	"fs-delete-taint":         true,
 	"fs-weak-guard":           true,

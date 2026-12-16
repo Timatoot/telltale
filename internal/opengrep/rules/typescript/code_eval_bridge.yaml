@@ -1,0 +1,167 @@
+rules:
+  - id: code-eval-bridge
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches a code evaluation, scripting bridge, or dynamic import sink.
+    metadata:
+      category: code_eval
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: function $F(..., $PARAM, ...) { ... }
+              - pattern: function (..., $PARAM, ...) { ... }
+              - pattern: (..., $PARAM, ...) => ...
+              - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $FS.writeFile($PATH, $DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $PATH
+      - pattern: writeFile($PATH, $DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $PATH
+      - pattern: $FS.writeFileSync($PATH, $DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $ALLOWLIST[$KEY]
+              - pattern: $ALLOWLIST.get($KEY, ...)
+          - focus-metavariable: $KEY
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.$METHOD($X, ...)
+              - pattern: $METHOD($X, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: (?i)^(validate|sanitize|verify|check|resolve|lookup|get_allowed|allowed).*(script|js|url|code|input|command|source|path)?$
+          - focus-metavariable: $X
+      - pattern: Number(...)
+        exact: true
+      - pattern: parseInt(..., 10)
+        exact: true
+      - pattern: parseFloat(...)
+        exact: true
+      - pattern: BigInt(...)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.includes($CHECKED)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if ($ALLOWED.has($CHECKED)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($CHECKED === "$LITERAL") {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if ($CHECKED !== "$LITERAL") { return ...; }
+                      $USE
+                  - pattern: |
+                      if ($CHECKED !== "$LITERAL") { throw $ERR; }
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.$METHOD($INPUT, ...)
+              - pattern: $METHOD($INPUT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: (?i)^(execute.*(jxa|applescript|script|code|function|command|python|ipc|freecad|js|electron|node)|run.*(jxa|applescript|script|function|code|python|node)|exec.*(script|python|node|command|code)|systemevents|osascript|executeinelectron|runfunctionsourceinappservice|executefreecadscript|executeipccommand|findcollectionbynameorid|evaluate|execute)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: executeJxa($INPUT, ...)
+              - pattern: executeJxa<$T>($INPUT, ...)
+              - pattern: runJxa($INPUT, ...)
+              - pattern: runJxa<$T>($INPUT, ...)
+              - pattern: runAppleScript($INPUT, ...)
+              - pattern: runAppleScript<$T>($INPUT, ...)
+              - pattern: systemEvents($INPUT, ...)
+              - pattern: systemEvents<$T>($INPUT, ...)
+              - pattern: osascript($INPUT, ...)
+              - pattern: executeInElectron($INPUT, ...)
+              - pattern: runFunctionSourceInAppService($INPUT, ...)
+              - pattern: executeFreeCADScript($INPUT, ...)
+              - pattern: executeIPCCommand($INPUT, ...)
+              - pattern: $OBJ.executeJxa($INPUT, ...)
+              - pattern: $OBJ.executeJxa<$T>($INPUT, ...)
+              - pattern: $OBJ.runJxa($INPUT, ...)
+              - pattern: $OBJ.runAppleScript($INPUT, ...)
+              - pattern: $OBJ.systemEvents($INPUT, ...)
+              - pattern: $OBJ.executeInElectron($INPUT, ...)
+              - pattern: $OBJ.execPythonScript($INPUT, ...)
+              - pattern: $OBJ.execNodeMethod($INPUT, ...)
+              - pattern: $OBJ.findCollectionByNameOrId($INPUT, ...)
+              - pattern: $OBJ.evaluate($INPUT, ...)
+              - pattern: $OBJ.execute($INPUT, ...)
+              - pattern: $OBJ.executor.execute($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL("osascript", $INPUT, ...)
+              - pattern: $OBJ.$METHOD("osascript", $INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.evaluate($INPUT, ...)
+              - pattern: $OBJ.sendCommand($ID, "Runtime.evaluate", $INPUT, ...)
+              - pattern: $OBJ.scripting.executeScript($INPUT, ...)
+              - pattern: $OBJ.executeScript($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.call("execute", $INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: import($INPUT)
+              - pattern: require($INPUT, ...)
+              - pattern: $OBJ.runInThisContext($INPUT, ...)
+              - pattern: $OBJ.runInNewContext($INPUT, ...)
+              - pattern: $OBJ.runInContext($INPUT, ...)
+              - pattern: new $OBJ.Script($INPUT, ...)
+              - pattern: new Script($INPUT, ...)
+          - focus-metavariable: $INPUT
