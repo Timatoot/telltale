@@ -209,6 +209,7 @@ func readSource(root *os.Root, path string) ([]byte, error) {
 }
 
 type sourceFile struct {
+	rootNode *sitter.Node
 	path, lang string
 	data       []byte
 	*moduleSummary
@@ -313,6 +314,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		return "syntax_error"
 	}
 	f.programID = root.Id()
+	f.rootNode = root
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
@@ -390,6 +392,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 	}
 	f.expandLocalWrapperCalls()
+	f.ftMaterializeFactoryLoopTools()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
@@ -978,6 +981,10 @@ func moduleRole(name *string) role {
 			return schemaModule
 		case "fastmcp":
 			return fastModule
+		case "tmcp":
+			return sdkModule
+		case "@remote-mcp/server":
+			return fastModule
 		case "zod", "zod/v3", "zod/v4":
 			return zod
 		case "zod-to-json-schema":
@@ -1033,7 +1040,7 @@ func member(module binding, name string) binding {
 		return binding{role: constructor, typeRole: constructor}
 	case module.role == lowModule && name == "Server":
 		return binding{role: lowConstructor, typeRole: lowConstructor}
-	case module.role == fastModule && name == "FastMCP":
+	case module.role == fastModule && (name == "FastMCP" || name == "MCPRouter"):
 		return binding{role: fastConstructor, typeRole: fastConstructor}
 	case module.role == schemaModule && name == "ListToolsRequestSchema":
 		return binding{role: listSchema}
@@ -1092,7 +1099,7 @@ func memberTypeRole(modRole role, name string) role {
 		return constructor
 	case modRole == lowModule && name == "Server":
 		return lowConstructor
-	case modRole == fastModule && name == "FastMCP":
+	case modRole == fastModule && (name == "FastMCP" || name == "MCPRouter"):
 		return fastConstructor
 	default:
 		return unknown
@@ -1226,6 +1233,11 @@ func (f *sourceFile) resolveTypeNode(typeNode *sitter.Node, env *scope, depth, a
 			}
 			if wantArgs > 0 && childCount(typeArgs) == wantArgs && !f.isTypeNameShadowed(utilName, env) {
 				return f.resolveTypeNode(first(typeArgs), env, depth+1, aliasHops, visited)
+			}
+		}
+		if kind(nameNode) == "type_identifier" {
+			if res := f.resolveTypeName(f.text(nameNode), env, depth+1, aliasHops, visited); res.ctor != unknown || res.imported.file != "" {
+				return res
 			}
 		}
 	}
