@@ -359,6 +359,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if receiverSym.File != "" {
 			f.transports.InheritImport(id, receiverSym)
 		}
+	if kind == "streamable_http" && f.keyword(args, "host") == nil && keywordSplat(args) == nil {
+			f.transports.Options(id).FrameworkDefaultDNS = true
+		}
 	case name == "mcp.server.stdio.stdio_server":
 		kind = "stdio"
 	case name == "mcp.server.sse.SseServerTransport":
@@ -374,6 +377,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		f.transports.Inherit(id, receiver)
 		if receiverSym.File != "" {
 			f.transports.InheritImport(id, receiverSym)
+		}
+	if method == "streamable_http_app" {
+			f.transports.Options(id).FrameworkDefaultDNS = true
 		}
 	case name == "uvicorn.run":
 		app := first
@@ -407,6 +413,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case name == "mcp.server.transport_security.TransportSecuritySettings":
 		enabled := f.keyword(args, "enable_dns_rebinding_protection")
 		if enabled != nil && enabled.Kind() == "false" {
+			f.transports.Options(id).DNSDisabled = true
 			break
 		}
 		if (enabled != nil && enabled.Kind() == "true") ||
@@ -797,6 +804,9 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 	}
 	if s := f.literal(key); s != nil {
 		lower := strings.ToLower(*s)
+		if strings.Contains(lower, "token") || strings.Contains(lower, "pairing") {
+			lower = "authorization"
+		}
 		switch lower {
 		case "origin", "host":
 			return lower

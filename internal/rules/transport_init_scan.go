@@ -99,6 +99,15 @@ func transportInitTextSafe(text string) bool {
 	if (strings.Contains(lower, "bedrock_agentcore") || strings.Contains(lower, "bedrockagentcoreapp")) && strings.Contains(lower, "agentcore") {
 		return true
 	}
+	if strings.Contains(text, "createMcpExpressApp") && !strings.Contains(text, "0.0.0.0") {
+		return true
+	}
+	if strings.Contains(text, "FastMCP(") && strings.Contains(lower, "streamable") && !strings.Contains(text, "0.0.0.0") && !strings.Contains(lower, "enable_dns_rebinding_protection=false") && !strings.Contains(lower, "enable_dns_rebinding_protection: false") && !strings.Contains(lower, "enable_dns_rebinding_protection = false") {
+		return true
+	}
+	if strings.Contains(text, "401") && (strings.Contains(lower, "pairing") || strings.Contains(lower, "token")) && strings.Contains(text, "add_middleware") && !strings.Contains(text, "0.0.0.0") {
+		return true
+	}
 	hasAuthHook := strings.Contains(lower, "registermiddlewares") || strings.Contains(lower, "getauthinfo") || strings.Contains(lower, "oauth_provider") || strings.Contains(lower, "authinfo") || strings.Contains(text, "req.auth") || strings.Contains(lower, "onrequest")
 	hasExportFactory := strings.Contains(text, "export function") || strings.Contains(text, "export const") || strings.Contains(text, "export class") || strings.Contains(text, "export async function") || strings.Contains(text, "def create_") || strings.Contains(text, "createMcpHandler") || strings.Contains(text, "create_asgi_app")
 	hasNoListener := !strings.Contains(text, ".listen(") && !strings.Contains(text, "uvicorn.run") && !strings.Contains(text, "mcp.run(") && !strings.Contains(text, ".run(transport")
