@@ -498,6 +498,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if !f.bindToolAssignment(&b, n, right, env, name) {
 				return "resource_limit"
 			}
+			b.toolDecorator = f.isToolDecoratorExpr(right, env)
 			env.bind(name, b)
 		}
 	case "as_pattern":
@@ -979,6 +980,7 @@ type binding struct {
 	ctorFnID        uint64
 	httpClient      string
 	httpFollowRedir bool
+	toolDecorator bool
 }
 
 func (s *scope) lookup(name string) binding {
@@ -1010,6 +1012,15 @@ func (s *scope) resolve(name string) string {
 
 func isConstructor(name string) bool {
 	last := name[strings.LastIndex(name, ".")+1:]
+	if last == "McpServer" && strings.HasPrefix(name, "zeromcp.") {
+		return true
+	}
+	if last == "MCPServer" && strings.HasPrefix(name, "dedalus_mcp.") {
+		return true
+	}
+	if (last == "FunctionApp" || last == "Blueprint") && strings.HasPrefix(name, "azure.functions.") {
+		return true
+	}
 	return (last == "FastMCP" || last == "MCPServer") &&
 		(strings.HasPrefix(name, "mcp.") || strings.HasPrefix(name, "fastmcp."))
 }
