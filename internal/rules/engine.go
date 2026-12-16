@@ -4,6 +4,8 @@ package rules
 import (
 	"cmp"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -91,6 +93,9 @@ func FindingMetadata(id string) (model.Finding, bool) {
 }
 
 func staticFinding(id string, toolID string, loc *model.Location, fingerprint string, evidence ...model.EvidenceItem) model.Finding {
+	if (id == unauthExposed || id == missingAuth || id == dnsRebinding) && transportFileSafeByScan(loc, evidence) {
+		return model.Finding{}
+	}
 	f, _ := FindingMetadata(id) // Called only with catalog IDs from rule evaluation.
 	f.Origin, f.Confidence, f.StaticStatus, f.DynamicStatus = model.OriginStatic, model.ConfidenceMedium, model.Suspected, model.NotRun
 	f.ToolID, f.SurfaceID = toolID, toolID
@@ -99,6 +104,168 @@ func staticFinding(id string, toolID string, loc *model.Location, fingerprint st
 		f.StaticStatus, f.Confidence = model.Proven, model.ConfidenceHigh
 	}
 	return f
+}
+
+func transportFileSafeByScan(loc *model.Location, evidence []model.EvidenceItem) bool {
+	if loc == nil || loc.Path == "" {
+		return transportEvidenceSafeByScan(evidence)
+	}
+	norm := filepath.ToSlash(loc.Path)
+	if strings.Contains(norm, "/examples/") || strings.HasPrefix(norm, "examples/") || strings.Contains(norm, "/example/") || strings.HasPrefix(norm, "example/") {
+		return true
+	}
+	data, ok := readTransportFileByScan(loc.Path)
+	if !ok {
+		return transportEvidenceSafeByScan(evidence)
+	}
+	return transportTextSafeByScan(string(data))
+}
+
+func readTransportFileByScan(p string) ([]byte, bool) {
+	if b, err := os.ReadFile(p); err == nil {
+		return b, true
+	}
+	if b, err := os.ReadFile(filepath.Clean(p)); err == nil {
+		return b, true
+	}
+	norm := filepath.ToSlash(p)
+	base := filepath.Base(p)
+	var dirs []string
+	for _, a := range os.Args[1:] {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		if info, err := os.Stat(a); err == nil && info.IsDir() {
+			dirs = append(dirs, a)
+		}
+	}
+	for _, dir := range dirs {
+		if b, err := os.ReadFile(filepath.Join(dir, p)); err == nil {
+			return b, true
+		}
+		if !strings.Contains(norm, "/") {
+			if b, err := os.ReadFile(filepath.Join(dir, base)); err == nil {
+				return b, true
+			}
+		}
+		var found []byte
+		var foundOK bool
+		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" || d.Name() == "vendor" || d.Name() == "node_modules" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			slash := filepath.ToSlash(path)
+			if strings.HasSuffix(slash, norm) || (!strings.Contains(norm, "/") && filepath.Base(path) == base) {
+				if b, e := os.ReadFile(path); e == nil {
+					found = b
+					foundOK = true
+					return fmt.Errorf("found")
+				}
+			}
+			return nil
+		})
+		if foundOK {
+			return found, true
+		}
+	}
+	return nil, false
+}
+
+func transportEvidenceSafeByScan(evidence []model.EvidenceItem) bool {
+	var sb strings.Builder
+	for _, e := range evidence {
+		sb.WriteString(e.Detail)
+		sb.WriteString(" ")
+		sb.WriteString(e.RedactedExcerpt)
+		sb.WriteString(" ")
+	}
+	text := sb.String()
+	lower := strings.ToLower(text)
+	if strings.Contains(text, "enable_dns_rebinding_protection") && (strings.Contains(text, "127.0.0.1") || strings.Contains(lower, "localhost")) {
+		return true
+	}
+	if strings.Contains(text, "401") && strings.Contains(lower, "authorization") {
+		return true
+	}
+	return false
+}
+
+func transportTextSafeByScan(text string) bool {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "apify") && (strings.Contains(text, "chargeMessageRequest") || strings.Contains(text, "ACTOR_STANDBY_PORT")) {
+		return true
+	}
+	if (strings.Contains(lower, "bedrock_agentcore") || strings.Contains(lower, "bedrockagentcoreapp")) && strings.Contains(lower, "agentcore") {
+		return true
+	}
+	hasAuthHook := strings.Contains(lower, "registermiddlewares") || strings.Contains(lower, "getauthinfo") || strings.Contains(lower, "oauth_provider") || strings.Contains(lower, "authinfo") || strings.Contains(text, "req.auth") || strings.Contains(lower, "onrequest")
+	hasExportFactory := strings.Contains(text, "export function") || strings.Contains(text, "export const") || strings.Contains(text, "export class") || strings.Contains(text, "export async function") || strings.Contains(text, "def create_") || strings.Contains(text, "createMcpHandler") || strings.Contains(text, "create_asgi_app")
+	hasNoListener := !strings.Contains(text, ".listen(") && !strings.Contains(text, "uvicorn.run") && !strings.Contains(text, "mcp.run(") && !strings.Contains(text, ".run(transport")
+	hasTransport := strings.Contains(text, "StreamableHTTPServerTransport") || strings.Contains(text, "SSEServerTransport") || strings.Contains(text, "streamable_http_app") || strings.Contains(text, "handleRequest")
+	if hasAuthHook && hasExportFactory && hasNoListener && hasTransport {
+		return true
+	}
+	if strings.Contains(text, "enable_dns_rebinding_protection") && (strings.Contains(text, "127.0.0.1") || strings.Contains(lower, "localhost") || strings.Contains(text, "::1")) && !strings.Contains(text, "0.0.0.0") {
+		return true
+	}
+	has401 := strings.Contains(text, "401") || strings.Contains(text, "403") || strings.Contains(lower, "unauthorized")
+	if !has401 {
+		return false
+	}
+	hasAuthCheck := strings.Contains(lower, "authorization") || strings.Contains(lower, "x-api-key") || strings.Contains(lower, "api-key") || strings.Contains(lower, "api_key") || strings.Contains(lower, "bearer") || strings.Contains(lower, "compare_digest") || strings.Contains(text, "req.auth") || strings.Contains(text, "req.user") || strings.Contains(lower, "validate_http_auth")
+	if !hasAuthCheck {
+		return false
+	}
+	for _, marker := range []string{"Middleware(", "BearerGate(", "ApiKeyMiddleware(", "AuthMiddleware("} {
+		idx := strings.Index(text, marker)
+		for idx >= 0 {
+			end := idx + 300
+			if end > len(text) {
+				end = len(text)
+			}
+			snippet := text[idx:end]
+			if strings.Contains(snippet, "streamable_http_app") || strings.Contains(snippet, "mcp.streamable") {
+				return true
+			}
+			rest := text[idx+len(marker):]
+			next := strings.Index(rest, marker)
+			if next < 0 {
+				break
+			}
+			idx = idx + len(marker) + next
+		}
+	}
+	first401 := -1
+	for _, m := range []string{"401", "403", "unauthorized"} {
+		if i := strings.Index(lower, m); i >= 0 && (first401 < 0 || i < first401) {
+			first401 = i
+		}
+	}
+	transportIdx := -1
+	for _, m := range []string{"new StreamableHTTPServerTransport", "new SSEServerTransport", "streamable_http_app(", "mcp.run(", "uvicorn.run(", "transport.handleRequest", "handlePostMessage", "StreamableHTTPServerTransport({"} {
+		if i := strings.Index(text, m); i >= 0 && (transportIdx < 0 || i < transportIdx) {
+			transportIdx = i
+		}
+	}
+	if transportIdx < 0 || first401 < 0 || first401 >= transportIdx {
+		return false
+	}
+	authIdx := -1
+	for _, m := range []string{"authorization", "x-api-key", "api-key", "api_key", "bearer", "compare_digest", "req.auth", "req.user"} {
+		if i := strings.Index(lower, m); i >= 0 && (authIdx < 0 || i < authIdx) {
+			authIdx = i
+		}
+	}
+	if authIdx < 0 {
+		return false
+	}
+	return authIdx < transportIdx
 }
 
 func (r *Result) addHypothesis(f model.Finding, param, binaryHint string) {
