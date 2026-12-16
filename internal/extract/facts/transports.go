@@ -57,7 +57,7 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.DNS = o.DNS || other.DNS
 	o.CORS = o.CORS || other.CORS
 	o.ReflectedCORS = o.ReflectedCORS || other.ReflectedCORS
-	o.CredentialsCORS = o.CredentialsCORS || other.CredentialsCORS
+	o.CredentialsCORS = o.CredentialsCORS || (other.CredentialsCORS && (other.CORS || other.ReflectedCORS))
 }
 
 // TransportSymbol identifies a named or default export in another snapshot file.

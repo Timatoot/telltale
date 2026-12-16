@@ -21,6 +21,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 		}
 		ordinal, _ := strconv.Atoi(t.TransportID[strings.LastIndexByte(t.TransportID, '#')+1:])
 		emit := func(id, trigger string) {
+			if _, ok := catalog[id]; !ok { return }
 			fp := model.TransportFingerprint(id, t.Location.Path, t.Kind, trigger, ordinal)
 			f := staticFinding(id, "", &t.Location, fp, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceTreeSitter, Detail: trigger})
 			f.SurfaceID = t.TransportID
@@ -68,7 +69,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 		permissiveCORS := t.WildcardCORS || t.ReflectedCORS
 		if permissiveCORS && t.CredentialsCORS {
 			emit(corsCredentials, "cors_credentials")
-		} else if permissiveCORS {
+		} else if permissiveCORS && !t.DNSRebindingProtected {
 			if t.WildcardCORS {
 				emit(wildcardCORS, "cors=*")
 			} else {
@@ -188,6 +189,7 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 	surfaceOrdinals := make(map[string]int)
 	var findings []model.Finding
 	for _, item := range items {
+		if _, ok := catalog[item.ruleID]; !ok { continue }
 		okey := ordinalKey{item.loc.Path, item.ruleID, item.trigger}
 		ordinals[okey]++
 		surfaceOrdinals[item.loc.Path]++

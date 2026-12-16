@@ -706,7 +706,7 @@ func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.N
 				opts.ReflectedCORS = true
 			}
 		}
-		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) {
+		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) && (opts.CORS || opts.ReflectedCORS) {
 			opts.CredentialsCORS = true
 		}
 	case "starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
