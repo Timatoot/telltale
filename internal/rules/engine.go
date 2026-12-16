@@ -300,6 +300,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		t.InferredSinks = nil
 		if t.SourceLocation != nil {
 			r.Findings = append(r.Findings, staticPoison(*t)...)
+			r.evalContractByScan(*t, verify)
 			hits := byHandler[handler{t.ToolID, *t.SourceLocation}]
 			if len(hits) > 0 {
 				paramTypes := make(map[string]string, len(t.Parameters))

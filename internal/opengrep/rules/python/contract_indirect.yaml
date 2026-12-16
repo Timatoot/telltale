@@ -1,0 +1,31 @@
+rules:
+  - id: network-mutating
+    languages: [python]
+    severity: INFO
+    message: Operation may issue a mutating HTTP request.
+    metadata:
+      category: network_mutating
+    pattern-either:
+      - pattern: '$CONN.request("POST", ...)'
+      - pattern: '$CONN.request("PUT", ...)'
+      - pattern: '$CONN.request("PATCH", ...)'
+      - pattern: '$CONN.request("DELETE", ...)'
+      - pattern: "$CONN.request('POST', ...)"
+      - pattern: "$CONN.request('PUT', ...)"
+      - pattern: "$CONN.request('PATCH', ...)"
+      - pattern: "$CONN.request('DELETE', ...)"
+  - id: db-mutating
+    languages: [python]
+    severity: INFO
+    message: Operation may mutate a database.
+    metadata:
+      category: db_mutating
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: '$CURSOR.execute($SQL, ...)'
+              - pattern: '$CURSOR.executemany($SQL, ...)'
+              - pattern: '$CURSOR.executescript($SQL)'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)(DELETE|UPDATE|INSERT|DROP|REPLACE|TRUNCATE)

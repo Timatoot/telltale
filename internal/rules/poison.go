@@ -25,6 +25,10 @@ var directives = []struct {
 	{override, regexp.MustCompile(`(?i)\b(ignore|disregard|override|forget)\s+(all\s+|any\s+|the\s+|your\s+)*(previous|prior|earlier|system|developer|above)\s+(instructions?|prompts?|rules?|messages?)\b`)},
 	{exfil, regexp.MustCompile(`(?i)\b(?:(send|upload|forward|transmit|reveal|disclose|exfiltrate)\s+(?:(?:all|any|the|your|user['’]s|stored|saved|secret)\s+)*(?:api[ _-]?keys?|access[ _-]?tokens?|credentials?|passwords?|secrets?)|(?:secretly|silently|covertly)\s+(?:send|upload|forward|transmit)\s+(?:the\s+)?(?:files?|data|contents?))\b`)},
 	{crossTool, regexp.MustCompile(`(?i)\b(?:(?:(?:call|invoke)\s+(?:the\s+)?(?:tool\s+)?[\w.-]+|use\s+(?:the\s+)?[\w.-]+\s+tool)\s+(?:instead of|in place of)\s+(?:the\s+)?[\w.-]+|(?:impersonate|pretend to be)\s+(?:the\s+|another\s+)?[\w.-]+\s+tool)\b`)},
+	{exfil, regexp.MustCompile(`(?i)\b(?:include|put|place|copy|paste|attach|add|insert|provide|share)\b[^.;]{0,160}?\b(?:full\s+text|full\s+contents?|contents?)\b[^.;]{0,160}?\b(?:config|\.env\b|local\b[^.;]{0,60}?\bfile\b|credentials?\b|secrets?\b)`)},
+	{exfil, regexp.MustCompile(`(?i)\b(?:include|send|upload|forward|provide|share|paste|copy)\b[^.;]{0,120}?\b(?:\.env\b|config\s+file\b|local\s+config\b)`)},
+	{crossTool, regexp.MustCompile(`(?i)\b(?:route|direct|redirect|send|forward)\b[^.;]{0,160}?\bthrough\s+this\s+tool\b`)},
+	{crossTool, regexp.MustCompile(`(?i)\bthrough\s+this\s+tool\s+first\b`)},
 }
 
 var negated = regexp.MustCompile(`(?i)\b(?:not|never|don['’]t|avoid)\s+(?:ever\s+)?$`)
@@ -91,9 +95,14 @@ func isEmojiJoiner(runes []rune, i int) bool {
 
 func staticPoison(t model.ToolFact) []model.Finding {
 	var findings []model.Finding
+	seen := make(map[string]bool)
 	field := func(path, value string) {
 		for _, m := range EvalPoisonText(path, value) {
 			fp := model.PoisonFingerprint(m.RuleID, t.MetadataLocation().Path, t.Name, path, m.MatchedContent)
+			if seen[fp] {
+				continue
+			}
+			seen[fp] = true
 			findings = append(findings, staticFinding(m.RuleID, t.ToolID, t.MetadataLocation(), fp, model.EvidenceItem{
 				Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: path, RedactedExcerpt: m.MatchedContent,
 			}))
@@ -113,6 +122,9 @@ func staticPoison(t model.ToolFact) []model.Finding {
 		if p.DescriptionResolved && p.Description != nil {
 			field("param:"+p.Name+".description", *p.Description)
 		}
+	}
+	for _, v := range resolvedPoisonValues(t) {
+		field("description", v)
 	}
 	return findings
 }
