@@ -231,6 +231,7 @@ func errorKind(raw json.RawMessage) string {
 
 // Values distinguish taint rules from structural sink rules.
 var knownRuleIDs = map[string]bool{
+	"ssrf-url-helper": true,
 	"fs-write":                false,
 	"fs-delete":               false,
 	"fs-overwrite":            false,

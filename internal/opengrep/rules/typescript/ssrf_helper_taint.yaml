@@ -1,0 +1,181 @@
+rules:
+  - id: ssrf-url-helper
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: User-controlled URL reaches outbound request or transport configuration without allowlist validation.
+    metadata:
+      category: security
+      technology: [typescript, mcp]
+      confidence: HIGH
+      likelihood: HIGH
+      impact: HIGH
+      cwe:
+        - 'CWE-918: Server-Side Request Forgery (SSRF)'
+    mode: taint
+    options:
+      taint_interfile: true
+    pattern-sources:
+      - patterns:
+          - pattern-inside: |
+              function $FUNC(..., $PARAM, ...) {
+                ...
+              }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: '(?i).*(url|uri|endpoint|target|tenant|host|link).*'
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              async function $FUNC(..., $PARAM, ...) {
+                ...
+              }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: '(?i).*(url|uri|endpoint|target|tenant|host|link).*'
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern: $OBJ.$PARAM
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: '(?i)^(apiUrl|baseUrl|base_url|api_url|baseURL|BASE_URL|url|endpoint|tenant|targetUrl|target_url|href|host)$'
+      - pattern: $PARAM.apiUrl
+      - pattern: $PARAM.baseUrl
+      - pattern: $PARAM.base_url
+      - pattern: $PARAM.api_url
+      - pattern: $PARAM.baseURL
+      - pattern: $PARAM.BASE_URL
+      - pattern: $PARAM.url
+      - pattern: $PARAM.endpoint
+      - pattern: $PARAM.tenant
+      - pattern: $PARAM.targetUrl
+      - pattern: $PARAM.target_url
+      - pattern: $PARAM.href
+    pattern-sanitizers:
+      - pattern: assertAllowedBaseUrl(...)
+      - pattern: validateBaseUrl(...)
+      - pattern: validateAllowedUrl(...)
+      - pattern: assertAllowedUrl(...)
+      - pattern: sanitizeBaseUrl(...)
+      - pattern: sanitizeUrl(...)
+      - pattern: validateUrl(...)
+      - pattern: assertAllowedOrigin(...)
+      - pattern: validateHttpsUrl(...)
+      - pattern: assertAllowedHost(...)
+      - pattern: validateHost(...)
+      - pattern: validateHostname(...)
+      - pattern: assertAllowedTenant(...)
+      - pattern: validateTenant(...)
+      - pattern: sanitizeTenant(...)
+      - pattern: canonicalUrl(...)
+      - pattern: assertAllowlistedUrl(...)
+      - pattern: validateEndpoint(...)
+      - pattern: assertAllowedEndpoint(...)
+      - patterns:
+          - pattern: $FN(...)
+          - metavariable-regex:
+              metavariable: $FN
+              regex: '(?i)(validate|assertAllowed|sanitize|canonical|allowlist)'
+      - patterns:
+          - pattern: $OBJ.$FN(...)
+          - metavariable-regex:
+              metavariable: $FN
+              regex: '(?i)(validate|assertAllowed|sanitize|canonical|allowlist)'
+    pattern-propagators:
+      - pattern: $OBJ.hostname = $TAINT;
+        from: $TAINT
+        to: $OBJ
+        by-side-effect: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($URL, ...)
+              - pattern: globalThis.fetch($URL, ...)
+              - pattern: internalFetch($URL, ...)
+              - pattern: undiciRequest($URL, ...)
+              - pattern: undici.request($URL, ...)
+              - pattern: undici.fetch($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: https.get($URL, ...)
+              - pattern: http.get($URL, ...)
+              - pattern: https.request($URL, ...)
+              - pattern: http.request($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: axios.get($URL, ...)
+              - pattern: axios.post($URL, ...)
+              - pattern: axios.request($URL, ...)
+              - pattern: axios($URL, ...)
+              - pattern: got($URL, ...)
+              - pattern: got.get($URL, ...)
+              - pattern: got.post($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: $CLIENT.get($URL, ...)
+              - pattern: $CLIENT.post($URL, ...)
+              - pattern: $CLIENT.put($URL, ...)
+              - pattern: $CLIENT.delete($URL, ...)
+              - pattern: $CLIENT.request($URL, ...)
+              - pattern: $CLIENT.head($URL, ...)
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: '(?i).*(api|client|axios|http|got|ky|ofetch).*'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: $API($URL, ...)
+          - metavariable-regex:
+              metavariable: $API
+              regex: '(?i).*(api|client|axios).*'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: new StreamableHTTPClientTransport($URL, ...)
+              - pattern: new SSEClientTransport($URL, ...)
+              - pattern: $CLIENT.setBaseUrl($URL, ...)
+              - pattern: $CLIENT.setBaseURL($URL, ...)
+              - pattern: $CLIENT.registerManual($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: new HttpClient($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($INPUT, ...)
+              - pattern: globalThis.fetch($INPUT, ...)
+              - pattern: internalFetch($INPUT, ...)
+              - pattern: undiciRequest($INPUT, ...)
+              - pattern: undici.request($INPUT, ...)
+              - pattern: undici.fetch($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: https.get($INPUT, ...)
+              - pattern: http.get($INPUT, ...)
+              - pattern: https.request($INPUT, ...)
+              - pattern: http.request($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $CLIENT.get($INPUT, ...)
+              - pattern: $CLIENT.post($INPUT, ...)
+              - pattern: $CLIENT.put($INPUT, ...)
+              - pattern: $CLIENT.delete($INPUT, ...)
+              - pattern: $CLIENT.request($INPUT, ...)
+              - pattern: $CLIENT.request(..., $INPUT, ...)
+              - pattern: $CLIENT.head($INPUT, ...)
+          - metavariable-regex:
+              metavariable: $CLIENT
+              regex: '(?i).*(api|client|axios|http|got|ky|ofetch).*'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: new StreamableHTTPClientTransport($INPUT, ...)
+              - pattern: new SSEClientTransport($INPUT, ...)
+              - pattern: $CLIENT.setBaseUrl($INPUT, ...)
+              - pattern: $CLIENT.setBaseURL($INPUT, ...)
+              - pattern: $CLIENT.registerManual($INPUT, ...)
+              - pattern: new HttpClient($INPUT, ...)
+          - focus-metavariable: $INPUT

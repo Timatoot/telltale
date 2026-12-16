@@ -508,6 +508,7 @@ func tracePosition(loc model.Location) string {
 }
 
 var taintFindingIDs = map[string]string{
+	"ssrf-url-helper": ssrf,
 	"fs-read": traversal, "fs-write-taint": traversalWrite, "fs-delete-taint": traversalDelete,
 	"fs-weak-guard": weakPathGuard,
 	"cmd-exec":      cmdInjection, "code-eval-bridge": cmdEval, "cmd-eval": cmdEval, "ssrf-url": ssrf, "ssrf-redirect-bypass": ssrfRedirectBypass, "sql-query": sqlInjection,
@@ -556,6 +557,11 @@ fp := model.TaintSinkFingerprint(ruleID, m.Span.Path, name, m.TaintedParameter, 
 	default:
 		if verify {
 			f.DynamicStatus = model.NotApplicable
+		}
+	}
+	for _, existing := range r.Findings {
+		if existing.Fingerprint == fp {
+			return
 		}
 	}
 	r.Findings = append(r.Findings, f)

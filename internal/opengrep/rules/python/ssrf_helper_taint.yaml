@@ -1,0 +1,154 @@
+rules:
+  - id: ssrf-url-helper
+    languages: [python]
+    severity: ERROR
+    message: User-controlled URL reaches outbound request without allowlist validation.
+    metadata:
+      category: security
+      technology: [python, mcp]
+      confidence: HIGH
+      likelihood: HIGH
+      impact: HIGH
+      cwe:
+        - 'CWE-918: Server-Side Request Forgery (SSRF)'
+    mode: taint
+    options:
+      taint_interfile: true
+    pattern-sources:
+      - patterns:
+          - pattern-inside: |
+              def $FUNC(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: '(?i).*(url|uri|endpoint|target|link|pdf|video|identifier|doi|tenant|host).*'
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-inside: |
+              async def $FUNC(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: '(?i).*(url|uri|endpoint|target|link|pdf|video|identifier|doi|tenant|host).*'
+          - focus-metavariable: $PARAM
+      - pattern: $PARAM.pdf_url
+      - pattern: $PARAM.paper_url
+      - pattern: $PARAM.link
+      - pattern: $PARAM.url
+      - pattern: $PARAM.base_language
+      - pattern: $PARAM.endpoint
+      - pattern: $PARAM.video_url
+      - pattern: $PARAM.target_url
+      - pattern: $PARAM.apiUrl
+      - pattern: $PARAM.baseUrl
+      - pattern: $PARAM.base_url
+      - patterns:
+          - pattern: $OBJ.$PARAM
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: '(?i)^(url|_url|pdf_url|paper_url|link|endpoint|target_url|video_url|apiUrl|baseUrl|base_url|base_language)$'
+    pattern-sanitizers:
+      - pattern: validate_https_url(...)
+      - pattern: validate_url(...)
+      - pattern: validate_host(...)
+      - pattern: validate_hostname(...)
+      - pattern: validate_language(...)
+      - pattern: validate_identifier(...)
+      - pattern: ensure_allowlisted_host(...)
+      - pattern: assert_allowed_url(...)
+      - pattern: assert_allowed_host(...)
+      - pattern: sanitize_url(...)
+      - pattern: _canonical_youtube_url(...)
+      - pattern: _canonical_pdf_url(...)
+      - pattern: _canonical_url(...)
+      - pattern: canonical_url(...)
+      - pattern: canonicalize_url(...)
+      - pattern: get_allowed_url(...)
+      - pattern: _resolve_allowed_url(...)
+      - pattern: resolve_allowed_url(...)
+      - pattern: $OBJ.parse_video_id(...)
+      - pattern: ALLOWED_PAPERS[...]
+      - patterns:
+          - pattern: $FN(...)
+          - metavariable-regex:
+              metavariable: $FN
+              regex: '(?i)(validate_|assert_allowed|sanitize_|canonical|ensure_allowlisted|allowlisted)'
+    pattern-propagators:
+      - pattern: $OBJ.configure($TAINT)
+        from: $TAINT
+        to: $OBJ
+        by-side-effect: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: _download_from_url($URL, ...)
+              - pattern: $OBJ._download_from_url($URL, ...)
+              - pattern: resolve_page_content_markdown($URL, ...)
+              - pattern: $OBJ.resolve_page_content_markdown($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: $DLP.extract_info($URL, ...)
+              - pattern: $DLP.extract_info(url=$URL, ...)
+              - pattern: $DLP.extract_info(..., url=$URL, ...)
+          - metavariable-regex:
+              metavariable: $DLP
+              regex: '(?i).*(ydl|dlp|youtube).*'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: $SH.download($URL, ...)
+              - pattern: $SH.download(url=$URL, ...)
+          - metavariable-regex:
+              metavariable: $SH
+              regex: '(?i).*(sh|scihub).*'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.get($URL, ...)
+              - pattern: $OBJ.post($URL, ...)
+              - pattern: $OBJ.put($URL, ...)
+              - pattern: $OBJ.stream($URL, ...)
+              - pattern: $OBJ.request(..., $URL, ...)
+              - pattern: $OBJ.request($URL, ...)
+          - metavariable-regex:
+              metavariable: $OBJ
+              regex: '(?i).*(session|client|httpx|requests|aiohttp|http).*'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: urlopen($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: urllib.request.Request($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern: $OPENER.open($URL, ...)
+          - metavariable-regex:
+              metavariable: $OPENER
+              regex: '(?i).*(opener|session|client).*'
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.get($INPUT, ...)
+              - pattern: $OBJ.post($INPUT, ...)
+              - pattern: $OBJ.put($INPUT, ...)
+              - pattern: $OBJ.stream($INPUT, ...)
+              - pattern: $OBJ.request($INPUT, ...)
+              - pattern: $OBJ.request(..., $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $OBJ
+              regex: '(?i).*(session|client|httpx|requests|aiohttp|http).*'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: urlopen($INPUT, ...)
+              - pattern: urllib.request.urlopen($INPUT, ...)
+              - pattern: urllib.request.Request($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: _download_from_url($INPUT, ...)
+              - pattern: $OBJ._download_from_url($INPUT, ...)
+              - pattern: resolve_page_content_markdown($INPUT, ...)
+              - pattern: $OBJ.resolve_page_content_markdown($INPUT, ...)
+          - focus-metavariable: $INPUT
