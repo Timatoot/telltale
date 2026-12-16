@@ -515,6 +515,10 @@ var taintFindingIDs = map[string]string{
 }
 
 func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool) {
+	if (ruleID == ssrf || ruleID == ssrfRedirectBypass) && isSafeSSRFContext(m, paramType, ruleID) {
+		return
+	}
+
 	// An unresolved parameter is still an inferred sink in the inventory.
 	if m.TaintedParameter == "" {
 		return
