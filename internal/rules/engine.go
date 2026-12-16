@@ -361,6 +361,7 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 	var sinks []model.Sink
 	var weakGuards []opengrep.SinkMatch
 	fsTraversalByParam := make(map[string][]int)
+	fsTraversalSeenByParam := make(map[string]bool)
 
 	appendCallChain := func(m opengrep.SinkMatch, first int) {
 		chain, source := m.CallChain, model.SourceCallChain
@@ -424,6 +425,9 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		first := len(r.Findings)
 		if taintID != "" {
 			r.evalTaint(taintID, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify)
+			if (taintID == traversal || taintID == traversalWrite || taintID == traversalDelete) && m.TaintedParameter != "" {
+				fsTraversalSeenByParam[m.TaintedParameter] = true
+			}
 			if first < len(r.Findings) && (taintID == traversal || taintID == traversalWrite || taintID == traversalDelete) {
 				for i := first; i < len(r.Findings); i++ {
 					fsTraversalByParam[m.TaintedParameter] = append(fsTraversalByParam[m.TaintedParameter], i)
@@ -448,7 +452,7 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		if m.TaintedParameter == "" || isScalarNonStringType(paramTypes[m.TaintedParameter]) {
 			continue
 		}
-		if indices := fsTraversalByParam[m.TaintedParameter]; len(indices) > 0 {
+		if indices := fsTraversalByParam[m.TaintedParameter]; len(indices) > 0 || fsTraversalSeenByParam[m.TaintedParameter] {
 			ev := model.EvidenceItem{
 				Kind:            model.EvidenceInferred,
 				Source:          model.SourceOpengrep,

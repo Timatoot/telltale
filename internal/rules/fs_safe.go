@@ -566,6 +566,10 @@ return false
 }
 
 func safeFSIsBaseJoinLine(line string, param string) bool {
+trimmed := strings.TrimSpace(line)
+if strings.HasPrefix(trimmed, "if ") || strings.HasPrefix(trimmed, "if(") || strings.HasPrefix(trimmed, "while ") || strings.Contains(line, "startswith(") || strings.Contains(line, "startsWith(") {
+return false
+}
 args := safeFSJoinArgs(line)
 if len(args) >= 2 && safeFSContainsWord(args[0], param) {
 for _, a := range args[1:] {
@@ -721,7 +725,7 @@ return false
 predicateIdx := -1
 for i := resolveIdx; i < len(preLines); i++ {
 line := preLines[i]
-isPred := strings.Contains(line, "is_relative_to(") || strings.Contains(line, "relative_to(") || strings.Contains(line, ".parents") || strings.Contains(line, "isPathInside(") || strings.Contains(line, "commonpath(") || (strings.Contains(line, "relative(") && strings.Contains(line, "startsWith")) || (strings.Contains(line, "startswith(") && strings.Contains(line, "sep"))
+isPred := strings.Contains(line, "is_relative_to(") || strings.Contains(line, "relative_to(") || strings.Contains(line, ".parents") || strings.Contains(line, "isPathInside(") || strings.Contains(line, "commonpath(") || (strings.Contains(line, "relative(") && strings.Contains(line, "startsWith"))
 if isPred {
 predicateIdx = i
 break
@@ -742,7 +746,7 @@ if predicateIdx < 0 {
 return false
 }
 abortFound := false
-for i := predicateIdx; i < len(preLines) && i <= predicateIdx+5; i++ {
+for i := predicateIdx; i < len(preLines) && i <= predicateIdx+8; i++ {
 if strings.Contains(preLines[i], "raise") || strings.Contains(preLines[i], "throw") {
 abortFound = true
 break
@@ -890,6 +894,38 @@ return strings.Split(string(data), safeFSNL), true
 }
 }
 }
+for _, a := range os.Args[1:] {
+if strings.HasPrefix(a, "-") {
+continue
+}
+info, err := os.Stat(a)
+if err != nil {
+continue
+}
+dir := a
+if !info.IsDir() {
+dir = filepath.Dir(a)
+}
+for _, p := range candidates {
+if p == "" {
+continue
+}
+if data, err := os.ReadFile(filepath.Join(dir, p)); err == nil {
+return strings.Split(string(data), safeFSNL), true
+}
+if data, err := os.ReadFile(filepath.Join(dir, filepath.Base(p))); err == nil {
+lines := strings.Split(string(data), safeFSNL)
+if safeFSFileLooksLikeSink(lines, m) {
+return lines, true
+}
+}
+}
+if len(candidates) > 0 && candidates[0] != "" {
+if lines, ok := safeFSFindByBase(dir, filepath.Base(candidates[0]), m, 6); ok {
+return lines, true
+}
+}
+}
 base := ""
 for _, p := range candidates {
 if p != "" {
@@ -909,6 +945,42 @@ if lines, ok := safeFSFindByBase(os.TempDir(), base, m, 4); ok {
 return lines, true
 }
 return nil, false
+}
+
+func safeFSBodyStartIndex(preLines []string) int {
+bodyStart := 0
+for i, line := range preLines {
+if safeFSIndent(line) > 2 {
+continue
+}
+trimmed := strings.TrimSpace(line)
+if strings.HasPrefix(trimmed, "def ") {
+end := i
+for end < len(preLines) && end < i+6 {
+if strings.HasSuffix(strings.TrimSpace(preLines[end]), ":") {
+break
+}
+end++
+}
+if end < len(preLines) {
+bodyStart = end + 1
+}
+continue
+}
+if strings.Contains(line, "=> {") || strings.Contains(line, "=>{") {
+if strings.Contains(line, ".tool(") || strings.HasPrefix(trimmed, "async (") || strings.HasPrefix(trimmed, "async(") {
+bodyStart = i + 1
+}
+continue
+}
+if strings.Contains(line, "async function ") || strings.HasPrefix(trimmed, "function ") {
+if strings.Contains(line, "{") {
+bodyStart = i + 1
+}
+continue
+}
+}
+return bodyStart
 }
 
 func isSafeFSPathContext(m opengrep.SinkMatch) bool {
@@ -948,6 +1020,10 @@ sinkText := strings.Join(lines[sinkStart-1:sinkEnd], safeFSNL)
 var preLines []string
 if sinkStart-1 >= handlerStart-1 {
 preLines = lines[handlerStart-1 : sinkStart-1]
+if bs := safeFSBodyStartIndex(preLines); bs > 0 && bs <= len(preLines) {
+preLines = preLines[bs:]
+handlerStart += bs
+}
 }
 assigns := map[string]safeFSAssign{}
 for idx, line := range preLines {
@@ -1062,7 +1138,7 @@ if !safeFSContainsWord(line, param) {
 continue
 }
 trimmed := strings.TrimSpace(line)
-if strings.HasPrefix(trimmed, "def ") || strings.Contains(line, "z.string") || strings.Contains(line, ".tool(") || strings.HasPrefix(trimmed, "async ({") || strings.HasPrefix(trimmed, "async(") {
+if strings.HasPrefix(trimmed, "def ") || strings.Contains(line, "z.string") || strings.Contains(line, "z.enum") || strings.Contains(line, "z.number") || strings.Contains(line, "z.boolean") || strings.Contains(line, "z.object") || strings.Contains(line, "z.array") || strings.Contains(line, ": z.") || strings.Contains(line, ".tool(") || strings.HasPrefix(trimmed, "async ({") || strings.HasPrefix(trimmed, "async(") || strings.HasPrefix(trimmed, "async function") || strings.HasPrefix(trimmed, "function ") || (strings.HasPrefix(trimmed, "{") && strings.Contains(line, "z.")) || trimmed == param || trimmed == param+"," {
 continue
 }
 if safeFSIsLookupRHS(line, param) {
