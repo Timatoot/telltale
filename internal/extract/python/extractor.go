@@ -169,35 +169,36 @@ type sourceFile struct {
 	modules    map[string]string
 	helperRefs []helperReference
 
-	handlers           []handlerUse
-	lowHandlers        map[uintptr]lowHandler
-	listings           []listedTool
-	resourceLists      map[uintptr]bool
-	resourceReaders    []*sitter.Node
-	transports         facts.TransportIndex
-	resourceIDs        facts.ResourceIDs
-	methodWrites       map[uintptr]map[string]bool
-	classFieldWrites   map[uintptr]map[string]bool
-	initFieldSeen      map[uintptr]map[string]bool
-	unstable           map[string]bool
-	localWrites        map[uintptr]map[string]bool
-	serverClasses      map[uintptr]serverKind
-	lowInstances       map[uintptr]*lowServer
-	instanceIDs        map[uintptr]uint64
-	nextInstanceID     uint64
-	nextProvisionalID  uint64
-	fnIDs              map[uintptr]uint64
-	nextFnID           uint64
-	fnTransportReturn  map[uint64]uintptr
-	fnTransportConf    map[uint64]bool
-	classIDs           map[uintptr]uint64
-	nextClassID        uint64
-	activeProvKey      serverInstanceKey
-	provisionalGaps    map[serverInstanceKey][]model.UnresolvedRegistration
-	forwardServerCalls []forwardServerCall
-	sdkLine            int
-	listLine           int
-	callLine           int
+	handlers            []handlerUse
+	lowHandlers         map[uintptr]lowHandler
+	listings            []listedTool
+	resourceLists       map[uintptr]bool
+	resourceReaders     []*sitter.Node
+	transports          facts.TransportIndex
+	resourceIDs         facts.ResourceIDs
+	methodWrites        map[uintptr]map[string]bool
+	classFieldWrites    map[uintptr]map[string]bool
+	initFieldSeen       map[uintptr]map[string]bool
+	unstable            map[string]bool
+	localWrites         map[uintptr]map[string]bool
+	serverClasses       map[uintptr]serverKind
+	lowInstances        map[uintptr]*lowServer
+	instanceIDs         map[uintptr]uint64
+	nextInstanceID      uint64
+	nextProvisionalID   uint64
+	fnIDs               map[uintptr]uint64
+	nextFnID            uint64
+	fnTransportReturn   map[uint64]uintptr
+	fnTransportConf     map[uint64]bool
+	classIDs            map[uintptr]uint64
+	nextClassID         uint64
+	activeProvKey       serverInstanceKey
+	provisionalGaps     map[serverInstanceKey][]model.UnresolvedRegistration
+	forwardServerCalls  []forwardServerCall
+	sdkLine             int
+	listLine            int
+	callLine            int
+	settingsHostMutated bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {

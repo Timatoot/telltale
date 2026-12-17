@@ -198,6 +198,7 @@ func (f *sourceFile) transportHost(id uintptr, n *sitter.Node) {
 func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 	enabled := f.constantValue(options.values["enableDnsRebindingProtection"])
 	if kind(enabled) == "false" {
+		f.transports.Options(id).DNSDisabled = true
 		return
 	}
 	if kind(enabled) == "true" {
@@ -468,6 +469,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		})
 	case "hono/bearer-auth.bearerAuth":
 		f.transports.Options(id).Auth = true
+	}
+	if strings.HasSuffix(f.text(fn), "createMcpExpressApp") {
+		f.transports.Options(id).FrameworkDefaultDNS = true
 	}
 	if ref.role == fastConstructor {
 		auth := f.object(firstArg).values["authenticate"]

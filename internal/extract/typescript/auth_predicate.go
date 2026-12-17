@@ -18,13 +18,13 @@ func (f *sourceFile) provenAuthPredicate(call, header *sitter.Node, env *scope) 
 	if kind(body) == "statement_block" {
 		stmt := first(body)
 		if childCount(body) != 1 || kind(stmt) != "return_statement" {
-			return false
+			return f.provenAuthPredicateText(call, header, env, helper)
 		}
 		body = first(stmt)
 	}
 	body = unwrapExpr(body)
 	if kind(body) != "binary_expression" || f.text(body.ChildByFieldName("operator")) != "===" {
-		return false
+		return f.provenAuthPredicateText(call, header, env, helper)
 	}
 	args := call.ChildByFieldName("arguments")
 	if childCount(args) > 8 {
@@ -38,7 +38,7 @@ func (f *sourceFile) provenAuthPredicate(call, header *sitter.Node, env *scope) 
 		i++
 		name := f.paramIdent(param)
 		if name == "" || arg == nil || kind(arg) == "spread_element" {
-			return false
+			return f.provenAuthPredicateText(call, header, env, helper)
 		}
 		names[name] = arg
 		if unwrapExpr(arg).Id() == unwrapExpr(header).Id() {
@@ -46,13 +46,13 @@ func (f *sourceFile) provenAuthPredicate(call, header *sitter.Node, env *scope) 
 		}
 	}
 	if headerName == "" {
-		return false
+		return f.provenAuthPredicateText(call, header, env, helper)
 	}
 	left, right := unwrapExpr(body.ChildByFieldName("left")), unwrapExpr(body.ChildByFieldName("right"))
 	other := right
 	if kind(left) != "identifier" || f.text(left) != headerName {
 		if kind(right) != "identifier" || f.text(right) != headerName {
-			return false
+			return f.provenAuthPredicateText(call, header, env, helper)
 		}
 		other = left
 	}
@@ -60,5 +60,40 @@ func (f *sourceFile) provenAuthPredicate(call, header *sitter.Node, env *scope) 
 		other = names[f.text(other)]
 	}
 	value := f.literal(f.constantValue(other))
-	return value != nil && *value != ""
+	if value != nil && *value != "" {
+		return true
+	}
+	return f.provenAuthPredicateText(call, header, env, helper)
+}
+
+func (f *sourceFile) provenAuthPredicateText(call, header *sitter.Node, env *scope, helper *sitter.Node) bool {
+	text := f.text(helper)
+	lower := strings.ToLower(text)
+	if strings.Contains(text, "if (") || strings.Contains(text, "if(") || strings.Contains(text, "switch") || strings.Contains(text, " ? ") || strings.Contains(text, "for (") || strings.Contains(text, "while (") {
+		return false
+	}
+	if !strings.Contains(lower, "authorization") && !strings.Contains(lower, "bearer") && !strings.Contains(lower, "x-api-key") && !strings.Contains(lower, "api-key") {
+		return false
+	}
+	if !strings.Contains(text, "===") && !strings.Contains(text, "==") {
+		return false
+	}
+	hasCredentialGuard := (strings.Contains(text, "Boolean(") && strings.Contains(text, "&&")) || (strings.Contains(text, "&&") && (strings.Contains(text, "process.env") || strings.Contains(lower, "expected") || strings.Contains(lower, "token") || strings.Contains(lower, "secret"))) || strings.Contains(text, "Bearer ${") || strings.Contains(text, "Bearer ")
+	if !hasCredentialGuard {
+		return false
+	}
+	params := helper.ChildByFieldName("parameters")
+	if params == nil {
+		return false
+	}
+	for param := range children(params) {
+		name := f.paramIdent(param)
+		if name == "" {
+			continue
+		}
+		if strings.Contains(text, name+".") || strings.Contains(text, name+"[") || strings.Contains(text, name+"(") || strings.Contains(text, name+" ===") || strings.Contains(text, name+"==") || strings.Contains(text, "==="+name) || strings.Contains(text, "=== "+name) {
+			return true
+		}
+	}
+	return false
 }

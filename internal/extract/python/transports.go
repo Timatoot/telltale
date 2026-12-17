@@ -331,7 +331,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			f.transports.Options(id).Auth = true
 		}
 	case name == serverInstance+".run":
-		f.transports.Options(id).DefaultLoopback = true
+		if f.keyword(args, "host") == nil && keywordSplat(args) == nil && !f.settingsHostMutated {
+			f.transports.Options(id).DefaultLoopback = true
+		}
 		f.appMiddleware(id, args, env)
 		kind = "stdio"
 		transport := f.keyword(args, "transport")
@@ -359,6 +361,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if receiverSym.File != "" {
 			f.transports.InheritImport(id, receiverSym)
 		}
+		if kind == "streamable_http" && f.keyword(args, "host") == nil && keywordSplat(args) == nil && !f.settingsHostMutated {
+			f.transports.Options(id).FrameworkDefaultDNS = true
+		}
 	case name == "mcp.server.stdio.stdio_server":
 		kind = "stdio"
 	case name == "mcp.server.sse.SseServerTransport":
@@ -370,6 +375,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		kind = "sse"
 		if method == "streamable_http_app" {
 			kind = "streamable_http"
+			if f.keyword(args, "host") == nil && keywordSplat(args) == nil && !f.settingsHostMutated {
+				f.transports.Options(id).FrameworkDefaultDNS = true
+			}
 		}
 		f.transports.Inherit(id, receiver)
 		if receiverSym.File != "" {
@@ -407,6 +415,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case name == "mcp.server.transport_security.TransportSecuritySettings":
 		enabled := f.keyword(args, "enable_dns_rebinding_protection")
 		if enabled != nil && enabled.Kind() == "false" {
+			f.transports.Options(id).DNSDisabled = true
 			break
 		}
 		if (enabled != nil && enabled.Kind() == "true") ||
@@ -706,7 +715,7 @@ func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.N
 				opts.ReflectedCORS = true
 			}
 		}
-		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) {
+		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) && (opts.CORS || opts.ReflectedCORS) {
 			opts.CredentialsCORS = true
 		}
 	case "starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
@@ -797,10 +806,10 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 	}
 	if s := f.literal(key); s != nil {
 		lower := strings.ToLower(*s)
-		switch lower {
-		case "origin", "host":
+		if lower == "origin" || lower == "host" {
 			return lower
-		case "authorization", "x-api-key", "api-key":
+		}
+		if auth, ok := explicitTransportAuthHeader(lower); ok {
 			if n.Kind() == "call" {
 				args := n.ChildByFieldName("arguments")
 				for arg := range children(args) {
@@ -818,10 +827,47 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 					return ""
 				}
 			}
-			return lower
+			return auth
 		}
 	}
 	return ""
+}
+
+func explicitTransportAuthHeader(lower string) (string, bool) {
+	lower = strings.ReplaceAll(lower, "_", "-")
+	switch lower {
+	case "authorization", "x-api-key", "api-key":
+		return lower, true
+	case "x-auth-token", "auth-token", "x-access-token", "access-token",
+		"x-bearer-token", "bearer-token", "x-pairing-token", "pairing-token",
+		"x-pairing-code", "pairing-code":
+		return "authorization", true
+	}
+	if strings.HasSuffix(lower, "-auth-token") || strings.HasSuffix(lower, "-access-token") ||
+		strings.HasSuffix(lower, "-pairing-token") || strings.HasSuffix(lower, "-pairing-code") {
+		return "authorization", true
+	}
+	return "", false
+}
+
+func (f *sourceFile) observeSettingsHostMutation(target *sitter.Node) {
+	if target == nil || target.Kind() != "attribute" || f.text(target.ChildByFieldName("attribute")) != "host" {
+		return
+	}
+	obj := target.ChildByFieldName("object")
+	if obj == nil {
+		return
+	}
+	switch obj.Kind() {
+	case "attribute":
+		if f.text(obj.ChildByFieldName("attribute")) == "settings" {
+			f.settingsHostMutated = true
+		}
+	case "identifier":
+		if f.text(obj) == "settings" {
+			f.settingsHostMutated = true
+		}
+	}
 }
 
 func (f *sourceFile) isAbsentAuthLiteral(n *sitter.Node) bool {

@@ -1053,6 +1053,7 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		if target == nil {
 			target = n.ChildByFieldName("name")
 		}
+		f.observeSettingsHostMutation(target)
 		f.eachTarget(target, record, 0)
 		if target != nil && (target.Kind() == "subscript" || target.Kind() == "attribute") {
 			if root := f.rootIdentifier(target); root != "" {
