@@ -235,6 +235,8 @@ var knownRuleIDs = map[string]bool{
 	"fs-delete":               false,
 	"fs-overwrite":            false,
 	"exec":                    false,
+	"network-mutating":        false,
+	"db-mutating":             false,
 	"network":                 false,
 	"fs-read":                 true,
 	"cmd-exec":                true,
