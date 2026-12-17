@@ -1,0 +1,161 @@
+rules:
+  - id: code-eval-bridge
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches a code evaluation, scripting bridge, or unsafe deserialization sink.
+    metadata:
+      category: code_eval
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $F.write($DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $F
+      - pattern: $F.writelines($DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $F
+      - pattern: $F.write_text($DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $F
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $ALLOWLIST[$KEY]
+              - pattern: $ALLOWLIST.get($KEY, ...)
+          - focus-metavariable: $KEY
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.$METHOD($X, ...)
+              - pattern: $METHOD($X, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: (?i)^(validate|sanitize|verify|check|resolve|lookup|get_allowed|allowed).*(script|js|url|code|input|command|source|path)?$
+          - focus-metavariable: $X
+      - pattern: int(...)
+        exact: true
+      - pattern: float(...)
+        exact: true
+      - pattern: bool(...)
+        exact: true
+      - pattern: uuid.UUID(...)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $CHECKED in $ALLOWED:
+                          $USE
+                          ...
+                  - pattern: |
+                      if $CHECKED not in $ALLOWED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED not in $ALLOWED:
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $CHECKED == "$LITERAL":
+                          $USE
+                          ...
+                  - pattern: |
+                      if $CHECKED != "$LITERAL":
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED != "$LITERAL":
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.$METHOD($INPUT, ...)
+              - pattern: $METHOD($INPUT, ...)
+              - pattern: $OBJ.$METHOD(..., script=$INPUT, ...)
+              - pattern: $OBJ.$METHOD(..., code=$INPUT, ...)
+              - pattern: $OBJ.$METHOD(..., command=$INPUT, ...)
+              - pattern: $OBJ.$METHOD(..., source=$INPUT, ...)
+              - pattern: $OBJ.$METHOD(..., expression=$INPUT, ...)
+              - pattern: $OBJ.$METHOD(..., javascript=$INPUT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: (?i)^(execute.*(lua|script|javascript|tcl|code|command|js|python|node|function)|inject_script|run_script|_safe_execute|execute_script|execute_code|run_js|execute_js.*|run.*(script|code|python|node|function)|exec.*(script|code|python)|execute_cdp_cmd)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.inject_script($PID, $INPUT, ...)
+              - pattern: $OBJ._safe_execute($SESSION, $INPUT, ...)
+              - pattern: $OBJ.execute_cdp_cmd("Runtime.evaluate", $INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.$RUN([..., "-c", $INPUT, ...], ...)
+              - pattern: subprocess.$RUN(..., args=[..., "-c", $INPUT, ...], ...)
+              - pattern: $RUN([..., "-c", $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(run|Popen|call|check_call|check_output)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads($INPUT, ...)
+              - pattern: pickle.load($INPUT, ...)
+              - pattern: dill.loads($INPUT, ...)
+              - pattern: dill.load($INPUT, ...)
+              - pattern: cloudpickle.loads($INPUT, ...)
+              - pattern: marshal.loads($INPUT, ...)
+              - pattern: marshal.load($INPUT, ...)
+              - pattern: yaml.unsafe_load($INPUT, ...)
+              - pattern: jinja2.Template($INPUT, ...)
+              - pattern: Template($INPUT, ...)
+              - pattern: $OBJ.from_string($INPUT, ...)
+              - pattern: $OBJ.import_module($INPUT, ...)
+              - pattern: importlib.import_module($INPUT, ...)
+              - pattern: import_module($INPUT, ...)
+              - pattern: __import__($INPUT, ...)
+              - pattern: jsonpickle.decode($INPUT, ...)
+              - pattern: exec($INPUT, ...)
+              - pattern: eval($INPUT, ...)
+              - pattern: compile($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: yaml.load($INPUT, ...)
+              - pattern: yaml.load_all($INPUT, ...)
+          - pattern-not: yaml.load($INPUT, ..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.load($INPUT, ..., Loader=SafeLoader, ...)
+          - pattern-not: yaml.load_all($INPUT, ..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.load_all($INPUT, ..., Loader=SafeLoader, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: torch.load($INPUT, ...)
+          - pattern-not: torch.load($INPUT, ..., weights_only=True, ...)
+          - focus-metavariable: $INPUT
