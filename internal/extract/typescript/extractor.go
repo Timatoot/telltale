@@ -208,6 +208,7 @@ func readSource(root *os.Root, path string) ([]byte, error) {
 }
 
 type sourceFile struct {
+	rootNode   *sitter.Node
 	path, lang string
 	data       []byte
 	*moduleSummary
@@ -219,6 +220,7 @@ type sourceFile struct {
 	interfileCallHits map[uintptr][]indexedHit
 	bodies            map[uintptr]*handlerBody
 	classes           map[uintptr]*classSummary
+	serverNewExprs    map[uintptr]bool
 	counts            map[string]int
 	unnamed           int
 	exportsDetached   bool
@@ -312,6 +314,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		return "syntax_error"
 	}
 	f.programID = root.Id()
+	f.rootNode = root
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
@@ -331,6 +334,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.exportConstCandidates = make(map[string]schemaExportCandidate)
 	f.factories = make(map[uintptr]factoryReturn)
 	f.classes = make(map[uintptr]*classSummary)
+	f.serverNewExprs = make(map[uintptr]bool)
 	f.importTransportProxy = make(map[importRef]uintptr)
 	f.fnTransportReturn = make(map[uintptr]uintptr)
 	f.fnTransportConf = make(map[uintptr]bool)
@@ -389,6 +393,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 	}
 	f.expandLocalWrapperCalls()
+	f.ftMaterializeFactoryLoopTools()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
@@ -685,7 +690,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			case "class_declaration":
 				if name := stmt.ChildByFieldName("name"); name != nil {
-					env.names[f.text(name)] = binding{classID: f.classID(stmt), classSummary: f.getClassSummary(stmt)}
+					env.names[f.text(name)] = binding{classID: f.classID(stmt), classSummary: f.getClassSummary(stmt, env)}
 					env.setTypeAlias(f.text(name), nil)
 				}
 			}
@@ -810,8 +815,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "new_expression":
 		f.transportCall(n, env, owner)
-		if f.reference(n.ChildByFieldName("constructor"), env).role == resourceTemplate {
+		ctor := f.reference(n.ChildByFieldName("constructor"), env)
+		if ctor.role == resourceTemplate {
 			f.resourceTemplates[n.Id()] = true
+		}
+		if isServerCtorRole(ctor.role) || isServerInstanceRole(f.value(n, env).role) {
+			f.serverNewExprs[n.Id()] = true
 		}
 		f.observeCall(n, env, owner)
 		f.observeServerCall(n, env, owner)
@@ -977,6 +986,10 @@ func moduleRole(name *string) role {
 			return schemaModule
 		case "fastmcp":
 			return fastModule
+		case "tmcp":
+			return sdkModule
+		case "@remote-mcp/server":
+			return fastModule
 		case "zod", "zod/v3", "zod/v4":
 			return zod
 		case "zod-to-json-schema":
@@ -1032,7 +1045,7 @@ func member(module binding, name string) binding {
 		return binding{role: constructor, typeRole: constructor}
 	case module.role == lowModule && name == "Server":
 		return binding{role: lowConstructor, typeRole: lowConstructor}
-	case module.role == fastModule && name == "FastMCP":
+	case module.role == fastModule && (name == "FastMCP" || name == "MCPRouter"):
 		return binding{role: fastConstructor, typeRole: fastConstructor}
 	case module.role == schemaModule && name == "ListToolsRequestSchema":
 		return binding{role: listSchema}
@@ -1091,7 +1104,7 @@ func memberTypeRole(modRole role, name string) role {
 		return constructor
 	case modRole == lowModule && name == "Server":
 		return lowConstructor
-	case modRole == fastModule && name == "FastMCP":
+	case modRole == fastModule && (name == "FastMCP" || name == "MCPRouter"):
 		return fastConstructor
 	default:
 		return unknown
@@ -1119,6 +1132,10 @@ func serverRoleBinding(ctor role, id serverInstanceKey) binding {
 
 func isServerCtorRole(r role) bool {
 	return r == constructor || r == lowConstructor || r == fastConstructor
+}
+
+func isServerInstanceRole(r role) bool {
+	return r == server || r == lowServer || r == fastServer
 }
 
 func (f *sourceFile) typeAnnotationRole(typeNode *sitter.Node, env *scope) role {
@@ -1227,11 +1244,56 @@ func (f *sourceFile) resolveTypeNode(typeNode *sitter.Node, env *scope, depth, a
 				return f.resolveTypeNode(first(typeArgs), env, depth+1, aliasHops, visited)
 			}
 		}
+		if kind(nameNode) == "type_identifier" {
+			if res := f.resolveTypeName(f.text(nameNode), env, depth+1, aliasHops, visited); res.ctor != unknown || res.imported.file != "" {
+				return res
+			}
+		}
 	}
 	return typeExport{}
 }
 
-func (f *sourceFile) getClassSummary(n *sitter.Node) *classSummary {
+func (f *sourceFile) classTiedToMCP(classNode *sitter.Node, env *scope) bool {
+	if classNode == nil || env == nil {
+		return false
+	}
+	tied := false
+	var visit func(n *sitter.Node, depth int)
+	visit = func(n *sitter.Node, depth int) {
+		if n == nil || tied || depth > 64 {
+			return
+		}
+		switch n.Kind() {
+		case "extends_clause":
+			for child := range children(n) {
+				if kind(child) == "type_arguments" {
+					continue
+				}
+				if isServerCtorRole(f.reference(child, env).role) {
+					tied = true
+					return
+				}
+			}
+		case "new_expression":
+			if isServerCtorRole(f.reference(n.ChildByFieldName("constructor"), env).role) {
+				tied = true
+				return
+			}
+		case "type_annotation":
+			if isServerCtorRole(f.resolveTypeAnnotation(n, env).ctor) {
+				tied = true
+				return
+			}
+		}
+		for child := range children(n) {
+			visit(child, depth+1)
+		}
+	}
+	visit(classNode, 0)
+	return tied
+}
+
+func (f *sourceFile) getClassSummary(n *sitter.Node, env *scope) *classSummary {
 	if n == nil {
 		return nil
 	}
@@ -1246,6 +1308,7 @@ func (f *sourceFile) getClassSummary(n *sitter.Node) *classSummary {
 		name:          name,
 		methods:       make(map[string]*handlerBody),
 		staticMethods: make(map[string]*handlerBody),
+		mcpTied:       f.classTiedToMCP(n, env),
 	}
 	f.classes[n.Id()] = cls
 	f.remaining -= 64 + len(name)
@@ -1383,7 +1446,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		return
 	}
 	clsID := f.classID(classNode)
-	cls := f.getClassSummary(classNode)
+	cls := f.getClassSummary(classNode, env)
 	mutatedFields := make(map[string]bool)
 	mutatedStaticFields := make(map[string]bool)
 	var constructor *sitter.Node
@@ -1775,7 +1838,7 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 		}
 		return binding{}
 	case "class":
-		return binding{classID: f.classID(n), classSummary: f.getClassSummary(n)}
+		return binding{classID: f.classID(n), classSummary: f.getClassSummary(n, env)}
 	case "object":
 		obj := f.object(n)
 		var props map[string]serverOrigin

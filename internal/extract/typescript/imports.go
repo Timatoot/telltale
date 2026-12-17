@@ -35,6 +35,7 @@ type classSummary struct {
 	name          string
 	methods       map[string]*handlerBody
 	staticMethods map[string]*handlerBody
+	mcpTied       bool
 }
 
 type classRef struct {
@@ -546,7 +547,7 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				b, _ := env.lookup(f.text(name))
 				f.storeExport(key, b)
 			} else if decl.Kind() == "class_declaration" && hasToken(stmt, "default") {
-				f.storeExport("default", binding{classID: f.classID(decl), classSummary: f.getClassSummary(decl)})
+				f.storeExport("default", binding{classID: f.classID(decl), classSummary: f.getClassSummary(decl, env)})
 			} else {
 				for d := range children(decl) {
 					f.exportPattern(d.ChildByFieldName("name"), env, 0)

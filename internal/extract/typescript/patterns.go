@@ -214,6 +214,12 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 		receiver = f.value(fn.ChildByFieldName("object"), env)
 	}
 	recognized := registrationReceiver(method, receiver.role)
+	if !recognized && method == "tool" && receiver.instanceClass.local != nil {
+		cls := receiver.instanceClass.local
+		if _, ok := cls.methods["tool"]; ok && cls.mcpTied {
+			recognized = true
+		}
+	}
 	fast := recognized && receiver.role == fastServer
 	low := recognized && receiver.role == lowServer
 	args := call.ChildByFieldName("arguments")
@@ -294,7 +300,11 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 		if fast {
 			descriptor := unwrapExpr(first(args))
 			field := "execute"
-			if method != "addTool" {
+			if method == "addTool" && f.constString(first(args)) != nil {
+				for arg := range children(args) {
+					handler = arg
+				}
+			} else if method != "addTool" {
 				field = "load"
 				if b := f.reference(descriptor, env); b.constant != nil && b.constant.EndByte() <= call.StartByte() {
 					descriptor = f.constantValue(b.constant)
@@ -302,8 +312,10 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 				if descriptor != nil {
 					f.remaining -= int(descriptor.EndByte() - descriptor.StartByte())
 				}
+				handler = f.object(descriptor).values[field]
+			} else {
+				handler = f.object(descriptor).values[field]
 			}
-			handler = f.object(descriptor).values[field]
 			// A named descriptor's callback is bound in the descriptor's
 			// lexical scope. Resolve inline functions from their own nodes.
 			if method != "addTool" && kind(unwrapExpr(first(args))) == "identifier" && !isFunction(handler) {
@@ -370,14 +382,16 @@ func (f *sourceFile) extractRegistration(reg registration) {
 	case "resource", "registerResource", "addResource", "addResourceTemplate":
 		f.highResource(reg)
 	case "tool", "registerTool":
-		f.register(call, reg.method, reg.handler)
+		f.ftRegisterToolCall(reg)
 	case "addTool":
-		obj := f.object(f.constantValue(first(args)))
-		nameNode := obj.values["name"]
-		t := f.newToolExpr(call, nameNode, f.constString(nameNode))
-		f.readConfig(&t, obj, "parameters", false)
-		f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
-		f.result.Tools = append(f.result.Tools, t)
+		if !f.ftRegisterAddTool(reg) {
+			obj := f.object(f.constantValue(first(args)))
+			nameNode := obj.values["name"]
+			t := f.newToolExpr(call, nameNode, f.constString(nameNode))
+			f.readConfig(&t, obj, "parameters", false)
+			f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
+			f.result.Tools = append(f.result.Tools, t)
+		}
 	case "setRequestHandler":
 		f.requestHandler(call, reg.handler, reg.request, reg.instance)
 	}
