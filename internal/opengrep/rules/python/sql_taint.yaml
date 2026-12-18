@@ -64,3 +64,151 @@ rules:
               - pattern: $DB.query($INPUT, ...)
           - focus-metavariable: $INPUT
         requires: QUERY
+    pattern-sanitizers:
+      # Numeric coercions cannot introduce quote, comment, or statement syntax.
+      - pattern: int(...)
+        exact: true
+      - pattern: float(...)
+        exact: true
+      - pattern: len(...)
+        exact: true
+      - pattern: bool(...)
+        exact: true
+      # Placeholder lists repeat only a static placeholder token; tainted data is used only as a count or iterable.
+      - patterns:
+          - pattern: $SEP.join([$TOKEN] * len($X))
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: ^["']\s*,\s*["']$
+          - metavariable-regex:
+              metavariable: $TOKEN
+              regex: ^["'](?:\?|%[sdb]|\$\d+|:\w+)["']$
+        exact: true
+      - patterns:
+          - pattern: $SEP.join($TOKEN for $VAR in $X)
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: ^["']\s*,\s*["']$
+          - metavariable-regex:
+              metavariable: $TOKEN
+              regex: ^["'](?:\?|%[sdb]|\$\d+|:\w+)["']$
+        exact: true
+      - patterns:
+          - pattern: $SEP.join(f"${$VAR}" for $VAR in range(...))
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: ^["']\s*,\s*["']$
+        exact: true
+      # Allowlist guards prove the identifier is one of a fixed literal collection before use.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,\s*)*["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,\s*)*["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      # Literal static-string mappings return only fixed values for non-string input keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID, ...)
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^\{\s*(?:["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,?\s*\}$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID, ...)
+          - pattern-inside: |
+              $MAP = $LITERALS
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^\{\s*(?:["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,?\s*\}$
+          - pattern-not-inside: |
+              $MAP.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              $MAP |= ...
+              ...
+          - pattern-not-inside: |
+              $MAP += ...
+              ...
+          - pattern-not-inside: |
+              del $MAP[$KEY]
+              ...
+          - pattern-not-inside: |
+              def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              $MAP = ...
+              ...
+              $MAP = ...
+              ...
+        exact: true
