@@ -1,0 +1,440 @@
+rules:
+  - id: fs-read-sinks-extra
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches a filesystem read through an aliased opener, asyncio.to_thread, archive extraction, or library loader.
+    metadata:
+      category: fs_read
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = os.path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = pathlib.Path($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = pathlib.Path($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE.joinpath($SRC)
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: asyncio.to_thread($PATH.read_text, ...)
+              - pattern: asyncio.to_thread($PATH.read_bytes, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-either:
+              - pattern: aiofiles.open($PATH, $MODE, ...)
+              - pattern: aiofiles.open($PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?:[rbt]*r[rbt]*|[rwaxbt+]*\+[rwaxbt+]*)["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import aiofiles
+              ...
+          - pattern-inside: |
+              $OPEN = aiofiles.open
+              ...
+          - pattern-either:
+              - pattern: $OPEN($PATH, $MODE, ...)
+              - pattern: $OPEN($PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?:[rbt]*r[rbt]*|[rwaxbt+]*\+[rwaxbt+]*)["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import aiofiles as $AIO
+              ...
+          - pattern-inside: |
+              $OPEN = $AIO.open
+              ...
+          - pattern-either:
+              - pattern: $OPEN($PATH, $MODE, ...)
+              - pattern: $OPEN($PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?:[rbt]*r[rbt]*|[rwaxbt+]*\+[rwaxbt+]*)["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from aiofiles import open as $OPEN
+              ...
+          - pattern-either:
+              - pattern: $OPEN($PATH, $MODE, ...)
+              - pattern: $OPEN($PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?:[rbt]*r[rbt]*|[rwaxbt+]*\+[rwaxbt+]*)["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import codecs
+              ...
+          - pattern: codecs.open($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import codecs
+              ...
+          - pattern-inside: |
+              def $FUNCTION(..., $OPENER=codecs.open, ...):
+                  ...
+          - pattern: $OPENER($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from codecs import open as $OPENER
+              ...
+          - pattern: $OPENER($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $ARCHIVEMOD as $ARCHIVE
+              ...
+          - metavariable-regex:
+              metavariable: $ARCHIVEMOD
+              regex: ^(?:tarfile|zipfile)$
+          - pattern-either:
+              - pattern: $ARCHIVE.open($PATH, ...)
+              - pattern: $ARCHIVE.ZipFile($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $ARCHIVEMOD
+              ...
+          - metavariable-regex:
+              metavariable: $ARCHIVEMOD
+              regex: ^(?:tarfile|zipfile)$
+          - pattern-either:
+              - pattern: $ARCHIVEMOD.open($PATH, ...)
+              - pattern: $ARCHIVEMOD.ZipFile($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $MOD as $ALIAS
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:pandas|fitz|pymupdf|cv2|h5py)$
+          - pattern: $ALIAS.$FUNC($PATH, ...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:read_csv|read_excel|read_json|read_parquet|read_table|read_fwf|read_pickle|open|imread|File)$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $MOD
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:pandas|fitz|pymupdf|cv2|h5py)$
+          - pattern: $MOD.$FUNC($PATH, ...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:read_csv|read_excel|read_json|read_parquet|read_table|read_fwf|read_pickle|open|imread|File)$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from PIL import Image
+              ...
+          - pattern: Image.open($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from pxr import Usd
+              ...
+          - pattern: Usd.Stage.Open($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from openpyxl import load_workbook
+              ...
+          - pattern-either:
+              - pattern: load_workbook($PATH, ...)
+              - pattern: load_workbook(filename=$PATH, ...)
+              - pattern: load_workbook(filepath=$PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from ifcopenshell import open_ifc
+              ...
+          - pattern: open_ifc($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from $MODULE import $CLASS
+              ...
+          - metavariable-regex:
+              metavariable: $CLASS
+              regex: ^[A-Z][A-Za-z0-9_]*$
+          - pattern: $CLASS.from_file($PATH, ...)
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: os.path.basename(...)
+              - pattern: $X.name
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?i)_?(?:resolve|validate|sanitize|safe|allowlist|allowlisted|assert|guard|check)[A-Za-z0-9_]*(?:[Pp]ath|[Ff]ile|[Nn]ame|[Dd]ir|[Dd]irectory|[Rr]oot|[Aa]llowed|[Uu]nder|[Ii]nside|[Ww]ithin)?$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|SAFE|REGISTRY).*
+  - id: fs-write-sinks-extra
+    languages: [python]
+    severity: INFO
+    message: Parameter controls a filesystem write through asyncio.to_thread, an aliased aiofiles opener, or an aliased shutil copy helper.
+    metadata:
+      category: fs_write_taint
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = os.path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = pathlib.Path($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = pathlib.Path($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE.joinpath($SRC)
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: asyncio.to_thread($PATH.write_text, ...)
+              - pattern: asyncio.to_thread($PATH.write_bytes, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import aiofiles
+              ...
+          - pattern-inside: |
+              $OPEN = aiofiles.open
+              ...
+          - pattern-either:
+              - pattern: $OPEN($PATH, $MODE, ...)
+              - pattern: $OPEN($PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?=[rwaxbt+]*[wax+])[rwaxbt+]+["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import aiofiles as $AIO
+              ...
+          - pattern-inside: |
+              $OPEN = $AIO.open
+              ...
+          - pattern-either:
+              - pattern: $OPEN($PATH, $MODE, ...)
+              - pattern: $OPEN($PATH, ..., mode=$MODE, ...)
+          - metavariable-regex:
+              metavariable: $MODE
+              regex: ^["'](?=[rwaxbt+]*[wax+])[rwaxbt+]+["']$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              from shutil import $COPY as $ALIAS
+              ...
+          - metavariable-regex:
+              metavariable: $COPY
+              regex: ^(?:copy|copy2|copyfile|copytree|copymode|copystat|move)$
+          - pattern-either:
+              - pattern: $ALIAS($SRC, $PATH, ...)
+              - pattern: $ALIAS(..., dst=$PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import shutil as $SH
+              ...
+          - pattern-either:
+              - pattern: $SH.$COPY($SRC, $PATH, ...)
+              - pattern: $SH.$COPY(..., dst=$PATH, ...)
+          - metavariable-regex:
+              metavariable: $COPY
+              regex: ^(?:copy|copy2|copyfile|copytree|copymode|copystat|move)$
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: os.path.basename(...)
+              - pattern: $X.name
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?i)_?(?:resolve|validate|sanitize|safe|allowlist|allowlisted|assert|guard|check)[A-Za-z0-9_]*(?:[Pp]ath|[Ff]ile|[Nn]ame|[Dd]ir|[Dd]irectory|[Rr]oot|[Aa]llowed|[Uu]nder|[Ii]nside|[Ww]ithin)?$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|SAFE|REGISTRY).*
+  - id: fs-delete-sinks-extra
+    languages: [python]
+    severity: INFO
+    message: Parameter controls a filesystem deletion through pathlib joinpath, expanduser, absolute, or Path construction chains.
+    metadata:
+      category: fs_delete_taint
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = os.path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = pathlib.Path($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = pathlib.Path($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE.joinpath($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $BASE.joinpath($SRC).expanduser()
+        from: $SRC
+        to: $DST
+      - pattern: $DST = Path($BASE, $SRC).absolute()
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  from pathlib import Path
+                  ...
+              - pattern-inside: |
+                  from pathlib import Path as $P
+                  ...
+          - pattern-either:
+              - pattern-inside: |
+                  $PATH = $BASE.joinpath(...).expanduser()
+                  ...
+              - pattern-inside: |
+                  $PATH = $BASE.joinpath(...).absolute()
+                  ...
+              - pattern-inside: |
+                  $PATH = $BASE.joinpath(...)
+                  ...
+              - pattern-inside: |
+                  $PATH = Path(...).absolute()
+                  ...
+              - pattern-inside: |
+                  $PATH = Path(...).expanduser()
+                  ...
+              - pattern-inside: |
+                  $PATH = Path(...)
+                  ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...).absolute()
+                  ...
+              - pattern-inside: |
+                  $PATH = pathlib.Path(...).expanduser()
+                  ...
+          - pattern-either:
+              - pattern: $PATH.unlink(...)
+              - pattern: $PATH.rmdir(...)
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: os.path.basename(...)
+              - pattern: $X.name
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?i)_?(?:resolve|validate|sanitize|safe|allowlist|allowlisted|assert|guard|check)[A-Za-z0-9_]*(?:[Pp]ath|[Ff]ile|[Nn]ame|[Dd]ir|[Dd]irectory|[Rr]oot|[Aa]llowed|[Uu]nder|[Ii]nside|[Ww]ithin)?$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|SAFE|REGISTRY).*
