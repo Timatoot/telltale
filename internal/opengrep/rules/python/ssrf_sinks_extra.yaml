@@ -34,6 +34,11 @@ rules:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
+    pattern-propagators:
+      # dict.get(key, default) returns the default when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
     pattern-sanitizers:
       - patterns:
           - pattern: $BASE + $TAIL
@@ -173,6 +178,32 @@ rules:
                   regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
               - focus-metavariable: $USE
           - pattern: $URL
+          - pattern-not-inside: |
+              $ALLOWED.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $ALLOWED[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              del $ALLOWED[$KEY]
+              ...
+          - pattern-not-inside: |
+              $ALLOWED |= ...
+              ...
+          - pattern-not-inside: |
+              $ALLOWED += ...
+              ...
+          - pattern-not-inside: |
+              def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              async def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              $ALLOWED = ...
+              ...
+              $ALLOWED = ...
+              ...
         exact: true
       - patterns:
           - pattern-inside: |
@@ -245,6 +276,32 @@ rules:
           - metavariable-regex:
               metavariable: $PARSE
               regex: ^(?:urllib\.parse\.)?(?:urlparse|urlsplit)$
+          - pattern-not-inside: |
+              $ALLOWED.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $ALLOWED[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              del $ALLOWED[$KEY]
+              ...
+          - pattern-not-inside: |
+              $ALLOWED |= ...
+              ...
+          - pattern-not-inside: |
+              $ALLOWED += ...
+              ...
+          - pattern-not-inside: |
+              def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              async def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              $ALLOWED = ...
+              ...
+              $ALLOWED = ...
+              ...
         exact: true
       - patterns:
           - pattern-inside: |
@@ -317,6 +374,32 @@ rules:
           - metavariable-regex:
               metavariable: $PARSE
               regex: ^(?:urllib\.parse\.)?(?:urlparse|urlsplit)$
+          - pattern-not-inside: |
+              $ALLOWED.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $ALLOWED[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              del $ALLOWED[$KEY]
+              ...
+          - pattern-not-inside: |
+              $ALLOWED |= ...
+              ...
+          - pattern-not-inside: |
+              $ALLOWED += ...
+              ...
+          - pattern-not-inside: |
+              def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              async def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              $ALLOWED = ...
+              ...
+              $ALLOWED = ...
+              ...
         exact: true
       - patterns:
           - pattern-inside: |
@@ -389,6 +472,284 @@ rules:
           - metavariable-regex:
               metavariable: $PARSE
               regex: ^(?:urllib\.parse\.)?(?:urlparse|urlsplit)$
+          - pattern-not-inside: |
+              $ALLOWED.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $ALLOWED[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              del $ALLOWED[$KEY]
+              ...
+          - pattern-not-inside: |
+              $ALLOWED |= ...
+              ...
+          - pattern-not-inside: |
+              $ALLOWED += ...
+              ...
+          - pattern-not-inside: |
+              def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              async def $F(..., $ALLOWED, ...):
+                  ...
+          - pattern-not-inside: |
+              $ALLOWED = ...
+              ...
+              $ALLOWED = ...
+              ...
+        exact: true
+      # Fixed authority from a constant base with a literal delimiter before tainted suffix.
+      - patterns:
+          - pattern: f"{$BASE}..."
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^(?:[rR]?[fF]|[fF][rR])["']\{[^}]+\}[/?#]
+        exact: true
+      - patterns:
+          - pattern: ($BASE + $PREFIX) + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^[/?#]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: ($BASE + $PREFIX) + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?[/?#]
+              constant-propagation: true
+        exact: true
+      # Numeric port coercion inside a literal loopback URL cannot change the authority.
+      - patterns:
+          - pattern: f"..."
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^(?:[rR]?[fF]|[fF][rR])["']http://(?:127\.0\.0\.1|localhost|\[::1\]):\{int\([^})]+\)\}[/?#]
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: f"http://127.0.0.1:{$P}..."
+              - pattern: f"http://localhost:{$P}..."
+              - pattern: f"http://[::1]:{$P}..."
+          - pattern: $URL
+          - pattern-inside: |
+              $P = int(...)
+              ...
+          - pattern-not-inside: |
+              $P = int(...)
+              ...
+              $P = ...
+              ...
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^(?:[rR]?[fF]|[fF][rR])["']http://(?:127\.0\.0\.1|localhost|\[::1\]):\{[^}]+\}[/?#]
+        exact: true
+      # Allowlist guards prove the identifier is one of a fixed literal collection before use.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"']+["'](?:\s*:\s*["'][^"']+["'])?\s*,\s*)*["'][^"']+["'](?:\s*:\s*["'][^"']+["'])?\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"']+["'](?:\s*:\s*["'][^"']+["'])?\s*,\s*)*["'][^"']+["'](?:\s*:\s*["'][^"']+["'])?\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          async def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      # Literal static-string mappings return only fixed values for arbitrary input keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+              - pattern: $LITERALS.get($ID, None)
+              - patterns:
+                  - pattern: $LITERALS.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][^"']*["']$
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^\{\s*(?:["'][^"']+["']\s*:\s*["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*:\s*["'][^"']+["']\s*,?\s*\}$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+              - pattern: $MAP.get($ID, None)
+              - patterns:
+                  - pattern: $MAP.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][^"']*["']$
+          - pattern-inside: |
+              $MAP = $LITERALS
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^\{\s*(?:["'][^"']+["']\s*:\s*["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*:\s*["'][^"']+["']\s*,?\s*\}$
+          - pattern-not-inside: |
+              $MAP.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              $MAP |= ...
+              ...
+          - pattern-not-inside: |
+              $MAP += ...
+              ...
+          - pattern-not-inside: |
+              del $MAP[$KEY]
+              ...
+          - pattern-not-inside: |
+              def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              async def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              $MAP = ...
+              ...
+              $MAP = ...
+              ...
+        exact: true
+      # Relative paths with a fixed leading single-slash segment on configured sessions.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $SESSION = $CTOR(..., base_url=$BASE, ...)
+                  ...
+              - pattern-inside: |
+                  with $CTOR(..., base_url=$BASE, ...) as $SESSION:
+                      ...
+              - pattern-inside: |
+                  async with $CTOR(..., base_url=$BASE, ...) as $SESSION:
+                      ...
+              - patterns:
+                  - pattern-inside: |
+                      $SESSION = $CTOR(...)
+                      ...
+                      $SESSION.base_url = $BASE
+                      ...
+              - patterns:
+                  - pattern-inside: |
+                      with $CTOR(...) as $SESSION:
+                          ...
+                          $SESSION.base_url = $BASE
+                          ...
+              - patterns:
+                  - pattern-inside: |
+                      async with $CTOR(...) as $SESSION:
+                          ...
+                          $SESSION.base_url = $BASE
+                          ...
+          - pattern-either:
+              - patterns:
+                  - pattern: $SESSION.$METHOD(f"...", ...)
+                  - pattern: $SESSION.$METHOD($INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $INPUT
+                      regex: ^(?:[rR]?[fF]|[fF][rR])(?:"""|'''|"|')/[A-Za-z0-9._~-]+/
+              - patterns:
+                  - pattern: $SESSION.$METHOD($PREFIX + $TAIL, ...)
+                  - pattern: $SESSION.$METHOD($INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $PREFIX
+                      regex: ^/[A-Za-z0-9._~-]+/
+                      constant-propagation: true
+              - patterns:
+                  - pattern-either:
+                      - pattern: $SESSION.$METHOD($FMT.format(...), ...)
+                      - pattern: $SESSION.$METHOD($FMT % $ARGS, ...)
+                  - pattern: $SESSION.$METHOD($INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $FMT
+                      regex: ^/[A-Za-z0-9._~-]+/
+                      constant-propagation: true
+          - metavariable-pattern:
+              metavariable: $CTOR
+              pattern-either:
+                - pattern: httpx.Client
+                - pattern: httpx.AsyncClient
+                - pattern: aiohttp.ClientSession
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:/|$)
+              constant-propagation: true
+          - focus-metavariable: $INPUT
         exact: true
     pattern-sinks:
       - patterns:

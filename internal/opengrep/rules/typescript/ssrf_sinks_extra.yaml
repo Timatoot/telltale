@@ -190,6 +190,180 @@ rules:
               - focus-metavariable: $USE
           - pattern: $URL
         exact: true
+      # Fixed authority from a constant base with a literal delimiter before tainted suffix.
+      - patterns:
+          - pattern: '`${$BASE}...`'
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^`\$\{[^}]+\}[/?#]
+        exact: true
+      - patterns:
+          - pattern: $BASE + $PREFIX + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: ^[/?#]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: $BASE + $PREFIX + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/?#]
+              constant-propagation: true
+        exact: true
+      # Numeric port coercion inside a literal loopback URL cannot change the authority.
+      - patterns:
+          - pattern: '`...`'
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^})]+\)\}[/?#]
+        exact: true
+      # Literal static-string mappings return only fixed values for arbitrary input keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+          - pattern-inside: |
+              const $MAP = $LITERALS;
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^(?:\{\s*(?:["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,\s*)*["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,\s*)*\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,?\s*\]\s*\))$
+          - pattern-not-inside: |
+              $MAP.$MUTATOR(...);
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...;
+              ...
+          - pattern-not-inside: |
+              $MAP.$PROP = ...;
+              ...
+          - pattern-not-inside: |
+              delete $MAP[$KEY];
+              ...
+          - pattern-not-inside: |
+              Object.assign($MAP, ...);
+              ...
+          - pattern-not-inside: |
+              function $F(..., $MAP, ...) { ... }
+          - pattern-not-inside: |
+              (..., $MAP, ...) => ...
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^(?:\{\s*(?:["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,\s*)*["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,\s*)*\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,?\s*\]\s*\))$
+        exact: true
+      # Allowlist guards prove the identifier is one of a fixed literal collection before use.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.includes($ID)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) throw $ERR;
+                      $USE
+              - pattern-inside: |
+                  const $ALLOWED = $LITERALS;
+                  ...
+              - metavariable-regex:
+                  metavariable: $LITERALS
+                  regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+              - pattern-not-inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+              - pattern-not-inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+              - pattern-not-inside: |
+                  delete $ALLOWED[$I];
+                  ...
+              - pattern-not-inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+              - pattern-not-inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+              - pattern-not-inside: |
+                  (..., $ALLOWED, ...) => ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.has($ID)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) throw $ERR;
+                      $USE
+              - pattern-inside: |
+                  const $ALLOWED = $LITERALS;
+                  ...
+              - metavariable-regex:
+                  metavariable: $LITERALS
+                  regex: ^new\s+Set\(\s*\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]\s*\)$
+              - pattern-not-inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+              - pattern-not-inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+              - pattern-not-inside: |
+                  delete $ALLOWED[$I];
+                  ...
+              - pattern-not-inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+              - pattern-not-inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+              - pattern-not-inside: |
+                  (..., $ALLOWED, ...) => ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
     pattern-sinks:
       - patterns:
           - pattern-inside: |

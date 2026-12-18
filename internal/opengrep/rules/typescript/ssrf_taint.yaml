@@ -2464,3 +2464,297 @@ rules:
         regex: ^(?:axios|ofetch)$
       - focus: $INPUT
       exact: true
+    - all:
+      - pattern: '`${$BASE}...`'
+      - pattern: $URL
+      where:
+      - comparison: re.match("^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?$", str($BASE))
+      - metavariable: $URL
+        regex: ^`\$\{[^}]+\}[/?#].*$
+      exact: true
+    - all:
+      - pattern: $BASE + $PREFIX + $TAIL
+      where:
+      - comparison: re.match("^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?$", str($BASE))
+      - comparison: re.match("^[/?#]", str($PREFIX))
+      exact: true
+    - all:
+      - pattern: $BASE + $PREFIX + $TAIL
+      where:
+      - comparison: re.match("^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/?#]", str($BASE))
+      exact: true
+    - all:
+      - pattern: '`...`'
+      - pattern: $URL
+      where:
+      - metavariable: $URL
+        regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^})]+\)\}[/?#]
+      exact: true
+    - all:
+      - pattern: $BASE + $TAIL
+      where:
+      - comparison: re.match("^/[A-Za-z0-9._~-]+/", str($BASE))
+      exact: true
+    - all:
+      - pattern: '`...`'
+      - pattern: $URL
+      where:
+      - metavariable: $URL
+        regex: ^`/[A-Za-z0-9._~-]+/
+      exact: true
+    - all:
+      - any:
+        - pattern: $MAP[$ID]
+        - pattern: $MAP.get($ID)
+      - inside: |
+          const $MAP = $LITERALS;
+          ...
+      - not:
+          inside: |
+            $MAP.set(...);
+            ...
+      - not:
+          inside: |
+            $MAP.delete(...);
+            ...
+      - not:
+          inside: |
+            $MAP.clear(...);
+            ...
+      - not:
+          inside: |
+            $MAP.update(...);
+            ...
+      - not:
+          inside: |
+            $MAP[$KEY] = ...;
+            ...
+      - not:
+          inside: |
+            $MAP.$PROP = ...;
+            ...
+      - not:
+          inside: |
+            delete $MAP[$KEY];
+            ...
+      - not:
+          inside: |
+            Object.assign($MAP, ...);
+            ...
+      - not:
+          inside: |
+            function $F(..., $MAP, ...) { ... }
+      - not:
+          inside: |
+            (..., $MAP, ...) => ...
+      where:
+      - metavariable: $LITERALS
+        regex: ^(?:\{\s*(?:["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,\s*)*["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,\s*)*\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,?\s*\]\s*\))$
+      exact: true
+    - all:
+      - any:
+        - pattern: $LITERALS[$ID]
+        - pattern: $LITERALS.get($ID)
+      where:
+      - metavariable: $LITERALS
+        regex: ^(?:\{\s*(?:["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,\s*)*["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,\s*)*\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,?\s*\]\s*\))$
+      exact: true
+    - all:
+      - inside: |
+          const $HOSTS = new Set($LITERALS);
+          ...
+      - not:
+          inside: |
+            $HOSTS.$CHANGE(...);
+            ...
+      - not:
+          inside: |
+            $HOSTS[$I] = ...;
+            ...
+      - all:
+        - any:
+          - pattern: |
+              const $PARSED = new URL($URL);
+              if ($HOSTS.has($PARSED.hostname)) {
+                  $USE
+                  ...
+              }
+
+          - pattern: |
+              const $PARSED = new URL($URL);
+              if (!$HOSTS.has($PARSED.hostname)) { return ...; }
+              $USE
+
+          - pattern: |
+              const $PARSED = new URL($URL);
+              if (!$HOSTS.has($PARSED.hostname)) { throw $ERR; }
+              $USE
+
+          - pattern: |
+              const $PARSED = new URL($URL);
+              if (!$HOSTS.has($PARSED.hostname)) throw $ERR;
+              $USE
+
+        where:
+        - focus: $USE
+      - any:
+        - pattern: $URL
+        - pattern: $PARSED
+      where:
+      - metavariable: $LITERALS
+        regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.includes($ID)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.includes($ID)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($ID)) { throw $ERR; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($ID)) return ...;
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($ID)) throw $ERR;
+              $USE
+        - inside: |
+            const $ALLOWED = $LITERALS;
+            ...
+        - not:
+            inside: |
+              $ALLOWED.$CHANGE(...);
+              ...
+        - not:
+            inside: |
+              $ALLOWED[$I] = ...;
+              ...
+        - not:
+            inside: |
+              delete $ALLOWED[$I];
+              ...
+        - not:
+            inside: |
+              Object.assign($ALLOWED, ...);
+              ...
+        - not:
+            inside: |
+              function $F(..., $ALLOWED, ...) { ... }
+        - not:
+            inside: |
+              (..., $ALLOWED, ...) => ...
+        where:
+        - metavariable: $USE
+          regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus: $USE
+      - pattern: $ID
+      where:
+      - metavariable: $LITERALS
+        regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.has($ID)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.has($ID)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($ID)) { throw $ERR; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($ID)) return ...;
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($ID)) throw $ERR;
+              $USE
+        - inside: |
+            const $ALLOWED = $LITERALS;
+            ...
+        - not:
+            inside: |
+              $ALLOWED.$CHANGE(...);
+              ...
+        - not:
+            inside: |
+              $ALLOWED[$I] = ...;
+              ...
+        - not:
+            inside: |
+              delete $ALLOWED[$I];
+              ...
+        - not:
+            inside: |
+              Object.assign($ALLOWED, ...);
+              ...
+        - not:
+            inside: |
+              function $F(..., $ALLOWED, ...) { ... }
+        - not:
+            inside: |
+              (..., $ALLOWED, ...) => ...
+        where:
+        - metavariable: $USE
+          regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus: $USE
+      - pattern: $ID
+      where:
+      - metavariable: $LITERALS
+        regex: ^new\s+Set\(\s*\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]\s*\)$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - all:
+            - pattern: |
+                if ($ALLOWED.includes($ID)) {
+                    $USE
+                    ...
+                }
+            where:
+            - metavariable: $ALLOWED
+              regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+          - all:
+            - pattern: |
+                if (!$ALLOWED.includes($ID)) { return ...; }
+                $USE
+            where:
+            - metavariable: $ALLOWED
+              regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+          - all:
+            - pattern: |
+                if (!$ALLOWED.includes($ID)) { throw $ERR; }
+                $USE
+            where:
+            - metavariable: $ALLOWED
+              regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+          - all:
+            - pattern: |
+                if (!$ALLOWED.includes($ID)) return ...;
+                $USE
+            where:
+            - metavariable: $ALLOWED
+              regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+          - all:
+            - pattern: |
+                if (!$ALLOWED.includes($ID)) throw $ERR;
+                $USE
+            where:
+            - metavariable: $ALLOWED
+              regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$
+        where:
+        - metavariable: $USE
+          regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus: $USE
+      - pattern: $ID
+      exact: true
