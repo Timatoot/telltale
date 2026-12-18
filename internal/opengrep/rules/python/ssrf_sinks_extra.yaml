@@ -34,15 +34,6 @@ rules:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
-    pattern-propagators:
-      - pattern: $OBJ.configure($TAINT)
-        from: $TAINT
-        to: $OBJ
-        by-side-effect: true
-      - pattern: $OBJ.remember($TAINT)
-        from: $TAINT
-        to: $OBJ
-        by-side-effect: true
     pattern-sanitizers:
       - patterns:
           - pattern: $BASE + $TAIL

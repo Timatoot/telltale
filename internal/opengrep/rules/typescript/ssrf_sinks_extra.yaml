@@ -95,7 +95,7 @@ rules:
           - pattern: $BASE + $TAIL
           - metavariable-regex:
               metavariable: $BASE
-              regex: ^/(?!/)[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]*
+              regex: ^/[A-Za-z0-9._~-]+/
               constant-propagation: true
         exact: true
       - patterns:
@@ -103,7 +103,7 @@ rules:
           - pattern: $URL
           - metavariable-regex:
               metavariable: $URL
-              regex: ^`/(?!/)[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]*
+              regex: ^`/[A-Za-z0-9._~-]+/
         exact: true
       - patterns:
           - pattern-inside: |
