@@ -337,7 +337,7 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: $LITERALS[$ID]
-              - pattern: $LITERALS.get($ID, ...)
+              - pattern: $LITERALS.get($ID)
           - metavariable-regex:
               metavariable: $LITERALS
               regex: ^(?:\{\s*(?:["']?[\w.:-]+["']?\s*:\s*["'][\w.:-]+["']\s*,\s*)*["']?[\w.:-]+["']?\s*:\s*["'][\w.:-]+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,\s*)*\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,?\s*\]\s*\))$
@@ -345,7 +345,7 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: $MAP[$ID]
-              - pattern: $MAP.get($ID, ...)
+              - pattern: $MAP.get($ID)
           - pattern-inside: |
               const $MAP = $LITERALS;
               ...

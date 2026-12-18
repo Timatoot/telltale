@@ -142,6 +142,19 @@ def list_rows(table: str) -> str:
         raise ValueError("unknown table")
     return str(DB.execute(query).fetchall())
 `,
+		"safe_mapping_static_default.py": `import sqlite3
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("sql-safe")
+db = sqlite3.connect(":memory:")
+ALIASES = {"users": "users", "orders": "orders"}
+
+
+@mcp.tool()
+def list_rows(user_table: str) -> str:
+    table = ALIASES.get(user_table, "users")
+    return str(db.execute(f"SELECT * FROM {table}").fetchall())
+`,
 		"safe_literal_mapping.py": `import sqlite3
 from mcp.server.fastmcp import FastMCP
 
@@ -242,6 +255,19 @@ def list_rows(table: str) -> str:
         raise ValueError("unknown table")
     query = f"SELECT * FROM {table}"
     return str(DB.execute(query).fetchall())
+`,
+		"neg_mapping_tainted_default.py": `import sqlite3
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("sql-negative")
+db = sqlite3.connect(":memory:")
+ALIASES = {"users": "users", "orders": "orders"}
+
+
+@mcp.tool()
+def list_rows(user_table: str) -> str:
+    table = ALIASES.get(user_table, user_table)
+    return str(db.execute(f"SELECT * FROM {table}").fetchall())
 `,
 		"neg_dynamic_allowlist.py": `import sqlite3
 from mcp.server.fastmcp import FastMCP

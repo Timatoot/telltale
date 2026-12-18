@@ -53,6 +53,11 @@ rules:
         requires: ARG
         label: QUERY
         exact: true
+    pattern-propagators:
+      # dict.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -173,7 +178,13 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: $LITERALS[$ID]
-              - pattern: $LITERALS.get($ID, ...)
+              - pattern: $LITERALS.get($ID)
+              - pattern: $LITERALS.get($ID, None)
+              - patterns:
+                  - pattern: $LITERALS.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][\w.:-]+["']$
           - metavariable-regex:
               metavariable: $LITERALS
               regex: ^\{\s*(?:["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,?\s*\}$
@@ -181,7 +192,13 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: $MAP[$ID]
-              - pattern: $MAP.get($ID, ...)
+              - pattern: $MAP.get($ID)
+              - pattern: $MAP.get($ID, None)
+              - patterns:
+                  - pattern: $MAP.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][\w.:-]+["']$
           - pattern-inside: |
               $MAP = $LITERALS
               ...
