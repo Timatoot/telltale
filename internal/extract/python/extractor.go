@@ -199,6 +199,7 @@ type sourceFile struct {
 	listLine            int
 	callLine            int
 	settingsHostMutated bool
+	settingsHostRHS     []*sitter.Node
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {

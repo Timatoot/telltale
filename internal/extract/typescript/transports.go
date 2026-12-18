@@ -201,10 +201,7 @@ func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 		f.transports.Options(id).DNSDisabled = true
 		return
 	}
-	if kind(enabled) == "true" {
-		f.transports.Options(id).DNS = true
-		return
-	}
+	restricted := false
 	for _, key := range []string{"allowedHosts", "allowedOrigins"} {
 		list := f.constantValue(options.values[key])
 		if kind(list) != "array" {
@@ -221,9 +218,16 @@ func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 			}
 		}
 		if count > 0 && valid {
-			f.transports.Options(id).DNS = true
-			return
+			restricted = true
+			break
 		}
+	}
+	opts := f.transports.Options(id)
+	if restricted {
+		opts.DNS = true
+		opts.ExplicitHostOrigin = true
+	} else if kind(enabled) == "true" {
+		opts.DNS = true
 	}
 }
 
@@ -612,7 +616,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 						case strings.EqualFold(key, "Access-Control-Allow-Origin"):
 							if origin := f.literal(f.constantValue(value)); origin != nil && *origin == "*" {
 								opts.CORS = true
-							} else if mapOriginKeys[key] && !opts.DNS {
+							} else if mapOriginKeys[key] && !opts.ExplicitHostOrigin {
 								opts.ReflectedCORS = true
 							}
 						case strings.EqualFold(key, "Access-Control-Allow-Credentials"):
@@ -633,7 +637,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 							case strings.EqualFold(*key, "Access-Control-Allow-Origin"):
 								if value != nil && *value == "*" {
 									opts.CORS = true
-								} else if (secondIsOrigin || firstIsOrigin) && !opts.DNS {
+								} else if (secondIsOrigin || firstIsOrigin) && !opts.ExplicitHostOrigin {
 									opts.ReflectedCORS = true
 								}
 							case strings.EqualFold(*key, "Access-Control-Allow-Credentials"):
@@ -893,6 +897,9 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 			o := f.transports.Options(owner.Id())
 			if key == "origin" || key == "host" {
 				o.DNS = o.DNS || compared
+				if compared {
+					o.ExplicitHostOrigin = true
+				}
 			} else if p.Kind() == "if_statement" && rejectsMissing &&
 				p.ChildByFieldName("condition").Id() == child.Id() &&
 				p.Parent() != nil && p.Parent().Id() == owner.ChildByFieldName("body").Id() &&

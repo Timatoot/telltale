@@ -205,6 +205,67 @@ off_srv.run(transport="sse")
 	})
 }
 
+func TestPythonSettingsHostAssignments(t *testing.T) {
+	t.Run("env default settings host resolves wildcard bind", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("settings")
+host = os.environ.get("MCP_HOST", "0.0.0.0")
+mcp.settings.host = host
+mcp.run(transport="streamable-http")
+`})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if tr.Kind != "streamable_http" || tr.BindHost == nil || *tr.BindHost != "0.0.0.0" ||
+			tr.BindHostSource != "env_default" || tr.BindHostUnresolved || tr.DNSRebindingProtected {
+			t.Fatalf("%+v", tr)
+		}
+		hits := rules.EvaluateTransports(r.Transports, false)
+		if len(hits) != 1 || hits[0].ID != "TRANSPORT-UNAUTH-EXPOSED" {
+			t.Fatalf("unexpected findings: %+v", hits)
+		}
+	})
+
+	t.Run("loopback literal settings host keeps framework DNS default", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("settings")
+mcp.settings.host = "127.0.0.1"
+mcp.run(transport="streamable-http")
+`})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if tr.BindHost == nil || *tr.BindHost != "127.0.0.1" || tr.BindHostSource != "" ||
+			tr.BindHostUnresolved || !tr.DNSRebindingProtected {
+			t.Fatalf("%+v", tr)
+		}
+	})
+
+	t.Run("unresolved settings host fails closed", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("settings")
+mcp.settings.host = current_host()
+mcp.run(transport="streamable-http")
+`})
+		if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+			t.Fatalf("%+v", r)
+		}
+		tr := r.Transports[0]
+		if tr.BindHost != nil || !tr.BindHostUnresolved || tr.DNSRebindingProtected {
+			t.Fatalf("%+v", tr)
+		}
+	})
+}
+
 func TestPythonV7CrossFileTransportEnvCORSAndOAuth(t *testing.T) {
 	t.Run("three-file router -> app -> main with env_default host and credentials CORS", func(t *testing.T) {
 		r := extract(t, map[string]string{

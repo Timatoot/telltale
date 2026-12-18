@@ -92,6 +92,28 @@ func TestTransportFindings(t *testing.T) {
 	}
 }
 
+func TestWildcardCORSRequiresExplicitHostOrigin(t *testing.T) {
+	host := "0.0.0.0"
+	loc := model.Location{Path: "app.ts", StartLine: 8}
+	base := model.TransportFact{
+		TransportID:           model.TransportIDForLanguage("ts", loc.Path, "streamable_http", 1),
+		Kind:                  "streamable_http",
+		Location:              loc,
+		BindHost:              &host,
+		AuthDetected:          true,
+		DNSRebindingProtected: true,
+		WildcardCORS:          true,
+	}
+	if hits := EvaluateTransports([]model.TransportFact{base}, false); len(hits) != 1 || hits[0].ID != wildcardCORS {
+		t.Fatalf("flag-only DNS protection suppressed wildcard CORS: %+v", hits)
+	}
+	explicit := base
+	explicit.ExplicitHostOrigin = true
+	if hits := EvaluateTransports([]model.TransportFact{explicit}, false); len(hits) != 0 {
+		t.Fatalf("explicit host/origin restriction should suppress wildcard CORS: %+v", hits)
+	}
+}
+
 func TestEvaluateOAuthScopeAndFindings(t *testing.T) {
 	loc := model.Location{Path: "src/auth.ts", StartLine: 12, StartColumn: 3, EndLine: 12, EndColumn: 20}
 	issues := []model.OAuthIssue{

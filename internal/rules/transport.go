@@ -71,7 +71,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 		permissiveCORS := t.WildcardCORS || t.ReflectedCORS
 		if permissiveCORS && t.CredentialsCORS {
 			emit(corsCredentials, "cors_credentials")
-		} else if permissiveCORS && !t.DNSRebindingProtected {
+		} else if permissiveCORS && !(t.DNSRebindingProtected && t.ExplicitHostOrigin) {
 			if t.WildcardCORS {
 				emit(wildcardCORS, "cors=*")
 			} else {

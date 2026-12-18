@@ -1,7 +1,9 @@
 package opengrep
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -58,15 +60,70 @@ func TestEmbeddedRulesValidAndSmokeScan(t *testing.T) {
 		t.Fatalf("expected embedded python and typescript YAML rules, got %d files (python=%v, typescript=%v)", len(yamlFiles), hasPython, hasTypeScript)
 	}
 
-	t.Run("validate embedded YAML", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Run("validate embedded YAML offline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		args := append([]string{"validate"}, yamlFiles...)
-		cmd := exec.CommandContext(ctx, "opengrep", args...) //nolint:gosec // G204: fixed opengrep validate over staged embedded rule paths.
-		cmd.Dir = stage
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("opengrep validate failed across %d embedded YAML files: %v\n%s", len(yamlFiles), err, out)
+		repo := t.TempDir()
+		tinyPython := filepath.Join(repo, "tiny.py")
+		tinyTypeScript := filepath.Join(repo, "tiny.ts")
+		for path, src := range map[string]string{
+			tinyPython:     "x = 1\n",
+			tinyTypeScript: "export const x = 1;\n",
+		} {
+			if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+				t.Fatalf("write tiny fixture %s: %v", path, err)
+			}
+		}
+
+		scanArgs := []string{"scan", "--json", "--quiet", "--disable-nosem", "-j", "1"}
+		help, err := exec.CommandContext(ctx, "opengrep", "scan", "--help").Output() //nolint:gosec // G204: fixed local opengrep help probe.
+		if err == nil && bytes.Contains(help, []byte("--metrics")) {
+			scanArgs = append(scanArgs, "--metrics=off")
+		}
+
+		for _, ruleFile := range yamlFiles {
+			rel, err := filepath.Rel(rulesDir, ruleFile)
+			if err != nil {
+				t.Fatalf("relative rule path for %s: %v", ruleFile, err)
+			}
+			args := append(append([]string{}, scanArgs...), "--config", ruleFile, tinyPython, tinyTypeScript)
+			cmd := exec.CommandContext(ctx, "opengrep", args...) //nolint:gosec // G204: fixed opengrep scan over staged embedded rule path and private temp fixtures.
+			cmd.Dir = stage
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			runErr := cmd.Run()
+			exitCode := 0
+			if runErr != nil {
+				var exitErr *exec.ExitError
+				if !errors.As(runErr, &exitErr) {
+					t.Fatalf("run opengrep scan for %s: %v\nstderr: %s", rel, runErr, stderr.String())
+				}
+				exitCode = exitErr.ExitCode()
+			}
+			if exitCode != 0 && exitCode != 1 {
+				t.Fatalf("opengrep scan failed for %s with exit code %d\nstdout: %s\nstderr: %s", rel, exitCode, stdout.String(), stderr.String())
+			}
+			var report struct {
+				Results []json.RawMessage `json:"results"`
+				Errors  []struct {
+					Level   string          `json:"level"`
+					Type    json.RawMessage `json:"type"`
+					Message string          `json:"message"`
+				} `json:"errors"`
+				Paths struct {
+					Scanned []string `json:"scanned"`
+				} `json:"paths"`
+				SkippedRules []json.RawMessage `json:"skipped_rules"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatalf("decode opengrep JSON for %s: %v\nstdout: %s\nstderr: %s", rel, err, stdout.String(), stderr.String())
+			}
+			if len(report.Errors) != 0 || len(report.SkippedRules) != 0 {
+				t.Fatalf("opengrep reported rule/parse errors for %s: errors=%+v skipped_rules=%d\nstdout: %s", rel, report.Errors, len(report.SkippedRules), stdout.String())
+			}
+			if len(report.Paths.Scanned) == 0 {
+				t.Fatalf("opengrep scanned no fixture files for %s\nstdout: %s\nstderr: %s", rel, stdout.String(), stderr.String())
+			}
 		}
 	})
 

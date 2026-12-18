@@ -26,6 +26,7 @@ type TransportOptions struct {
 	DefaultLoopback     bool
 	Auth                bool
 	DNS                 bool
+	ExplicitHostOrigin  bool
 	CORS                bool
 	ReflectedCORS       bool
 	CredentialsCORS     bool
@@ -62,6 +63,7 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.CredentialsCORS = o.CredentialsCORS || (other.CredentialsCORS && (other.CORS || other.ReflectedCORS))
 	o.FrameworkDefaultDNS = o.FrameworkDefaultDNS || other.FrameworkDefaultDNS
 	o.DNSDisabled = o.DNSDisabled || other.DNSDisabled
+	o.ExplicitHostOrigin = o.ExplicitHostOrigin || other.ExplicitHostOrigin
 }
 
 // TransportSymbol identifies a named or default export in another snapshot file.
@@ -673,6 +675,7 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					}
 					fact.AuthDetected = options.Auth
 					fact.DNSRebindingProtected = options.DNS || (options.FrameworkDefaultDNS && !options.DNSDisabled && !options.UnknownHost && options.HostSource == "" && kind == "streamable_http" && isLoopbackEffectiveHost(options.Host, defaultLoopbackSeen))
+					fact.ExplicitHostOrigin = options.ExplicitHostOrigin
 					fact.WildcardCORS = options.CORS
 					fact.ReflectedCORS = options.ReflectedCORS
 					fact.CredentialsCORS = options.CredentialsCORS

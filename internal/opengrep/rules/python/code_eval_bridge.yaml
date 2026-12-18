@@ -144,7 +144,6 @@ rules:
               - pattern: jsonpickle.decode($INPUT, ...)
               - pattern: exec($INPUT, ...)
               - pattern: eval($INPUT, ...)
-              - pattern: compile($INPUT, ...)
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:
