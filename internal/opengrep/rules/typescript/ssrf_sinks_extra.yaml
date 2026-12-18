@@ -78,6 +78,34 @@ rules:
         by-side-effect: true
     pattern-sanitizers:
       - patterns:
+          - pattern: $BASE + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: '`...`'
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^`https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+        exact: true
+      - patterns:
+          - pattern: $BASE + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^/(?!/)[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]*
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: '`...`'
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^`/(?!/)[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;=%-]*
+        exact: true
+      - patterns:
           - pattern-inside: |
               const $PARSED = new URL($URL);
               ...

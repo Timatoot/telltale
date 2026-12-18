@@ -35,7 +35,11 @@ rules:
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
     pattern-propagators:
-      - pattern: $OBJ.$METHOD($TAINT)
+      - pattern: $OBJ.configure($TAINT)
+        from: $TAINT
+        to: $OBJ
+        by-side-effect: true
+      - pattern: $OBJ.remember($TAINT)
         from: $TAINT
         to: $OBJ
         by-side-effect: true
@@ -100,6 +104,14 @@ rules:
                       if $PARSED.hostname not in $ALLOWED:
                           raise ...
                       $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      ...
+                      if $COND or $PARSED.hostname not in $ALLOWED:
+                          raise ...
+                      ...
+                      $USE
+                      ...
               - pattern-either:
                   - patterns:
                       - pattern-either:
@@ -172,43 +184,76 @@ rules:
           - pattern: $URL
         exact: true
       - patterns:
-          - patterns:
-              - pattern-either:
-                  - pattern: |
-                      $PARSED = $PARSE($URL)
-                      if $COND or $PARSED.hostname not in $ALLOWED:
-                          raise ...
-                      ...
-                      $USE
-                      ...
-                  - pattern: |
-                      $PARSED = $PARSE($URL)
-                      if $PARSED.hostname not in $ALLOWED:
-                          raise ...
-                      $USE
-                      ...
-              - metavariable-pattern:
-                  metavariable: $PARSE
-                  pattern-either:
-                    - pattern: urllib.parse.urlparse
-                    - pattern: urllib.parse.urlsplit
-              - metavariable-regex:
-                  metavariable: $USE
-                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
-              - focus-metavariable: $USE
-          - pattern: $URL
-        exact: true
-      - patterns:
           - pattern-inside: |
               $PARSED = $PARSE($URL)
               ...
               if $COND or $PARSED.hostname not in $ALLOWED:
                   raise ...
               ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if $HOST in $ALLOWED:
+                              $USE
+                              ...
+                      - pattern: |
+                          if $HOST not in $ALLOWED:
+                              return ...
+                          $USE
+                      - pattern: |
+                          if $HOST not in $ALLOWED:
+                              raise ...
+                          $USE
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST in $ALLOWED:
+                              $USE
+                              ...
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST not in $ALLOWED:
+                              return ...
+                          $USE
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST not in $ALLOWED:
+                              raise ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $ALLOWED
+                      regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+              - patterns:
+                  - pattern-inside: |
+                      $ALLOWED = $LITERALS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $LITERALS
+                      regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - pattern-not-inside: |
+                      $ALLOWED.$MUTATOR(...)
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED[$KEY] = ...
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED |= ...
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED += ...
+                      ...
+                  - pattern-not-inside: |
+                      def $F(..., $ALLOWED, ...):
+                          ...
+                  - pattern-not-inside: |
+                      $ALLOWED = ...
+                      ...
+                      $ALLOWED = ...
+                      ...
           - pattern: $PARSED
           - metavariable-regex:
               metavariable: $PARSE
-              regex: ^(?:urllib\.parse\.)?urlparse$
+              regex: ^(?:urllib\.parse\.)?(?:urlparse|urlsplit)$
         exact: true
       - patterns:
           - pattern-inside: |
@@ -217,10 +262,70 @@ rules:
               if $PARSED.hostname not in $ALLOWED:
                   raise ...
               ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if $HOST in $ALLOWED:
+                              $USE
+                              ...
+                      - pattern: |
+                          if $HOST not in $ALLOWED:
+                              return ...
+                          $USE
+                      - pattern: |
+                          if $HOST not in $ALLOWED:
+                              raise ...
+                          $USE
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST in $ALLOWED:
+                              $USE
+                              ...
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST not in $ALLOWED:
+                              return ...
+                          $USE
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST not in $ALLOWED:
+                              raise ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $ALLOWED
+                      regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+              - patterns:
+                  - pattern-inside: |
+                      $ALLOWED = $LITERALS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $LITERALS
+                      regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - pattern-not-inside: |
+                      $ALLOWED.$MUTATOR(...)
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED[$KEY] = ...
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED |= ...
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED += ...
+                      ...
+                  - pattern-not-inside: |
+                      def $F(..., $ALLOWED, ...):
+                          ...
+                  - pattern-not-inside: |
+                      $ALLOWED = ...
+                      ...
+                      $ALLOWED = ...
+                      ...
           - pattern: $PARSED
           - metavariable-regex:
               metavariable: $PARSE
-              regex: ^(?:urllib\.parse\.)?urlparse$
+              regex: ^(?:urllib\.parse\.)?(?:urlparse|urlsplit)$
         exact: true
       - patterns:
           - pattern-inside: |
@@ -229,20 +334,70 @@ rules:
               if $PARSED.hostname not in $ALLOWED:
                   return ...
               ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if $HOST in $ALLOWED:
+                              $USE
+                              ...
+                      - pattern: |
+                          if $HOST not in $ALLOWED:
+                              return ...
+                          $USE
+                      - pattern: |
+                          if $HOST not in $ALLOWED:
+                              raise ...
+                          $USE
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST in $ALLOWED:
+                              $USE
+                              ...
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST not in $ALLOWED:
+                              return ...
+                          $USE
+                      - pattern: |
+                          $P = $F($U)
+                          if $HOST not in $ALLOWED:
+                              raise ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $ALLOWED
+                      regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+              - patterns:
+                  - pattern-inside: |
+                      $ALLOWED = $LITERALS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $LITERALS
+                      regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - pattern-not-inside: |
+                      $ALLOWED.$MUTATOR(...)
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED[$KEY] = ...
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED |= ...
+                      ...
+                  - pattern-not-inside: |
+                      $ALLOWED += ...
+                      ...
+                  - pattern-not-inside: |
+                      def $F(..., $ALLOWED, ...):
+                          ...
+                  - pattern-not-inside: |
+                      $ALLOWED = ...
+                      ...
+                      $ALLOWED = ...
+                      ...
           - pattern: $PARSED
           - metavariable-regex:
               metavariable: $PARSE
-              regex: ^(?:urllib\.parse\.)?urlparse$
-        exact: true
-      - patterns:
-          - pattern-inside: |
-              $MAP = { ... }
-              ...
-          - pattern-either:
-              - pattern: $MAP.get($KEY)
-              - pattern: $MAP.get($KEY, "...")
-              - pattern: $MAP.get($KEY, '...')
-              - pattern: $MAP[$KEY]
+              regex: ^(?:urllib\.parse\.)?(?:urlparse|urlsplit)$
         exact: true
     pattern-sinks:
       - patterns:
@@ -354,35 +509,9 @@ rules:
           - focus-metavariable: $URL
       - patterns:
           - pattern-inside: |
-              from scihub import SciHub
-              ...
-          - pattern-either:
-              - pattern: $SH.download($URL, ...)
-              - pattern: $SH.download(url=$URL, ...)
-          - focus-metavariable: $URL
-      - patterns:
-          - pattern-inside: |
               from crawl4ai import $CRAWLER
               ...
           - pattern-either:
               - pattern: $INSTANCE.arun($URL, ...)
               - pattern: $INSTANCE.arun(url=$URL, ...)
           - focus-metavariable: $URL
-      - patterns:
-          - pattern-inside: |
-              from nova_act import NovaAct
-              ...
-          - pattern-either:
-              - pattern: NovaAct($URL, ...)
-              - pattern: NovaAct(starting_page=$URL, ...)
-              - pattern: NovaAct(..., starting_page=$URL, ...)
-          - focus-metavariable: $URL
-      - patterns:
-          - pattern-inside: |
-              from browser_use import Agent
-              ...
-          - pattern-either:
-              - pattern: Agent($TASK, ...)
-              - pattern: Agent(task=$TASK, ...)
-              - pattern: Agent(..., task=$TASK, ...)
-          - focus-metavariable: $TASK

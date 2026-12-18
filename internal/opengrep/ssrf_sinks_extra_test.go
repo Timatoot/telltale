@@ -124,7 +124,6 @@ def fetch_page(url: str) -> bytes:
     return fetch_remote(url)
 `,
 		"media.py": `from mcp.server.fastmcp import FastMCP
-from scihub import SciHub
 from yt_dlp import YoutubeDL
 
 mcp = FastMCP("ssrf-extra")
@@ -133,16 +132,9 @@ mcp = FastMCP("ssrf-extra")
 @mcp.tool()
 def fetch_video(video_url: str) -> dict:
     return YoutubeDL({"quiet": True}).extract_info(video_url, download=False)
-
-
-@mcp.tool()
-def fetch_pdf(pdf_url: str, output_path: str) -> str:
-    return str(SciHub().download(pdf_url, output_path))
 `,
-		"browser.py": `from browser_use import Agent
-from crawl4ai import AsyncWebCrawler
+		"browser.py": `from crawl4ai import AsyncWebCrawler
 from mcp.server.fastmcp import FastMCP
-from nova_act import NovaAct
 
 mcp = FastMCP("ssrf-extra")
 
@@ -150,17 +142,6 @@ mcp = FastMCP("ssrf-extra")
 @mcp.tool()
 async def crawl_page(url: str) -> str:
     return (await AsyncWebCrawler().arun(url=url)).markdown
-
-
-@mcp.tool()
-def browse_page(url: str) -> str:
-    with NovaAct(starting_page=url):
-        return "ok"
-
-
-@mcp.tool()
-def agent_task(url: str) -> str:
-    return Agent(task=f"open {url}").run()
 `,
 	}
 	matches := scanSinkFixtures(t, positive)
@@ -327,6 +308,179 @@ server.tool("create_client", { destination: z.string() }, async (args) => {
 	for _, m := range scanSSRFExtraRule(t, "rules/typescript/ssrf_sinks_extra.yaml", safe) {
 		if m.RuleID == "ssrf-url" && m.Span.Path == "server.ts" {
 			t.Fatalf("unexpected ssrf-url match on safe TypeScript twin: %+v", m)
+		}
+	}
+}
+
+func TestExtraSSRFSinksRemovedPythonSinks(t *testing.T) {
+	files := map[string]string{
+		"removed.py": `from browser_use import Agent
+from mcp.server.fastmcp import FastMCP
+from nova_act import NovaAct
+from scihub import SciHub
+
+mcp = FastMCP("ssrf-removed")
+
+
+@mcp.tool()
+def fetch_pdf(pdf_url: str, output_path: str) -> str:
+    return str(SciHub().download(pdf_url, output_path))
+
+
+@mcp.tool()
+def browse_page(url: str) -> str:
+    with NovaAct(starting_page=url):
+        return "ok"
+
+
+@mcp.tool()
+def agent_task(url: str) -> str:
+    return Agent(task=f"open {url}").run()
+`,
+	}
+	for _, m := range scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", files) {
+		if m.RuleID == "ssrf-url" && m.Span.Path == "removed.py" {
+			t.Fatalf("unexpected ssrf-url match on removed Python sink: %+v", m)
+		}
+	}
+}
+
+func TestExtraSSRFSinksPythonRegressions(t *testing.T) {
+	flagged := map[string]string{
+		"dict_subscript.py": `import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-dict")
+
+
+@mcp.tool()
+def fetch(url: str) -> str:
+    mapping = {"u": url}
+    return requests.Session().get(mapping["u"]).text
+`,
+		"string_allowlist.py": `from urllib.parse import urlparse
+
+import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-string-allow")
+
+
+@mcp.tool()
+def fetch(url: str) -> str:
+    if urlparse(url).hostname not in "trusted.com":
+        raise ValueError("host not allowed")
+    return requests.Session().get(url).text
+`,
+	}
+	matches := scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", flagged)
+	for name := range flagged {
+		hit := false
+		for _, m := range matches {
+			if m.RuleID == "ssrf-url" && m.Span.Path == name {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			t.Fatalf("expected ssrf-url match for %s; got %+v", name, matches)
+		}
+	}
+
+	safe := map[string]string{
+		"logger_fixed_url.py": `import logging
+
+import requests
+from mcp.server.fastmcp import FastMCP
+
+logger = logging.getLogger(__name__)
+mcp = FastMCP("ssrf-logger")
+
+
+@mcp.tool()
+def fetch(url: str) -> str:
+    logger.info(url)
+    return requests.Session().get("https://fixed.example.com/ok").text
+`,
+	}
+	for _, m := range scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", safe) {
+		if m.RuleID == "ssrf-url" && m.Span.Path == "logger_fixed_url.py" {
+			t.Fatalf("unexpected ssrf-url match for logger + fixed URL: %+v", m)
+		}
+	}
+}
+
+func TestExtraSSRFSinksTypeScriptRegressions(t *testing.T) {
+	safe := map[string]string{
+		"fixed_template.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as http from "node:http";
+import { z } from "zod";
+
+const server = new McpServer({ name: "ssrf-fixed", version: "1.0.0" });
+
+server.tool("fetch", { id: z.string() }, async (args) => {
+  http.get(` + "`https://api.example.com/items/${args.id}`" + `, () => {});
+  http.get("https://api.example.com/items/" + args.id, () => {});
+  return { content: [{ type: "text" as const, text: "ok" }] };
+});
+`,
+		"relative_axios.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import axios from "axios";
+import { z } from "zod";
+
+const server = new McpServer({ name: "ssrf-relative", version: "1.0.0" });
+const client = axios.create({ baseURL: "https://api.example.com" });
+
+server.tool("get_item", { id: z.string() }, async (args) => {
+  await client.request({ url: ` + "`/items/${args.id}`" + ` });
+  await client.request({ url: "/items/" + args.id });
+  return { content: [{ type: "text" as const, text: "ok" }] };
+});
+`,
+	}
+	for _, m := range scanSSRFExtraRule(t, "rules/typescript/ssrf_sinks_extra.yaml", safe) {
+		if m.RuleID == "ssrf-url" {
+			t.Fatalf("unexpected ssrf-url match on fixed-host or relative URL: %+v", m)
+		}
+	}
+
+	flagged := map[string]string{
+		"direct_axios.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import axios from "axios";
+import { z } from "zod";
+
+const server = new McpServer({ name: "ssrf-direct", version: "1.0.0" });
+const client = axios.create({ baseURL: "https://api.example.com" });
+
+server.tool("get_item", { url: z.string() }, async (args) => {
+  await client.request({ url: args.url });
+  return { content: [{ type: "text" as const, text: "ok" }] };
+});
+`,
+		"protocol_relative.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import axios from "axios";
+import { z } from "zod";
+
+const server = new McpServer({ name: "ssrf-protocol-relative", version: "1.0.0" });
+const client = axios.create({ baseURL: "https://api.example.com" });
+
+server.tool("get_item", { id: z.string() }, async (args) => {
+  await client.request({ url: ` + "`//evil.com/${args.id}`" + ` });
+  return { content: [{ type: "text" as const, text: "ok" }] };
+});
+`,
+	}
+	matches := scanSSRFExtraRule(t, "rules/typescript/ssrf_sinks_extra.yaml", flagged)
+	for name := range flagged {
+		hit := false
+		for _, m := range matches {
+			if m.RuleID == "ssrf-url" && m.Span.Path == name {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			t.Fatalf("expected ssrf-url match for %s; got %+v", name, matches)
 		}
 	}
 }
