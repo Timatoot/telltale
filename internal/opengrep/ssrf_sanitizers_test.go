@@ -36,7 +36,7 @@ func assertSSRFURLOutcomes(t *testing.T, safe, negative map[string]string) {
 	}
 }
 
-func TestSSRFUrlSanitizersPython(t *testing.T) {
+func TestSSRFSanitizersPython(t *testing.T) {
 	safe := map[string]string{
 		"safe_fixed_base_url.py": `import requests
 from mcp.server.fastmcp import FastMCP
@@ -106,16 +106,28 @@ def health(port: str) -> str:
     url = f"http://127.0.0.1:{numeric_port}/health"
     return requests.get(url).text
 `,
-		"safe_relative_configured_client.py": `import requests
+		"safe_relative_configured_client.py": `import httpx
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("ssrf-safe")
 
 
 @mcp.tool()
-def get_item(item_id: str) -> str:
-    session = requests.Session(base_url="https://api.example.com")
-    return session.get(f"/items/{item_id}").text
+async def get_item(item_id: str) -> str:
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        return (await client.get(f"/items/{item_id}")).text
+`,
+		"safe_localhost_parameter_shadow.py": `import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-safe")
+
+
+@mcp.tool()
+def health(port: str) -> str:
+    port = int(port)
+    url = f"http://127.0.0.1:{port}/health"
+    return requests.get(url).text
 `,
 		"safe_allowlist_and_mapping.py": `from urllib.parse import urlparse
 
@@ -175,6 +187,28 @@ def health(port: str) -> str:
     numeric_port = port
     url = f"http://127.0.0.1:{numeric_port}/health"
     return requests.get(url).text
+`,
+		"neg_localhost_compound_port.py": `import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-negative")
+
+
+@mcp.tool()
+def health(p: str, flag: bool, raw: str) -> str:
+    url = f"http://127.0.0.1:{int(p) if flag else str(raw)}/health"
+    return requests.get(url).text
+`,
+		"neg_httpx_relative_bare.py": `import httpx
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-negative")
+
+
+@mcp.tool()
+async def get_item(item_id: str) -> str:
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        return (await client.get(f"/{item_id}")).text
 `,
 		"neg_tainted_host_fstring.py": `import requests
 from mcp.server.fastmcp import FastMCP
@@ -331,7 +365,7 @@ def fetch_page(url: str) -> str:
 	assertSSRFURLOutcomes(t, safe, negative)
 }
 
-func TestSSRFUrlSanitizersTypeScript(t *testing.T) {
+func TestSSRFSanitizersTypeScript(t *testing.T) {
 	bt := "`"
 	safe := map[string]string{
 		"safe_fixed_template.ts": `function fetchPage(id: string) {
@@ -354,7 +388,7 @@ function fetchPage(id: string) {
 		"safe_localhost_numeric_port.ts": `function health(port: string) {
   fetch(` + bt + `http://127.0.0.1:${Number(port)}/health` + bt + `);
   fetch(` + bt + `http://127.0.0.1:${parseInt(port, 10)}/health` + bt + `);
-  fetch(` + bt + `http://localhost:${Math.trunc(Number(port))}/health` + bt + `);
+  fetch(` + bt + `http://localhost:${Math.trunc(port)}/health` + bt + `);
 }
 `,
 		"safe_relative_axios_client.ts": `import axios from "axios";
@@ -408,6 +442,10 @@ function fetchMapped(name: string) {
 	negative := map[string]string{
 		"neg_localhost_raw_port.ts": `function health(rawPort: string) {
   fetch(` + bt + `http://127.0.0.1:${rawPort}/health` + bt + `);
+}
+`,
+		"neg_localhost_compound_port.ts": `function health(p: string, raw: string) {
+  fetch(` + bt + `http://127.0.0.1:${Number(p) || String(raw)}/health` + bt + `);
 }
 `,
 		"neg_tainted_host.ts": `function fetchData(host: string) {

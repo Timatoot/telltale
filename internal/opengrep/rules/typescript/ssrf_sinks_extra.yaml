@@ -226,18 +226,13 @@ rules:
           - pattern: $URL
           - metavariable-regex:
               metavariable: $URL
-              regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^}]*\)\}[/?#]
+              regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^})]+\)\}[/?#]
         exact: true
       # Literal static-string mappings return only fixed values for arbitrary input keys.
       - patterns:
           - pattern-either:
               - pattern: $MAP[$ID]
               - pattern: $MAP.get($ID)
-              - patterns:
-                  - pattern: $MAP.get($ID, $DEF)
-                  - metavariable-regex:
-                      metavariable: $DEF
-                      regex: ^["'][^"']+["']$
           - pattern-inside: |
               const $MAP = $LITERALS;
               ...

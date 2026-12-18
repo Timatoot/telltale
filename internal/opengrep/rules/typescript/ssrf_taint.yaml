@@ -2488,7 +2488,7 @@ rules:
       - pattern: $URL
       where:
       - metavariable: $URL
-        regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^}]*\)\}[/?#]
+        regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^})]+\)\}[/?#]
       exact: true
     - all:
       - pattern: $BASE + $TAIL
@@ -2506,11 +2506,6 @@ rules:
       - any:
         - pattern: $MAP[$ID]
         - pattern: $MAP.get($ID)
-        - all:
-          - pattern: $MAP.get($ID, $DEF)
-          where:
-          - metavariable: $DEF
-            pattern: '"..."'
       - inside: |
           const $MAP = $LITERALS;
           ...
@@ -2560,11 +2555,6 @@ rules:
       - any:
         - pattern: $LITERALS[$ID]
         - pattern: $LITERALS.get($ID)
-        - all:
-          - pattern: $LITERALS.get($ID, $DEF)
-          where:
-          - metavariable: $DEF
-            pattern: '"..."'
       where:
       - metavariable: $LITERALS
         regex: ^(?:\{\s*(?:["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,\s*)*["']?[^"'\s,:{}]+["']?\s*:\s*["'][^"']+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,\s*)*\[\s*["'][^"']+["']\s*,\s*["'][^"']+["']\s*\]\s*,?\s*\]\s*\))$

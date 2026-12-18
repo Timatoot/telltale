@@ -535,7 +535,7 @@ rules:
           - pattern: $URL
           - metavariable-regex:
               metavariable: $URL
-              regex: ^(?:[rR]?[fF]|[fF][rR])["']http://(?:127\.0\.0\.1|localhost|\[::1\]):\{int\([^}]*\)\}[/?#]
+              regex: ^(?:[rR]?[fF]|[fF][rR])["']http://(?:127\.0\.0\.1|localhost|\[::1\]):\{int\([^})]+\)\}[/?#]
         exact: true
       - patterns:
           - pattern-either:
@@ -551,12 +551,6 @@ rules:
               ...
               $P = ...
               ...
-          - pattern-not-inside: |
-              def $F(..., $P, ...):
-                  ...
-          - pattern-not-inside: |
-              async def $F(..., $P, ...):
-                  ...
           - metavariable-regex:
               metavariable: $URL
               regex: ^(?:[rR]?[fF]|[fF][rR])["']http://(?:127\.0\.0\.1|localhost|\[::1\]):\{[^}]+\}[/?#]
@@ -748,7 +742,6 @@ rules:
           - metavariable-pattern:
               metavariable: $CTOR
               pattern-either:
-                - pattern: requests.Session
                 - pattern: httpx.Client
                 - pattern: httpx.AsyncClient
                 - pattern: aiohttp.ClientSession
