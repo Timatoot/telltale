@@ -735,60 +735,61 @@ rules:
         exact: true
       - pattern: bool(...)
         exact: true
-      # Path.name yields a single final path component without separators.
-      - patterns:
-          - pattern-either:
-              - pattern: pathlib.Path(...).name
-              - pattern: Path(...).name
-        exact: true
-      # os.path.basename is safe when wrapped with a fixed single-component affix.
+      # os.path.basename and Path.name are safe only when wrapped with a fixed
+      # single-component affix containing a non-dot, non-separator literal character.
       - patterns:
           - pattern: f"..."
           - pattern: $FSTR
           - metavariable-regex:
               metavariable: $FSTR
               regex: >-
-                ^(?:[rR]?[fF]|[fF][rR])(["'])(?:(?:[^\\/{}"'\r\n])+\{os\.path\.basename\([^{}\r\n]+\)\}(?:[^\\/{}"'\r\n])*|(?:[^\\/{}"'\r\n])*\{os\.path\.basename\([^{}\r\n]+\)\}(?:[^\\/{}"'\r\n])+)\1$
+                ^(?:[rR]?[fF]|[fF][rR])(["'])(?:(?:[^\\/{}"'\r\n])*[^\\/{}"'\r\n.](?:[^\\/{}"'\r\n])*\{(?:os\.path\.basename\([^){}\r\n]+\)|(?:pathlib\.)?Path\([^){}\r\n]+\)\.name)\}(?:[^\\/{}"'\r\n])*|(?:[^\\/{}"'\r\n])*\{(?:os\.path\.basename\([^){}\r\n]+\)|(?:pathlib\.)?Path\([^){}\r\n]+\)\.name)\}(?:[^\\/{}"'\r\n])*[^\\/{}"'\r\n.](?:[^\\/{}"'\r\n])*)\1$
         exact: true
-      # os.path.basename is safe after explicitly rejecting dot segments.
+      # os.path.basename and Path.name are safe after explicitly rejecting dot segments.
       - patterns:
           - patterns:
               - pattern-either:
                   - pattern: |
-                      $B = os.path.basename($X)
+                      $B = $NAME_EXPR
                       ...
                       if $B in ("..", "."):
                           $EXIT
                       ...
                       $USE
                   - pattern: |
-                      $B = os.path.basename($X)
+                      $B = $NAME_EXPR
                       ...
                       if $B in ["..", "."]:
                           $EXIT
                       ...
                       $USE
                   - pattern: |
-                      $B = os.path.basename($X)
+                      $B = $NAME_EXPR
                       ...
                       if $B in {"..", "."}:
                           $EXIT
                       ...
                       $USE
                   - pattern: |
-                      $B = os.path.basename($X)
+                      $B = $NAME_EXPR
                       ...
                       if $B == ".." or $B == ".":
                           $EXIT
                       ...
                       $USE
                   - pattern: |
-                      $B = os.path.basename($X)
+                      $B = $NAME_EXPR
                       ...
                       if $B == "." or $B == "..":
                           $EXIT
                       ...
                       $USE
+              - metavariable-pattern:
+                  metavariable: $NAME_EXPR
+                  pattern-either:
+                    - pattern: os.path.basename(...)
+                    - pattern: pathlib.Path(...).name
+                    - pattern: Path(...).name
               - metavariable-regex:
                   metavariable: $EXIT
                   regex: ^(?:raise|return)\b

@@ -218,10 +218,27 @@ def delete_checked_basename(name: str) -> str:
 
 @mcp.tool()
 def export_record(record_id: str, content: str) -> str:
-    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(record_id).name)
+    name = Path(record_id).name
+    if name in ("..", "."):
+        raise ValueError("bad record name")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     dest = BASE / f"record_{safe_name}.txt"
     dest.write_text(content, encoding="utf-8")
     return dest.name
+
+
+@mcp.tool()
+def read_path_name_json(name: str) -> str:
+    target = BASE / f"{Path(name).name}.json"
+    return target.read_text(encoding="utf-8")
+
+
+@mcp.tool()
+def read_path_name_checked(name: str) -> str:
+    base = Path(name).name
+    if base in ("..", "."):
+        raise ValueError("bad path name")
+    return (BASE / base).read_text(encoding="utf-8")
 `,
 	}
 
@@ -377,6 +394,76 @@ def read_doc(p: str) -> str:
     except ValueError:
         pass
     return candidate.read_text(encoding="utf-8")
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_bare_path_name.py": {
+			src: `from pathlib import Path
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = Path("/srv/base")
+
+
+@mcp.tool()
+def read_doc(user: str) -> str:
+    return open(BASE / Path(user).name).read()
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_bare_pathlib_name.py": {
+			src: `import pathlib
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = pathlib.Path("/srv/base")
+
+
+@mcp.tool()
+def read_doc(user: str) -> str:
+    return open(BASE / pathlib.Path(user).name).read()
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_basename_compound_affix.py": {
+			src: `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = "/srv/base"
+
+
+@mcp.tool()
+def read_doc(a: str, b: str) -> str:
+    return open(os.path.join(BASE, f"prefix_{os.path.basename(a) + str(b)}")).read()
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_basename_dot_prefix_affix.py": {
+			src: `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = "/srv/base"
+
+
+@mcp.tool()
+def read_doc(name: str) -> str:
+    return open(os.path.join(BASE, f".{os.path.basename(name)}")).read()
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_basename_dot_suffix_affix.py": {
+			src: `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = "/srv/base"
+
+
+@mcp.tool()
+def read_doc(name: str) -> str:
+    return open(os.path.join(BASE, f"{os.path.basename(name)}.")).read()
 `,
 			rules: []string{"fs-read"},
 		},
