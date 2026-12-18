@@ -453,8 +453,8 @@ func (a SinkAnalyzer) scan(ctx context.Context, stage, target string, partial bo
 func (a SinkAnalyzer) scanTargets(ctx context.Context, stage, projectRoot string, partial bool, targets []string) (scanOutput, error) {
 	jobs := a.effectiveJobs()
 	args := []string{"scan", "--config", filepath.Join(stage, "rules"),
-		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "15", "-j", strconv.Itoa(jobs),
-		"--project-root", projectRoot}
+		"--json", "--quiet", "--disable-nosem", "--max-target-bytes", "1048576", "--timeout", "15",
+		"--taint-intrafile", "-j", strconv.Itoa(jobs), "--project-root", projectRoot}
 	if a.Interfile {
 		// Keep the entry-point source even if the helper parameter also matches a source.
 		args = append(args, "--enable-interfile", "--interfile-dedup-by=source-sink", "--max-memory", "2048", "--interfile-timeout", "30")

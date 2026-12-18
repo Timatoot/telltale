@@ -42,20 +42,21 @@ done
 [ ! -e "$3/typescript/v3_taint.js" ]
 [ "${PWD%/*}" = "$RUN_DIR" ]
 [ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 15" ]
-[ "${11}" = "-j" ]
-[ "${13}" = "--project-root" ]
-target=${14}
+[ "${11}" = "--taint-intrafile" ]
+[ "${12}" = "-j" ]
+[ "${14}" = "--project-root" ]
+target=${15}
 if [ "${EXPECT_INTERFILE:-0}" = 1 ] && [ "$target" != "$PWD/fixture" ]; then
-    [ "$#" = 21 ]
-    [ "${12}" = 1 ]
-    [ "${15}" = --enable-interfile ]
-    [ "${16}" = --interfile-dedup-by=source-sink ]
-    [ "${17} ${18} ${19} ${20}" = "--max-memory 2048 --interfile-timeout 30" ]
-    [ "${21}" = "$target" ]
+    [ "$#" = 22 ]
+    [ "${13}" = 1 ]
+    [ "${16}" = --enable-interfile ]
+    [ "${17}" = --interfile-dedup-by=source-sink ]
+    [ "${18} ${19} ${20} ${21}" = "--max-memory 2048 --interfile-timeout 30" ]
+    [ "${22}" = "$target" ]
 else
-    [ "$#" = 15 ]
-    [ "${12}" = "$EXPECT_JOBS" ]
-    [ "${15}" = "$target" ]
+    [ "$#" = 16 ]
+    [ "${13}" = "$EXPECT_JOBS" ]
+    [ "${16}" = "$target" ]
 fi
 ` + body
 	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
@@ -611,10 +612,11 @@ set -eu
 [ "$2" = --config ]
 [ "$3" = "$PWD/rules" ]
 [ "$4 $5 $6 $7 $8 $9 ${10}" = "--json --quiet --disable-nosem --max-target-bytes 1048576 --timeout 15" ]
-[ "${11}" = "-j" ]
-[ "${12}" = "1" ]
-[ "${13}" = "--project-root" ]
-target="${15}"
+[ "${11}" = "--taint-intrafile" ]
+[ "${12}" = "-j" ]
+[ "${13}" = "1" ]
+[ "${14}" = "--project-root" ]
+target="${16}"
 case "$target" in
   */big.ts)
     if [ -f "$3/typescript/fs_read.yaml" ]; then
@@ -705,7 +707,7 @@ func TestAnalyzeShardedOverallTimeout(t *testing.T) {
 	// sharded deadline across the 6 tasks (2 workers * 3 rounds = 450ms+) triggers.
 	script := `#!/bin/sh
 sleep 0.15
-printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "${15}"
+printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "${16}"
 `
 	if err := os.WriteFile(filepath.Join(dir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
 		t.Fatal(err)
