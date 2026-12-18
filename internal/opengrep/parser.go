@@ -268,6 +268,11 @@ var weakGuardSubRuleIDs = map[string]string{
 // subRuleAliases maps prefilter-split YAML rule IDs back to their canonical rule ID.
 var subRuleAliases = map[string]string{ //nolint:gosec // G101: static Opengrep rule ID alias, not a credential.
 	"ssrf-redirect-bypass-clients": "ssrf-redirect-bypass",
+	"fs-read-sinks-extra":          "fs-read",
+	"fs-write-sinks-extra":         "fs-write-taint",
+	"fs-delete-sinks-extra":        "fs-delete-taint",
+	"cmd-exec-sinks-extra":         "cmd-exec",
+	"cmd-arg-sinks-extra":          "cmd-arg-exec",
 }
 
 func validGuardReason(reason string) bool {

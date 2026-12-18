@@ -1,0 +1,551 @@
+rules:
+  - id: fs-read-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches a filesystem read through an aliased fs method, dynamic import, fs-extra directory helper, or vscode workspace API.
+    metadata:
+      category: fs_read
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  (..., $PARAM, ...) => ...
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  async (..., $PARAM, ...) => ...
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.resolve($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.joinPath($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.file($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.parse($SRC)
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:(?:readFile|readdir|stat|lstat|access|realpath|readlink)(?:Sync)?|createReadStream)$
+          - pattern-inside: |
+              const $ALIAS = $METHOD;
+              ...
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:(?:readFile|readdir|stat|lstat|access|realpath|readlink)(?:Sync)?|createReadStream)$
+          - pattern-inside: |
+              const $ALIAS = $NS.$METHOD;
+              ...
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD: $ALIAS } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:(?:readFile|readdir|stat|lstat|access|realpath|readlink)(?:Sync)?|createReadStream)$
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:(?:readFile|readdir|stat|lstat|access|realpath|readlink)(?:Sync)?|createReadStream)$
+          - pattern: $METHOD($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              $NS = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - pattern: $NS.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:(?:readFile|readdir|stat|lstat|access|realpath|readlink)(?:Sync)?|createReadStream)$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:readdir|stat|readJson|pathExists)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:readdir|stat|readJson|pathExists)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const $FSX = require("fs-extra");
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:readdir|stat|readJson|pathExists)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $VS from "vscode";
+              ...
+          - pattern-either:
+              - pattern: $VS.workspace.fs.readFile($PATH, ...)
+              - pattern: $VS.workspace.fs.stat($PATH, ...)
+              - pattern: $VS.workspace.openTextDocument($PATH, ...)
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $PATHMOD.basename(...)
+              - pattern: basename(...)
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:_)?(?:resolve|validate|sanitize|safe|allowlist|allowlisted|assert|guard|check)[A-Za-z0-9_]*(?:[Pp]ath|[Ff]ile|[Nn]ame|[Dd]ir|[Rr]oot|[Aa]llowed|[Ss]egment|[Pp]rompt|[Bb]ase|[Ii]nside|[Uu]nder)?$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+              - pattern: $MAP.has($KEY)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|SAFE|REGISTRY|COMMANDS).*
+  - id: fs-write-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter controls a filesystem write through an aliased fs method, fs-extra directory helper, or vscode workspace API.
+    metadata:
+      category: fs_write_taint
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  (..., $PARAM, ...) => ...
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  async (..., $PARAM, ...) => ...
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.resolve($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.joinPath($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.file($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.parse($SRC)
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:writeFile|appendFile|createWriteStream|rename|mkdir|copyFile|cp)(?:Sync)?$
+          - pattern-inside: |
+              const $ALIAS = $METHOD;
+              ...
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - pattern-inside: |
+              const $ALIAS = $NS.$METHOD;
+              ...
+          - pattern: $ALIAS($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:writeFile|appendFile|createWriteStream|rename|mkdir|copyFile|cp)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD: $ALIAS } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:writeFile|appendFile|createWriteStream|rename|mkdir|copyFile|cp)(?:Sync)?$
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:ensureDir|ensureFile|ensureFileExists|ensureOutputDir|ensureLink|ensureSymlink|mkdirp|mkdirs|outputFile|writeFile|writeJson)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:ensureDir|ensureFile|ensureFileExists|ensureOutputDir|ensureLink|ensureSymlink|mkdirp|mkdirs|outputFile|writeFile|writeJson)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const $FSX = require("fs-extra");
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:ensureDir|ensureFile|ensureFileExists|ensureOutputDir|ensureLink|ensureSymlink|mkdirp|mkdirs|outputFile|writeFile|writeJson)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $VS from "vscode";
+              ...
+          - pattern-either:
+              - pattern: $VS.workspace.fs.writeFile($PATH, ...)
+              - pattern: $VS.workspace.fs.createDirectory($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $VS from "vscode";
+              ...
+          - pattern-inside: |
+              $EDIT = new $VS.WorkspaceEdit();
+              ...
+          - pattern-either:
+              - pattern: $EDIT.createFile($PATH, ...)
+              - pattern: $EDIT.renameFile(..., $PATH, ...)
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $PATHMOD.basename(...)
+              - pattern: basename(...)
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:_)?(?:resolve|validate|sanitize|safe|allowlist|allowlisted|assert|guard|check)[A-Za-z0-9_]*(?:[Pp]ath|[Ff]ile|[Nn]ame|[Dd]ir|[Rr]oot|[Aa]llowed|[Ss]egment|[Pp]rompt|[Bb]ase|[Ii]nside|[Uu]nder)?$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+              - pattern: $MAP.has($KEY)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|SAFE|REGISTRY|COMMANDS).*
+  - id: fs-delete-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter controls a filesystem deletion through an aliased fs method, dynamic import, or fs-extra remove helper.
+    metadata:
+      category: fs_delete_taint
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  (..., $PARAM, ...) => ...
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  async (..., $PARAM, ...) => ...
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.resolve($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.joinPath($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.file($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.parse($SRC)
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - pattern-inside: |
+              const $ALIAS = $METHOD;
+              ...
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - pattern-inside: |
+              $NS2 = $NS.promises;
+              ...
+          - pattern: $NS2.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD: $ALIAS } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - pattern: $METHOD($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:remove|emptyDir)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:remove|emptyDir)(?:Sync)?$
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - patterns:
+          - pattern-either:
+              - pattern: $PATHMOD.basename(...)
+              - pattern: basename(...)
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:_)?(?:resolve|validate|sanitize|safe|allowlist|allowlisted|assert|guard|check)[A-Za-z0-9_]*(?:[Pp]ath|[Ff]ile|[Nn]ame|[Dd]ir|[Rr]oot|[Aa]llowed|[Ss]egment|[Pp]rompt|[Bb]ase|[Ii]nside|[Uu]nder)?$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+              - pattern: $MAP.has($KEY)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|SAFE|REGISTRY|COMMANDS).*
