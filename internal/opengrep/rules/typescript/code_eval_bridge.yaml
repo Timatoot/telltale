@@ -109,7 +109,7 @@ rules:
               - pattern: $METHOD($INPUT, ...)
           - metavariable-regex:
               metavariable: $METHOD
-              regex: (?i)^(execute.*(jxa|applescript|script|code|function|command|python|ipc|js|electron|node)|run.*(jxa|applescript|script|function|code|python|node)|exec.*(script|python|node|command|code)|systemevents|osascript|executeinelectron|runfunctionsourceinappservice|executeipccommand)$
+              regex: (?i)^(execute.*(jxa|applescript|script|code|function|python|ipc|js|electron|node)|run(?!.*osascript).*(jxa|applescript|script|function|code|python|node)|exec.*(script|python|node|code)|systemevents|osascript|executeinelectron|runfunctionsourceinappservice|executeipccommand)$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:

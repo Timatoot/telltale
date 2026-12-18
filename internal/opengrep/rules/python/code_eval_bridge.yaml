@@ -107,7 +107,7 @@ rules:
               - pattern: $OBJ.$METHOD(..., javascript=$INPUT, ...)
           - metavariable-regex:
               metavariable: $METHOD
-              regex: (?i)^(execute.*(lua|script|javascript|tcl|code|command|js|python|node|function)|inject_script|run_script|_safe_execute|execute_script|execute_code|run_js|execute_js.*|run.*(script|code|python|node|function)|exec.*(script|code|python)|execute_cdp_cmd)$
+              regex: (?i)^(execute.*(lua|script|javascript|tcl|code|js|python|node|function)|inject_script|run_script|_safe_execute|execute_script|execute_code|run_js|execute_js.*|run.*(script|code|python|node|function)|exec.*(script|code|python)|execute_cdp_cmd)$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:
