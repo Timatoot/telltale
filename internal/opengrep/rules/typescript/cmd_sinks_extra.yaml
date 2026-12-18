@@ -1,0 +1,438 @@
+rules:
+  - id: cmd-exec-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches shell command execution through a child_process namespace alias, dynamic import, promisified exec, or direct exec binding.
+    metadata:
+      category: cmd_exec
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  (..., $PARAM, ...) => ...
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  async (..., $PARAM, ...) => ...
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $METHOD($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD as $ALIAS, ... } from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $NS.$METHOD($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $NS.$METHOD($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const { $METHOD: $ALIAS } = $NS;
+              ...
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?)$
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const { $METHOD } = $NS;
+              ...
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?)$
+          - pattern: $METHOD($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const $ALIAS = $NS.$METHOD;
+              ...
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?)$
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD: $ALIAS } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $METHOD($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              $NS = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:exec(?:Sync)?|execaCommand)$
+          - pattern: $NS.$METHOD($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $UTIL from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import * as $CP from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const $ALIAS = $UTIL.promisify($CP.$METHOD);
+              ...
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^exec$
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $UTIL from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^exec$
+          - pattern-inside: |
+              const $ALIAS = $UTIL.promisify($METHOD);
+              ...
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import { ..., promisify, ... } from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import * as $CP from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const $ALIAS = promisify($CP.$METHOD);
+              ...
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^exec$
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import { ..., promisify, ... } from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^exec$
+          - pattern-inside: |
+              const $ALIAS = promisify($METHOD);
+              ...
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: BigInt(...)
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:_)?(?:assert|validate|sanitize|safe|allowlist|allowlisted|shellEscape|escape)[A-Za-z0-9_]*$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+              - pattern: $MAP.has($KEY)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|COMMANDS|COMMAND_MAP|SAFE).*
+  - id: cmd-arg-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches a process argument that can change command options through a promisified execFile alias.
+    metadata:
+      category: cmd_arg_exec
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  (..., $PARAM, ...) => ...
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  async (..., $PARAM, ...) => ...
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import { ..., promisify, ... } from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import { ..., execFile, ... } from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const $ALIAS = promisify(execFile);
+              ...
+          - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $UTIL from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import * as $CP from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const $ALIAS = $UTIL.promisify($CP.execFile);
+              ...
+          - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $UTIL from "$UMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $UMOD
+              regex: ^(?:node:)?util$
+          - pattern-inside: |
+              import { ..., execFile, ... } from "$CMOD";
+              ...
+          - metavariable-regex:
+              metavariable: $CMOD
+              regex: ^(?:node:)?child_process$
+          - pattern-inside: |
+              const $ALIAS = $UTIL.promisify(execFile);
+              ...
+          - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: BigInt(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL($BIN, [..., "--", ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern: $FUNC(...)
+          - metavariable-regex:
+              metavariable: $FUNC
+              regex: ^(?:_)?(?:assert|validate|sanitize|safe|allowlist|allowlisted|shellEscape|escape)[A-Za-z0-9_]*$
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$KEY]
+              - pattern: $MAP.get($KEY, ...)
+              - pattern: $MAP.has($KEY)
+          - metavariable-regex:
+              metavariable: $MAP
+              regex: (?i).*(?:ALLOWED|ALLOWLIST|COMMANDS|COMMAND_MAP|SAFE).*

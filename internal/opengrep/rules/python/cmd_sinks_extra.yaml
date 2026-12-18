@@ -1,0 +1,630 @@
+rules:
+  - id: cmd-exec-sinks-extra
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches shell or process execution through pty, event loop subprocess, asyncio, subprocess aliases, or os exec/spawn APIs.
+    metadata:
+      category: cmd_exec
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import pty
+              ...
+          - pattern: pty.spawn($ARG, ...)
+          - focus-metavariable: $ARG
+      - patterns:
+          - pattern-inside: |
+              from pty import spawn as $SPAWN
+              ...
+          - pattern: $SPAWN($ARG, ...)
+          - focus-metavariable: $ARG
+      - patterns:
+          - pattern-inside: |
+              from pty import spawn
+              ...
+          - pattern: spawn($ARG, ...)
+          - focus-metavariable: $ARG
+      - patterns:
+          - pattern-inside: |
+              import asyncio
+              ...
+          - pattern-inside: |
+              $LOOP = asyncio.$GETTER()
+              ...
+          - metavariable-regex:
+              metavariable: $GETTER
+              regex: ^(?:get_running_loop|get_event_loop|new_event_loop)$
+          - pattern: $LOOP.subprocess_shell($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import asyncio
+              ...
+          - pattern-inside: |
+              $LOOP = asyncio.$GETTER()
+              ...
+          - metavariable-regex:
+              metavariable: $GETTER
+              regex: ^(?:get_running_loop|get_event_loop|new_event_loop)$
+          - pattern: $LOOP.subprocess_exec($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: asyncio.create_subprocess_exec($INPUT, ...)
+              - pattern: asyncio.create_subprocess_exec(*$INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: asyncio.create_subprocess_exec($BIN, "-e", $INPUT, ...)
+              - pattern: asyncio.create_subprocess_exec($BIN, "-c", $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:sh|bash|osascript)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import subprocess as $SP
+              ...
+          - pattern-either:
+              - pattern: $SP.$RUN($INPUT, ..., shell=True, ...)
+              - pattern: $SP.$RUN(..., args=$INPUT, ..., shell=True, ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import subprocess as $SP
+              ...
+          - pattern-either:
+              - pattern: $SP.$RUN([$SHELL, ..., $INPUT, ...], ...)
+              - pattern: $SP.$RUN(..., args=[$SHELL, ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^["'](?:sh|bash|/bin/(?:ba)?sh)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import subprocess
+              ...
+          - pattern-inside: |
+              $ALIAS = subprocess.$RUN
+              ...
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-either:
+              - pattern: $ALIAS($INPUT, ..., shell=True, ...)
+              - pattern: $ALIAS(..., args=$INPUT, ..., shell=True, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import subprocess
+              ...
+          - pattern-inside: |
+              $ALIAS = subprocess.$RUN
+              ...
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-either:
+              - pattern: $ALIAS([$SHELL, ..., $INPUT, ...], ...)
+              - pattern: $ALIAS(..., args=[$SHELL, ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^["'](?:sh|bash|/bin/(?:ba)?sh)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              from subprocess import $RUN as $ALIAS
+              ...
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-inside: |
+              def $FUNCTION(..., $OPENER=$ALIAS, ...):
+                  ...
+          - pattern-either:
+              - pattern: $OPENER($INPUT, ..., shell=True, ...)
+              - pattern: $OPENER(..., args=$INPUT, ..., shell=True, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              from subprocess import $RUN as $ALIAS
+              ...
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-either:
+              - pattern: $ALIAS($INPUT, ..., shell=True, ...)
+              - pattern: $ALIAS(..., args=$INPUT, ..., shell=True, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              from subprocess import $RUN as $ALIAS
+              ...
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-either:
+              - pattern: $ALIAS([$SHELL, ..., $INPUT, ...], ...)
+              - pattern: $ALIAS(..., args=[$SHELL, ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $SHELL
+              regex: ^["'](?:sh|bash|/bin/(?:ba)?sh)["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              from subprocess import $RUN
+              ...
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-either:
+              - pattern: $RUN($INPUT, ..., shell=True, ...)
+              - pattern: $RUN(..., args=$INPUT, ..., shell=True, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import os
+              ...
+          - pattern-either:
+              - pattern: os.execv($PATH, $ARGV, ...)
+              - pattern: os.execve($PATH, $ARGV, ...)
+              - pattern: os.execvp($PATH, $ARGV, ...)
+              - pattern: os.execvpe($PATH, $ARGV, ...)
+              - pattern: os.spawnv($MODE, $PATH, $ARGV, ...)
+              - pattern: os.spawnvp($MODE, $PATH, $ARGV, ...)
+              - pattern: os.spawnve($MODE, $PATH, $ARGV, ...)
+              - pattern: os.spawnvpe($MODE, $PATH, $ARGV, ...)
+              - pattern: os.posix_spawn($PATH, $ARGV, ...)
+              - pattern: os.posix_spawnp($PATH, $ARGV, ...)
+          - focus-metavariable: $ARGV
+      - patterns:
+          - pattern-inside: |
+              import os
+              ...
+          - pattern-either:
+              - pattern: os.execl(..., $INPUT, ...)
+              - pattern: os.execle(..., $INPUT, ...)
+              - pattern: os.execlp(..., $INPUT, ...)
+              - pattern: os.execlpe(..., $INPUT, ...)
+              - pattern: os.spawnl(..., $INPUT, ...)
+              - pattern: os.spawnle(..., $INPUT, ...)
+              - pattern: os.spawnlp(..., $INPUT, ...)
+              - pattern: os.spawnlpe(..., $INPUT, ...)
+          - focus-metavariable: $INPUT
+    pattern-sanitizers:
+      # A bound lookup key does not taint the returned DB row.
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      # Quoted words are safe as arguments of a fixed command.
+      - patterns:
+          - pattern: $PREFIX + shlex.quote(...)
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^[\w./-]+(?: +[\w./-]+)* +$
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: $PREFIX + shlex.quote($A) + $SEP + shlex.quote($B)
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^[\w./-]+(?: +[\w./-]+)* +$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $SEP
+              regex: >-
+                ^ +(?:[\w./-]+ +)*$
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: f"..."
+          - pattern: $COMMAND
+          - metavariable-regex:
+              metavariable: $COMMAND
+              regex: >-
+                ^[fF]["'][\w./-]+(?: +(?:[\w./-]+|\{(?:shlex\.)?quote\(\w+\)\}))+["']$
+          - metavariable-pattern:
+              metavariable: $COMMAND
+              pattern: shlex.quote(...)
+        exact: true
+      - pattern: int(...)
+        exact: true
+      - pattern: uuid.UUID(...)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern: |
+                  if $CHECKED == "$LITERAL":
+                      $USE
+                      ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+  - id: cmd-arg-sinks-extra
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches a process argument that can change command options through a variable argv list passed to subprocess.
+    metadata:
+      category: cmd_arg_exec
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              $CMD = [$BIN, ..., $INPUT, ...]
+              ...
+          - pattern-either:
+              - pattern: subprocess.$RUN($CMD, ...)
+              - pattern: subprocess.$RUN(..., args=$CMD, ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-not: subprocess.$RUN($CMD, ..., shell=True, ...)
+          - pattern-not: subprocess.$RUN(..., args=$CMD, ..., shell=True, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+          - focus-metavariable: $CMD
+      - patterns:
+          - pattern-inside: |
+              $CMD = ($BIN, ..., $INPUT, ...)
+              ...
+          - pattern-either:
+              - pattern: subprocess.$RUN($CMD, ...)
+              - pattern: subprocess.$RUN(..., args=$CMD, ...)
+          - metavariable-regex:
+              metavariable: $RUN
+              regex: ^(?:run|Popen|call|check_call|check_output)$
+          - pattern-not: subprocess.$RUN($CMD, ..., shell=True, ...)
+          - pattern-not: subprocess.$RUN(..., args=$CMD, ..., shell=True, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+          - focus-metavariable: $CMD
+    pattern-sanitizers:
+      # Match the operand range, since a single call can contain both kinds of arguments.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL([$BIN, ..., "--", ..., $INPUT, ...], ...)
+              - pattern: $CALL(..., args=[$BIN, ..., "--", ..., $INPUT, ...], ...)
+              - pattern: $CALL(($BIN, ..., "--", ..., $INPUT, ...), ...)
+              - pattern: $CALL(..., args=($BIN, ..., "--", ..., $INPUT, ...), ...)
+              - pattern: asyncio.create_subprocess_exec($BIN, ..., "--", ..., $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep)["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      - patterns:
+          - pattern: $REPO.git.$METHOD(..., "--", ..., $INPUT, ...)
+          - focus-metavariable: $INPUT
+        exact: true
+      # A bound lookup key does not taint the returned DB row.
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      - pattern: int(...)
+        exact: true
+      - pattern: uuid.UUID(...)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern: |
+                  if $CHECKED == "$LITERAL":
+                      $USE
+                      ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      # Fixed prefixes are inert unless the flag itself accepts a sensitive value.
+      - patterns:
+          - pattern: $FIXED
+          - metavariable-regex:
+              metavariable: $FIXED
+              regex: >-
+                ^(?:[fF]["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s{])[^{"']|["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $CHECKED.startswith("-"):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED.startswith("-"):
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+              - focus-metavariable: $USE
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: subprocess.$RUN([$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(..., args=[$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(($BIN, ..., $INPUT, ...), ...)
+                      - pattern: subprocess.$RUN(..., args=($BIN, ..., $INPUT, ...), ...)
+                  - metavariable-regex:
+                      metavariable: $RUN
+                      regex: ^(?:run|Popen|call|check_call|check_output)$
+                  - pattern-not: subprocess.$RUN(..., shell=True, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+              - patterns:
+                  - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+          - metavariable-comparison:
+              metavariable: $INPUT
+              comparison: str($INPUT) == str($CHECKED)
+          - pattern: $CHECKED
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: subprocess.$RUN([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(..., args=[$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(($BIN, ..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $CHECKED, ...)
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if not re.fullmatch($REGEX, $CHECKED):
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if not re.fullmatch($REGEX, $CHECKED):
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+              - metavariable-regex:
+                  metavariable: $REGEX
+                  regex: >-
+                    ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+              - focus-metavariable: $USE
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: subprocess.$RUN([$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(..., args=[$BIN, ..., $INPUT, ...], ...)
+                      - pattern: subprocess.$RUN(($BIN, ..., $INPUT, ...), ...)
+                      - pattern: subprocess.$RUN(..., args=($BIN, ..., $INPUT, ...), ...)
+                  - metavariable-regex:
+                      metavariable: $RUN
+                      regex: ^(?:run|Popen|call|check_call|check_output)$
+                  - pattern-not: subprocess.$RUN(..., shell=True, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+              - patterns:
+                  - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+          - metavariable-comparison:
+              metavariable: $INPUT
+              comparison: str($INPUT) == str($CHECKED)
+          - pattern: $CHECKED
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: subprocess.$RUN([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(..., args=[$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: subprocess.$RUN(($BIN, ..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $CHECKED, ...)
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
+        exact: true
