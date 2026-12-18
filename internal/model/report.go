@@ -268,6 +268,7 @@ type TransportFact struct {
 	BindHostSource        string   `json:"bind_host_source,omitempty"`
 	AuthDetected          bool     `json:"auth_detected"`
 	DNSRebindingProtected bool     `json:"dns_rebinding_protected"`
+	ExplicitHostOrigin    bool     `json:"-"`
 	WildcardCORS          bool     `json:"wildcard_cors"`
 	ReflectedCORS         bool     `json:"reflected_cors,omitempty"`
 	CredentialsCORS       bool     `json:"credentials_cors,omitempty"`

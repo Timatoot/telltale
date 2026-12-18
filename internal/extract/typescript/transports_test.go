@@ -194,6 +194,51 @@ api.listen(3000,"localhost");
 	}
 }
 
+func TestTransportWildcardCORSRequiresExplicitRestrictions(t *testing.T) {
+	const sdk = `import express from "express";
+import cors from "cors";
+import { StreamableHTTPServerTransport as Http } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  if (!req.headers.authorization) return res.sendStatus(401);
+  next();
+});
+app.use(cors({ origin: "*" }));
+`
+	for _, tc := range []struct {
+		name        string
+		options     string
+		wantFinding bool
+	}{
+		{"flag only keeps wildcard CORS finding", "{enableDnsRebindingProtection: true}", true},
+		{"explicit allowedHosts suppresses wildcard CORS", `{enableDnsRebindingProtection: true, allowedHosts: ["localhost"]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, map[string]string{"server.ts": sdk + `app.post("/mcp", (req, res) => new Http(` + tc.options + `).handleRequest(req, res));
+app.listen(3000, "0.0.0.0");
+`})
+			clean(t, r)
+			if len(r.Transports) != 1 {
+				t.Fatalf("%+v", r.Transports)
+			}
+			tr := r.Transports[0]
+			if !tr.AuthDetected || !tr.DNSRebindingProtected || !tr.WildcardCORS {
+				t.Fatalf("%+v", tr)
+			}
+			hits := rules.EvaluateTransports(r.Transports, false)
+			found := false
+			for _, f := range hits {
+				if f.ID == "TRANSPORT-WILDCARD-CORS" {
+					found = true
+				}
+			}
+			if found != tc.wantFinding {
+				t.Fatalf("wildcard CORS finding = %v, want %v (hits=%+v)", found, tc.wantFinding, hits)
+			}
+		})
+	}
+}
+
 func TestTransportCommentsConstantsAndImportedAuth(t *testing.T) {
 	t.Run("inline comments and 3-arg writeHead", func(t *testing.T) {
 		r := scan(t, map[string]string{"server.ts": `

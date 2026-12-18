@@ -339,7 +339,7 @@ func tracePosition(loc model.Location) string {
 var taintFindingIDs = map[string]string{
 	"fs-read": traversal, "fs-write-taint": traversalWrite, "fs-delete-taint": traversalDelete,
 	"fs-weak-guard": weakPathGuard,
-	"cmd-exec":      cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "ssrf-redirect-bypass": ssrfRedirectBypass, "sql-query": sqlInjection,
+	"cmd-exec":      cmdInjection, "code-eval-bridge": cmdEval, "cmd-eval": cmdEval, "ssrf-url": ssrf, "ssrf-redirect-bypass": ssrfRedirectBypass, "sql-query": sqlInjection,
 	"cmd-arg-exec": cmdArgInjection,
 }
 

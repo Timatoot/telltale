@@ -25,6 +25,17 @@ func (r *Result) evalContract(t model.ToolFact, s model.Sink, ordinal int, verif
 		if s.Category != "fs_write" && a.DestructiveHint != nil && !*a.DestructiveHint {
 			emit(destructive, "destructiveHint", "false")
 		}
+	case "network_mutating":
+		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
+			emit(readOnly, "readOnlyHint", "true")
+		}
+	case "db_mutating":
+		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
+			emit(readOnly, "readOnlyHint", "true")
+		}
+		if a.DestructiveHint != nil && !*a.DestructiveHint {
+			emit(destructive, "destructiveHint", "false")
+		}
 	case "network":
 		if a.OpenWorldHint != nil && !*a.OpenWorldHint {
 			emit(openWorld, "openWorldHint", "false")

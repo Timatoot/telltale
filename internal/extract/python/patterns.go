@@ -137,6 +137,47 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		return true
 	}
 	if expr.Kind() == "attribute" {
+		method0 := f.text(expr.ChildByFieldName("attribute"))
+		if method0 == "mcp_tool" {
+			obj0 := expr.ChildByFieldName("object")
+			if obj0 != nil && f.receiverIsKnownServer(obj0, env) {
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+			}
+			return true
+		}
+		if method0 == "tool" && f.isTrustedImportedServer(expr.ChildByFieldName("object"), env) {
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+		}
+	}
+	if expr.Kind() == "identifier" {
+		if f.isBareToolDecorator(f.text(expr), env, dec) {
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+		}
+		return true
+	}
+	if expr.Kind() == "call" {
+		callee0 := expr.ChildByFieldName("function")
+		if callee0 != nil && callee0.Kind() == "identifier" {
+			if f.isBareToolDecorator(f.text(callee0), env, dec) {
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+			}
+			return true
+		}
+		if callee0 != nil && callee0.Kind() == "attribute" {
+			m0 := f.text(callee0.ChildByFieldName("attribute"))
+			if m0 == "mcp_tool" {
+				obj0 := callee0.ChildByFieldName("object")
+				if obj0 != nil && f.receiverIsKnownServer(obj0, env) {
+					return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+				}
+				return true
+			}
+			if m0 == "tool" && f.isTrustedImportedServer(callee0.ChildByFieldName("object"), env) {
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+			}
+		}
+	}
+	if expr.Kind() == "attribute" {
 		receiver := f.serverValue(expr.ChildByFieldName("object"), env)
 		method := f.text(expr.ChildByFieldName("attribute"))
 		if method == "tool" {
@@ -244,6 +285,12 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 }
 
 func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) bool {
+	if f.isWrapperReturnCall(call) {
+		return true
+	}
+	if f.matchClassToolRegister(call, env, state) {
+		return f.remaining >= 0
+	}
 	loop := state.loop
 	callee := call.ChildByFieldName("function")
 	args := call.ChildByFieldName("arguments")
@@ -1053,6 +1100,7 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		if target == nil {
 			target = n.ChildByFieldName("name")
 		}
+		f.observeSettingsHostMutation(n, target)
 		f.eachTarget(target, record, 0)
 		if target != nil && (target.Kind() == "subscript" || target.Kind() == "attribute") {
 			if root := f.rootIdentifier(target); root != "" {

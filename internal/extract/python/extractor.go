@@ -169,35 +169,37 @@ type sourceFile struct {
 	modules    map[string]string
 	helperRefs []helperReference
 
-	handlers           []handlerUse
-	lowHandlers        map[uintptr]lowHandler
-	listings           []listedTool
-	resourceLists      map[uintptr]bool
-	resourceReaders    []*sitter.Node
-	transports         facts.TransportIndex
-	resourceIDs        facts.ResourceIDs
-	methodWrites       map[uintptr]map[string]bool
-	classFieldWrites   map[uintptr]map[string]bool
-	initFieldSeen      map[uintptr]map[string]bool
-	unstable           map[string]bool
-	localWrites        map[uintptr]map[string]bool
-	serverClasses      map[uintptr]serverKind
-	lowInstances       map[uintptr]*lowServer
-	instanceIDs        map[uintptr]uint64
-	nextInstanceID     uint64
-	nextProvisionalID  uint64
-	fnIDs              map[uintptr]uint64
-	nextFnID           uint64
-	fnTransportReturn  map[uint64]uintptr
-	fnTransportConf    map[uint64]bool
-	classIDs           map[uintptr]uint64
-	nextClassID        uint64
-	activeProvKey      serverInstanceKey
-	provisionalGaps    map[serverInstanceKey][]model.UnresolvedRegistration
-	forwardServerCalls []forwardServerCall
-	sdkLine            int
-	listLine           int
-	callLine           int
+	handlers            []handlerUse
+	lowHandlers         map[uintptr]lowHandler
+	listings            []listedTool
+	resourceLists       map[uintptr]bool
+	resourceReaders     []*sitter.Node
+	transports          facts.TransportIndex
+	resourceIDs         facts.ResourceIDs
+	methodWrites        map[uintptr]map[string]bool
+	classFieldWrites    map[uintptr]map[string]bool
+	initFieldSeen       map[uintptr]map[string]bool
+	unstable            map[string]bool
+	localWrites         map[uintptr]map[string]bool
+	serverClasses       map[uintptr]serverKind
+	lowInstances        map[uintptr]*lowServer
+	instanceIDs         map[uintptr]uint64
+	nextInstanceID      uint64
+	nextProvisionalID   uint64
+	fnIDs               map[uintptr]uint64
+	nextFnID            uint64
+	fnTransportReturn   map[uint64]uintptr
+	fnTransportConf     map[uint64]bool
+	classIDs            map[uintptr]uint64
+	nextClassID         uint64
+	activeProvKey       serverInstanceKey
+	provisionalGaps     map[serverInstanceKey][]model.UnresolvedRegistration
+	forwardServerCalls  []forwardServerCall
+	sdkLine             int
+	listLine            int
+	callLine            int
+	settingsHostMutated bool
+	settingsHostRHS     []*sitter.Node
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -498,6 +500,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if !f.bindToolAssignment(&b, n, right, env, name) {
 				return "resource_limit"
 			}
+			b.toolDecorator = f.isToolDecoratorExpr(right, env)
 			env.bind(name, b)
 		}
 	case "as_pattern":
@@ -979,6 +982,7 @@ type binding struct {
 	ctorFnID        uint64
 	httpClient      string
 	httpFollowRedir bool
+	toolDecorator   bool
 }
 
 func (s *scope) lookup(name string) binding {
@@ -1010,6 +1014,15 @@ func (s *scope) resolve(name string) string {
 
 func isConstructor(name string) bool {
 	last := name[strings.LastIndex(name, ".")+1:]
+	if last == "McpServer" && strings.HasPrefix(name, "zeromcp.") {
+		return true
+	}
+	if last == "MCPServer" && strings.HasPrefix(name, "dedalus_mcp.") {
+		return true
+	}
+	if (last == "FunctionApp" || last == "Blueprint") && strings.HasPrefix(name, "azure.functions.") {
+		return true
+	}
 	return (last == "FastMCP" || last == "MCPServer") &&
 		(strings.HasPrefix(name, "mcp.") || strings.HasPrefix(name, "fastmcp."))
 }

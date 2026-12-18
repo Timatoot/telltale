@@ -331,7 +331,10 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			f.transports.Options(id).Auth = true
 		}
 	case name == serverInstance+".run":
-		f.transports.Options(id).DefaultLoopback = true
+		explicitHost := f.keyword(args, "host") != nil || keywordSplat(args) != nil
+		if !explicitHost && !f.settingsHostMutated {
+			f.transports.Options(id).DefaultLoopback = true
+		}
 		f.appMiddleware(id, args, env)
 		kind = "stdio"
 		transport := f.keyword(args, "transport")
@@ -359,6 +362,13 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if receiverSym.File != "" {
 			f.transports.InheritImport(id, receiverSym)
 		}
+		if !explicitHost && kind != "stdio" {
+			if f.settingsHostMutated {
+				f.applySettingsHost(id, env)
+			} else if kind == "streamable_http" {
+				f.transports.Options(id).FrameworkDefaultDNS = true
+			}
+		}
 	case name == "mcp.server.stdio.stdio_server":
 		kind = "stdio"
 	case name == "mcp.server.sse.SseServerTransport":
@@ -370,6 +380,13 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		kind = "sse"
 		if method == "streamable_http_app" {
 			kind = "streamable_http"
+			if f.keyword(args, "host") == nil && keywordSplat(args) == nil {
+				if f.settingsHostMutated {
+					f.applySettingsHost(id, env)
+				} else {
+					f.transports.Options(id).FrameworkDefaultDNS = true
+				}
+			}
 		}
 		f.transports.Inherit(id, receiver)
 		if receiverSym.File != "" {
@@ -407,12 +424,16 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case name == "mcp.server.transport_security.TransportSecuritySettings":
 		enabled := f.keyword(args, "enable_dns_rebinding_protection")
 		if enabled != nil && enabled.Kind() == "false" {
+			f.transports.Options(id).DNSDisabled = true
 			break
 		}
-		if (enabled != nil && enabled.Kind() == "true") ||
-			f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) ||
+		opts := f.transports.Options(id)
+		if f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) ||
 			f.nonWildcardHostList(f.keyword(args, "allowed_origins"), env) {
-			f.transports.Options(id).DNS = true
+			opts.DNS = true
+			opts.ExplicitHostOrigin = true
+		} else if enabled != nil && enabled.Kind() == "true" {
+			opts.DNS = true
 		}
 	case name == "fastapi.security.HTTPBearer" || name == "fastapi.security.APIKeyHeader":
 		auto := f.keyword(args, "auto_error")
@@ -706,12 +727,14 @@ func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.N
 				opts.ReflectedCORS = true
 			}
 		}
-		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) {
+		if creds := f.keyword(args, "allow_credentials"); f.credentialsEnabled(creds, env) && (opts.CORS || opts.ReflectedCORS) {
 			opts.CredentialsCORS = true
 		}
 	case "starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
 		if f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) {
-			f.transports.Options(id).DNS = true
+			opts := f.transports.Options(id)
+			opts.DNS = true
+			opts.ExplicitHostOrigin = true
 		}
 	case "starlette.middleware.authentication.AuthenticationMiddleware":
 		if f.keyword(args, "backend") != nil {
@@ -739,7 +762,7 @@ func (f *sourceFile) responseHeaderAssign(left, right *sitter.Node, env *scope, 
 			opts.CORS = true
 			return
 		}
-		if f.isOriginHeaderExpr(right, env) && !opts.DNS {
+		if f.isOriginHeaderExpr(right, env) && !opts.ExplicitHostOrigin {
 			opts.ReflectedCORS = true
 		}
 	case "access-control-allow-credentials":
@@ -797,10 +820,10 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 	}
 	if s := f.literal(key); s != nil {
 		lower := strings.ToLower(*s)
-		switch lower {
-		case "origin", "host":
+		if lower == "origin" || lower == "host" {
 			return lower
-		case "authorization", "x-api-key", "api-key":
+		}
+		if auth, ok := explicitTransportAuthHeader(lower); ok {
 			if n.Kind() == "call" {
 				args := n.ChildByFieldName("arguments")
 				for arg := range children(args) {
@@ -818,10 +841,119 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope) string {
 					return ""
 				}
 			}
-			return lower
+			return auth
 		}
 	}
 	return ""
+}
+
+func explicitTransportAuthHeader(lower string) (string, bool) {
+	lower = strings.ReplaceAll(lower, "_", "-")
+	switch lower {
+	case "authorization", "x-api-key", "api-key":
+		return lower, true
+	case "x-auth-token", "auth-token", "x-access-token", "access-token",
+		"x-bearer-token", "bearer-token", "x-pairing-token", "pairing-token",
+		"x-pairing-code", "pairing-code":
+		return "authorization", true
+	}
+	if strings.HasSuffix(lower, "-auth-token") || strings.HasSuffix(lower, "-access-token") ||
+		strings.HasSuffix(lower, "-pairing-token") || strings.HasSuffix(lower, "-pairing-code") {
+		return "authorization", true
+	}
+	return "", false
+}
+
+func (f *sourceFile) observeSettingsHostMutation(n, target *sitter.Node) {
+	if target == nil || target.Kind() != "attribute" || f.text(target.ChildByFieldName("attribute")) != "host" {
+		return
+	}
+	obj := target.ChildByFieldName("object")
+	if obj == nil {
+		return
+	}
+	mutated := false
+	switch obj.Kind() {
+	case "attribute":
+		mutated = f.text(obj.ChildByFieldName("attribute")) == "settings"
+	case "identifier":
+		mutated = f.text(obj) == "settings"
+	}
+	if !mutated {
+		return
+	}
+	f.settingsHostMutated = true
+	var rhs *sitter.Node
+	if n != nil && n.Kind() == "assignment" {
+		if left := n.ChildByFieldName("left"); left != nil && left.Id() == target.Id() {
+			rhs = n.ChildByFieldName("right")
+		}
+	}
+	f.settingsHostRHS = append(f.settingsHostRHS, rhs)
+}
+
+func isLoopbackHostLiteral(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+// applySettingsHost resolves settings.host mutations for HTTP transport
+// declarations without an explicit host argument.
+func (f *sourceFile) applySettingsHost(id uintptr, env *scope) bool {
+	if id == 0 || !f.settingsHostMutated {
+		return false
+	}
+	opts := f.transports.Options(id)
+	if len(f.settingsHostRHS) == 0 {
+		opts.UnknownHost = true
+		opts.FrameworkDefaultDNS = false
+		return false
+	}
+	var host *string
+	var source string
+	for _, rhs := range f.settingsHostRHS {
+		if rhs == nil {
+			opts.UnknownHost = true
+			opts.FrameworkDefaultDNS = false
+			return false
+		}
+		var candidate *string
+		var candidateSource string
+		if lit := f.metadataLiteral(rhs, env); lit != nil {
+			candidate = lit
+		} else if envLit, ok := f.envDefaultHost(rhs, env); ok && envLit != nil {
+			candidate = envLit
+			candidateSource = "env_default"
+		} else {
+			opts.UnknownHost = true
+			opts.FrameworkDefaultDNS = false
+			return false
+		}
+		if host != nil && *host != *candidate {
+			opts.UnknownHost = true
+			opts.FrameworkDefaultDNS = false
+			return false
+		}
+		if host == nil {
+			host = candidate
+			source = candidateSource
+		} else if candidateSource == "" {
+			source = ""
+		}
+	}
+	if host == nil {
+		opts.UnknownHost = true
+		opts.FrameworkDefaultDNS = false
+		return false
+	}
+	opts.BindWithSource(host, source)
+	loopback := isLoopbackHostLiteral(*host)
+	opts.FrameworkDefaultDNS = loopback
+	return loopback
 }
 
 func (f *sourceFile) isAbsentAuthLiteral(n *sitter.Node) bool {
@@ -1165,6 +1297,9 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq
 			switch key {
 			case "origin", "host":
 				opts.DNS = opts.DNS || compared
+				if compared {
+					opts.ExplicitHostOrigin = true
+				}
 			case "authorization", "x-api-key", "api-key":
 				if isSeq {
 					return

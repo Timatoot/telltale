@@ -17,16 +17,19 @@ const MaxTransportCrossFileDepth = 4
 
 // TransportOptions describes literal settings on one declaration, app, or callback.
 type TransportOptions struct {
-	Host             *string
-	HostSource       string
-	UnknownHost      bool
-	ImplicitNodeHost bool
-	DefaultLoopback  bool
-	Auth             bool
-	DNS              bool
-	CORS             bool
-	ReflectedCORS    bool
-	CredentialsCORS  bool
+	FrameworkDefaultDNS bool
+	DNSDisabled         bool
+	Host                *string
+	HostSource          string
+	UnknownHost         bool
+	ImplicitNodeHost    bool
+	DefaultLoopback     bool
+	Auth                bool
+	DNS                 bool
+	ExplicitHostOrigin  bool
+	CORS                bool
+	ReflectedCORS       bool
+	CredentialsCORS     bool
 }
 
 // Bind records explicit listener addresses. Multiple incompatible listeners
@@ -57,7 +60,10 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.DNS = o.DNS || other.DNS
 	o.CORS = o.CORS || other.CORS
 	o.ReflectedCORS = o.ReflectedCORS || other.ReflectedCORS
-	o.CredentialsCORS = o.CredentialsCORS || other.CredentialsCORS
+	o.CredentialsCORS = o.CredentialsCORS || (other.CredentialsCORS && (other.CORS || other.ReflectedCORS))
+	o.FrameworkDefaultDNS = o.FrameworkDefaultDNS || other.FrameworkDefaultDNS
+	o.DNSDisabled = o.DNSDisabled || other.DNSDisabled
+	o.ExplicitHostOrigin = o.ExplicitHostOrigin || other.ExplicitHostOrigin
 }
 
 // TransportSymbol identifies a named or default export in another snapshot file.
@@ -382,6 +388,21 @@ type scopeRef struct {
 	id   uint32
 }
 
+func isLoopbackEffectiveHost(host *string, defaultLoopback bool) bool {
+	if host == nil {
+		return defaultLoopback
+	}
+	h := strings.ToLower(strings.TrimSuffix(*host, "."))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "localhost" || h == "::1" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil && addr.IsLoopback() {
+		return true
+	}
+	return false
+}
+
 // LinkTransports resolves single-file and cross-file transport graphs deterministically
 // up to MaxTransportCrossFileDepth hops, isolating distinct apps and factories.
 func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, remaining *int) []model.TransportFact {
@@ -653,7 +674,8 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 						fact.BindHostSource = options.HostSource
 					}
 					fact.AuthDetected = options.Auth
-					fact.DNSRebindingProtected = options.DNS
+					fact.DNSRebindingProtected = options.DNS || (options.FrameworkDefaultDNS && !options.DNSDisabled && !options.UnknownHost && options.HostSource == "" && kind == "streamable_http" && isLoopbackEffectiveHost(options.Host, defaultLoopbackSeen))
+					fact.ExplicitHostOrigin = options.ExplicitHostOrigin
 					fact.WildcardCORS = options.CORS
 					fact.ReflectedCORS = options.ReflectedCORS
 					fact.CredentialsCORS = options.CredentialsCORS

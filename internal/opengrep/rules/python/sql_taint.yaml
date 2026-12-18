@@ -29,6 +29,15 @@ rules:
                   regex: (?i)^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
                   constant-propagation: true
           - patterns:
+              - pattern-either:
+                  - pattern: $BASE % $RIGHT
+                  - pattern: $BASE.format(...)
+                  - pattern: $BASE + $RIGHT
+              - metavariable-regex:
+                  metavariable: $BASE
+                  regex: (?i)^\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|REPLACE|PRAGMA|EXPLAIN|BEGIN|COMMIT|ROLLBACK|ATTACH|DETACH|VALUES|MERGE|TRUNCATE|SET|CALL|GRANT|REVOKE)\b
+                  constant-propagation: true
+          - patterns:
               - pattern: f"..."
               - pattern: $TEXT
               - metavariable-regex:
@@ -50,5 +59,8 @@ rules:
               - pattern: $DB.execute($INPUT, ...)
               - pattern: $DB.executemany($INPUT, ...)
               - pattern: $DB.executescript($INPUT, ...)
+              - pattern: $DB.scalars($INPUT, ...)
+              - pattern: $DB.scalar($INPUT, ...)
+              - pattern: $DB.query($INPUT, ...)
           - focus-metavariable: $INPUT
         requires: QUERY
