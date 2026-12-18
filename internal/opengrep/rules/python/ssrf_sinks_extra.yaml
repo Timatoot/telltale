@@ -1,0 +1,388 @@
+rules:
+  - id: ssrf-url-sinks-extra
+    languages: [python]
+    severity: INFO
+    message: Parameter reaches an outbound request or network navigation sink through a library client, opener, transport, crawler, or media downloader.
+    metadata:
+      category: ssrf_url
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  @$DEC(...)
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  @$DEC(...)
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  @$DEC
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  @$DEC
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $OBJ.$METHOD($TAINT)
+        from: $TAINT
+        to: $OBJ
+        by-side-effect: true
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $BASE + $TAIL
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern: f"..."
+          - pattern: $URL
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ^[fF]["']https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+        exact: true
+      - patterns:
+          - pattern: f"{$BASE}...{$VALUE}..."
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $FMT.format(...)
+              - pattern: $FMT % $ARGS
+          - metavariable-regex:
+              metavariable: $FMT
+              regex: ^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $PARSE($URL).hostname in $ALLOWED:
+                          $USE
+                          ...
+                  - pattern: |
+                      if $PARSE($URL).hostname not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $PARSE($URL).hostname not in $ALLOWED:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname in $ALLOWED:
+                          $USE
+                          ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname not in $ALLOWED:
+                          return ...
+                      $USE
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname not in $ALLOWED:
+                          raise ...
+                      $USE
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $HOST in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $HOST not in $ALLOWED:
+                                  return ...
+                              $USE
+                          - pattern: |
+                              if $HOST not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              $P = $F($U)
+                              if $HOST in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              $P = $F($U)
+                              if $HOST not in $ALLOWED:
+                                  return ...
+                              $USE
+                          - pattern: |
+                              $P = $F($U)
+                              if $HOST not in $ALLOWED:
+                                  raise ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-pattern:
+                  metavariable: $PARSE
+                  pattern-either:
+                    - pattern: urllib.parse.urlparse
+                    - pattern: urllib.parse.urlsplit
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $COND or $PARSED.hostname not in $ALLOWED:
+                          raise ...
+                      ...
+                      $USE
+                      ...
+                  - pattern: |
+                      $PARSED = $PARSE($URL)
+                      if $PARSED.hostname not in $ALLOWED:
+                          raise ...
+                      $USE
+                      ...
+              - metavariable-pattern:
+                  metavariable: $PARSE
+                  pattern-either:
+                    - pattern: urllib.parse.urlparse
+                    - pattern: urllib.parse.urlsplit
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              $PARSED = $PARSE($URL)
+              ...
+              if $COND or $PARSED.hostname not in $ALLOWED:
+                  raise ...
+              ...
+          - pattern: $PARSED
+          - metavariable-regex:
+              metavariable: $PARSE
+              regex: ^(?:urllib\.parse\.)?urlparse$
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              $PARSED = $PARSE($URL)
+              ...
+              if $PARSED.hostname not in $ALLOWED:
+                  raise ...
+              ...
+          - pattern: $PARSED
+          - metavariable-regex:
+              metavariable: $PARSE
+              regex: ^(?:urllib\.parse\.)?urlparse$
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              $PARSED = $PARSE($URL)
+              ...
+              if $PARSED.hostname not in $ALLOWED:
+                  return ...
+              ...
+          - pattern: $PARSED
+          - metavariable-regex:
+              metavariable: $PARSE
+              regex: ^(?:urllib\.parse\.)?urlparse$
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              $MAP = { ... }
+              ...
+          - pattern-either:
+              - pattern: $MAP.get($KEY)
+              - pattern: $MAP.get($KEY, "...")
+              - pattern: $MAP.get($KEY, '...')
+              - pattern: $MAP[$KEY]
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import aiohttp
+              ...
+          - pattern-either:
+              - pattern-inside: |
+                  $SESSION = aiohttp.ClientSession(...)
+                  ...
+              - pattern-inside: |
+                  with aiohttp.ClientSession(...) as $SESSION:
+                      ...
+              - pattern-inside: |
+                  async with aiohttp.ClientSession(...) as $SESSION:
+                      ...
+          - pattern-either:
+              - pattern: $SESSION.$VERB($INPUT, ...)
+              - pattern: $SESSION.$VERB(..., url=$INPUT, ...)
+          - metavariable-regex:
+              metavariable: $VERB
+              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import aiohttp
+              ...
+          - pattern-either:
+              - pattern-inside: |
+                  $SESSION = aiohttp.ClientSession(...)
+                  ...
+              - pattern-inside: |
+                  with aiohttp.ClientSession(...) as $SESSION:
+                      ...
+              - pattern-inside: |
+                  async with aiohttp.ClientSession(...) as $SESSION:
+                      ...
+          - pattern-either:
+              - pattern: $SESSION.request($METHOD, $INPUT, ...)
+              - pattern: $SESSION.request(..., url=$INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import requests
+              ...
+          - pattern-either:
+              - pattern: requests.Session().$VERB($INPUT, ...)
+              - pattern: requests.Session().$VERB(..., url=$INPUT, ...)
+          - metavariable-regex:
+              metavariable: $VERB
+              regex: ^(?:get|post|put|patch|delete|head|options)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import requests
+              ...
+          - pattern-either:
+              - pattern: requests.Session().request($METHOD, $INPUT, ...)
+              - pattern: requests.Session().request(..., url=$INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import httpx
+              ...
+          - pattern-either:
+              - pattern: httpx.Client().$VERB($INPUT, ...)
+              - pattern: httpx.AsyncClient().$VERB($INPUT, ...)
+          - metavariable-regex:
+              metavariable: $VERB
+              regex: ^(?:get|post|put|patch|delete|head|options)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import httpx
+              ...
+          - pattern-either:
+              - pattern: httpx.Client().request($METHOD, $INPUT, ...)
+              - pattern: httpx.AsyncClient().request($METHOD, $INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import urllib.request
+              ...
+          - pattern-either:
+              - pattern: urllib.request.Request($INPUT, ...)
+              - pattern: urllib.request.Request(..., url=$INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import urllib.request
+              ...
+          - pattern-either:
+              - pattern-inside: |
+                  $OPENER = urllib.request.build_opener(...)
+                  ...
+              - pattern-inside: |
+                  with urllib.request.build_opener(...) as $OPENER:
+                      ...
+          - pattern: $OPENER.open($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              from yt_dlp import YoutubeDL
+              ...
+          - pattern-either:
+              - pattern: $DLP.extract_info($URL, ...)
+              - pattern: $DLP.extract_info(url=$URL, ...)
+              - pattern: $DLP.extract_info(..., url=$URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-inside: |
+              from scihub import SciHub
+              ...
+          - pattern-either:
+              - pattern: $SH.download($URL, ...)
+              - pattern: $SH.download(url=$URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-inside: |
+              from crawl4ai import $CRAWLER
+              ...
+          - pattern-either:
+              - pattern: $INSTANCE.arun($URL, ...)
+              - pattern: $INSTANCE.arun(url=$URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-inside: |
+              from nova_act import NovaAct
+              ...
+          - pattern-either:
+              - pattern: NovaAct($URL, ...)
+              - pattern: NovaAct(starting_page=$URL, ...)
+              - pattern: NovaAct(..., starting_page=$URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-inside: |
+              from browser_use import Agent
+              ...
+          - pattern-either:
+              - pattern: Agent($TASK, ...)
+              - pattern: Agent(task=$TASK, ...)
+              - pattern: Agent(..., task=$TASK, ...)
+          - focus-metavariable: $TASK

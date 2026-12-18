@@ -50,7 +50,7 @@ rules:
           - metavariable-regex:
               metavariable: $GETTER
               regex: ^(?:get_running_loop|get_event_loop|new_event_loop)$
-          - pattern: $LOOP.subprocess_shell($INPUT, ...)
+          - pattern: $LOOP.subprocess_shell($PROTO, $INPUT, ...)
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-inside: |
@@ -62,7 +62,7 @@ rules:
           - metavariable-regex:
               metavariable: $GETTER
               regex: ^(?:get_running_loop|get_event_loop|new_event_loop)$
-          - pattern: $LOOP.subprocess_exec($INPUT, ...)
+          - pattern: $LOOP.subprocess_exec($PROTO, $INPUT, ...)
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:

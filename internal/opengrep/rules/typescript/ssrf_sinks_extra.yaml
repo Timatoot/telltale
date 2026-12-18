@@ -1,0 +1,391 @@
+rules:
+  - id: ssrf-url-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches an outbound request, client configuration, or network navigation sink through a library client, alias, or transport constructor.
+    metadata:
+      category: ssrf_url
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $SCHEMA, async ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $SCHEMA, ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $DESC, $SCHEMA, async ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $DESC, $SCHEMA, ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $CFG, async ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $CFG, ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $DESC, $CFG, async ($ARGS) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $DESC, $CFG, ($ARGS) => { ... })
+          - pattern: $ARGS.$PARAM
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+    pattern-propagators:
+      - pattern: $URL.hostname = $TAINT;
+        from: $TAINT
+        to: $URL
+        by-side-effect: true
+    pattern-sanitizers:
+      - patterns:
+          - pattern-inside: |
+              const $PARSED = new URL($URL);
+              ...
+              if (!$SET.has($PARSED.origin)) {
+                  throw ...
+              }
+              ...
+          - pattern: $PARSED
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              const $PARSED = new URL($URL);
+              ...
+              if (!$SET.has($PARSED.hostname)) {
+                  throw ...
+              }
+              ...
+          - pattern: $PARSED
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              const $PARSED = new URL($URL);
+              ...
+              if ($PARSED.hostname !== "$HOST") {
+                  throw ...
+              }
+              ...
+          - pattern: $PARSED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      const $PARSED = new URL($URL);
+                      ...
+                      if (!$SET.has($PARSED.hostname)) {
+                          throw ...
+                      }
+                      ...
+                      $USE
+                      ...
+                  - pattern: |
+                      const $PARSED = new URL($URL);
+                      ...
+                      if ($SET.has($PARSED.hostname)) {
+                          $USE
+                          ...
+                      }
+                      ...
+                  - pattern: |
+                      const $PARSED = new URL($URL);
+                      ...
+                      if ($PARSED.hostname !== "$HOST") {
+                          throw ...
+                      }
+                      ...
+                      $USE
+                      ...
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      const $PARSED = new URL($URL);
+                      ...
+                      if (!$SET.has($PARSED.origin)) {
+                          throw ...
+                      }
+                      ...
+                      $USE
+                      ...
+                  - pattern: |
+                      const $PARSED = new URL($URL);
+                      ...
+                      if ($SET.has($PARSED.origin)) {
+                          $USE
+                          ...
+                      }
+                      ...
+              - focus-metavariable: $USE
+          - pattern: $URL
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import $AXIOS from "axios";
+              ...
+          - pattern-inside: |
+              function $FACTORY(...) {
+                  ...
+                  return $AXIOS.create(...);
+                  ...
+              }
+              ...
+              const $CLIENT = $FACTORY(...);
+              ...
+          - pattern-either:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... }, ...)'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $AXIOS from "axios";
+              ...
+          - pattern-inside: |
+              function $FACTORY(...) {
+                  ...
+                  return $AXIOS.create(...);
+                  ...
+              }
+              ...
+              const $CLIENT = $FACTORY(...);
+              ...
+          - pattern-either:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const $AXIOS = require("axios");
+              ...
+          - pattern-inside: |
+              function $FACTORY(...) {
+                  ...
+                  return $AXIOS.create(...);
+                  ...
+              }
+              ...
+              const $CLIENT = $FACTORY(...);
+              ...
+          - pattern-either:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $AXIOS from "axios";
+              ...
+          - pattern-inside: |
+              const $CLIENT = $AXIOS.create(...);
+              ...
+          - pattern-either:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $AXIOS from "axios";
+              ...
+          - pattern-inside: |
+              const $CLIENT = $AXIOS.create(...);
+              ...
+          - pattern-either:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const $AXIOS = require("axios");
+              ...
+          - pattern-inside: |
+              const $CLIENT = $AXIOS.create(...);
+              ...
+          - pattern-either:
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... })'
+              - pattern: '$CLIENT({ ..., url: $INPUT, ... }, ...)'
+              - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $AXIOS from "axios";
+              ...
+          - pattern-either:
+              - pattern: '$AXIOS.create({ ..., baseURL: $INPUT, ... })'
+              - pattern: '$AXIOS.create(..., { ..., baseURL: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $AXIOS from "axios";
+              ...
+          - pattern-either:
+              - pattern: '$AXIOS.create({ ..., baseURL: $INPUT, ... })'
+              - pattern: '$AXIOS.create(..., { ..., baseURL: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const $AXIOS = require("axios");
+              ...
+          - pattern-either:
+              - pattern: '$AXIOS.create({ ..., baseURL: $INPUT, ... })'
+              - pattern: '$AXIOS.create(..., { ..., baseURL: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $GOT from "got";
+              ...
+          - pattern-either:
+              - pattern: '$GOT.extend({ ..., prefixUrl: $INPUT, ... })'
+              - pattern: '$GOT.extend({ ..., baseUrl: $INPUT, ... })'
+              - pattern: '$GOT.extend({ ..., baseURL: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $GOT from "got";
+              ...
+          - pattern-either:
+              - pattern: '$GOT.extend({ ..., prefixUrl: $INPUT, ... })'
+              - pattern: '$GOT.extend({ ..., baseUrl: $INPUT, ... })'
+              - pattern: '$GOT.extend({ ..., baseURL: $INPUT, ... })'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $UNDICI from "undici";
+              ...
+          - pattern-either:
+              - pattern: new $UNDICI.Client($INPUT, ...)
+              - pattern: 'new $UNDICI.Client({ ..., origin: $INPUT, ... }, ...)'
+              - pattern: new $UNDICI.Pool($INPUT, ...)
+              - pattern: 'new $UNDICI.Pool({ ..., origin: $INPUT, ... }, ...)'
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $UNDICI from "undici";
+              ...
+          - pattern-inside: |
+              const $ALIAS = $UNDICI.$METHOD;
+              ...
+          - pattern-either:
+              - pattern: $ALIAS($INPUT, ...)
+              - pattern: '$ALIAS({ ..., url: $INPUT, ... }, ...)'
+              - pattern: '$ALIAS({ ..., origin: $INPUT, ... }, ...)'
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:request|fetch|stream)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $UNDICI from "undici";
+              ...
+          - pattern-inside: |
+              const $ALIAS = $UNDICI.$METHOD;
+              ...
+          - pattern-either:
+              - pattern: $ALIAS($INPUT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:request|fetch|stream)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $HTTP from "node:http";
+              ...
+          - pattern-either:
+              - pattern: $HTTP.request($INPUT, ...)
+              - pattern: $HTTP.get($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import * as $HTTP from "node:https";
+              ...
+          - pattern-either:
+              - pattern: $HTTP.request($INPUT, ...)
+              - pattern: $HTTP.get($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $HTTP from "node:http";
+              ...
+          - pattern-either:
+              - pattern: $HTTP.request($INPUT, ...)
+              - pattern: $HTTP.get($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import $HTTP from "node:https";
+              ...
+          - pattern-either:
+              - pattern: $HTTP.request($INPUT, ...)
+              - pattern: $HTTP.get($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const $ALIAS = globalThis.fetch;
+              ...
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              const $ALIAS = fetch;
+              ...
+          - pattern: $ALIAS($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+              ...
+          - pattern: new StreamableHTTPClientTransport(new URL($INPUT), ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+              ...
+          - pattern: new SSEClientTransport(new URL($INPUT), ...)
+          - focus-metavariable: $INPUT
