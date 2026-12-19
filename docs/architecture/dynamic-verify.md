@@ -2,7 +2,7 @@
 
 This document specifies Stage 5 of [ARCHITECTURE.md](../ARCHITECTURE.md): fail-closed Rootless Podman isolation, target environment handling, MCP `stdio` wire protocol, bounded argument synthesis, verification state transitions, and all host-side positive oracles.
 
-> The verifier includes the v3 Stage 2 contracts, v4 cleanup retries, and **v7** offline binary-aware `CMD-ARG-INJECTION` verification ([PLAN_V7.md](../PLAN_V7.md#slice-2-cmd-arg-injection-rootless-podman-dynamic-verifier-cmdverifier), [v7 release-gate evidence](test-matrix.md#v7-release-gate)). `FS-WEAK-PATH-GUARD`, `SSRF-*`, `SQL-*`, and `TRANSPORT-*` (including static OAuth) remain static-only (`not_applicable` under `--verify`).
+> The verifier includes the v3 Stage 2 contracts, v4 cleanup retries, and **v7** offline binary-aware `CMD-ARG-INJECTION` verification ([PLAN_V7.md](../PLAN_V7.md#slice-2-cmd-arg-injection-rootless-podman-dynamic-verifier-cmdverifier), [v7 release-gate evidence](test-matrix.md#v7-release-gate)). `FS-WEAK-PATH-GUARD`, `SSRF-*`, `SQL-*`, `ENV-*`, and `TRANSPORT-*` (including static OAuth) remain static-only (`not_applicable` under `--verify`).
 
 ---
 
@@ -80,7 +80,7 @@ The sandbox isolation contract is language-agnostic (Python, Node.js, or any `st
 ### 3.1 Status Transitions & Sessions
 * `static_status` (`proven` | `suspected` | `none`) is immutable after static rule evaluation.
 * `dynamic_status` starts at `not_run`:
-  * Static-only rules (`CONTRACT-OPENWORLD-NETWORK`, *(v7)* `FS-WEAK-PATH-GUARD`, `SSRF-*`, `SQL-*`, `TRANSPORT-*`) transition to `not_applicable` in verify mode.
+  * Static-only rules (`CONTRACT-OPENWORLD-NETWORK`, *(v7)* `FS-WEAK-PATH-GUARD`, `SSRF-*`, `SQL-*`, `ENV-*`, `TRANSPORT-*`) transition to `not_applicable` in verify mode.
   * Each verifiable finding transitions once to `confirmed`, `not_reproduced`, `inconclusive`, or `skipped`.
   * Hypotheses targeting absent live tools/resources end `skipped` (`tool_not_live` / `resource_not_live` *(Stage 2)*).
 * **Session isolation:** One inventory session, then one fresh container and fresh seeded `/workspace` (and `/restricted-mut` when applicable) per hypothesis, executed sequentially under `--timeout` per session and global `--verify-budget` (remaining hypotheses become `skipped`/`budget_exhausted`).

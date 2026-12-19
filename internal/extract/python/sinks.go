@@ -43,12 +43,12 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
-		node := spanNode(root, m.Span)
-		if node == nil {
+		operand := spanNode(root, m.Span)
+		if operand == nil {
 			f.sinkSpanGap = true
 			continue
 		}
-		indexed := indexedSink{match: m, operand: node}
+		indexed := indexedSink{match: m, operand: operand}
 		if m.IsTaintRule() {
 			// A dispatcher accepts one arguments dictionary. Recover a public
 			// parameter only from literal keys on that taint source.
@@ -56,8 +56,12 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 				indexed.argumentKey = f.extractArgumentKey(propagated, m.TaintedParameter)
 			}
 			if indexed.argumentKey == "" {
-				indexed.argumentKey = f.extractArgumentKey(node, m.TaintedParameter)
+				indexed.argumentKey = f.extractArgumentKey(operand, m.TaintedParameter)
 			}
+		}
+		node := operand
+		envCall := m.IsEnvRule() && node.Kind() == "call"
+		if m.IsTaintRule() && !envCall {
 			for depth := 0; node != nil; depth++ {
 				if depth > maxDepth {
 					return "depth_exceeded"
@@ -69,6 +73,13 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 			}
 		}
 		if node == nil || node.Kind() != "call" {
+			if m.IsEnvRule() {
+				if f.exprSinks == nil {
+					f.exprSinks = make(map[uintptr][]indexedSink)
+				}
+				f.exprSinks[operand.Id()] = append(f.exprSinks[operand.Id()], indexed)
+				continue
+			}
 			f.sinkSpanGap = true
 			continue
 		}
@@ -134,10 +145,12 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 		hit := indexed.match
 		if hit.IsTaintRule() && state.low.server != nil && !state.low.list && !state.low.resource {
 			// The dispatch selector cannot carry a schema parameter.
-			if hit.TaintedParameter == state.low.param {
-				continue
+			if !hit.IsEnvExposureRule() {
+				if hit.TaintedParameter == state.low.param {
+					continue
+				}
+				hit.TaintedParameter = indexed.argumentKey
 			}
-			hit.TaintedParameter = indexed.argumentKey
 		}
 		if !f.allowExpansion(len(name)) {
 			return false
@@ -179,7 +192,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 						break
 					}
 				}
-				if len(hit.TaintTrace) > 0 && !localSource {
+				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
 					// The source is upstream. Keep its trace for the graph join
 					// and bind only an operand we can identify in this helper.
 					slot = f.sourceSlot(indexed.operand, env, g)
@@ -187,7 +200,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			}
 			recordedSlot = slot
 			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot, FollowsRedirect: followsRedirect})
-			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource {
+			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
 				continue
 			}
 		}
@@ -195,6 +208,68 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 		f.bodySinkSlots[state.body] = append(f.bodySinkSlots[state.body], recordedSlot)
 	}
 	return true
+}
+
+// observeExprSinks records environment-rule matches that focus an expression
+// outside any enclosing call, such as a returned environment object or a
+// subscript lookup key.
+func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkState, hits []indexedSink) bool {
+	if state.body == 0 {
+		return true
+	}
+	span := *f.location(node)
+	for _, indexed := range hits {
+		hit := indexed.match
+		hit.NormalizedCallee, hit.CallSpan = f.envExprCallee(node, env), span
+		if hit.IsTaintRule() {
+			if f.enrichedSinks == nil {
+				f.enrichedSinks = make(map[sinkKey]enrichedSink)
+			}
+			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: hit.NormalizedCallee, callSpan: span}
+		}
+		var recordedSlot facts.Slot
+		if g := f.graphs[state.body]; g != nil {
+			var slot facts.Slot
+			localSource := false
+			if hit.IsTaintRule() {
+				for i, p := range g.Params {
+					if !f.allowExpansion(1) {
+						return false
+					}
+					if (len(hit.TaintTrace) > 0 && facts.Encloses(p.Span, hit.TaintTrace[0])) ||
+						(len(hit.TaintTrace) == 0 && p.Name == indexed.match.TaintedParameter) {
+						slot = facts.Slot{Position: i + 1, Field: indexed.argumentKey}
+						localSource = true
+						break
+					}
+				}
+				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
+					slot = f.sourceSlot(indexed.operand, env, g)
+				}
+			}
+			recordedSlot = slot
+			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot})
+			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
+				continue
+			}
+		}
+		f.bodySinks[state.body] = append(f.bodySinks[state.body], hit)
+		f.bodySinkSlots[state.body] = append(f.bodySinkSlots[state.body], recordedSlot)
+	}
+	return true
+}
+
+func (f *sourceFile) envExprCallee(node *sitter.Node, env *scope) string {
+	if parent := node.Parent(); parent != nil {
+		if parent.Kind() == "subscript" && parent.ChildByFieldName("subscript") != nil &&
+			parent.ChildByFieldName("subscript").Id() == node.Id() {
+			return f.calleeName(parent.ChildByFieldName("value"), env, 0)
+		}
+		if parent.Kind() == "return_statement" {
+			return "return"
+		}
+	}
+	return f.calleeName(node, env, 0)
 }
 
 func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope) string {
@@ -349,7 +424,7 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 		if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)+len(m.TaintTrace)*64) {
 			return false
 		}
-		if m.IsTaintRule() && t.dispatchArgPos > 0 && i < len(t.body.sinkSlots) {
+		if m.IsTaintRule() && !m.IsEnvExposureRule() && t.dispatchArgPos > 0 && i < len(t.body.sinkSlots) {
 			slot := t.body.sinkSlots[i]
 			if slot.Position != 0 {
 				if slot.Position == t.dispatchArgPos {
@@ -360,7 +435,7 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 				}
 			}
 		}
-		if m.IsTaintRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
+		if m.IsTaintRule() && !m.IsEnvExposureRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
 			if f.taintPaths == nil {
 				f.taintPaths = make(map[string]bool)
 			}

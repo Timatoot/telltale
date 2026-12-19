@@ -96,7 +96,7 @@ By default, `telltale-sweep` runs `--interfile=auto`: a fast intrafile pass runs
 
 ## Detection Families
 
-Schema `1.2` implements **26** finding IDs across 7 families (see [`docs/SPEC.md`](docs/SPEC.md#frozen-finding-ids-for-schema-1x) for full severity, status, and CWE mappings):
+Schema `1.2` implements **28** finding IDs across 8 families (see [`docs/SPEC.md`](docs/SPEC.md#frozen-finding-ids-for-schema-1x) for full severity, status, and CWE mappings):
 
 | Family | Finding IDs | Dynamic Verification (`--verify`) |
 | :--- | :--- | :--- |
@@ -106,6 +106,7 @@ Schema `1.2` implements **26** finding IDs across 7 families (see [`docs/SPEC.md
 | **Command & Code Injection** | `CMD-INJECTION`, `CMD-CODE-EVAL`, `CMD-ARG-INJECTION` | Offline `--network=none` `/workspace` marker & `/restricted` canary oracles (including binary-aware flag injection) |
 | **Server-Side Request Forgery** | `SSRF-UNRESTRICTED-URL`, `SSRF-REDIRECT-BYPASS` | Static-only (`--network=none` is never relaxed) |
 | **SQL / Query Injection** | `SQL-INJECTION` | Static-only |
+| **Environment-Variable Leak** | `ENV-DYNAMIC-LOOKUP`, `ENV-VARIABLE-EXPOSURE` | Static-only |
 | **HTTP/SSE Transport & Static OAuth** | `TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-MISSING-AUTH`, `TRANSPORT-DNS-REBINDING`, `TRANSPORT-WILDCARD-CORS`, `TRANSPORT-CORS-CREDENTIALS`, `TRANSPORT-OAUTH-OPEN-REDIRECT`, `TRANSPORT-OAUTH-INSECURE-CONFIG`, `TRANSPORT-OAUTH-TOKEN-PASSTHROUGH` | Static-only |
 
 ### Honest Coverage & Signal Model

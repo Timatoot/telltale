@@ -1,0 +1,441 @@
+rules:
+  - id: env-dynamic-lookup
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter controls an environment-variable lookup key.
+    metadata:
+      category: env_dynamic_lookup
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: function $F(..., $PARAM, ...) { ... }
+              - pattern: async function $F(..., $PARAM, ...) { ... }
+              - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - focus-metavariable: $PARAM
+      # Single-parameter tool callbacks carry the schema parameter name.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  $SERVER.tool($NAME, $SCHEMA, async ($PARAM) => { ... })
+              - pattern: |
+                  $SERVER.tool($NAME, $SCHEMA, ($PARAM) => { ... })
+              - pattern: |
+                  $SERVER.registerTool($NAME, $CFG, async ($PARAM) => { ... })
+              - pattern: |
+                  $SERVER.registerTool($NAME, $CFG, ($PARAM) => { ... })
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      # Tool callback argument fields carry the schema parameter name.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $SCHEMA, async ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $SCHEMA, ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $DESC, $SCHEMA, async ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.tool($NAME, $DESC, $SCHEMA, ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $CFG, async ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $CFG, ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $DESC, $CFG, async ($ARGS, ...) => { ... })
+              - pattern-inside: |
+                  $SERVER.registerTool($NAME, $DESC, $CFG, ($ARGS, ...) => { ... })
+          - pattern: $ARGS.$PARAM
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: process.env[$KEY]
+              - pattern: globalThis.process.env[$KEY]
+              - pattern: global.process.env[$KEY]
+              - pattern: Reflect.get(process.env, $KEY)
+              - pattern: Reflect.get(globalThis.process.env, $KEY)
+          - focus-metavariable: $KEY
+    pattern-sanitizers:
+      # Allowlist guards prove the lookup key is one of a fixed literal collection.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.includes($ID)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) throw $ERR;
+                      $USE
+              - metavariable-regex:
+                  metavariable: $ALLOWED
+                  regex: ^\[\s*(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*\]$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.includes($ID)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($ID)) throw $ERR;
+                      $USE
+              - pattern-inside: |
+                  const $ALLOWED = $LITERALS;
+                  ...
+              - metavariable-regex:
+                  metavariable: $LITERALS
+                  regex: ^\[\s*(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*\]$
+              - pattern-not-inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+              - pattern-not-inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+              - pattern-not-inside: |
+                  delete $ALLOWED[$I];
+                  ...
+              - pattern-not-inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+              - pattern-not-inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+              - pattern-not-inside: |
+                  (..., $ALLOWED, ...) => ...
+              - pattern-not-inside: |
+                  class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.has($ID)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) throw $ERR;
+                      $USE
+              - metavariable-regex:
+                  metavariable: $ALLOWED
+                  regex: ^(?:new\s+Set\(\s*\[\s*(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*\]\s*\)|new\s+Map\(\s*\[\s*(?:\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,\s*)*\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,?\s*\]\s*\))$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.has($ID)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($ID)) throw $ERR;
+                      $USE
+              - pattern-inside: |
+                  const $ALLOWED = $LITERALS;
+                  ...
+              - metavariable-regex:
+                  metavariable: $LITERALS
+                  regex: ^(?:new\s+Set\(\s*\[\s*(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*\]\s*\)|new\s+Map\(\s*\[\s*(?:\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,\s*)*\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,?\s*\]\s*\))$
+              - pattern-not-inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+              - pattern-not-inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+              - pattern-not-inside: |
+                  delete $ALLOWED[$I];
+                  ...
+              - pattern-not-inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+              - pattern-not-inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+              - pattern-not-inside: |
+                  (..., $ALLOWED, ...) => ...
+              - pattern-not-inside: |
+                  class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      # Literal static-string mappings resolve arbitrary input keys to fixed keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^(?:\{\s*(?:["']?[\w.:-]+["']?\s*:\s*["'][\w.:-]+["']\s*,\s*)*["']?[\w.:-]+["']?\s*:\s*["'][\w.:-]+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,\s*)*\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,?\s*\]\s*\))$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+          - pattern-inside: |
+              const $MAP = $LITERALS;
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^(?:\{\s*(?:["']?[\w.:-]+["']?\s*:\s*["'][\w.:-]+["']\s*,\s*)*["']?[\w.:-]+["']?\s*:\s*["'][\w.:-]+["']\s*,?\s*\}|new\s+Map\(\s*\[\s*(?:\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,\s*)*\[\s*["'][\w.:-]+["']\s*,\s*["'][\w.:-]+["']\s*\]\s*,?\s*\]\s*\))$
+          - pattern-not-inside: |
+              $MAP.$MUTATOR(...);
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...;
+              ...
+          - pattern-not-inside: |
+              $MAP.$PROP = ...;
+              ...
+          - pattern-not-inside: |
+              delete $MAP[$KEY];
+              ...
+          - pattern-not-inside: |
+              Object.assign($MAP, ...);
+              ...
+          - pattern-not-inside: |
+              function $F(..., $MAP, ...) { ... }
+          - pattern-not-inside: |
+              (..., $MAP, ...) => ...
+          - pattern-not-inside: |
+              class $C { ... $F(..., $MAP, ...) { ... } ... }
+        exact: true
+  - id: env-exposure
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Process environment is exposed to an MCP response or output sink.
+    metadata:
+      category: env_exposure
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: process.env
+          - pattern: globalThis.process.env
+          - pattern: global.process.env
+          - pattern: Object.entries(process.env)
+          - pattern: Object.values(process.env)
+          - pattern: Object.keys(process.env)
+          - pattern: Object.assign({}, process.env)
+          - pattern: JSON.stringify(process.env)
+    pattern-sanitizers:
+      # Single-key reads are not wholesale environment exposure.
+      - pattern: process.env.$KEY
+        exact: true
+      - pattern: globalThis.process.env.$KEY
+        exact: true
+      - pattern: global.process.env.$KEY
+        exact: true
+      - pattern: process.env[...]
+        exact: true
+      - pattern: globalThis.process.env[...]
+        exact: true
+      - pattern: global.process.env[...]
+        exact: true
+      - pattern: Reflect.get(process.env, ...)
+        exact: true
+      - pattern: Reflect.get(globalThis.process.env, ...)
+        exact: true
+      # Destructuring a fixed projection of named keys exposes only those keys.
+      - patterns:
+          - pattern-inside: |
+              const { ... } = $ENV;
+          - pattern-not-inside: |
+              const { ..., ...$REST } = $ENV;
+          - pattern: $ENV
+          - metavariable-pattern:
+              metavariable: $ENV
+              pattern-either:
+                - pattern: process.env
+                - pattern: globalThis.process.env
+                - pattern: global.process.env
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              let { ... } = $ENV;
+          - pattern-not-inside: |
+              let { ..., ...$REST } = $ENV;
+          - pattern: $ENV
+          - metavariable-pattern:
+              metavariable: $ENV
+              pattern-either:
+                - pattern: process.env
+                - pattern: globalThis.process.env
+                - pattern: global.process.env
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              var { ... } = $ENV;
+          - pattern-not-inside: |
+              var { ..., ...$REST } = $ENV;
+          - pattern: $ENV
+          - metavariable-pattern:
+              metavariable: $ENV
+              pattern-either:
+                - pattern: process.env
+                - pattern: globalThis.process.env
+                - pattern: global.process.env
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern: |
+              $SERVER.registerTool(..., async () => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.registerTool(..., async ($ARGS, ...) => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.registerTool(..., () => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.registerTool(..., ($ARGS, ...) => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.tool(..., async () => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.tool(..., async ($ARGS, ...) => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.tool(..., () => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: |
+              $SERVER.tool(..., ($ARGS, ...) => {
+                ...
+                return $VALUE;
+                ...
+              })
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: new TextContent($VALUE)
+              - pattern: JSON.stringify($VALUE, ...)
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: console.$LEVEL(..., $VALUE, ...)
+              - pattern: logger.$LEVEL(..., $VALUE, ...)
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: $RES.json($VALUE)
+              - pattern: $RES.send($VALUE)
+              - pattern: $RES.end($VALUE)
+              - pattern: 'fetch($URL, { ..., body: $VALUE, ... })'
+              - pattern: $FS.writeFile($PATH, $VALUE, ...)
+              - pattern: $FS.writeFileSync($PATH, $VALUE, ...)
+          - focus-metavariable: $VALUE

@@ -34,6 +34,8 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"SSRF-UNRESTRICTED-URL", model.High, []string{"CWE-918"}},
 		{"SSRF-REDIRECT-BYPASS", model.High, []string{"CWE-918"}},
 		{"SQL-INJECTION", model.High, []string{"CWE-89"}},
+		{"ENV-DYNAMIC-LOOKUP", model.High, []string{"CWE-200"}},
+		{"ENV-VARIABLE-EXPOSURE", model.High, []string{"CWE-200"}},
 		{"TRANSPORT-UNAUTH-EXPOSED", model.High, []string{"CWE-306", "CWE-284"}},
 		{"TRANSPORT-MISSING-AUTH", model.Medium, []string{"CWE-306"}},
 		{"TRANSPORT-DNS-REBINDING", model.Medium, []string{"CWE-350", "CWE-346"}},

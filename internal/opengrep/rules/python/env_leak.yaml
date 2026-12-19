@@ -1,0 +1,291 @@
+rules:
+  - id: env-dynamic-lookup
+    languages: [python]
+    severity: INFO
+    message: Parameter controls an environment-variable lookup key.
+    metadata:
+      category: env_dynamic_lookup
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      # dict.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.environ.get($KEY)
+              - pattern: os.environ.get($KEY, ...)
+              - pattern: os.getenv($KEY)
+              - pattern: os.getenv($KEY, ...)
+              - pattern: os.environ[$KEY]
+          - focus-metavariable: $KEY
+    pattern-sanitizers:
+      # Allowlist guards prove the lookup key is one of a fixed literal collection.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,\s*)*["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,\s*)*["'][\w.:-]+["'](?:\s*:\s*["'][\w.:-]+["'])?\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      # Literal static-string mappings resolve arbitrary input keys to fixed keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+              - pattern: $LITERALS.get($ID, None)
+              - patterns:
+                  - pattern: $LITERALS.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][\w.:-]+["']$
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^\{\s*(?:["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,?\s*\}$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+              - pattern: $MAP.get($ID, None)
+              - patterns:
+                  - pattern: $MAP.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][\w.:-]+["']$
+          - pattern-inside: |
+              $MAP = $LITERALS
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^\{\s*(?:["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*:\s*["'][\w.:-]+["']\s*,?\s*\}$
+          - pattern-not-inside: |
+              $MAP.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              $MAP |= ...
+              ...
+          - pattern-not-inside: |
+              $MAP += ...
+              ...
+          - pattern-not-inside: |
+              del $MAP[$KEY]
+              ...
+          - pattern-not-inside: |
+              def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              $MAP = ...
+              ...
+              $MAP = ...
+              ...
+        exact: true
+  - id: env-exposure
+    languages: [python]
+    severity: INFO
+    message: Process environment is exposed to an MCP response or output sink.
+    metadata:
+      category: env_exposure
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: os.environ
+          - pattern: os.environ.copy()
+          - pattern: dict(os.environ)
+          - pattern: dict(os.environ.copy())
+          - pattern: os.environ.keys()
+          - pattern: os.environ.items()
+          - pattern: os.environ.values()
+    pattern-sanitizers:
+      # Single-key reads are not wholesale environment exposure.
+      - pattern: os.environ.get(...)
+        exact: true
+      - pattern: os.getenv(...)
+        exact: true
+      - pattern: os.environ[...]
+        exact: true
+      # Comprehensions over a fixed literal allowlist expose only those keys.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  { $KEY: $SRC[$KEY] for $KEY in $ALLOWED }
+              - pattern: |
+                  { $KEY: $SRC.get($KEY, ...) for $KEY in $ALLOWED }
+          - metavariable-regex:
+              metavariable: $ALLOWED
+              regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  { $KEY: $SRC[$KEY] for $KEY in $ALLOWED }
+              - pattern: |
+                  { $KEY: $SRC.get($KEY, ...) for $KEY in $ALLOWED }
+          - pattern-inside: |
+              $ALLOWED = $LITERALS
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
+          - pattern-not-inside: |
+              $ALLOWED.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $ALLOWED[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              def $F(..., $ALLOWED, ...):
+                  ...
+        exact: true
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              @$DEC(...)
+              def $HANDLER(...):
+                  ...
+          - pattern: return $VALUE
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-inside: |
+              @$DEC(...)
+              async def $HANDLER(...):
+                  ...
+          - pattern: return $VALUE
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-inside: |
+              @$DEC
+              def $HANDLER(...):
+                  ...
+          - pattern: return $VALUE
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-inside: |
+              @$DEC
+              async def $HANDLER(...):
+                  ...
+          - pattern: return $VALUE
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: print(..., $VALUE, ...)
+              - pattern: logging.$LEVEL(..., $VALUE, ...)
+              - pattern: logger.$LEVEL(..., $VALUE, ...)
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: json.dumps($VALUE, ...)
+              - pattern: json.dump($VALUE, ...)
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: TextContent(..., text=$VALUE, ...)
+              - pattern: $X.TextContent(..., text=$VALUE, ...)
+              - pattern: TextContent($VALUE)
+              - pattern: $X.TextContent($VALUE)
+              - pattern: TemplateResponse(..., $VALUE, ...)
+              - pattern: $X.TemplateResponse(..., $VALUE, ...)
+              - pattern: JSONResponse($VALUE, ...)
+              - pattern: Response($VALUE, ...)
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-either:
+              - pattern: $F.write($VALUE, ...)
+              - pattern: requests.$METHOD(..., data=$VALUE, ...)
+              - pattern: requests.$METHOD(..., json=$VALUE, ...)
+              - pattern: httpx.$METHOD(..., data=$VALUE, ...)
+              - pattern: httpx.$METHOD(..., json=$VALUE, ...)
+              - pattern: urllib.request.Request(..., data=$VALUE, ...)
+              - pattern: $RESP.write($VALUE)
+          - focus-metavariable: $VALUE
