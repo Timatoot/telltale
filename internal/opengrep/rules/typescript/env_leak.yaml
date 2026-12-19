@@ -74,8 +74,6 @@ rules:
               - pattern: process.env[$KEY]
               - pattern: globalThis.process.env[$KEY]
               - pattern: global.process.env[$KEY]
-              - pattern: $OBJ.env[$KEY]
-              - pattern: $OBJ.process.env[$KEY]
               - pattern: Reflect.get(process.env, $KEY)
               - pattern: Reflect.get(globalThis.process.env, $KEY)
           - focus-metavariable: $KEY
@@ -317,18 +315,12 @@ rules:
         exact: true
       - pattern: Reflect.get(globalThis.process.env, ...)
         exact: true
-      # Known sanitizers and scrubbed helper boundaries.
-      - patterns:
-          - pattern: $FUNC(...)
-          - metavariable-regex:
-              metavariable: $FUNC
-              regex: (?i)^_?(?:sanitize|scrub|redact|mask)(?:[A-Z_][A-Za-z0-9_]*)?$
-        exact: true
       # Destructuring a fixed projection of named keys exposes only those keys.
       - patterns:
           - pattern-inside: |
               const { ... } = $ENV;
-              ...
+          - pattern-not-inside: |
+              const { ..., ...$REST } = $ENV;
           - pattern: $ENV
           - metavariable-pattern:
               metavariable: $ENV
@@ -340,7 +332,8 @@ rules:
       - patterns:
           - pattern-inside: |
               let { ... } = $ENV;
-              ...
+          - pattern-not-inside: |
+              let { ..., ...$REST } = $ENV;
           - pattern: $ENV
           - metavariable-pattern:
               metavariable: $ENV
@@ -352,7 +345,8 @@ rules:
       - patterns:
           - pattern-inside: |
               var { ... } = $ENV;
-              ...
+          - pattern-not-inside: |
+              var { ..., ...$REST } = $ENV;
           - pattern: $ENV
           - metavariable-pattern:
               metavariable: $ENV
@@ -360,31 +354,6 @@ rules:
                 - pattern: process.env
                 - pattern: globalThis.process.env
                 - pattern: global.process.env
-        exact: true
-      # Child-process propagation is handled by env-exposure-subprocess.
-      - pattern: spawn(...)
-        exact: true
-      - pattern: $CP.spawn(...)
-        exact: true
-      - pattern: spawnSync(...)
-        exact: true
-      - pattern: $CP.spawnSync(...)
-        exact: true
-      - pattern: execFile(...)
-        exact: true
-      - pattern: $CP.execFile(...)
-        exact: true
-      - pattern: execFileSync(...)
-        exact: true
-      - pattern: $CP.execFileSync(...)
-        exact: true
-      - pattern: fork(...)
-        exact: true
-      - pattern: $CP.fork(...)
-        exact: true
-      - pattern: exec(...)
-        exact: true
-      - pattern: $CP.exec(...)
         exact: true
     pattern-sinks:
       - patterns:
@@ -453,8 +422,6 @@ rules:
           - focus-metavariable: $VALUE
       - patterns:
           - pattern-either:
-              - pattern: createTextContent($VALUE)
-              - pattern: $X.createTextContent($VALUE)
               - pattern: new TextContent($VALUE)
               - pattern: JSON.stringify($VALUE, ...)
           - focus-metavariable: $VALUE
@@ -471,101 +438,4 @@ rules:
               - pattern: 'fetch($URL, { ..., body: $VALUE, ... })'
               - pattern: $FS.writeFile($PATH, $VALUE, ...)
               - pattern: $FS.writeFileSync($PATH, $VALUE, ...)
-          - focus-metavariable: $VALUE
-  - id: env-exposure-subprocess
-    languages: [typescript, javascript]
-    severity: INFO
-    message: Process environment is passed to a child-process environment.
-    metadata:
-      category: env_exposure
-    options:
-      taint_interfile: true
-    mode: taint
-    pattern-sources:
-      - pattern-either:
-          - pattern: process.env
-          - pattern: globalThis.process.env
-          - pattern: global.process.env
-          - pattern: Object.entries(process.env)
-          - pattern: Object.values(process.env)
-          - pattern: Object.keys(process.env)
-          - pattern: Object.assign({}, process.env)
-          - pattern: JSON.stringify(process.env)
-    pattern-sanitizers:
-      # Single-key reads are not wholesale environment exposure.
-      - pattern: process.env.$KEY
-        exact: true
-      - pattern: globalThis.process.env.$KEY
-        exact: true
-      - pattern: global.process.env.$KEY
-        exact: true
-      - pattern: process.env[...]
-        exact: true
-      - pattern: globalThis.process.env[...]
-        exact: true
-      - pattern: global.process.env[...]
-        exact: true
-      - pattern: Reflect.get(process.env, ...)
-        exact: true
-      - pattern: Reflect.get(globalThis.process.env, ...)
-        exact: true
-      # Known sanitizers and scrubbed helper boundaries.
-      - patterns:
-          - pattern: $FUNC(...)
-          - metavariable-regex:
-              metavariable: $FUNC
-              regex: (?i)^_?(?:sanitize|scrub|redact|mask)(?:[A-Z_][A-Za-z0-9_]*)?$
-        exact: true
-      # Destructuring a fixed projection of named keys exposes only those keys.
-      - patterns:
-          - pattern-inside: |
-              const { ... } = $ENV;
-              ...
-          - pattern: $ENV
-          - metavariable-pattern:
-              metavariable: $ENV
-              pattern-either:
-                - pattern: process.env
-                - pattern: globalThis.process.env
-                - pattern: global.process.env
-        exact: true
-      - patterns:
-          - pattern-inside: |
-              let { ... } = $ENV;
-              ...
-          - pattern: $ENV
-          - metavariable-pattern:
-              metavariable: $ENV
-              pattern-either:
-                - pattern: process.env
-                - pattern: globalThis.process.env
-                - pattern: global.process.env
-        exact: true
-      - patterns:
-          - pattern-inside: |
-              var { ... } = $ENV;
-              ...
-          - pattern: $ENV
-          - metavariable-pattern:
-              metavariable: $ENV
-              pattern-either:
-                - pattern: process.env
-                - pattern: globalThis.process.env
-                - pattern: global.process.env
-        exact: true
-    pattern-sinks:
-      - patterns:
-          - pattern-either:
-              - pattern: 'spawn(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: '$CP.spawn(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: 'spawnSync(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: '$CP.spawnSync(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: 'execFile(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: '$CP.execFile(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: 'execFileSync(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: '$CP.execFileSync(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: 'fork(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: '$CP.fork(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: 'exec(..., { ..., env: $VALUE, ... }, ...)'
-              - pattern: '$CP.exec(..., { ..., env: $VALUE, ... }, ...)'
           - focus-metavariable: $VALUE

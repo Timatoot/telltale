@@ -284,7 +284,6 @@ var subRuleAliases = map[string]string{ //nolint:gosec // G101: static Opengrep 
 	"fs-delete-sinks-extra":        "fs-delete-taint",
 	"cmd-exec-sinks-extra":         "cmd-exec",
 	"cmd-arg-sinks-extra":          "cmd-arg-exec",
-	"env-exposure-subprocess":      "env-exposure",
 }
 
 func validGuardReason(reason string) bool {

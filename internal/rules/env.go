@@ -14,8 +14,8 @@ var (
 		"Resolve only fixed environment keys or select from an unmutated static allowlist or literal mapping.",
 		[]string{"CWE-200"}}
 	envExposureRule = rule{model.FamilyEnvLeak, model.High,
-		"Process environment exposed to tool output or child process",
-		"The process environment is copied, serialized, or forwarded into an MCP response, output sink, or child-process environment.",
-		"Expose only explicit non-secret configuration fields and construct minimal allowlisted child-process environments.",
+		"Process environment exposed to MCP response or output",
+		"The process environment is copied, serialized, logged, or sent to an MCP response or outbound output sink.",
+		"Expose only explicit non-secret configuration fields instead of returning, logging, serializing, or sending the process environment.",
 		[]string{"CWE-200"}}
 )

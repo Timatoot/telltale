@@ -17,6 +17,11 @@ rules:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
+    pattern-propagators:
+      # dict.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -178,13 +183,6 @@ rules:
         exact: true
       - pattern: os.environ[...]
         exact: true
-      # Known sanitizers and scrubbed helper boundaries.
-      - patterns:
-          - pattern: $FUNC(...)
-          - metavariable-regex:
-              metavariable: $FUNC
-              regex: (?i)^_?(?:sanitize|scrub|redact|mask)(?:_?env(?:ironment)?)?$
-        exact: true
       # Comprehensions over a fixed literal allowlist expose only those keys.
       - patterns:
           - pattern-either:
@@ -218,9 +216,6 @@ rules:
               def $F(..., $ALLOWED, ...):
                   ...
         exact: true
-      # Child-process propagation is handled by env-exposure-subprocess.
-      - pattern: subprocess.$RUN(...)
-        exact: true
     pattern-sinks:
       - patterns:
           - pattern-inside: |
@@ -234,8 +229,28 @@ rules:
           - focus-metavariable: $VALUE
       - patterns:
           - pattern-inside: |
+              @$DEC(...)
+              async def $HANDLER(...):
+                  ...
+          - pattern: return $VALUE
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-inside: |
               @$DEC
               def $HANDLER(...):
+                  ...
+          - pattern: return $VALUE
+          - metavariable-regex:
+              metavariable: $DEC
+              regex: ^(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:tool|resource)$
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern-inside: |
+              @$DEC
+              async def $HANDLER(...):
                   ...
           - pattern: return $VALUE
           - metavariable-regex:
@@ -273,79 +288,4 @@ rules:
               - pattern: httpx.$METHOD(..., json=$VALUE, ...)
               - pattern: urllib.request.Request(..., data=$VALUE, ...)
               - pattern: $RESP.write($VALUE)
-          - focus-metavariable: $VALUE
-  - id: env-exposure-subprocess
-    languages: [python]
-    severity: INFO
-    message: Process environment is passed to a child-process environment.
-    metadata:
-      category: env_exposure
-    options:
-      taint_interfile: true
-    mode: taint
-    pattern-sources:
-      - pattern-either:
-          - pattern: os.environ
-          - pattern: os.environ.copy()
-          - pattern: dict(os.environ)
-          - pattern: dict(os.environ.copy())
-          - pattern: os.environ.keys()
-          - pattern: os.environ.items()
-          - pattern: os.environ.values()
-    pattern-sanitizers:
-      # Single-key reads are not wholesale environment exposure.
-      - pattern: os.environ.get(...)
-        exact: true
-      - pattern: os.getenv(...)
-        exact: true
-      - pattern: os.environ[...]
-        exact: true
-      # Known sanitizers and scrubbed helper boundaries.
-      - patterns:
-          - pattern: $FUNC(...)
-          - metavariable-regex:
-              metavariable: $FUNC
-              regex: (?i)^_?(?:sanitize|scrub|redact|mask)(?:_?env(?:ironment)?)?$
-        exact: true
-      # Comprehensions over a fixed literal allowlist expose only those keys.
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  { $KEY: $SRC[$KEY] for $KEY in $ALLOWED }
-              - pattern: |
-                  { $KEY: $SRC.get($KEY, ...) for $KEY in $ALLOWED }
-          - metavariable-regex:
-              metavariable: $ALLOWED
-              regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
-        exact: true
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  { $KEY: $SRC[$KEY] for $KEY in $ALLOWED }
-              - pattern: |
-                  { $KEY: $SRC.get($KEY, ...) for $KEY in $ALLOWED }
-          - pattern-inside: |
-              $ALLOWED = $LITERALS
-              ...
-          - metavariable-regex:
-              metavariable: $LITERALS
-              regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:-]+["']\s*,\s*)*["'][\w.:-]+["']\s*,?\s*[)\]}]$
-          - pattern-not-inside: |
-              $ALLOWED.$MUTATOR(...)
-              ...
-          - pattern-not-inside: |
-              $ALLOWED[$KEY] = ...
-              ...
-          - pattern-not-inside: |
-              def $F(..., $ALLOWED, ...):
-                  ...
-        exact: true
-    pattern-sinks:
-      - patterns:
-          - pattern-either:
-              - pattern: subprocess.$RUN(..., env=$VALUE, ...)
-              - pattern: $X.run(..., env=$VALUE, ...)
-              - pattern: $X.Popen(..., env=$VALUE, ...)
-              - pattern: $X.execute(..., env=$VALUE, ...)
-              - pattern: Popen(..., env=$VALUE, ...)
           - focus-metavariable: $VALUE

@@ -174,6 +174,30 @@ def filtered() -> dict:
     env = os.environ.copy()
     return {key: env[key] for key in ALLOWED_ENV}
 `,
+		"safe_subprocess_env_copy.py": `import os
+import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-safe")
+
+
+@mcp.tool()
+def run_skill() -> str:
+    subprocess.run(["git", "status"], env=os.environ.copy())
+    return "ok"
+`,
+		"safe_subprocess_env_direct.py": `import os
+import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-safe")
+
+
+@mcp.tool()
+def run_skill() -> str:
+    subprocess.run(["git", "status"], env=os.environ)
+    return "ok"
+`,
 	}
 	dynamic := map[string]string{ //nolint:gosec // G101: synthetic environment-rule fixtures, not credentials.
 		"neg_dynamic_get.py": `import os
@@ -232,6 +256,18 @@ def lookup(key: str) -> str:
         raise ValueError("unsupported setting")
     return os.environ.get(key, "")
 `,
+		"neg_dict_default_propagation.py": `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-negative")
+ALIASES = {"mode": "APP_MODE"}
+
+
+@mcp.tool()
+def lookup(name: str) -> str:
+    key = ALIASES.get(name, name)
+    return os.getenv(key, "")
+`,
 	}
 	exposure := map[string]string{
 		"neg_return_dict.py": `import os
@@ -277,31 +313,6 @@ def run_skill() -> str:
     print(f"Starting server with env {env}")
     return "ok"
 `,
-		"neg_subprocess_env_copy.py": `import os
-import subprocess
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("env-negative")
-
-
-@mcp.tool()
-def run_skill() -> str:
-    env = os.environ.copy()
-    subprocess.run(["true"], env=env)
-    return "ok"
-`,
-		"neg_subprocess_env_direct.py": `import os
-import subprocess
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("env-negative")
-
-
-@mcp.tool()
-def run_skill() -> str:
-    subprocess.run(["true"], env=os.environ)
-    return "ok"
-`,
 		"neg_return_env_keys.py": `import os
 from mcp.server.fastmcp import FastMCP
 
@@ -311,6 +322,26 @@ mcp = FastMCP("env-negative")
 @mcp.tool()
 def keys() -> list:
     return list(os.environ.keys())
+`,
+		"neg_async_return_dict.py": `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-negative")
+
+
+@mcp.tool()
+async def dump() -> dict:
+    return dict(os.environ)
+`,
+		"neg_sanitize_helper_name.py": `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-negative")
+
+
+@mcp.tool()
+def dump() -> dict:
+    return redact_env(os.environ)
 `,
 	}
 	assertEnvLeakOutcomes(t, safe, dynamic, exposure)
@@ -419,6 +450,36 @@ server.tool("config", {}, async () => {
   return { content: [{ type: "text", text: JSON.stringify({ nodeEnv: NODE_ENV, mode: APP_MODE }) }] };
 });
 `,
+		"safe_config_env_index.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+const server = new McpServer({ name: "env-safe", version: "1.0.0" });
+
+server.tool("lookup", { key: z.string() }, async ({ key }) => {
+  return { content: [{ type: "text", text: config.env[key] ?? "" }] };
+});
+`,
+		"safe_spawn_env_inherit.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { spawn } from "node:child_process";
+
+const server = new McpServer({ name: "env-safe", version: "1.0.0" });
+
+server.tool("run", {}, async () => {
+  spawn("git", ["status"], { env: { ...process.env, CI: "1" } });
+  return { content: [{ type: "text", text: "ok" }] };
+});
+`,
+		"safe_spawn_env_assign.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { spawn } from "node:child_process";
+
+const server = new McpServer({ name: "env-safe", version: "1.0.0" });
+
+server.registerTool("run", {}, async () => {
+  const commonEnv = Object.assign({}, process.env);
+  spawn("git", ["status"], { env: commonEnv });
+  return { content: [{ type: "text", text: "ok" }] };
+});
+`,
 	}
 	dynamic := map[string]string{ //nolint:gosec // G101: synthetic environment-rule fixtures, not credentials.
 		"neg_process_env_index.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -508,27 +569,30 @@ server.tool("env-assign", {}, async () => {
   return Object.assign({}, process.env);
 });
 `,
-		"neg_spawn_spread.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { spawn } from "node:child_process";
-import { z } from "zod";
+		"neg_destructure_later_return.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const server = new McpServer({ name: "env-negative", version: "1.0.0" });
 
-server.tool("run", { code: z.string() }, async ({ code }) => {
-  spawn("node", ["-e", code], { env: { ...process.env, SANDBOXED: "1" } });
-  return { content: [{ type: "text", text: "ok" }] };
+server.tool("config", {}, async () => {
+  const { NODE_ENV } = process.env;
+  return process.env;
 });
 `,
-		"neg_spawn_assign_var.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { spawn } from "node:child_process";
-import { z } from "zod";
+		"neg_rest_destructure.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const server = new McpServer({ name: "env-negative", version: "1.0.0" });
 
-server.registerTool("run", { inputSchema: { code: z.string() } }, async (args) => {
-  const commonEnv = Object.assign({}, process.env);
-  spawn("node", ["-e", args.code], { env: commonEnv });
-  return { content: [{ type: "text", text: "ok" }] };
+server.tool("config", {}, async () => {
+  const { NODE_ENV, ...rest } = process.env;
+  return rest;
+});
+`,
+		"neg_sanitize_helper_name.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const server = new McpServer({ name: "env-negative", version: "1.0.0" });
+
+server.registerTool("env-diagnostics", {}, async () => {
+  return { content: [{ type: "text", text: JSON.stringify(sanitizeEnv(process.env)) }] };
 });
 `,
 	}
