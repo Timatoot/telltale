@@ -302,67 +302,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -449,67 +389,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -596,67 +476,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -721,67 +541,7 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.clear(...);
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
 
             ...
 
@@ -826,67 +586,7 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.clear(...);
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
 
             ...
 
@@ -968,78 +668,6 @@ rules:
             metavariable: $TPL
             regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
         - focus-metavariable: $SVAR
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2, $L3)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L3
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L3
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2, $L3, $L4)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L3
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L3
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L4
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L4
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
         exact: true
   - id: fs-write-sinks-extra
     languages: [typescript, javascript]
@@ -1330,67 +958,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -1477,67 +1045,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -1624,67 +1132,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -1749,67 +1197,7 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.clear(...);
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
 
             ...
 
@@ -1854,67 +1242,7 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.clear(...);
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
 
             ...
 
@@ -1996,78 +1324,6 @@ rules:
             metavariable: $TPL
             regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
         - focus-metavariable: $SVAR
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2, $L3)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L3
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L3
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2, $L3, $L4)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L3
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L3
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L4
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L4
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
         exact: true
   - id: fs-delete-sinks-extra
     languages: [typescript, javascript]
@@ -2342,67 +1598,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -2489,67 +1685,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -2636,67 +1772,7 @@ rules:
             ...
 
             '
-        - pattern-not-inside: '$ALLOWED.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$ALLOWED.clear(...);
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
 
             ...
 
@@ -2761,67 +1837,7 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.clear(...);
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
 
             ...
 
@@ -2866,67 +1882,7 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.push(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.pop(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.shift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.unshift(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.splice(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.sort(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.reverse(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.fill(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.copyWithin(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.add(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.set(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.delete(...);
-
-            ...
-
-            '
-        - pattern-not-inside: '$MAP.clear(...);
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
 
             ...
 
@@ -3008,76 +1964,4 @@ rules:
             metavariable: $TPL
             regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
         - focus-metavariable: $SVAR
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2, $L3)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L3
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L3
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        exact: true
-      - patterns:
-        - pattern: path.join($BASE, $L1, $L2, $L3, $L4)
-        - metavariable-pattern:
-            metavariable: $L1
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L1
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L2
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L2
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L3
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L3
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
-        - metavariable-pattern:
-            metavariable: $L4
-            pattern: '"..."'
-        - metavariable-regex:
-            metavariable: $L4
-            regex: ^(?:(["'])(?!\.{1,2}\1)[^"'`\\/\r\n]+\1|(?!\.{1,2}$)[^"'`\\/\r\n]+)$
         exact: true

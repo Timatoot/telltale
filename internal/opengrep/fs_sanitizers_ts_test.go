@@ -289,6 +289,48 @@ server.tool("read_string_includes", { name: z.string() }, async ({ name }) => {
 `,
 			rules: []string{"fs-read"},
 		},
+		"neg_path_join_untrusted_base_read.ts": {
+			src: `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const server = new McpServer({ name: "fs-negative", version: "1.0.0" });
+
+server.tool("read_passwd", { userDir: z.string() }, async ({ userDir }) => {
+  return fs.readFile(path.join(userDir, "passwd"), "utf8");
+});
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_path_join_untrusted_base_write.ts": {
+			src: `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const server = new McpServer({ name: "fs-negative", version: "1.0.0" });
+
+server.tool("write_evil", { userDir: z.string(), data: z.string() }, async ({ userDir, data }) => {
+  fs.writeFile(path.join(userDir, "out.txt"), data);
+});
+`,
+			rules: []string{"fs-write-taint"},
+		},
+		"neg_path_join_untrusted_base_delete.ts": {
+			src: `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+const server = new McpServer({ name: "fs-negative", version: "1.0.0" });
+
+server.tool("delete_cache", { userDir: z.string() }, async ({ userDir }) => {
+  fs.unlink(path.join(userDir, "cache.db"));
+});
+`,
+			rules: []string{"fs-delete-taint"},
+		},
 	}
 
 	render := func(src string) string {
