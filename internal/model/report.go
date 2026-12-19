@@ -43,6 +43,7 @@ const (
 	FamilySSRF              Family = "ssrf"
 	FamilySQLInjection      Family = "sql_injection"
 	FamilyTransportSecurity Family = "transport_security"
+	FamilyEnvLeak           Family = "env_leak"
 )
 
 type Confidence string

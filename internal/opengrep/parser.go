@@ -229,6 +229,10 @@ func errorKind(raw json.RawMessage) string {
 	return name
 }
 
+// EnvSourceLabel is the fixed source marker for wholesale environment exposure
+// matches, which are not driven by a declared tool parameter.
+const EnvSourceLabel = "environment"
+
 // Values distinguish taint rules from structural sink rules.
 var knownRuleIDs = map[string]bool{
 	"fs-write":                false,
@@ -251,6 +255,12 @@ var knownRuleIDs = map[string]bool{
 	"sql-query":               true,
 	"oauth-open-redirect":     true,
 	"oauth-token-passthrough": true,
+	"env-dynamic-lookup":      true,
+	"env-exposure":            true,
+}
+
+var envExposureRuleIDs = map[string]bool{
+	"env-exposure": true,
 }
 
 var oauthRuleIDs = map[string]bool{
@@ -274,6 +284,7 @@ var subRuleAliases = map[string]string{ //nolint:gosec // G101: static Opengrep 
 	"fs-delete-sinks-extra":        "fs-delete-taint",
 	"cmd-exec-sinks-extra":         "cmd-exec",
 	"cmd-arg-sinks-extra":          "cmd-arg-exec",
+	"env-exposure-subprocess":      "env-exposure",
 }
 
 func validGuardReason(reason string) bool {
@@ -289,6 +300,14 @@ func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
 
 // IsOAuthRule reports whether the match comes from a transport-scoped static OAuth rule.
 func (m SinkMatch) IsOAuthRule() bool { return oauthRuleIDs[m.RuleID] }
+
+// IsEnvRule reports whether the match comes from the environment-leak rule family.
+func (m SinkMatch) IsEnvRule() bool {
+	return m.RuleID == "env-dynamic-lookup" || m.IsEnvExposureRule()
+}
+
+// IsEnvExposureRule reports whether the match is wholesale environment exposure.
+func (m SinkMatch) IsEnvExposureRule() bool { return envExposureRuleIDs[m.RuleID] }
 
 func ruleSuffix(id string) string {
 	for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {
@@ -452,8 +471,12 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		if !validSpan(hit.Start, hit.End) {
 			return Result{}, errors.New("invalid match ID or span")
 		}
+		tainted := hit.Extra.Metavars.Parameter.Content
+		if tainted == "" && envExposureRuleIDs[id] {
+			tainted = EnvSourceLabel
+		}
 		m := SinkMatch{RuleID: id, Span: model.Location{Path: rel, StartLine: hit.Start.Line, StartColumn: hit.Start.Col, EndLine: hit.End.Line, EndColumn: hit.End.Col},
-			TaintedParameter: hit.Extra.Metavars.Parameter.Content}
+			TaintedParameter: tainted}
 		if reason := hit.Extra.Metadata.GuardReason; reason != "" {
 			if id != "fs-weak-guard" || !validGuardReason(reason) {
 				return Result{}, fmt.Errorf("unexpected guard_reason %q for rule %q", reason, hit.CheckID)

@@ -217,6 +217,7 @@ type sourceFile struct {
 	raw               []opengrep.SinkMatch
 	rawBySource       []opengrep.SinkMatch
 	hits              map[uintptr][]indexedHit
+	exprHits          map[uintptr][]indexedHit
 	interfileCallHits map[uintptr][]indexedHit
 	bodies            map[uintptr]*handlerBody
 	classes           map[uintptr]*classSummary
@@ -641,6 +642,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	n := c.Node()
 	if env != nil && env.staticReceiver != nil && (n.Kind() == "method_definition" || n.Kind() == "public_field_definition" || n.Kind() == "field_definition") && hasToken(n, "static") {
 		env = env.staticReceiver
+	}
+	if hits := f.exprHits[n.Id()]; len(hits) > 0 {
+		f.observeExprHits(n, env, owner, hits)
 	}
 	switch n.Kind() {
 	case "for_statement", "for_in_statement":

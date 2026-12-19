@@ -301,6 +301,7 @@ func TestCheckIDNormalization(t *testing.T) {
 			"fs-write": false, "fs-delete": false, "fs-overwrite": false, "exec": false, "network": false,
 			"fs-read": true, "cmd-exec": true, "cmd-arg-exec": true, "cmd-eval": true, "fs-write-taint": true,
 			"fs-delete-taint": true, "fs-weak-guard": true, "ssrf-url": true, "ssrf-redirect-bypass": true, "sql-query": true,
+			"env-dynamic-lookup": true, "env-exposure": true,
 		} {
 			checkID := prefix + id
 			t.Run(checkID, func(t *testing.T) {
@@ -323,18 +324,23 @@ func TestCheckIDNormalization(t *testing.T) {
 		}
 	}
 	t.Run("sub-rule-aliases", func(t *testing.T) {
-		for _, prefix := range []string{"", "rules.", "rules.typescript."} {
-			checkID := prefix + "ssrf-redirect-bypass-clients"
-			const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
-			out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			result, err := out.result([]string{"source"}, func(path string) (string, bool) {
-				return path, path == "source"
-			})
-			if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != "ssrf-redirect-bypass" || !result.Matches[0].IsTaintRule() {
-				t.Fatalf("parse %q: matches %+v, err %v", checkID, result.Matches, err)
+		for _, tc := range []struct{ raw, canonical string }{
+			{"ssrf-redirect-bypass-clients", "ssrf-redirect-bypass"},
+			{"env-exposure-subprocess", "env-exposure"},
+		} {
+			for _, prefix := range []string{"", "rules.", "rules.typescript."} {
+				checkID := prefix + tc.raw
+				const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
+				out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := out.result([]string{"source"}, func(path string) (string, bool) {
+					return path, path == "source"
+				})
+				if err != nil || len(result.Matches) != 1 || result.Matches[0].RuleID != tc.canonical || !result.Matches[0].IsTaintRule() {
+					t.Fatalf("parse %q: matches %+v, err %v", checkID, result.Matches, err)
+				}
 			}
 		}
 	})

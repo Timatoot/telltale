@@ -104,15 +104,36 @@ func exactNode(root *sitter.Node, loc model.Location) *sitter.Node {
 
 func (f *sourceFile) indexHits(root *sitter.Node) {
 	f.hits = make(map[uintptr][]indexedHit)
+	f.exprHits = make(map[uintptr][]indexedHit)
 	badSpan := false
 	for _, m := range f.raw {
 		f.remaining -= 64
 		if f.remaining < 0 {
 			return
 		}
-		call := exactNode(root, m.Span)
-		expr := call
-		if m.IsTaintRule() && call != nil {
+		operand := exactNode(root, m.Span)
+		if operand == nil {
+			badSpan = true
+			continue
+		}
+		var trace []*sitter.Node
+		if m.IsTaintRule() && len(m.TaintTrace) > 1 {
+			for _, loc := range m.TaintTrace[1:] {
+				f.remaining -= 16
+				if f.remaining < 0 {
+					return
+				}
+				if loc.Path == f.path {
+					if tn := exactNode(root, loc); tn != nil {
+						trace = append(trace, tn)
+					}
+				}
+			}
+		}
+		call := operand
+		expr := operand
+		envCall := m.IsEnvRule() && (kind(call) == "call_expression" || kind(call) == "new_expression")
+		if m.IsTaintRule() && call != nil && !envCall {
 			// Taint rules focus an input operand, which can be a call itself
 			// or sit inside an array/object argument. Walk up to the enclosing call.
 			var enclosing *sitter.Node
@@ -136,29 +157,19 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 				}
 			}
 			call = enclosing
-			if m.PathValueSpan.Path == f.path {
-				if value := exactNode(root, m.PathValueSpan); value != nil {
-					expr = value
-				}
+		}
+		if m.IsTaintRule() && m.PathValueSpan.Path == f.path {
+			if value := exactNode(root, m.PathValueSpan); value != nil {
+				expr = value
 			}
 		}
 		if kind(call) != "call_expression" && kind(call) != "new_expression" {
+			if m.IsEnvRule() {
+				f.exprHits[operand.Id()] = append(f.exprHits[operand.Id()], indexedHit{m, operand, trace})
+				continue
+			}
 			badSpan = true
 			continue
-		}
-		var trace []*sitter.Node
-		if m.IsTaintRule() && len(m.TaintTrace) > 1 {
-			for _, loc := range m.TaintTrace[1:] {
-				f.remaining -= 16
-				if f.remaining < 0 {
-					return
-				}
-				if loc.Path == f.path {
-					if tn := exactNode(root, loc); tn != nil {
-						trace = append(trace, tn)
-					}
-				}
-			}
 		}
 		f.hits[call.Id()] = append(f.hits[call.Id()], indexedHit{m, expr, trace})
 	}
@@ -306,7 +317,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		}
 		bound := boundHit{match: m}
 		var slot facts.Slot
-		if m.IsTaintRule() {
+		if m.IsTaintRule() && !m.IsEnvExposureRule() {
 			var isURI bool
 			slot, isURI = f.resolveTaintSlot(hit, owner, env)
 			bound.slot = slot
@@ -350,6 +361,60 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 	}
 	f.remaining -= 96
 	body.calls = append(body.calls, event)
+}
+
+// observeExprHits records environment-rule matches that focus an expression
+// outside any enclosing call, such as a returned environment object or a
+// subscript lookup key.
+func (f *sourceFile) observeExprHits(n *sitter.Node, env *scope, owner *sitter.Node, hits []indexedHit) {
+	if owner == nil {
+		return
+	}
+	body := f.body(owner)
+	span := *f.location(n)
+	event := callEvidence{span: span}
+	for _, hit := range hits {
+		m := hit.match
+		m.CallSpan = span
+		m.NormalizedCallee = f.envExprCallee(n, env)
+		if m.IsTaintRule() {
+			if f.enrichedSinks == nil {
+				f.enrichedSinks = make(map[sinkKey]enrichedSink)
+			}
+			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{callee: m.NormalizedCallee, callSpan: span}
+		}
+		bound := boundHit{match: m}
+		var slot facts.Slot
+		if m.IsTaintRule() && !m.IsEnvExposureRule() {
+			slot, _ = f.resolveTaintSlot(hit, owner, env)
+			bound.slot = slot
+		}
+		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot})
+		if len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
+			event.hits = append(event.hits, bound)
+		}
+		f.remaining -= 128 + len(m.NormalizedCallee)
+		if f.remaining < 0 {
+			return
+		}
+	}
+	if len(event.hits) > 0 {
+		f.remaining -= 96
+		body.calls = append(body.calls, event)
+	}
+}
+
+func (f *sourceFile) envExprCallee(n *sitter.Node, env *scope) string {
+	if parent := n.Parent(); parent != nil {
+		if parent.Kind() == "subscript_expression" && parent.ChildByFieldName("index") != nil &&
+			parent.ChildByFieldName("index").Id() == n.Id() {
+			return f.calleeName(parent.ChildByFieldName("object"), env, 0)
+		}
+		if parent.Kind() == "return_statement" {
+			return "return"
+		}
+	}
+	return f.calleeName(n, env, 0)
 }
 
 func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope) string {
@@ -665,7 +730,7 @@ func (m *moduleSummary) joinBodyPos(t *model.ToolFact, body *handlerBody, branch
 		}
 		for _, hit := range call.hits {
 			match := hit.match
-			if match.IsTaintRule() {
+			if match.IsTaintRule() && !match.IsEnvExposureRule() {
 				if position < 0 {
 					continue
 				}

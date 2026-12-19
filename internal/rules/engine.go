@@ -64,6 +64,8 @@ var catalog = map[string]rule{
 	ssrf:                  urlRule,
 	ssrfRedirectBypass:    redirectRule,
 	sqlInjection:          queryRule,
+	envDynamicLookup:      envLookupRule,
+	envExposure:           envExposureRule,
 	traversal:             {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
 }
 
@@ -340,16 +342,17 @@ var taintFindingIDs = map[string]string{
 	"fs-read": traversal, "fs-write-taint": traversalWrite, "fs-delete-taint": traversalDelete,
 	"fs-weak-guard": weakPathGuard,
 	"cmd-exec":      cmdInjection, "code-eval-bridge": cmdEval, "cmd-eval": cmdEval, "ssrf-url": ssrf, "ssrf-redirect-bypass": ssrfRedirectBypass, "sql-query": sqlInjection,
+	"env-dynamic-lookup": envDynamicLookup, "env-exposure": envExposure,
 	"cmd-arg-exec": cmdArgInjection,
 }
 
 func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool) {
 	// An unresolved parameter is still an inferred sink in the inventory.
-	if m.TaintedParameter == "" {
+	if m.TaintedParameter == "" && ruleID != envExposure {
 		return
 	}
 	switch ruleID {
-	case traversal, traversalWrite, traversalDelete, weakPathGuard, cmdInjection, cmdEval, cmdArgInjection, sqlInjection:
+	case traversal, traversalWrite, traversalDelete, weakPathGuard, cmdInjection, cmdEval, cmdArgInjection, sqlInjection, envDynamicLookup:
 		if isScalarNonStringType(paramType) {
 			return
 		}
@@ -361,13 +364,18 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		toolID, declared = tool.ToolID, "Tool parameter"
 	}
 	detail := catalog[ruleID].summary
-	if ruleID == traversal {
+	declaredExcerpt := m.TaintedParameter
+	switch {
+	case ruleID == traversal:
 		detail = "Parameter flows to a filesystem read"
-	} else if ruleID == weakPathGuard && m.GuardReason != "" {
+	case ruleID == weakPathGuard && m.GuardReason != "":
 		detail = weakGuardDetail(m.GuardReason)
+	case ruleID == envExposure:
+		declared = "Process environment"
+		declaredExcerpt = ""
 	}
 	f := staticFinding(ruleID, toolID, &m.Span, fp,
-		model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: declared, RedactedExcerpt: m.TaintedParameter},
+		model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: declared, RedactedExcerpt: declaredExcerpt},
 		model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: detail, RedactedExcerpt: m.NormalizedCallee})
 	f.SurfaceID = surfaceID
 	switch ruleID {

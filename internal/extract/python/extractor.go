@@ -156,6 +156,7 @@ type sourceFile struct {
 	rawSinks       []opengrep.SinkMatch
 	sourceSinks    []opengrep.SinkMatch
 	callSinks      map[uintptr][]indexedSink
+	exprSinks      map[uintptr][]indexedSink
 	bodySinks      map[uintptr][]opengrep.SinkMatch
 	bodySinkSlots  map[uintptr][]facts.Slot
 	graphs         map[uintptr]*facts.FunctionSummary
@@ -330,6 +331,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		return "timeout"
 	}
 	n := c.Node()
+	if hits := f.exprSinks[n.Id()]; len(hits) > 0 {
+		if !f.observeExprSinks(n, env, state, hits) {
+			return "resource_limit"
+		}
+	}
 	switch n.Kind() {
 	case "import_from_statement", "import_statement":
 		if !f.bindImport(n, env) {
