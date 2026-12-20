@@ -293,6 +293,34 @@ rules:
               regex: ^(?:raw|diff|log|show|clone|fetch|archive)$
             - focus: $INPUT
           exact: true
+        # git -C must immediately follow the binary, before the subcommand.
+        - all:
+            - any:
+                - pattern: $CALL($BIN, ["-C", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["-C", $INPUT, ...], ...)
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+            - focus: $INPUT
+          exact: true
+        # git -m/--message consume the next argv element only after message-taking subcommands.
+        - all:
+            - any:
+                - pattern: $CALL($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+            - metavariable: $SUBCMD
+              regex: ^["'`]?(?:commit|tag|merge|stash|notes)["'`]?$
+            - focus: $INPUT
+          exact: true
         # A bound lookup key does not taint the returned DB row.
         - any:
             - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
@@ -311,7 +339,7 @@ rules:
           exact: true
         - pattern: Number(...)
           exact: true
-        - pattern: parseInt(..., 10)
+        - pattern: parseInt(...)
           exact: true
         - pattern: parseFloat(...)
           exact: true
@@ -330,6 +358,23 @@ rules:
                 inside: |
                   $ALLOWED[$I] = ...;
                   ...
+            - not:
+                inside: |
+                  delete $ALLOWED[$I];
+                  ...
+            - not:
+                inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+            - not:
+                inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+            - not:
+                inside: |
+                  (..., $ALLOWED, ...) => ...
+            - not:
+                inside: |
+                  class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
             - all:
                 - any:
                     - pattern: |
@@ -343,12 +388,19 @@ rules:
                     - pattern: |
                         if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
                         $USE
+                    - pattern: |
+                        if (!$ALLOWED.includes($CHECKED)) return ...;
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+                        $USE
               where:
                 - focus: $USE
             - pattern: $CHECKED
           where:
             - metavariable: $LITERALS
-              regex: ^\[\s*["'][\w.:/+@~-]+["'](?:\s*,\s*["'][\w.:/+@~-]+["'])*\s*,?\s*\]$
+              regex: >-
+                ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
@@ -366,9 +418,104 @@ rules:
                     - pattern: |
                         if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
                         $USE
+                    - pattern: |
+                        if (!$ALLOWED.includes($CHECKED)) return ...;
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+                        $USE
               where:
                 - metavariable: $ALLOWED
-                  regex: ^\[\s*["'][\w.:/+@~-]+["'](?:\s*,\s*["'][\w.:/+@~-]+["'])*\s*,?\s*\]$
+                  regex: >-
+                    ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+                - focus: $USE
+            - pattern: $CHECKED
+          where:
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        - all:
+            - inside: |
+                const $ALLOWED = $LITERALS;
+                ...
+            - not:
+                inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+            - not:
+                inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+            - not:
+                inside: |
+                  delete $ALLOWED[$I];
+                  ...
+            - not:
+                inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+            - not:
+                inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+            - not:
+                inside: |
+                  (..., $ALLOWED, ...) => ...
+            - not:
+                inside: |
+                  class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+            - all:
+                - any:
+                    - pattern: |
+                        if ($ALLOWED.has($CHECKED)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) { return ...; }
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) return ...;
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) throw $ERR;
+                        $USE
+              where:
+                - focus: $USE
+            - pattern: $CHECKED
+          where:
+            - metavariable: $LITERALS
+              regex: >-
+                ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+            - metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          exact: true
+        - all:
+            - all:
+                - any:
+                    - pattern: |
+                        if ($ALLOWED.has($CHECKED)) {
+                            $USE
+                            ...
+                        }
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) { return ...; }
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) return ...;
+                        $USE
+                    - pattern: |
+                        if (!$ALLOWED.has($CHECKED)) throw $ERR;
+                        $USE
+              where:
+                - metavariable: $ALLOWED
+                  regex: >-
+                    ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
                 - focus: $USE
             - pattern: $CHECKED
           where:
@@ -396,13 +543,22 @@ rules:
             - metavariable: $USE
               regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
           exact: true
-        # Ignore fixed text prefixes unless the option accepts a sensitive value.
+        # Non-dash literal prefixes and fixed harmless git flags cannot inject options.
         - all:
-            - pattern: $FIXED
+            - pattern: $PREFIX + $REST
           where:
-            - metavariable: $FIXED
+            - metavariable: $PREFIX
+              pattern: '"..."'
+            - metavariable: $PREFIX
               regex: >-
-                ^(?:`(?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s$])[^$`]|["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+                ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^'\r\n]*'|`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`|(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^\r\n]*)$
+          exact: true
+        - all:
+            - pattern: $TMPL
+          where:
+            - metavariable: $TMPL
+              regex: >-
+                ^`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`$
           exact: true
         - all:
             - all:

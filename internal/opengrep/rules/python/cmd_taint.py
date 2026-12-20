@@ -57,13 +57,17 @@ def interpret(code, context):
     # ruleid: cmd-eval
     exec(code)
     # ruleid: cmd-eval
-    compile(source=code, filename="fixture", mode="eval")
+    exec(compile(code, "fixture", "exec"))
+    # ruleid: cmd-eval
+    eval(compile(code, "fixture", "eval"))
     # ruleid: cmd-eval
     eval(shlex.quote(code))
     # ok: cmd-eval
     eval("1", context)
     # ok: cmd-eval
     compile("1", code, "eval")
+    # ok: cmd-eval
+    compile(source=code, filename="fixture", mode="eval")
 
 
 def shell_context(arg):

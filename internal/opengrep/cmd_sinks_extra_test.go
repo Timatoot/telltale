@@ -164,17 +164,12 @@ import { z } from "zod";
 
 const server = new McpServer({ name: "cmd-extra", version: "1.0.0" });
 
-function assertAllowed(value: string): string {
-  if (value !== "status") {
-    throw new Error("unsupported command");
-  }
-  return value;
-}
-
 server.tool("run_command", { command: z.string() }, async ({ command }) => {
   const { execSync: runSync } = cp;
-  const safe = assertAllowed(command);
-  const output = runSync(safe, { encoding: "utf-8" });
+  if (command !== "status") {
+    throw new Error("unsupported command");
+  }
+  const output = runSync(command, { encoding: "utf-8" });
   return { content: [{ type: "text" as const, text: output }] };
 });
 `,

@@ -85,6 +85,38 @@ rules:
           - pattern: $REPO.git.$METHOD(..., "--", ..., $INPUT, ...)
           - focus-metavariable: $INPUT
         exact: true
+      # git -C must immediately follow the binary, before the subcommand.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL([$BIN, "-C", $INPUT, ...], ...)
+              - pattern: $CALL(..., args=[$BIN, "-C", $INPUT, ...], ...)
+              - pattern: $CALL(($BIN, "-C", $INPUT, ...), ...)
+              - pattern: $CALL(..., args=($BIN, "-C", $INPUT, ...), ...)
+              - pattern: asyncio.create_subprocess_exec($BIN, "-C", $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?git["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      # git -m/--message consume the next argv element only after message-taking subcommands.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL([$BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+              - pattern: $CALL(..., args=[$BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+              - pattern: $CALL(($BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+              - pattern: $CALL(..., args=($BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+              - pattern: asyncio.create_subprocess_exec($BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?git["']$
+          - metavariable-regex:
+              metavariable: $SUBCMD
+              regex: ^["'](?:commit|tag|merge|stash|notes)["']$
+          - metavariable-regex:
+              metavariable: $FLAG
+              regex: ^["'](?:-m|--message)["']$
+          - focus-metavariable: $INPUT
+        exact: true
       # A bound lookup key does not taint the returned DB row.
       - patterns:
           - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
@@ -102,7 +134,17 @@ rules:
         exact: true
       - pattern: int(...)
         exact: true
+      - pattern: float(...)
+        exact: true
       - pattern: uuid.UUID(...)
+        exact: true
+      # A fixed or tempfile-rooted path cannot start with '-'.
+      - patterns:
+          - pattern: os.path.join($PREFIX, ...)
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^(?:["']/[^"']*["']|["'][A-Za-z0-9_][^"']*["']|tempfile\.mkdtemp\((?![^)]*(?:\bdir\s*=|,[^)]*,))[^)]*\)|tempfile\.gettempdir\(\))$
         exact: true
       - patterns:
           - patterns:
@@ -123,7 +165,8 @@ rules:
                               $USE
                       - metavariable-regex:
                           metavariable: $ALLOWED
-                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
+                          regex: >-
+                            ^(?:\(\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)+["'][^"'\r\n]*["']\s*,?|["'][^"'\r\n]*["']\s*,)\s*\)|\{\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\}|\[\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\])$
                   - patterns:
                       - pattern-either:
                           - pattern: |
@@ -143,7 +186,8 @@ rules:
                           ...
                       - metavariable-regex:
                           metavariable: $LITERALS
-                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
+                          regex: >-
+                            ^(?:\(\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)+["'][^"'\r\n]*["']\s*,?|["'][^"'\r\n]*["']\s*,)\s*\)|\{\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\}|\[\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\])$
                       - pattern-not-inside: |
                           $ALLOWED.$MUTATOR(...)
                           ...
@@ -155,6 +199,9 @@ rules:
                           ...
                       - pattern-not-inside: |
                           $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
                           ...
                       - pattern-not-inside: |
                           def $F(..., $ALLOWED, ...):
@@ -182,13 +229,20 @@ rules:
               - focus-metavariable: $USE
           - pattern: $CHECKED
         exact: true
-      # Fixed prefixes are inert unless the flag itself accepts a sensitive value.
+      # Non-dash literal prefixes and fixed harmless git flags cannot inject options.
       - patterns:
-          - pattern: $FIXED
+          - pattern: $PREFIX + $REST
           - metavariable-regex:
-              metavariable: $FIXED
+              metavariable: $PREFIX
               regex: >-
-                ^(?:[fF]["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s{])[^{"']|["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+                ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^'\r\n]*')$
+        exact: true
+      - patterns:
+          - pattern: $FSTR
+          - metavariable-regex:
+              metavariable: $FSTR
+              regex: >-
+                ^[fF](?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^'\r\n]*')$
         exact: true
       - patterns:
           - patterns:
