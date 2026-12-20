@@ -453,3 +453,163 @@ func TestLowLevelImportedHandlerBudgetStillFailsClosed(t *testing.T) {
 		t.Fatalf("budget behavior = %+v", result)
 	}
 }
+
+func TestFastMCPCompositionWrapperConcreteNestedTool(t *testing.T) {
+	src := `from mcp.server.fastmcp import FastMCP
+
+class AppServer:
+    def __init__(self):
+        self._mcp = FastMCP("app")
+
+    def register_all(self):
+        def run_query(q: str) -> str:
+            return open(q).read()
+        self._mcp.add_tool(run_query)
+
+server = AppServer()
+`
+	result := extract(t, map[string]string{"server.py": src})
+	if len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 {
+		t.Fatalf("coverage gaps: parse=%+v reg=%+v", result.ParseErrors, result.UnresolvedRegistrations)
+	}
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:run_query"}) {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	tool := result.Tools[0]
+	if tool.Name != "run_query" || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "q" ||
+		tool.Parameters[0].DeclaredType != "str" || tool.SourceLocation.Path != "server.py" {
+		t.Fatalf("tool = %+v", tool)
+	}
+}
+
+func TestCrossFileListedFunctionDescriptorConsts(t *testing.T) {
+	handlersSrc := `from mcp.types import TextContent, Tool
+
+TOOL_NAME = "read_file"
+
+async def list_tools() -> list[Tool]:
+    return [
+        Tool(
+            name=TOOL_NAME,
+            description='Read a text file from disk.',
+            inputSchema={
+                'type': 'object',
+                'properties': {
+                    'path': {'type': 'string', 'description': 'Path to the file to read'}
+                },
+                'required': ['path'],
+            },
+        )
+    ]
+
+async def call_tool(name: str, arguments: dict | None) -> list[TextContent]:
+    if name == "read_file":
+        return open(arguments["path"], encoding='utf-8').read()
+    raise ValueError(f'Unknown tool: {name}')
+`
+	serverSrc := `from mcp.server import Server
+
+import handlers
+
+server = Server('file-server')
+
+server.list_tools()(handlers.list_tools)
+server.call_tool()(handlers.call_tool)
+`
+	result := extract(t, map[string]string{"handlers.py": handlersSrc, "server.py": serverSrc})
+	if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+		t.Fatalf("unexpected coverage gaps: parse=%+v reg=%+v desc=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+	}
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:read_file"}) {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	tool := result.Tools[0]
+	if tool.Name != "read_file" || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "path" ||
+		tool.Parameters[0].DeclaredType != "string" || tool.SourceLocation.Path != "handlers.py" {
+		t.Fatalf("tool = %+v", tool)
+	}
+}
+
+func TestCrossFileCallToolNegativeElifGuardDoesNotMisattributeBranch(t *testing.T) {
+	handlersSrc := `from mcp.types import TextContent, Tool
+
+async def list_tools() -> list[Tool]:
+    return [
+        Tool(
+            name='a',
+            description='Tool A.',
+            inputSchema={
+                'type': 'object',
+                'properties': {'path': {'type': 'string', 'description': 'Path'}},
+                'required': ['path'],
+            },
+        ),
+        Tool(
+            name='b',
+            description='Tool B.',
+            inputSchema={
+                'type': 'object',
+                'properties': {'path': {'type': 'string', 'description': 'Path'}},
+                'required': ['path'],
+            },
+        ),
+    ]
+
+async def call_tool(name: str, arguments: dict | None) -> list[TextContent]:
+    if name == "a":
+        return [TextContent(type='text', text=open(arguments["path"]).read())]
+    elif name != "b":
+        raise ValueError(f'Unknown tool: {name}')
+    return []
+`
+	serverSrc := `from mcp.server import Server
+
+import handlers
+
+server = Server('file-server')
+
+server.list_tools()(handlers.list_tools)
+server.call_tool()(handlers.call_tool)
+`
+	snap, _ := snapshot(t, map[string]string{"handlers.py": handlersSrc, "server.py": serverSrc})
+	sink := pySpan(t, "handlers.py", handlersSrc, `open(arguments["path"])`, `arguments["path"]`)
+	result, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{
+		RuleID:           "fs-read",
+		Span:             sink,
+		TaintedParameter: "arguments",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ParseErrors) != 0 {
+		t.Fatalf("parse errors: %+v", result.ParseErrors)
+	}
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:a", "py:server.py:b"}) {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	if len(result.Matches) != 1 || result.Matches[0].ToolID != "py:server.py:a" {
+		t.Fatalf("matches = %+v", result.Matches)
+	}
+	for _, tool := range result.Tools {
+		if tool.ToolID == "py:server.py:b" && tool.SourceLocation != nil && tool.SourceLocation.Path != "handlers.py" {
+			t.Fatalf("tool b source = %+v", tool.SourceLocation)
+		}
+	}
+}
+
+func TestPythonStringItemLoopStaysUnresolved(t *testing.T) {
+	src := server + `def handler(q: str):
+    return open(q).read()
+for tool_name in ["a", "b"]:
+    app.tool(name=tool_name)(handler)
+`
+	result := extract(t, map[string]string{"server.py": src})
+	if len(result.ParseErrors) != 0 || len(result.UnresolvedRegistrations) != 1 ||
+		result.UnresolvedRegistrations[0].Path != "server.py" || result.UnresolvedRegistrations[0].Line != 6 ||
+		result.UnresolvedRegistrations[0].Reason != "loop_registration" {
+		t.Fatalf("result = %+v", result)
+	}
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:?1"}) {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+}

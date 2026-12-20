@@ -154,10 +154,20 @@ func (f *moduleSummary) prepareImperativeResources(ctx context.Context, modules 
 			return false
 		}
 		fn := item.localFn
+		targetMod := f
 		if fn == nil && (item.ref.file != "" || item.ref.name != "") {
 			fn = resolveHandler(modules, item.ref)
+			if fn != nil {
+				targetMod = nil
+				if fn.location != nil {
+					targetMod = modules[fn.location.Path]
+				}
+				if targetMod == nil {
+					targetMod = modules[item.ref.file]
+				}
+			}
 		}
-		if fn == nil || len(fn.resourceListings) == 0 {
+		if fn == nil || targetMod == nil || len(fn.resourceListings) == 0 {
 			if item.location != nil {
 				listingGap(&result.UnresolvedRegistrations, item.location, "unresolved_resource")
 			}
@@ -171,11 +181,11 @@ func (f *moduleSummary) prepareImperativeResources(ctx context.Context, modules 
 			}
 			name := entry.name
 			if name == nil && entry.pendingName != nil {
-				name = f.evalConstString(modules, entry.pendingName)
+				name = targetMod.evalConstString(modules, entry.pendingName)
 			}
 			uri := entry.uri
 			if uri == nil && entry.pendingURI != nil {
-				uri = f.evalConstString(modules, entry.pendingURI)
+				uri = targetMod.evalConstString(modules, entry.pendingURI)
 			}
 			loc := entry.location
 			r := f.resourceIDs.New(model.LangPython, f.path, name, uri, &loc, false)
@@ -192,10 +202,20 @@ func (f *moduleSummary) prepareImperativeResources(ctx context.Context, modules 
 			return false
 		}
 		fn := item.localFn
+		targetMod := f
 		if fn == nil && (item.ref.file != "" || item.ref.name != "") {
 			fn = resolveHandler(modules, item.ref)
+			if fn != nil {
+				targetMod = nil
+				if fn.location != nil {
+					targetMod = modules[fn.location.Path]
+				}
+				if targetMod == nil {
+					targetMod = modules[item.ref.file]
+				}
+			}
 		}
-		if fn == nil {
+		if fn == nil || targetMod == nil {
 			if item.location != nil {
 				listingGap(&result.UnresolvedRegistrations, item.location, "unresolved_resource")
 			}
@@ -211,7 +231,7 @@ func (f *moduleSummary) prepareImperativeResources(ctx context.Context, modules 
 				if branch.name != nil {
 					name = branch.name
 				} else if branch.expr != nil {
-					name = f.evalConstString(modules, branch.expr)
+					name = targetMod.evalConstString(modules, branch.expr)
 				}
 				if name == nil || *name == "" {
 					continue

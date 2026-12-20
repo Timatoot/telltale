@@ -523,7 +523,10 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			if fn == nil && (item.ref.file != "" || item.ref.name != "") {
 				fn = resolveHandler(modules, item.ref)
 				if fn != nil {
-					targetMod = modules[fn.location.Path]
+					targetMod = nil
+					if fn.location != nil {
+						targetMod = modules[fn.location.Path]
+					}
 					if targetMod == nil {
 						targetMod = modules[item.ref.file]
 					}
@@ -537,7 +540,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 				var evalItems []evalPyToolItem
 				var failed []model.Location
 				ok, overCap := targetMod.evalToolList(modules, list, nil, 0, &evalItems, &failed, true)
-				if f.remaining < 0 {
+				if f.remaining < 0 || targetMod.remaining < 0 {
 					return Result{}, false
 				}
 				if overCap || len(evalItems) > maxStaticListItems {
@@ -556,7 +559,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 					if !f.allowExpansion(ev.desc.metadataBytes) {
 						return Result{}, false
 					}
-					resolvedDesc := f.resolveDescriptorConsts(modules, ev.desc)
+					resolvedDesc := targetMod.resolveDescriptorConsts(modules, ev.desc)
 					siteCopy := ev.location
 					if siteCopy.Path == "" {
 						siteCopy = *item.location

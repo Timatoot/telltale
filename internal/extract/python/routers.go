@@ -843,7 +843,8 @@ func (f *sourceFile) observePyRouterBranch(clause, body *sitter.Node, env *scope
 			}
 			op := cond.Child(1).Kind()
 			if op == "!=" {
-				if !isRejectStatementBlock(body) {
+				if clause.Kind() != "if_statement" || parent == nil || parent.Kind() != "block" ||
+					clause.ChildByFieldName("alternative") != nil || !isRejectStatementBlock(body) {
 					return
 				}
 				negativeGuard = true
