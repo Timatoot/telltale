@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="worktree"
+if [[ "${1:-}" == "--staged" ]]; then
+  MODE="staged"
+fi
+
+if [[ "$MODE" == "staged" ]]; then
+  DIFF_CMD=(git diff --cached --unified=0 -- '*_test.go')
+else
+  DIFF_CMD=(git diff HEAD --unified=0 -- '*_test.go')
+fi
+
+diff_out="$("${DIFF_CMD[@]}")"
+cheat_regex='(\bt\.Skip(f|Now)?\s*\(|//\s*nolint\b|//\s*go:build\s+ignore\b|//\s*\+build\s+ignore\b)'
+
+# 1. Check newly created untracked *_test.go files for hard cheats (worktree mode)
+if [[ "$MODE" == "worktree" ]]; then
+  while IFS= read -r new_file; do
+    [[ -z "$new_file" ]] && continue
+    if grep -En "$cheat_regex" "$new_file" >/dev/null 2>&1; then
+      echo "FAIL: Test skip or suppression found in new file: $new_file"
+      grep -En "$cheat_regex" "$new_file"
+      exit 1
+    fi
+  done < <(git ls-files --others --exclude-standard -- '*_test.go')
+fi
+
+if [[ -z "$diff_out" ]]; then
+  echo "PASS: No existing *_test.go files modified."
+  exit 0
+fi
+
+# 2. Hard-fail if added lines introduce skips, build-tag exclusions, or //nolint
+added_lines="$(printf '%s\n' "$diff_out" | grep -E '^\+([^+]|$)' || true)"
+if printf '%s\n' "$added_lines" | grep -E "$cheat_regex" >/dev/null 2>&1; then
+  echo "FAIL: Test skip, build-tag exclusion, or //nolint added in *_test.go:"
+  printf '%s\n' "$added_lines" | grep -E "$cheat_regex"
+  exit 1
+fi
+
+# 3. Check if any non-blank, non-comment lines were removed from existing tests
+removed_code="$(
+  printf '%s\n' "$diff_out" \
+    | grep -E '^-([^-]|$)' \
+    | sed 's/^-//' \
+    | grep -Ev '^[[:space:]]*($|//)' \
+    || true
+)"
+
+if [[ -z "$removed_code" ]]; then
+  echo "PASS: Pure test additions only."
+  exit 0
+fi
+
+if printf '%s\n' "$removed_code" | grep -E '(t\.(Error|Errorf|Fatal|Fatalf|Fail|FailNow|Run)|require\.|assert\.|func Test)' >/dev/null 2>&1; then
+  echo "REVIEW_NEEDED: Existing test assertions or Test* functions were modified/removed."
+else
+  echo "REVIEW_NEEDED: Existing test helpers or fixtures were modified/removed."
+fi
+echo "Run @test-verifier in OpenCode to audit the diff."
+exit 2
