@@ -415,6 +415,14 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 		f.exports[name] = f.handlerReference(b)
 		f.storeServerExport(name, b)
 		f.exportTransport(name, node, b)
+		if b.handler != nil {
+			if f.authMiddlewareFns[b.handler.Id()] {
+				f.transports.MarkAuthMiddleware(name)
+			}
+			if f.authFactoryFns[b.handler.Id()] {
+				f.transports.MarkAuthMiddlewareFactory(name)
+			}
+		}
 		if !b.mutable {
 			switch {
 			case b.classSummary != nil:

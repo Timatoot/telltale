@@ -330,6 +330,11 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if auth := f.keyword(args, "auth"); auth != nil && !f.falsyAuthLiteral(auth) {
 			f.transports.Options(id).Auth = true
 		}
+		if path := f.keyword(args, "streamable_http_path"); path != nil {
+			if lit := f.metadataLiteral(path, env); lit == nil || !strings.HasPrefix(*lit, "/mcp") {
+				f.transports.Options(id).CustomStreamableHTTPPath = true
+			}
+		}
 	case name == serverInstance+".run":
 		explicitHost := f.keyword(args, "host") != nil || keywordSplat(args) != nil
 		if !explicitHost && !f.settingsHostMutated {
@@ -1164,6 +1169,7 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq
 	}
 	auth := key != "origin" && key != "host"
 	compared, boolExpr, absentCompare, rejectsMissing, disjunction, conjunction := false, false, false, false, false, false
+	mcpPathOnly := false
 	child, p := n, n.Parent()
 	for p != nil {
 		switch p.Kind() {
@@ -1282,7 +1288,10 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq
 					boolExpr = true
 				case "and":
 					if rejectsMissing || disjunction {
-						return
+						if disjunction || !rejectsMissing || !f.isMCPRouteGuardOperand(p, child, env) {
+							return
+						}
+						mcpPathOnly = true
 					}
 					conjunction = true
 					boolExpr = true
@@ -1308,10 +1317,17 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq
 					p.ChildByFieldName("condition").Id() == child.Id() &&
 					p.Parent() != nil && p.Parent().Id() == body &&
 					f.authBeforeDispatch(p, env) {
+					setAuth := func() {
+						if mcpPathOnly {
+							opts.AuthStreamableHTTPOnly = true
+						} else {
+							opts.Auth = true
+						}
+					}
 					if rejectsMissing && f.rejectsAuthentication(p.ChildByFieldName("consequence"), env) {
-						opts.Auth = true
+						setAuth()
 					} else if !rejectsMissing && !absentCompare && f.rejectsFallthrough(p, env) {
-						opts.Auth = true
+						setAuth()
 					}
 				}
 			}
@@ -1657,6 +1673,26 @@ func (f *sourceFile) authBeforeDispatch(guard *sitter.Node, env *scope) bool {
 		}
 	}
 	return true
+}
+
+func (f *sourceFile) isMCPRouteGuardOperand(p, child *sitter.Node, env *scope) bool {
+	if p == nil || child == nil {
+		return false
+	}
+	left, right := p.ChildByFieldName("left"), p.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return false
+	}
+	var other *sitter.Node
+	switch {
+	case left.Id() == child.Id():
+		other = right
+	case right.Id() == child.Id():
+		other = left
+	default:
+		return false
+	}
+	return f.isMCPPathCoverageExpr(other, env)
 }
 
 func (f *sourceFile) oauthURLString(n *sitter.Node, env *scope) *string {
