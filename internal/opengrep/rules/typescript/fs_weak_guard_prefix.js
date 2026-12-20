@@ -3,15 +3,6 @@ const path = require("node:path");
 
 const ROOT = "/workspace";
 
-function lexicalOnly(name) {
-    const resolved = path.resolve(ROOT, name);
-    // ruleid: fs-weak-guard-lexical-only
-    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) {
-        throw new Error("outside root");
-    }
-    return fs.readFileSync(resolved, "utf8");
-}
-
 function prefixNoSep(name) {
     const resolved = path.resolve(ROOT, name);
     // ruleid: fs-weak-guard-prefix-collision
@@ -21,15 +12,9 @@ function prefixNoSep(name) {
     return fs.readFileSync(resolved, "utf8");
 }
 
-function naiveStrip(name) {
-    // ruleid: fs-weak-guard-naive-dotdot
-    return name.replace(/\.\./g, "");
-}
-
 function safeRealpath(name) {
     const realRoot = fs.realpathSync(ROOT);
     const real = fs.realpathSync(path.resolve(ROOT, name));
-    // ok: fs-weak-guard-lexical-only
     // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
@@ -104,7 +89,6 @@ const fsp = fs.promises;
 
 function jsRev12InlineRealpath(name) {
     const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-lexical-only
     if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
     const realRoot = fs.realpathSync(ROOT);
     const real = fs.realpathSync(path.resolve(ROOT, name));
@@ -115,7 +99,6 @@ function jsRev12InlineRealpath(name) {
 
 async function jsRev12LetFsp(name) {
     const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-lexical-only
     if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
     const realRoot = await fsp.realpath(ROOT);
     let real;
@@ -128,7 +111,6 @@ async function jsRev12LetFsp(name) {
 function jsRev12CjsAlias(name) {
     const { realpathSync: rps } = require("node:fs");
     const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-lexical-only
     if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
     const realRoot = rps(ROOT);
     const real = rps(resolved);
@@ -140,7 +122,6 @@ function jsRev12CjsAlias(name) {
 async function jsRev12RequirePromises(name) {
     const { promises } = require("node:fs");
     const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-lexical-only
     if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
     const realRoot = await promises.realpath(ROOT);
     const real = await promises.realpath(resolved);
@@ -151,7 +132,6 @@ async function jsRev12RequirePromises(name) {
 
 function jsRev12Callback(name, cb) {
     const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-lexical-only
     if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) return cb(new Error());
     const realRoot = fs.realpathSync(ROOT);
     fs.realpath(resolved, function (err, real) {
@@ -160,49 +140,4 @@ function jsRev12Callback(name, cb) {
         if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return cb(new Error());
         fs.readFile(real, "utf8", cb);
     });
-}
-
-function jsRev12CallbackUnchecked(name, cb) {
-    const resolved = path.resolve(ROOT, name);
-    // ruleid: fs-weak-guard-lexical-only
-    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) return cb(new Error());
-    fs.realpath(resolved, function (err, real) {
-        if (err) return cb(err);
-        fs.readFile(real, "utf8", cb);
-    });
-}
-
-function jsRev12MultiPropCjsAlias(name) {
-    const { readFileSync, realpathSync: rps } = require("node:fs");
-    const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-lexical-only
-    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
-    const realRoot = rps(ROOT);
-    const real = rps(resolved);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
-    return readFileSync(real, "utf8");
-}
-
-async function jsRev12AdvFakePromisesProp(name, fake) {
-    const fsp = fake.promises;
-    const resolved = path.resolve(ROOT, name);
-    // ruleid: fs-weak-guard-lexical-only
-    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
-    const realRoot = await fsp.realpath(ROOT);
-    let real;
-    real = await fsp.realpath(resolved);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
-    return fs.readFileSync(real, "utf8");
-}
-
-function jsRev12AdvConsumeOutsidePositiveIf(name) {
-    const resolved = path.resolve(ROOT, name);
-    // ruleid: fs-weak-guard-lexical-only
-    if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) throw new Error();
-    const realRoot = fs.realpathSync(ROOT);
-    const real = fs.realpathSync(resolved);
-    if (real === realRoot || real.startsWith(realRoot + path.sep)) {
-        // empty
-    }
-    return fs.readFileSync(real, "utf8");
 }

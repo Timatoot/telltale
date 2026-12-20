@@ -1,0 +1,641 @@
+rules:
+  - id: fs-delete-sinks-extra
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter controls a filesystem deletion through an aliased fs method, dynamic import, or fs-extra remove helper.
+    metadata:
+      category: fs_delete_taint
+    options:
+      taint_interfile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  (..., $PARAM, ...) => ...
+              - pattern: |
+                  async function $F(..., $PARAM, ...) { ... }
+              - pattern: |
+                  async function (..., $PARAM, ...) { ... }
+              - pattern: |
+                  async (..., $PARAM, ...) => ...
+              - pattern: |
+                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  ({ $PARAM }) => ...
+              - pattern: |
+                  async ({ $PARAM }) => ...
+              - pattern: |
+                  function $F({ $PARAM }) { ... }
+              - pattern: |
+                  async function $F({ $PARAM }) { ... }
+              - pattern: |
+                  function ({ $PARAM }) { ... }
+              - pattern: |
+                  async function ({ $PARAM }) { ... }
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  (..., { $PARAM }, ...) => ...
+              - pattern: |
+                  async (..., { $PARAM }, ...) => ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $DST = $BASE / $SRC
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.join($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = path.resolve($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.joinPath($BASE, $SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.file($SRC)
+        from: $SRC
+        to: $DST
+      - pattern: $DST = $VS.Uri.parse($SRC)
+        from: $SRC
+        to: $DST
+    pattern-sinks:
+      - patterns:
+          - pattern-inside: |
+              import { ..., $METHOD, ... } from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - pattern-inside: |
+              const $ALIAS = $METHOD;
+              ...
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $NS from "$MOD";
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - pattern-inside: |
+              $NS2 = $NS.promises;
+              ...
+          - pattern: $NS2.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD: $ALIAS } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - pattern: $ALIAS($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              const { $METHOD } = await import("$MOD");
+              ...
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:rm|unlink|rmdir|emptyDir)(?:Sync)?$
+          - pattern: $METHOD($PATH, ...)
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import * as $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:remove|emptyDir)(?:Sync)?$
+          - focus-metavariable: $PATH
+      - patterns:
+          - pattern-inside: |
+              import $FSX from "fs-extra";
+              ...
+          - pattern: $FSX.$METHOD($PATH, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:remove|emptyDir)(?:Sync)?$
+          - focus-metavariable: $PATH
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+        exact: true
+      - pattern: parseFloat(...)
+        exact: true
+      - pattern: Number(...)
+        exact: true
+      - pattern: Math.floor(...)
+        exact: true
+      - pattern: Math.ceil(...)
+        exact: true
+      - pattern: Math.round(...)
+        exact: true
+      - pattern: Math.trunc(...)
+        exact: true
+      - pattern: BigInt(...)
+        exact: true
+      - patterns:
+        - pattern: $TPL
+        - metavariable-regex:
+            metavariable: $TPL
+            regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{(?:path\.)?basename\([^)}`\r\n]+\)\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{(?:path\.)?basename\([^)}`\r\n]+\)\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: "$B = $NAME_EXPR\n...\nif ($B === \"..\" || $B === \".\") {\n  $EXIT\n}\n...\n$USE"
+            - pattern: "$B = $NAME_EXPR\n...\nif ($B === \".\" || $B === \"..\") {\n  $EXIT\n}\n...\n$USE"
+            - pattern: "$B = $NAME_EXPR\n...\nif ([\"..\", \".\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
+            - pattern: "$B = $NAME_EXPR\n...\nif ([\".\", \"..\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
+          - metavariable-pattern:
+              metavariable: $NAME_EXPR
+              pattern-either:
+              - pattern: path.basename(...)
+              - pattern: basename(...)
+          - metavariable-regex:
+              metavariable: $EXIT
+              regex: ^(?:throw|return)\b
+          - metavariable-regex:
+              metavariable: $USE
+              regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+          - focus-metavariable: $USE
+        - pattern: $B
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: path.basename($X).replace($TRIM, "")
+          - pattern: basename($X).replace($TRIM, "")
+        - metavariable-regex:
+            metavariable: $TRIM
+            regex: ^/(?:(?:\^(?:\[(?:\.-|-\.|\.)\]|\\\.)\+|(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\$)|(?:\^(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\|(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\$))/g?$
+        exact: true
+      - patterns:
+        - pattern: $VAL.replace($PAT, $REPL)
+        - metavariable-regex:
+            metavariable: $PAT
+            regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\[w-])+-?\]\+?/g$
+        - metavariable-pattern:
+            metavariable: $REPL
+            pattern: '"..."'
+        - metavariable-regex:
+            metavariable: $REPL
+            regex: ^[^/\\.$\r\n]*$
+        exact: true
+      - patterns:
+        - pattern: $VAL.replace($PAT, $REPL).replace($TRIM, "")
+        - metavariable-regex:
+            metavariable: $PAT
+            regex: ^/\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_.]|\\[w.-])+-?\]\+?/g$
+        - metavariable-pattern:
+            metavariable: $REPL
+            pattern: '"..."'
+        - metavariable-regex:
+            metavariable: $REPL
+            regex: ^[^/\\.$\r\n]*$
+        - metavariable-regex:
+            metavariable: $TRIM
+            regex: ^/(?:(?:\^(?:\[(?:\.-|-\.|\.)\]|\\\.)\+|(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\$)|(?:\^(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\|(?:\[(?:\.-|-\.|\.)\]|\\\.)\+\$))/g?$
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: "if ($ALLOWED.includes($ID)) {\n  $USE\n  ...\n}"
+          - pattern: 'if (!$ALLOWED.includes($ID)) { return ...; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.includes($ID)) { throw $ERR; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.includes($ID)) return ...;
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.includes($ID)) throw $ERR;
+
+              $USE'
+        - metavariable-regex:
+            metavariable: $ALLOWED
+            regex: ^\[\s*(?:["\'][\w.:-]+["\']\s*,\s*)*["\'][\w.:-]+["\']\s*,?\s*\]$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus-metavariable: $USE
+        - pattern: $ID
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: "if ($ALLOWED.includes($ID)) {\n  $USE\n  ...\n}"
+          - pattern: 'if (!$ALLOWED.includes($ID)) { return ...; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.includes($ID)) { throw $ERR; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.includes($ID)) return ...;
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.includes($ID)) throw $ERR;
+
+              $USE'
+        - pattern-inside: 'const $ALLOWED = $LITERALS;
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED[$I] = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED.$PROP = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: 'delete $ALLOWED[$I];
+
+            ...
+
+            '
+        - pattern-not-inside: 'Object.assign($ALLOWED, ...);
+
+            ...
+
+            '
+        - pattern-not-inside: 'function $F(..., $ALLOWED, ...) { ... }
+
+            '
+        - pattern-not-inside: '(..., $ALLOWED, ...) => ...
+
+            '
+        - pattern-not-inside: 'class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+
+            '
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^\[\s*(?:["\'][\w.:-]+["\']\s*,\s*)*["\'][\w.:-]+["\']\s*,?\s*\]$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus-metavariable: $USE
+        - pattern: $ID
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: "if ($ALLOWED.has($ID)) {\n  $USE\n  ...\n}"
+          - pattern: 'if (!$ALLOWED.has($ID)) { return ...; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.has($ID)) { throw $ERR; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.has($ID)) return ...;
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.has($ID)) throw $ERR;
+
+              $USE'
+        - metavariable-regex:
+            metavariable: $ALLOWED
+            regex: ^(?:new\s+Set(?:\s*<[^>]*>)?\(\s*\[\s*(?:["\'][\w.:-]+["\']\s*,\s*)*["\'][\w.:-]+["\']\s*,?\s*\]\s*\)|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus-metavariable: $USE
+        - pattern: $ID
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: "if ($ALLOWED.has($ID)) {\n  $USE\n  ...\n}"
+          - pattern: 'if (!$ALLOWED.has($ID)) { return ...; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.has($ID)) { throw $ERR; }
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.has($ID)) return ...;
+
+              $USE'
+          - pattern: 'if (!$ALLOWED.has($ID)) throw $ERR;
+
+              $USE'
+        - pattern-inside: 'const $ALLOWED = $LITERALS;
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED[$I] = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED.$PROP = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: 'delete $ALLOWED[$I];
+
+            ...
+
+            '
+        - pattern-not-inside: 'Object.assign($ALLOWED, ...);
+
+            ...
+
+            '
+        - pattern-not-inside: 'function $F(..., $ALLOWED, ...) { ... }
+
+            '
+        - pattern-not-inside: '(..., $ALLOWED, ...) => ...
+
+            '
+        - pattern-not-inside: 'class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+
+            '
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^(?:new\s+Set(?:\s*<[^>]*>)?\(\s*\[\s*(?:["\'][\w.:-]+["\']\s*,\s*)*["\'][\w.:-]+["\']\s*,?\s*\]\s*\)|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus-metavariable: $USE
+        - pattern: $ID
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: "if ($ID in $ALLOWED) {\n  $USE\n  ...\n}"
+          - pattern: 'if (!($ID in $ALLOWED)) { return ...; }
+
+              $USE'
+          - pattern: 'if (!($ID in $ALLOWED)) { throw $ERR; }
+
+              $USE'
+          - pattern: 'if (!($ID in $ALLOWED)) return ...;
+
+              $USE'
+          - pattern: 'if (!($ID in $ALLOWED)) throw $ERR;
+
+              $USE'
+        - metavariable-regex:
+            metavariable: $ALLOWED
+            regex: ^\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus-metavariable: $USE
+        - pattern: $ID
+        exact: true
+      - patterns:
+        - pattern-either:
+          - pattern: "if ($ID in $ALLOWED) {\n  $USE\n  ...\n}"
+          - pattern: 'if (!($ID in $ALLOWED)) { return ...; }
+
+              $USE'
+          - pattern: 'if (!($ID in $ALLOWED)) { throw $ERR; }
+
+              $USE'
+          - pattern: 'if (!($ID in $ALLOWED)) return ...;
+
+              $USE'
+          - pattern: 'if (!($ID in $ALLOWED)) throw $ERR;
+
+              $USE'
+        - pattern-inside: 'const $ALLOWED = $LITERALS;
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED.$CHANGE(...);
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED[$I] = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: '$ALLOWED.$PROP = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: 'delete $ALLOWED[$I];
+
+            ...
+
+            '
+        - pattern-not-inside: 'Object.assign($ALLOWED, ...);
+
+            ...
+
+            '
+        - pattern-not-inside: 'function $F(..., $ALLOWED, ...) { ... }
+
+            '
+        - pattern-not-inside: '(..., $ALLOWED, ...) => ...
+
+            '
+        - pattern-not-inside: 'class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+
+            '
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        - focus-metavariable: $USE
+        - pattern: $ID
+        exact: true
+      - patterns:
+        - pattern: $LITERALS[$ID]
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
+        exact: true
+      - patterns:
+        - pattern: $LITERALS.get($ID)
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
+        exact: true
+      - patterns:
+        - pattern: $MAP[$ID]
+        - pattern-inside: 'const $MAP = $LITERALS;
+
+            ...
+
+            '
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
+
+            ...
+
+            '
+        - pattern-not-inside: '$MAP[$I] = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: '$MAP.$PROP = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: 'delete $MAP[$I];
+
+            ...
+
+            '
+        - pattern-not-inside: 'Object.assign($MAP, ...);
+
+            ...
+
+            '
+        - pattern-not-inside: 'function $F(..., $MAP, ...) { ... }
+
+            '
+        - pattern-not-inside: '(..., $MAP, ...) => ...
+
+            '
+        - pattern-not-inside: 'class $C { ... $F(..., $MAP, ...) { ... } ... }
+
+            '
+        exact: true
+      - patterns:
+        - pattern: $MAP.get($ID)
+        - pattern-inside: 'const $MAP = $LITERALS;
+
+            ...
+
+            '
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
+        - pattern-not-inside: '$MAP.$MUTATOR(...);
+
+            ...
+
+            '
+        - pattern-not-inside: '$MAP[$I] = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: '$MAP.$PROP = ...;
+
+            ...
+
+            '
+        - pattern-not-inside: 'delete $MAP[$I];
+
+            ...
+
+            '
+        - pattern-not-inside: 'Object.assign($MAP, ...);
+
+            ...
+
+            '
+        - pattern-not-inside: 'function $F(..., $MAP, ...) { ... }
+
+            '
+        - pattern-not-inside: '(..., $MAP, ...) => ...
+
+            '
+        - pattern-not-inside: 'class $C { ... $F(..., $MAP, ...) { ... } ... }
+
+            '
+        exact: true
+      - patterns:
+        - pattern: '`...${$SVAR}...`'
+        - pattern: $TPL
+        - pattern-inside: 'const $SVAR = $SRC.split(/[\\/]/).pop();
+
+            ...
+
+            '
+        - metavariable-regex:
+            metavariable: $SVAR
+            regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+        - metavariable-regex:
+            metavariable: $TPL
+            regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
+        - focus-metavariable: $SVAR
+        exact: true
+      - patterns:
+        - pattern: '`...${$SVAR}...`'
+        - pattern: $TPL
+        - pattern-inside: 'const $SVAR = $SRC.split(/[\\/]/).pop() ?? "...";
+
+            ...
+
+            '
+        - metavariable-regex:
+            metavariable: $SVAR
+            regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+        - metavariable-regex:
+            metavariable: $TPL
+            regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
+        - focus-metavariable: $SVAR
+        exact: true
+      - patterns:
+        - pattern: '`...${$SVAR}...`'
+        - pattern: $TPL
+        - pattern-inside: 'const $SVAR = $SRC.split(/[\\/]/).pop() || "...";
+
+            ...
+
+            '
+        - metavariable-regex:
+            metavariable: $SVAR
+            regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+        - metavariable-regex:
+            metavariable: $TPL
+            regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
+        - focus-metavariable: $SVAR
+        exact: true
