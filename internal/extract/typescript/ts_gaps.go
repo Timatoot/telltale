@@ -11,13 +11,6 @@ import (
 
 const maxToolListDepth = 12
 
-func toolDescDepth(depth int) int {
-	if depth >= maxConstDepth {
-		return 0
-	}
-	return depth
-}
-
 type objectCollectionKind string
 
 const (
@@ -32,6 +25,7 @@ type classValueInfo struct {
 	ctorFieldParams map[string]int
 	ctorFieldExprs  map[string]*sitter.Node
 	ctorAssigned    map[string]int
+	mutatedFields   map[string]bool
 }
 
 func newClassValueInfo() *classValueInfo {
@@ -41,6 +35,7 @@ func newClassValueInfo() *classValueInfo {
 		ctorFieldParams: make(map[string]int),
 		ctorFieldExprs:  make(map[string]*sitter.Node),
 		ctorAssigned:    make(map[string]int),
+		mutatedFields:   make(map[string]bool),
 	}
 }
 
@@ -184,7 +179,11 @@ func (f *sourceFile) expandBoundMethodCalls() {
 				}
 			}
 			names[paramName] = ab
-			env := &scope{parent: nil, names: names}
+			parent := f.fnScopes[target.Id()]
+			if parent == nil {
+				parent = f.rootScope
+			}
+			env := &scope{parent: parent, names: names}
 			var visit func(*sitter.Node, int)
 			visit = func(n *sitter.Node, depth int) {
 				if n == nil || depth > maxDepth || f.remaining < 0 {
@@ -466,9 +465,149 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 	return nil
 }
 
-func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKind objectCollectionKind, _ *sitter.Node, trail constTrail, depth int, forExport bool, loc model.Location) *toolListExpr {
+func (f *sourceFile) callbackParamPatterns(fn *sitter.Node) []*sitter.Node {
+	if fn == nil {
+		return nil
+	}
+	var raw []*sitter.Node
+	if single := fn.ChildByFieldName("parameter"); single != nil {
+		raw = append(raw, single)
+	} else if list := fn.ChildByFieldName("parameters"); list != nil {
+		for p := range children(list) {
+			raw = append(raw, p)
+		}
+	}
+	out := make([]*sitter.Node, len(raw))
+	for i, p := range raw {
+		for depth := 0; depth < 8 && p != nil; depth++ {
+			switch kind(p) {
+			case "required_parameter", "optional_parameter":
+				p = p.ChildByFieldName("pattern")
+			default:
+				out[i] = p
+				p = nil
+			}
+		}
+	}
+	return out
+}
+
+func (f *sourceFile) identifierNamed(n *sitter.Node, name string) bool {
+	n = unwrapExpr(n)
+	return name != "" && (kind(n) == "identifier" || kind(n) == "shorthand_property_identifier") && f.text(n) == name
+}
+
+func (f *sourceFile) memberPropNamed(n *sitter.Node, objectName, propName string) bool {
+	n = unwrapExpr(n)
+	if kind(n) != "member_expression" || objectName == "" {
+		return false
+	}
+	obj := unwrapExpr(n.ChildByFieldName("object"))
+	return kind(obj) == "identifier" && f.text(obj) == objectName &&
+		f.text(n.ChildByFieldName("property")) == propName
+}
+
+// validateRecordMapCallback verifies that the callback only projects known
+// record fields and never synthesizes a transformed tool name. It reports
+// whether the callback projects the record value's own `name` property.
+func (f *sourceFile) validateRecordMapCallback(collKind objectCollectionKind, cb *sitter.Node) (bool, bool) {
+	if cb == nil || !isFunction(cb) {
+		return false, false
+	}
+	params := f.callbackParamPatterns(cb)
+	if len(params) != 1 || params[0] == nil {
+		return false, false
+	}
+	returns, ok := f.functionReturnExprs(cb)
+	if !ok || len(returns) != 1 {
+		return false, false
+	}
+	ret := unwrapExpr(returns[0])
+	switch collKind {
+	case objectCollectionEntries:
+		pat := params[0]
+		if kind(pat) != "array_pattern" {
+			return false, false
+		}
+		var elems []*sitter.Node
+		for el := range children(pat) {
+			elems = append(elems, el)
+		}
+		if len(elems) != 2 || kind(elems[0]) != "identifier" || kind(elems[1]) != "identifier" {
+			return false, false
+		}
+		keyParam, valParam := f.text(elems[0]), f.text(elems[1])
+		if keyParam == "" || valParam == "" {
+			return false, false
+		}
+		if kind(ret) != "object" {
+			return false, false
+		}
+		obj := f.object(ret)
+		nameNode := obj.values["name"]
+		if !obj.complete || nameNode == nil {
+			return false, false
+		}
+		if f.identifierNamed(nameNode, keyParam) {
+			return false, true
+		}
+		if f.memberPropNamed(nameNode, valParam, "name") {
+			return true, true
+		}
+		return false, false
+	case objectCollectionValues:
+		if kind(params[0]) != "identifier" {
+			return false, false
+		}
+		valParam := f.text(params[0])
+		if valParam == "" {
+			return false, false
+		}
+		if f.identifierNamed(ret, valParam) {
+			return false, true
+		}
+		if kind(ret) != "object" {
+			return false, false
+		}
+		obj := f.object(ret)
+		nameNode := obj.values["name"]
+		if !obj.complete || nameNode == nil {
+			return false, false
+		}
+		return true, f.memberPropNamed(nameNode, valParam, "name")
+	case objectCollectionKeys:
+		if kind(params[0]) != "identifier" {
+			return false, false
+		}
+		keyParam := f.text(params[0])
+		if keyParam == "" {
+			return false, false
+		}
+		if kind(ret) != "object" {
+			return false, false
+		}
+		obj := f.object(ret)
+		nameNode := obj.values["name"]
+		if !obj.complete || nameNode == nil {
+			return false, false
+		}
+		return false, f.identifierNamed(nameNode, keyParam)
+	default:
+		return false, false
+	}
+}
+
+func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKind objectCollectionKind, cb *sitter.Node, trail constTrail, depth int, forExport bool, loc model.Location) *toolListExpr {
 	if collCall == nil || depth > maxToolListDepth || f.remaining < 0 {
 		return nil
+	}
+	preserveValueName := false
+	if cb != nil {
+		var ok bool
+		preserveValueName, ok = f.validateRecordMapCallback(collKind, cb)
+		if !ok {
+			return nil
+		}
 	}
 	arg := onlyArgument(collCall.ChildByFieldName("arguments"))
 	if arg == nil {
@@ -495,11 +634,15 @@ func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKi
 		if kind(valResolved) != "object" || f.mutated[valResolved.Id()] {
 			return nil
 		}
-		desc := f.buildToolDesc(valResolved, trail, toolDescDepth(depth+1), false)
+		desc := f.buildToolDesc(valResolved, trail, min(depth+1, maxConstDepth-1), false)
 		if desc == nil {
 			return nil
 		}
-		if collKind != objectCollectionValues || (desc.name == nil && desc.nameExpr == nil) {
+		if preserveValueName {
+			if desc.name == nil && desc.nameExpr == nil {
+				return nil
+			}
+		} else if collKind != objectCollectionValues || (desc.name == nil && desc.nameExpr == nil) {
 			name := key
 			desc.name = &name
 			desc.nameExpr = nil
@@ -532,7 +675,7 @@ func (f *sourceFile) buildClassFieldToolList(member *sitter.Node, trail constTra
 		return nil
 	}
 	cvi := f.classValues[classID]
-	if cvi == nil || cvi.ctorAssigned[field] > 1 {
+	if cvi == nil || cvi.ctorAssigned[field] > 1 || cvi.mutatedFields[field] {
 		return nil
 	}
 	if expr := cvi.ctorFieldExprs[field]; expr != nil {

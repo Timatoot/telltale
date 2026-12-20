@@ -279,6 +279,8 @@ type sourceFile struct {
 	newClassCalls            map[uint64][]*sitter.Node
 	objectCollectionCalls    map[uintptr]objectCollectionKind
 	boundMethodCalls         []boundMethodCall
+	fnScopes                 map[uintptr]*scope
+	rootScope                *scope
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -350,6 +352,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.classValues = make(map[uint64]*classValueInfo)
 	f.newClassCalls = make(map[uint64][]*sitter.Node)
 	f.objectCollectionCalls = make(map[uintptr]objectCollectionKind)
+	f.fnScopes = make(map[uintptr]*scope)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
@@ -664,6 +667,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.bindPattern(env, n.ChildByFieldName("left"), binding{}, 0)
 	case "program", "statement_block":
 		env = &scope{parent: env, names: make(map[string]binding)}
+		if n.Kind() == "program" {
+			f.rootScope = env
+		}
 		// Function declarations are hoisted. Reserve lexical variable names here
 		// too, so a later local declaration shadows an outer SDK binding.
 		for stmt := range children(n) {
@@ -921,6 +927,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.registrationCall(n, env, owner)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
+			if isFunction(n) {
+				f.fnScopes[n.Id()] = env
+			}
 			env = &scope{parent: env, names: make(map[string]binding), function: isFunction(n)}
 			switch n.Kind() {
 			case "function_declaration", "function_expression", "generator_function", "generator_function_declaration":
@@ -1539,6 +1548,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			f.collectMutatedThisFields(stmt, mutatedFields, 0)
 		}
 	}
+	cvi.mutatedFields = maps.Clone(mutatedFields)
 	typedFields := make(map[string]bool)
 	for m := range children(body) {
 		if m.Kind() != "public_field_definition" && m.Kind() != "field_definition" {

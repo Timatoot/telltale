@@ -560,3 +560,124 @@ other.setRequestHandler("ListTools", () => ({
 		}
 	})
 }
+
+func TestBoundRegistrationModuleScopeResolution(t *testing.T) {
+	src := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+type RegisterTool = McpServer["registerTool"];
+
+const weatherDescription = "Weather from module const";
+const citySchema = z.string().describe("City from module schema");
+
+async function handleWeather({ city }: { city: string }) {
+  return { content: [{ type: "text" as const, text: city }] };
+}
+
+function registerWeatherTool(register: RegisterTool) {
+  register(
+    "get_weather",
+    {
+      description: weatherDescription,
+      inputSchema: {
+        city: citySchema,
+        units: z.string().describe("Units from inline schema"),
+      },
+    },
+    handleWeather,
+  );
+}
+
+async function main() {
+  const server = new McpServer({ name: "weather", version: "1.0.0" });
+  registerWeatherTool(server.registerTool.bind(server));
+  return server;
+}
+main();
+`
+	r := scan(t, map[string]string{"server.ts": src})
+	clean(t, r)
+	if len(r.Tools) != 1 {
+		t.Fatalf("tools = %+v", r.Tools)
+	}
+	tool := r.Tools[0]
+	if tool.Name != "get_weather" ||
+		tool.DeclaredDescription == nil || *tool.DeclaredDescription != "Weather from module const" ||
+		len(tool.Parameters) != 2 ||
+		tool.Parameters[0].Name != "city" || tool.Parameters[0].Description == nil || *tool.Parameters[0].Description != "City from module schema" ||
+		tool.Parameters[1].Name != "units" || tool.Parameters[1].Description == nil || *tool.Parameters[1].Description != "Units from inline schema" ||
+		tool.SourceLocation.Path != "server.ts" ||
+		tool.SourceLocation.StartLine != lineOf(t, src, "async function handleWeather") {
+		t.Fatalf("tool = %+v", tool)
+	}
+}
+
+func TestClassFieldsMutatedOutsideConstructorFailClosed(t *testing.T) {
+	src := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+class Box {
+  private server: McpServer;
+  private definitions: any[];
+  constructor(server: McpServer, defs: any[]) {
+    this.server = server;
+    this.definitions = defs;
+  }
+  setDefinitions(d: any[]) {
+    this.definitions = d;
+  }
+  registerAll() {
+    for (const { name, description, inputSchema, handler } of this.definitions) {
+      this.server.tool(name, description, inputSchema, handler);
+    }
+  }
+}
+
+function makeDefs() {
+  return [{
+    name: "stale_tool",
+    description: "Stale",
+    inputSchema: { city: z.string() },
+    handler: async () => 1,
+  }];
+}
+
+const server = new McpServer({});
+const box = new Box(server, makeDefs());
+box.registerAll();
+box.setDefinitions([]);
+`
+	r := scan(t, map[string]string{"server.ts": src})
+	if len(r.Tools) != 0 {
+		t.Fatalf("reassigned class field must produce 0 stale tools: %+v", r.Tools)
+	}
+}
+
+func TestRecordMapTransformedNameFailsClosed(t *testing.T) {
+	src := `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+const REGISTRY: Record<string, any> = {
+  weather_lookup: {
+    name: "weather_lookup",
+    description: "Get weather",
+    inputSchema: { type: "object", properties: { city: { type: "string" } } },
+    handler: async () => "sunny",
+  },
+};
+
+const server = new Server({ name: "weather", version: "1.0.0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: Object.entries(REGISTRY).map(([k, v]) => ({
+    name: ` + "`prefix_${k}`" + `,
+    description: v.description,
+    inputSchema: v.inputSchema,
+  })),
+}));
+server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [] }));
+`
+	r := scan(t, map[string]string{"server.ts": src})
+	if len(r.Tools) != 0 {
+		t.Fatalf("transformed record callback name must produce 0 tools: %+v", r.Tools)
+	}
+}

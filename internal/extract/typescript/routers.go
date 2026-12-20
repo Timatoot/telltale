@@ -374,7 +374,7 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 	default:
 		unwrapped := f.unwrapConstObj(resolved)
 		if kind(unwrapped) == "object" && !f.mutated[unwrapped.Id()] {
-			if desc := f.buildToolDesc(unwrapped, nextTrail, toolDescDepth(depth+1), forExport); desc != nil {
+			if desc := f.buildToolDesc(unwrapped, nextTrail, min(depth+1, maxConstDepth-1), forExport); desc != nil {
 				return &toolListExpr{kind: toolListItem, desc: desc, location: loc}
 			}
 		}
@@ -1132,41 +1132,45 @@ func (f *sourceFile) matchTableLookupNode(n, owner *sitter.Node, env *scope) (*s
 	if u == nil {
 		return nil, dispatchArgNone, 0
 	}
-	switch u.Kind() {
-	case "member_expression":
-		prop := f.text(u.ChildByFieldName("property"))
-		switch prop {
-		case "handler", "execute", "callback", "fn":
-			obj := unwrapExpr(u.ChildByFieldName("object"))
-			if kind(obj) == "identifier" {
-				if b, ok := env.lookup(f.text(obj)); ok && b.dispatchLookup != nil && b.dispatchLookup.owner == owner.Id() {
-					return b.dispatchLookup.tableNode, b.dispatchLookup.keyKind, b.dispatchLookup.keyPos
+	for depth := 0; depth < maxDepth; depth++ {
+		switch u.Kind() {
+		case "member_expression":
+			prop := f.text(u.ChildByFieldName("property"))
+			switch prop {
+			case "handler", "execute", "callback", "fn":
+				obj := unwrapExpr(u.ChildByFieldName("object"))
+				if kind(obj) == "identifier" {
+					if b, ok := env.lookup(f.text(obj)); ok && b.dispatchLookup != nil && b.dispatchLookup.owner == owner.Id() {
+						return b.dispatchLookup.tableNode, b.dispatchLookup.keyKind, b.dispatchLookup.keyPos
+					}
 				}
-			}
-			if obj != nil {
-				if tbl, kk, kp := f.matchTableLookupNode(obj, owner, env); tbl != nil {
-					return tbl, kk, kp
+				if obj == nil {
+					return nil, dispatchArgNone, 0
 				}
+				u = obj
+				continue
 			}
-		}
-		return nil, dispatchArgNone, 0
-	case "subscript_expression":
-		kKind, kPos := f.dispatchSelector(u.ChildByFieldName("index"), owner, env)
-		if kKind == dispatchArgNone {
+			return nil, dispatchArgNone, 0
+		case "subscript_expression":
+			kKind, kPos := f.dispatchSelector(u.ChildByFieldName("index"), owner, env)
+			if kKind == dispatchArgNone {
+				return nil, dispatchArgNone, 0
+			}
+			return u.ChildByFieldName("object"), kKind, kPos
+		case "call_expression":
+			fn := unwrapExpr(u.ChildByFieldName("function"))
+			if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "get" {
+				return nil, dispatchArgNone, 0
+			}
+			arg := onlyArgument(u.ChildByFieldName("arguments"))
+			kKind, kPos := f.dispatchSelector(arg, owner, env)
+			if kKind == dispatchArgNone {
+				return nil, dispatchArgNone, 0
+			}
+			return fn.ChildByFieldName("object"), kKind, kPos
+		default:
 			return nil, dispatchArgNone, 0
 		}
-		return u.ChildByFieldName("object"), kKind, kPos
-	case "call_expression":
-		fn := unwrapExpr(u.ChildByFieldName("function"))
-		if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "get" {
-			return nil, dispatchArgNone, 0
-		}
-		arg := onlyArgument(u.ChildByFieldName("arguments"))
-		kKind, kPos := f.dispatchSelector(arg, owner, env)
-		if kKind == dispatchArgNone {
-			return nil, dispatchArgNone, 0
-		}
-		return fn.ChildByFieldName("object"), kKind, kPos
 	}
 	return nil, dispatchArgNone, 0
 }
