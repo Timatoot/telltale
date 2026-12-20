@@ -85,6 +85,22 @@ rules:
           - pattern: $REPO.git.$METHOD(..., "--", ..., $INPUT, ...)
           - focus-metavariable: $INPUT
         exact: true
+      # Required-value git options consume the immediately following argv element.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL([$BIN, ..., $FLAG, $INPUT, ...], ...)
+              - pattern: $CALL(..., args=[$BIN, ..., $FLAG, $INPUT, ...], ...)
+              - pattern: $CALL(($BIN, ..., $FLAG, $INPUT, ...), ...)
+              - pattern: $CALL(..., args=($BIN, ..., $FLAG, $INPUT, ...), ...)
+              - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?git["']$
+          - metavariable-regex:
+              metavariable: $FLAG
+              regex: ^["'](?:-C|-m|--message)["']$
+          - focus-metavariable: $INPUT
+        exact: true
       # A bound lookup key does not taint the returned DB row.
       - patterns:
           - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
@@ -102,7 +118,17 @@ rules:
         exact: true
       - pattern: int(...)
         exact: true
+      - pattern: float(...)
+        exact: true
       - pattern: uuid.UUID(...)
+        exact: true
+      # A fixed or tempfile-rooted path cannot start with '-'.
+      - patterns:
+          - pattern: os.path.join($PREFIX, ...)
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^(?:["']/[^"']*["']|["'][A-Za-z0-9_][^"']*["']|tempfile\.mkdtemp\((?!.*\bdir\s*=)[^)]*\)|tempfile\.gettempdir\(\))$
         exact: true
       - patterns:
           - patterns:
@@ -123,7 +149,8 @@ rules:
                               $USE
                       - metavariable-regex:
                           metavariable: $ALLOWED
-                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
+                          regex: >-
+                            ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*[)\]}]$
                   - patterns:
                       - pattern-either:
                           - pattern: |
@@ -143,7 +170,8 @@ rules:
                           ...
                       - metavariable-regex:
                           metavariable: $LITERALS
-                          regex: ^(?:\(\s*|\{\s*|\[\s*)(?:["'][\w.:/+@~-]+["']\s*,\s*)*["'][\w.:/+@~-]+["']\s*,?\s*[)\]}]$
+                          regex: >-
+                            ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*[)\]}]$
                       - pattern-not-inside: |
                           $ALLOWED.$MUTATOR(...)
                           ...
@@ -155,6 +183,9 @@ rules:
                           ...
                       - pattern-not-inside: |
                           $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
                           ...
                       - pattern-not-inside: |
                           def $F(..., $ALLOWED, ...):
@@ -182,13 +213,13 @@ rules:
               - focus-metavariable: $USE
           - pattern: $CHECKED
         exact: true
-      # Fixed prefixes are inert unless the flag itself accepts a sensitive value.
+      # Non-dash literal prefixes and fixed harmless git flags cannot inject options.
       - patterns:
           - pattern: $FIXED
           - metavariable-regex:
               metavariable: $FIXED
               regex: >-
-                ^(?:[fF]["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))[=\s{])[^{"']|["'](?!(?:(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir))(?:[=\s]|["']))[^"']+["']\s*\+)
+                ^(?:[fF]?["'](?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./]))
         exact: true
       - patterns:
           - patterns:

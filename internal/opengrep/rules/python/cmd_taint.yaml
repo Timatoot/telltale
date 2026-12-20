@@ -208,8 +208,6 @@ rules:
           - pattern-either:
               - pattern: eval($INPUT, ...)
               - pattern: exec($INPUT, ...)
-              - pattern: compile($INPUT, ...)
-              - pattern: compile(..., source=$INPUT, ...)
           - focus-metavariable: $INPUT
     pattern-sanitizers:
       # A bound lookup key does not taint the returned DB row.

@@ -273,22 +273,39 @@ rules:
           - focus-metavariable: $INPUT
     pattern-sanitizers:
       - pattern: Number(...)
+        exact: true
       - pattern: parseInt(...)
+        exact: true
       - pattern: parseFloat(...)
+        exact: true
       - pattern: BigInt(...)
+        exact: true
       - patterns:
-          - pattern: $FUNC(...)
-          - metavariable-regex:
-              metavariable: $FUNC
-              regex: ^(?:_)?(?:assert|validate|sanitize|safe|allowlist|allowlisted|shellEscape|escape)[A-Za-z0-9_]*$
-      - patterns:
-          - pattern-either:
-              - pattern: $MAP[$KEY]
-              - pattern: $MAP.get($KEY, ...)
-              - pattern: $MAP.has($KEY)
-          - metavariable-regex:
-              metavariable: $MAP
-              regex: (?i).*(?:ALLOWED|ALLOWLIST|COMMANDS|COMMAND_MAP|SAFE).*
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($CHECKED === "$LITERAL") {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if ($CHECKED !== "$LITERAL") { return ...; }
+                      $USE
+                  - pattern: |
+                      if ($CHECKED !== "$LITERAL") { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if ($CHECKED !== "$LITERAL") return ...;
+                      $USE
+                  - pattern: |
+                      if ($CHECKED !== "$LITERAL") throw $ERR;
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
   - id: cmd-arg-sinks-extra
     languages: [typescript, javascript]
     severity: INFO
@@ -413,9 +430,13 @@ rules:
           - focus-metavariable: $INPUT
     pattern-sanitizers:
       - pattern: Number(...)
+        exact: true
       - pattern: parseInt(...)
+        exact: true
       - pattern: parseFloat(...)
+        exact: true
       - pattern: BigInt(...)
+        exact: true
       - patterns:
           - pattern-either:
               - pattern: $CALL($BIN, [..., "--", ..., $INPUT, ...], ...)
@@ -423,16 +444,4 @@ rules:
               metavariable: $BIN
               regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
           - focus-metavariable: $INPUT
-      - patterns:
-          - pattern: $FUNC(...)
-          - metavariable-regex:
-              metavariable: $FUNC
-              regex: ^(?:_)?(?:assert|validate|sanitize|safe|allowlist|allowlisted|shellEscape|escape)[A-Za-z0-9_]*$
-      - patterns:
-          - pattern-either:
-              - pattern: $MAP[$KEY]
-              - pattern: $MAP.get($KEY, ...)
-              - pattern: $MAP.has($KEY)
-          - metavariable-regex:
-              metavariable: $MAP
-              regex: (?i).*(?:ALLOWED|ALLOWLIST|COMMANDS|COMMAND_MAP|SAFE).*
+        exact: true

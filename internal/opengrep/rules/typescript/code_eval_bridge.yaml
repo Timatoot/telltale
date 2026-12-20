@@ -29,20 +29,11 @@ rules:
         by-side-effect: true
         from: $DATA
         to: $PATH
+      # Map.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
     pattern-sanitizers:
-      - patterns:
-          - pattern-either:
-              - pattern: $ALLOWLIST[$KEY]
-              - pattern: $ALLOWLIST.get($KEY, ...)
-          - focus-metavariable: $KEY
-      - patterns:
-          - pattern-either:
-              - pattern: $OBJ.$METHOD($X, ...)
-              - pattern: $METHOD($X, ...)
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: (?i)^(validate|sanitize|verify|check|resolve|lookup|get_allowed|allowed).*(script|js|url|code|input|command|source|path)?$
-          - focus-metavariable: $X
       - pattern: Number(...)
         exact: true
       - pattern: parseInt(..., 10)
@@ -50,6 +41,37 @@ rules:
       - pattern: parseFloat(...)
         exact: true
       - pattern: BigInt(...)
+        exact: true
+      # Allowlist guards prove the value is one of a fixed literal collection before use.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.includes($CHECKED)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+                      $USE
+              - metavariable-regex:
+                  metavariable: $ALLOWED
+                  regex: >-
+                    ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
         exact: true
       - patterns:
           - patterns:
@@ -66,6 +88,46 @@ rules:
                       if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
                       $USE
                   - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+                      $USE
+              - pattern-inside: |
+                  const $ALLOWED = $LITERALS;
+                  ...
+              - metavariable-regex:
+                  metavariable: $LITERALS
+                  regex: >-
+                    ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+              - pattern-not-inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+              - pattern-not-inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+              - pattern-not-inside: |
+                  delete $ALLOWED[$I];
+                  ...
+              - pattern-not-inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+              - pattern-not-inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+              - pattern-not-inside: |
+                  (..., $ALLOWED, ...) => ...
+              - pattern-not-inside: |
+                  class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
                       if ($ALLOWED.has($CHECKED)) {
                           $USE
                           ...
@@ -76,11 +138,140 @@ rules:
                   - pattern: |
                       if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
                       $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) throw $ERR;
+                      $USE
+              - metavariable-regex:
+                  metavariable: $ALLOWED
+                  regex: >-
+                    ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
               - metavariable-regex:
                   metavariable: $USE
                   regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
               - focus-metavariable: $USE
           - pattern: $CHECKED
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if ($ALLOWED.has($CHECKED)) {
+                          $USE
+                          ...
+                      }
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) { return ...; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) return ...;
+                      $USE
+                  - pattern: |
+                      if (!$ALLOWED.has($CHECKED)) throw $ERR;
+                      $USE
+              - pattern-inside: |
+                  const $ALLOWED = $LITERALS;
+                  ...
+              - metavariable-regex:
+                  metavariable: $LITERALS
+                  regex: >-
+                    ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+              - pattern-not-inside: |
+                  $ALLOWED.$CHANGE(...);
+                  ...
+              - pattern-not-inside: |
+                  $ALLOWED[$I] = ...;
+                  ...
+              - pattern-not-inside: |
+                  delete $ALLOWED[$I];
+                  ...
+              - pattern-not-inside: |
+                  Object.assign($ALLOWED, ...);
+                  ...
+              - pattern-not-inside: |
+                  function $F(..., $ALLOWED, ...) { ... }
+              - pattern-not-inside: |
+                  (..., $ALLOWED, ...) => ...
+              - pattern-not-inside: |
+                  class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      # Literal static-string mappings return only fixed values for arbitrary input keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+              - pattern: $LITERALS.get($ID, undefined)
+              - pattern: $LITERALS.get($ID, null)
+              - patterns:
+                  - pattern: $LITERALS.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: >-
+                        ^(?:["'][^"'\r\n]*["']|-?\d+(?:\.\d+)?|true|false)$
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: >-
+                ^(?:\{\s*(?:(?:(?:["'][^"'\r\n]*["']|[A-Za-z_$][\w$]*)\s*:\s*["'][^"'\r\n]*["']\s*,\s*)*(?:["'][^"'\r\n]*["']|[A-Za-z_$][\w$]*)\s*:\s*["'][^"'\r\n]*["']\s*,?\s*)?\}|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+              - pattern: $MAP.get($ID, undefined)
+              - pattern: $MAP.get($ID, null)
+              - patterns:
+                  - pattern: $MAP.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: >-
+                        ^(?:["'][^"'\r\n]*["']|-?\d+(?:\.\d+)?|true|false)$
+          - pattern-inside: |
+              const $MAP = $LITERALS;
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: >-
+                ^(?:\{\s*(?:(?:(?:["'][^"'\r\n]*["']|[A-Za-z_$][\w$]*)\s*:\s*["'][^"'\r\n]*["']\s*,\s*)*(?:["'][^"'\r\n]*["']|[A-Za-z_$][\w$]*)\s*:\s*["'][^"'\r\n]*["']\s*,?\s*)?\}|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+          - pattern-not-inside: |
+              $MAP.set(...);
+              ...
+          - pattern-not-inside: |
+              $MAP.delete(...);
+              ...
+          - pattern-not-inside: |
+              $MAP.clear(...);
+              ...
+          - pattern-not-inside: |
+              $MAP.add(...);
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...;
+              ...
+          - pattern-not-inside: |
+              $MAP.$PROP = ...;
+              ...
+          - pattern-not-inside: |
+              delete $MAP[$KEY];
+              ...
+          - pattern-not-inside: |
+              Object.assign($MAP, ...);
+              ...
+          - pattern-not-inside: |
+              function $F(..., $MAP, ...) { ... }
+          - pattern-not-inside: |
+              (..., $MAP, ...) => ...
+          - pattern-not-inside: |
+              class $C { ... $F(..., $MAP, ...) { ... } ... }
         exact: true
       - patterns:
           - patterns:
@@ -103,6 +294,9 @@ rules:
           - pattern: $CHECKED
         exact: true
     pattern-sinks:
+      - patterns:
+          - pattern: $OBJ.evaluate($INPUT, ...)
+          - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:
               - pattern: $OBJ.$METHOD($INPUT, ...)
