@@ -746,9 +746,9 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 			f.transports.Inherit(dest, f.transportMiddleware[key])
 		}
 	}
-	if key.path != "" && !guarded {
+	if !guarded {
 		for _, gm := range f.transportGuarded[app] {
-			if tsGuardPathCovers(gm.prefix, key.path) {
+			if key.path == "" || tsGuardPathCovers(gm.prefix, key.path) {
 				f.transports.Inherit(dest, gm.scope)
 			}
 		}

@@ -449,6 +449,29 @@ healthRouter.get("/", (req, res) => { res.json({ ok: true }); });`,
 			route:    "/mcp",
 			expected: false,
 		},
+		{
+			name: "literal_receiver_startswith_is_not_a_request_guard",
+			decls: `function literalCors(req, res, next) {
+  if (!"/health".startsWith("/health")) return next();
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  next();
+}`,
+			mount:    `app.use(literalCors);`,
+			route:    "/mcp",
+			expected: true,
+		},
+		{
+			name: "guarded_health_prefix_covers_health_mcp_route",
+			decls: `function healthCors(req, res, next) {
+  const url = req.originalUrl || req.url || "";
+  if (!url.startsWith("/health")) return next();
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  next();
+}`,
+			mount:    `app.use(healthCors);`,
+			route:    "/health-mcp",
+			expected: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := prelude + tc.decls + "\n" + tc.mount + "\n" + makeRoute(tc.route)
@@ -473,4 +496,117 @@ app.use(healthReflectCors);
 			t.Fatalf("reflected=%+v parseErrors=%+v", r.Transports, r.ParseErrors)
 		}
 	})
+
+	t.Run("guarded health prefix inherited by wildcard all route", func(t *testing.T) {
+		src := prelude + `function healthCors(req, res, next) {
+  const url = req.originalUrl || req.url || "";
+  if (!url.startsWith("/health")) return next();
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  next();
+}
+app.use(healthCors);
+app.all("*", async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await transport.handleRequest(req, res, req.body);
+});
+app.listen(3000, "127.0.0.1");
+`
+		r := scan(t, map[string]string{"server.ts": src})
+		if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || !r.Transports[0].WildcardCORS {
+			t.Fatalf("cors=%+v parseErrors=%+v", r.Transports, r.ParseErrors)
+		}
+	})
+}
+
+func TestTSInlineMiddlewareOuterSecretsRequireEmptyCheck(t *testing.T) {
+	const prelude = `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+`
+	const route = `
+app.post("/mcp", async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await transport.handleRequest(req, res, req.body);
+});
+app.listen(3000, "127.0.0.1");
+`
+	t.Run("missing empty token check", func(t *testing.T) {
+		src := prelude + `
+function setup(app, maybeToken) {
+  app.use((req, res, next) => {
+    if (req.headers.authorization !== maybeToken) return res.status(401).end();
+    next();
+  });
+}
+setup(app, process.env.DEMO_TOKEN ?? "");
+` + route
+		r := scan(t, map[string]string{"server.ts": src})
+		if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || r.Transports[0].AuthDetected {
+			t.Fatalf("auth=%+v parseErrors=%+v", r.Transports, r.ParseErrors)
+		}
+	})
+
+	t.Run("explicit empty token check", func(t *testing.T) {
+		src := prelude + `
+function setup(maybeToken) {
+  app.use((req, res, next) => {
+    if (!maybeToken || req.headers.authorization !== maybeToken) return res.status(401).end();
+    next();
+  });
+}
+setup(process.env.DEMO_TOKEN ?? "");
+` + route
+		r := scan(t, map[string]string{"server.ts": src})
+		if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || !r.Transports[0].AuthDetected {
+			t.Fatalf("auth=%+v parseErrors=%+v", r.Transports, r.ParseErrors)
+		}
+	})
+}
+
+func TestTSNumericZeroEmptyCheckRequiresSecretLength(t *testing.T) {
+	src := `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use("/mcp", (req, res, next) => {
+  const expected = process.env.DEMO_TOKEN ?? "";
+  if (expected === 0 || req.headers.authorization !== expected) {
+    res.status(401).end();
+    return;
+  }
+  next();
+});
+app.post("/mcp", async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await transport.handleRequest(req, res, req.body);
+});
+app.listen(3000, "127.0.0.1");
+`
+	r := scan(t, map[string]string{"server.ts": src})
+	if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || r.Transports[0].AuthDetected {
+		t.Fatalf("auth=%+v parseErrors=%+v", r.Transports, r.ParseErrors)
+	}
+}
+
+func TestTSInlineRouteGuardRequiresRequestParameter(t *testing.T) {
+	src := `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+function hasToken(req: any): boolean {
+  const expected = process.env.DEMO_TOKEN;
+  return Boolean(expected && req.get("authorization") === ` + "`Bearer ${expected}`" + `);
+}
+app.post("/mcp", async (req, res) => {
+  if (!hasToken(res)) {
+    res.status(401).json({ error: "unauthorized" });
+    return;
+  }
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await transport.handleRequest(req, res, req.body);
+});
+app.listen(3000, "127.0.0.1");
+`
+	r := scan(t, map[string]string{"server.ts": src})
+	if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || r.Transports[0].AuthDetected {
+		t.Fatalf("auth=%+v parseErrors=%+v", r.Transports, r.ParseErrors)
+	}
 }

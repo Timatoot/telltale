@@ -17,19 +17,21 @@ const MaxTransportCrossFileDepth = 4
 
 // TransportOptions describes literal settings on one declaration, app, or callback.
 type TransportOptions struct {
-	FrameworkDefaultDNS bool
-	DNSDisabled         bool
-	Host                *string
-	HostSource          string
-	UnknownHost         bool
-	ImplicitNodeHost    bool
-	DefaultLoopback     bool
-	Auth                bool
-	DNS                 bool
-	ExplicitHostOrigin  bool
-	CORS                bool
-	ReflectedCORS       bool
-	CredentialsCORS     bool
+	FrameworkDefaultDNS      bool
+	DNSDisabled              bool
+	Host                     *string
+	HostSource               string
+	UnknownHost              bool
+	ImplicitNodeHost         bool
+	DefaultLoopback          bool
+	Auth                     bool
+	AuthStreamableHTTPOnly   bool
+	CustomStreamableHTTPPath bool
+	DNS                      bool
+	ExplicitHostOrigin       bool
+	CORS                     bool
+	ReflectedCORS            bool
+	CredentialsCORS          bool
 }
 
 // Bind records explicit listener addresses. Multiple incompatible listeners
@@ -57,6 +59,8 @@ func (o *TransportOptions) BindWithSource(host *string, source string) {
 
 func (o *TransportOptions) guards(other TransportOptions) {
 	o.Auth = o.Auth || other.Auth
+	o.AuthStreamableHTTPOnly = o.AuthStreamableHTTPOnly || other.AuthStreamableHTTPOnly
+	o.CustomStreamableHTTPPath = o.CustomStreamableHTTPPath || other.CustomStreamableHTTPPath
 	o.DNS = o.DNS || other.DNS
 	o.CORS = o.CORS || other.CORS
 	o.ReflectedCORS = o.ReflectedCORS || other.ReflectedCORS
@@ -724,7 +728,7 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 						fact.BindHost = options.Host
 						fact.BindHostSource = options.HostSource
 					}
-					fact.AuthDetected = options.Auth
+					fact.AuthDetected = options.Auth || (options.AuthStreamableHTTPOnly && kind == "streamable_http" && !options.CustomStreamableHTTPPath)
 					fact.DNSRebindingProtected = options.DNS || (options.FrameworkDefaultDNS && !options.DNSDisabled && !options.UnknownHost && options.HostSource == "" && kind == "streamable_http" && isLoopbackEffectiveHost(options.Host, defaultLoopbackSeen))
 					fact.ExplicitHostOrigin = options.ExplicitHostOrigin
 					fact.WildcardCORS = options.CORS

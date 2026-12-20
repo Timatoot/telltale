@@ -574,20 +574,10 @@ func (f *sourceFile) authRejectConditionProof(n *sitter.Node, locals map[string]
 				lv := f.classifyAuthValue(leftExpr, locals, reqParam, env, 0, nil)
 				rv := f.classifyAuthValue(rightExpr, locals, reqParam, env, 0, nil)
 				checkEmpty := func(secret authVal, lit *sitter.Node) bool {
-					if !secret.isSecretLen() && secret.kind != authValSecret {
-						return false
+					if secret.isSecretLen() {
+						return f.tsIsNumericZero(lit)
 					}
-					if f.tsIsNumericZero(lit) {
-						proof := authRejectProof{emptySecret: true}
-						proof.addCovered(secret)
-						return true
-					}
-					if f.tsIsAbsentValue(lit) && secret.kind == authValSecret {
-						proof := authRejectProof{emptySecret: true}
-						proof.addCovered(secret)
-						return true
-					}
-					return false
+					return secret.kind == authValSecret && f.tsIsAbsentValue(lit)
 				}
 				if checkEmpty(lv, rightExpr) || checkEmpty(rv, leftExpr) {
 					proof := authRejectProof{emptySecret: true}
@@ -699,11 +689,11 @@ func (f *sourceFile) containsContinuationCall(n, owner *sitter.Node, nextParam s
 	return false
 }
 
-func (f *sourceFile) seedOuterMiddlewareSecrets(locals map[string]authVal, fn *sitter.Node, env *scope) {
+func (f *sourceFile) seedOuterMiddlewareSecrets(locals map[string]authVal, fn *sitter.Node, env *scope, factoryNonEmptyID uintptr) {
 	if env == nil {
 		return
 	}
-	for s := env.parent; s != nil; s = s.parent {
+	for s := env; s != nil; s = s.parent {
 		for name, b := range s.names {
 			if name == "" || b.graphOwner == 0 || b.graphOwner == fn.Id() || b.graphSlot.Position <= 0 {
 				continue
@@ -714,13 +704,13 @@ func (f *sourceFile) seedOuterMiddlewareSecrets(locals map[string]authVal, fn *s
 			locals[name] = authVal{
 				kind:       authValSecret,
 				secretKeys: map[string]bool{name: true},
-				nonEmpty:   true,
+				nonEmpty:   factoryNonEmptyID != 0 && b.graphOwner == factoryNonEmptyID,
 			}
 		}
 	}
 }
 
-func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope) bool {
+func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope, factoryNonEmptyID uintptr) bool {
 	if fn == nil {
 		return false
 	}
@@ -733,7 +723,7 @@ func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope) b
 		return false
 	}
 	locals := make(map[string]authVal)
-	f.seedOuterMiddlewareSecrets(locals, fn, env)
+	f.seedOuterMiddlewareSecrets(locals, fn, env, factoryNonEmptyID)
 	var guard *sitter.Node
 	for stmt := range children(body) {
 		if kind(stmt) == "comment" {
@@ -790,7 +780,7 @@ func (f *sourceFile) provenAuthFactoryFunction(fn *sitter.Node, env *scope) bool
 		if f.authMiddlewareFns[inner.Id()] {
 			return true
 		}
-		return f.provenMiddlewareAuthFunction(inner, env)
+		return f.provenMiddlewareAuthFunction(inner, env, fn.Id())
 	}
 	locals := make(map[string]funcNodeBinding)
 	var returned *sitter.Node
@@ -844,7 +834,7 @@ func (f *sourceFile) provenAuthFactoryFunction(fn *sitter.Node, env *scope) bool
 	if f.authMiddlewareFns[returned.Id()] {
 		return true
 	}
-	return f.provenMiddlewareAuthFunction(returned, env)
+	return f.provenMiddlewareAuthFunction(returned, env, fn.Id())
 }
 
 type funcNodeBinding struct {
@@ -1292,7 +1282,7 @@ func (f *sourceFile) provenInlineRouteAuthGuard(fn *sitter.Node, env *scope) boo
 		return false
 	}
 	argBinding := f.reference(firstArg, env)
-	if argBinding.paramOwner != fn.Id() || argBinding.public != "" {
+	if argBinding.paramOwner != fn.Id() || argBinding.public != "" || f.text(firstArg) != params[0] {
 		return false
 	}
 	helperParams := f.authParamNames(helper)
@@ -1323,7 +1313,7 @@ func (f *sourceFile) analyzeTransportAuthFunction(fn *sitter.Node, env *scope) {
 	if f.authMiddlewareFns[fn.Id()] || f.authFactoryFns[fn.Id()] || f.knownAuthFns[fn.Id()] {
 		return
 	}
-	if f.provenMiddlewareAuthFunction(fn, env) {
+	if f.provenMiddlewareAuthFunction(fn, env, 0) {
 		f.authMiddlewareFns[fn.Id()] = true
 		f.knownAuthFns[fn.Id()] = true
 		f.transports.Options(fn.Id()).Auth = true
@@ -1368,17 +1358,18 @@ func (f *sourceFile) tsIsRequestURLExpr(n *sitter.Node, reqParam string, urlVars
 			return false
 		}
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
-		isString := func(e *sitter.Node) bool {
-			u := unwrapExpr(e)
-			if kind(u) != "string" && kind(u) != "template_string" {
-				return false
-			}
-			return f.literal(u) != nil
+		if !f.tsIsRequestURLExpr(left, reqParam, urlVars) {
+			return false
 		}
-		return (f.tsIsRequestURLExpr(left, reqParam, urlVars) && (f.tsIsRequestURLExpr(right, reqParam, urlVars) || isString(right))) ||
-			(isString(left) && f.tsIsRequestURLExpr(right, reqParam, urlVars))
-	case "string", "template_string":
-		return f.literal(n) != nil
+		if f.tsIsRequestURLExpr(right, reqParam, urlVars) {
+			return true
+		}
+		u := unwrapExpr(right)
+		if kind(u) != "string" && kind(u) != "template_string" {
+			return false
+		}
+		lit := f.literal(u)
+		return lit != nil && *lit == ""
 	}
 	return false
 }
@@ -1387,13 +1378,8 @@ func tsGuardPathCovers(prefix, target string) bool {
 	if !strings.HasPrefix(prefix, "/") || !strings.HasPrefix(target, "/") {
 		return false
 	}
-	if prefix == "/" {
-		return true
-	}
-	if strings.HasSuffix(prefix, "/") {
-		return strings.HasPrefix(target, prefix)
-	}
-	return target == prefix || strings.HasPrefix(target, prefix+"/")
+	// JS startsWith matches raw string prefixes, not path segments.
+	return strings.HasPrefix(target, prefix)
 }
 
 func (f *sourceFile) tsReturnsContinuation(stmt *sitter.Node, nextParam string) bool {
