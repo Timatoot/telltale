@@ -104,6 +104,7 @@ type serverCallEdge struct {
 	localClsID uint64
 	imported   importRef
 	isNew      bool
+	resultCall bool
 	args       []callArgOrigin
 }
 
@@ -553,18 +554,27 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, owner *sit
 	target := f.reference(callee, env)
 	var edge serverCallEdge
 	edge.isNew = isNew
-	switch {
-	case isNew && target.classID != 0:
-		edge.localClsID = target.classID
-		edge.localFnID = f.classCtors[target.classID]
-	case !isNew && target.handler != nil:
-		edge.localFnID = f.fnID(target.handler)
-	case !isNew && isFunction(target.constant) && owner != nil && owner.EndByte() <= target.constant.StartByte():
-		edge.localFnID = f.fnID(target.constant)
-	case target.ref.file != "":
-		edge.imported = target.ref
-	default:
-		return
+	if !isNew && target.origin.kind == originFactoryCall {
+		edge.resultCall = true
+		edge.localFnID = target.origin.localFnID
+		edge.imported = target.origin.ref
+		if edge.localFnID == 0 && edge.imported.file == "" {
+			return
+		}
+	} else {
+		switch {
+		case isNew && target.classID != 0:
+			edge.localClsID = target.classID
+			edge.localFnID = f.classCtors[target.classID]
+		case !isNew && target.handler != nil:
+			edge.localFnID = f.fnID(target.handler)
+		case !isNew && isFunction(target.constant) && owner != nil && owner.EndByte() <= target.constant.StartByte():
+			edge.localFnID = f.fnID(target.constant)
+		case target.ref.file != "":
+			edge.imported = target.ref
+		default:
+			return
+		}
 	}
 	args := call.ChildByFieldName("arguments")
 	if kind(args) != "arguments" {
@@ -925,6 +935,20 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 			} else {
 				targetFnID = exp.fnID
 			}
+		}
+		if edge.resultCall {
+			if targetFnID == 0 {
+				return "", 0
+			}
+			targetMod := index[targetFile]
+			if targetMod == nil {
+				return "", 0
+			}
+			closureID := targetMod.fnReturnedClosures[targetFnID]
+			if closureID == 0 || targetMod.fnClosureConflict[targetFnID] {
+				return "", 0
+			}
+			return targetFile, closureID
 		}
 		return targetFile, targetFnID
 	}

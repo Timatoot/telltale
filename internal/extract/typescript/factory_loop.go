@@ -398,11 +398,12 @@ func (f *sourceFile) ftTryToolElement(elem *sitter.Node, localFns map[string]*si
 	case "call_expression":
 		callee := unwrapExpr(u.ChildByFieldName("function"))
 		calleeName := ""
-		if kind(callee) == "identifier" {
+		switch kind(callee) {
+		case "identifier":
 			calleeName = f.text(callee)
-		} else if kind(callee) == "member_expression" {
+		case "member_expression":
 			calleeName = f.text(callee.ChildByFieldName("property"))
-		} else {
+		default:
 			return
 		}
 		fnNode, ok := localFns[calleeName]
@@ -450,14 +451,12 @@ func (f *sourceFile) ftTryDefineToolElement(elem *sitter.Node, localFns map[stri
 	if !f.ftSubtreeHasRegistrationCall(retObj) {
 		return
 	}
-	hasRegister := false
-	if f.object(retObj).values["register"] != nil {
-		hasRegister = true
-	}
+	hasRegister := f.object(retObj).values["register"] != nil
 	if !hasRegister {
 		for c := range children(retObj) {
 			if kind(c) == "method_definition" && f.text(c.ChildByFieldName("name")) == "register" {
 				hasRegister = true
+				break
 			}
 		}
 	}
@@ -534,7 +533,7 @@ func (f *sourceFile) ftProcessForLoop(n *sitter.Node, localFns map[string]*sitte
 			}
 		case prop == "addTool" && len(args) >= 1 && kind(unwrapExpr(args[0])) == "identifier" && f.text(unwrapExpr(args[0])) == loopVar:
 			reg := f.ftRegistrationForCall(call)
-			if reg == nil {
+			if reg == nil || reg.deferred || reg.gap != "" {
 				continue
 			}
 			line := int(call.StartPosition().Row) + 1
@@ -546,7 +545,7 @@ func (f *sourceFile) ftProcessForLoop(n *sitter.Node, localFns map[string]*sitte
 			}
 		case (prop == "registerTool" || prop == "tool") && len(args) >= 1 && f.ftIsLoopVarField(args[0], loopVar):
 			reg := f.ftRegistrationForCall(call)
-			if reg == nil {
+			if reg == nil || reg.deferred || reg.gap != "" {
 				continue
 			}
 			line := int(call.StartPosition().Row) + 1

@@ -42,6 +42,8 @@ const (
 	toolListImport
 	toolListArray
 	toolListConcat
+	toolListCall
+	toolListListingCall
 )
 
 type toolListElement struct {
@@ -307,8 +309,15 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 }
 
 func (f *sourceFile) buildToolListExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) *toolListExpr {
-	if depth > maxConstDepth || f.remaining < 0 || n == nil {
+	return f.buildToolListExprInClass(n, trail, depth, forExport, 0)
+}
+
+func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, depth int, forExport bool, classID uint64) *toolListExpr {
+	if depth > maxToolListDepth || f.remaining < 0 || n == nil {
 		return nil
+	}
+	if classID == 0 {
+		classID = f.enclosingClassID(n)
 	}
 	loc := *f.location(n)
 	resolved, ref, nextTrail := f.resolveConstOrImport(n, trail)
@@ -324,6 +333,9 @@ func (f *sourceFile) buildToolListExpr(n *sitter.Node, trail constTrail, depth i
 	}
 	switch kind(resolved) {
 	case "member_expression":
+		if fieldExpr := f.buildClassFieldToolList(resolved, nextTrail, depth, forExport, classID); fieldExpr != nil {
+			return fieldExpr
+		}
 		if iref := f.importRefs[resolved.Id()]; iref.file != "" && !f.isMutatedImport(iref) {
 			f.remaining -= 32 + len(iref.name)
 			return &toolListExpr{kind: toolListImport, ref: iref, location: loc}
@@ -340,7 +352,7 @@ func (f *sourceFile) buildToolListExpr(n *sitter.Node, trail constTrail, depth i
 				return &toolListExpr{kind: toolListArray, opaque: true, location: loc}
 			}
 			if child.Kind() == "spread_element" {
-				sub := f.buildToolListExpr(first(child), nextTrail, depth+1, false)
+				sub := f.buildToolListExprInClass(first(child), nextTrail, depth+1, false, classID)
 				if sub == nil {
 					elements = append(elements, toolListElement{spread: true, opaque: true, location: elemLoc})
 				} else {
@@ -348,7 +360,7 @@ func (f *sourceFile) buildToolListExpr(n *sitter.Node, trail constTrail, depth i
 				}
 				continue
 			}
-			sub := f.buildToolListExpr(child, nextTrail, depth+1, false)
+			sub := f.buildToolListExprInClass(child, nextTrail, depth+1, false, classID)
 			if sub == nil {
 				elements = append(elements, toolListElement{opaque: true, location: elemLoc})
 			} else {
@@ -358,34 +370,11 @@ func (f *sourceFile) buildToolListExpr(n *sitter.Node, trail constTrail, depth i
 		f.remaining -= 32 + len(elements)*16
 		return &toolListExpr{kind: toolListArray, elements: elements, location: loc}
 	case "call_expression":
-		if f.objectFreezeCalls[resolved.Id()] {
-			return f.buildToolListExpr(onlyArgument(resolved.ChildByFieldName("arguments")), nextTrail, depth+1, forExport)
-		}
-		fn := unwrapExpr(resolved.ChildByFieldName("function"))
-		if kind(fn) == "member_expression" && f.text(fn.ChildByFieldName("property")) == "concat" {
-			base := f.buildToolListExpr(fn.ChildByFieldName("object"), nextTrail, depth+1, false)
-			if base == nil {
-				return nil
-			}
-			parts := []*toolListExpr{base}
-			for arg := range children(resolved.ChildByFieldName("arguments")) {
-				if kind(arg) == "spread_element" || len(parts) > maxStaticListItems {
-					return &toolListExpr{kind: toolListConcat, opaque: true, location: loc}
-				}
-				part := f.buildToolListExpr(arg, nextTrail, depth+1, false)
-				if part == nil {
-					return &toolListExpr{kind: toolListConcat, opaque: true, location: loc}
-				}
-				parts = append(parts, part)
-			}
-			f.remaining -= 32 + len(parts)*16
-			return &toolListExpr{kind: toolListConcat, parts: parts, location: loc}
-		}
-		return nil
+		return f.buildCallToolListExpr(resolved, nextTrail, depth, forExport, classID, loc)
 	default:
 		unwrapped := f.unwrapConstObj(resolved)
 		if kind(unwrapped) == "object" && !f.mutated[unwrapped.Id()] {
-			if desc := f.buildToolDesc(unwrapped, nextTrail, depth+1, forExport); desc != nil {
+			if desc := f.buildToolDesc(unwrapped, nextTrail, min(depth+1, maxConstDepth-1), forExport); desc != nil {
 				return &toolListExpr{kind: toolListItem, desc: desc, location: loc}
 			}
 		}
@@ -420,6 +409,7 @@ func (f *sourceFile) materializeToolExports() {
 		}
 		f.toolListExports[name] = expr
 	}
+	f.materializeFunctionToolExports()
 }
 
 type evaluatedToolItem struct {
@@ -524,9 +514,59 @@ func (m *moduleSummary) evalToolList(index moduleIndex, expr *toolListExpr, stac
 			}
 		}
 		return true, false
+	case toolListCall, toolListListingCall:
+		listing := expr.kind == toolListListingCall
+		target, ok := m.resolveToolFnExport(index, expr.ref, listing, stack, depth+1)
+		if !ok || target == nil {
+			return false, false
+		}
+		nextStack := make([]importRef, len(stack), len(stack)+1)
+		copy(nextStack, stack)
+		nextStack = append(nextStack, expr.ref)
+		return m.evalToolList(index, target, nextStack, depth+1, out, failed, requireArray || listing)
 	default:
 		return false, false
 	}
+}
+
+func (m *moduleSummary) resolveToolFnExport(index moduleIndex, ref importRef, listing bool, stack []importRef, depth int) (*toolListExpr, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 || depth > 16 {
+		return nil, false
+	}
+	mod := index[ref.file]
+	if mod == nil || len(stack) >= maxRouterDepth+1 || slices.Contains(stack, ref) {
+		return nil, false
+	}
+	var target *toolListExpr
+	if listing {
+		target = mod.fnListingExports[ref.name]
+	} else {
+		target = mod.fnToolExports[ref.name]
+	}
+	if target != nil {
+		return target, true
+	}
+	if ref.name == "default" || ref.name == "" {
+		return nil, false
+	}
+	var found *toolListExpr
+	next := make([]importRef, len(stack), len(stack)+1)
+	copy(next, stack)
+	next = append(next, ref)
+	for _, star := range mod.stars {
+		t, ok := m.resolveToolFnExport(index, importRef{file: star, name: ref.name}, listing, next, depth+1)
+		if m.remaining < 0 {
+			return nil, false
+		}
+		if ok && t != nil {
+			if found != nil {
+				return nil, false
+			}
+			found = t
+		}
+	}
+	return found, found != nil
 }
 
 func (f *sourceFile) isSimpleInlineListingArray(array *sitter.Node) bool {
@@ -876,6 +916,20 @@ func (f *sourceFile) buildHandlerMapProperty(keyNode, valNode *sitter.Node, trai
 	if hr, ok := f.nodeHandlerRef(valNode); ok {
 		entry.handler = hr
 		entry.hasHandler = true
+	} else if valNode != nil {
+		objNode := unwrapExpr(f.unwrapConstObj(f.constantValue(valNode)))
+		if kind(objNode) == "object" && !f.mutated[objNode.Id()] {
+			obj := f.object(objNode)
+			for _, key := range []string{"handler", "execute", "callback", "fn"} {
+				if v := obj.values[key]; v != nil {
+					if hr, ok := f.nodeHandlerRef(v); ok {
+						entry.handler = hr
+						entry.hasHandler = true
+					}
+					break
+				}
+			}
+		}
 	}
 	return entry
 }
@@ -893,6 +947,20 @@ func (f *sourceFile) buildHandlerMapKV(keyNode, valNode *sitter.Node, trail cons
 	if hr, ok := f.nodeHandlerRef(valNode); ok {
 		entry.handler = hr
 		entry.hasHandler = true
+	} else if valNode != nil {
+		objNode := unwrapExpr(f.unwrapConstObj(f.constantValue(valNode)))
+		if kind(objNode) == "object" && !f.mutated[objNode.Id()] {
+			obj := f.object(objNode)
+			for _, key := range []string{"handler", "execute", "callback", "fn"} {
+				if v := obj.values[key]; v != nil {
+					if hr, ok := f.nodeHandlerRef(v); ok {
+						entry.handler = hr
+						entry.hasHandler = true
+					}
+					break
+				}
+			}
+		}
 	}
 	return entry
 }
@@ -1064,24 +1132,45 @@ func (f *sourceFile) matchTableLookupNode(n, owner *sitter.Node, env *scope) (*s
 	if u == nil {
 		return nil, dispatchArgNone, 0
 	}
-	switch u.Kind() {
-	case "subscript_expression":
-		kKind, kPos := f.dispatchSelector(u.ChildByFieldName("index"), owner, env)
-		if kKind == dispatchArgNone {
+	for depth := 0; depth < maxDepth; depth++ {
+		switch u.Kind() {
+		case "member_expression":
+			prop := f.text(u.ChildByFieldName("property"))
+			switch prop {
+			case "handler", "execute", "callback", "fn":
+				obj := unwrapExpr(u.ChildByFieldName("object"))
+				if kind(obj) == "identifier" {
+					if b, ok := env.lookup(f.text(obj)); ok && b.dispatchLookup != nil && b.dispatchLookup.owner == owner.Id() {
+						return b.dispatchLookup.tableNode, b.dispatchLookup.keyKind, b.dispatchLookup.keyPos
+					}
+				}
+				if obj == nil {
+					return nil, dispatchArgNone, 0
+				}
+				u = obj
+				continue
+			}
+			return nil, dispatchArgNone, 0
+		case "subscript_expression":
+			kKind, kPos := f.dispatchSelector(u.ChildByFieldName("index"), owner, env)
+			if kKind == dispatchArgNone {
+				return nil, dispatchArgNone, 0
+			}
+			return u.ChildByFieldName("object"), kKind, kPos
+		case "call_expression":
+			fn := unwrapExpr(u.ChildByFieldName("function"))
+			if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "get" {
+				return nil, dispatchArgNone, 0
+			}
+			arg := onlyArgument(u.ChildByFieldName("arguments"))
+			kKind, kPos := f.dispatchSelector(arg, owner, env)
+			if kKind == dispatchArgNone {
+				return nil, dispatchArgNone, 0
+			}
+			return fn.ChildByFieldName("object"), kKind, kPos
+		default:
 			return nil, dispatchArgNone, 0
 		}
-		return u.ChildByFieldName("object"), kKind, kPos
-	case "call_expression":
-		fn := unwrapExpr(u.ChildByFieldName("function"))
-		if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "get" {
-			return nil, dispatchArgNone, 0
-		}
-		arg := onlyArgument(u.ChildByFieldName("arguments"))
-		kKind, kPos := f.dispatchSelector(arg, owner, env)
-		if kKind == dispatchArgNone {
-			return nil, dispatchArgNone, 0
-		}
-		return fn.ChildByFieldName("object"), kKind, kPos
 	}
 	return nil, dispatchArgNone, 0
 }
