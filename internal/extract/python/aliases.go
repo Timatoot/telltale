@@ -433,13 +433,14 @@ func (f *sourceFile) matchClassToolRegister(call *sitter.Node, env *scope, state
 		return false
 	}
 	calleeName := ``
-	if callee.Kind() == `identifier` {
+	switch callee.Kind() {
+	case `identifier`:
 		calleeName = f.text(callee)
-	} else if callee.Kind() == `attribute` {
+	case `attribute`:
 		if f.text(callee.ChildByFieldName(`attribute`)) != `add_tool` {
 			return false
 		}
-	} else {
+	default:
 		return false
 	}
 	args := call.ChildByFieldName(`arguments`)

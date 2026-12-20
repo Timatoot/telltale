@@ -54,6 +54,16 @@ type listedExprImport struct {
 	before      int
 }
 
+type listedFunctionImport struct {
+	localFn     *functionSummary
+	ref         symbol
+	location    *model.Location
+	serverKey   serverInstanceKey
+	provisional bool
+	loop        bool
+	before      int
+}
+
 // --- Static Handler Lookup Tables (HANDLERS = {"audit": handle_audit}) ---
 
 type handlerMapEntry struct {
@@ -79,6 +89,7 @@ type paramBranchEntry struct {
 	paramPos int // 1-based formal param pos (excluding self)
 	name     *string
 	expr     *constExpr
+	prefix   bool
 	location *model.Location
 }
 
@@ -781,6 +792,17 @@ func (f *sourceFile) routerForBody(bodyID uintptr) *routerSummary {
 	return r
 }
 
+func isRejectStatementBlock(body *sitter.Node) bool {
+	if body == nil {
+		return false
+	}
+	var last *sitter.Node
+	for stmt := range children(body) {
+		last = stmt
+	}
+	return last != nil && (last.Kind() == "raise_statement" || last.Kind() == "return_statement")
+}
+
 func (f *sourceFile) observePyRouterBranch(clause, body *sitter.Node, env *scope, state walkState) {
 	if state.body == 0 || state.low.server != nil {
 		return
@@ -791,6 +813,9 @@ func (f *sourceFile) observePyRouterBranch(clause, body *sitter.Node, env *scope
 	}
 	var arg, value *sitter.Node
 	var isMatchCase bool
+	prefix := false
+	negativeGuard := false
+	var branchContainer *sitter.Node
 	switch clause.Kind() {
 	case "if_statement", "elif_clause":
 		parent := clause.Parent()
@@ -801,12 +826,35 @@ func (f *sourceFile) observePyRouterBranch(clause, body *sitter.Node, env *scope
 			return
 		}
 		cond := clause.ChildByFieldName("condition")
-		if cond == nil || cond.Kind() != "comparison_operator" || cond.ChildCount() != 3 || cond.Child(1).Kind() != "==" {
+		if cond == nil {
 			return
 		}
-		arg, value = cond.Child(0), cond.Child(2)
-		if f.routerParamPos(value, env, owner) != 0 && f.routerParamPos(arg, env, owner) == 0 {
-			arg, value = value, arg
+		if cond.Kind() == "call" {
+			attr := cond.ChildByFieldName("function")
+			if attr == nil || attr.Kind() != "attribute" || f.text(attr.ChildByFieldName("attribute")) != "startswith" {
+				return
+			}
+			arg = attr.ChildByFieldName("object")
+			value = firstChild(cond.ChildByFieldName("arguments"))
+			prefix = true
+		} else {
+			if cond.Kind() != "comparison_operator" || cond.ChildCount() != 3 {
+				return
+			}
+			op := cond.Child(1).Kind()
+			if op == "!=" {
+				if !isRejectStatementBlock(body) {
+					return
+				}
+				negativeGuard = true
+				branchContainer = parent
+			} else if op != "==" {
+				return
+			}
+			arg, value = cond.Child(0), cond.Child(2)
+			if f.routerParamPos(value, env, owner) != 0 && f.routerParamPos(arg, env, owner) == 0 {
+				arg, value = value, arg
+			}
 		}
 	case "case_clause":
 		parent := clause.Parent()
@@ -858,13 +906,24 @@ func (f *sourceFile) observePyRouterBranch(clause, body *sitter.Node, env *scope
 	if !f.allowExpansion(64) {
 		return
 	}
+	loc := f.location(body)
+	if negativeGuard {
+		if branchContainer == nil {
+			return
+		}
+		loc = f.location(branchContainer)
+	}
 	r := f.routerForBody(state.body)
 	r.branches = append(r.branches, paramBranchEntry{
 		paramPos: paramPos,
 		name:     name,
 		expr:     expr,
-		location: f.location(body),
+		prefix:   prefix,
+		location: loc,
 	})
+	if loc != nil {
+		f.locations[*loc] = owner
+	}
 }
 
 func (f *sourceFile) observePyRouterCall(call *sitter.Node, env *scope, state walkState) {
@@ -994,14 +1053,16 @@ func (f *sourceFile) buildLocalFunctionSummary(def *functionDef) *functionSummar
 	doc := f.literal(expr)
 	bodyID := def.node.ChildByFieldName("body").Id()
 	fn := &functionSummary{
-		id:          def.id,
-		name:        name,
-		location:    f.location(def.node),
-		params:      def.params,
-		doc:         doc,
-		docResolved: expr == nil || doc != nil,
-		body:        f.bodySummary(bodyID),
-		router:      f.bodyRouters[bodyID],
+		id:               def.id,
+		name:             name,
+		location:         f.location(def.node),
+		params:           def.params,
+		doc:              doc,
+		docResolved:      expr == nil || doc != nil,
+		body:             f.bodySummary(bodyID),
+		router:           f.bodyRouters[bodyID],
+		listings:         slices.Clone(def.listings),
+		resourceListings: slices.Clone(def.resourceListings),
 	}
 	if fn.router != nil {
 		fn.router.paramNames = f.fnParamNames[def.id]
@@ -1129,7 +1190,7 @@ func (f *moduleSummary) resolveRouterDispatch(modules map[string]*moduleSummary,
 	matchedBranchCount := 0
 	var matchedBranch *model.Location
 	for _, br := range r.branches {
-		if br.paramPos != namePos {
+		if br.paramPos != namePos || br.prefix {
 			continue
 		}
 		var bName string
@@ -1262,8 +1323,12 @@ func (f *moduleSummary) bindDispatch(modules map[string]*moduleSummary, ds *disp
 		t.dispatch, t.dispatchArgPos, t.body = true, 2, branch.body
 		return
 	}
-	if ds.callRouter != nil {
-		if res, ok := f.resolveRouterDispatch(modules, ds.callRouter, t.Name, 1, 2, 0, nil); ok {
+	router := ds.callRouter
+	if router == nil && (ds.callRef.file != "" || ds.callRef.name != "") {
+		router = resolveHandler(modules, ds.callRef)
+	}
+	if router != nil {
+		if res, ok := f.resolveRouterDispatch(modules, router, t.Name, 1, 2, 0, nil); ok {
 			t.DeclarationLocation, t.SourceLocation = t.SourceLocation, res.location
 			t.dispatch = res.dispatchArgPos > 0
 			t.dispatchArgPos = res.dispatchArgPos
@@ -1399,6 +1464,24 @@ func (f *sourceFile) buildLoopSpecItem(n *sitter.Node, env *scope) *loopSpecItem
 	}
 
 	switch n.Kind() {
+	case "identifier":
+		if fnID, imp, ok := f.resolveHandlerRef(n, env); ok {
+			item.localFnID = fnID
+			item.imported = imp
+			item.hasHandler = true
+			item.metadataBytes += 64 + len(f.text(n))
+		} else {
+			return nil
+		}
+	case "attribute":
+		if fnID, imp, ok := f.resolveHandlerRef(n, env); ok {
+			item.localFnID = fnID
+			item.imported = imp
+			item.hasHandler = true
+			item.metadataBytes += 64 + len(f.text(n))
+		} else {
+			return nil
+		}
 	case "dictionary":
 		keys, complete := f.literalKeys(n)
 		if !complete || len(keys) == 0 {
@@ -1594,6 +1677,9 @@ func (f *sourceFile) classifyPyLoopExpr(n *sitter.Node, ctx *staticLoopCtx) pyLo
 			return pyLoopFieldName
 		}
 		if ctx.fnVar != "" && id == ctx.fnVar {
+			return pyLoopFieldFn
+		}
+		if ctx.itemVar != "" && id == ctx.itemVar {
 			return pyLoopFieldFn
 		}
 	case "attribute":

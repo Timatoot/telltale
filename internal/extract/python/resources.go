@@ -30,6 +30,218 @@ type resourceRegistration struct {
 	pendingURI   *constExpr
 }
 
+type parsedResourceEntry struct {
+	location    model.Location
+	name        *string
+	pendingName *constExpr
+	uri         *string
+	pendingURI  *constExpr
+}
+
+type listedFunctionResourceImport struct {
+	localFn     *functionSummary
+	ref         symbol
+	location    *model.Location
+	serverKey   serverInstanceKey
+	provisional bool
+	loop        bool
+}
+
+type pendingReadResource struct {
+	localFn     *functionSummary
+	ref         symbol
+	location    *model.Location
+	serverKey   serverInstanceKey
+	provisional bool
+}
+
+func (f *sourceFile) looksLikeResourceListing(seq *sitter.Node, env *scope) bool {
+	for depth := 0; seq != nil && seq.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		seq = firstChild(seq)
+	}
+	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple") {
+		return false
+	}
+	for entry := range children(seq) {
+		if entry.Kind() != "call" {
+			continue
+		}
+		ctor := env.resolve(f.text(entry.ChildByFieldName("function")))
+		if ctor == "mcp.types.Resource" || ctor == "mcp.types.ResourceTemplate" {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) parseResourceEntries(seq *sitter.Node, env *scope) []parsedResourceEntry {
+	for depth := 0; seq != nil && seq.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		seq = firstChild(seq)
+	}
+	if seq == nil || (seq.Kind() != "list" && seq.Kind() != "tuple") {
+		return nil
+	}
+	var entries []parsedResourceEntry
+	for entry := range children(seq) {
+		if entry.Kind() != "call" {
+			continue
+		}
+		ctor := env.resolve(f.text(entry.ChildByFieldName("function")))
+		if ctor != "mcp.types.Resource" && ctor != "mcp.types.ResourceTemplate" {
+			continue
+		}
+		args := entry.ChildByFieldName("arguments")
+		var uriNode *sitter.Node
+		var uri *string
+		var pendingURI *constExpr
+		if ctor == "mcp.types.Resource" {
+			uriNode = f.keyword(args, "uri")
+			uri, pendingURI = f.resourceURIExpr(uriNode, env)
+		} else {
+			uriNode = f.keyword(args, "uriTemplate")
+			uri = f.metadataLiteral(uriNode, env)
+			if uri == nil && uriNode != nil {
+				pendingURI = f.buildConstExpr(uriNode, env)
+			}
+		}
+		nameNode := f.keyword(args, "name")
+		name := f.metadataLiteral(nameNode, env)
+		var pendingName *constExpr
+		if name == nil && nameNode != nil {
+			pendingName = f.buildConstExpr(nameNode, env)
+		}
+		entries = append(entries, parsedResourceEntry{
+			location:    *f.location(entry),
+			name:        name,
+			pendingName: pendingName,
+			uri:         uri,
+			pendingURI:  pendingURI,
+		})
+	}
+	return entries
+}
+
+func (f *sourceFile) recordFunctionResourceListing(def *functionDef, stmt *sitter.Node, env *scope) {
+	if def == nil || stmt == nil || f.remaining < 0 {
+		return
+	}
+	expr := firstChild(stmt)
+	if expr == nil || !f.looksLikeResourceListing(expr, env) {
+		return
+	}
+	if entries := f.parseResourceEntries(expr, env); len(entries) > 0 {
+		def.resourceListings = append(def.resourceListings, entries...)
+	}
+}
+
+func (f *moduleSummary) prepareImperativeResources(ctx context.Context, modules map[string]*moduleSummary, globalResources map[serverInstanceKey]*resourceDispatch, result *Result) bool {
+	if len(f.listedFunctionResources) == 0 && len(f.pendingReadResources) == 0 {
+		return true
+	}
+	if globalResources == nil {
+		return false
+	}
+	ensureDispatch := func(key serverInstanceKey) *resourceDispatch {
+		rd := globalResources[key]
+		if rd == nil {
+			rd = new(resourceDispatch)
+			globalResources[key] = rd
+		}
+		return rd
+	}
+	for _, item := range f.listedFunctionResources {
+		if ctx.Err() != nil {
+			return false
+		}
+		fn := item.localFn
+		if fn == nil && (item.ref.file != "" || item.ref.name != "") {
+			fn = resolveHandler(modules, item.ref)
+		}
+		if fn == nil || len(fn.resourceListings) == 0 {
+			if item.location != nil {
+				listingGap(&result.UnresolvedRegistrations, item.location, "unresolved_resource")
+			}
+			continue
+		}
+		rd := ensureDispatch(item.serverKey)
+		rd.hasListing = true
+		for _, entry := range fn.resourceListings {
+			if !f.allowExpansion(128 + len(f.path)) {
+				return false
+			}
+			name := entry.name
+			if name == nil && entry.pendingName != nil {
+				name = f.evalConstString(modules, entry.pendingName)
+			}
+			uri := entry.uri
+			if uri == nil && entry.pendingURI != nil {
+				uri = f.evalConstString(modules, entry.pendingURI)
+			}
+			loc := entry.location
+			r := f.resourceIDs.New(model.LangPython, f.path, name, uri, &loc, false)
+			if uri == nil {
+				locCopy := loc
+				listingGap(&result.UnresolvedRegistrations, &locCopy, "unresolved_resource")
+			}
+			f.resources = append(f.resources, resourceRegistration{fact: r, listedServer: item.serverKey})
+			f.materializedResources = true
+		}
+	}
+	for _, item := range f.pendingReadResources {
+		if ctx.Err() != nil {
+			return false
+		}
+		fn := item.localFn
+		if fn == nil && (item.ref.file != "" || item.ref.name != "") {
+			fn = resolveHandler(modules, item.ref)
+		}
+		if fn == nil {
+			if item.location != nil {
+				listingGap(&result.UnresolvedRegistrations, item.location, "unresolved_resource")
+			}
+			continue
+		}
+		rd := ensureDispatch(item.serverKey)
+		if fn.router != nil {
+			for _, branch := range fn.router.branches {
+				if branch.paramPos != 1 {
+					continue
+				}
+				var name *string
+				if branch.name != nil {
+					name = branch.name
+				} else if branch.expr != nil {
+					name = f.evalConstString(modules, branch.expr)
+				}
+				if name == nil || *name == "" {
+					continue
+				}
+				rd.branches.Add(*name, branch.prefix, branch.location)
+			}
+		}
+		hasListing := rd.hasListing
+		if !hasListing {
+			for _, reg := range f.resources {
+				if reg.listedServer == item.serverKey && reg.fact.URITemplate != "" {
+					hasListing = true
+					break
+				}
+			}
+		}
+		if hasListing {
+			continue
+		}
+		if fn.location == nil || !f.allowExpansion(128+len(f.path)) {
+			return f.remaining >= 0
+		}
+		loc := *fn.location
+		r := f.resourceIDs.New(model.LangPython, f.path, nil, nil, &loc, true)
+		f.resources = append(f.resources, resourceRegistration{fact: r, listedServer: item.serverKey, listed: rd, readerOnly: true})
+		f.materializedResources = true
+	}
+	return f.remaining >= 0
+}
+
 func (f *sourceFile) recordResourceFull(site *sitter.Node, fn *functionDef, name, uri *string, pendingName, pendingURI *constExpr, imported symbol, listed *resourceDispatch, listedServer serverInstanceKey, provisional, readerOnly, loop bool) bool {
 	if !f.allowRegistration() {
 		return false

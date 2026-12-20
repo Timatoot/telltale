@@ -30,7 +30,28 @@ type lowServer struct {
 	pendingBranches []pendingLowBranch
 	dispatchers     int
 	callFnID        uint64
+	callRef         serverRef
+	listWires       []lowListWire
+	readWires       []lowReadWire
 	resources       *resourceDispatch
+}
+
+type serverRef struct {
+	localFnID uint64
+	imported  symbol
+}
+
+type lowListWire struct {
+	ref      serverRef
+	location model.Location
+	method   string
+	loop     bool
+	before   int
+}
+
+type lowReadWire struct {
+	ref      serverRef
+	location model.Location
 }
 
 type pendingLowBranch struct {
@@ -59,12 +80,14 @@ type handlerUse struct {
 }
 
 type functionDef struct {
-	id         uint64
-	node       *sitter.Node
-	params     []model.Parameter
-	annotation serverKind
-	inferred   serverKind
-	sawReturn  bool
+	id               uint64
+	node             *sitter.Node
+	params           []model.Parameter
+	annotation       serverKind
+	inferred         serverKind
+	sawReturn        bool
+	listings         []*toolListExpr
+	resourceListings []parsedResourceEntry
 }
 
 func (d *functionDef) observeReturn(kind serverKind) {
@@ -129,6 +152,46 @@ func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imp
 	return true
 }
 
+func (f *sourceFile) deferWrapperTool(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, origin serverOrigin, method string) bool {
+	savedTools := f.tools
+	savedReg := f.registrations
+	savedHandlers := f.handlers
+	f.tools = nil
+	f.registrations = nil
+	f.handlers = nil
+	ok := f.registerFunction(site, span, fn, imported, args, env, loop)
+	stagedTools := f.tools
+	stagedHandlers := f.handlers
+	f.tools = savedTools
+	f.registrations = savedReg
+	f.handlers = savedHandlers
+	if !ok {
+		return false
+	}
+	var bodyID uintptr
+	if len(stagedHandlers) > 0 {
+		bodyID = stagedHandlers[0].body
+	}
+	for _, t := range stagedTools {
+		f.deferredWrapperTools = append(f.deferredWrapperTools, deferredWrapperTool{
+			origin:        origin,
+			method:        method,
+			site:          *f.location(site),
+			reg:           t,
+			handlerBodyID: bodyID,
+		})
+	}
+	return true
+}
+
+func isLowLevelDecoratorMethod(method string) bool {
+	switch method {
+	case "list_resources", "list_resource_templates", "read_resource", "list_tools", "call_tool":
+		return true
+	}
+	return false
+}
+
 func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	def := dec.Parent()
 	fn := def.ChildByFieldName("definition")
@@ -188,6 +251,17 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 				return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, "")
 			}
 		}
+		if receiver.low == nil && receiver.qualified != serverInstance && method != "resource" && !isLowLevelDecoratorMethod(method) {
+			if receiver.origin.wrapper != nil {
+				if receiver.origin.wrapper.toolMethod(method) {
+					return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, method)
+				}
+				return true
+			}
+			if receiver.origin.kind != originNone {
+				return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, method)
+			}
+		}
 		return true
 	}
 	if expr.Kind() != "call" {
@@ -245,6 +319,17 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 			f.deferredResources = append(f.deferredResources, deferredResourceReg{origin: receiver.origin, reg: r})
 		}
 		return true
+	}
+	if receiver.low == nil && receiver.qualified != serverInstance && !isLowLevelDecoratorMethod(method) {
+		if receiver.origin.wrapper != nil {
+			if receiver.origin.wrapper.toolMethod(method) {
+				return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, method)
+			}
+			return true
+		}
+		if receiver.origin.kind != originNone {
+			return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, method)
+		}
 	}
 	srv := receiver.low
 	if srv == nil && receiver.qualified != serverInstance && receiver.origin.kind != originNone {
@@ -332,6 +417,9 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 			ref = firstChild(args)
 		}
 	}
+	if f.isWrapperTemplateHandler(call, ref, env) {
+		return true
+	}
 	if loop && state.staticLoop != nil {
 		if loopReg := f.matchStaticLoopAddTool(call, ref, args, state.staticLoop); loopReg != nil {
 			if deferred {
@@ -363,6 +451,182 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 		return f.deferFastTool(call, span, fn, imported, args, env, loop, receiver.origin, fallbackGap)
 	}
 	return f.registerFunction(call, span, fn, imported, args, env, loop)
+}
+
+func (f *sourceFile) wiredHandlerRef(ref *sitter.Node, env *scope) (serverRef, bool) {
+	if ref == nil {
+		return serverRef{}, false
+	}
+	for depth := 0; ref != nil && ref.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		ref = firstChild(ref)
+	}
+	if ref == nil {
+		return serverRef{}, false
+	}
+	if fn, imported := f.handler(ref, env); fn != nil {
+		return serverRef{localFnID: fn.id}, true
+	} else if imported.file != "" && imported.name != "" {
+		return serverRef{imported: imported}, true
+	}
+	if ref.Kind() == "attribute" {
+		if sym := f.moduleAttrSymbol(ref.ChildByFieldName("object"), f.text(ref.ChildByFieldName("attribute")), env); sym.file != "" && sym.name != "" {
+			return serverRef{imported: sym}, true
+		}
+	}
+	if ref.Kind() == "identifier" {
+		name := f.text(ref)
+		if !f.unstable[name] {
+			for s := env; s != nil; s = s.parent {
+				if s.parent == nil {
+					if reassigned, ok := s.writes[name]; ok && !reassigned {
+						return serverRef{imported: symbol{file: f.path, name: name}}, true
+					}
+				} else if _, local := s.names[name]; local {
+					break
+				}
+			}
+		}
+	}
+	return serverRef{}, false
+}
+
+// handleImperativeLowDecorator recognizes server.list_tools()(handler) and
+// server.call_tool()(handler) expression wiring on a tracked low-level Server.
+func (f *sourceFile) handleImperativeLowDecorator(call *sitter.Node, env *scope, loop bool) bool {
+	if call == nil || call.Kind() != "call" {
+		return true
+	}
+	decoratorCall := call.ChildByFieldName("function")
+	if decoratorCall == nil || decoratorCall.Kind() != "call" {
+		return true
+	}
+	attr := decoratorCall.ChildByFieldName("function")
+	if attr == nil || attr.Kind() != "attribute" {
+		return true
+	}
+	method := f.text(attr.ChildByFieldName("attribute"))
+	if !isLowLevelDecoratorMethod(method) {
+		return true
+	}
+	receiver := f.serverValue(attr.ChildByFieldName("object"), env)
+	if receiver.qualified == serverInstance {
+		return true
+	}
+	srv := receiver.low
+	if srv == nil && receiver.origin.kind != originNone {
+		srv = f.provisionalServer(receiver.origin)
+	}
+	if srv == nil {
+		return true
+	}
+	args := call.ChildByFieldName("arguments")
+	var refNode *sitter.Node
+	count := 0
+	for arg := range children(args) {
+		if arg.Kind() == "keyword_argument" || arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+			return true
+		}
+		count++
+		if count > 1 {
+			return true
+		}
+		refNode = arg
+	}
+	if refNode == nil {
+		return true
+	}
+	if !f.allowExpansion(64 + len(method) + len(f.path)) {
+		return false
+	}
+	ref, ok := f.wiredHandlerRef(refNode, env)
+	loc := *f.location(call)
+	switch method {
+	case "list_tools", "list_resources", "list_resource_templates":
+		if !ok {
+			reason := "dynamic_listing"
+			if method != "list_tools" {
+				reason = "unresolved_resource"
+			}
+			f.registrationGap(call, reason)
+			return f.remaining >= 0
+		}
+		if method != "list_tools" {
+			srv.resources.hasListing = true
+		}
+		srv.listWires = append(srv.listWires, lowListWire{ref: ref, location: loc, method: method, loop: loop, before: len(f.tools)})
+	case "call_tool":
+		srv.dispatchers++
+		if ok {
+			if ref.localFnID != 0 {
+				srv.callFnID = ref.localFnID
+			} else {
+				srv.callRef = ref
+			}
+		}
+	case "read_resource":
+		if !ok {
+			f.registrationGap(call, "unresolved_resource")
+			return f.remaining >= 0
+		}
+		srv.resources.readers++
+		srv.readWires = append(srv.readWires, lowReadWire{ref: ref, location: loc})
+	}
+	return true
+}
+
+func (f *sourceFile) looksLikeToolListing(n *sitter.Node, env *scope, depth int) bool {
+	if n == nil || depth > maxConstDepth {
+		return false
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "list", "tuple", "expression_list":
+		for child := range children(n) {
+			if child.Kind() == "list_splat" {
+				if f.looksLikeToolListing(firstChild(child), env, depth+1) {
+					return true
+				}
+				continue
+			}
+			if f.looksLikeToolListing(child, env, depth+1) {
+				return true
+			}
+		}
+	case "call":
+		fn := n.ChildByFieldName("function")
+		return fn != nil && env.resolve(f.text(fn)) == "mcp.types.Tool"
+	case "identifier":
+		b := f.lookupListing(env, f.text(n))
+		return b.tool != nil || b.toolList != nil || b.imported.file != ""
+	case "attribute":
+		b := f.listedBinding(n, env)
+		return b.imported.file != ""
+	case "binary_operator":
+		op := n.ChildByFieldName("operator")
+		if op != nil && f.text(op) == "+" {
+			return f.looksLikeToolListing(n.ChildByFieldName("left"), env, depth+1) ||
+				f.looksLikeToolListing(n.ChildByFieldName("right"), env, depth+1)
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) recordFunctionListing(def *functionDef, stmt *sitter.Node, env *scope) {
+	if def == nil || stmt == nil || f.remaining < 0 {
+		return
+	}
+	expr := firstChild(stmt)
+	if expr == nil || !f.looksLikeToolListing(expr, env, 0) {
+		return
+	}
+	if list := f.buildToolListExpr(expr, env, 0); list != nil {
+		def.listings = append(def.listings, list)
+	}
 }
 
 func isDecoratorOrFactoryCall(call *sitter.Node) bool {
@@ -934,9 +1198,13 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 			return false
 		}
 		summary := &dispatchSummary{dispatchers: server.dispatchers}
-		if server.dispatchers == 1 && server.callFnID != 0 {
-			if def := f.fnDefsByID[server.callFnID]; def != nil {
-				summary.callRouter = f.buildLocalFunctionSummary(def)
+		if server.dispatchers == 1 {
+			if server.callFnID != 0 {
+				if def := f.fnDefsByID[server.callFnID]; def != nil {
+					summary.callRouter = f.buildLocalFunctionSummary(def)
+				}
+			} else if server.callRef.imported.file != "" || server.callRef.imported.name != "" {
+				summary.callRef = server.callRef.imported
 			}
 		}
 		if len(server.branches) != 0 {
@@ -961,16 +1229,78 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 				})
 			}
 		}
+		var prov *provisionalLowSummary
 		if server.provisional {
-			f.provisionalLows[server.key] = &provisionalLowSummary{
+			prov = &provisionalLowSummary{
 				origin:           server.origin,
 				dispatch:         summary,
 				resourceDispatch: server.resources,
 				registrations:    f.provisionalGaps[server.key],
 			}
+			f.provisionalLows[server.key] = prov
 		} else {
 			f.dispatches[server.key] = summary
 			f.resourceDispatches[server.key] = server.resources
+		}
+		for _, w := range server.listWires {
+			loc := w.location
+			var localFn *functionSummary
+			if w.ref.localFnID != 0 {
+				if def := f.fnDefsByID[w.ref.localFnID]; def != nil {
+					localFn = f.buildLocalFunctionSummary(def)
+				}
+			}
+			if w.method == "list_tools" {
+				lf := listedFunctionImport{
+					localFn:     localFn,
+					ref:         w.ref.imported,
+					location:    &loc,
+					serverKey:   server.key,
+					provisional: server.provisional,
+					loop:        w.loop,
+					before:      w.before,
+				}
+				if prov != nil {
+					prov.listedFunctions = append(prov.listedFunctions, lf)
+				} else {
+					f.listedFunctions = append(f.listedFunctions, lf)
+				}
+				continue
+			}
+			rf := listedFunctionResourceImport{
+				localFn:     localFn,
+				ref:         w.ref.imported,
+				location:    &loc,
+				serverKey:   server.key,
+				provisional: server.provisional,
+				loop:        w.loop,
+			}
+			if prov != nil {
+				prov.listedFunctionResources = append(prov.listedFunctionResources, rf)
+			} else {
+				f.listedFunctionResources = append(f.listedFunctionResources, rf)
+			}
+		}
+		for _, w := range server.readWires {
+			loc := w.location
+			var localFn *functionSummary
+			if w.ref.localFnID != 0 {
+				if def := f.fnDefsByID[w.ref.localFnID]; def != nil {
+					localFn = f.buildLocalFunctionSummary(def)
+				}
+			}
+			pr := pendingReadResource{
+				localFn:     localFn,
+				ref:         w.ref.imported,
+				location:    &loc,
+				serverKey:   server.key,
+				provisional: server.provisional,
+			}
+			if prov != nil {
+				prov.pendingReadResources = append(prov.pendingReadResources, pr)
+			} else {
+				f.pendingReadResources = append(f.pendingReadResources, pr)
+			}
 		}
 	}
 	for _, h := range f.handlers {
@@ -987,6 +1317,14 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 			f.deferredTools[i].reg.body = f.bodySummary(id)
 		}
 	}
+	for i := range f.deferredWrapperTools {
+		if ctx.Err() != nil {
+			return false
+		}
+		if id := f.deferredWrapperTools[i].handlerBodyID; id != 0 {
+			f.deferredWrapperTools[i].reg.body = f.bodySummary(id)
+		}
+	}
 	// Partition provisional low-level tools, listedImports, and resources into provisionalLows.
 	var concreteTools []registration
 	provToolCounts := make(map[serverInstanceKey]int)
@@ -1001,6 +1339,11 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		}
 	}
 	f.tools = concreteTools
+	for _, prov := range f.provisionalLows {
+		for i := range prov.listedFunctions {
+			prov.listedFunctions[i].before = len(prov.tools)
+		}
+	}
 
 	var concreteListed []listedImport
 	for _, li := range f.listedImports {
@@ -1029,6 +1372,20 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		}
 	}
 	f.listedExprs = concreteListedExprs
+
+	var concreteListedFns []listedFunctionImport
+	for _, lf := range f.listedFunctions {
+		if lf.provisional {
+			if prov := f.provisionalLows[lf.serverKey]; prov != nil {
+				lf.before = len(prov.tools)
+				prov.listedFunctions = append(prov.listedFunctions, lf)
+			}
+		} else {
+			lf.before = min(lf.before, len(concreteTools))
+			concreteListedFns = append(concreteListedFns, lf)
+		}
+	}
+	f.listedFunctions = concreteListedFns
 
 	var concreteRes []resourceRegistration
 	for _, r := range f.resources {

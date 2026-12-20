@@ -43,41 +43,46 @@ type interfileCandidate struct {
 // Only these Go values survive the per-file parse. Neither a source buffer nor
 // a Tree-sitter node, cursor or scope is needed to link a registration.
 type moduleSummary struct {
-	locations             map[model.Location]*facts.FunctionSummary
-	branchOwners          map[*facts.FunctionSummary]*facts.FunctionSummary
-	enrichedSinks         map[sinkKey]enrichedSink
-	interfile             map[*facts.FunctionSummary][]interfileCandidate
-	transportSummary      facts.TransportModuleSummary
-	oauthIssues           []model.OAuthIssue
-	oauthScope            bool
-	path                  string
-	remaining             int
-	exports               map[string]export
-	resources             []resourceRegistration
-	tools                 []registration
-	listedImports         []listedImport
-	listedExprs           []listedExprImport
-	pendingLoops          []pendingLoopReg
-	deferredLoops         []deferredLoopReg
-	dispatches            map[serverInstanceKey]*dispatchSummary
-	resourceDispatches    map[serverInstanceKey]*resourceDispatch
-	provisionalLows       map[serverInstanceKey]*provisionalLowSummary
-	deferredTools         []deferredToolReg
-	deferredResources     []deferredResourceReg
-	serverCallEdges       []serverCallEdge
-	fieldAssignEdges      []fieldAssignEdge
-	fnReturnOrigins       map[uint64]serverOrigin
-	fnReturnConflict      map[uint64]bool
-	fnDeclaredKinds       map[uint64]serverKind
-	fnParamNames          map[uint64][]string
-	classCtors            map[uint64]uint64
-	typedParamSlots       map[serverInstanceKey]propParamSlot
-	materializedTools     bool
-	materializedResources bool
-	registrations         []model.UnresolvedRegistration
-	indicators            []facts.MCPIndicator
-	sinkSpanGap           bool
-	taintPaths            map[string]bool
+	locations               map[model.Location]*facts.FunctionSummary
+	branchOwners            map[*facts.FunctionSummary]*facts.FunctionSummary
+	enrichedSinks           map[sinkKey]enrichedSink
+	interfile               map[*facts.FunctionSummary][]interfileCandidate
+	transportSummary        facts.TransportModuleSummary
+	oauthIssues             []model.OAuthIssue
+	oauthScope              bool
+	path                    string
+	remaining               int
+	exports                 map[string]export
+	resources               []resourceRegistration
+	tools                   []registration
+	listedImports           []listedImport
+	listedExprs             []listedExprImport
+	listedFunctions         []listedFunctionImport
+	listedFunctionResources []listedFunctionResourceImport
+	pendingReadResources    []pendingReadResource
+	resourceIDs             facts.ResourceIDs
+	pendingLoops            []pendingLoopReg
+	deferredLoops           []deferredLoopReg
+	dispatches              map[serverInstanceKey]*dispatchSummary
+	resourceDispatches      map[serverInstanceKey]*resourceDispatch
+	provisionalLows         map[serverInstanceKey]*provisionalLowSummary
+	deferredTools           []deferredToolReg
+	deferredWrapperTools    []deferredWrapperTool
+	deferredResources       []deferredResourceReg
+	serverCallEdges         []serverCallEdge
+	fieldAssignEdges        []fieldAssignEdge
+	fnReturnOrigins         map[uint64]serverOrigin
+	fnReturnConflict        map[uint64]bool
+	fnDeclaredKinds         map[uint64]serverKind
+	fnParamNames            map[uint64][]string
+	classCtors              map[uint64]uint64
+	typedParamSlots         map[serverInstanceKey]propParamSlot
+	materializedTools       bool
+	materializedResources   bool
+	registrations           []model.UnresolvedRegistration
+	indicators              []facts.MCPIndicator
+	sinkSpanGap             bool
+	taintPaths              map[string]bool
 }
 
 type symbol struct {
@@ -135,6 +140,7 @@ type classSummary struct {
 	name          string
 	methods       map[string]*facts.FunctionSummary
 	staticMethods map[string]*facts.FunctionSummary
+	wrapper       *fastWrapperClass
 }
 
 type classRef struct {
@@ -199,6 +205,7 @@ type dispatchSummary struct {
 	branches        map[string]dispatchBranch
 	pendingBranches []pendingBranch
 	callRouter      *functionSummary
+	callRef         symbol
 }
 
 type dispatchBranch struct {
@@ -207,15 +214,17 @@ type dispatchBranch struct {
 }
 
 type functionSummary struct {
-	id            uint64
-	name          string
-	location      *model.Location
-	params        []model.Parameter
-	doc           *string
-	docResolved   bool
-	body          bodySummary
-	router        *routerSummary
-	metadataBytes int
+	id               uint64
+	name             string
+	location         *model.Location
+	params           []model.Parameter
+	doc              *string
+	docResolved      bool
+	body             bodySummary
+	router           *routerSummary
+	listings         []*toolListExpr
+	resourceListings []parsedResourceEntry
+	metadataBytes    int
 }
 
 type registration struct {
@@ -403,7 +412,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 		UnresolvedRegistrations: f.registrations,
 		MCPIndicators:           f.indicators,
 	}
-	if !f.linkResources(ctx, modules, globalResources, &result) {
+	if !f.prepareImperativeResources(ctx, modules, globalResources, &result) || !f.linkResources(ctx, modules, globalResources, &result) {
 		return Result{}, false
 	}
 	ordinals := make(map[string]int)
@@ -440,7 +449,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 		result.Tools = append(result.Tools, t.ToolFact)
 		return true
 	}
-	for i, j, k := 0, 0, 0; i < len(f.tools) || j < len(f.listedImports) || k < len(f.listedExprs); {
+	for i, j, k, l := 0, 0, 0, 0; i < len(f.tools) || j < len(f.listedImports) || k < len(f.listedExprs) || l < len(f.listedFunctions); {
 		if ctx.Err() != nil {
 			return Result{}, false
 		}
@@ -506,6 +515,63 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			}
 			continue
 		}
+		if l < len(f.listedFunctions) && f.listedFunctions[l].before == i {
+			item := f.listedFunctions[l]
+			l++
+			fn := item.localFn
+			targetMod := f
+			if fn == nil && (item.ref.file != "" || item.ref.name != "") {
+				fn = resolveHandler(modules, item.ref)
+				if fn != nil {
+					targetMod = modules[fn.location.Path]
+					if targetMod == nil {
+						targetMod = modules[item.ref.file]
+					}
+				}
+			}
+			if fn == nil || targetMod == nil || len(fn.listings) == 0 {
+				listingGap(&result.UnresolvedRegistrations, item.location, "dynamic_listing")
+				continue
+			}
+			for _, list := range fn.listings {
+				var evalItems []evalPyToolItem
+				var failed []model.Location
+				ok, overCap := targetMod.evalToolList(modules, list, nil, 0, &evalItems, &failed, true)
+				if f.remaining < 0 {
+					return Result{}, false
+				}
+				if overCap || len(evalItems) > maxStaticListItems {
+					listingGap(&result.UnresolvedRegistrations, item.location, "dynamic_listing")
+					continue
+				}
+				if !ok && len(evalItems) == 0 && len(failed) == 0 {
+					listingGap(&result.UnresolvedRegistrations, item.location, "dynamic_listing")
+					continue
+				}
+				for _, fl := range failed {
+					flCopy := fl
+					listingGap(&result.UnresolvedRegistrations, &flCopy, "dynamic_listing")
+				}
+				for _, ev := range evalItems {
+					if !f.allowExpansion(ev.desc.metadataBytes) {
+						return Result{}, false
+					}
+					resolvedDesc := f.resolveDescriptorConsts(modules, ev.desc)
+					siteCopy := ev.location
+					if siteCopy.Path == "" {
+						siteCopy = *item.location
+					}
+					t := resolvedDesc.registration(&siteCopy, item.loop, &result.UnresolvedRegistrations)
+					if t.name != nil {
+						f.bindDispatch(modules, globalDispatches[item.serverKey], &t, &result.UnresolvedRegistrations)
+					}
+					if !emitTool(t) {
+						return Result{}, false
+					}
+				}
+			}
+			continue
+		}
 		switch {
 		case i < len(f.tools):
 			t := f.tools[i]
@@ -520,6 +586,8 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			f.listedImports[j].before = i
 		case k < len(f.listedExprs):
 			f.listedExprs[k].before = i
+		case l < len(f.listedFunctions):
+			f.listedFunctions[l].before = i
 		}
 	}
 	if f.materializedTools && len(result.Tools) > 0 {
