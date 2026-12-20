@@ -293,20 +293,32 @@ rules:
               regex: ^(?:raw|diff|log|show|clone|fetch|archive)$
             - focus: $INPUT
           exact: true
-        # Required-value git options consume the immediately following argv element.
+        # git -C must immediately follow the binary, before the subcommand.
         - all:
             - any:
-                - pattern: $CALL($BIN, [..., "-C", $INPUT, ...], ...)
-                - pattern: $CALL($BIN, [..., "-m", $INPUT, ...], ...)
-                - pattern: $CALL($BIN, [..., "--message", $INPUT, ...], ...)
-                - pattern: $CALL.sync($BIN, [..., "-C", $INPUT, ...], ...)
-                - pattern: $CALL.sync($BIN, [..., "-m", $INPUT, ...], ...)
-                - pattern: $CALL.sync($BIN, [..., "--message", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, ["-C", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["-C", $INPUT, ...], ...)
           where:
             - metavariable: $BIN
               pattern: '"..."'
             - metavariable: $BIN
               regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+            - focus: $INPUT
+          exact: true
+        # git -m/--message consume the next argv element only after message-taking subcommands.
+        - all:
+            - any:
+                - pattern: $CALL($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+            - metavariable: $SUBCMD
+              regex: ^["'`]?(?:commit|tag|merge|stash|notes)["'`]?$
             - focus: $INPUT
           exact: true
         # A bound lookup key does not taint the returned DB row.
@@ -533,11 +545,20 @@ rules:
           exact: true
         # Non-dash literal prefixes and fixed harmless git flags cannot inject options.
         - all:
-            - pattern: $FIXED
+            - pattern: $PREFIX + $REST
           where:
-            - metavariable: $FIXED
+            - metavariable: $PREFIX
+              pattern: '"..."'
+            - metavariable: $PREFIX
               regex: >-
-                ^["'`](?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])
+                ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^'\r\n]*'|`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`|(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^\r\n]*)$
+          exact: true
+        - all:
+            - pattern: $TMPL
+          where:
+            - metavariable: $TMPL
+              regex: >-
+                ^`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`$
           exact: true
         - all:
             - all:

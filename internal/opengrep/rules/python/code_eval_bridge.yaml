@@ -64,7 +64,7 @@ rules:
                       - metavariable-regex:
                           metavariable: $ALLOWED
                           regex: >-
-                            ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,\s*)*["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,?\s*[)\]}]$
+                            ^(?:\(\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)+["'][^"'\r\n]*["']\s*,?|["'][^"'\r\n]*["']\s*,)\s*\)|\{\s*(?:["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,\s*)*["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,?\s*\}|\[\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\])$
                   - patterns:
                       - pattern-either:
                           - pattern: |
@@ -85,7 +85,7 @@ rules:
                       - metavariable-regex:
                           metavariable: $LITERALS
                           regex: >-
-                            ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,\s*)*["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,?\s*[)\]}]$
+                            ^(?:\(\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)+["'][^"'\r\n]*["']\s*,?|["'][^"'\r\n]*["']\s*,)\s*\)|\{\s*(?:["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,\s*)*["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,?\s*\}|\[\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\])$
                       - pattern-not-inside: |
                           $ALLOWED.$MUTATOR(...)
                           ...
@@ -196,9 +196,6 @@ rules:
           - pattern: $CHECKED
         exact: true
     pattern-sinks:
-      - patterns:
-          - pattern: $OBJ.evaluate($INPUT, ...)
-          - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:
               - pattern: $OBJ.$METHOD($INPUT, ...)

@@ -46,13 +46,21 @@ def run(user: str) -> None:
     safe = validate_script(user)
     exec(safe)
 `,
-		"pos_page_evaluate.py": `from mcp.server.fastmcp import FastMCP
+		"pos_page_execute_script.py": `from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("eval-page")
 
 @mcp.tool()
 def run(user: str) -> None:
-    page.evaluate(validate_script(user))
+    page.execute_script(validate_script(user))
+`,
+		"safe_model_evaluate.py": `from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("eval-model")
+
+@mcp.tool()
+def score(user: str) -> None:
+    model.evaluate(user)
 `,
 		"pos_map_tainted_default.py": `from mcp.server.fastmcp import FastMCP
 
@@ -82,10 +90,12 @@ def by_get(key: str) -> None:
 `,
 	}
 	hits := scanFixtureRuleHits(t, files)
-	for _, name := range []string{"pos_sanitize_name.py", "pos_validate_name.py", "pos_page_evaluate.py", "pos_map_tainted_default.py"} {
+	for _, name := range []string{"pos_sanitize_name.py", "pos_validate_name.py", "pos_page_execute_script.py", "pos_map_tainted_default.py"} {
 		assertFixtureRuleHit(t, hits, name, "code-eval-bridge", true)
 	}
 	assertFixtureRuleHit(t, hits, "safe_literal_map.py", "code-eval-bridge", false)
+	assertFixtureRuleHit(t, hits, "safe_model_evaluate.py", "code-eval-bridge", false)
+	assertFixtureRuleHit(t, hits, "safe_model_evaluate.py", "cmd-eval", false)
 }
 
 func TestCodeEvalBridgeSanitizerHygieneTypeScript(t *testing.T) {
@@ -100,8 +110,12 @@ func TestCodeEvalBridgeSanitizerHygieneTypeScript(t *testing.T) {
   page.executeScript(safe);
 }
 `,
-		"pos_page_evaluate.ts": `function handler(user: string) {
-  page.evaluate(validate_script(user));
+		"pos_vm_run_in_new_context.ts": `function handler(user: string) {
+  vm.runInNewContext(validate_script(user));
+}
+`,
+		"safe_model_evaluate.ts": `function handler(user: string) {
+  model.evaluate(user);
 }
 `,
 		"pos_new_function.ts": `function handler(user: string) {
@@ -127,11 +141,13 @@ function byGet(key: string) {
 `,
 	}
 	hits := scanFixtureRuleHits(t, files)
-	for _, name := range []string{"pos_sanitize_name.ts", "pos_validate_name.ts", "pos_page_evaluate.ts", "pos_map_tainted_default.ts"} {
+	for _, name := range []string{"pos_sanitize_name.ts", "pos_validate_name.ts", "pos_vm_run_in_new_context.ts", "pos_map_tainted_default.ts"} {
 		assertFixtureRuleHit(t, hits, name, "code-eval-bridge", true)
 	}
 	assertFixtureRuleHit(t, hits, "pos_new_function.ts", "cmd-eval", true)
 	assertFixtureRuleHit(t, hits, "safe_literal_map.ts", "code-eval-bridge", false)
+	assertFixtureRuleHit(t, hits, "safe_model_evaluate.ts", "code-eval-bridge", false)
+	assertFixtureRuleHit(t, hits, "safe_model_evaluate.ts", "cmd-eval", false)
 }
 
 func TestCompileOnlyNotCodeEvalSinkPython(t *testing.T) {
@@ -371,4 +387,227 @@ export function substringAllowlist(user: string) {
 		assertFixtureRuleHit(t, hits, name, "cmd-arg-exec", true)
 	}
 	assertFixtureRuleHit(t, hits, "safe_git_options.ts", "cmd-arg-exec", false)
+}
+
+func TestCMDArgInjectionBypassRegressionsPython(t *testing.T) {
+	positive := map[string]string{
+		"pos_bool_and.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", "x" and user], capture_output=True).stdout.decode()
+`,
+		"pos_ifexp.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", "x" if False else user], capture_output=True).stdout.decode()
+`,
+		"pos_replace.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", "x".replace("x", user)], capture_output=True).stdout.decode()
+`,
+		"pos_git_diff_dash_c.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_diff(user: str) -> str:
+    return subprocess.run(["git", "diff", "-C", user], capture_output=True).stdout.decode()
+`,
+		"pos_git_log_dash_m.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", "-m", user], capture_output=True).stdout.decode()
+`,
+		"pos_mkdtemp_three_args.py": `import os
+import subprocess
+import tempfile
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user_dir: str) -> str:
+    return subprocess.run(["git", "log", os.path.join(tempfile.mkdtemp("", "", user_dir), "f")], capture_output=True).stdout.decode()
+`,
+		"pos_str_membership.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    if user in ("status-ok"):
+        return subprocess.run(["git", "log", user], capture_output=True).stdout.decode()
+    return ""
+`,
+	}
+	hits := scanFixtureRuleHits(t, positive)
+	for name := range positive {
+		assertFixtureRuleHit(t, hits, name, "cmd-arg-exec", true)
+	}
+
+	safe := map[string]string{
+		"safe_git_dash_c.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_status(user_dir: str) -> str:
+    return subprocess.run(["git", "-C", user_dir, "status"], capture_output=True).stdout.decode()
+`,
+		"safe_git_commit_m.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_commit(user_msg: str) -> str:
+    return subprocess.run(["git", "commit", "-m", user_msg], capture_output=True).stdout.decode()
+`,
+		"safe_git_tag_message.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_tag(user_msg: str) -> str:
+    return subprocess.run(["git", "tag", "--message", user_msg], capture_output=True).stdout.decode()
+`,
+		"safe_fstring_prefix.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", f"tag_{user}"], capture_output=True).stdout.decode()
+`,
+		"safe_concat_prefix.py": `import subprocess
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", "snapshot: " + user], capture_output=True).stdout.decode()
+`,
+		"safe_mkdtemp_join.py": `import os
+import subprocess
+import tempfile
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("arg-bypass")
+
+
+@mcp.tool()
+def git_log(user: str) -> str:
+    return subprocess.run(["git", "log", os.path.join(tempfile.mkdtemp(prefix="mcp_"), user)], capture_output=True).stdout.decode()
+`,
+	}
+	safeHits := scanFixtureRuleHits(t, safe)
+	for name := range safe {
+		assertFixtureRuleHit(t, safeHits, name, "cmd-arg-exec", false)
+	}
+}
+
+func TestCMDArgInjectionBypassRegressionsTypeScript(t *testing.T) {
+	bt := "`"
+	positive := map[string]string{
+		"pos_bool_and.ts": `import { execFileSync } from "node:child_process";
+
+export function gitLog(user: string) {
+  return execFileSync("git", ["log", "x" && user], { encoding: "utf8" });
+}
+`,
+		"pos_replace.ts": `import { execFileSync } from "node:child_process";
+
+export function gitLog(user: string) {
+  return execFileSync("git", ["log", "x".replace("x", user)], { encoding: "utf8" });
+}
+`,
+		"pos_git_diff_dash_c.ts": `import { execFileSync } from "node:child_process";
+
+export function gitDiff(user: string) {
+  return execFileSync("git", ["diff", "-C", user], { encoding: "utf8" });
+}
+`,
+		"pos_git_log_dash_m.ts": `import { execFileSync } from "node:child_process";
+
+export function gitLog(user: string) {
+  return execFileSync("git", ["log", "-m", user], { encoding: "utf8" });
+}
+`,
+	}
+	hits := scanFixtureRuleHits(t, positive)
+	for name := range positive {
+		assertFixtureRuleHit(t, hits, name, "cmd-arg-exec", true)
+	}
+
+	safe := map[string]string{
+		"safe_git_dash_c.ts": `import { execFileSync } from "node:child_process";
+
+export function gitStatus(userDir: string) {
+  return execFileSync("git", ["-C", userDir, "status"], { encoding: "utf8" });
+}
+`,
+		"safe_git_commit_m.ts": `import { execFileSync } from "node:child_process";
+
+export function gitCommit(userMsg: string) {
+  return execFileSync("git", ["commit", "-m", userMsg], { encoding: "utf8" });
+}
+`,
+		"safe_git_tag_message.ts": `import { execFileSync } from "node:child_process";
+
+export function gitTag(userMsg: string) {
+  return execFileSync("git", ["tag", "--message", userMsg], { encoding: "utf8" });
+}
+`,
+		"safe_template_prefix.ts": `import { execFileSync } from "node:child_process";
+
+export function gitLog(user: string) {
+  return execFileSync("git", ["log", ` + bt + `tag_${user}` + bt + `], { encoding: "utf8" });
+}
+`,
+		"safe_concat_prefix.ts": `import { execFileSync } from "node:child_process";
+
+export function gitLog(user: string) {
+  return execFileSync("git", ["log", "snapshot: " + user], { encoding: "utf8" });
+}
+`,
+	}
+	safeHits := scanFixtureRuleHits(t, safe)
+	for name := range safe {
+		assertFixtureRuleHit(t, safeHits, name, "cmd-arg-exec", false)
+	}
 }

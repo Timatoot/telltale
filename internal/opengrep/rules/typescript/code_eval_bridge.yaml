@@ -295,9 +295,6 @@ rules:
         exact: true
     pattern-sinks:
       - patterns:
-          - pattern: $OBJ.evaluate($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
           - pattern-either:
               - pattern: $OBJ.$METHOD($INPUT, ...)
               - pattern: $METHOD($INPUT, ...)

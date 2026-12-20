@@ -445,3 +445,46 @@ rules:
               regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
           - focus-metavariable: $INPUT
         exact: true
+      # git -C must immediately follow the binary, before the subcommand.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL($BIN, ["-C", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["-C", $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+          - focus-metavariable: $INPUT
+        exact: true
+      # git -m/--message consume the next argv element only after message-taking subcommands.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
+              - pattern: $CALL($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+          - metavariable-regex:
+              metavariable: $SUBCMD
+              regex: ^["'`]?(?:commit|tag|merge|stash|notes)["'`]?$
+          - focus-metavariable: $INPUT
+        exact: true
+      # Non-dash literal prefixes and fixed harmless git flags cannot inject options.
+      - patterns:
+          - pattern: $PREFIX + $REST
+          - metavariable-pattern:
+              metavariable: $PREFIX
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $PREFIX
+              regex: >-
+                ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^'\r\n]*'|`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`|(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^\r\n]*)$
+        exact: true
+      - patterns:
+          - pattern: $TMPL
+          - metavariable-regex:
+              metavariable: $TMPL
+              regex: >-
+                ^`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`$
+        exact: true
