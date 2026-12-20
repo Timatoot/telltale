@@ -176,13 +176,13 @@ type sourceFile struct {
 	resourceLists       map[uintptr]bool
 	resourceReaders     []*sitter.Node
 	transports          facts.TransportIndex
-	resourceIDs         facts.ResourceIDs
 	methodWrites        map[uintptr]map[string]bool
 	classFieldWrites    map[uintptr]map[string]bool
 	initFieldSeen       map[uintptr]map[string]bool
 	unstable            map[string]bool
 	localWrites         map[uintptr]map[string]bool
 	serverClasses       map[uintptr]serverKind
+	wrapperClasses      map[uintptr]*fastWrapperClass
 	lowInstances        map[uintptr]*lowServer
 	instanceIDs         map[uintptr]uint64
 	nextInstanceID      uint64
@@ -255,6 +255,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.fnTransportConf = make(map[uint64]bool)
 	f.lowHandlers = make(map[uintptr]lowHandler)
 	f.serverClasses = make(map[uintptr]serverKind)
+	f.wrapperClasses = make(map[uintptr]*fastWrapperClass)
 	f.lowInstances = make(map[uintptr]*lowServer)
 	f.resourceLists = make(map[uintptr]bool)
 	f.methodWrites = make(map[uintptr]map[string]bool)
@@ -540,7 +541,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.transportCall(n, env, state.body)
 		f.observeServerCall(n, env)
 		f.observePyRouterCall(n, env, state)
-		if !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
+		if !f.handleImperativeLowDecorator(n, env, state.loop) || !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
 		}
 	case "dictionary":
@@ -581,19 +582,25 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					}
 				} else if prev, exists := f.fnReturnOrigins[fnID]; !exists {
 					f.fnReturnOrigins[fnID] = retOrigin
-				} else if prev.kind != retOrigin.kind || prev.role != retOrigin.role || prev.ref != retOrigin.ref || prev.localFnID != retOrigin.localFnID {
+				} else if prev.kind != retOrigin.kind || prev.role != retOrigin.role || prev.ref != retOrigin.ref || prev.localFnID != retOrigin.localFnID || prev.wrapper != retOrigin.wrapper {
 					delete(f.fnReturnOrigins, fnID)
 					f.fnReturnConflict[fnID] = true
 				}
 			}
 		}
-		if state.low.resource && state.low.list {
+		switch {
+		case state.low.resource && state.low.list:
 			f.resourceLists[state.body] = true
 			if !f.resourceReturn(n, env, state) {
 				return "resource_limit"
 			}
-		} else if state.low.list && !f.listReturn(n, env, state) {
-			return "resource_limit"
+		case state.low.list:
+			if !f.listReturn(n, env, state) {
+				return "resource_limit"
+			}
+		case state.factory != nil:
+			f.recordFunctionListing(state.factory, n, env)
+			f.recordFunctionResourceListing(state.factory, n, env)
 		}
 	case "block":
 		state, env = f.enterBlock(n, state, env)
@@ -666,6 +673,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			entry.class = cls
 			parentScope.bind(className, entry)
 			env.fields = f.indexServerFields(n, env)
+			cls.wrapper = f.detectFastWrapperClass(n, env)
+			if cls.wrapper != nil {
+				f.wrapperClasses[n.Id()] = cls.wrapper
+			}
 			if ctorID := f.classCtors[b.classID]; ctorID != 0 {
 				entry := parentScope.names[className]
 				entry.ctorFnID = ctorID
@@ -724,6 +735,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					}
 					if kind := f.httpClientType(param.ChildByFieldName("type"), signature); kind != "" {
 						pb.httpClient, pb.httpFollowRedir = kind, true
+					}
+					if defVal := param.ChildByFieldName("value"); defVal != nil &&
+						signature != nil && signature.classSummary != nil && signature.classSummary.wrapper != nil {
+						if lit := f.literal(defVal); lit != nil {
+							pb.constant = lit
+						}
 					}
 					env.names[ident] = pb
 					paramPos++
@@ -1275,6 +1292,19 @@ func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
 			}
 			if len(props) > 0 {
 				return binding{objOriginProps: props}
+			}
+		}
+		if fn.Kind() == "identifier" {
+			if fb := env.lookup(f.text(fn)); fb.class != nil && fb.class.wrapper != nil {
+				return binding{
+					origin: serverOrigin{
+						kind:     originConcrete,
+						role:     fastServer,
+						instance: f.instanceKey(n.Id()),
+						wrapper:  fb.class.wrapper,
+					},
+					transportNode: n.Id(),
+				}
 			}
 		}
 		name := f.text(fn)

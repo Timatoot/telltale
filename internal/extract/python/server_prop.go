@@ -83,6 +83,7 @@ type serverOrigin struct {
 	prop      string
 	classID   uint64
 	field     string
+	wrapper   *fastWrapperClass
 }
 
 type callArgOrigin struct {
@@ -126,6 +127,7 @@ type propResolvedServer struct {
 	role     serverKind
 	instance serverInstanceKey
 	depth    int
+	wrapper  *fastWrapperClass
 }
 
 type propQueueItem struct {
@@ -143,20 +145,31 @@ type deferredToolReg struct {
 	handlerBodyID uintptr
 }
 
+type deferredWrapperTool struct {
+	origin        serverOrigin
+	method        string
+	site          model.Location
+	reg           registration
+	handlerBodyID uintptr
+}
+
 type deferredResourceReg struct {
 	origin serverOrigin
 	reg    resourceRegistration
 }
 
 type provisionalLowSummary struct {
-	origin           serverOrigin
-	dispatch         *dispatchSummary
-	resourceDispatch *resourceDispatch
-	tools            []registration
-	listedImports    []listedImport
-	listedExprs      []listedExprImport
-	resources        []resourceRegistration
-	registrations    []model.UnresolvedRegistration
+	origin                  serverOrigin
+	dispatch                *dispatchSummary
+	resourceDispatch        *resourceDispatch
+	tools                   []registration
+	listedImports           []listedImport
+	listedExprs             []listedExprImport
+	listedFunctions         []listedFunctionImport
+	listedFunctionResources []listedFunctionResourceImport
+	pendingReadResources    []pendingReadResource
+	resources               []resourceRegistration
+	registrations           []model.UnresolvedRegistration
 }
 
 func (f *sourceFile) instanceKey(ptr uintptr) serverInstanceKey {
@@ -877,63 +890,86 @@ func resolveServerExport(modules map[string]*moduleSummary, ref symbol, budget *
 	return nil, export{}
 }
 
-func resolveFactoryKind(modules map[string]*moduleSummary, file string, fnID uint64, seen []propParamSlot, depth int, budget *int) serverKind {
+func resolveFactoryTarget(modules map[string]*moduleSummary, file string, fnID uint64, seen []propParamSlot, depth int, budget *int) (serverKind, *fastWrapperClass) {
 	if depth > maxPropDepth {
-		return unknownServer
+		return unknownServer, nil
 	}
 	*budget -= 16
 	if *budget < 0 {
-		return unknownServer
+		return unknownServer, nil
 	}
 	m := modules[file]
 	if m == nil {
-		return unknownServer
+		return unknownServer, nil
 	}
 	key := propParamSlot{file: file, fnID: fnID}
 	if slices.Contains(seen, key) {
-		return unknownServer
+		return unknownServer, nil
 	}
 	seen = append(seen, key)
 	if k, ok := m.fnDeclaredKinds[fnID]; ok && k != unknownServer {
-		return k
+		return k, nil
 	}
 	ret, ok := m.fnReturnOrigins[fnID]
 	if !ok {
-		return unknownServer
+		return unknownServer, nil
 	}
 	switch ret.kind {
 	case originConcrete:
-		return ret.role
+		return ret.role, ret.wrapper
 	case originFactoryCall:
 		if ret.localFnID != 0 {
-			return resolveFactoryKind(modules, file, ret.localFnID, seen, depth+1, budget)
+			return resolveFactoryTarget(modules, file, ret.localFnID, seen, depth+1, budget)
 		}
 		if ret.ref.file != "" {
 			tmod, exp := resolveServerExport(modules, ret.ref, budget)
-			if tmod != nil && exp.fn != nil && exp.fn.id != 0 {
-				return resolveFactoryKind(modules, tmod.path, exp.fn.id, seen, depth+1, budget)
+			if tmod != nil {
+				if exp.class != nil && exp.class.wrapper != nil {
+					return fastServer, exp.class.wrapper
+				}
+				if exp.fn != nil && exp.fn.id != 0 {
+					return resolveFactoryTarget(modules, tmod.path, exp.fn.id, seen, depth+1, budget)
+				}
 			}
 		}
 	case originImport:
 		tmod, exp := resolveServerExport(modules, ret.ref, budget)
 		if tmod != nil {
+			if exp.class != nil && exp.class.wrapper != nil {
+				return fastServer, exp.class.wrapper
+			}
+			if exp.fn != nil && exp.fn.id != 0 {
+				return resolveFactoryTarget(modules, tmod.path, exp.fn.id, seen, depth+1, budget)
+			}
 			switch exp.origin.kind {
 			case originConcrete:
-				return exp.origin.role
+				return exp.origin.role, exp.origin.wrapper
 			case originFactoryCall:
 				if exp.origin.localFnID != 0 {
-					return resolveFactoryKind(modules, tmod.path, exp.origin.localFnID, seen, depth+1, budget)
+					return resolveFactoryTarget(modules, tmod.path, exp.origin.localFnID, seen, depth+1, budget)
 				}
 				if exp.origin.ref.file != "" {
 					rmod, rexp := resolveServerExport(modules, exp.origin.ref, budget)
-					if rmod != nil && rexp.fn != nil && rexp.fn.id != 0 {
-						return resolveFactoryKind(modules, rmod.path, rexp.fn.id, seen, depth+1, budget)
+					if rmod != nil {
+						if rexp.class != nil && rexp.class.wrapper != nil {
+							return fastServer, rexp.class.wrapper
+						}
+						if rexp.fn != nil && rexp.fn.id != 0 {
+							return resolveFactoryTarget(modules, rmod.path, rexp.fn.id, seen, depth+1, budget)
+						}
+					}
+				}
+			case originImport:
+				if exp.origin.ref.file != "" {
+					rmod, rexp := resolveServerExport(modules, exp.origin.ref, budget)
+					if rmod != nil && rexp.origin.kind == originConcrete {
+						return rexp.origin.role, rexp.origin.wrapper
 					}
 				}
 			}
 		}
 	}
-	return unknownServer
+	return unknownServer, nil
 }
 
 func propagateServers(ctx context.Context, files []string, modules map[string]*moduleSummary) {
@@ -987,8 +1023,12 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 		}
 		switch origin.kind {
 		case originConcrete:
-			if origin.role != unknownServer {
-				return []propResolvedServer{{role: origin.role, instance: origin.instance, depth: 0}}
+			if origin.role != unknownServer || origin.wrapper != nil {
+				role := origin.role
+				if role == unknownServer && origin.wrapper != nil {
+					role = fastServer
+				}
+				return []propResolvedServer{{role: role, instance: origin.instance, depth: 0, wrapper: origin.wrapper}}
 			}
 		case originImport:
 			if slices.Contains(seenRefs, origin.ref) {
@@ -1001,16 +1041,33 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			}
 		case originFactoryCall:
 			var r serverKind
+			var wrapper *fastWrapperClass
 			if origin.localFnID != 0 {
-				r = resolveFactoryKind(modules, mod.path, origin.localFnID, nil, 0, &mod.remaining)
+				r, wrapper = resolveFactoryTarget(modules, mod.path, origin.localFnID, nil, 0, &mod.remaining)
 			} else if origin.ref.file != "" {
 				tmod, exp := resolveServerExport(modules, origin.ref, &mod.remaining)
-				if tmod != nil && exp.fn != nil && exp.fn.id != 0 {
-					r = resolveFactoryKind(modules, tmod.path, exp.fn.id, nil, 0, &mod.remaining)
+				if tmod != nil {
+					switch {
+					case exp.class != nil && exp.class.wrapper != nil:
+						r, wrapper = fastServer, exp.class.wrapper
+					case exp.fn != nil && exp.fn.id != 0:
+						r, wrapper = resolveFactoryTarget(modules, tmod.path, exp.fn.id, nil, 0, &mod.remaining)
+					case exp.origin.kind != originNone:
+						if resolved := resolveStaticOrigin(tmod, exp.origin, seenRefs, depth+1); len(resolved) > 0 {
+							role := resolved[0].role
+							if role == unknownServer && resolved[0].wrapper != nil {
+								role = fastServer
+							}
+							return []propResolvedServer{{role: role, instance: origin.instance, depth: 0, wrapper: resolved[0].wrapper}}
+						}
+					}
 				}
 			}
-			if r != unknownServer {
-				return []propResolvedServer{{role: r, instance: origin.instance, depth: 0}}
+			if r != unknownServer || wrapper != nil {
+				if r == unknownServer {
+					r = fastServer
+				}
+				return []propResolvedServer{{role: r, instance: origin.instance, depth: 0, wrapper: wrapper}}
 			}
 		}
 		return nil
@@ -1078,7 +1135,7 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 				}
 				for _, v := range resolveStaticOrigin(mod, arg.origin, nil, 0) {
 					enqueueParam(propParamSlot{file: targetMod.path, fnID: targetFnID, paramIdx: pIdx, prop: arg.prop}, propResolvedServer{
-						role: v.role, instance: v.instance, depth: 1,
+						role: v.role, instance: v.instance, depth: 1, wrapper: v.wrapper,
 					})
 				}
 			}
@@ -1147,7 +1204,7 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 					continue
 				}
 				enqueueField(propFieldSlot{file: fe.file, classID: fe.edge.classID, field: fe.edge.field}, propResolvedServer{
-					role: item.val.role, instance: item.val.instance, depth: item.val.depth,
+					role: item.val.role, instance: item.val.instance, depth: item.val.depth, wrapper: item.val.wrapper,
 				})
 			}
 			for _, entry := range paramToCalls[item.param] {
@@ -1164,7 +1221,7 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 					continue
 				}
 				enqueueParam(propParamSlot{file: targetMod.path, fnID: targetFnID, paramIdx: pIdx, prop: entry.arg.prop}, propResolvedServer{
-					role: item.val.role, instance: item.val.instance, depth: item.val.depth + 1,
+					role: item.val.role, instance: item.val.instance, depth: item.val.depth + 1, wrapper: item.val.wrapper,
 				})
 			}
 		} else {
@@ -1182,7 +1239,7 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 					continue
 				}
 				enqueueParam(propParamSlot{file: targetMod.path, fnID: targetFnID, paramIdx: pIdx, prop: entry.arg.prop}, propResolvedServer{
-					role: item.val.role, instance: item.val.instance, depth: item.val.depth + 1,
+					role: item.val.role, instance: item.val.instance, depth: item.val.depth + 1, wrapper: item.val.wrapper,
 				})
 			}
 		}
@@ -1256,6 +1313,26 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			}
 			mod.materializedTools = true
 			mod.tools = append(mod.tools, dt.reg)
+		}
+
+		// Commit deferred wrapper-forwarded decorator registrations.
+		for _, dw := range mod.deferredWrapperTools {
+			if ctx.Err() != nil || mod.remaining < 0 {
+				return
+			}
+			resolved := resolveOriginBindings(mod, dw.origin)
+			matched := false
+			for _, v := range resolved {
+				if v.role == fastServer && v.wrapper != nil && v.wrapper.toolMethod(dw.method) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			mod.materializedTools = true
+			mod.tools = append(mod.tools, dw.reg)
 		}
 
 		// Commit deferred FastMCP static loop registrations.
@@ -1399,6 +1476,22 @@ func (m *moduleSummary) commitProvisionalLow(prov *provisionalLowSummary, inst s
 		le.before += baseTools
 		m.listedExprs = append(m.listedExprs, le)
 	}
+	for _, lf := range prov.listedFunctions {
+		lf.serverKey = inst
+		lf.before += baseTools
+		lf.provisional = false
+		m.listedFunctions = append(m.listedFunctions, lf)
+	}
+	for _, rf := range prov.listedFunctionResources {
+		rf.serverKey = inst
+		rf.provisional = false
+		m.listedFunctionResources = append(m.listedFunctionResources, rf)
+	}
+	for _, pr := range prov.pendingReadResources {
+		pr.serverKey = inst
+		pr.provisional = false
+		m.pendingReadResources = append(m.pendingReadResources, pr)
+	}
 	if len(prov.resources) > 0 {
 		m.materializedResources = true
 	}
@@ -1421,10 +1514,16 @@ func mergeDispatchSummary(dest map[serverInstanceKey]*dispatchSummary, key serve
 		cur.branches = make(map[string]dispatchBranch)
 	}
 	cur.dispatchers += src.dispatchers
-	if cur.dispatchers == 1 && src.callRouter != nil {
-		cur.callRouter = src.callRouter
+	if cur.dispatchers == 1 {
+		if src.callRouter != nil {
+			cur.callRouter = src.callRouter
+		}
+		if src.callRef.file != "" || src.callRef.name != "" {
+			cur.callRef = src.callRef
+		}
 	} else if cur.dispatchers > 1 {
 		cur.callRouter = nil
+		cur.callRef = symbol{}
 	}
 	for _, name := range slices.Sorted(maps.Keys(src.branches)) {
 		b := src.branches[name]

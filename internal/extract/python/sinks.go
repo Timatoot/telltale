@@ -103,13 +103,32 @@ func (f *sourceFile) extractArgumentKey(expr *sitter.Node, param string) string 
 	return ""
 }
 
+func (f *sourceFile) argumentKeyBase(n *sitter.Node, param string, depth int) bool {
+	if n == nil || depth > maxDepth {
+		return false
+	}
+	switch n.Kind() {
+	case "parenthesized_expression":
+		return f.argumentKeyBase(onlyChild(n), param, depth+1)
+	case "binary_operator", "boolean_operator":
+		op := f.text(n.ChildByFieldName("operator"))
+		if op == "or" || op == "and" {
+			return f.argumentKeyBase(n.ChildByFieldName("left"), param, depth+1) ||
+				f.argumentKeyBase(n.ChildByFieldName("right"), param, depth+1)
+		}
+	case "identifier":
+		return f.text(n) == param
+	}
+	return false
+}
+
 func (f *sourceFile) collectArgumentKeys(n *sitter.Node, param string, depth int, keys map[string]struct{}) {
 	if n == nil || depth > maxDepth || len(keys) > 1 {
 		return
 	}
 	switch n.Kind() {
 	case "subscript":
-		if f.text(n.ChildByFieldName("value")) == param {
+		if f.argumentKeyBase(n.ChildByFieldName("value"), param, 0) {
 			if key := f.literal(n.ChildByFieldName("subscript")); key != nil {
 				keys[*key] = struct{}{}
 			}
@@ -117,7 +136,7 @@ func (f *sourceFile) collectArgumentKeys(n *sitter.Node, param string, depth int
 	case "call":
 		fn := n.ChildByFieldName("function")
 		if fn != nil && fn.Kind() == "attribute" &&
-			f.text(fn.ChildByFieldName("object")) == param &&
+			f.argumentKeyBase(fn.ChildByFieldName("object"), param, 0) &&
 			f.text(fn.ChildByFieldName("attribute")) == "get" {
 			if first := firstChild(n.ChildByFieldName("arguments")); first != nil &&
 				first.Kind() != "keyword_argument" && first.Kind() != "dictionary_splat" && first.Kind() != "list_splat" {
