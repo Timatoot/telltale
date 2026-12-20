@@ -273,6 +273,12 @@ type sourceFile struct {
 	wrapperLines             map[string]int
 	listLine                 int
 	callLine                 int
+	callTargets              map[uintptr]*sitter.Node
+	methodClass              map[uintptr]uint64
+	classValues              map[uint64]*classValueInfo
+	newClassCalls            map[uint64][]*sitter.Node
+	objectCollectionCalls    map[uintptr]objectCollectionKind
+	boundMethodCalls         []boundMethodCall
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -339,6 +345,11 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.importTransportProxy = make(map[importRef]uintptr)
 	f.fnTransportReturn = make(map[uintptr]uintptr)
 	f.fnTransportConf = make(map[uintptr]bool)
+	f.callTargets = make(map[uintptr]*sitter.Node)
+	f.methodClass = make(map[uintptr]uint64)
+	f.classValues = make(map[uint64]*classValueInfo)
+	f.newClassCalls = make(map[uint64][]*sitter.Node)
+	f.objectCollectionCalls = make(map[uintptr]objectCollectionKind)
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
@@ -349,6 +360,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 		f.invalidateConstant(write)
 	}
+	f.expandBoundMethodCalls()
 	f.materializeConstExports()
 	f.materializeSchemaExports()
 	f.materializeToolExports()
@@ -826,6 +838,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if isServerCtorRole(ctor.role) || isServerInstanceRole(f.value(n, env).role) {
 			f.serverNewExprs[n.Id()] = true
 		}
+		if ctor.classID != 0 && len(f.newClassCalls[ctor.classID]) < 64 {
+			f.remaining -= 8
+			f.newClassCalls[ctor.classID] = append(f.newClassCalls[ctor.classID], n)
+		}
 		f.observeCall(n, env, owner)
 		f.observeServerCall(n, env, owner)
 	case "return_statement":
@@ -846,6 +862,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")
 		fnExpr := unwrapExpr(fn)
+		f.recordCallTarget(n, fnExpr, env)
+		f.observeBoundMethodCall(n, env)
 		if fnRef := f.reference(fnExpr, env); fnRef.role == zodToJsonSchemaFn || fnRef.role == zodToJsonSchemaModule {
 			f.zodToJsonSchemaCalls[n.Id()] = true
 		} else if kind(fnExpr) == "identifier" && f.text(fnExpr) == "zodToJsonSchema" {
@@ -876,6 +894,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				if kind(obj) == "identifier" && f.text(obj) == "Object" {
 					if _, shadowed := env.lookup("Object"); !shadowed {
 						f.objectFreezeCalls[n.Id()] = true
+					}
+				}
+			case "entries", "values", "keys":
+				if kind(obj) == "identifier" && f.text(obj) == "Object" {
+					if _, shadowed := env.lookup("Object"); !shadowed {
+						f.objectCollectionCalls[n.Id()] = objectCollectionKind(method)
 					}
 				}
 			case "assign":
@@ -1451,6 +1475,11 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 	}
 	clsID := f.classID(classNode)
 	cls := f.getClassSummary(classNode, env)
+	cvi := f.classValues[clsID]
+	if cvi == nil {
+		cvi = newClassValueInfo()
+		f.classValues[clsID] = cvi
+	}
 	mutatedFields := make(map[string]bool)
 	mutatedStaticFields := make(map[string]bool)
 	var constructor *sitter.Node
@@ -1463,6 +1492,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			receiver = env.staticReceiver
 		}
 		name := m.ChildByFieldName("name")
+		f.methodClass[m.Id()] = clsID
 		if f.text(name) == "constructor" && receiver == env {
 			constructor = m
 		} else if (kind(name) == "property_identifier" || kind(name) == "private_property_identifier") && !hasToken(m, "get") && !hasToken(m, "set") {
@@ -1527,6 +1557,9 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		}
 		propName := f.text(name)
 		initializer := m.ChildByFieldName("value")
+		if receiver == env && initializer != nil {
+			cvi.fieldInits[propName] = initializer
+		}
 		b := f.value(initializer, receiver)
 		switch {
 		case initializer == nil:
@@ -1585,6 +1618,7 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 	f.classCtors[clsID] = ctorFnID
 	// Initializers run before the constructor body regardless of source order.
 	params := &scope{parent: env, names: make(map[string]binding)}
+	ctorParamNames := make(map[string]int)
 	pos := 0
 	for param := range children(constructor.ChildByFieldName("parameters")) {
 		b, _ := f.parameterTypeBinding(param, env)
@@ -1592,8 +1626,15 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 			b.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: pos}
 		}
 		f.bindPattern(params, param, b, 0)
+		pattern := param.ChildByFieldName("pattern")
+		if kind(pattern) == "identifier" {
+			ctorParamNames[f.text(pattern)] = pos
+		}
 		if hasToken(param, "accessibility_modifier") || hasToken(param, "readonly") {
-			propName := f.text(param.ChildByFieldName("pattern"))
+			propName := f.text(pattern)
+			if propName != "" {
+				cvi.ctorParamFields[propName] = pos
+			}
 			if mutatedFields[propName] {
 				b.instanceClass = classRef{}
 			}
@@ -1624,9 +1665,25 @@ func (f *sourceFile) scanClassFields(classNode, body *sitter.Node, env *scope) {
 		left := unwrapExpr(assign.ChildByFieldName("left"))
 		if kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this" {
 			prop := f.text(left.ChildByFieldName("property"))
+			right := assign.ChildByFieldName("right")
+			if assign.Kind() == "assignment_expression" {
+				cvi.ctorAssigned[prop]++
+				if kind(unwrapExpr(right)) == "identifier" {
+					if idx, ok := ctorParamNames[f.text(unwrapExpr(right))]; ok {
+						cvi.ctorFieldParams[prop] = idx
+						delete(cvi.ctorFieldExprs, prop)
+					} else {
+						cvi.ctorFieldExprs[prop] = right
+						delete(cvi.ctorFieldParams, prop)
+					}
+				} else {
+					cvi.ctorFieldExprs[prop] = right
+					delete(cvi.ctorFieldParams, prop)
+				}
+			}
 			var b binding
 			if assign.Kind() == "assignment_expression" {
-				b = f.value(assign.ChildByFieldName("right"), params)
+				b = f.value(right, params)
 			}
 			if mutatedFields[prop] || seenCtorFields[prop] {
 				b.instanceClass = classRef{}

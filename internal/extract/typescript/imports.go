@@ -81,6 +81,10 @@ type moduleSummary struct {
 	fieldAssignEdges      []fieldAssignEdge
 	fnReturnOrigins       map[uint64]serverOrigin
 	fnReturnConflict      map[uint64]bool
+	fnReturnedClosures    map[uint64]uint64
+	fnClosureConflict     map[uint64]bool
+	fnToolExports         map[string]*toolListExpr
+	fnListingExports      map[string]*toolListExpr
 	fnDeclaredRoles       map[uint64]role
 	fnDeclaredTypeRefs    map[uint64]importRef
 	classCtors            map[uint64]uint64

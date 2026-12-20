@@ -133,6 +133,34 @@ func (f *sourceFile) factoryReturnValue(fn, value *sitter.Node, env *scope) {
 		summary.inferred = unknown
 	}
 	f.factories[fn.Id()] = summary
+	if id := f.fnID(fn); id != 0 {
+		conflict := f.fnClosureConflict[id]
+		if valBinding.handler != nil && !f.mutatedFns[valBinding.handler.Id()] {
+			closureID := f.fnID(valBinding.handler)
+			if closureID != id && !conflict {
+				if prev, ok := f.fnReturnedClosures[id]; ok {
+					if prev != closureID {
+						delete(f.fnReturnedClosures, id)
+						if f.fnClosureConflict == nil {
+							f.fnClosureConflict = make(map[uint64]bool)
+						}
+						f.fnClosureConflict[id] = true
+					}
+				} else {
+					if f.fnReturnedClosures == nil {
+						f.fnReturnedClosures = make(map[uint64]uint64)
+					}
+					f.fnReturnedClosures[id] = closureID
+				}
+			}
+		} else if ok := f.fnReturnedClosures[id]; ok != 0 && !conflict {
+			delete(f.fnReturnedClosures, id)
+			if f.fnClosureConflict == nil {
+				f.fnClosureConflict = make(map[uint64]bool)
+			}
+			f.fnClosureConflict[id] = true
+		}
+	}
 }
 
 func (f *sourceFile) factoryRole(fn *sitter.Node) role {
@@ -300,11 +328,12 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 		if fast {
 			descriptor := unwrapExpr(first(args))
 			field := "execute"
-			if method == "addTool" && f.constString(first(args)) != nil {
+			switch {
+			case method == "addTool" && f.constString(first(args)) != nil:
 				for arg := range children(args) {
 					handler = arg
 				}
-			} else if method != "addTool" {
+			case method != "addTool":
 				field = "load"
 				if b := f.reference(descriptor, env); b.constant != nil && b.constant.EndByte() <= call.StartByte() {
 					descriptor = f.constantValue(b.constant)
@@ -313,7 +342,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 					f.remaining -= int(descriptor.EndByte() - descriptor.StartByte())
 				}
 				handler = f.object(descriptor).values[field]
-			} else {
+			default:
 				handler = f.object(descriptor).values[field]
 			}
 			// A named descriptor's callback is bound in the descriptor's
@@ -454,6 +483,17 @@ func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role ro
 	}
 	fn := callback.handler
 	if fn == nil {
+		if callback.ref.file != "" && callback.ref.name != "" && callback.ref.name != "*" {
+			f.remaining -= 48
+			if f.remaining >= 0 {
+				f.pendingListings = append(f.pendingListings, pendingListing{
+					site:     *f.location(call),
+					instance: instance,
+					expr:     &toolListExpr{kind: toolListListingCall, ref: callback.ref, location: *f.location(call)},
+				})
+				return
+			}
+		}
 		f.opaqueListing(call, role, instance)
 		return
 	}
@@ -496,6 +536,36 @@ func (f *sourceFile) listing(expr, call *sitter.Node, instance serverInstanceKey
 	if resourceRequest(role) {
 		f.resourceListing(expr, call, instance, role)
 		return
+	}
+	if expr != nil {
+		if resolved := unwrapExpr(expr); kind(resolved) == "call_expression" {
+			if target := f.callTargets[resolved.Id()]; target != nil {
+				if listExpr := f.localListingToolList(resolved, 0); listExpr != nil {
+					f.remaining -= 48
+					if f.remaining >= 0 {
+						f.pendingListings = append(f.pendingListings, pendingListing{
+							site:     *f.location(call),
+							instance: instance,
+							expr:     listExpr,
+						})
+					}
+					return
+				}
+			} else {
+				fn := unwrapExpr(resolved.ChildByFieldName("function"))
+				if iref := f.importRefs[fn.Id()]; iref.file != "" && iref.name != "" && iref.name != "*" {
+					f.remaining -= 48
+					if f.remaining >= 0 {
+						f.pendingListings = append(f.pendingListings, pendingListing{
+							site:     *f.location(call),
+							instance: instance,
+							expr:     &toolListExpr{kind: toolListListingCall, ref: iref, location: *f.location(resolved)},
+						})
+					}
+					return
+				}
+			}
+		}
 	}
 	toolsVal := f.object(f.constantValue(expr)).values["tools"]
 	array := f.constantValue(toolsVal)
