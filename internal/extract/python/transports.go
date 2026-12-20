@@ -1282,7 +1282,9 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq
 					boolExpr = true
 				case "and":
 					if rejectsMissing || disjunction {
-						return
+						if disjunction || !rejectsMissing || !f.isMCPRouteGuardOperand(p, child, env) {
+							return
+						}
 					}
 					conjunction = true
 					boolExpr = true
@@ -1657,6 +1659,26 @@ func (f *sourceFile) authBeforeDispatch(guard *sitter.Node, env *scope) bool {
 		}
 	}
 	return true
+}
+
+func (f *sourceFile) isMCPRouteGuardOperand(p, child *sitter.Node, env *scope) bool {
+	if p == nil || child == nil {
+		return false
+	}
+	left, right := p.ChildByFieldName("left"), p.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return false
+	}
+	var other *sitter.Node
+	switch {
+	case left.Id() == child.Id():
+		other = right
+	case right.Id() == child.Id():
+		other = left
+	default:
+		return false
+	}
+	return f.isMCPPathCoverageExpr(other, env)
 }
 
 func (f *sourceFile) oauthURLString(n *sitter.Node, env *scope) *string {

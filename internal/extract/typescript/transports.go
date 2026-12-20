@@ -84,6 +84,10 @@ func (f *sourceFile) exportTransport(name string, node *sitter.Node, b binding) 
 	}
 	switch {
 	case b.handler != nil:
+		if f.authFactoryFns[b.handler.Id()] {
+			f.transports.Export(name, b.handler.Id(), false)
+			return
+		}
 		if !f.fnTransportConf[b.handler.Id()] {
 			if retID := f.fnTransportReturn[b.handler.Id()]; f.transports.HasScope(retID) {
 				f.transports.Export(name, retID, true)
@@ -678,6 +682,8 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 	key := transportRoute{app: app}
 	dest := n.Id()
 	global := key
+	explicitPath := f.literal(firstArg)
+	guardPrefix := ""
 	switch method {
 	case "register":
 		if f.reference(firstArg, env).qualified == "@fastify/cors" {
@@ -694,14 +700,30 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 			return
 		}
 	default:
-		path := f.literal(firstArg)
-		if path == nil && method != "use" {
+		if explicitPath == nil && method != "use" {
 			return
 		}
-		if path != nil && *path != "*" && *path != "/*" && (*path != "/" || method != "use") {
-			key.path = *path
+		if explicitPath != nil && *explicitPath != "*" && *explicitPath != "/*" && (*explicitPath != "/" || method != "use") {
+			key.path = *explicitPath
+		}
+		if method == "use" && (explicitPath == nil || *explicitPath == "/") {
+			var handlers []*sitter.Node
+			for arg := range children(args) {
+				if explicitPath != nil && firstArg != nil && arg.Id() == firstArg.Id() {
+					continue
+				}
+				handlers = append(handlers, arg)
+			}
+			if len(handlers) == 1 {
+				if fn := f.middlewareFunctionNode(handlers[0], env); fn != nil {
+					if prefix, ok := f.tsMiddlewareGuardPrefix(fn); ok && prefix != "" && prefix != "/" {
+						guardPrefix = prefix
+					}
+				}
+			}
 		}
 	}
+	guarded := guardPrefix != ""
 	f.transports.Inherit(dest, app)
 	f.transports.Inherit(dest, f.transportMiddleware[global])
 	if key != global {
@@ -724,11 +746,25 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 			f.transports.Inherit(dest, f.transportMiddleware[key])
 		}
 	}
+	if key.path != "" && !guarded {
+		for _, gm := range f.transportGuarded[app] {
+			if tsGuardPathCovers(gm.prefix, key.path) {
+				f.transports.Inherit(dest, gm.scope)
+			}
+		}
+	}
 	if method == "use" || method == "addHook" || method == "register" {
 		if f.transportMiddleware == nil {
 			f.transportMiddleware = make(map[transportRoute]uintptr)
 		}
-		f.transportMiddleware[key] = dest
+		if guarded {
+			if f.transportGuarded == nil {
+				f.transportGuarded = make(map[uintptr][]transportGuardedMiddleware)
+			}
+			f.transportGuarded[app] = append(f.transportGuarded[app], transportGuardedMiddleware{prefix: guardPrefix, scope: dest})
+		} else {
+			f.transportMiddleware[key] = dest
+		}
 		if appSym.File != "" && key == global {
 			f.transports.MountImport(appSym, dest)
 		}
@@ -742,6 +778,25 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 		if sym := f.transportSymbol(arg, env); sym.File != "" {
 			f.transports.MiddlewareImport(dest, sym)
 			f.transports.MountImport(sym, dest)
+		}
+		u := unwrapExpr(arg)
+		if kind(u) == "call_expression" && f.authCallArgsLiteral(u) {
+			if sym := f.transportSymbol(arg, env); sym.File != "" {
+				f.transports.MiddlewareCall(dest, sym)
+			}
+			callee := unwrapExpr(u.ChildByFieldName("function"))
+			if localFn := f.reference(callee, env).handler; localFn != nil {
+				hID := h
+				if hID == 0 {
+					hID = u.Id()
+				}
+				fnNode := localFn
+				f.deferTransport(func() {
+					if f.authFactoryFns[fnNode.Id()] {
+						f.transports.Options(hID).Auth = true
+					}
+				})
+			}
 		}
 	}
 }

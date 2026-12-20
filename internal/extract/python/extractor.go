@@ -612,7 +612,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		var b binding
 		switch n.Kind() {
 		case "class_definition":
-			// Installed class-based HTTP middleware checks headers in dispatch().
+			// Installed class-based HTTP middleware checks headers in dispatch()
+			// or in a structurally verified raw ASGI __call__.
 			for method := range children(n.ChildByFieldName("body")) {
 				if method.Kind() == "decorated_definition" {
 					method = method.ChildByFieldName("definition")
@@ -622,6 +623,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						b.transportNode = body.Id()
 						b.middlewareClass = true
 					}
+				}
+			}
+			if !b.middlewareClass {
+				if bodyID := f.provenASGIAuthMiddleware(n, env); bodyID != 0 {
+					b.transportNode = bodyID
+					b.middlewareClass = true
+					f.transports.Options(bodyID).Auth = true
 				}
 			}
 			b.subclass = f.serverSubclass(n, env)

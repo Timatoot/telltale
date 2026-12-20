@@ -234,6 +234,10 @@ type sourceFile struct {
 	importTransportProxy     map[importRef]uintptr
 	fnTransportReturn        map[uintptr]uintptr
 	fnTransportConf          map[uintptr]bool
+	authMiddlewareFns        map[uintptr]bool
+	authFactoryFns           map[uintptr]bool
+	knownAuthFns             map[uintptr]bool
+	transportGuarded         map[uintptr][]transportGuardedMiddleware
 	transports               facts.TransportIndex
 	transportActions         []func()
 	urlGuardChecks           []func()
@@ -1002,6 +1006,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.collectExports(n, env)
 	case "switch_statement", "if_statement":
 		f.dispatch(n, owner, env)
+	}
+	if isFunction(n) {
+		f.analyzeTransportAuthFunction(n, env)
 	}
 	if f.remaining < 0 {
 		return "resource_limit"

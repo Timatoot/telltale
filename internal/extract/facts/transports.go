@@ -82,15 +82,18 @@ type TransportScopeSummary struct {
 	Middleware        []uint32
 	ParentImports     []TransportSymbol
 	MiddlewareImports []TransportSymbol
+	MiddlewareCalls   []TransportSymbol
 }
 
 // TransportExportEdge maps an exported symbol to a local scope or re-export target.
 type TransportExportEdge struct {
-	Name      string
-	LocalID   uint32
-	IsFactory bool
-	IsWrapper bool
-	ReExport  TransportSymbol
+	Name                  string
+	LocalID               uint32
+	IsFactory             bool
+	IsWrapper             bool
+	AuthMiddleware        bool
+	AuthMiddlewareFactory bool
+	ReExport              TransportSymbol
 }
 
 // TransportMountEdge records a cross-file listener or router/sub-app mount
@@ -126,6 +129,7 @@ type transportScope struct {
 	middleware        []uintptr
 	parentImports     []TransportSymbol
 	middlewareImports []TransportSymbol
+	middlewareCalls   []TransportSymbol
 }
 
 type transportSite struct {
@@ -145,10 +149,12 @@ type transportWrapper struct {
 }
 
 type transportExport struct {
-	id        uintptr
-	isFactory bool
-	isWrapper bool
-	reExport  TransportSymbol
+	id                    uintptr
+	isFactory             bool
+	isWrapper             bool
+	authMiddleware        bool
+	authMiddlewareFactory bool
+	reExport              TransportSymbol
 }
 
 type transportMount struct {
@@ -237,6 +243,14 @@ func (t *TransportIndex) MiddlewareImport(id uintptr, target TransportSymbol) {
 	}
 }
 
+// MiddlewareCall records an imported middleware factory invoked at the mount site.
+func (t *TransportIndex) MiddlewareCall(id uintptr, target TransportSymbol) {
+	if id != 0 && target.File != "" && target.Name != "" {
+		s := t.scope(id)
+		s.middlewareCalls = append(s.middlewareCalls, target)
+	}
+}
+
 func (t *TransportIndex) Export(name string, id uintptr, isFactory bool) {
 	if name == "" || id == 0 {
 		return
@@ -252,6 +266,20 @@ func (t *TransportIndex) Export(name string, id uintptr, isFactory bool) {
 func (t *TransportIndex) MarkWrapper(name string) {
 	exp := t.exports[name]
 	exp.isWrapper = true
+	t.exports[name] = exp
+}
+
+// MarkAuthMiddleware marks a proven exported HTTP auth middleware function.
+func (t *TransportIndex) MarkAuthMiddleware(name string) {
+	exp := t.exports[name]
+	exp.authMiddleware = true
+	t.exports[name] = exp
+}
+
+// MarkAuthMiddlewareFactory marks a proven exported factory returning auth middleware.
+func (t *TransportIndex) MarkAuthMiddlewareFactory(name string) {
+	exp := t.exports[name]
+	exp.authMiddlewareFactory = true
 	t.exports[name] = exp
 }
 
@@ -302,6 +330,7 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 			IsExpressOrNode:   s.isExpressOrNode,
 			ParentImports:     slices.Clone(s.parentImports),
 			MiddlewareImports: slices.Clone(s.middlewareImports),
+			MiddlewareCalls:   slices.Clone(s.middlewareCalls),
 		}
 		if len(s.parents) > 0 {
 			summary.Parents = make([]uint32, 0, len(s.parents))
@@ -331,11 +360,13 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 		exports = make(map[string]TransportExportEdge, len(t.exports))
 		for name, exp := range t.exports {
 			exports[name] = TransportExportEdge{
-				Name:      name,
-				LocalID:   idMap[exp.id],
-				IsFactory: exp.isFactory,
-				IsWrapper: exp.isWrapper,
-				ReExport:  exp.reExport,
+				Name:                  name,
+				LocalID:               idMap[exp.id],
+				IsFactory:             exp.isFactory,
+				IsWrapper:             exp.isWrapper,
+				AuthMiddleware:        exp.authMiddleware,
+				AuthMiddlewareFactory: exp.authMiddlewareFactory,
+				ReExport:              exp.reExport,
 			}
 		}
 	}
@@ -414,33 +445,37 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 		byFile[summaries[i].Path] = &summaries[i]
 	}
 
-	resolveExport := func(sym TransportSymbol) (scopeRef, bool, bool) {
+	resolveExportEdge := func(sym TransportSymbol) (scopeRef, TransportExportEdge, bool) {
 		cur := sym
 		var visited [MaxTransportCrossFileDepth + 1]TransportSymbol
 		for step := 0; step <= MaxTransportCrossFileDepth; step++ {
 			if cur.File == "" || cur.Name == "" {
-				return scopeRef{}, false, false
+				return scopeRef{}, TransportExportEdge{}, false
 			}
 			for j := range step {
 				if visited[j] == cur {
-					return scopeRef{}, false, false
+					return scopeRef{}, TransportExportEdge{}, false
 				}
 			}
 			visited[step] = cur
 			mod := byFile[cur.File]
 			if mod == nil {
-				return scopeRef{}, false, false
+				return scopeRef{}, TransportExportEdge{}, false
 			}
 			exp, ok := mod.Exports[cur.Name]
 			if !ok {
-				return scopeRef{}, false, false
+				return scopeRef{}, TransportExportEdge{}, false
 			}
 			if exp.LocalID != 0 {
-				return scopeRef{file: mod.Path, id: exp.LocalID}, exp.IsFactory, true
+				return scopeRef{file: mod.Path, id: exp.LocalID}, exp, true
 			}
 			cur = exp.ReExport
 		}
-		return scopeRef{}, false, false
+		return scopeRef{}, TransportExportEdge{}, false
+	}
+	resolveExport := func(sym TransportSymbol) (scopeRef, bool, bool) {
+		ref, exp, ok := resolveExportEdge(sym)
+		return ref, exp.IsFactory, ok
 	}
 
 	// Build incoming mount edges in deterministic sorted file order.
@@ -561,7 +596,7 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 						if sc == nil {
 							continue
 						}
-						*remaining -= 1 + len(sc.Parents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports)
+						*remaining -= 1 + len(sc.Parents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports) + len(sc.MiddlewareCalls)
 						if *remaining < 0 || ctx.Err() != nil {
 							return nil
 						}
@@ -573,6 +608,11 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 							}
 							if item.depth < MaxTransportCrossFileDepth {
 								for _, sym := range sc.MiddlewareImports {
+									if target, _, ok := resolveExport(sym); ok {
+										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
+									}
+								}
+								for _, sym := range sc.MiddlewareCalls {
 									if target, _, ok := resolveExport(sym); ok {
 										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
 									}
@@ -614,6 +654,17 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 								}
 							}
 							for _, sym := range sc.MiddlewareImports {
+								if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddleware {
+									options.Auth = true
+								}
+								if target, _, ok := resolveExport(sym); ok {
+									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
+								}
+							}
+							for _, sym := range sc.MiddlewareCalls {
+								if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddlewareFactory {
+									options.Auth = true
+								}
 								if target, _, ok := resolveExport(sym); ok {
 									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
 								}
@@ -685,6 +736,24 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 		}
 	}
 	return out
+}
+
+// PathPrefixCovers reports whether target is at or below prefix on a segment
+// boundary. The root covers every absolute path; /mcp covers /mcp/v1 but
+// /mcp2 and /health do not cover /mcp.
+func PathPrefixCovers(prefix, target string) bool {
+	if !strings.HasPrefix(prefix, "/") || !strings.HasPrefix(target, "/") {
+		return false
+	}
+	p := strings.TrimRight(prefix, "/")
+	if p == "" {
+		return true
+	}
+	t := target
+	if len(t) > 1 {
+		t = strings.TrimRight(t, "/")
+	}
+	return t == p || strings.HasPrefix(t, p+"/")
 }
 
 // IsPermissiveOriginRegex reports whether a regex matches arbitrary origins.
