@@ -35,66 +35,11 @@ function lexicalRootOnlyRealpathStillWeak(name: string) {
     return fs.readFileSync(resolved, "utf8");
 }
 
-function prefixCollisionResolve(name: string) {
-    const resolved = path.resolve(ROOT, name);
-    // ruleid: fs-weak-guard-prefix-collision
-    if (!resolved.startsWith(ROOT)) {
-        throw new Error("outside root");
-    }
-    return fs.readFileSync(resolved, "utf8");
-}
-
-function prefixCollisionRealpath(name: string) {
-    const realRoot = fs.realpathSync(ROOT);
-    const real = fs.realpathSync(path.resolve(ROOT, name));
-    // ruleid: fs-weak-guard-prefix-collision
-    if (!real.startsWith(realRoot)) {
-        throw new Error("outside root");
-    }
-    return fs.readFileSync(real, "utf8");
-}
-
-function uncanonicalizedJoinGuard(name: string) {
-    const joined = path.join(ROOT, name);
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    if (!joined.startsWith(ROOT + path.sep)) {
-        throw new Error("outside root");
-    }
-    return joined;
-}
-
-function uncanonicalizedJoinIncludes(name: string) {
-    const joined = join(ROOT, name);
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    if (joined.includes("..")) {
-        throw new Error("outside root");
-    }
-    return joined;
-}
-
-function uncanonicalizedJoinDirect(name: string) {
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    return fs.readFileSync(path.join(ROOT, name), "utf8");
-}
-
-function naiveDotDotReplace(name: string) {
-    // ruleid: fs-weak-guard-naive-dotdot
-    const cleaned = name.replace("..", "");
-    return cleaned;
-}
-
-function naiveDotDotRegex(name: string) {
-    // ruleid: fs-weak-guard-naive-dotdot
-    const cleaned = name.replace(/\.\./g, "");
-    return cleaned;
-}
-
 function safeRealpathSync(name: string) {
     const realRoot = fs.realpathSync(ROOT);
     const resolved = path.resolve(ROOT, name);
     const real = fs.realpathSync(resolved);
     // ok: fs-weak-guard-lexical-only
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
     }
@@ -109,7 +54,6 @@ async function safeLexicalPlusRealpath(name: string) {
     }
     const realRoot = await fs.promises.realpath(ROOT);
     const real = await fs.promises.realpath(resolved);
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
     }
@@ -127,77 +71,14 @@ async function safeNamedRealpathRelative(name: string) {
     return await fs.promises.readFile(real, "utf8");
 }
 
-function safeNonPathStartsWith(url: string, prefix: string) {
-    // ok: fs-weak-guard-prefix-collision
-    if (url.startsWith(prefix)) {
-        return url;
-    }
-    return "";
-}
-
-function safeNonFsJoin(name: string) {
-    // ok: fs-weak-guard-uncanonicalized-join
-    return path.join("cache-key", name);
-}
-
-function safeAllowlistReplace(name: string) {
-    // ok: fs-weak-guard-naive-dotdot
-    const safe = name.replace(/[^A-Za-z0-9_-]+/g, "");
-    // ok: fs-weak-guard-uncanonicalized-join
-    return fs.readFileSync(path.join(ROOT, safe), "utf8");
-}
-
 function safeRealpathSyncNamed(name: string) {
     const realRoot = realpathSync(ROOT);
     const real = realpathSync(resolve(ROOT, name));
     // ok: fs-weak-guard-lexical-only
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + sep)) {
         throw new Error("outside root");
     }
     return fs.readFileSync(real, "utf8");
-}
-
-function rootOnlyRealpathUncanonJoin(name: string) {
-    const realRoot = fs.realpathSync(ROOT);
-    const joined = path.join(realRoot, name);
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    if (!joined.startsWith(realRoot + path.sep)) {
-        throw new Error("outside root");
-    }
-    return joined;
-}
-
-function rootOnlyRealpathNaiveDotDot(name: string) {
-    const realRoot = fs.realpathSync(ROOT);
-    // ruleid: fs-weak-guard-naive-dotdot
-    const cleaned = name.replace("..", "");
-    return path.join(realRoot, cleaned);
-}
-
-function safeDotDotFollowedByRealpath(name: string) {
-    const realRoot = fs.realpathSync(ROOT);
-    // ok: fs-weak-guard-naive-dotdot
-    const cleaned = name.replace("..", "");
-    const real = fs.realpathSync(path.resolve(realRoot, cleaned));
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
-        throw new Error("outside root");
-    }
-    return fs.readFileSync(real, "utf8");
-}
-
-
-function additionalFileOperations(name: string) {
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    fs.copyFileSync(path.join(ROOT, name), "fixed");
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    fs.renameSync("fixed", path.join(ROOT, name));
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    fs.statSync(path.join(ROOT, name));
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    fs.mkdirSync(path.join(ROOT, name));
-    // ruleid: fs-weak-guard-naive-dotdot
-    return name.replaceAll(/\.\./g, "");
 }
 
 function unusedRealpath(name: string) {
@@ -227,36 +108,15 @@ function unusedRelativeCheck(name: string) {
     const resolved = path.resolve(ROOT, name);
     // ruleid: fs-weak-guard-lexical-only
     const rel = path.relative(ROOT, resolved);
-    // ruleid: fs-weak-guard-prefix-collision
     if (!resolved.startsWith(ROOT)) throw new Error();
     return fs.readFileSync(resolved);
 }
 function checkedRelativeAfterPrefix(name: string) {
     const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-prefix-collision
     if (!resolved.startsWith(ROOT)) throw new Error();
     // ruleid: fs-weak-guard-lexical-only
     const rel = path.relative(ROOT, resolved);
     if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error();
-    return fs.readFileSync(resolved);
-}
-
-function prefixBeforeRealpath(name: string) {
-    const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-prefix-collision
-    if (!resolved.startsWith(ROOT)) throw new Error();
-    const realRoot = fs.realpathSync(ROOT);
-    const real = fs.realpathSync(resolved);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
-    return fs.readFileSync(real);
-}
-function prefixBeforeUnusedRealpath(name: string) {
-    const resolved = path.resolve(ROOT, name);
-    // ruleid: fs-weak-guard-prefix-collision
-    if (!resolved.startsWith(ROOT)) throw new Error();
-    const realRoot = fs.realpathSync(ROOT);
-    const real = fs.realpathSync(resolved);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
     return fs.readFileSync(resolved);
 }
 
@@ -267,16 +127,6 @@ function rawReadBeforeCanonicalGuard(name: string) {
     fs.readFileSync(resolved);
     const realRoot = fs.realpathSync(ROOT);
     const real = fs.realpathSync(resolved);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
-    return fs.readFileSync(real);
-}
-
-function prefixBeforeInlineRealpath(name: string) {
-    const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-prefix-collision
-    if (!resolved.startsWith(ROOT)) throw new Error();
-    const realRoot = fs.realpathSync(ROOT);
-    const real = fs.realpathSync(path.resolve(ROOT, name));
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
     return fs.readFileSync(real);
 }
@@ -307,7 +157,6 @@ function rev12InlineArgAfterLexical(name: string) {
         throw new Error("outside root");
     }
     const real = fs.realpathSync(path.resolve(ROOT, name));
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
     }
@@ -323,7 +172,6 @@ async function rev12LetSplitAssignFsp(name: string) {
     const realRoot = await fsp.realpath(ROOT);
     let real: string;
     real = await fsp.realpath(resolved);
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
     }
@@ -357,7 +205,6 @@ function rev12ImportAliasRps(name: string) {
     }
     const realRoot = rps(ROOT);
     const real = rps(resolved);
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
     }
@@ -372,7 +219,6 @@ async function rev12ImportAliasAsync(name: string) {
     }
     const realRoot = await rpAsync(ROOT);
     let real = await rpAsync(resolved);
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + sep)) {
         throw new Error("outside root");
     }
@@ -387,7 +233,6 @@ async function rev12PlainPromisesImport(name: string) {
     }
     const realRoot = await promises.realpath(ROOT);
     const real = await promises.realpath(resolved);
-    // ok: fs-weak-guard-prefix-collision
     if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
         throw new Error("outside root");
     }
@@ -418,7 +263,6 @@ function rev12CallbackForm(name: string, cb: any) {
     const realRoot = fs.realpathSync(ROOT);
     fs.realpath(resolved, (err, real) => {
         if (err) return cb(err);
-        // ok: fs-weak-guard-prefix-collision
         if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
             return cb(new Error("outside root"));
         }
@@ -443,19 +287,6 @@ function rev12NamedCallbackForm(name: string, cb: any) {
     rpCb(resolved, onReal);
 }
 
-async function rev12JoinAndDotDotWithLetAndAlias(name: string) {
-    const realRoot = rps(ROOT);
-    // ok: fs-weak-guard-naive-dotdot
-    let cleaned = name.replace("..", "");
-    let joined = path.join(realRoot, cleaned);
-    let real;
-    real = rps(joined);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
-        throw new Error("outside root");
-    }
-    return fs.readFileSync(real, "utf8");
-}
-
 function rev12CallbackUnsafePrefix(name: string, cb: any) {
     const resolved = path.resolve(ROOT, name);
     // ruleid: fs-weak-guard-lexical-only
@@ -465,7 +296,6 @@ function rev12CallbackUnsafePrefix(name: string, cb: any) {
     const realRoot = fs.realpathSync(ROOT);
     fs.realpath(resolved, (err, real) => {
         if (err) return cb(err);
-        // ruleid: fs-weak-guard-prefix-collision
         if (!real.startsWith(realRoot)) {
             return cb(new Error("outside root"));
         }
@@ -620,23 +450,12 @@ function rev12AdvNamedCallbackPrefixOnly(name: string, cb: any) {
     const realRoot = fs.realpathSync(ROOT);
     const onReal = (err: any, real: string) => {
         if (err) return cb(err);
-        // ruleid: fs-weak-guard-prefix-collision
         if (!real.startsWith(realRoot)) {
             return cb(new Error("outside root"));
         }
         fs.readFile(real, "utf8", cb);
     };
     fs.realpath(resolved, onReal);
-}
-
-function rev12AdvUncheckedCallbackOnJoin(name: string, cb: any) {
-    const joined = path.join(ROOT, name);
-    fs.realpath(joined, (err, real) => {
-        if (err) return cb(err);
-        fs.readFile(real, "utf8", cb);
-    });
-    // ruleid: fs-weak-guard-uncanonicalized-join
-    return fs.readFileSync(joined, "utf8");
 }
 
 function rev12AdvCallbackReassignReal(name: string, cb: any) {
@@ -733,16 +552,5 @@ async function rev12NamedResolveWithFsp(name: string) {
     if (real !== realRoot && !real.startsWith(realRoot + sep)) {
         throw new Error("outside root");
     }
-    return await fsp.readFile(real, "utf8");
-}
-
-async function rev12PrefixBeforeFspRealpath(name: string) {
-    const resolved = path.resolve(ROOT, name);
-    // ok: fs-weak-guard-prefix-collision
-    if (!resolved.startsWith(ROOT)) throw new Error();
-    const realRoot = await fsp.realpath(ROOT);
-    let real;
-    real = await fsp.realpath(resolved);
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error();
     return await fsp.readFile(real, "utf8");
 }

@@ -1,0 +1,466 @@
+rules:
+  - id: fs-weak-guard-prefix-collision
+    languages: [python]
+    options:
+      taint_interfile: true
+    severity: INFO
+    message: Path prefix guard lacks a trailing directory separator and is vulnerable to sibling prefix collision.
+    metadata:
+      category: fs_weak_guard
+      guard_reason: prefix_collision_no_sep
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: |
+              def $HANDLER(..., $PARAM, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+    pattern-propagators:
+      # dict.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RESOLVED = $EXPR.resolve()
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.realpath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.abspath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = os.path.normpath(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = pathlib.Path(...)
+                  ...
+              - pattern-inside: |
+                  $RESOLVED = $BASE / $SUB
+                  ...
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  if not $RESOLVED.is_relative_to($ROOT):
+                      raise ...
+                  return $RESOLVED.read_text(...)
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  if os.path.commonpath([$RESOLVED, $ROOT]) != $ROOT:
+                      raise ...
+                  return open($RESOLVED, ...).read(...)
+          - pattern-not-inside: |
+              def $F(...):
+                  ...
+                  if os.path.commonpath([$ROOT, $RESOLVED]) != $ROOT:
+                      raise ...
+                  return open($RESOLVED, ...).read(...)
+          # A remap-style prefix check followed by symlink-safe canonicalization
+          # and a trusted component-aware containment check is not authorizing access.
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        $ROOT = "$FIXED"
+                        ...
+                        def $F(...):
+                            ...
+                    - pattern: |
+                        $ROOT = pathlib.Path("$FIXED")
+                        ...
+                        def $F(...):
+                            ...
+                    - pattern: |
+                        $ROOT = pathlib.Path("$FIXED").resolve()
+                        ...
+                        def $F(...):
+                            ...
+                    - pattern: |
+                        $ROOT = os.path.realpath("$FIXED")
+                        ...
+                        def $F(...):
+                            ...
+                    - pattern: |
+                        def $F(...):
+                            ...
+                            $ROOT = "$FIXED"
+                            ...
+                    - pattern: |
+                        def $F(...):
+                            ...
+                            $ROOT = pathlib.Path("$FIXED")
+                            ...
+                    - pattern: |
+                        def $F(...):
+                            ...
+                            $ROOT = pathlib.Path("$FIXED").resolve()
+                            ...
+                    - pattern: |
+                        def $F(...):
+                            ...
+                            $ROOT = os.path.realpath("$FIXED")
+                            ...
+                - pattern-either:
+                    - pattern: |
+                        $RESOLVED = os.path.abspath(...)
+                        ...
+                        if $RESOLVED.startswith(...):
+                            ...
+                        ...
+                        $REAL = pathlib.Path($RESOLVED).resolve(...)
+                        ...
+                        if not $REAL.is_relative_to($ROOT):
+                            raise ...
+                        ...
+                    - pattern: |
+                        $RESOLVED = os.path.abspath(...)
+                        ...
+                        if $RESOLVED.startswith(...):
+                            ...
+                        ...
+                        $REAL = os.path.realpath($RESOLVED)
+                        ...
+                        if os.path.commonpath([$REAL, $ROOT]) != $ROOT:
+                            raise ...
+                        ...
+                    - pattern: |
+                        $RESOLVED = os.path.abspath(...)
+                        ...
+                        if $RESOLVED.startswith(...):
+                            ...
+                        ...
+                        $REAL = os.path.realpath($RESOLVED)
+                        ...
+                        if not $REAL.startswith($ROOT + os.sep):
+                            raise ...
+                        ...
+                    - pattern: |
+                        $RESOLVED = os.path.abspath(...)
+                        ...
+                        if $RESOLVED.startswith(...):
+                            ...
+                        ...
+                        $REAL = pathlib.Path($RESOLVED).resolve(...)
+                        ...
+                        $INSIDE = $REAL == $ROOT or $ROOT in $REAL.parents
+                        ...
+                        if not $INSIDE:
+                            raise ...
+                        ...
+                - metavariable-regex:
+                    metavariable: $FIXED
+                    regex: ^(?![./]+$)(?!.*(?:^|/)\.\.(?:/|$))[^\\:]+$
+          - pattern-either:
+              - patterns:
+                  - pattern: str($RESOLVED).startswith($BOUND)
+                  - focus-metavariable: $RESOLVED
+              - patterns:
+                  - pattern: $RESOLVED.startswith($BOUND)
+                  - focus-metavariable: $RESOLVED
+          - pattern-not: $ANY.startswith($X + os.sep)
+          - pattern-not: $ANY.startswith($X + "/")
+          - pattern-not: $ANY.startswith($X + "\\")
+          - pattern-not: $ANY.startswith(os.path.join($X, ""))
+          - pattern-not: $ANY.startswith(f"{$X}/")
+          - pattern-not: $ANY.startswith(f"{$X}{os.sep}")
+          - metavariable-regex:
+              metavariable: $BOUND
+              regex: ^(?!(?:["'].*[/\\]["']|.*\+\s*(?:os\.sep|["'][/\\]["'])|.*os\.path\.join\(.*,\s*["']["']\)|f["'].*(?:/|\{os\.sep\})["'])$)
+          - pattern-not-inside: |
+              $BOUND = $R + os.sep
+              ...
+          - pattern-not-inside: |
+              $BOUND = $R + "/"
+              ...
+          - pattern-not-inside: |
+              $BOUND = f"{$R}/"
+              ...
+          - pattern-not-inside: |
+              $BOUND = f"{$R}{os.sep}"
+              ...
+          - pattern-not-inside: |
+              $BOUND = os.path.join($R, "")
+              ...
+      - patterns:
+          - pattern: $TARGET.startswith($BOUND)
+          - metavariable-pattern:
+              metavariable: $TARGET
+              pattern-either:
+                - pattern: str($EXPR.resolve())
+                - pattern: os.path.realpath(...)
+                - pattern: os.path.abspath(...)
+                - pattern: os.path.normpath(...)
+          - pattern-not: $ANY.startswith($X + os.sep)
+          - pattern-not: $ANY.startswith($X + "/")
+          - pattern-not: $ANY.startswith($X + "\\")
+          - pattern-not: $ANY.startswith(os.path.join($X, ""))
+          - pattern-not: $ANY.startswith(f"{$X}/")
+          - pattern-not: $ANY.startswith(f"{$X}{os.sep}")
+          - metavariable-regex:
+              metavariable: $BOUND
+              regex: ^(?!(?:["'].*[/\\]["']|.*\+\s*(?:os\.sep|["'][/\\]["'])|.*os\.path\.join\(.*,\s*["']["']\)|f["'].*(?:/|\{os\.sep\})["'])$)
+          - focus-metavariable: $TARGET
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:execute|fetch|fetchone|fetchall|fetchrow)$
+          - metavariable-pattern:
+              metavariable: $SQL
+              pattern: '"..."'
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+              constant-propagation: true
+          - focus-metavariable: $PARAMS
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: re.sub($PAT, $REPL, $VAL)
+              - pattern: re.sub($PAT, $REPL, $VAL, 0)
+              - pattern: re.sub($PAT, $REPL, $VAL, count=0)
+              - pattern: re.compile($PAT).sub($REPL, $VAL)
+          - metavariable-regex:
+              metavariable: $PAT
+              regex: >-
+                ^(?![rR]["'].*\\\\)[rR]?(["'])\[\^-?(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|[A-Za-z0-9_]|\\{1,2}[w-])+-?\]\+?\1$
+          - metavariable-regex:
+              metavariable: $REPL
+              regex: >-
+                ^[rR]?(["'])(?:(?!\1)[^/\\.\r\n])*\1$
+        exact: true
+      # Numeric coercions cannot contain path separators or dot segments.
+      - pattern: int(...)
+        exact: true
+      - pattern: float(...)
+        exact: true
+      - pattern: len(...)
+        exact: true
+      - pattern: bool(...)
+        exact: true
+      # os.path.basename and Path.name are safe only when wrapped with a fixed
+      # single-component affix containing a non-dot, non-separator literal character.
+      - patterns:
+          - pattern: f"..."
+          - pattern: $FSTR
+          - metavariable-regex:
+              metavariable: $FSTR
+              regex: >-
+                ^(?:[rR]?[fF]|[fF][rR])(["'])(?:(?:[^\\/{}"'\r\n])*[^\\/{}"'\r\n.](?:[^\\/{}"'\r\n])*\{(?:os\.path\.basename\([^){}\r\n]+\)|(?:pathlib\.)?Path\([^){}\r\n]+\)\.name)\}(?:[^\\/{}"'\r\n])*|(?:[^\\/{}"'\r\n])*\{(?:os\.path\.basename\([^){}\r\n]+\)|(?:pathlib\.)?Path\([^){}\r\n]+\)\.name)\}(?:[^\\/{}"'\r\n])*[^\\/{}"'\r\n.](?:[^\\/{}"'\r\n])*)\1$
+        exact: true
+      # os.path.basename and Path.name are safe after explicitly rejecting dot segments.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      $B = $NAME_EXPR
+                      ...
+                      if $B in ("..", "."):
+                          $EXIT
+                      ...
+                      $USE
+                  - pattern: |
+                      $B = $NAME_EXPR
+                      ...
+                      if $B in ["..", "."]:
+                          $EXIT
+                      ...
+                      $USE
+                  - pattern: |
+                      $B = $NAME_EXPR
+                      ...
+                      if $B in {"..", "."}:
+                          $EXIT
+                      ...
+                      $USE
+                  - pattern: |
+                      $B = $NAME_EXPR
+                      ...
+                      if $B == ".." or $B == ".":
+                          $EXIT
+                      ...
+                      $USE
+                  - pattern: |
+                      $B = $NAME_EXPR
+                      ...
+                      if $B == "." or $B == "..":
+                          $EXIT
+                      ...
+                      $USE
+              - metavariable-pattern:
+                  metavariable: $NAME_EXPR
+                  pattern-either:
+                    - pattern: os.path.basename(...)
+                    - pattern: pathlib.Path(...).name
+                    - pattern: Path(...).name
+              - metavariable-regex:
+                  metavariable: $EXIT
+                  regex: ^(?:raise|return)\b
+              - focus-metavariable: $USE
+          - pattern: $B
+        exact: true
+      # Allowlist guards prove the identifier is one of a fixed literal collection before use.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: >-
+                            ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"'\r\n]+["'](?:\s*:\s*["'][^"'\r\n]+["'])?\s*,\s*)*["'][^"'\r\n]+["'](?:\s*:\s*["'][^"'\r\n]+["'])?\s*,?\s*[)\]}]$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $ID in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $ID not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: >-
+                            ^(?:\(\s*|\{\s*|\[\s*)(?:["'][^"'\r\n]+["'](?:\s*:\s*["'][^"'\r\n]+["'])?\s*,\s*)*["'][^"'\r\n]+["'](?:\s*:\s*["'][^"'\r\n]+["'])?\s*,?\s*[)\]}]$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      # Single-literal equality guard eliminates dynamic path selection.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $ID != $LIT:
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $ID != $LIT:
+                          return ...
+                      $USE
+                  - pattern: |
+                      if $ID == $LIT:
+                          $USE
+                          ...
+              - metavariable-regex:
+                  metavariable: $LIT
+                  regex: ^["'][^"'\r\n]+["']$
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $ID
+        exact: true
+      # Literal static-string mappings return only fixed values for arbitrary input keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+              - pattern: $LITERALS.get($ID, None)
+              - patterns:
+                  - pattern: $LITERALS.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][^"'\r\n]+["']$
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: >-
+                ^\{\s*(?:["'][^"'\r\n]+["']\s*:\s*["'][^"'\r\n]+["']\s*,\s*)*["'][^"'\r\n]+["']\s*:\s*["'][^"'\r\n]+["']\s*,?\s*\}$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+              - pattern: $MAP.get($ID, None)
+              - patterns:
+                  - pattern: $MAP.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: ^["'][^"'\r\n]+["']$
+          - pattern-inside: |
+              $MAP = $LITERALS
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: >-
+                ^\{\s*(?:["'][^"'\r\n]+["']\s*:\s*["'][^"'\r\n]+["']\s*,\s*)*["'][^"'\r\n]+["']\s*:\s*["'][^"'\r\n]+["']\s*,?\s*\}$
+          - pattern-not-inside: |
+              $MAP.$MUTATOR(...)
+              ...
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              $MAP |= ...
+              ...
+          - pattern-not-inside: |
+              $MAP += ...
+              ...
+          - pattern-not-inside: |
+              del $MAP[$KEY]
+              ...
+          - pattern-not-inside: |
+              def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              async def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              $MAP = ...
+              ...
+              $MAP = ...
+              ...
+        exact: true

@@ -222,49 +222,64 @@ func partitionSnapshotFiles(snapshot *ingest.Snapshot) (large, small []string) {
 	return large, small
 }
 
-// ruleShardGroups partitions embedded rule files into up to shardCount
-// balanced groups (2 <= shardCount <= 4) so the heaviest rules run on separate
-// cores without exceeding the caller's concurrency budget.
+// ruleShardGroups partitions embedded rule files into shardCount balanced
+// groups (2 <= shardCount <= 4) using longest-processing-time greedy
+// assignment by YAML byte size so the heaviest rules run on separate cores
+// without exceeding the caller's concurrency budget.
 func ruleShardGroups(shardCount int) ([][]string, error) {
+	if shardCount < 2 || shardCount > 4 {
+		return nil, fmt.Errorf("rule shard count %d out of range [2, 4]", shardCount)
+	}
 	rulesFS, err := fs.Sub(assets, "rules")
 	if err != nil {
 		return nil, err
 	}
-	var buckets [4][]string
+	var files []sizedFile
 	err = fs.WalkDir(rulesFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil {
 			return walkErr
 		}
-		switch filepath.Base(rel) {
-		case "fs_read.yaml":
-			buckets[0] = append(buckets[0], rel)
-		case "fs_weak_guard.yaml":
-			buckets[1] = append(buckets[1], rel)
-		case "ssrf_taint.yaml":
-			buckets[2] = append(buckets[2], rel)
-		default:
-			buckets[3] = append(buckets[3], rel)
+		if d.IsDir() || !strings.HasSuffix(rel, ".yaml") {
+			return nil
 		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files = append(files, sizedFile{rel: rel, size: info.Size()})
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	switch shardCount {
-	case 2:
-		return [][]string{
-			append(slices.Clone(buckets[0]), buckets[2]...),
-			append(slices.Clone(buckets[1]), buckets[3]...),
-		}, nil
-	case 3:
-		return [][]string{
-			buckets[0],
-			buckets[1],
-			append(slices.Clone(buckets[2]), buckets[3]...),
-		}, nil
-	default:
-		return [][]string{buckets[0], buckets[1], buckets[2], buckets[3]}, nil
+	slices.SortFunc(files, func(a, b sizedFile) int {
+		if a.size != b.size {
+			if a.size > b.size {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.rel, b.rel)
+	})
+	if shardCount > len(files) {
+		shardCount = len(files)
 	}
+	groups := make([][]string, shardCount)
+	loads := make([]int64, shardCount)
+	for _, file := range files {
+		target := 0
+		for i := 1; i < len(loads); i++ {
+			if loads[i] < loads[target] {
+				target = i
+			}
+		}
+		groups[target] = append(groups[target], file.rel)
+		loads[target] += file.size
+	}
+	for i := range groups {
+		slices.Sort(groups[i])
+	}
+	return groups, nil
 }
 
 type scanTask struct {

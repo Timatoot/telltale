@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -518,12 +519,21 @@ func TestRuleShardGroupsPartition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make(map[string]bool)
+	want := make(map[string]int64)
+	var totalBytes int64
 	if err := fs.WalkDir(rulesFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil {
 			return walkErr
 		}
-		want[rel] = true
+		if d.IsDir() || !strings.HasSuffix(rel, ".yaml") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		want[rel] = info.Size()
+		totalBytes += info.Size()
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -533,16 +543,32 @@ func TestRuleShardGroupsPartition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("shards=%d: %v", shards, err)
 		}
+		groupsAgain, err := ruleShardGroups(shards)
+		if err != nil {
+			t.Fatalf("shards=%d repeat: %v", shards, err)
+		}
+		if !reflect.DeepEqual(groups, groupsAgain) {
+			t.Fatalf("shards=%d: partition is not deterministic:\nfirst=%v\nagain=%v", shards, groups, groupsAgain)
+		}
 		if len(groups) != shards {
 			t.Fatalf("shards=%d: got %d groups", shards, len(groups))
 		}
 		seen := make(map[string]int, len(want))
+		var maxLoad int64
 		for gi, g := range groups {
 			if len(g) == 0 {
 				t.Fatalf("shards=%d: group %d is empty", shards, gi)
 			}
+			if !slices.IsSorted(g) {
+				t.Fatalf("shards=%d: group %d is not sorted: %v", shards, gi, g)
+			}
+			var load int64
 			for _, f := range g {
 				seen[f]++
+				load += want[f]
+			}
+			if load > maxLoad {
+				maxLoad = load
 			}
 		}
 		if len(seen) != len(want) {
@@ -552,6 +578,9 @@ func TestRuleShardGroupsPartition(t *testing.T) {
 			if seen[f] != 1 {
 				t.Fatalf("shards=%d: file %q appeared %d times", shards, f, seen[f])
 			}
+		}
+		if maxLoad*int64(shards)*10 > totalBytes*11 {
+			t.Fatalf("shards=%d: heaviest shard %d bytes exceeds 110%% of average %.1f", shards, maxLoad, float64(totalBytes)/float64(shards))
 		}
 	}
 }
@@ -624,13 +653,17 @@ set -eu
 target="${16}"
 case "$target" in
   */big.ts)
-    if [ -f "$3/typescript/fs_read.yaml" ]; then
-      printf '{"results":[{"check_id":"rules.typescript.fs-read","path":"%s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
-    elif [ -f "$3/typescript/ssrf_taint.yaml" ]; then
-      printf '{"results":[{"check_id":"rules.typescript.ssrf-url","path":"%s","start":{"line":2,"col":1},"end":{"line":2,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
-    else
-      printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "$target"
-    fi
+    case "${PWD##*/}" in
+      shard-0)
+        printf '{"results":[{"check_id":"rules.typescript.fs-read","path":"%s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
+        ;;
+      shard-1)
+        printf '{"results":[{"check_id":"rules.typescript.ssrf-url","path":"%s","start":{"line":2,"col":1},"end":{"line":2,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
+        ;;
+      *)
+        printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "$target"
+        ;;
+    esac
     ;;
   */small.ts)
     printf '{"results":[{"check_id":"rules.typescript.cmd-exec","path":"%s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s"]},"errors":[]}' "$target" "$target"
