@@ -857,3 +857,19 @@ rules:
               $MAP = ...
               ...
         exact: true
+      # A fixed hexadecimal digest cannot contain path traversal separators.
+      - patterns:
+          - pattern: $H.hexdigest()
+          - metavariable-regex:
+              metavariable: $H
+              regex: ^(?:.*\.)?hashlib\.(?:md5|sha1|sha224|sha256|sha384|sha512|sha512_224|sha512_256|sha3_\w+|blake2[bds]|shake_\w+|new)\(
+        exact: true
+      - patterns:
+          - pattern: $H.hexdigest()
+          - pattern-inside: |
+              $H = hashlib.$ALG(...)
+              ...
+          - metavariable-regex:
+              metavariable: $ALG
+              regex: ^(?:md5|sha1|sha224|sha256|sha384|sha512|sha512_224|sha512_256|sha3_\w+|blake2[bds]|shake_\w+|new)$
+        exact: true

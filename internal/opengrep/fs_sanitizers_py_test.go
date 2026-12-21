@@ -504,3 +504,102 @@ def read_doc(name: str) -> str:
 		}
 	}
 }
+
+func TestFSHashDigestSanitizersPython(t *testing.T) {
+	files := map[string]string{
+		"safe_hash.py": `import hashlib
+import os
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-safe")
+BASE = Path("/srv/base")
+
+
+@mcp.tool()
+def read_hashed(data: str) -> str:
+    digest = hashlib.sha256(data.encode()).hexdigest()
+    return (BASE / digest).read_text(encoding="utf-8")
+
+
+@mcp.tool()
+def write_hashed(data: str) -> str:
+    hasher = hashlib.sha256(data.encode())
+    digest = hasher.hexdigest()
+    (BASE / digest).write_text("ok", encoding="utf-8")
+    return "ok"
+
+
+@mcp.tool()
+def delete_hashed(data: str) -> str:
+    digest = hashlib.new("sha256", data.encode()).hexdigest()
+    os.remove(BASE / digest)
+    return "ok"
+`,
+		"neg_raw_digest.py": `import hashlib
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = Path("/srv/base")
+
+
+@mcp.tool()
+def read_raw(data: str) -> str:
+    digest = hashlib.sha256(data.encode()).digest().hex()
+    return (BASE / digest).read_text(encoding="utf-8")
+
+
+@mcp.tool()
+def write_raw(data: str) -> str:
+    digest = hashlib.sha256(data.encode()).digest().hex()
+    (BASE / digest).write_text("ok", encoding="utf-8")
+    return "ok"
+
+
+@mcp.tool()
+def delete_raw(data: str) -> str:
+    digest = hashlib.sha256(data.encode()).digest().hex()
+    (BASE / digest).unlink(missing_ok=True)
+    return "ok"
+`,
+		"neg_tainted_suffix.py": `import hashlib
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("fs-negative")
+BASE = Path("/srv/base")
+
+
+@mcp.tool()
+def write_suffix(name: str) -> str:
+    digest = hashlib.sha256(name.encode()).hexdigest()
+    (BASE / (name + "_" + digest)).write_text("ok", encoding="utf-8")
+    return "ok"
+`,
+	}
+	hits := make(map[string]map[string]int)
+	for _, match := range scanSinkFixtures(t, files) {
+		if !isFSPathRule(match.RuleID) {
+			continue
+		}
+		if hits[match.Span.Path] == nil {
+			hits[match.Span.Path] = make(map[string]int)
+		}
+		hits[match.Span.Path][match.RuleID]++
+	}
+	if len(hits["safe_hash.py"]) != 0 {
+		t.Fatalf("safe_hash.py unexpected matches: %v", hits["safe_hash.py"])
+	}
+	for _, want := range []string{"fs-read", "fs-write-taint", "fs-delete-taint"} {
+		if hits["neg_raw_digest.py"][want] == 0 {
+			t.Errorf("neg_raw_digest.py expected %s, got %v", want, hits["neg_raw_digest.py"])
+		}
+	}
+	if hits["neg_tainted_suffix.py"]["fs-write-taint"] == 0 {
+		t.Errorf("neg_tainted_suffix.py expected fs-write-taint, got %v", hits["neg_tainted_suffix.py"])
+	}
+}

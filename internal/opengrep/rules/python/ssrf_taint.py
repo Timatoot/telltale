@@ -3,7 +3,7 @@ import ipaddress
 import os
 import socket
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiohttp
 import curl_cffi.requests
@@ -700,3 +700,27 @@ def from_requests_import_get(url):
 
     # ruleid: ssrf-url
     return get(url)
+
+
+SSRF_CONFIGURED_BASE = os.environ.get("SSRF_TEST_BASE", "https://fixture.invalid")
+
+
+def encoded_path_segment(environment_id):
+    # ok: ssrf-url
+    requests.get(f"{SSRF_CONFIGURED_BASE}/environments/{quote(environment_id, safe='')}")
+    # ok: ssrf-url
+    requests.get(SSRF_CONFIGURED_BASE + "/environments/" + quote(environment_id, safe=""))
+
+
+def encoded_whole_url_still_unsafe(environment_id):
+    # ruleid: ssrf-url
+    requests.get(quote(environment_id, safe=""))
+    # ruleid: ssrf-url
+    requests.get(f"https://{quote(environment_id, safe='')}")
+
+
+def unencoded_path_and_tainted_base_still_unsafe(base_url, environment_id):
+    # ruleid: ssrf-url
+    requests.get(f"{base_url}/environments/{environment_id}")
+    # ruleid: ssrf-url
+    requests.get(f"{base_url}/environments/{quote(environment_id, safe='')}")

@@ -1,5 +1,6 @@
 import * as disk from "node:fs/promises";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import { rmSync } from "fs";
 import extra from "fs-extra";
 import path from "path";
@@ -439,4 +440,22 @@ function rev51DotReplaceDeleteUnsafe(name: string, other: string, cond: boolean)
     }
     // ruleid: fs-delete-taint
     fs.unlinkSync(path.join(root, `media_${reassigned}`));
+}
+
+function digestDelete(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest("hex");
+    // ok: fs-delete-taint
+    fs.unlinkSync(digest);
+}
+
+function digestSingleQuoteDelete(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest('hex');
+    // ok: fs-delete-taint
+    fs.unlinkSync(digest);
+}
+
+function rawDigestDelete(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest("base64");
+    // ruleid: fs-delete-taint
+    fs.unlinkSync(digest);
 }

@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import crypto from "node:crypto";
 
 function readNote(path: string) {
     const filename = path;
@@ -761,4 +762,22 @@ function rev51DotReplaceReadUnsafe(name: string, other: string) {
     fs.readFileSync(path.join(root, `sub/${clean}`));
     // ruleid: fs-read
     fs.readFileSync(path.join(root, `${other}_${clean}`));
+}
+
+function digestRead(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest("hex");
+    // ok: fs-read
+    return fs.readFileSync(digest, "utf8");
+}
+
+function digestSingleQuoteRead(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest('hex');
+    // ok: fs-read
+    return fs.readFileSync(digest, "utf8");
+}
+
+function rawDigestRead(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest("base64");
+    // ruleid: fs-read
+    return fs.readFileSync(digest, "utf8");
 }

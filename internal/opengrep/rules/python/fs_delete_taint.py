@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import shutil
@@ -247,3 +248,22 @@ def conditional_exit_and_unsafe_root(name, strict):
         return
     # ruleid: fs-delete-taint
     os.remove(bad)
+
+
+def hash_digest_delete(data):
+    digest = hashlib.sha256(data.encode()).hexdigest()
+    # ok: fs-delete-taint
+    os.remove(digest)
+
+
+def hash_variable_delete(data):
+    hasher = hashlib.sha256(data.encode())
+    digest = hasher.hexdigest()
+    # ok: fs-delete-taint
+    os.remove(digest)
+
+
+def raw_digest_delete(data):
+    digest = hashlib.sha256(data.encode()).digest()
+    # ruleid: fs-delete-taint
+    os.remove(digest)

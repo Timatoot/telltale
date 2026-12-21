@@ -371,3 +371,73 @@ server.tool("delete_cache", { userDir: z.string() }, async ({ userDir }) => {
 		}
 	}
 }
+
+func TestFSHashDigestSanitizersTypeScript(t *testing.T) {
+	files := map[string]string{
+		"safe_hash.ts": `import * as fsp from "node:fs/promises";
+import crypto from "node:crypto";
+
+async function readHashed(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest("hex");
+  return fsp.readFile(digest, "utf8");
+}
+
+async function writeHashed(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest('hex');
+  await fsp.writeFile(digest, "x");
+}
+
+async function deleteHashed(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest("hex");
+  await fsp.unlink(digest);
+}
+`,
+		"neg_raw_digest.ts": `import * as fsp from "node:fs/promises";
+import crypto from "node:crypto";
+
+async function readRaw(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest("base64");
+  return fsp.readFile(digest, "utf8");
+}
+
+async function writeRaw(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest("base64");
+  await fsp.writeFile(digest, "x");
+}
+
+async function deleteRaw(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest("base64");
+  await fsp.unlink(digest);
+}
+`,
+		"neg_tainted_suffix.ts": `import * as fsp from "node:fs/promises";
+import crypto from "node:crypto";
+
+async function writeSuffix(key: string) {
+  const digest = crypto.createHash("sha256").update(key).digest("hex");
+  await fsp.writeFile(key + "_" + digest, "x");
+}
+`,
+	}
+	hits := make(map[string]map[string]int)
+	for _, match := range scanSinkFixtures(t, files) {
+		if !isFSPathRule(match.RuleID) {
+			continue
+		}
+		if hits[match.Span.Path] == nil {
+			hits[match.Span.Path] = make(map[string]int)
+		}
+		hits[match.Span.Path][match.RuleID]++
+	}
+	if len(hits["safe_hash.ts"]) != 0 {
+		t.Fatalf("safe_hash.ts unexpected matches: %v", hits["safe_hash.ts"])
+	}
+	for _, want := range []string{"fs-read", "fs-write-taint", "fs-delete-taint"} {
+		if hits["neg_raw_digest.ts"][want] == 0 {
+			t.Errorf("neg_raw_digest.ts expected %s, got %v", want, hits["neg_raw_digest.ts"])
+		}
+	}
+	if hits["neg_tainted_suffix.ts"]["fs-write-taint"] == 0 {
+		t.Errorf("neg_tainted_suffix.ts expected fs-write-taint, got %v", hits["neg_tainted_suffix.ts"])
+	}
+}

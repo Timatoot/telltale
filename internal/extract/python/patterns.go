@@ -899,7 +899,8 @@ func (f *sourceFile) parseToolCall(call *sitter.Node, env *scope) *toolDescripto
 	tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema, env)
 	d := &toolDescriptor{
 		name: tool.name, declaredDescription: tool.DeclaredDescription, descriptionResolved: tool.DescriptionResolved,
-		annotations: tool.Annotations, declaredTitle: tool.DeclaredTitle, titleOpaque: tool.TitleOpaque,
+		descriptionVisibleNUL: tool.DescriptionVisibleNUL,
+		annotations:           tool.Annotations, declaredTitle: tool.DeclaredTitle, titleOpaque: tool.TitleOpaque,
 		annotationTitleOpaque: tool.AnnotationTitleOpaque, parameters: tool.Parameters,
 		parametersIncomplete: tool.ParametersIncomplete, gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
 		location:    f.location(call),
@@ -1588,7 +1589,47 @@ func (f *sourceFile) toolDescription(t *registration, n *sitter.Node, env *scope
 		}
 		t.gaps = append(t.gaps, "description")
 	}
+	if v != nil && strings.ContainsRune(*v, 0) && hasVisibleNullEscape(f.text(n)) {
+		t.DescriptionVisibleNUL = true
+	}
 	return v, v != nil
+}
+
+// hasVisibleNullEscape recognizes a source-level escape that decodeEscapes
+// resolves to U+0000, so static metadata inspection can distinguish it from a
+// raw NUL byte (which the parser rejects before extraction).
+func hasVisibleNullEscape(raw string) bool {
+	for i := 0; i < len(raw); {
+		if raw[i] != '\\' {
+			i++
+			continue
+		}
+		if i+1 >= len(raw) {
+			return false
+		}
+		switch raw[i+1] {
+		case '\\', '\'', '"':
+			i += 2
+		case 'x':
+			if i+3 < len(raw) && raw[i+2] == '0' && raw[i+3] == '0' {
+				return true
+			}
+			i += 2
+		case 'u':
+			if i+5 < len(raw) && raw[i+2:i+6] == "0000" {
+				return true
+			}
+			i += 2
+		case 'U':
+			if i+9 < len(raw) && raw[i+2:i+10] == "00000000" {
+				return true
+			}
+			i += 2
+		default:
+			i += 2
+		}
+	}
+	return false
 }
 
 // Index ordinary instance methods before visiting their bodies, including

@@ -784,3 +784,26 @@ async function gotExtendIPGuardedOverride(url: string) {
     // ruleid: ssrf-url
     return safeGot(url, { followRedirect: true });
 }
+
+const ssrfConfiguredBase = process.env.SSRF_TEST_BASE ?? "https://fixture.invalid";
+
+async function encodedPathSegment(name: string) {
+    // ok: ssrf-url
+    await fetch(`${ssrfConfiguredBase}/notes/${encodeURIComponent(name)}`);
+    // ok: ssrf-url
+    await fetch(ssrfConfiguredBase + "/notes/" + encodeURIComponent(name));
+}
+
+async function encodedWholeURLStillUnsafe(name: string) {
+    // ruleid: ssrf-url
+    await fetch(encodeURIComponent(name));
+    // ruleid: ssrf-url
+    await fetch(`https://${encodeURIComponent(name)}`);
+}
+
+async function unencodedPathAndTaintedBaseStillUnsafe(baseUrl: string, name: string) {
+    // ruleid: ssrf-url
+    await fetch(`${ssrfConfiguredBase}/notes/${name}`);
+    // ruleid: ssrf-url
+    await fetch(`${baseUrl}/notes/${encodeURIComponent(name)}`);
+}

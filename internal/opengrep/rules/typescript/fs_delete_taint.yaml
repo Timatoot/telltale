@@ -5029,3 +5029,12 @@ rules:
         regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
       - focus: $SVAR
       exact: true
+    # A fixed hexadecimal digest cannot contain path traversal separators.
+    - all:
+      - any:
+        - pattern: $H.digest("hex")
+        - pattern: $H.digest('hex')
+      where:
+      - metavariable: $H
+        regex: ^.*(?:^|\.)createHash\(
+      exact: true

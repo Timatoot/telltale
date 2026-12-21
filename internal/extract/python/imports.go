@@ -174,6 +174,7 @@ type toolDescriptor struct {
 	name                  *string
 	declaredDescription   *string
 	descriptionResolved   bool
+	descriptionVisibleNUL bool
 	annotations           model.Annotations
 	declaredTitle         *string
 	titleOpaque           bool
@@ -385,7 +386,8 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 	t := registration{
 		ToolFact: model.ToolFact{
 			SourceLocation: site, DeclaredDescription: d.declaredDescription, DescriptionResolved: d.descriptionResolved,
-			Annotations: d.annotations, DeclaredTitle: d.declaredTitle, TitleOpaque: d.titleOpaque,
+			DescriptionVisibleNUL: d.descriptionVisibleNUL,
+			Annotations:           d.annotations, DeclaredTitle: d.declaredTitle, TitleOpaque: d.titleOpaque,
 			AnnotationTitleOpaque: d.annotationTitleOpaque, Parameters: slices.Clone(d.parameters), ParametersIncomplete: d.parametersIncomplete,
 		},
 		name: name, gaps: d.gaps,

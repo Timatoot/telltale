@@ -1,3 +1,4 @@
+import hashlib
 import io
 import os
 import re
@@ -538,3 +539,22 @@ def nested_outer_param_root(other):
         # ruleid: fs-read
         open(path)
     return inner
+
+
+def hash_digest_read(data):
+    digest = hashlib.sha256(data.encode()).hexdigest()
+    # ok: fs-read
+    return open(digest, encoding="utf-8").read()
+
+
+def hash_variable_read(data):
+    hasher = hashlib.sha256(data.encode())
+    digest = hasher.hexdigest()
+    # ok: fs-read
+    return open(digest, encoding="utf-8").read()
+
+
+def raw_digest_read(data):
+    digest = hashlib.sha256(data.encode()).digest()
+    # ruleid: fs-read
+    return open(digest, encoding="utf-8").read()
