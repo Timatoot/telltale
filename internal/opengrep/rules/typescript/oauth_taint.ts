@@ -114,3 +114,159 @@ function headerConstruction(req: any) {
   // ok: oauth-token-passthrough
   new Headers({ Authorization: "fixture" });
 }
+
+function allowlistTernaryHelper(target: string): string | null {
+  const allowed = ["https://app.example.com/callback"];
+  return allowed.includes(target) ? target : null;
+}
+
+function allowlistSetTernaryHelper(target: string): string | undefined {
+  const allowed = new Set(["https://app.example.com/callback"]);
+  return allowed.has(target) ? target : undefined;
+}
+
+function reversedTernaryHelper(target: string): string | null {
+  const allowed = ["https://app.example.com/callback"];
+  return !allowed.includes(target) ? null : target;
+}
+
+function registeredRedirectAllowed(target: string): boolean {
+  const allowed = ["https://app.example.com/callback"];
+  return allowed.includes(target);
+}
+
+function registeredRedirectHas(target: string): boolean {
+  const allowed = new Set(["https://app.example.com/callback"]);
+  return allowed.has(target);
+}
+
+function opaqueRedirectCheck(_target: string): boolean {
+  return true;
+}
+
+function opaqueIdentityRedirect(target: string): string {
+  return target;
+}
+
+export function safeRedirectAllowlistWithIntermediate(req: any, res: any) {
+  const target = req.query.redirect_uri;
+  if (!ALLOWED_REDIRECTS.includes(target)) return res.status(400).end();
+  const query = encodeURIComponent("state");
+  // ok: oauth-open-redirect
+  return res.redirect(`${target}?state=${query}`);
+}
+
+export function safeRedirectTernaryHelper(req: any, res: any) {
+  const validated = allowlistTernaryHelper(String(req.query.redirect_uri ?? ""));
+  if (!validated) return res.status(400).end();
+  // ok: oauth-open-redirect
+  return res.redirect(validated);
+}
+
+export function safeRedirectTernarySetHelper(req: any, res: any) {
+  const target = req.query.redirect_uri;
+  const validated = allowlistSetTernaryHelper(target);
+  if (!validated) return res.status(400).end();
+  // ok: oauth-open-redirect
+  return res.redirect(validated);
+}
+
+export function safeRedirectReversedTernaryHelper(req: any, res: any) {
+  const target = req.query.redirect_uri;
+  const validated = reversedTernaryHelper(target);
+  if (!validated) return res.status(400).end();
+  // ok: oauth-open-redirect
+  return res.redirect(validated);
+}
+
+export function safeRedirectInlineTernary(req: any, res: any) {
+  const target = req.query.redirect_uri;
+  const allowed = ["https://app.example.com/callback"];
+  const validated = allowed.includes(target) ? target : null;
+  if (!validated) return res.status(400).end();
+  // ok: oauth-open-redirect
+  return res.redirect(validated);
+}
+
+export function safeRedirectBooleanHelper(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  if (!registeredRedirectAllowed(redirectUri)) return res.status(400).end();
+  const query = encodeURIComponent("state");
+  // ok: oauth-open-redirect
+  return res.redirect(`${redirectUri}?state=${query}`);
+}
+
+export function safeRedirectHasHelper(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  if (!registeredRedirectHas(redirectUri)) {
+    throw new Error("invalid redirect");
+  }
+  // ok: oauth-open-redirect
+  return res.redirect(redirectUri);
+}
+
+export function vulnOpaqueTrueHelper(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  if (!opaqueRedirectCheck(redirectUri)) return res.status(400).end();
+  // ruleid: oauth-open-redirect
+  return res.redirect(redirectUri);
+}
+
+export function vulnOpaqueIdentityHelper(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  const validated = opaqueIdentityRedirect(redirectUri);
+  if (!validated) return res.status(400).end();
+  // ruleid: oauth-open-redirect
+  return res.redirect(validated);
+}
+
+export function vulnReassignedAfterGuard(req: any, res: any) {
+  let redirectUri = req.query.redirect_uri;
+  if (!ALLOWED_REDIRECTS.includes(redirectUri)) return res.status(400).end();
+  redirectUri = req.query.redirect_uri;
+  // ruleid: oauth-open-redirect
+  return res.redirect(redirectUri);
+}
+
+export function vulnReassignedAfterHelperGuard(req: any, res: any) {
+  let redirectUri = req.query.redirect_uri;
+  if (!registeredRedirectAllowed(redirectUri)) return res.status(400).end();
+  redirectUri = req.query.redirect_uri;
+  // ruleid: oauth-open-redirect
+  return res.redirect(redirectUri);
+}
+
+export function vulnWrongTernaryBranch(req: any, res: any) {
+  const target = req.query.redirect_uri;
+  const allowed = ["https://app.example.com/callback"];
+  const validated = allowed.includes(req.query.client_id) ? target : null;
+  if (!validated) return res.status(400).end();
+  // ruleid: oauth-open-redirect
+  return res.redirect(validated);
+}
+
+export function safeRedirectEncodeURIComponentFixed(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  // ok: oauth-open-redirect
+  return res.redirect(`https://idp.example.com/oauth2/authorize?redirect_uri=${encodeURIComponent(redirectUri)}`);
+}
+
+export function safeRedirectURLSearchParamsFixed(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  const params = new URLSearchParams({ redirect_uri: redirectUri }).toString();
+  // ok: oauth-open-redirect
+  return res.redirect(`https://idp.example.com/oauth2/authorize?${params}`);
+}
+
+export function vulnRedirectTaintedBaseWithEncodeURIComponent(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  // ruleid: oauth-open-redirect
+  return res.redirect(`${redirectUri}?code=${encodeURIComponent("fixture")}`);
+}
+
+export function vulnRedirectTaintedBaseWithURLSearchParams(req: any, res: any) {
+  const redirectUri = req.query.redirect_uri;
+  const params = new URLSearchParams({ code: "fixture" }).toString();
+  // ruleid: oauth-open-redirect
+  return res.redirect(`${redirectUri}?${params}`);
+}
