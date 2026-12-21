@@ -233,7 +233,11 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		if m.RuleID == "ssrf-url" && redirectBypassKeys[ssrfKey{m.Span, m.TaintedParameter}] {
 			continue
 		}
-		sink := model.Sink{RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee}
+		sink := model.Sink{
+			RuleID: m.RuleID, Category: m.Category(), Span: m.Span, NormalizedCallee: m.NormalizedCallee,
+			ContractReadOnlySafe: m.ContractReadOnlySafe, ContractNonDestructive: m.ContractNonDestructive,
+			ContractIdempotentInit: m.ContractIdempotentInit, ContractUnreachableNetwork: m.ContractUnreachableNetwork,
+		}
 		if len(sinks) == 0 || sinks[len(sinks)-1] != sink {
 			sinks = append(sinks, sink)
 		}
@@ -399,7 +403,11 @@ func sameEvaluatedMatch(a, b opengrep.SinkMatch) bool {
 		a.TaintedParameter == b.TaintedParameter &&
 		a.NormalizedCallee == b.NormalizedCallee &&
 		a.ToolID == b.ToolID &&
-		a.HandlerSpan == b.HandlerSpan
+		a.HandlerSpan == b.HandlerSpan &&
+		a.ContractReadOnlySafe == b.ContractReadOnlySafe &&
+		a.ContractNonDestructive == b.ContractNonDestructive &&
+		a.ContractIdempotentInit == b.ContractIdempotentInit &&
+		a.ContractUnreachableNetwork == b.ContractUnreachableNetwork
 }
 
 func compareMatch(a, b opengrep.SinkMatch) int {
@@ -408,7 +416,27 @@ func compareMatch(a, b opengrep.SinkMatch) int {
 		cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.Span.StartLine, b.Span.StartLine), cmp.Compare(a.Span.StartColumn, b.Span.StartColumn),
 		cmp.Compare(a.Span.EndLine, b.Span.EndLine), cmp.Compare(a.Span.EndColumn, b.Span.EndColumn), cmp.Compare(a.TaintedParameter, b.TaintedParameter),
 		cmp.Compare(a.NormalizedCallee, b.NormalizedCallee), cmp.Compare(len(b.CallChain), len(a.CallChain)), slices.Compare(a.CallChain, b.CallChain),
-		compareBinaryHint(a.BinaryHint, b.BinaryHint))
+		compareBinaryHint(a.BinaryHint, b.BinaryHint),
+		compareMatchProvenance(a, b))
+}
+
+func compareMatchProvenance(a, b opengrep.SinkMatch) int {
+	return cmp.Or(
+		compareBool(a.ContractReadOnlySafe, b.ContractReadOnlySafe),
+		compareBool(a.ContractNonDestructive, b.ContractNonDestructive),
+		compareBool(a.ContractIdempotentInit, b.ContractIdempotentInit),
+		compareBool(a.ContractUnreachableNetwork, b.ContractUnreachableNetwork),
+	)
+}
+
+func compareBool(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if !a {
+		return -1
+	}
+	return 1
 }
 
 func compareBinaryHint(a, b string) int {

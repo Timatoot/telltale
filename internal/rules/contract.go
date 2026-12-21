@@ -17,27 +17,39 @@ func (r *Result) evalContract(t model.ToolFact, s model.Sink, ordinal int, verif
 		}
 	}
 	a := t.Annotations
+	emitReadOnly := func() {
+		if s.ContractReadOnlySafe || s.ContractIdempotentInit {
+			return
+		}
+		emit(readOnly, "readOnlyHint", "true")
+	}
+	emitDestructive := func() {
+		if s.ContractNonDestructive {
+			return
+		}
+		emit(destructive, "destructiveHint", "false")
+	}
 	switch s.Category {
 	case "fs_delete", "fs_overwrite", "exec", "fs_write":
 		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
-			emit(readOnly, "readOnlyHint", "true")
+			emitReadOnly()
 		}
 		if s.Category != "fs_write" && a.DestructiveHint != nil && !*a.DestructiveHint {
-			emit(destructive, "destructiveHint", "false")
+			emitDestructive()
 		}
 	case "network_mutating":
 		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
-			emit(readOnly, "readOnlyHint", "true")
+			emitReadOnly()
 		}
 	case "db_mutating":
 		if a.ReadOnlyHint != nil && *a.ReadOnlyHint {
-			emit(readOnly, "readOnlyHint", "true")
+			emitReadOnly()
 		}
 		if a.DestructiveHint != nil && !*a.DestructiveHint {
-			emit(destructive, "destructiveHint", "false")
+			emitDestructive()
 		}
 	case "network":
-		if a.OpenWorldHint != nil && !*a.OpenWorldHint {
+		if a.OpenWorldHint != nil && !*a.OpenWorldHint && !s.ContractUnreachableNetwork {
 			emit(openWorld, "openWorldHint", "false")
 		}
 	}

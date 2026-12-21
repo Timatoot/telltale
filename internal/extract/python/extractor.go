@@ -201,6 +201,8 @@ type sourceFile struct {
 	callLine            int
 	settingsHostMutated bool
 	settingsHostRHS     []*sitter.Node
+	contractProofs      map[uintptr]*contractCallProof
+	contractCallArgs    map[uintptr][]facts.ContractArg
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -243,6 +245,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		return "syntax_error"
 	}
 	if reason := f.indexSinks(ctx, root); reason != "" {
+		return reason
+	}
+	if reason := f.indexContractProvenance(ctx, root); reason != "" {
 		return reason
 	}
 	cursor := root.Walk()

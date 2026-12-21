@@ -296,6 +296,11 @@ type Sink struct {
 	RuleID           string   `json:"rule_id"`
 	Span             Location `json:"span"`
 	NormalizedCallee string   `json:"normalized_callee"`
+
+	ContractReadOnlySafe       bool `json:"-"`
+	ContractNonDestructive     bool `json:"-"`
+	ContractIdempotentInit     bool `json:"-"`
+	ContractUnreachableNetwork bool `json:"-"`
 }
 
 type UnattributedLead struct {

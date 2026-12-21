@@ -179,6 +179,8 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			callee = f.weakGuardCallee(call.ChildByFieldName("function"), callee)
 		}
 		hit.NormalizedCallee, hit.CallSpan = callee, span
+		proof, contractRequirements := f.contractProofFor(call)
+		applyContractProofToHit(&hit, proof)
 		if hit.RuleID == "cmd-arg-exec" {
 			if !binaryResolved {
 				binaryHint = f.argBinaryHint(call, callee, env)
@@ -218,7 +220,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 				}
 			}
 			recordedSlot = slot
-			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot, FollowsRedirect: followsRedirect})
+			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot, FollowsRedirect: followsRedirect, Contract: contractRequirements})
 			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
 				continue
 			}

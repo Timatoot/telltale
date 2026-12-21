@@ -48,6 +48,27 @@ type FunctionSink struct {
 	Match           opengrep.SinkMatch
 	Input           Slot
 	FollowsRedirect bool // For ssrf-url sinks: whether the underlying HTTP client call follows redirects.
+	// Contract holds structural proofs that depend on a caller argument.
+	// Empty for sinks whose provenance is proven inside their own function.
+	Contract []ContractRequirement
+}
+
+// ContractRequirement records a closed structural proof required from a
+// one-hop caller argument bound to Slot.
+type ContractRequirement struct {
+	Slot              Slot
+	ReadOnlyArgv      bool
+	ReadOnlyOsascript bool
+	LocalPath         bool
+}
+
+// ContractArg records structural facts about a caller argument expression.
+type ContractArg struct {
+	Position          int
+	Keyword           string
+	ReadOnlyArgv      bool
+	ReadOnlyOsascript bool
+	LocalPath         bool
 }
 
 type CallEdge struct {
@@ -57,6 +78,7 @@ type CallEdge struct {
 	LimitModule         string // language-specific module identifier for analysis_limits
 	Span                model.Location
 	Args                []Forward
+	ContractArgs        []ContractArg
 }
 
 type Forward struct {
@@ -88,6 +110,10 @@ type chainStep struct {
 type matchKey struct {
 	rule, reason, param string
 	span                model.Location
+	readOnlySafe        bool
+	nonDestructive      bool
+	idempotentInit      bool
+	unreachableNetwork  bool
 }
 
 type traversal struct {
@@ -193,6 +219,19 @@ func (t *traversal) walk(stack []chainStep) {
 
 func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	m := sink.Match
+	if len(sink.Contract) > 0 && len(stack) == 2 && stack[1].via != nil {
+		if contractArgSatisfied(sink.Contract, stack[1].fn, stack[1].via) {
+			for _, req := range sink.Contract {
+				if req.ReadOnlyArgv || req.ReadOnlyOsascript {
+					m.ContractReadOnlySafe = true
+					m.ContractNonDestructive = true
+				}
+				if req.LocalPath {
+					m.ContractUnreachableNetwork = true
+				}
+			}
+		}
+	}
 	var slots [maxCallDepth + 1]Slot
 	input := sink.Input
 	taint := m.IsTaintRule()
@@ -250,7 +289,8 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 		}
 		m.TaintedParameter = param
 	}
-	key := matchKey{m.RuleID, m.GuardReason, m.TaintedParameter, m.Span}
+	key := matchKey{m.RuleID, m.GuardReason, m.TaintedParameter, m.Span,
+		m.ContractReadOnlySafe, m.ContractNonDestructive, m.ContractIdempotentInit, m.ContractUnreachableNetwork}
 	if t.seen[key] {
 		return
 	}
@@ -282,6 +322,44 @@ func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	}
 	m.ToolID, m.SurfaceID, m.HandlerSpan = t.surface.ToolID, t.surface.ID, t.surface.Location
 	t.result.Matches = append(t.result.Matches, m)
+}
+
+func contractArgSatisfied(requirements []ContractRequirement, target *FunctionSummary, via *CallEdge) bool {
+	if target == nil || via == nil {
+		return false
+	}
+	for _, req := range requirements {
+		if req.Slot.Position < 1 || req.Slot.Position > len(target.Params) {
+			return false
+		}
+		formal := target.Params[req.Slot.Position-1]
+		matched := 0
+		var arg ContractArg
+		for _, candidate := range via.ContractArgs {
+			if candidate.Keyword != "" {
+				if formal.NoKeyword || candidate.Keyword != formal.Name {
+					continue
+				}
+			} else if formal.NoPositional || candidate.Position != req.Slot.Position {
+				continue
+			}
+			matched++
+			arg = candidate
+		}
+		if matched != 1 {
+			return false
+		}
+		if req.ReadOnlyArgv && !arg.ReadOnlyArgv {
+			return false
+		}
+		if req.ReadOnlyOsascript && !arg.ReadOnlyOsascript {
+			return false
+		}
+		if req.LocalPath && !arg.LocalPath {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *traversal) callerSlot(step chainStep, input Slot, ruleID string) (Slot, URLGuard) {
