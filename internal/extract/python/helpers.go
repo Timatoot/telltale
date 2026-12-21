@@ -277,7 +277,7 @@ func (f *sourceFile) observeHelper(call *sitter.Node, env *scope, state walkStat
 		return true
 	}
 	callee := call.ChildByFieldName("function")
-	ref := helperReference{graph: graph, scope: env, edge: facts.CallEdge{Span: *f.location(call)}}
+	ref := helperReference{graph: graph, scope: env, edge: facts.CallEdge{Span: *f.location(call), ContractArgs: f.contractCallArgs[call.Id()]}}
 	switch callee.Kind() {
 	case "identifier":
 		if !f.allowExpansion(int(callee.EndByte() - callee.StartByte())) {

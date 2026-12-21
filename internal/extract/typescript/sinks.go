@@ -292,10 +292,12 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 	span := *f.location(n)
 	event := callEvidence{span: span}
 	body := f.body(owner)
+	proof, contractRequirements := f.contractProofFor(n)
 	for _, hit := range hits {
 		m := hit.match
 		m.CallSpan = span
 		m.NormalizedCallee = f.calleeName(fn, env, 0)
+		applyTSContractProofToHit(&m, proof)
 		if m.RuleID == "fs-weak-guard" {
 			m.NormalizedCallee = f.weakGuardCallee(fn, env, m.NormalizedCallee)
 		}
@@ -330,7 +332,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 			}
 		}
 		sinkIdx := len(body.graph.Sinks)
-		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot, FollowsRedirect: followsRedirect})
+		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot, FollowsRedirect: followsRedirect, Contract: contractRequirements})
 		if m.RuleID == "ssrf-url" && !followsRedirect && len(redirectOptionRefs) > 0 {
 			sKey := sinkKey{m.RuleID, m.Span}
 			refs := redirectOptionRefs
@@ -941,7 +943,7 @@ func (f *sourceFile) observeEdge(n, fn *sitter.Node, env *scope, owner *sitter.N
 	if target.handler == nil && localClassMethod == nil && module == "" && !dynamic {
 		return
 	}
-	edge := facts.CallEdge{File: target.ref.file, Export: target.ref.name, LimitModule: module, Span: *f.location(n)}
+	edge := facts.CallEdge{File: target.ref.file, Export: target.ref.name, LimitModule: module, Span: *f.location(n), ContractArgs: f.contractCallArgs[n.Id()]}
 	switch {
 	case target.handler != nil:
 		edge.Local = &f.body(target.handler).graph

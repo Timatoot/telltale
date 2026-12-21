@@ -60,6 +60,18 @@ promises.mkdir("notes");
 promises.unlink("old");
 // ruleid: fs-overwrite
 promises.writeFile("notes/log", "note");
+// ruleid: fs-overwrite
+promises.writeFile("notes/log", "note", { flag: "w" });
+// ruleid: fs-overwrite
+promises.writeFileSync("notes/log", "note");
+// ruleid: fs-write
+asyncFS.writeFile("notes/log", "note", { flag: "wx" });
+// ruleid: fs-write
+fsp.writeFile("notes/log", "note", { flag: "ax" });
+// ruleid: fs-write
+disk.writeFileSync("notes/log", "note", { flag: "wx+" });
+// ruleid: fs-write
+promises.writeFile("notes/log", "note", { flag: "ax+" });
 // ruleid: fs-write
 promises.open("notes/log", "a");
 // ruleid: fs-overwrite
@@ -98,6 +110,8 @@ disk.openSync("notes/log", disk.constants.O_WRONLY | disk.constants.O_APPEND | d
 const { writeFile: destructWrite, unlink: destructUnlink, mkdir: destructMkdir, open: destructOpen } = disk.promises;
 // ruleid: fs-overwrite
 destructWrite("notes/log", "note");
+// ruleid: fs-write
+destructWrite("notes/log", "note", { flag: "wx" });
 // ruleid: fs-delete
 destructUnlink("old");
 // ruleid: fs-write

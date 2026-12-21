@@ -285,6 +285,8 @@ type sourceFile struct {
 	boundMethodCalls         []boundMethodCall
 	fnScopes                 map[uintptr]*scope
 	rootScope                *scope
+	contractProofs           map[uintptr]*tsContractProof
+	contractCallArgs         map[uintptr][]facts.ContractArg
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -331,6 +333,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
+	if reason := f.indexContractProvenance(ctx, root); reason != "" {
+		return reason
+	}
 	f.resourceTemplates = make(map[uintptr]bool)
 	f.resourceLists = make(map[serverInstanceKey]bool)
 	f.resourceReaders = make(map[serverInstanceKey]handlerRef)

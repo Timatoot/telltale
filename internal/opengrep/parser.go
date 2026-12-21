@@ -31,6 +31,13 @@ type SinkMatch struct {
 	BinaryHint          string // Curated executable basename or wrapper name for argv taint.
 	GuardReason         string // Closed-enum weak path-guard reason for fs-weak-guard.
 	CallSpan            model.Location
+
+	// Structural AST provenance for contract hints. All flags are closed
+	// proofs computed from Tree-sitter syntax/dataflow, never name heuristics.
+	ContractReadOnlySafe       bool
+	ContractNonDestructive     bool
+	ContractIdempotentInit     bool
+	ContractUnreachableNetwork bool
 }
 
 func (m SinkMatch) Category() string {
@@ -516,8 +523,28 @@ func sortMatches(matches []SinkMatch) {
 			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
 			compareLocation(a.PathValueSpan, b.PathValueSpan),
 			compareLocations(a.TaintTrace, b.TaintTrace),
+			compareProvenance(a, b),
 		)
 	})
+}
+
+func compareProvenance(a, b SinkMatch) int {
+	return cmp.Or(
+		boolCompare(a.ContractReadOnlySafe, b.ContractReadOnlySafe),
+		boolCompare(a.ContractNonDestructive, b.ContractNonDestructive),
+		boolCompare(a.ContractIdempotentInit, b.ContractIdempotentInit),
+		boolCompare(a.ContractUnreachableNetwork, b.ContractUnreachableNetwork),
+	)
+}
+
+func boolCompare(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if !a {
+		return -1
+	}
+	return 1
 }
 
 func equalSinkMatch(a, b SinkMatch) bool {
@@ -534,7 +561,11 @@ func equalSinkMatch(a, b SinkMatch) bool {
 		a.NormalizedCallee == b.NormalizedCallee &&
 		a.BinaryHint == b.BinaryHint &&
 		a.GuardReason == b.GuardReason &&
-		a.CallSpan == b.CallSpan
+		a.CallSpan == b.CallSpan &&
+		a.ContractReadOnlySafe == b.ContractReadOnlySafe &&
+		a.ContractNonDestructive == b.ContractNonDestructive &&
+		a.ContractIdempotentInit == b.ContractIdempotentInit &&
+		a.ContractUnreachableNetwork == b.ContractUnreachableNetwork
 }
 
 func mergeResults(shards []Result) Result {
