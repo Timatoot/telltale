@@ -40,10 +40,17 @@ func TestContractArgvReadOnlyClosedRules(t *testing.T) {
 		{"denied rm", lit("rm", "-rf", "x")},
 		{"denied git", lit("git", "--version")},
 		{"delete verb", lit("demo-cli", "models", "delete")},
+		{"delete verb before dynamic then status", append(append(lit("demo-cli", "delete"), dynamic), lit("status")...)},
+		{"dynamic leading command then info", []ContractArgvElement{{Literal: "demo-cli", IsLiteral: true}, {}, {Literal: "info", IsLiteral: true}}},
+		{"destroy before flag then list", lit("demo-cli", "destroy", "--format", "list")},
 		{"mutating flag short", lit("demo-cli", "list", "-o", "out.txt")},
 		{"mutating flag redirect", lit("demo-cli", "list", ">", "out.txt")},
 		{"mutating flag delete", lit("demo-cli", "list", "--delete")},
 		{"ffmpeg output file", lit("ffmpeg", "-i", "in.mp4", "out.mp4")},
+		{"ffmpeg trailing dynamic output", []ContractArgvElement{
+			{Literal: "ffmpeg", IsLiteral: true}, {Literal: "-i", IsLiteral: true}, {},
+			{Literal: "-f", IsLiteral: true}, {Literal: "null", IsLiteral: true}, {Literal: "-", IsLiteral: true}, {},
+		}},
 		{"osascript mutating", lit("osascript", "-e", `do shell script "rm -rf /"`)},
 		{"osascript dynamic", []ContractArgvElement{{Literal: "osascript", IsLiteral: true}, {Literal: "-e", IsLiteral: true}, {}}},
 		{"empty", nil},
@@ -68,6 +75,12 @@ func TestContractLiteralProofs(t *testing.T) {
 		`tell application "DemoApp" to close front document`,
 		`tell application "DemoApp" to delete item 1`,
 		`tell application "DemoApp" to write text to document`,
+		`tell app "X" to get name; do  shell script "rm -rf /"`,
+		"delete\tfront document",
+		`tell application "DemoApp" to get name; do script "rm -rf /"`,
+		`tell application "DemoApp" to get name; run script file`,
+		`tell application "DemoApp" to get name; key code 36`,
+		`tell application "DemoApp" to get name; store script s in f`,
 	} {
 		if ContractAppleScriptReadOnly(script) {
 			t.Errorf("AppleScript %q should be rejected", script)

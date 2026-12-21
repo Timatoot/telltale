@@ -75,6 +75,37 @@ s.tool('positive_cleanup', {text:z.string()}, async ({text}) => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+s.tool('negative_rename_out', {text:z.string()}, async ({text}) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'demo-'));
+  try {
+    const scratch = path.join(dir, 'out.txt');
+    await fs.rename(scratch, '/etc/out');
+    return scratch;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+s.tool('conditional_cleanup', {text:z.string(), cleanup:z.boolean()}, async ({text, cleanup}) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'demo-'));
+  const scratch = path.join(dir, 'out.txt');
+  if (cleanup) {
+    try {
+      await fs.writeFile(scratch, text);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+s.tool('write_outside_try', {text:z.string()}, async ({text}) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'demo-'));
+  const scratch = path.join(dir, 'out.txt');
+  await fs.writeFile(scratch, text);
+  try {
+    return scratch;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 s.tool('positive_resolve', {text:z.string()}, async ({text}) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'demo-'));
   try {
@@ -105,29 +136,41 @@ s.tool('negative_dotdot', {text:z.string()}, async ({text}) => {
 });
 `
 	posCleanup := tsProvenanceSpan(t, path, src, "s.tool('positive_cleanup'", "fs.writeFile(scratch, text)")
+	posCleanupRm := tsProvenanceSpan(t, path, src, "s.tool('positive_cleanup'", "rm(dir, { recursive: true, force: true })")
 	posResolve := tsProvenanceSpan(t, path, src, "s.tool('positive_resolve'", "fs.writeFile(scratch, text)")
+	renameOut := tsProvenanceSpan(t, path, src, "s.tool('negative_rename_out'", "fs.rename(scratch, '/etc/out')")
 	noFinally := tsProvenanceSpan(t, path, src, "s.tool('negative_no_finally'", "fs.writeFile(scratch, text)")
 	paramJoin := tsProvenanceSpan(t, path, src, "s.tool('negative_param_join'", "fs.writeFile(scratch, text)")
 	dotdot := tsProvenanceSpan(t, path, src, "s.tool('negative_dotdot'", "fs.writeFile(scratch, text)")
+	conditional := tsProvenanceSpan(t, path, src, "s.tool('conditional_cleanup'", "fs.writeFile(scratch, text)")
+	outsideTry := tsProvenanceSpan(t, path, src, "s.tool('write_outside_try'", "fs.writeFile(scratch, text)")
 	r := scan(t, map[string]string{path: src},
 		tsProvenanceHit("fs-overwrite", posCleanup),
+		tsProvenanceHit("fs-delete", posCleanupRm),
 		tsProvenanceHit("fs-overwrite", posResolve),
+		tsProvenanceHit("fs-overwrite", renameOut),
 		tsProvenanceHit("fs-overwrite", noFinally),
 		tsProvenanceHit("fs-overwrite", paramJoin),
 		tsProvenanceHit("fs-overwrite", dotdot),
+		tsProvenanceHit("fs-overwrite", conditional),
+		tsProvenanceHit("fs-overwrite", outsideTry),
 	)
 	for _, tc := range []struct {
-		name, tool           string
+		name, rule, tool     string
 		span                 model.Location
 		nonDestructive, safe bool
 	}{
-		{"positive_cleanup", "positive_cleanup", posCleanup, true, true},
-		{"positive_resolve", "positive_resolve", posResolve, true, true},
-		{"negative_no_finally", "negative_no_finally", noFinally, true, false},
-		{"negative_param_join", "negative_param_join", paramJoin, false, false},
-		{"negative_dotdot", "negative_dotdot", dotdot, false, false},
+		{"positive_cleanup", "fs-overwrite", "positive_cleanup", posCleanup, true, true},
+		{"positive_cleanup_rm", "fs-delete", "positive_cleanup", posCleanupRm, true, true},
+		{"positive_resolve", "fs-overwrite", "positive_resolve", posResolve, true, true},
+		{"negative_rename_out", "fs-overwrite", "negative_rename_out", renameOut, false, false},
+		{"negative_no_finally", "fs-overwrite", "negative_no_finally", noFinally, true, false},
+		{"negative_param_join", "fs-overwrite", "negative_param_join", paramJoin, false, false},
+		{"negative_dotdot", "fs-overwrite", "negative_dotdot", dotdot, false, false},
+		{"conditional_cleanup", "fs-overwrite", "conditional_cleanup", conditional, true, false},
+		{"write_outside_try", "fs-overwrite", "write_outside_try", outsideTry, true, false},
 	} {
-		m := tsProvenanceMatch(t, r, "fs-overwrite", tc.span, tc.tool)
+		m := tsProvenanceMatch(t, r, tc.rule, tc.span, tc.tool)
 		if m.ContractNonDestructive != tc.nonDestructive || m.ContractReadOnlySafe != tc.safe {
 			t.Errorf("%s: nonDestructive=%v readOnlySafe=%v, want %v/%v", tc.name, m.ContractNonDestructive, m.ContractReadOnlySafe, tc.nonDestructive, tc.safe)
 		}
@@ -320,6 +363,9 @@ s.tool('negative_helper_delete', {id:z.string()}, {readOnlyHint:true, destructiv
 s.tool('negative_shell', {}, {readOnlyHint:true, destructiveHint:false}, () => spawn('demo-cli', ['--version'], { shell: true }));
 s.tool('negative_rm', {path:z.string()}, {readOnlyHint:true, destructiveHint:false}, ({path}) => spawn('rm', ['-rf', path]));
 s.tool('negative_delete', {id:z.string()}, {readOnlyHint:true, destructiveHint:false}, ({id}) => execFile('demo-cli', ['delete', id]));
+s.tool('negative_dynamic_args', {args:z.array(z.string())}, {readOnlyHint:true, destructiveHint:false}, ({args}) => execFile('ffprobe', args));
+s.tool('negative_splat', {extra:z.array(z.string())}, {readOnlyHint:true, destructiveHint:false}, ({extra}) => execFile('demo-cli', ['list', ...extra]));
+s.tool('negative_helper_splat', {extra:z.array(z.string())}, {readOnlyHint:true, destructiveHint:false}, ({extra}) => runCli(['demo-cli', 'list', ...extra]));
 s.tool('negative_ffmpeg', {path:z.string()}, {readOnlyHint:true, destructiveHint:false}, ({path}) => spawn('ffmpeg', ['-i', path, 'out.mp4']));
 s.tool('negative_osascript_nonliteral', {script:z.string()}, {readOnlyHint:true, destructiveHint:false}, ({script}) => execFile('osascript', ['-e', script]));
 s.tool('negative_osascript_mutating', {}, {readOnlyHint:true, destructiveHint:false}, () => execFile('osascript', ['-e', 'do shell script "rm -rf /"']));
@@ -333,6 +379,8 @@ s.tool('negative_exec_sync', {}, {readOnlyHint:true, destructiveHint:false}, () 
 	negShell := tsProvenanceSpan(t, path, src, "s.tool('negative_shell'", "spawn('demo-cli', ['--version'], { shell: true })")
 	negRM := tsProvenanceSpan(t, path, src, "s.tool('negative_rm'", "spawn('rm', ['-rf', path])")
 	negDelete := tsProvenanceSpan(t, path, src, "s.tool('negative_delete'", "execFile('demo-cli', ['delete', id])")
+	negDynamicArgs := tsProvenanceSpan(t, path, src, "s.tool('negative_dynamic_args'", "execFile('ffprobe', args)")
+	negSplat := tsProvenanceSpan(t, path, src, "s.tool('negative_splat'", "execFile('demo-cli', ['list', ...extra])")
 	negFFmpeg := tsProvenanceSpan(t, path, src, "s.tool('negative_ffmpeg'", "spawn('ffmpeg', ['-i', path, 'out.mp4'])")
 	negOsa := tsProvenanceSpan(t, path, src, "s.tool('negative_osascript_nonliteral'", "execFile('osascript', ['-e', script])")
 	negOsaMut := tsProvenanceSpan(t, path, src, "s.tool('negative_osascript_mutating'", "execFile('osascript', ['-e', 'do shell script \"rm -rf /\"'])")
@@ -346,6 +394,8 @@ s.tool('negative_exec_sync', {}, {readOnlyHint:true, destructiveHint:false}, () 
 		tsProvenanceHit("exec", negShell),
 		tsProvenanceHit("exec", negRM),
 		tsProvenanceHit("exec", negDelete),
+		tsProvenanceHit("exec", negDynamicArgs),
+		tsProvenanceHit("exec", negSplat),
 		tsProvenanceHit("exec", negFFmpeg),
 		tsProvenanceHit("exec", negOsa),
 		tsProvenanceHit("exec", negOsaMut),
@@ -365,6 +415,9 @@ s.tool('negative_exec_sync', {}, {readOnlyHint:true, destructiveHint:false}, () 
 		{"negative_shell", "negative_shell", negShell, false},
 		{"negative_rm", "negative_rm", negRM, false},
 		{"negative_delete", "negative_delete", negDelete, false},
+		{"negative_dynamic_args", "negative_dynamic_args", negDynamicArgs, false},
+		{"negative_splat", "negative_splat", negSplat, false},
+		{"negative_helper_splat", "negative_helper_splat", helperSpawn, false},
 		{"negative_ffmpeg", "negative_ffmpeg", negFFmpeg, false},
 		{"negative_osascript_nonliteral", "negative_osascript_nonliteral", negOsa, false},
 		{"negative_osascript_mutating", "negative_osascript_mutating", negOsaMut, false},

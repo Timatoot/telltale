@@ -385,7 +385,7 @@ func (a *tsContractAnalyzer) analyzeFunction(ctx context.Context, fn *sitter.Nod
 	a.collectFunctionCalls(ctx, body, &calls, 0)
 	sort.Slice(calls, func(i, j int) bool { return calls[i].StartByte() < calls[j].StartByte() })
 
-	rootCleanup := make(map[string]bool)
+	rootCleanup := make(map[string][]*sitter.Node)
 	a.collectFinallyCleanup(ctxFn, body, rootCleanup, 0)
 	digestVars := a.findDigestVars(ctxFn)
 	contentAddressedVars := a.findContentAddressedVars(ctxFn, digestVars)
@@ -405,12 +405,10 @@ func (a *tsContractAnalyzer) analyzeFunction(ctx context.Context, fn *sitter.Nod
 		}
 
 		if a.hasFSContractHit(hits) {
-			for _, target := range a.fsCallTargets(callee, receiver, call) {
-				if root, ok := a.tempRootOfExpr(ctxFn, target, 0, make(map[string]bool)); ok {
-					proof.nonDestructive = true
-					if rootCleanup[root] {
-						proof.readOnlySafe = true
-					}
+			if roots, ok := a.tempTargetRoots(ctxFn, a.fsCallTargets(callee, receiver, call)); ok {
+				proof.nonDestructive = true
+				if a.rootsCleanedInEnclosingTry(roots, rootCleanup, call) {
+					proof.readOnlySafe = true
 				}
 			}
 		}
@@ -514,7 +512,7 @@ func (a *tsContractAnalyzer) collectFunctionCalls(ctx context.Context, n *sitter
 	}
 }
 
-func (a *tsContractAnalyzer) collectFinallyCleanup(ctxFn *tsFnCtx, n *sitter.Node, roots map[string]bool, depth int) {
+func (a *tsContractAnalyzer) collectFinallyCleanup(ctxFn *tsFnCtx, n *sitter.Node, roots map[string][]*sitter.Node, depth int) {
 	if n == nil || depth > maxDepth {
 		return
 	}
@@ -522,43 +520,106 @@ func (a *tsContractAnalyzer) collectFinallyCleanup(ctxFn *tsFnCtx, n *sitter.Nod
 		return
 	}
 	if n.Kind() == "finally_clause" {
-		body := n.ChildByFieldName("body")
-		if body == nil {
-			body = first(n)
-		}
-		for stmt := range children(body) {
-			if stmt.Kind() != "expression_statement" {
-				continue
+		tryNode := n.Parent()
+		if tryNode != nil && tryNode.Kind() == "try_statement" && a.unconditionalCleanupTry(tryNode) {
+			body := n.ChildByFieldName("body")
+			if body == nil {
+				body = first(n)
 			}
-			call := tsUnwrap(a.f, first(stmt))
-			if call == nil || call.Kind() != "call_expression" {
-				continue
-			}
-			callee, _ := a.callTarget(call)
-			if callee != "fs.rm" && callee != "fs.rmSync" {
-				continue
-			}
-			args := tsCallArgs(call)
-			if len(args) < 2 {
-				continue
-			}
-			target := tsUnwrap(a.f, args[0])
-			if target == nil || target.Kind() != "identifier" {
-				continue
-			}
-			name := a.f.text(target)
-			opts := tsUnwrap(a.f, args[1])
-			if !a.tsObjectBoolTrue(opts, "recursive") {
-				continue
-			}
-			if _, isRoot := a.directTempRoot(ctxFn, name); isRoot {
-				roots[name] = true
+			for stmt := range children(body) {
+				if stmt.Kind() != "expression_statement" {
+					continue
+				}
+				call := tsUnwrap(a.f, first(stmt))
+				if call == nil || call.Kind() != "call_expression" {
+					continue
+				}
+				callee, _ := a.callTarget(call)
+				if callee != "fs.rm" && callee != "fs.rmSync" {
+					continue
+				}
+				args := tsCallArgs(call)
+				if len(args) < 2 {
+					continue
+				}
+				target := tsUnwrap(a.f, args[0])
+				if target == nil || target.Kind() != "identifier" {
+					continue
+				}
+				name := a.f.text(target)
+				opts := tsUnwrap(a.f, args[1])
+				if !a.tsObjectBoolTrue(opts, "recursive") {
+					continue
+				}
+				if _, isRoot := a.directTempRoot(ctxFn, name); isRoot {
+					roots[name] = appendTryNode(roots[name], tryNode)
+				}
 			}
 		}
 	}
 	for child := range children(n) {
 		a.collectFinallyCleanup(ctxFn, child, roots, depth+1)
 	}
+}
+
+func appendTryNode(nodes []*sitter.Node, n *sitter.Node) []*sitter.Node {
+	if n == nil {
+		return nodes
+	}
+	for _, existing := range nodes {
+		if existing != nil && existing.Id() == n.Id() {
+			return nodes
+		}
+	}
+	return append(nodes, n)
+}
+
+func (a *tsContractAnalyzer) unconditionalCleanupTry(tryNode *sitter.Node) bool {
+	for cur, depth := tryNode.Parent(), 0; cur != nil && depth < maxDepth; cur, depth = cur.Parent(), depth+1 {
+		if isFunction(cur) || cur.Kind() == "class_declaration" || cur.Kind() == "class" {
+			break
+		}
+		switch cur.Kind() {
+		case "if_statement", "for_statement", "for_in_statement", "while_statement",
+			"do_statement", "switch_statement", "ternary_expression", "conditional_expression":
+			return false
+		}
+	}
+	return true
+}
+
+func (a *tsContractAnalyzer) tempTargetRoots(ctxFn *tsFnCtx, targets []*sitter.Node) ([]string, bool) {
+	if len(targets) == 0 {
+		return nil, false
+	}
+	roots := make([]string, 0, len(targets))
+	for _, target := range targets {
+		root, ok := a.tempRootOfExpr(ctxFn, target, 0, make(map[string]bool))
+		if !ok {
+			return nil, false
+		}
+		roots = append(roots, root)
+	}
+	return roots, true
+}
+
+func (a *tsContractAnalyzer) rootsCleanedInEnclosingTry(roots []string, cleanup map[string][]*sitter.Node, call *sitter.Node) bool {
+	if len(roots) == 0 || call == nil {
+		return false
+	}
+	for _, root := range roots {
+		cleaned := false
+		for _, tryNode := range cleanup[root] {
+			if tryNode != nil && call.StartByte() >= tryNode.StartByte() && call.EndByte() <= tryNode.EndByte() {
+				cleaned = true
+				break
+			}
+		}
+		if !cleaned {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *tsContractAnalyzer) directTempRoot(ctxFn *tsFnCtx, name string) (string, bool) {
@@ -789,17 +850,19 @@ func (a *tsContractAnalyzer) hasNetworkHit(hits []indexedHit) bool {
 func (a *tsContractAnalyzer) fsCallTargets(callee string, receiver *sitter.Node, call *sitter.Node) []*sitter.Node {
 	args := tsCallArgs(call)
 	switch callee {
+	case "fs.copyFile", "fs.copyFileSync", "fs.cp", "fs.cpSync", "fs.rename", "fs.renameSync":
+		var targets []*sitter.Node
+		for i := 0; i < len(args) && i < 2; i++ {
+			targets = append(targets, args[i])
+		}
+		return targets
 	case "fs.writeFile", "fs.writeFileSync", "fs.appendFile", "fs.appendFileSync",
 		"fs.open", "fs.openSync", "fs.unlink", "fs.unlinkSync", "fs.rm", "fs.rmSync",
 		"fs.mkdir", "fs.mkdirSync", "fs.chmod", "fs.chmodSync", "fs.createWriteStream",
-		"fs.truncate", "fs.truncateSync", "fs.copyFile", "fs.copyFileSync", "fs.cp", "fs.cpSync":
+		"fs.truncate", "fs.truncateSync":
 		if len(args) > 0 {
 			return []*sitter.Node{args[0]}
 		}
-	case "fs.rename", "fs.renameSync":
-		// Rename has both a source and a destination; owned-temp and
-		// content-addressed proofs evaluate it separately.
-		return nil
 	default:
 		if receiver != nil && callee == "" {
 			return nil
@@ -949,6 +1012,9 @@ func (a *tsContractAnalyzer) findExclusiveCreates(ctxFn *tsFnCtx, calls []*sitte
 			continue
 		}
 		if a.hasFSWriteHit(hits) || a.hasFSOverwriteHit(hits) {
+			if callee == "fs.rename" || callee == "fs.renameSync" {
+				continue
+			}
 			for _, target := range a.fsCallTargets(callee, receiver, call) {
 				if name := a.pathVarName(target); name != "" {
 					nonExclusive[name] = true
@@ -1165,14 +1231,26 @@ func (a *tsContractAnalyzer) analyzeSubprocessCall(ctxFn *tsFnCtx, call *sitter.
 	var elems []facts.ContractArgvElement
 	elems = append(elems, a.tsArgvElement(ctxFn, args[0]))
 	if len(args) >= 2 {
-		if arr := tsUnwrap(a.f, args[1]); arr != nil && arr.Kind() == "array" {
+		arr := tsUnwrap(a.f, args[1])
+		if arr == nil {
+			return
+		}
+		switch arr.Kind() {
+		case "array":
 			for _, item := range tsArrayElements(arr) {
 				if kind(item) == "spread_element" {
-					elems = append(elems, facts.ContractArgvElement{})
-					continue
+					return
 				}
 				elems = append(elems, a.tsArgvElement(ctxFn, item))
 			}
+		case "object":
+			// Options object with an omitted argv list.
+		default:
+			if isFunction(arr) {
+				// Callback argument with an omitted argv list.
+				break
+			}
+			return
 		}
 	}
 	if facts.ContractArgvReadOnly(elems) {
@@ -1314,6 +1392,9 @@ func (a *tsContractAnalyzer) isReadOnlyArgvExpr(ctxFn *tsFnCtx, expr *sitter.Nod
 	}
 	var elems []facts.ContractArgvElement
 	for _, item := range tsArrayElements(expr) {
+		if kind(item) == "spread_element" {
+			return false
+		}
 		elems = append(elems, a.tsArgvElement(ctxFn, item))
 	}
 	return facts.ContractArgvReadOnly(elems)

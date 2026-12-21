@@ -239,7 +239,7 @@ func (a *pyContractAnalyzer) analyzeFunction(ctx context.Context, fn *sitter.Nod
 	a.collectFunctionCalls(ctx, body, &calls, 0)
 	sort.Slice(calls, func(i, j int) bool { return calls[i].StartByte() < calls[j].StartByte() })
 
-	rootCleanup := make(map[string]bool)
+	rootCleanup := make(map[string][]*sitter.Node)
 	a.collectFinallyCleanup(ctxFn, body, rootCleanup, 0)
 	digestVars := a.findDigestVars(ctxFn)
 	contentAddressedVars := a.findContentAddressedVars(ctxFn, digestVars)
@@ -260,14 +260,14 @@ func (a *pyContractAnalyzer) analyzeFunction(ctx context.Context, fn *sitter.Nod
 			a.f.contractCallArgs[call.Id()] = args
 		}
 
-		// 1. Owned ephemeral mkdtemp scratch.
+		// 1. Owned ephemeral mkdtemp scratch. Every target of the FS call must
+		// resolve to a temp root, and read-only safety additionally requires
+		// each root to be cleaned up in an unconditional finally enclosing call.
 		if a.hasFSContractHit(hits) {
-			for _, target := range a.fsCallTargets(callee, method, call) {
-				if root, ok := a.tempRootOfExpr(ctxFn, target, 0, make(map[string]bool)); ok {
-					proof.nonDestructive = true
-					if rootCleanup[root] {
-						proof.readOnlySafe = true
-					}
+			if roots, ok := a.tempTargetRoots(ctxFn, a.fsCallTargets(callee, method, call)); ok {
+				proof.nonDestructive = true
+				if a.rootsCleanedInEnclosingTry(roots, rootCleanup, call) {
+					proof.readOnlySafe = true
 				}
 			}
 		}
@@ -390,7 +390,7 @@ func (a *pyContractAnalyzer) collectFunctionCalls(ctx context.Context, n *sitter
 	}
 }
 
-func (a *pyContractAnalyzer) collectFinallyCleanup(ctxFn *pyFnCtx, n *sitter.Node, roots map[string]bool, depth int) {
+func (a *pyContractAnalyzer) collectFinallyCleanup(ctxFn *pyFnCtx, n *sitter.Node, roots map[string][]*sitter.Node, depth int) {
 	if n == nil || depth > maxDepth {
 		return
 	}
@@ -401,28 +401,31 @@ func (a *pyContractAnalyzer) collectFinallyCleanup(ctxFn *pyFnCtx, n *sitter.Nod
 		}
 	}
 	if n.Kind() == "finally_clause" {
-		for child := range children(n) {
-			if child.Kind() == "block" {
-				for stmt := range children(child) {
-					if stmt.Kind() != "expression_statement" {
-						continue
-					}
-					call := firstChild(stmt)
-					if call == nil || call.Kind() != "call" {
-						continue
-					}
-					if a.resolveCallee(call.ChildByFieldName("function")) != "shutil.rmtree" {
-						continue
-					}
-					args := call.ChildByFieldName("arguments")
-					arg := firstPositionalArg(args)
-					if arg == nil || arg.Kind() != "identifier" {
-						continue
-					}
-					name := a.f.text(arg)
-					if _, ok := ctxFn.defs.single(name); ok {
-						if _, isRoot := a.directTempRoot(ctxFn, name); isRoot {
-							roots[name] = true
+		tryNode := n.Parent()
+		if tryNode != nil && tryNode.Kind() == "try_statement" && a.unconditionalCleanupTry(ctxFn, tryNode) {
+			for child := range children(n) {
+				if child.Kind() == "block" {
+					for stmt := range children(child) {
+						if stmt.Kind() != "expression_statement" {
+							continue
+						}
+						call := firstChild(stmt)
+						if call == nil || call.Kind() != "call" {
+							continue
+						}
+						if a.resolveCallee(call.ChildByFieldName("function")) != "shutil.rmtree" {
+							continue
+						}
+						args := call.ChildByFieldName("arguments")
+						arg := firstPositionalArg(args)
+						if arg == nil || arg.Kind() != "identifier" {
+							continue
+						}
+						name := a.f.text(arg)
+						if _, ok := ctxFn.defs.single(name); ok {
+							if _, isRoot := a.directTempRoot(ctxFn, name); isRoot {
+								roots[name] = appendTryNode(roots[name], tryNode)
+							}
 						}
 					}
 				}
@@ -432,6 +435,66 @@ func (a *pyContractAnalyzer) collectFinallyCleanup(ctxFn *pyFnCtx, n *sitter.Nod
 	for child := range children(n) {
 		a.collectFinallyCleanup(ctxFn, child, roots, depth+1)
 	}
+}
+
+func appendTryNode(nodes []*sitter.Node, n *sitter.Node) []*sitter.Node {
+	if n == nil {
+		return nodes
+	}
+	for _, existing := range nodes {
+		if existing != nil && existing.Id() == n.Id() {
+			return nodes
+		}
+	}
+	return append(nodes, n)
+}
+
+func (a *pyContractAnalyzer) unconditionalCleanupTry(ctxFn *pyFnCtx, tryNode *sitter.Node) bool {
+	for cur, depth := tryNode.Parent(), 0; cur != nil && depth < maxDepth; cur, depth = cur.Parent(), depth+1 {
+		if ctxFn != nil && ctxFn.fn != nil && cur.Id() == ctxFn.fn.Id() {
+			break
+		}
+		switch cur.Kind() {
+		case "if_statement", "for_statement", "while_statement", "conditional_expression",
+			"function_definition", "lambda", "class_definition":
+			return false
+		}
+	}
+	return true
+}
+
+func (a *pyContractAnalyzer) tempTargetRoots(ctxFn *pyFnCtx, targets []*sitter.Node) ([]string, bool) {
+	if len(targets) == 0 {
+		return nil, false
+	}
+	roots := make([]string, 0, len(targets))
+	for _, target := range targets {
+		root, ok := a.tempRootOfExpr(ctxFn, target, 0, make(map[string]bool))
+		if !ok {
+			return nil, false
+		}
+		roots = append(roots, root)
+	}
+	return roots, true
+}
+
+func (a *pyContractAnalyzer) rootsCleanedInEnclosingTry(roots []string, cleanup map[string][]*sitter.Node, call *sitter.Node) bool {
+	if len(roots) == 0 || call == nil {
+		return false
+	}
+	for _, root := range roots {
+		cleaned := false
+		for _, tryNode := range cleanup[root] {
+			if tryNode != nil && call.StartByte() >= tryNode.StartByte() && call.EndByte() <= tryNode.EndByte() {
+				cleaned = true
+				break
+			}
+		}
+		if !cleaned {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *pyContractAnalyzer) directTempRoot(ctxFn *pyFnCtx, name string) (string, bool) {
@@ -654,20 +717,43 @@ func (a *pyContractAnalyzer) hasNetworkHit(hits []indexedSink) bool {
 }
 
 func (a *pyContractAnalyzer) fsCallTargets(callee, method string, call *sitter.Node) []*sitter.Node {
-	var targets []*sitter.Node
-	switch callee {
-	case "os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.mkdir", "os.makedirs",
-		"os.chmod", "os.open", "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree",
-		"shutil.move":
-		if arg := firstPositionalArg(call.ChildByFieldName("arguments")); arg != nil {
-			targets = append(targets, arg)
+	args := call.ChildByFieldName("arguments")
+	for arg := range children(args) {
+		if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+			return nil
 		}
-	case "open", "io.open":
-		if arg := firstPositionalArg(call.ChildByFieldName("arguments")); arg != nil {
+	}
+	var targets []*sitter.Node
+	multiTarget := func() []*sitter.Node {
+		positionals := positionalArgNodes(args)
+		var out []*sitter.Node
+		for i := 0; i < len(positionals) && i < 2; i++ {
+			out = append(out, positionals[i])
+		}
+		return out
+	}
+	switch callee {
+	case "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "shutil.move",
+		"os.rename", "os.replace":
+		targets = multiTarget()
+	case "os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.mkdir", "os.makedirs",
+		"os.chmod", "os.open", "open", "io.open":
+		if arg := firstPositionalArg(args); arg != nil {
 			targets = append(targets, arg)
 		}
 	default:
-		if method != "" && method != "rename" && method != "replace" {
+		if method == "rename" || method == "replace" {
+			fn := call.ChildByFieldName("function")
+			if fn != nil && fn.Kind() == "attribute" {
+				if receiver := fn.ChildByFieldName("object"); receiver != nil {
+					targets = append(targets, receiver)
+				}
+			}
+			positionals := positionalArgNodes(args)
+			if len(positionals) > 0 {
+				targets = append(targets, positionals[0])
+			}
+		} else if method != "" {
 			fn := call.ChildByFieldName("function")
 			if fn != nil && fn.Kind() == "attribute" {
 				if receiver := fn.ChildByFieldName("object"); receiver != nil {
@@ -1022,8 +1108,7 @@ func (a *pyContractAnalyzer) analyzeSubprocessCall(ctxFn *pyFnCtx, call *sitter.
 				continue
 			}
 			if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
-				elems = append(elems, facts.ContractArgvElement{})
-				continue
+				return
 			}
 			elems = append(elems, a.argvElement(ctxFn, arg))
 		}
@@ -1069,6 +1154,11 @@ func (a *pyContractAnalyzer) analyzeSubprocessCall(ctxFn *pyFnCtx, call *sitter.
 		return
 	}
 	items := listElements(list)
+	for _, item := range items {
+		if item.Kind() == "list_splat" || item.Kind() == "dictionary_splat" {
+			return
+		}
+	}
 	// AppleScript helper shape: ['osascript', '-e', <formal param>].
 	if len(items) == 3 {
 		s0 := a.f.literal(items[0])
@@ -1192,6 +1282,9 @@ func (a *pyContractAnalyzer) isReadOnlyArgvExpr(ctxFn *pyFnCtx, expr *sitter.Nod
 	}
 	var elems []facts.ContractArgvElement
 	for _, item := range listElements(expr) {
+		if item.Kind() == "list_splat" || item.Kind() == "dictionary_splat" {
+			return false
+		}
 		elems = append(elems, a.argvElement(ctxFn, item))
 	}
 	return facts.ContractArgvReadOnly(elems)
@@ -1448,8 +1541,24 @@ func (a *pyContractAnalyzer) pyRemoteGuard(cond *sitter.Node, ctxFn *pyFnCtx, de
 			return a.f.text(obj), true
 		}
 	case "comparison_operator":
-		// urlparse(P).scheme in ('http', 'https')
-		left := pyUnwrap(a.f, cond.NamedChild(0))
+		// urlparse(P).scheme in ('http', 'https') or == 'http'/'https', with an
+		// explicit operator token and no chained comparison.
+		var parts []*sitter.Node
+		for i := uint(0); i < cond.ChildCount(); i++ {
+			part := cond.Child(i)
+			if part == nil || part.Kind() == "comment" || part.IsExtra() {
+				continue
+			}
+			parts = append(parts, part)
+		}
+		if len(parts) != 3 {
+			return "", false
+		}
+		opKind := parts[1].Kind()
+		if opKind != "in" && opKind != "==" {
+			return "", false
+		}
+		left := pyUnwrap(a.f, parts[0])
 		if left == nil || left.Kind() != "attribute" || a.f.text(left.ChildByFieldName("attribute")) != "scheme" {
 			return "", false
 		}
@@ -1465,31 +1574,33 @@ func (a *pyContractAnalyzer) pyRemoteGuard(cond *sitter.Node, ctxFn *pyFnCtx, de
 		if param == nil || param.Kind() != "identifier" || !hasPyParam(ctxFn, a.f.text(param)) {
 			return "", false
 		}
-		if cond.NamedChildCount() < 1 {
-			return "", false
-		}
-		right := cond.NamedChild(cond.NamedChildCount() - 1)
-		foundHTTP, foundHTTPS := false, false
-		var scan func(*sitter.Node)
-		scan = func(n *sitter.Node) {
-			if n == nil {
-				return
+		right := pyUnwrap(a.f, parts[2])
+		switch opKind {
+		case "in":
+			if right == nil {
+				return "", false
 			}
-			if lit := a.f.literal(n); lit != nil {
-				if *lit == "http" {
-					foundHTTP = true
+			switch right.Kind() {
+			case "tuple", "list", "set":
+			default:
+				return "", false
+			}
+			elems := listElements(right)
+			if len(elems) == 0 {
+				return "", false
+			}
+			for _, elem := range elems {
+				lit := a.f.literal(pyUnwrap(a.f, elem))
+				if lit == nil || (*lit != "http" && *lit != "https") {
+					return "", false
 				}
-				if *lit == "https" {
-					foundHTTPS = true
-				}
 			}
-			for child := range children(n) {
-				scan(child)
-			}
-		}
-		scan(right)
-		if foundHTTP && foundHTTPS {
 			return a.f.text(param), true
+		case "==":
+			lit := a.f.literal(right)
+			if lit != nil && (*lit == "http" || *lit == "https") {
+				return a.f.text(param), true
+			}
 		}
 	}
 	return "", false

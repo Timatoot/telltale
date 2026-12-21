@@ -381,6 +381,18 @@ def negative_shared_delete(id):
     return run_cli(['demo-cli', 'models', 'delete', id])
 
 @app.tool(readOnlyHint=True, destructiveHint=False)
+def negative_splat(extra):
+    return subprocess.run(['demo-cli', 'list', *extra])
+
+@app.tool(readOnlyHint=True, destructiveHint=False)
+def negative_shared_splat(extra):
+    return run_cli(['demo-cli', 'list', *extra])
+
+@app.tool(readOnlyHint=True, destructiveHint=False)
+async def negative_async_splat(extra):
+    await asyncio.create_subprocess_exec('demo-cli', 'list', *extra)
+
+@app.tool(readOnlyHint=True, destructiveHint=False)
 def negative_osascript_nonliteral(script):
     return subprocess.run(['osascript', '-e', script])
 
@@ -401,6 +413,8 @@ def negative_os_system():
 	negShell := provenanceSpan(t, path, src, "def negative_shell", "subprocess.run(['demo-cli', '--version'], shell=True)")
 	negRM := provenanceSpan(t, path, src, "def negative_rm", "subprocess.run(['rm', '-rf', path])")
 	negDelete := provenanceSpan(t, path, src, "def negative_delete", "subprocess.run(['demo-cli', 'delete', id])")
+	negSplat := provenanceSpan(t, path, src, "def negative_splat", "subprocess.run(['demo-cli', 'list', *extra])")
+	negAsyncSplat := provenanceSpan(t, path, src, "def negative_async_splat", "asyncio.create_subprocess_exec('demo-cli', 'list', *extra)")
 	negOsa := provenanceSpan(t, path, src, "def negative_osascript_nonliteral", "subprocess.run(['osascript', '-e', script])")
 	negOsaMut := provenanceSpan(t, path, src, "def negative_osascript_mutating", `subprocess.run(['osascript', '-e', 'do shell script "rm -rf /"'])`)
 	negOSSystem := provenanceSpan(t, path, src, "def negative_os_system", "os.system('demo-cli --version')")
@@ -414,6 +428,8 @@ def negative_os_system():
 		provenanceHit("exec", negShell),
 		provenanceHit("exec", negRM),
 		provenanceHit("exec", negDelete),
+		provenanceHit("exec", negSplat),
+		provenanceHit("exec", negAsyncSplat),
 		provenanceHit("exec", negOsa),
 		provenanceHit("exec", negOsaMut),
 		provenanceHit("exec", negOSSystem),
@@ -433,6 +449,9 @@ def negative_os_system():
 		{"negative_rm", "negative_rm", negRM, false},
 		{"negative_delete", "negative_delete", negDelete, false},
 		{"negative_shared_delete", "negative_shared_delete", helperPopen, false},
+		{"negative_splat", "negative_splat", negSplat, false},
+		{"negative_shared_splat", "negative_shared_splat", helperPopen, false},
+		{"negative_async_splat", "negative_async_splat", negAsyncSplat, false},
 		{"negative_osascript_nonliteral", "negative_osascript_nonliteral", negOsa, false},
 		{"negative_osascript_mutating", "negative_osascript_mutating", negOsaMut, false},
 		{"negative_os_system", "negative_os_system", negOSSystem, false},
@@ -440,6 +459,66 @@ def negative_os_system():
 		m := provenanceMatch(t, r, "exec", tc.span, tc.spanTool)
 		if m.ContractReadOnlySafe != tc.safe || m.ContractNonDestructive != tc.safe {
 			t.Errorf("%s: readOnlySafe=%v nonDestructive=%v, want %v", tc.name, m.ContractReadOnlySafe, m.ContractNonDestructive, tc.safe)
+		}
+	}
+}
+
+func TestContractProvenanceMultiTargetAndFinallyScope(t *testing.T) {
+	const path = "server.py"
+	src := server + `import os
+import shutil
+import tempfile
+
+@app.tool()
+def copy_out(text):
+    workdir = tempfile.mkdtemp(prefix='demo-')
+    child = os.path.join(workdir, 'input.tmp')
+    try:
+        open(child, 'w').write(text)
+        shutil.copy(child, '/etc/out')
+    finally:
+        shutil.rmtree(workdir)
+
+@app.tool()
+def conditional_cleanup(text, cleanup):
+    workdir = tempfile.mkdtemp(prefix='demo-')
+    child = os.path.join(workdir, 'input.tmp')
+    if cleanup:
+        try:
+            open(child, 'w').write(text)
+        finally:
+            shutil.rmtree(workdir)
+
+@app.tool()
+def write_outside_try(text):
+    workdir = tempfile.mkdtemp(prefix='demo-')
+    child = os.path.join(workdir, 'input.tmp')
+    open(child, 'w').write(text)
+    try:
+        return child
+    finally:
+        shutil.rmtree(workdir)
+`
+	copyPos := provenanceSpan(t, path, src, "def copy_out", "shutil.copy(child, '/etc/out')")
+	conditionalPos := provenanceSpan(t, path, src, "def conditional_cleanup", "open(child, 'w')")
+	outsideTryPos := provenanceSpan(t, path, src, "def write_outside_try", "open(child, 'w')")
+	r := provenanceResult(t, src, []opengrep.SinkMatch{
+		provenanceHit("fs-write", copyPos),
+		provenanceHit("fs-write", conditionalPos),
+		provenanceHit("fs-write", outsideTryPos),
+	})
+	for _, tc := range []struct {
+		name, tool           string
+		span                 model.Location
+		nonDestructive, safe bool
+	}{
+		{"copy_out", "copy_out", copyPos, false, false},
+		{"conditional_cleanup", "conditional_cleanup", conditionalPos, true, false},
+		{"write_outside_try", "write_outside_try", outsideTryPos, true, false},
+	} {
+		m := provenanceMatch(t, r, "fs-write", tc.span, tc.tool)
+		if m.ContractNonDestructive != tc.nonDestructive || m.ContractReadOnlySafe != tc.safe {
+			t.Errorf("%s: nonDestructive=%v readOnlySafe=%v, want %v/%v", tc.name, m.ContractNonDestructive, m.ContractReadOnlySafe, tc.nonDestructive, tc.safe)
 		}
 	}
 }
@@ -463,6 +542,16 @@ def load_urlparse(location: str):
         return requests.get(location)
     return Path(location).read_bytes()
 
+def load_urlparse_not_in(location: str):
+    if urlparse(location).scheme not in ('http', 'https'):
+        return requests.get(location)
+    return Path(location).read_bytes()
+
+def load_urlparse_extra_scheme(location: str):
+    if urlparse(location).scheme in ('http', 'https', ''):
+        return requests.get(location)
+    return Path(location).read_bytes()
+
 def load_unguarded(url):
     return requests.get(url)
 
@@ -474,6 +563,14 @@ def local_tool(name: str):
 @app.tool(openWorldHint=False)
 def urlparse_local_tool():
     return load_urlparse('local/file.txt')
+
+@app.tool(openWorldHint=False)
+def urlparse_not_in_tool():
+    return load_urlparse_not_in('local/file.txt')
+
+@app.tool(openWorldHint=False)
+def urlparse_extra_scheme_tool():
+    return load_urlparse_extra_scheme('local/file.txt')
 
 @app.tool(openWorldHint=False)
 def literal_local_tool():
@@ -493,10 +590,14 @@ def unguarded_tool(url: str):
 `
 	guarded := provenanceSpan(t, path, src, "def load_asset", "requests.get(location, timeout=5)")
 	urlparseGuarded := provenanceSpan(t, path, src, "def load_urlparse", "requests.get(location)")
+	urlparseNotIn := provenanceSpan(t, path, src, "def load_urlparse_not_in", "requests.get(location)")
+	urlparseExtra := provenanceSpan(t, path, src, "def load_urlparse_extra_scheme", "requests.get(location)")
 	unguarded := provenanceSpan(t, path, src, "def load_unguarded", "requests.get(url)")
 	r := provenanceResult(t, src, []opengrep.SinkMatch{
 		provenanceHit("network", guarded),
 		provenanceHit("network", urlparseGuarded),
+		provenanceHit("network", urlparseNotIn),
+		provenanceHit("network", urlparseExtra),
 		provenanceHit("network", unguarded),
 	})
 	for _, tc := range []struct {
@@ -506,6 +607,8 @@ def unguarded_tool(url: str):
 	}{
 		{"local", "local_tool", guarded, true},
 		{"urlparse_local", "urlparse_local_tool", urlparseGuarded, true},
+		{"urlparse_not_in", "urlparse_not_in_tool", urlparseNotIn, false},
+		{"urlparse_extra_scheme", "urlparse_extra_scheme_tool", urlparseExtra, false},
 		{"literal_local", "literal_local_tool", guarded, true},
 		{"raw_param", "raw_param_tool", guarded, false},
 		{"literal_https", "literal_https_tool", guarded, false},
@@ -525,6 +628,9 @@ def unguarded_tool(url: str):
 	}
 	if got["py:server.py:local_tool"] || got["py:server.py:urlparse_local_tool"] || got["py:server.py:literal_local_tool"] {
 		t.Errorf("unexpected unreachable open-world findings: %+v", got)
+	}
+	if !got["py:server.py:urlparse_not_in_tool"] || !got["py:server.py:urlparse_extra_scheme_tool"] {
+		t.Errorf("missing unreachable-guard findings: %+v", got)
 	}
 	if !got["py:server.py:raw_param_tool"] || !got["py:server.py:literal_https_tool"] || !got["py:server.py:unguarded_tool"] {
 		t.Errorf("missing true open-world findings: %+v", got)

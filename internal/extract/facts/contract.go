@@ -37,9 +37,20 @@ var contractReadOnlyVerbs = map[string]bool{
 	"version": true, "help": true, "check": true, "ls": true, "cat": true, "stat": true,
 }
 
+var contractMutatingVerbs = map[string]bool{
+	"delete": true, "remove": true, "rm": true, "destroy": true, "write": true,
+	"set": true, "create": true, "update": true, "put": true, "post": true,
+	"patch": true, "apply": true, "run": true, "exec": true, "eval": true,
+	"install": true, "uninstall": true, "drop": true, "reset": true, "clear": true,
+	"purge": true, "truncate": true, "format": true, "init": true, "push": true,
+	"commit": true, "merge": true, "deploy": true, "edit": true, "modify": true,
+	"add": true,
+}
+
 var contractAppleScriptMutating = []string{
 	"do shell script", "set ", "delete ", "remove ", "make ", "save ", "write ",
-	"quit", "close ", "keystroke", "click", "open ",
+	"quit", "close ", "keystroke", "click", "open ", "do script", "run script",
+	"key code", "store script",
 }
 
 func contractBinaryBase(literal string) string {
@@ -64,12 +75,12 @@ func contractMutatingFlag(literal string) bool {
 // ContractAppleScriptReadOnly proves a compile-time AppleScript literal is a
 // read-only query and carries none of the closed mutating keywords.
 func ContractAppleScriptReadOnly(script string) bool {
-	lower := strings.ToLower(script)
-	if !strings.Contains(lower, "get ") {
+	norm := strings.Join(strings.Fields(strings.ToLower(script)), " ")
+	if !strings.Contains(norm, "get ") {
 		return false
 	}
 	for _, keyword := range contractAppleScriptMutating {
-		if strings.Contains(lower, keyword) {
+		if strings.Contains(norm, keyword) {
 			return false
 		}
 	}
@@ -125,33 +136,34 @@ func ContractArgvReadOnly(elems []ContractArgvElement) bool {
 			}
 		}
 	}
-	// Null-muxer media probe.
-	if binary == "ffmpeg" {
-		var literals []string
-		for _, elem := range elems {
-			if elem.IsLiteral {
-				literals = append(literals, elem.Literal)
-			}
-		}
-		if len(literals) >= 3 {
-			tail := literals[len(literals)-3:]
-			if tail[0] == "-f" && tail[1] == "null" && tail[2] == "-" {
-				return true
-			}
+	// Null-muxer media probe: the final three argv elements themselves must be
+	// the literal "-f null -" output sink, with nothing after them.
+	if binary == "ffmpeg" && len(elems) >= 4 {
+		n := len(elems)
+		if elems[n-3].IsLiteral && elems[n-2].IsLiteral && elems[n-1].IsLiteral &&
+			elems[n-3].Literal == "-f" && elems[n-2].Literal == "null" && elems[n-1].Literal == "-" {
+			return true
 		}
 	}
 	if binary == "ffprobe" {
 		return true
 	}
-	// Read-only subcommand query: the last literal token after the binary must
+	// Read-only subcommand query: scan the contiguous leading non-flag literal
+	// tokens immediately after argv[0]. A dynamic token or flag ends the prefix.
+	// Any mutating verb in that prefix rejects, and the last prefix token must
 	// be a strict read-only verb.
-	var after []string
+	var leading []string
+	blocked := false
 	for _, elem := range elems[1:] {
-		if elem.IsLiteral {
-			after = append(after, elem.Literal)
+		if !elem.IsLiteral || strings.HasPrefix(elem.Literal, "-") {
+			break
 		}
+		if contractMutatingVerbs[elem.Literal] {
+			blocked = true
+		}
+		leading = append(leading, elem.Literal)
 	}
-	if len(after) > 0 && contractReadOnlyVerbs[after[len(after)-1]] {
+	if !blocked && len(leading) > 0 && contractReadOnlyVerbs[leading[len(leading)-1]] {
 		return true
 	}
 	return false
