@@ -3620,3 +3620,36 @@ rules:
               constant-propagation: true
           - focus-metavariable: $INPUT
         exact: true
+      # A fully percent-encoded path/query segment cannot alter the authority.
+      - patterns:
+          - pattern-either:
+              - pattern: urllib.parse.quote($X, ..., safe="")
+              - pattern: urllib.parse.quote($X, ..., safe='')
+              - pattern: quote($X, ..., safe="")
+              - pattern: quote($X, ..., safe='')
+          - pattern-inside:
+              patterns:
+                - pattern: f"..."
+                - pattern: $FSTR
+                - metavariable-regex:
+                    metavariable: $FSTR
+                    regex: ^[fF]["'][\s\S]*?(?<![:/])/[\s\S]*\{[^}]*quote\([^}]*safe=["']{2}
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: urllib.parse.quote($X, ..., safe="")
+              - pattern: urllib.parse.quote($X, ..., safe='')
+              - pattern: quote($X, ..., safe="")
+              - pattern: quote($X, ..., safe='')
+          - pattern-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: $LEFT + quote($X, ..., safe="")
+                    - pattern: $LEFT + quote($X, ..., safe='')
+                    - pattern: $LEFT + urllib.parse.quote($X, ..., safe="")
+                    - pattern: $LEFT + urllib.parse.quote($X, ..., safe='')
+                - pattern: $CONCAT
+                - metavariable-regex:
+                    metavariable: $CONCAT
+                    regex: ^[\s\S]*?(?<![:/])/[\s\S]*quote\([^)]*safe=["']{2}
+        exact: true

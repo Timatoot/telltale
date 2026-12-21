@@ -286,6 +286,7 @@ rules:
       category: env_exposure
     options:
       taint_interfile: true
+      taint_intrafile: true
     mode: taint
     pattern-sources:
       - pattern-either:

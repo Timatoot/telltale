@@ -1,4 +1,5 @@
 import fs from "fs";
+import crypto from "node:crypto";
 import { promises } from "fs";
 import { promises as files } from "node:fs";
 import { copyFile as copy } from "node:fs/promises";
@@ -527,4 +528,22 @@ function rev51DotReplaceWriteUnsafe(name: string, other: string, cond: boolean) 
         // ruleid: fs-write-taint
         fs.writeFileSync(path.join(root, `media_${clean}`), "");
     }
+}
+
+function digestWrite(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest("hex");
+    // ok: fs-write-taint
+    fs.writeFileSync(digest, "");
+}
+
+function digestSingleQuoteWrite(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest('hex');
+    // ok: fs-write-taint
+    fs.writeFileSync(digest, "");
+}
+
+function rawDigestWrite(key: string) {
+    const digest = crypto.createHash("sha256").update(key).digest("base64");
+    // ruleid: fs-write-taint
+    fs.writeFileSync(digest, "");
 }

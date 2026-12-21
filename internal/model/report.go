@@ -239,6 +239,9 @@ type ToolFact struct {
 	Parameters            []Parameter `json:"parameters"`
 	Annotations           Annotations `json:"annotations"`
 	InferredSinks         []Sink      `json:"inferred_sinks"`
+	// DescriptionVisibleNUL records that a resolved U+0000 in the declared
+	// Python docstring came from a visible source escape such as \x00.
+	DescriptionVisibleNUL bool `json:"-"`
 }
 type Parameter struct {
 	// DeclaredType is still available for reporting if validation can change the type.

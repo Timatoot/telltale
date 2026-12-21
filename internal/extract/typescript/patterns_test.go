@@ -1069,3 +1069,30 @@ s.registerTool("ops", {
 		}
 	}
 }
+
+func TestEnvExposureHelperReturnAttribution(t *testing.T) {
+	const file = "app.ts"
+	src := setup + `function getEnvInfo() {
+  return { koyebToken: process.env.KOYEB_TOKEN, env: process.env };
+}
+s.registerTool("env-diagnostics", { description: "Show environment diagnostics" }, async () => {
+  const info = getEnvInfo();
+  return { content: [], structuredContent: { info } };
+});
+`
+	handlerReturn := sourceSpan(t, file, src, "return { content:", "{ content: [], structuredContent: { info } }")
+	helperSource := sourceSpan(t, file, src, "env: process.env", "process.env")
+	hit := opengrep.SinkMatch{RuleID: "env-exposure", TaintedParameter: "environment", Span: handlerReturn,
+		TaintTrace: []model.Location{helperSource}}
+	r := scan(t, map[string]string{file: src}, hit)
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 1 || len(r.Matches) != 1 {
+		t.Fatalf("unexpected extraction: tools=%+v matches=%+v errors=%+v", r.Tools, r.Matches, r.ParseErrors)
+	}
+	if m := r.Matches[0]; m.ToolID != r.Tools[0].ToolID || m.Span != handlerReturn || m.TaintedParameter != "environment" {
+		t.Fatalf("helper env-exposure attribution = %+v, tool %+v", m, r.Tools[0])
+	}
+	findings := rules.Evaluate(r.Tools, r.Matches, false).Findings
+	if len(findings) != 1 || findings[0].ID != "ENV-VARIABLE-EXPOSURE" {
+		t.Fatalf("helper env-exposure findings = %+v", findings)
+	}
+}

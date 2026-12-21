@@ -595,6 +595,19 @@ server.registerTool("env-diagnostics", {}, async () => {
   return { content: [{ type: "text", text: JSON.stringify(sanitizeEnv(process.env)) }] };
 });
 `,
+		"neg_helper_return_env.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+function getEnvInfo() {
+  return { koyebToken: process.env.KOYEB_TOKEN, env: process.env };
+}
+
+const server = new McpServer({ name: "env-negative", version: "1.0.0" });
+
+server.registerTool("env-diagnostics", { description: "Show environment diagnostics" }, async () => {
+  const info = getEnvInfo();
+  return { content: [], structuredContent: { info } };
+});
+`,
 	}
 	assertEnvLeakOutcomes(t, safe, dynamic, exposure)
 }

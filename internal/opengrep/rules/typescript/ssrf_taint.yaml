@@ -2758,3 +2758,24 @@ rules:
         - focus: $USE
       - pattern: $ID
       exact: true
+    # A fully percent-encoded path/query segment cannot alter the authority.
+    - all:
+      - pattern: encodeURIComponent($X)
+      - inside:
+          all:
+          - pattern: '`...`'
+          - pattern: $TMPL
+          where:
+          - metavariable: $TMPL
+            regex: ^`[\s\S]*?(?<![:/])/[\s\S]*\$\{[^}]*encodeURIComponent\(
+      exact: true
+    - all:
+      - pattern: encodeURIComponent($X)
+      - inside:
+          all:
+          - pattern: $LEFT + encodeURIComponent($X)
+          - pattern: $CONCAT
+          where:
+          - metavariable: $CONCAT
+            regex: ^[\s\S]*?(?<![:/])/[\s\S]*encodeURIComponent\(
+      exact: true

@@ -1,4 +1,5 @@
 import aiofiles
+import hashlib
 import io
 import os
 import re
@@ -279,3 +280,22 @@ def conditional_exit_and_unsafe_root(name, strict):
         return
     # ruleid: fs-write-taint
     open(bad, "w")
+
+
+def hash_digest_write(data):
+    digest = hashlib.sha256(data.encode()).hexdigest()
+    # ok: fs-write-taint
+    open(digest, "w")
+
+
+def hash_variable_write(data):
+    hasher = hashlib.sha256(data.encode())
+    digest = hasher.hexdigest()
+    # ok: fs-write-taint
+    open(digest, "w")
+
+
+def raw_digest_write(data):
+    digest = hashlib.sha256(data.encode()).digest()
+    # ruleid: fs-write-taint
+    open(digest, "w")

@@ -1335,3 +1335,29 @@ TOOL_MAP = {"public_alias": echo}
 		}
 	})
 }
+
+func TestDocstringVisibleNullEscapeMetadata(t *testing.T) {
+	result := extract(t, map[string]string{"server.py": server + `@app.tool()
+def decode_zero(data: bytes) -> int:
+    """Decode a zero value.
+
+    Example: b'\x00\x00' is visible escape text.
+    """
+    return data.count(0)
+
+@app.tool()
+def plain():
+    """No escapes here."""
+    return 1
+`})
+	if len(result.ParseErrors) != 0 || len(result.Tools) != 2 {
+		t.Fatalf("unexpected extraction: %+v", result)
+	}
+	decoded, plain := result.Tools[0], result.Tools[1]
+	if !decoded.DescriptionVisibleNUL || decoded.DeclaredDescription == nil || !strings.ContainsRune(*decoded.DeclaredDescription, 0) {
+		t.Fatalf("visible NUL escape metadata missing: %+v", decoded)
+	}
+	if plain.DescriptionVisibleNUL {
+		t.Fatalf("unexpected visible NUL metadata on plain docstring: %+v", plain)
+	}
+}

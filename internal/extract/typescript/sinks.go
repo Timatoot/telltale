@@ -392,7 +392,10 @@ func (f *sourceFile) observeExprHits(n *sitter.Node, env *scope, owner *sitter.N
 			bound.slot = slot
 		}
 		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot})
-		if len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
+		// Wholesale environment exposure is identified by the focused output
+		// expression, including zero-arg/helper-return flows whose trace starts
+		// in a local helper outside the handler body.
+		if m.IsEnvExposureRule() || len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
 			event.hits = append(event.hits, bound)
 		}
 		f.remaining -= 128 + len(m.NormalizedCallee)

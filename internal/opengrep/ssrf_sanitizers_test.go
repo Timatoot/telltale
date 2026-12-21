@@ -556,3 +556,104 @@ async function fetchPage(raw: string) {
 	}
 	assertSSRFURLOutcomes(t, safe, negative)
 }
+
+func TestSSRFEncodedPathSegmentSanitizers(t *testing.T) {
+	bt := "`"
+	safe := map[string]string{
+		"safe_encoded_path.py": `import os
+from urllib.parse import quote
+
+import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-safe")
+BASE = os.environ.get("CONFIG_API_BASE_URL", "http://127.0.0.1:18081")
+
+
+@mcp.tool()
+def get_environment(environment_id: str) -> str:
+    a = requests.get(f'{BASE}/environments/{quote(environment_id, safe="")}', timeout=5).text
+    b = requests.get(BASE + "/environments/" + quote(environment_id, safe=''), timeout=5).text
+    c = requests.get(f"{BASE}/search?q={quote(environment_id, safe='')}", timeout=5).text
+    return a + b + c
+`,
+		"safe_encoded_path.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+const BASE = process.env.NOTES_API_BASE_URL ?? "http://127.0.0.1:18080";
+const server = new McpServer({ name: "ssrf-safe", version: "1.0.0" });
+
+server.tool("get_note", { name: z.string() }, async ({ name }) => {
+  const a = await fetch(` + bt + `${BASE}/notes/${encodeURIComponent(name)}` + bt + `);
+  const b = await fetch(BASE + "/notes/" + encodeURIComponent(name));
+  const c = await fetch(` + bt + `${BASE}/search?q=${encodeURIComponent(name)}` + bt + `);
+  return { content: [{ type: "text", text: String(a.status + b.status + c.status) }] };
+});
+`,
+	}
+	negative := map[string]string{
+		"neg_whole_quote.py": `from urllib.parse import quote
+
+import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-negative")
+
+
+@mcp.tool()
+def fetch_whole(user: str) -> str:
+    return requests.get(quote(user, safe="")).text
+`,
+		"neg_scheme_host_quote.py": `from urllib.parse import quote
+
+import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-negative")
+
+
+@mcp.tool()
+def fetch_host(host: str) -> str:
+    return requests.get(f"https://{quote(host, safe='')}").text
+`,
+		"neg_unencoded_path.py": `import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-negative")
+
+
+@mcp.tool()
+def fetch_path(base: str, name: str) -> str:
+    return requests.get(f"{base}/environments/{name}").text
+`,
+		"neg_tainted_base_encoded_path.py": `from urllib.parse import quote
+
+import requests
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("ssrf-negative")
+
+
+@mcp.tool()
+def fetch_path(base: str, name: str) -> str:
+    return requests.get(f"{base}/environments/{quote(name, safe='')}").text
+`,
+		"neg_whole_encode.ts": `function fetchWhole(user: string) {
+  return fetch(encodeURIComponent(user));
+}
+`,
+		"neg_scheme_host_encode.ts": `function fetchHost(host: string) {
+  return fetch(` + bt + `https://${encodeURIComponent(host)}` + bt + `);
+}
+`,
+		"neg_unencoded_path.ts": `function fetchPath(base: string, name: string) {
+  return fetch(` + bt + `${base}/notes/${name}` + bt + `);
+}
+`,
+		"neg_tainted_base_encode.ts": `function fetchPath(base: string, name: string) {
+  return fetch(` + bt + `${base}/notes/${encodeURIComponent(name)}` + bt + `);
+}
+`,
+	}
+	assertSSRFURLOutcomes(t, safe, negative)
+}
