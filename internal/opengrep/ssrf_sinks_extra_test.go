@@ -10,9 +10,21 @@ import (
 	"time"
 )
 
+var pythonSSRFExtraRules = []string{
+	"rules/python/ssrf_sinks_aiohttp.yaml",
+	"rules/python/ssrf_sinks_sessions.yaml",
+	"rules/python/ssrf_sinks_urllib.yaml",
+	"rules/python/ssrf_sinks_media.yaml",
+}
+
 // scanSSRFExtraRule scans fixtures with a single embedded SSRF recall rule file
 // so negative twins are not masked by unrelated baseline SSRF rules.
 func scanSSRFExtraRule(t *testing.T, ruleAsset string, files map[string]string) []SinkMatch {
+	t.Helper()
+	return scanSSRFExtraRules(t, []string{ruleAsset}, files)
+}
+
+func scanSSRFExtraRules(t *testing.T, ruleAssets []string, files map[string]string) []SinkMatch {
 	t.Helper()
 	requireRealOpengrep(t)
 
@@ -27,17 +39,19 @@ func scanSSRFExtraRule(t *testing.T, ruleAsset string, files map[string]string) 
 		}
 	}
 
-	ruleData, err := assets.ReadFile(ruleAsset)
-	if err != nil {
-		t.Fatalf("read embedded rule %s: %v", ruleAsset, err)
-	}
 	stage := t.TempDir()
-	rulePath := filepath.Join(stage, "rules", filepath.FromSlash(strings.TrimPrefix(ruleAsset, "rules/")))
-	if err := os.MkdirAll(filepath.Dir(rulePath), 0o750); err != nil {
-		t.Fatalf("mkdir for staged rule: %v", err)
-	}
-	if err := os.WriteFile(rulePath, ruleData, 0o600); err != nil {
-		t.Fatalf("write staged rule: %v", err)
+	for _, ruleAsset := range ruleAssets {
+		ruleData, err := assets.ReadFile(ruleAsset)
+		if err != nil {
+			t.Fatalf("read embedded rule %s: %v", ruleAsset, err)
+		}
+		rulePath := filepath.Join(stage, "rules", filepath.FromSlash(strings.TrimPrefix(ruleAsset, "rules/")))
+		if err := os.MkdirAll(filepath.Dir(rulePath), 0o750); err != nil {
+			t.Fatalf("mkdir for staged rule %s: %v", ruleAsset, err)
+		}
+		if err := os.WriteFile(rulePath, ruleData, 0o600); err != nil {
+			t.Fatalf("write staged rule %s: %v", ruleAsset, err)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -45,7 +59,7 @@ func scanSSRFExtraRule(t *testing.T, ruleAsset string, files map[string]string) 
 	a := SinkAnalyzer{RunDir: t.TempDir(), Jobs: 1, Interfile: true}
 	out, err := a.scanTargets(ctx, stage, repo, true, []string{repo})
 	if err != nil {
-		t.Fatalf("scan fixtures with %s: %v", ruleAsset, err)
+		t.Fatalf("scan fixtures with %v: %v", ruleAssets, err)
 	}
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -61,10 +75,10 @@ func scanSSRFExtraRule(t *testing.T, ruleAsset string, files map[string]string) 
 		return rel, slices.Contains(names, rel)
 	})
 	if err != nil {
-		t.Fatalf("decode scan with %s: %v", ruleAsset, err)
+		t.Fatalf("decode scan with %v: %v", ruleAssets, err)
 	}
 	if len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
-		t.Fatalf("incomplete scan with %s: errors=%v skipped=%v", ruleAsset, res.ParseErrors, res.FilesSkipped)
+		t.Fatalf("incomplete scan with %v: errors=%v skipped=%v", ruleAssets, res.ParseErrors, res.FilesSkipped)
 	}
 	return res.Matches
 }
@@ -171,7 +185,7 @@ def fetch_fixed_host(card_id: str) -> dict:
     return YoutubeDL({"quiet": True}).extract_info(url, download=False)
 `,
 	}
-	for _, m := range scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", safe) {
+	for _, m := range scanSSRFExtraRules(t, pythonSSRFExtraRules, safe) {
 		if m.RuleID == "ssrf-url" && m.Span.Path == "server.py" {
 			t.Fatalf("unexpected ssrf-url match on safe Python twin: %+v", m)
 		}
@@ -324,7 +338,7 @@ def agent_task(url: str) -> str:
     return Agent(task=f"open {url}").run()
 `,
 	}
-	for _, m := range scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", files) {
+	for _, m := range scanSSRFExtraRules(t, pythonSSRFExtraRules, files) {
 		if m.RuleID == "ssrf-url" && m.Span.Path == "removed.py" {
 			t.Fatalf("unexpected ssrf-url match on removed Python sink: %+v", m)
 		}
@@ -359,7 +373,7 @@ def fetch(url: str) -> str:
     return requests.Session().get(url).text
 `,
 	}
-	matches := scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", flagged)
+	matches := scanSSRFExtraRules(t, pythonSSRFExtraRules, flagged)
 	for name := range flagged {
 		hit := false
 		for _, m := range matches {
@@ -389,7 +403,7 @@ def fetch(url: str) -> str:
     return requests.Session().get("https://fixed.example.com/ok").text
 `,
 	}
-	for _, m := range scanSSRFExtraRule(t, "rules/python/ssrf_sinks_extra.yaml", safe) {
+	for _, m := range scanSSRFExtraRules(t, pythonSSRFExtraRules, safe) {
 		if m.RuleID == "ssrf-url" && m.Span.Path == "logger_fixed_url.py" {
 			t.Fatalf("unexpected ssrf-url match for logger + fixed URL: %+v", m)
 		}

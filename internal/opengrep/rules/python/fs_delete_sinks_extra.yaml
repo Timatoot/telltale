@@ -860,9 +860,14 @@ rules:
               metavariable: $LITERALS
               regex: >-
                 ^\{\s*(?:["'][^"'\r\n]+["']\s*:\s*["'][^"'\r\n]+["']\s*,\s*)*["'][^"'\r\n]+["']\s*:\s*["'][^"'\r\n]+["']\s*,?\s*\}$
-          - pattern-not-inside: |
-              $MAP.$MUTATOR(...)
-              ...
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    $MAP.$MUTATOR(...)
+                    ...
+                - metavariable-regex:
+                    metavariable: $MUTATOR
+                    regex: ^(?!get$)
           - pattern-not-inside: |
               $MAP[$KEY] = ...
               ...

@@ -327,6 +327,11 @@ func TestCheckIDNormalization(t *testing.T) {
 	t.Run("sub-rule-aliases", func(t *testing.T) {
 		for _, tc := range []struct{ raw, canonical string }{
 			{"ssrf-redirect-bypass-clients", "ssrf-redirect-bypass"},
+			{"ssrf-url-sinks-extra", "ssrf-url"},
+			{"ssrf-url-sinks-aiohttp", "ssrf-url"},
+			{"ssrf-url-sinks-sessions", "ssrf-url"},
+			{"ssrf-url-sinks-urllib", "ssrf-url"},
+			{"ssrf-url-sinks-media", "ssrf-url"},
 		} {
 			for _, prefix := range []string{"", "rules.", "rules.typescript."} {
 				checkID := prefix + tc.raw

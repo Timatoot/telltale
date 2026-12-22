@@ -548,6 +548,8 @@ type binding struct {
 	qualified       string
 	graphOwner      uintptr
 	graphSlot       facts.Slot
+	srcOwner        uintptr
+	srcSlot         facts.Slot
 	paramOwner      uintptr
 	public          string
 	reqParamsOwner  uintptr
@@ -734,6 +736,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "variable_declarator":
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
 		b := f.value(value, env)
+		if owner != nil && value != nil && b.graphOwner == 0 && b.reqArgsOwner == 0 && b.reqURIOwner == 0 && b.reqParamsOwner == 0 && b.paramOwner == 0 && b.srcOwner == 0 {
+			if slot, _, ok := f.tsResolveOwnerSlotExpr(value, env, owner); ok {
+				b.srcOwner, b.srcSlot = owner.Id(), slot
+			}
+		}
 		b.transportNode = f.transportNode(value, env)
 		b.transportImport = f.transportSymbol(value, env)
 		if b.transportImport.File != "" && kind(unwrapExpr(value)) == "call_expression" {
@@ -803,6 +810,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		value := binding{}
 		if n.Kind() == "assignment_expression" {
 			value = f.value(n.ChildByFieldName("right"), env)
+			if owner != nil && n.ChildByFieldName("right") != nil && value.graphOwner == 0 && value.reqArgsOwner == 0 && value.reqURIOwner == 0 && value.reqParamsOwner == 0 && value.paramOwner == 0 && value.srcOwner == 0 {
+				if slot, _, ok := f.tsResolveOwnerSlotExpr(n.ChildByFieldName("right"), env, owner); ok {
+					value.srcOwner, value.srcSlot = owner.Id(), slot
+				}
+			}
 			value.transportNode = f.transportNode(n.ChildByFieldName("right"), env)
 			value.transportImport = f.transportSymbol(n.ChildByFieldName("right"), env)
 			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)

@@ -541,11 +541,14 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.$MUTATOR(...);
-
-            ...
-
-            '
+        - pattern-not-inside:
+            patterns:
+              - pattern: |
+                  $MAP.$MUTATOR(...);
+                  ...
+              - metavariable-regex:
+                  metavariable: $MUTATOR
+                  regex: ^(?!get$)
         - pattern-not-inside: '$MAP[$I] = ...;
 
             ...
@@ -586,11 +589,14 @@ rules:
         - metavariable-regex:
             metavariable: $LITERALS
             regex: ^(?:\{\s*(?:["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,\s*)*["\']?[\w.:-]+["\']?\s*:\s*["\'][\w.:-]+["\']\s*,?\s*\}|new\s+Map(?:\s*<[^>]*>)?\(\s*\[\s*(?:\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,\s*)*\[\s*["\'][\w.:-]+["\']\s*,\s*["\'][\w.:-]+["\']\s*\]\s*,?\s*\]\s*\))$
-        - pattern-not-inside: '$MAP.$MUTATOR(...);
-
-            ...
-
-            '
+        - pattern-not-inside:
+            patterns:
+              - pattern: |
+                  $MAP.$MUTATOR(...);
+                  ...
+              - metavariable-regex:
+                  metavariable: $MUTATOR
+                  regex: ^(?!get$)
         - pattern-not-inside: '$MAP[$I] = ...;
 
             ...

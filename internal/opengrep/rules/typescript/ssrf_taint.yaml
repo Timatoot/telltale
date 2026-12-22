@@ -771,25 +771,82 @@ rules:
                 ...
 
                 '
+              where:
+              - metavariable: $CHANGE
+                regex: ^(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|add|delete|clear|set)$
           - not:
               inside: '$HOSTS[$I] = ...;
 
                 ...
 
                 '
+          - not:
+              inside: '$PARSED.$PROP = ...;
+
+                ...
+
+                '
+          - not:
+              inside:
+                all:
+                - pattern: |
+                    $URL = ...;
+                    ...
+                - not:
+                    pattern: |
+                      const $URL = ...;
+                      ...
+                - not:
+                    pattern: |
+                      let $URL = ...;
+                      ...
+                - not:
+                    pattern: |
+                      var $URL = ...;
+                      ...
           - all:
             - any:
-              - pattern: "const $PARSED = new URL($URL);\nif ($HOSTS.includes($PARSED.hostname)) {\n    $USE\n    ...\n}\n"
+              - pattern: "const $PARSED = new URL($URL);\n...\nif ($HOSTS.includes($PARSED.hostname)) {\n    $USE\n    ...\n}\n"
               - pattern: 'const $PARSED = new URL($URL);
 
+                  ...
+
                   if (!$HOSTS.includes($PARSED.hostname)) { return ...; }
+
+                  ...
 
                   $USE
 
                   '
               - pattern: 'const $PARSED = new URL($URL);
 
+                  ...
+
                   if (!$HOSTS.includes($PARSED.hostname)) { throw $ERR; }
+
+                  ...
+
+                  $USE
+
+                  '
+              - pattern: 'const $PARSED = new URL($URL);
+
+                  ...
+
+                  if (!$HOSTS.includes($PARSED.hostname)) return ...;
+
+                  ...
+
+                  $USE
+
+                  '
+              - pattern: 'const $PARSED = new URL($URL);
+
+                  ...
+
+                  if (!$HOSTS.includes($PARSED.hostname)) throw $ERR;
+
+                  ...
 
                   $USE
 
@@ -799,23 +856,54 @@ rules:
           - any:
             - pattern: $URL
             - pattern: $PARSED
+            - pattern: $PARSED.toString()
           where:
           - metavariable: $LITERALS
             regex: ^\[\s*["'][a-zA-Z0-9.-]+["'](?:\s*,\s*["'][a-zA-Z0-9.-]+["'])*\s*,?\s*\]$
         - all:
           - all:
             - any:
-              - pattern: "const $PARSED = new URL($URL);\nif ($HOSTS.includes($PARSED.hostname)) {\n    $USE\n    ...\n}\n"
+              - pattern: "const $PARSED = new URL($URL);\n...\nif ($HOSTS.includes($PARSED.hostname)) {\n    $USE\n    ...\n}\n"
               - pattern: 'const $PARSED = new URL($URL);
 
+                  ...
+
                   if (!$HOSTS.includes($PARSED.hostname)) { return ...; }
+
+                  ...
 
                   $USE
 
                   '
               - pattern: 'const $PARSED = new URL($URL);
 
+                  ...
+
                   if (!$HOSTS.includes($PARSED.hostname)) { throw $ERR; }
+
+                  ...
+
+                  $USE
+
+                  '
+              - pattern: 'const $PARSED = new URL($URL);
+
+                  ...
+
+                  if (!$HOSTS.includes($PARSED.hostname)) return ...;
+
+                  ...
+
+                  $USE
+
+                  '
+              - pattern: 'const $PARSED = new URL($URL);
+
+                  ...
+
+                  if (!$HOSTS.includes($PARSED.hostname)) throw $ERR;
+
+                  ...
 
                   $USE
 
@@ -827,20 +915,75 @@ rules:
           - any:
             - pattern: $URL
             - pattern: $PARSED
+            - pattern: $PARSED.toString()
+          - not:
+              inside: '$PARSED.$PROP = ...;
+
+                ...
+
+                '
+          - not:
+              inside:
+                all:
+                - pattern: |
+                    $URL = ...;
+                    ...
+                - not:
+                    pattern: |
+                      const $URL = ...;
+                      ...
+                - not:
+                    pattern: |
+                      let $URL = ...;
+                      ...
+                - not:
+                    pattern: |
+                      var $URL = ...;
+                      ...
         - all:
           - all:
             - any:
-              - pattern: "const $PARSED = new URL($URL);\nif ($PARSED.hostname === \"$HOST\") {\n    $USE\n    ...\n}\n"
+              - pattern: "const $PARSED = new URL($URL);\n...\nif ($PARSED.hostname === \"$HOST\") {\n    $USE\n    ...\n}\n"
               - pattern: 'const $PARSED = new URL($URL);
 
+                  ...
+
                   if ($PARSED.hostname !== "$HOST") { return ...; }
+
+                  ...
 
                   $USE
 
                   '
               - pattern: 'const $PARSED = new URL($URL);
 
+                  ...
+
                   if ($PARSED.hostname !== "$HOST") { throw $ERR; }
+
+                  ...
+
+                  $USE
+
+                  '
+              - pattern: 'const $PARSED = new URL($URL);
+
+                  ...
+
+                  if ($PARSED.hostname !== "$HOST") return ...;
+
+                  ...
+
+                  $USE
+
+                  '
+              - pattern: 'const $PARSED = new URL($URL);
+
+                  ...
+
+                  if ($PARSED.hostname !== "$HOST") throw $ERR;
+
+                  ...
 
                   $USE
 
@@ -850,6 +993,31 @@ rules:
           - any:
             - pattern: $URL
             - pattern: $PARSED
+            - pattern: $PARSED.toString()
+          - not:
+              inside: '$PARSED.$PROP = ...;
+
+                ...
+
+                '
+          - not:
+              inside:
+                all:
+                - pattern: |
+                    $URL = ...;
+                    ...
+                - not:
+                    pattern: |
+                      const $URL = ...;
+                      ...
+                - not:
+                    pattern: |
+                      let $URL = ...;
+                      ...
+                - not:
+                    pattern: |
+                      var $URL = ...;
+                      ...
           where:
           - metavariable: $HOST
             regex: ^[a-zA-Z0-9.:-]+$
@@ -2567,14 +2735,40 @@ rules:
           inside: |
             $HOSTS.$CHANGE(...);
             ...
+          where:
+          - metavariable: $CHANGE
+            regex: ^(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|add|delete|clear|set)$
       - not:
           inside: |
             $HOSTS[$I] = ...;
             ...
+      - not:
+          inside: |
+            $PARSED.$PROP = ...;
+            ...
+      - not:
+          inside:
+            all:
+            - pattern: |
+                $URL = ...;
+                ...
+            - not:
+                pattern: |
+                  const $URL = ...;
+                  ...
+            - not:
+                pattern: |
+                  let $URL = ...;
+                  ...
+            - not:
+                pattern: |
+                  var $URL = ...;
+                  ...
       - all:
         - any:
           - pattern: |
               const $PARSED = new URL($URL);
+              ...
               if ($HOSTS.has($PARSED.hostname)) {
                   $USE
                   ...
@@ -2582,17 +2776,30 @@ rules:
 
           - pattern: |
               const $PARSED = new URL($URL);
+              ...
               if (!$HOSTS.has($PARSED.hostname)) { return ...; }
+              ...
               $USE
 
           - pattern: |
               const $PARSED = new URL($URL);
+              ...
               if (!$HOSTS.has($PARSED.hostname)) { throw $ERR; }
+              ...
               $USE
 
           - pattern: |
               const $PARSED = new URL($URL);
+              ...
+              if (!$HOSTS.has($PARSED.hostname)) return ...;
+              ...
+              $USE
+
+          - pattern: |
+              const $PARSED = new URL($URL);
+              ...
               if (!$HOSTS.has($PARSED.hostname)) throw $ERR;
+              ...
               $USE
 
         where:
@@ -2600,6 +2807,7 @@ rules:
       - any:
         - pattern: $URL
         - pattern: $PARSED
+        - pattern: $PARSED.toString()
       where:
       - metavariable: $LITERALS
         regex: ^\[\s*(?:["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*,?\s*\]$

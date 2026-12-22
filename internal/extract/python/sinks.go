@@ -160,15 +160,37 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 	span := *f.location(call)
 	var binaryHint string
 	binaryResolved := false
+	g := f.graphs[state.body]
 	for _, indexed := range hits {
 		hit := indexed.match
+		argKey := indexed.argumentKey
+		rebased := false
+		sourceCallsRejected := false
+		var rebasedSlot facts.Slot
+		if g != nil && hit.IsTaintRule() && !hit.IsEnvExposureRule() && len(hit.TaintTrace) > 0 && len(hit.SourceCalls) > 0 &&
+			!pyTraceInOwnerParams(hit.TaintTrace[0], g.Params) && f.pySourceInCallLocal(hit) {
+			if ownerNode := f.pyOwnerFunctionForNode(call); ownerNode != nil {
+				if rb, slot, ok := f.pyRebaseSourceInCall(hit, ownerNode, g, env); ok {
+					hit, rebased, rebasedSlot = rb, true, slot
+					if rebasedSlot.Field != "" {
+						argKey = rebasedSlot.Field
+					} else {
+						argKey = f.extractArgumentKey(indexed.operand, hit.TaintedParameter)
+					}
+				} else {
+					sourceCallsRejected = true
+				}
+			} else {
+				sourceCallsRejected = true
+			}
+		}
 		if hit.IsTaintRule() && state.low.server != nil && !state.low.list && !state.low.resource {
 			// The dispatch selector cannot carry a schema parameter.
 			if !hit.IsEnvExposureRule() {
 				if hit.TaintedParameter == state.low.param {
 					continue
 				}
-				hit.TaintedParameter = indexed.argumentKey
+				hit.TaintedParameter = argKey
 			}
 		}
 		if !f.allowExpansion(len(name)) {
@@ -198,7 +220,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			}
 		}
 		var recordedSlot facts.Slot
-		if g := f.graphs[state.body]; g != nil {
+		if g != nil {
 			var slot facts.Slot
 			localSource := false
 			if hit.IsTaintRule() {
@@ -208,7 +230,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 					}
 					if (len(hit.TaintTrace) > 0 && facts.Encloses(p.Span, hit.TaintTrace[0])) ||
 						(len(hit.TaintTrace) == 0 && p.Name == indexed.match.TaintedParameter) {
-						slot = facts.Slot{Position: i + 1, Field: indexed.argumentKey}
+						slot = facts.Slot{Position: i + 1, Field: argKey}
 						localSource = true
 						break
 					}
@@ -216,7 +238,21 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
 					// The source is upstream. Keep its trace for the graph join
 					// and bind only an operand we can identify in this helper.
-					slot = f.sourceSlot(indexed.operand, env, g)
+					switch {
+					case rebased:
+						slot = rebasedSlot
+					case sourceCallsRejected:
+						slot = facts.Slot{}
+					default:
+						if idx, ok := pySinkParamIndex(g.Params, hit.SinkParams); ok {
+							slot = facts.Slot{Position: idx + 1, Field: argKey}
+						} else {
+							slot = f.sourceSlot(indexed.operand, env, g)
+						}
+					}
+				}
+				if rebased && localSource {
+					slot = rebasedSlot
 				}
 			}
 			recordedSlot = slot
@@ -239,8 +275,30 @@ func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkS
 		return true
 	}
 	span := *f.location(node)
+	g := f.graphs[state.body]
 	for _, indexed := range hits {
 		hit := indexed.match
+		argKey := indexed.argumentKey
+		rebased := false
+		sourceCallsRejected := false
+		var rebasedSlot facts.Slot
+		if g != nil && hit.IsTaintRule() && !hit.IsEnvExposureRule() && len(hit.TaintTrace) > 0 && len(hit.SourceCalls) > 0 &&
+			!pyTraceInOwnerParams(hit.TaintTrace[0], g.Params) && f.pySourceInCallLocal(hit) {
+			if ownerNode := f.pyOwnerFunctionForNode(node); ownerNode != nil {
+				if rb, slot, ok := f.pyRebaseSourceInCall(hit, ownerNode, g, env); ok {
+					hit, rebased, rebasedSlot = rb, true, slot
+					if rebasedSlot.Field != "" {
+						argKey = rebasedSlot.Field
+					} else {
+						argKey = f.extractArgumentKey(indexed.operand, hit.TaintedParameter)
+					}
+				} else {
+					sourceCallsRejected = true
+				}
+			} else {
+				sourceCallsRejected = true
+			}
+		}
 		hit.NormalizedCallee, hit.CallSpan = f.envExprCallee(node, env), span
 		if hit.IsTaintRule() {
 			if f.enrichedSinks == nil {
@@ -249,7 +307,7 @@ func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkS
 			f.enrichedSinks[sinkKey{hit.RuleID, hit.Span}] = enrichedSink{callee: hit.NormalizedCallee, callSpan: span}
 		}
 		var recordedSlot facts.Slot
-		if g := f.graphs[state.body]; g != nil {
+		if g != nil {
 			var slot facts.Slot
 			localSource := false
 			if hit.IsTaintRule() {
@@ -259,13 +317,27 @@ func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkS
 					}
 					if (len(hit.TaintTrace) > 0 && facts.Encloses(p.Span, hit.TaintTrace[0])) ||
 						(len(hit.TaintTrace) == 0 && p.Name == indexed.match.TaintedParameter) {
-						slot = facts.Slot{Position: i + 1, Field: indexed.argumentKey}
+						slot = facts.Slot{Position: i + 1, Field: argKey}
 						localSource = true
 						break
 					}
 				}
 				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
-					slot = f.sourceSlot(indexed.operand, env, g)
+					switch {
+					case rebased:
+						slot = rebasedSlot
+					case sourceCallsRejected:
+						slot = facts.Slot{}
+					default:
+						if idx, ok := pySinkParamIndex(g.Params, hit.SinkParams); ok {
+							slot = facts.Slot{Position: idx + 1, Field: argKey}
+						} else {
+							slot = f.sourceSlot(indexed.operand, env, g)
+						}
+					}
+				}
+				if rebased && localSource {
+					slot = rebasedSlot
 				}
 			}
 			recordedSlot = slot
@@ -368,6 +440,9 @@ func (f *sourceFile) indexInterfile(ctx context.Context, root *sitter.Node) bool
 		return true
 	}
 	for _, m := range f.sourceSinks {
+		if len(m.SourceCalls) > 0 {
+			continue
+		}
 		if ctx.Err() != nil {
 			return false
 		}

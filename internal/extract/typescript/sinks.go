@@ -185,6 +185,9 @@ func (f *sourceFile) indexInterfileHits(root *sitter.Node) {
 	}
 	f.interfileCallHits = make(map[uintptr][]indexedHit)
 	for _, m := range f.rawBySource {
+		if len(m.SourceCalls) > 0 {
+			continue
+		}
 		f.remaining -= 64
 		if f.remaining < 0 {
 			return
@@ -317,11 +320,26 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 				callee: m.NormalizedCallee, callSpan: span, binaryHint: m.BinaryHint, followsRedirect: followsRedirect,
 			}
 		}
-		bound := boundHit{match: m}
+		sourceCalls := m.IsTaintRule() && !m.IsEnvExposureRule() && len(m.TaintTrace) > 0 && len(m.SourceCalls) > 0 &&
+			!f.tsTraceEnclosedByOwnerParam(m.TaintTrace[0], body.graph.Params) && f.tsSourceInCallLocal(m)
+		rebased := false
+		sourceCallsRejected := false
 		var slot facts.Slot
+		var isURI bool
+		if sourceCalls {
+			if rb, s, uri, ok := f.rebaseSourceInCall(m, owner, env); ok {
+				m = rb
+				slot, isURI = s, uri
+				rebased = true
+			} else {
+				sourceCallsRejected = true
+			}
+		}
+		bound := boundHit{match: m}
 		if m.IsTaintRule() && !m.IsEnvExposureRule() {
-			var isURI bool
-			slot, isURI = f.resolveTaintSlot(hit, owner, env)
+			if !rebased && !sourceCallsRejected {
+				slot, isURI = f.resolveTaintSlot(hit, owner, env)
+			}
 			bound.slot = slot
 			if slot.Request {
 				if !isURI && slot.Field != "" {
@@ -353,7 +371,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 		}
 		// A helper may itself be registered as a tool. Only its own
 		// sources belong to the existing direct-handler join.
-		if len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
+		if !sourceCallsRejected && (len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0])) {
 			event.hits = append(event.hits, bound)
 		}
 		f.remaining -= 128 + len(m.NormalizedCallee)
@@ -385,17 +403,35 @@ func (f *sourceFile) observeExprHits(n *sitter.Node, env *scope, owner *sitter.N
 			}
 			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{callee: m.NormalizedCallee, callSpan: span}
 		}
-		bound := boundHit{match: m}
+		sourceCalls := m.IsTaintRule() && !m.IsEnvExposureRule() && len(m.TaintTrace) > 0 && len(m.SourceCalls) > 0 &&
+			!f.tsTraceEnclosedByOwnerParam(m.TaintTrace[0], body.graph.Params) && f.tsSourceInCallLocal(m)
+		rebased := false
+		sourceCallsRejected := false
 		var slot facts.Slot
+		if sourceCalls {
+			if rb, s, _, ok := f.rebaseSourceInCall(m, owner, env); ok {
+				m = rb
+				slot = s
+				rebased = true
+			} else {
+				sourceCallsRejected = true
+			}
+		}
+		bound := boundHit{match: m}
 		if m.IsTaintRule() && !m.IsEnvExposureRule() {
-			slot, _ = f.resolveTaintSlot(hit, owner, env)
+			if !rebased && !sourceCallsRejected {
+				slot, _ = f.resolveTaintSlot(hit, owner, env)
+			}
 			bound.slot = slot
+			if rebased && slot.Position == 1 && slot.Field != "" {
+				bound.match.TaintedParameter = slot.Field
+			}
 		}
 		body.graph.Sinks = append(body.graph.Sinks, facts.FunctionSink{Match: m, Input: slot})
 		// Wholesale environment exposure is identified by the focused output
 		// expression, including zero-arg/helper-return flows whose trace starts
 		// in a local helper outside the handler body.
-		if m.IsEnvExposureRule() || len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0]) {
+		if !sourceCallsRejected && (m.IsEnvExposureRule() || len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0])) {
 			event.hits = append(event.hits, bound)
 		}
 		f.remaining -= 128 + len(m.NormalizedCallee)
@@ -507,6 +543,7 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 	}
 	source := hit.match.TaintedParameter
 	targetPos := 0
+	forcedKey := ""
 	if len(hit.match.TaintTrace) > 0 {
 		for i, p := range params {
 			f.remaining--
@@ -519,9 +556,19 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 			}
 		}
 		if targetPos == 0 {
-			// Upstream source (e.g. interfile or outer scope): bind direct operand if local.
-			input, isURI := f.inputSlotDetail(hit.expr, env, owner)
-			return input, isURI
+			if hit.match.IsTaintRule() && !hit.match.IsEnvExposureRule() {
+				if idx, paramLoc, ok := tsSinkParamFormals(params, hit.match.SinkParams); ok {
+					targetPos = idx + 1
+					if key, ok := f.tsFormalPropertyKeyForLoc(owner, params, idx, paramLoc); ok {
+						forcedKey = key
+					}
+				}
+			}
+			if targetPos == 0 {
+				// Upstream source (e.g. interfile or outer scope): bind direct operand if local.
+				input, isURI := f.inputSlotDetail(hit.expr, env, owner)
+				return input, isURI
+			}
 		}
 	} else {
 		if input, isURI := f.inputSlotDetail(hit.expr, env, owner); input.Position != 0 {
@@ -669,6 +716,9 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 	}
 	if ambiguous {
 		return facts.Slot{}, false
+	}
+	if found.Position == 0 && isObjectPattern && forcedKey != "" {
+		return facts.Slot{Position: targetPos, Field: forcedKey}, false
 	}
 	if found.Position == 0 && !isObjectPattern && len(hit.match.TaintTrace) > 0 {
 		return facts.Slot{Position: targetPos}, false

@@ -20,6 +20,8 @@ type SinkMatch struct {
 	TaintedParameter string
 	PathValueSpan    model.Location   // Optional propagated value of the focused $PATH or $INPUT.
 	TaintTrace       []model.Location // Ordered source/through spans in the snapshot.
+	SourceCalls      []model.Location // Ordered outermost-to-innermost source_in_call callsite spans.
+	SinkParams       []model.Location // Formal parameter spans inside sink_in_call nodes.
 
 	// Filled from the language CST after joining this span to an MCP handler.
 	ToolID              string
@@ -286,6 +288,10 @@ var weakGuardSubRuleIDs = map[string]string{
 var subRuleAliases = map[string]string{ //nolint:gosec // G101: static Opengrep rule ID alias, not a credential.
 	"ssrf-redirect-bypass-clients": "ssrf-redirect-bypass",
 	"ssrf-url-sinks-extra":         "ssrf-url",
+	"ssrf-url-sinks-aiohttp":       "ssrf-url",
+	"ssrf-url-sinks-sessions":      "ssrf-url",
+	"ssrf-url-sinks-urllib":        "ssrf-url",
+	"ssrf-url-sinks-media":         "ssrf-url",
 	"fs-read-sinks-extra":          "fs-read",
 	"fs-write-sinks-extra":         "fs-write-taint",
 	"fs-delete-sinks-extra":        "fs-delete-taint",
@@ -381,30 +387,66 @@ func validSpan(start, end position) bool {
 		(end.Line > start.Line || (end.Line == start.Line && end.Col >= start.Col))
 }
 
-func collectTrace(nodes []traceNode, repoRel func(string) (string, bool), depth int, out *[]model.Location) {
-	if depth > maxTraceDepth || len(*out) >= maxTraceSpans {
+type traceCollection struct {
+	trace       []model.Location
+	sourceCalls []model.Location
+	sinkParams  []model.Location
+	visited     int
+}
+
+func appendBoundedLocation(out *[]model.Location, loc model.Location) {
+	if len(*out) >= maxTraceSpans {
+		return
+	}
+	if len(*out) == 0 || (*out)[len(*out)-1] != loc {
+		*out = append(*out, loc)
+	}
+}
+
+func traceNodeLocation(node traceNode, repoRel func(string) (string, bool)) (model.Location, bool) {
+	rel, ok := repoRel(node.Location.Path)
+	if !ok || !validSpan(node.Location.Start, node.Location.End) {
+		return model.Location{}, false
+	}
+	return model.Location{
+		Path:        rel,
+		StartLine:   node.Location.Start.Line,
+		StartColumn: node.Location.Start.Col,
+		EndLine:     node.Location.End.Line,
+		EndColumn:   node.Location.End.Col,
+	}, true
+}
+
+func collectTraceDetails(nodes []traceNode, repoRel func(string) (string, bool), depth int, inSinkCall bool, c *traceCollection) {
+	if depth > maxTraceDepth || c.visited >= maxTraceSpans {
 		return
 	}
 	for _, node := range nodes {
-		if len(*out) >= maxTraceSpans {
+		if c.visited >= maxTraceSpans {
 			return
 		}
-		if node.Kind == "source" || node.Kind == "through" || node.Kind == "sink_in_call" {
-			if rel, ok := repoRel(node.Location.Path); ok && validSpan(node.Location.Start, node.Location.End) {
-				loc := model.Location{
-					Path:        rel,
-					StartLine:   node.Location.Start.Line,
-					StartColumn: node.Location.Start.Col,
-					EndLine:     node.Location.End.Line,
-					EndColumn:   node.Location.End.Col,
-				}
-				if len(*out) == 0 || (*out)[len(*out)-1] != loc {
-					*out = append(*out, loc)
+		c.visited++
+		loc, ok := traceNodeLocation(node, repoRel)
+		if ok {
+			switch node.Kind {
+			case "source", "through", "sink_in_call":
+				appendBoundedLocation(&c.trace, loc)
+			case "source_in_call":
+				appendBoundedLocation(&c.sourceCalls, loc)
+			case "parameter":
+				if inSinkCall {
+					appendBoundedLocation(&c.sinkParams, loc)
 				}
 			}
 		}
-		collectTrace(node.Children, repoRel, depth+1, out)
+		collectTraceDetails(node.Children, repoRel, depth+1, inSinkCall || node.Kind == "sink_in_call", c)
 	}
+}
+
+func collectTrace(nodes []traceNode, repoRel func(string) (string, bool), depth int, out *[]model.Location) {
+	var c traceCollection
+	collectTraceDetails(nodes, repoRel, depth, false, &c)
+	*out = c.trace
 }
 
 func compareLocation(a, b model.Location) int {
@@ -501,10 +543,16 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		if validSpan(v.Start, v.End) {
 			m.PathValueSpan = model.Location{Path: rel, StartLine: v.Start.Line, StartColumn: v.Start.Col, EndLine: v.End.Line, EndColumn: v.End.Col}
 		}
-		var trace []model.Location
-		collectTrace(hit.Extra.DataflowTrace, repoRel, 0, &trace)
-		if len(trace) > 0 {
-			m.TaintTrace = trace
+		var trace traceCollection
+		collectTraceDetails(hit.Extra.DataflowTrace, repoRel, 0, false, &trace)
+		if len(trace.trace) > 0 {
+			m.TaintTrace = trace.trace
+		}
+		if len(trace.sourceCalls) > 0 {
+			m.SourceCalls = trace.sourceCalls
+		}
+		if len(trace.sinkParams) > 0 {
+			m.SinkParams = trace.sinkParams
 		}
 		result.Matches = append(result.Matches, m)
 	}
@@ -523,6 +571,8 @@ func sortMatches(matches []SinkMatch) {
 			cmp.Compare(a.TaintedParameter, b.TaintedParameter),
 			compareLocation(a.PathValueSpan, b.PathValueSpan),
 			compareLocations(a.TaintTrace, b.TaintTrace),
+			compareLocations(a.SourceCalls, b.SourceCalls),
+			compareLocations(a.SinkParams, b.SinkParams),
 			compareProvenance(a, b),
 		)
 	})
@@ -553,6 +603,8 @@ func equalSinkMatch(a, b SinkMatch) bool {
 		a.TaintedParameter == b.TaintedParameter &&
 		a.PathValueSpan == b.PathValueSpan &&
 		slices.Equal(a.TaintTrace, b.TaintTrace) &&
+		slices.Equal(a.SourceCalls, b.SourceCalls) &&
+		slices.Equal(a.SinkParams, b.SinkParams) &&
 		a.ToolID == b.ToolID &&
 		a.SurfaceID == b.SurfaceID &&
 		slices.Equal(a.CallChain, b.CallChain) &&

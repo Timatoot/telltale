@@ -153,6 +153,7 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 
 type sourceFile struct {
 	*moduleSummary
+	rootNode       *sitter.Node
 	rawSinks       []opengrep.SinkMatch
 	sourceSinks    []opengrep.SinkMatch
 	callSinks      map[uintptr][]indexedSink
@@ -244,6 +245,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if root.HasError() {
 		return "syntax_error"
 	}
+	f.rootNode = root
 	if reason := f.indexSinks(ctx, root); reason != "" {
 		return reason
 	}
@@ -441,6 +443,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 				if slot := f.sourceSlot(right, env, owner); slot.Position != 0 {
 					b.slot, b.owner = slot, owner
+				} else if owner != nil {
+					switch right.Kind() {
+					case "binary_operator", "string", "concatenated_string", "call", "attribute":
+						if slot, ok := f.pyResolveOwnerSlotExpr(right, env, owner); ok {
+							b.slot, b.owner = slot, owner
+						}
+					}
 				}
 			}
 			b.transportNode = f.transportNode(right, env)

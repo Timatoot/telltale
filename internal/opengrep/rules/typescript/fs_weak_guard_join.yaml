@@ -673,11 +673,13 @@ rules:
       - not:
           inside:
             any:
-            - pattern: '$MAP.$MUTATOR(...);
-
-                ...
-
-                '
+            - all:
+              - pattern: |
+                  $MAP.$MUTATOR(...);
+                  ...
+              where:
+              - metavariable: $MUTATOR
+                regex: ^(?!get$)
             - pattern: '$MAP[$I] = ...;
 
                 ...
@@ -721,11 +723,13 @@ rules:
       - not:
           inside:
             any:
-            - pattern: '$MAP.$MUTATOR(...);
-
-                ...
-
-                '
+            - all:
+              - pattern: |
+                  $MAP.$MUTATOR(...);
+                  ...
+              where:
+              - metavariable: $MUTATOR
+                regex: ^(?!get$)
             - pattern: '$MAP[$I] = ...;
 
                 ...

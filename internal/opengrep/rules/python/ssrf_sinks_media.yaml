@@ -1,5 +1,5 @@
 rules:
-  - id: ssrf-url-sinks-extra
+  - id: ssrf-url-sinks-media
     languages: [python]
     severity: INFO
     message: Parameter reaches an outbound request or network navigation sink through a library client, opener, transport, crawler, or media downloader.
@@ -659,9 +659,14 @@ rules:
           - metavariable-regex:
               metavariable: $LITERALS
               regex: ^\{\s*(?:["'][^"']+["']\s*:\s*["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*:\s*["'][^"']+["']\s*,?\s*\}$
-          - pattern-not-inside: |
-              $MAP.$MUTATOR(...)
-              ...
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    $MAP.$MUTATOR(...)
+                    ...
+                - metavariable-regex:
+                    metavariable: $MUTATOR
+                    regex: ^(?!get$)
           - pattern-not-inside: |
               $MAP[$KEY] = ...
               ...
@@ -752,104 +757,6 @@ rules:
           - focus-metavariable: $INPUT
         exact: true
     pattern-sinks:
-      - patterns:
-          - pattern-inside: |
-              import aiohttp
-              ...
-          - pattern-either:
-              - pattern-inside: |
-                  $SESSION = aiohttp.ClientSession(...)
-                  ...
-              - pattern-inside: |
-                  with aiohttp.ClientSession(...) as $SESSION:
-                      ...
-              - pattern-inside: |
-                  async with aiohttp.ClientSession(...) as $SESSION:
-                      ...
-          - pattern-either:
-              - pattern: $SESSION.$VERB($INPUT, ...)
-              - pattern: $SESSION.$VERB(..., url=$INPUT, ...)
-          - metavariable-regex:
-              metavariable: $VERB
-              regex: ^(?:get|post|put|patch|delete|head|options|ws_connect)$
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import aiohttp
-              ...
-          - pattern-either:
-              - pattern-inside: |
-                  $SESSION = aiohttp.ClientSession(...)
-                  ...
-              - pattern-inside: |
-                  with aiohttp.ClientSession(...) as $SESSION:
-                      ...
-              - pattern-inside: |
-                  async with aiohttp.ClientSession(...) as $SESSION:
-                      ...
-          - pattern-either:
-              - pattern: $SESSION.request($METHOD, $INPUT, ...)
-              - pattern: $SESSION.request(..., url=$INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import requests
-              ...
-          - pattern-either:
-              - pattern: requests.Session().$VERB($INPUT, ...)
-              - pattern: requests.Session().$VERB(..., url=$INPUT, ...)
-          - metavariable-regex:
-              metavariable: $VERB
-              regex: ^(?:get|post|put|patch|delete|head|options)$
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import requests
-              ...
-          - pattern-either:
-              - pattern: requests.Session().request($METHOD, $INPUT, ...)
-              - pattern: requests.Session().request(..., url=$INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import httpx
-              ...
-          - pattern-either:
-              - pattern: httpx.Client().$VERB($INPUT, ...)
-              - pattern: httpx.AsyncClient().$VERB($INPUT, ...)
-          - metavariable-regex:
-              metavariable: $VERB
-              regex: ^(?:get|post|put|patch|delete|head|options)$
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import httpx
-              ...
-          - pattern-either:
-              - pattern: httpx.Client().request($METHOD, $INPUT, ...)
-              - pattern: httpx.AsyncClient().request($METHOD, $INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import urllib.request
-              ...
-          - pattern-either:
-              - pattern: urllib.request.Request($INPUT, ...)
-              - pattern: urllib.request.Request(..., url=$INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import urllib.request
-              ...
-          - pattern-either:
-              - pattern-inside: |
-                  $OPENER = urllib.request.build_opener(...)
-                  ...
-              - pattern-inside: |
-                  with urllib.request.build_opener(...) as $OPENER:
-                      ...
-          - pattern: $OPENER.open($INPUT, ...)
-          - focus-metavariable: $INPUT
       - patterns:
           - pattern-inside: |
               from yt_dlp import YoutubeDL

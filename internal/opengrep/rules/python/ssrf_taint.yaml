@@ -3528,9 +3528,14 @@ rules:
           - metavariable-regex:
               metavariable: $LITERALS
               regex: ^\{\s*(?:["'][^"']+["']\s*:\s*["'][^"']+["']\s*,\s*)*["'][^"']+["']\s*:\s*["'][^"']+["']\s*,?\s*\}$
-          - pattern-not-inside: |
-              $MAP.$MUTATOR(...)
-              ...
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    $MAP.$MUTATOR(...)
+                    ...
+                - metavariable-regex:
+                    metavariable: $MUTATOR
+                    regex: ^(?!get$)
           - pattern-not-inside: |
               $MAP[$KEY] = ...
               ...
