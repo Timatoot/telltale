@@ -1,0 +1,20 @@
+import express from 'express';
+import cors from 'cors';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+const server = new McpServer({ name: 'demo', version: '1.0.0' });
+server.tool('echo', { text: z.string() }, async ({ text }) => ({ content: [{ type: 'text', text }] }));
+const app = express();
+app.use(express.json());
+const noCredentials = false;
+app.use(cors({ origin: '*' }));
+app.use(cors({ origin: '*', credentials: noCredentials }));
+app.use(cors({ origin: '*', credentials: noCredentials ? true : false }));
+app.use(cors({ origin: 'https://example.com', credentials: true }));
+app.post('/mcp', async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
+});
+app.listen(3000);

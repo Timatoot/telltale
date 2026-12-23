@@ -66,6 +66,23 @@ These synthetic fixtures exercise the v7 rule-net expansion across Python, TypeS
 
 `TestStaticE2E/v7` validates all 8 `v7_*` directories, checkout-independent Canonical JSON determinism, overlap deduplication across `FS-*`, `SSRF-*`, and `TRANSPORT-*`, and deterministic `telltale-sweep` ranking across worker counts 1 and 4.
 
+### Wave 4 regression & adversarial bypass suites
+
+These promoted synthetic Python and TypeScript suites lock in Wave 4 hardening improvements: white-box adversarial bypasses (vulnerability detection and extractor gaps), verified false-positive suppressions, and paired false-negative twin regressions (including `ENV-DYNAMIC-LOOKUP` and `ENV-VARIABLE-EXPOSURE`). All fixtures are source-only and use loopback, `.example.com`, or `.invalid` hosts.
+
+| Directory | Expected result |
+| --- | --- |
+| `wave4_bypasses_cmd` | 10 adversarial Python + TS command and CLI-argument injection bypasses (alias/default-arg bindings, dataclass method fields, cross-file runner, `pty.spawn`, promisified `exec`, dynamic `import('node:child_process')`, variable argv lists for `git`/`find`): 11 tools, 11 `CMD-*` findings, strict coverage complete. |
+| `wave4_bypasses_eval_fs` | 14 adversarial Python + TS eval/deserialization, filesystem, and contract bypasses (`importlib`, `jinja2.Template`, `pickle`/`marshal`/`yaml.load`, `vm.Script`, dynamic `import()`, `aiofiles`, `Path.unlink`/`.joinpath`, `codecs.open`, `asyncio.to_thread`, `tarfile.extractall`, `fs/promises` aliases, dynamic `rm`, `createReadStream`, indirect `http.client` POST): 19 tools, 19 findings, strict coverage complete. |
+| `wave4_bypasses_sql_ssrf` | 7 adversarial Python + TS SQL and SSRF bypasses (cross-file SQLAlchemy `session.scalars(text(...))`, `db.prepare`, Prisma `$queryRawUnsafe`, substring URL guard + `urllib`, callable `axios.create()`, mutated `URL.hostname` + `globalThis.fetch` alias, `undici.request` alias): 7 tools, 8 findings, strict coverage complete. |
+| `wave4_bypasses_extractor` | 9 adversarial Python + TS extractor bypasses (`dir(self)` + `add_tool` alias, `@tool` alias, `BaseMCPServer` composition wrapper, split low-level `list_tools`/`call_tool`, TS constructor property + filtered definitions, factory-returned registrar closure, namespace `fastmcp.FastMCP` factory loop, bound `registerTool.bind(server)`, split `Record` request handlers): 13 tools discovered, 3 findings (`FS-PATH-TRAVERSAL`, `SSRF-UNRESTRICTED-URL`), strict coverage complete. |
+| `wave4_fp_benign` | 35 clean Python + TS false-positive regression controls across `CMD-*`, `CONTRACT-*`, `FS-*`, `POISON-INVISIBLE-UNICODE`, `SQL-INJECTION`, and `SSRF-UNRESTRICTED-URL`: 41 tools, zero findings, strict exit `0`. |
+| `wave4_fp_transport_benign` | 4 clean Python + TS HTTP/SSE transport auth and loopback DNS-rebinding controls (loopback pairing middleware, conditional bearer gate, ASGI API-key wrapper, cross-file TS inline bearer guard): 4 tools, 4 transports, zero findings, strict exit `0`. |
+| `wave4_fp_transport_scoped` | 13 scoped Python + TS transport/CORS/OAuth FP controls verifying suppressed rules (`TRANSPORT-CORS-CREDENTIALS`, `TRANSPORT-OAUTH-OPEN-REDIRECT`, framework-default DNS rebinding, route-scoped auth middleware, `/health`-only wildcard CORS) remain absent while unrelated unconfigured controls still report cleanly: 13 transports, 16 exact findings, strict coverage complete. |
+| `wave4_fn_vuln` / `wave4_fn_benign` | 15 paired Python + TS Wave 4 false-negative twins covering AppleScript/JXA, `execAsync` alias helpers, app scripting bridges, browser/CDP eval, tempfile execution, base64 pickle/domain deserialization, `ENV-DYNAMIC-LOOKUP` / `ENV-VARIABLE-EXPOSURE`, VSCode `workspace.fs`, and `yt_dlp` media SSRF: 45 findings across 53 tools in `wave4_fn_vuln` (with SARIF 2.1.0 parity) and zero findings across 43 tools in `wave4_fn_benign` (strict exit `0`). |
+
+`TestWave4PromotedFixtureExtraction` (`internal/extract`) hermetically verifies Tree-sitter tool/transport discovery across all 9 directories during `go test ./...`, and `TestStaticE2E/wave4` runs full CLI + Opengrep end-to-end assertions and checkout-independent Canonical JSON determinism across all 9 directories.
+
 Rule-specific positive and negative line annotations live beside their [Opengrep rules](../../internal/opengrep/rules/). The 14 offline, pinned repositories have a separate [corpus manifest](../corpus/MANIFEST.md).
 
 ## Container integration
