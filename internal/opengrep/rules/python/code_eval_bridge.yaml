@@ -248,8 +248,6 @@ rules:
               - pattern: import_module($INPUT, ...)
               - pattern: __import__($INPUT, ...)
               - pattern: jsonpickle.decode($INPUT, ...)
-              - pattern: exec($INPUT, ...)
-              - pattern: eval($INPUT, ...)
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:

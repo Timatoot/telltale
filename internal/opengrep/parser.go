@@ -254,7 +254,6 @@ var knownRuleIDs = map[string]bool{
 	"fs-read":                 true,
 	"cmd-exec":                true,
 	"cmd-arg-exec":            true,
-	"code-eval-bridge":        true,
 	"cmd-eval":                true,
 	"fs-write-taint":          true,
 	"fs-delete-taint":         true,
@@ -297,6 +296,7 @@ var subRuleAliases = map[string]string{ //nolint:gosec // G101: static Opengrep 
 	"fs-delete-sinks-extra":        "fs-delete-taint",
 	"cmd-exec-sinks-extra":         "cmd-exec",
 	"cmd-arg-sinks-extra":          "cmd-arg-exec",
+	"code-eval-bridge":             "cmd-eval",
 }
 
 func validGuardReason(reason string) bool {
@@ -557,6 +557,7 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		result.Matches = append(result.Matches, m)
 	}
 	sortMatches(result.Matches)
+	result.Matches = slices.CompactFunc(result.Matches, equalSinkMatch)
 	result.ParseErrors = model.SortParseErrors(result.ParseErrors)
 	result.EngineWarnings = model.SortEngineWarnings(result.EngineWarnings)
 	return result, nil

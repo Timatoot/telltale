@@ -332,6 +332,7 @@ func TestCheckIDNormalization(t *testing.T) {
 			{"ssrf-url-sinks-sessions", "ssrf-url"},
 			{"ssrf-url-sinks-urllib", "ssrf-url"},
 			{"ssrf-url-sinks-media", "ssrf-url"},
+			{"code-eval-bridge", "cmd-eval"},
 		} {
 			for _, prefix := range []string{"", "rules.", "rules.typescript."} {
 				checkID := prefix + tc.raw

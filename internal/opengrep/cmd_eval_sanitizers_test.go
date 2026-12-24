@@ -91,10 +91,12 @@ def by_get(key: str) -> None:
 	}
 	hits := scanFixtureRuleHits(t, files)
 	for _, name := range []string{"pos_sanitize_name.py", "pos_validate_name.py", "pos_page_execute_script.py", "pos_map_tainted_default.py"} {
-		assertFixtureRuleHit(t, hits, name, "code-eval-bridge", true)
+		assertFixtureRuleHit(t, hits, name, "cmd-eval", true)
 	}
-	assertFixtureRuleHit(t, hits, "safe_literal_map.py", "code-eval-bridge", false)
-	assertFixtureRuleHit(t, hits, "safe_model_evaluate.py", "code-eval-bridge", false)
+	if hits["pos_sanitize_name.py"]["cmd-eval"] != 1 || hits["pos_validate_name.py"]["cmd-eval"] != 1 {
+		t.Fatalf("expected single deduplicated cmd-eval match for eval/exec, got %v / %v", hits["pos_sanitize_name.py"], hits["pos_validate_name.py"])
+	}
+	assertFixtureRuleHit(t, hits, "safe_literal_map.py", "cmd-eval", false)
 	assertFixtureRuleHit(t, hits, "safe_model_evaluate.py", "cmd-eval", false)
 }
 
@@ -141,12 +143,10 @@ function byGet(key: string) {
 `,
 	}
 	hits := scanFixtureRuleHits(t, files)
-	for _, name := range []string{"pos_sanitize_name.ts", "pos_validate_name.ts", "pos_vm_run_in_new_context.ts", "pos_map_tainted_default.ts"} {
-		assertFixtureRuleHit(t, hits, name, "code-eval-bridge", true)
+	for _, name := range []string{"pos_sanitize_name.ts", "pos_validate_name.ts", "pos_vm_run_in_new_context.ts", "pos_map_tainted_default.ts", "pos_new_function.ts"} {
+		assertFixtureRuleHit(t, hits, name, "cmd-eval", true)
 	}
-	assertFixtureRuleHit(t, hits, "pos_new_function.ts", "cmd-eval", true)
-	assertFixtureRuleHit(t, hits, "safe_literal_map.ts", "code-eval-bridge", false)
-	assertFixtureRuleHit(t, hits, "safe_model_evaluate.ts", "code-eval-bridge", false)
+	assertFixtureRuleHit(t, hits, "safe_literal_map.ts", "cmd-eval", false)
 	assertFixtureRuleHit(t, hits, "safe_model_evaluate.ts", "cmd-eval", false)
 }
 
@@ -198,7 +198,6 @@ def run(code: str) -> None:
 	}
 	hits := scanFixtureRuleHits(t, files)
 	assertFixtureRuleHit(t, hits, "safe_discarded.py", "cmd-eval", false)
-	assertFixtureRuleHit(t, hits, "safe_discarded.py", "code-eval-bridge", false)
 	for _, name := range []string{"pos_compile_then_exec.py", "pos_compile_then_eval.py", "pos_exec_compile.py", "pos_eval_compile.py"} {
 		assertFixtureRuleHit(t, hits, name, "cmd-eval", true)
 	}

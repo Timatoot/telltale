@@ -480,6 +480,15 @@ function getItem(id: string) {
   return client.get("/" + id);
 }
 `,
+		"neg_relative_var_param_shadow.ts": `import axios from "axios";
+
+const client = axios.create({ baseURL: "https://api.example.com" });
+const url = "/health/" + "v1";
+
+function fetchArbitrary(url: string) {
+  return client.get(url);
+}
+`,
 		"neg_fixed_base_no_delimiter.ts": `const BASE = "https://api.example.com";
 
 function fetchData(id: string) {

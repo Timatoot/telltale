@@ -203,6 +203,23 @@ rules:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $F.write($DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $F
+      - pattern: $F.writelines($DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $F
+      - pattern: $F.write_text($DATA, ...)
+        by-side-effect: true
+        from: $DATA
+        to: $F
+      # dict.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
     pattern-sinks:
       - patterns:
           - pattern-either:
@@ -224,4 +241,169 @@ rules:
               regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
               constant-propagation: true
           - focus-metavariable: $PARAMS
+        exact: true
+      - pattern: int(...)
+        exact: true
+      - pattern: float(...)
+        exact: true
+      - pattern: bool(...)
+        exact: true
+      - pattern: uuid.UUID(...)
+        exact: true
+      # Allowlist guards prove the value is one of a fixed literal collection before use.
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - metavariable-regex:
+                          metavariable: $ALLOWED
+                          regex: >-
+                            ^(?:\(\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)+["'][^"'\r\n]*["']\s*,?|["'][^"'\r\n]*["']\s*,)\s*\)|\{\s*(?:["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,\s*)*["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,?\s*\}|\[\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\])$
+                  - patterns:
+                      - pattern-either:
+                          - pattern: |
+                              if $CHECKED in $ALLOWED:
+                                  $USE
+                                  ...
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  raise ...
+                              $USE
+                          - pattern: |
+                              if $CHECKED not in $ALLOWED:
+                                  return ...
+                              $USE
+                      - pattern-inside: |
+                          $ALLOWED = $LITERALS
+                          ...
+                      - metavariable-regex:
+                          metavariable: $LITERALS
+                          regex: >-
+                            ^(?:\(\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)+["'][^"'\r\n]*["']\s*,?|["'][^"'\r\n]*["']\s*,)\s*\)|\{\s*(?:["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,\s*)*["'][^"'\r\n]*["'](?:\s*:\s*["'][^"'\r\n]*["'])?\s*,?\s*\}|\[\s*(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*\])$
+                      - pattern-not-inside: |
+                          $ALLOWED.$MUTATOR(...)
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED[$KEY] = ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED |= ...
+                          ...
+                      - pattern-not-inside: |
+                          $ALLOWED += ...
+                          ...
+                      - pattern-not-inside: |
+                          del $ALLOWED[$KEY]
+                          ...
+                      - pattern-not-inside: |
+                          def $F(..., $ALLOWED, ...):
+                              ...
+                      - pattern-not-inside: |
+                          $ALLOWED = ...
+                          ...
+                          $ALLOWED = ...
+                          ...
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
+        exact: true
+      # Literal static-string mappings return only fixed values for arbitrary input keys.
+      - patterns:
+          - pattern-either:
+              - pattern: $LITERALS[$ID]
+              - pattern: $LITERALS.get($ID)
+              - pattern: $LITERALS.get($ID, None)
+              - patterns:
+                  - pattern: $LITERALS.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: >-
+                        ^(?:["'][^"'\r\n]*["']|-?\d+(?:\.\d+)?|True|False|None)$
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: >-
+                ^\{\s*(?:(?:["'][^"'\r\n]*["']\s*:\s*["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*:\s*["'][^"'\r\n]*["']\s*,?\s*)?\}$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $MAP[$ID]
+              - pattern: $MAP.get($ID)
+              - pattern: $MAP.get($ID, None)
+              - patterns:
+                  - pattern: $MAP.get($ID, $DEF)
+                  - metavariable-regex:
+                      metavariable: $DEF
+                      regex: >-
+                        ^(?:["'][^"'\r\n]*["']|-?\d+(?:\.\d+)?|True|False|None)$
+          - pattern-inside: |
+              $MAP = $LITERALS
+              ...
+          - metavariable-regex:
+              metavariable: $LITERALS
+              regex: >-
+                ^\{\s*(?:(?:["'][^"'\r\n]*["']\s*:\s*["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*:\s*["'][^"'\r\n]*["']\s*,?\s*)?\}$
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    $MAP.$MUTATOR(...)
+                    ...
+                - metavariable-regex:
+                    metavariable: $MUTATOR
+                    regex: ^(?!get$)
+          - pattern-not-inside: |
+              $MAP[$KEY] = ...
+              ...
+          - pattern-not-inside: |
+              $MAP |= ...
+              ...
+          - pattern-not-inside: |
+              $MAP += ...
+              ...
+          - pattern-not-inside: |
+              del $MAP[$KEY]
+              ...
+          - pattern-not-inside: |
+              def $F(..., $MAP, ...):
+                  ...
+          - pattern-not-inside: |
+              $MAP = ...
+              ...
+              $MAP = ...
+              ...
+        exact: true
+      - patterns:
+          - patterns:
+              - pattern-either:
+                  - pattern: |
+                      if $CHECKED == "$LITERAL":
+                          $USE
+                          ...
+                  - pattern: |
+                      if $CHECKED != "$LITERAL":
+                          raise ...
+                      $USE
+                  - pattern: |
+                      if $CHECKED != "$LITERAL":
+                          return ...
+                      $USE
+              - metavariable-regex:
+                  metavariable: $USE
+                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match)\b)
+              - focus-metavariable: $USE
+          - pattern: $CHECKED
         exact: true

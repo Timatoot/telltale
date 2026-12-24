@@ -1878,6 +1878,61 @@ rules:
                   - metavariable: $BASE
                     regex: ^\(?process\.env(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*["'][^"']+["']\s*\])\s*(?:\|\||\?\?)\s*(?:["'][^"']+["']|[A-Za-z_$][A-Za-z0-9_$]*)\)?(?:\.trim\(\))?$
             - all:
+              - inside: 'const $CFG = { ..., $PROP: $CFG_BASE, ... };
+
+                  ...
+
+                  '
+              - not:
+                  inside: 'const $CFG = { ..., ...$CFG_SPREAD, ... };
+
+                    ...
+
+                    '
+              - not:
+                  inside: 'const $CFG = { ..., [$CK]: $CV, ... };
+
+                    ...
+
+                    '
+              - not:
+                  inside: 'const $CFG = { ..., $PROP: $CB1, ..., $PROP: $CB2, ... };
+
+                    ...
+
+                    '
+              - not:
+                  inside: '$CFG.$PROP = ...;
+
+                    ...
+
+                    '
+              - not:
+                  inside: '$CFG[$CK] = ...;
+
+                    ...
+
+                    '
+              - not:
+                  inside: 'Object.assign($CFG, ...);
+
+                    ...
+
+                    '
+              - not:
+                  inside: "function $SHADOW(..., $CFG, ...) {\n  ...\n}\n"
+              - not:
+                  inside: "function $SHADOW(..., { ..., $CFG, ... }, ...) {\n  ...\n}\n"
+              - inside: 'const $CLIENT = $FACTORY.create({ ..., baseURL: $CFG.$PROP, ... });
+
+                  ...
+
+                  '
+              where:
+              - metavariable: $CFG_BASE
+                pattern: '"..."'
+              - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($CFG_BASE))
+            - all:
               - inside: 'const $BASE_VAR = $ENV_VAL;
 
                   ...
@@ -2095,6 +2150,89 @@ rules:
                     as: $CALL
                   where:
                   - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                - all:
+                  - inside: 'const $INPUT = $PREFIX + $TAIL;
+
+                      ...
+
+                      '
+                  - not:
+                      inside: "const $INPUT = $PREFIX + $TAIL;\n...\n{\n  ...\n  $INPUT = ...;\n  ...\n}\n"
+                  - not:
+                      inside: "function $SHADOW(..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function $SHADOW(..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "function (..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function (..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "(..., $INPUT, ...) => ...\n"
+                  - not:
+                      inside: "async (..., $INPUT, ...) => ...\n"
+                  - not:
+                      inside: "function $SHADOW(..., { ..., $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function $SHADOW(..., { ..., $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "function $SHADOW(..., { ..., $DK: $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function $SHADOW(..., { ..., $DK: $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "(..., { ..., $INPUT, ... }, ...) => ...\n"
+                  - not:
+                      inside: "async (..., { ..., $INPUT, ... }, ...) => ...\n"
+                  - not:
+                      inside: "(..., { ..., $DK: $INPUT, ... }, ...) => ...\n"
+                  - not:
+                      inside: "async (..., { ..., $DK: $INPUT, ... }, ...) => ...\n"
+                  where:
+                  - metavariable: $INPUT
+                    regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+                  - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
+                - all:
+                  - inside: 'const $INPUT = $TPL;
+
+                      ...
+
+                      '
+                  - not:
+                      inside: "const $INPUT = $TPL;\n...\n{\n  ...\n  $INPUT = ...;\n  ...\n}\n"
+                  - not:
+                      inside: "function $SHADOW(..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function $SHADOW(..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "function (..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function (..., $INPUT, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "(..., $INPUT, ...) => ...\n"
+                  - not:
+                      inside: "async (..., $INPUT, ...) => ...\n"
+                  - not:
+                      inside: "function $SHADOW(..., { ..., $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function $SHADOW(..., { ..., $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "function $SHADOW(..., { ..., $DK: $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "async function $SHADOW(..., { ..., $DK: $INPUT, ... }, ...) {\n  ...\n}\n"
+                  - not:
+                      inside: "(..., { ..., $INPUT, ... }, ...) => ...\n"
+                  - not:
+                      inside: "async (..., { ..., $INPUT, ... }, ...) => ...\n"
+                  - not:
+                      inside: "(..., { ..., $DK: $INPUT, ... }, ...) => ...\n"
+                  - not:
+                      inside: "async (..., { ..., $DK: $INPUT, ... }, ...) => ...\n"
+                  where:
+                  - metavariable: $INPUT
+                    regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+                  - metavariable: $TPL
+                    pattern: '`...`'
+                  - metavariable: $TPL
+                    regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
             - all:
               - pattern: $CLIENT.$METHOD($INPUT, { ... })
                 as: $CALL
@@ -2659,16 +2797,120 @@ rules:
         regex: ^`http://(?:127\.0\.0\.1|localhost|\[::1\]):\$\{(?:Number|parseInt|parseFloat|BigInt|Math\.(?:trunc|floor|ceil|round|abs))\([^})]+\)\}[/?#]
       exact: true
     - all:
-      - pattern: $BASE + $TAIL
+      - any:
+        - inside: 'import $FACTORY from "$MOD";
+
+            ...
+
+            '
+        - inside: 'import * as $FACTORY from "$MOD";
+
+            ...
+
+            '
+        - inside: '$FACTORY = require("$MOD");
+
+            ...
+
+            '
+      - any:
+        - all:
+          - pattern: '$FACTORY.$METHOD($INPUT, { ..., baseURL: $BASE, ... })'
+            as: $CALL
+          where:
+          - metavariable: $BASE
+            pattern: '"..."'
+          - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($BASE))
+        - all:
+          - inside: 'const $CFG = { ..., $PROP: $CFG_BASE, ... };
+
+              ...
+
+              '
+          - not:
+              inside: 'const $CFG = { ..., ...$CFG_SPREAD, ... };
+
+                ...
+
+                '
+          - not:
+              inside: 'const $CFG = { ..., [$CK]: $CV, ... };
+
+                ...
+
+                '
+          - not:
+              inside: 'const $CFG = { ..., $PROP: $CB1, ..., $PROP: $CB2, ... };
+
+                ...
+
+                '
+          - not:
+              inside: '$CFG.$PROP = ...;
+
+                ...
+
+                '
+          - not:
+              inside: '$CFG[$CK] = ...;
+
+                ...
+
+                '
+          - not:
+              inside: 'Object.assign($CFG, ...);
+
+                ...
+
+                '
+          - not:
+              inside: "function $SHADOW(..., $CFG, ...) {\n  ...\n}\n"
+          - not:
+              inside: "async function $SHADOW(..., $CFG, ...) {\n  ...\n}\n"
+          - not:
+              inside: "function $SHADOW(..., { ..., $CFG, ... }, ...) {\n  ...\n}\n"
+          - not:
+              inside: "async function $SHADOW(..., { ..., $CFG, ... }, ...) {\n  ...\n}\n"
+          - not:
+              inside: "(..., $CFG, ...) => ...\n"
+          - not:
+              inside: "async (..., $CFG, ...) => ...\n"
+          - not:
+              inside: "(..., { ..., $CFG, ... }, ...) => ...\n"
+          - not:
+              inside: "async (..., { ..., $CFG, ... }, ...) => ...\n"
+          - pattern: '$FACTORY.$METHOD($INPUT, { ..., baseURL: $CFG.$PROP, ... })'
+            as: $CALL
+          where:
+          - metavariable: $CFG_BASE
+            pattern: '"..."'
+          - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:/|$)", str($CFG_BASE))
+      - not:
+          pattern: '$FACTORY.$METHOD($INPUT, { ..., ...$OPT_SPREAD, ... })'
+      - not:
+          pattern: '$FACTORY.$METHOD($INPUT, { ..., [$K]: $V, ... })'
+      - not:
+          pattern: '$FACTORY.$METHOD($INPUT, { ..., baseURL: $B1, ..., baseURL: $B2, ... })'
+      - any:
+        - all:
+          - pattern: '$FACTORY.$METHOD($INPUT, { ... })'
+            as: $CALL
+          - pattern: '$FACTORY.$METHOD(`...`, { ... })'
+            as: $CALL
+          where:
+          - metavariable: $INPUT
+            regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+        - all:
+          - pattern: '$FACTORY.$METHOD($PREFIX + $TAIL, { ... })'
+            as: $CALL
+          where:
+          - comparison: re.match("^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]", str($PREFIX))
       where:
-      - comparison: re.match("^/[A-Za-z0-9._~-]+/", str($BASE))
-      exact: true
-    - all:
-      - pattern: '`...`'
-      - pattern: $URL
-      where:
-      - metavariable: $URL
-        regex: ^`/[A-Za-z0-9._~-]+/
+      - metavariable: $MOD
+        regex: ^(?:axios|ofetch)$
+      - metavariable: $METHOD
+        regex: ^(?:get|delete|head|options|raw|native)$
+      - focus: $INPUT
       exact: true
     - all:
       - any:

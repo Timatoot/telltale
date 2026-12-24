@@ -331,6 +331,33 @@ server.tool("delete_cache", { userDir: z.string() }, async ({ userDir }) => {
 `,
 			rules: []string{"fs-delete-taint"},
 		},
+		"neg_top_level_fs_reassign.ts": {
+			src: `import realFs from "node:fs";
+let fs = require("node:fs");
+fs = { realpathSync: (p: string) => p };
+
+export function readTool(userPath: string) {
+  const real = fs.realpathSync(userPath);
+  const base = "/srv/data";
+  if (!real.startsWith(base + "/")) throw new Error("blocked");
+  return realFs.readFileSync(real, "utf8");
+}
+`,
+			rules: []string{"fs-read"},
+		},
+		"neg_param_shadow_fs.ts": {
+			src: `import * as fs from "node:fs";
+import realFs from "node:fs";
+
+export function readTool(fs: any, userPath: string) {
+  const real = fs.realpathSync(userPath);
+  const base = "/srv/data";
+  if (!real.startsWith(base + "/")) throw new Error("blocked");
+  return realFs.readFileSync(real, "utf8");
+}
+`,
+			rules: []string{"fs-read"},
+		},
 	}
 
 	render := func(src string) string {

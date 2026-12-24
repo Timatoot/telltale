@@ -4843,81 +4843,205 @@ rules:
 
               $USE'
         - any:
-          - inside: 'const $REAL = $FS.realpathSync(...);
+          - all:
+            - any:
+              - inside: 'import * as $FS from "$FS_MOD";
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = $FS.realpathSync(...);
+                  '
+              - inside: 'import $FS from "$FS_MOD";
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = $FS.realpathSync(...);
+                  '
+              - inside: '$FS = require("$FS_MOD");
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = realpathSync(...);
+                  '
+              - inside: 'import { ..., promises as $FS, ... } from "$FS_MOD";
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = realpathSync(...);
+                  '
+              - inside: 'const { promises: $FS } = require("$FS_MOD");
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = realpathSync(...);
+                  '
+              - inside: '$FS = require("$FS_MOD").promises;
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = await $FS.promises.realpath(...);
+                  '
+            - not:
+                inside:
+                  all:
+                  - pattern: "$FS = $FS_VAL;\n...\n"
+                  where:
+                  - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\\.promises)?$", str($FS_VAL))
+            - not:
+                inside:
+                  all:
+                  - any:
+                    - pattern: function $F(..., $FORMAL, ...) { ... }
+                    - pattern: async function $F(..., $FORMAL, ...) { ... }
+                    - pattern: function (..., $FORMAL, ...) { ... }
+                    - pattern: async function (..., $FORMAL, ...) { ... }
+                    - pattern: (..., $FORMAL, ...) => { ... }
+                    - pattern: async (..., $FORMAL, ...) => { ... }
+                    - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                    - pattern: async function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                    - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                    - pattern: async (..., { ..., $FORMAL, ... }, ...) => { ... }
+                    - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                    - pattern: 'async function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                    - pattern: 'async (..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                  where:
+                  - comparison: str($FORMAL) == str($FS)
+            - any:
+              - inside: 'const $REAL = $FS.realpathSync(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = await $FS.promises.realpath(...);
+                  '
+              - inside: 'let $REAL = $FS.realpathSync(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = await $FS.promises.realpath(...);
+                  '
+              - inside: 'var $REAL = $FS.realpathSync(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = await $FS.realpath(...);
+                  '
+              - inside: 'const $REAL = await $FS.promises.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = await $FS.realpath(...);
+                  '
+              - inside: 'let $REAL = await $FS.promises.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = await $FS.realpath(...);
+                  '
+              - inside: 'var $REAL = await $FS.promises.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = await realpath(...);
+                  '
+              - inside: 'const $REAL = await $FS.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = await realpath(...);
+                  '
+              - inside: 'let $REAL = await $FS.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = await realpath(...);
+                  '
+              - inside: 'var $REAL = await $FS.realpath(...);
 
-              ...
+                  ...
 
-              '
+                  '
+            where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - all:
+            - any:
+              - inside: 'import { ..., realpathSync, ... } from "$FS_MOD";
+
+                  ...
+
+                  '
+              - inside: 'const { ..., realpathSync, ... } = require("$FS_MOD");
+
+                  ...
+
+                  '
+            - not:
+                inside: "realpathSync = ...;\n...\n"
+            - not:
+                inside:
+                  any:
+                  - pattern: function $F(..., realpathSync, ...) { ... }
+                  - pattern: async function $F(..., realpathSync, ...) { ... }
+                  - pattern: function (..., realpathSync, ...) { ... }
+                  - pattern: async function (..., realpathSync, ...) { ... }
+                  - pattern: (..., realpathSync, ...) => { ... }
+                  - pattern: async (..., realpathSync, ...) => { ... }
+                  - pattern: function $F(..., { ..., realpathSync, ... }, ...) { ... }
+                  - pattern: async function $F(..., { ..., realpathSync, ... }, ...) { ... }
+                  - pattern: (..., { ..., realpathSync, ... }, ...) => { ... }
+                  - pattern: async (..., { ..., realpathSync, ... }, ...) => { ... }
+            - any:
+              - inside: 'const $REAL = realpathSync(...);
+
+                  ...
+
+                  '
+              - inside: 'let $REAL = realpathSync(...);
+
+                  ...
+
+                  '
+              - inside: 'var $REAL = realpathSync(...);
+
+                  ...
+
+                  '
+            where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - all:
+            - any:
+              - inside: 'import { ..., realpath, ... } from "$FS_MOD";
+
+                  ...
+
+                  '
+              - inside: 'const { ..., realpath, ... } = require("$FS_MOD");
+
+                  ...
+
+                  '
+            - not:
+                inside: "realpath = ...;\n...\n"
+            - not:
+                inside:
+                  any:
+                  - pattern: function $F(..., realpath, ...) { ... }
+                  - pattern: async function $F(..., realpath, ...) { ... }
+                  - pattern: function (..., realpath, ...) { ... }
+                  - pattern: async function (..., realpath, ...) { ... }
+                  - pattern: (..., realpath, ...) => { ... }
+                  - pattern: async (..., realpath, ...) => { ... }
+                  - pattern: function $F(..., { ..., realpath, ... }, ...) { ... }
+                  - pattern: async function $F(..., { ..., realpath, ... }, ...) { ... }
+                  - pattern: (..., { ..., realpath, ... }, ...) => { ... }
+                  - pattern: async (..., { ..., realpath, ... }, ...) => { ... }
+            - any:
+              - inside: 'const $REAL = await realpath(...);
+
+                  ...
+
+                  '
+              - inside: 'let $REAL = await realpath(...);
+
+                  ...
+
+                  '
+              - inside: 'var $REAL = await realpath(...);
+
+                  ...
+
+                  '
+            where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
         - any:
           - inside: 'const $BASE = $FS.realpathSync("$LIT");
 
@@ -5054,81 +5178,205 @@ rules:
 
               $USE'
         - any:
-          - inside: 'const $REAL = $FS.realpathSync(...);
+          - all:
+            - any:
+              - inside: 'import * as $FS from "$FS_MOD";
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = $FS.realpathSync(...);
+                  '
+              - inside: 'import $FS from "$FS_MOD";
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = $FS.realpathSync(...);
+                  '
+              - inside: '$FS = require("$FS_MOD");
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = realpathSync(...);
+                  '
+              - inside: 'import { ..., promises as $FS, ... } from "$FS_MOD";
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = realpathSync(...);
+                  '
+              - inside: 'const { promises: $FS } = require("$FS_MOD");
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = realpathSync(...);
+                  '
+              - inside: '$FS = require("$FS_MOD").promises;
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = await $FS.promises.realpath(...);
+                  '
+            - not:
+                inside:
+                  all:
+                  - pattern: "$FS = $FS_VAL;\n...\n"
+                  where:
+                  - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\\.promises)?$", str($FS_VAL))
+            - not:
+                inside:
+                  all:
+                  - any:
+                    - pattern: function $F(..., $FORMAL, ...) { ... }
+                    - pattern: async function $F(..., $FORMAL, ...) { ... }
+                    - pattern: function (..., $FORMAL, ...) { ... }
+                    - pattern: async function (..., $FORMAL, ...) { ... }
+                    - pattern: (..., $FORMAL, ...) => { ... }
+                    - pattern: async (..., $FORMAL, ...) => { ... }
+                    - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                    - pattern: async function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                    - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
+                    - pattern: async (..., { ..., $FORMAL, ... }, ...) => { ... }
+                    - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                    - pattern: 'async function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                    - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                    - pattern: 'async (..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                  where:
+                  - comparison: str($FORMAL) == str($FS)
+            - any:
+              - inside: 'const $REAL = $FS.realpathSync(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = await $FS.promises.realpath(...);
+                  '
+              - inside: 'let $REAL = $FS.realpathSync(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = await $FS.promises.realpath(...);
+                  '
+              - inside: 'var $REAL = $FS.realpathSync(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = await $FS.realpath(...);
+                  '
+              - inside: 'const $REAL = await $FS.promises.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = await $FS.realpath(...);
+                  '
+              - inside: 'let $REAL = await $FS.promises.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = await $FS.realpath(...);
+                  '
+              - inside: 'var $REAL = await $FS.promises.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'const $REAL = await realpath(...);
+                  '
+              - inside: 'const $REAL = await $FS.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'let $REAL = await realpath(...);
+                  '
+              - inside: 'let $REAL = await $FS.realpath(...);
 
-              ...
+                  ...
 
-              '
-          - inside: 'var $REAL = await realpath(...);
+                  '
+              - inside: 'var $REAL = await $FS.realpath(...);
 
-              ...
+                  ...
 
-              '
+                  '
+            where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - all:
+            - any:
+              - inside: 'import { ..., realpathSync, ... } from "$FS_MOD";
+
+                  ...
+
+                  '
+              - inside: 'const { ..., realpathSync, ... } = require("$FS_MOD");
+
+                  ...
+
+                  '
+            - not:
+                inside: "realpathSync = ...;\n...\n"
+            - not:
+                inside:
+                  any:
+                  - pattern: function $F(..., realpathSync, ...) { ... }
+                  - pattern: async function $F(..., realpathSync, ...) { ... }
+                  - pattern: function (..., realpathSync, ...) { ... }
+                  - pattern: async function (..., realpathSync, ...) { ... }
+                  - pattern: (..., realpathSync, ...) => { ... }
+                  - pattern: async (..., realpathSync, ...) => { ... }
+                  - pattern: function $F(..., { ..., realpathSync, ... }, ...) { ... }
+                  - pattern: async function $F(..., { ..., realpathSync, ... }, ...) { ... }
+                  - pattern: (..., { ..., realpathSync, ... }, ...) => { ... }
+                  - pattern: async (..., { ..., realpathSync, ... }, ...) => { ... }
+            - any:
+              - inside: 'const $REAL = realpathSync(...);
+
+                  ...
+
+                  '
+              - inside: 'let $REAL = realpathSync(...);
+
+                  ...
+
+                  '
+              - inside: 'var $REAL = realpathSync(...);
+
+                  ...
+
+                  '
+            where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
+          - all:
+            - any:
+              - inside: 'import { ..., realpath, ... } from "$FS_MOD";
+
+                  ...
+
+                  '
+              - inside: 'const { ..., realpath, ... } = require("$FS_MOD");
+
+                  ...
+
+                  '
+            - not:
+                inside: "realpath = ...;\n...\n"
+            - not:
+                inside:
+                  any:
+                  - pattern: function $F(..., realpath, ...) { ... }
+                  - pattern: async function $F(..., realpath, ...) { ... }
+                  - pattern: function (..., realpath, ...) { ... }
+                  - pattern: async function (..., realpath, ...) { ... }
+                  - pattern: (..., realpath, ...) => { ... }
+                  - pattern: async (..., realpath, ...) => { ... }
+                  - pattern: function $F(..., { ..., realpath, ... }, ...) { ... }
+                  - pattern: async function $F(..., { ..., realpath, ... }, ...) { ... }
+                  - pattern: (..., { ..., realpath, ... }, ...) => { ... }
+                  - pattern: async (..., { ..., realpath, ... }, ...) => { ... }
+            - any:
+              - inside: 'const $REAL = await realpath(...);
+
+                  ...
+
+                  '
+              - inside: 'let $REAL = await realpath(...);
+
+                  ...
+
+                  '
+              - inside: 'var $REAL = await realpath(...);
+
+                  ...
+
+                  '
+            where:
+            - metavariable: $FS_MOD
+              regex: ^(?:node:)?fs(?:/promises)?$
         - any:
           - inside: 'const $BASE = $FS.realpathSync($ROOT);
 

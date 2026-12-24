@@ -493,6 +493,28 @@ server.tool("get_item", { path: z.string() }, async (args) => {
   return { content: [{ type: "text" as const, text: "ok" }] };
 });
 `,
+		"mutated_defaults_client.ts": `import axios from "axios";
+
+const client = axios.create({ baseURL: "https://api.example.com" });
+
+function overrideBase(host: string) {
+  client.defaults.baseURL = host;
+}
+
+export async function fetchAfterOverride(id: string) {
+  return client.request({ url: ` + "`/items/${id}`" + ` });
+}
+`,
+		"bracket_mutated_cfg_client.ts": `import axios from "axios";
+
+const cfg: Record<string, string> = { baseURL: "https://api.example.com" };
+cfg["baseURL"] = "https://evil.example";
+const client = axios.create({ baseURL: cfg.baseURL });
+
+export async function fetchViaMutatedCfg(id: string) {
+  return client.request({ url: ` + "`/items/${id}`" + ` });
+}
+`,
 	}
 	matches := scanSSRFExtraRule(t, "rules/typescript/ssrf_sinks_extra.yaml", flagged)
 	for name := range flagged {

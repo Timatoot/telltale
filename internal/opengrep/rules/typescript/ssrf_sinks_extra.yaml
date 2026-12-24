@@ -92,18 +92,163 @@ rules:
               regex: ^`https?://[a-zA-Z0-9.-]+(?::[0-9]+)?[/#?]
         exact: true
       - patterns:
-          - pattern: $BASE + $TAIL
+          - pattern-either:
+              - pattern-inside: |
+                  import $FACTORY from "$MOD";
+                  ...
+              - pattern-inside: |
+                  import * as $FACTORY from "$MOD";
+                  ...
+              - pattern-inside: |
+                  $FACTORY = require("$MOD");
+                  ...
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      const $CLIENT = $FACTORY.create({ ..., baseURL: $BASE, ... });
+                      ...
+                  - metavariable-regex:
+                      metavariable: $BASE
+                      regex: ^https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:/|$)
+                      constant-propagation: true
+              - patterns:
+                  - pattern-inside: |
+                      const $CFG = { ..., $PROP: $CFG_BASE, ... };
+                      ...
+                  - pattern-not-inside: |
+                      const $CFG = { ..., ...$CFG_SPREAD, ... };
+                      ...
+                  - pattern-not-inside: |
+                      const $CFG = { ..., [$CK]: $CV, ... };
+                      ...
+                  - pattern-not-inside: |
+                      const $CFG = { ..., $PROP: $CB1, ..., $PROP: $CB2, ... };
+                      ...
+                  - pattern-not-inside: |
+                      $CFG.$PROP = ...;
+                      ...
+                  - pattern-not-inside: |
+                      $CFG[$CK] = ...;
+                      ...
+                  - pattern-not-inside: |
+                      Object.assign($CFG, ...);
+                      ...
+                  - pattern-not-inside: |
+                      function $SHADOW(..., $CFG, ...) { ... }
+                  - pattern-not-inside: |
+                      function $SHADOW(..., $CFG: $T, ...) { ... }
+                  - pattern-not-inside: |
+                      async function $SHADOW(..., $CFG, ...) { ... }
+                  - pattern-not-inside: |
+                      async function $SHADOW(..., $CFG: $T, ...) { ... }
+                  - pattern-not-inside: |
+                      function $SHADOW(..., { ..., $CFG, ... }, ...) { ... }
+                  - pattern-not-inside: |
+                      async function $SHADOW(..., { ..., $CFG, ... }, ...) { ... }
+                  - pattern-not-inside: |
+                      (..., $CFG, ...) => ...
+                  - pattern-not-inside: |
+                      (..., $CFG: $T, ...) => ...
+                  - pattern-not-inside: |
+                      async (..., $CFG, ...) => ...
+                  - pattern-not-inside: |
+                      async (..., $CFG: $T, ...) => ...
+                  - pattern-not-inside: |
+                      (..., { ..., $CFG, ... }, ...) => ...
+                  - pattern-not-inside: |
+                      async (..., { ..., $CFG, ... }, ...) => ...
+                  - pattern-inside: |
+                      const $CLIENT = $FACTORY.create({ ..., baseURL: $CFG.$PROP, ... });
+                      ...
+                  - metavariable-regex:
+                      metavariable: $CFG_BASE
+                      regex: ^https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:/|$)
+                      constant-propagation: true
+          - pattern-not-inside: |
+              const $CLIENT = $FACTORY.create({ ..., ...$SPREAD, ... });
+              ...
+          - pattern-not-inside: |
+              const $CLIENT = $FACTORY.create({ ..., [$K]: $V, ... });
+              ...
+          - pattern-not-inside: |
+              const $CLIENT = $FACTORY.create({ ..., baseURL: $B1, ..., baseURL: $B2, ... });
+              ...
+          - pattern-not-inside: |
+              $CLIENT.defaults.baseURL = ...;
+              ...
+          - pattern-not-inside: |
+              $CLIENT.defaults = ...;
+              ...
+          - pattern-not-inside: |
+              function $MUT(...) {
+                ...
+                $CLIENT.defaults.baseURL = ...;
+                ...
+              }
+              ...
+          - pattern-not-inside: |
+              function $MUT(...) {
+                ...
+                $CLIENT.defaults = ...;
+                ...
+              }
+              ...
+          - pattern-not-inside: |
+              const $CLIENT = $FACTORY.create({ ..., baseURL: $SB, ... });
+              ...
+              {
+                ...
+                $CLIENT = ...;
+                ...
+              }
+          - pattern-not-inside: |
+              function $SHADOW(..., $CLIENT, ...) { ... }
+          - pattern-not-inside: |
+              function $SHADOW(..., $CLIENT: $T, ...) { ... }
+          - pattern-not-inside: |
+              async function $SHADOW(..., $CLIENT, ...) { ... }
+          - pattern-not-inside: |
+              async function $SHADOW(..., $CLIENT: $T, ...) { ... }
+          - pattern-not-inside: |
+              function $SHADOW(..., { ..., $CLIENT, ... }, ...) { ... }
+          - pattern-not-inside: |
+              async function $SHADOW(..., { ..., $CLIENT, ... }, ...) { ... }
+          - pattern-not-inside: |
+              (..., $CLIENT, ...) => ...
+          - pattern-not-inside: |
+              (..., $CLIENT: $T, ...) => ...
+          - pattern-not-inside: |
+              async (..., $CLIENT, ...) => ...
+          - pattern-not-inside: |
+              async (..., $CLIENT: $T, ...) => ...
+          - pattern-not-inside: |
+              (..., { ..., $CLIENT, ... }, ...) => ...
+          - pattern-not-inside: |
+              async (..., { ..., $CLIENT, ... }, ...) => ...
+          - pattern-either:
+              - patterns:
+                  - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+                  - pattern: '$CLIENT.request({ ..., url: `...`, ... })'
+                  - pattern-not: '$CLIENT.request({ ..., baseURL: $OVR, ... })'
+                  - pattern-not: '$CLIENT.request({ ..., ...$OPT_SPREAD, ... })'
+                  - pattern-not: '$CLIENT.request({ ..., [$OK]: $OV, ... })'
+                  - metavariable-regex:
+                      metavariable: $INPUT
+                      regex: ^`/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+              - patterns:
+                  - pattern: '$CLIENT.request({ ..., url: $PREFIX + $TAIL, ... })'
+                  - pattern: '$CLIENT.request({ ..., url: $INPUT, ... })'
+                  - pattern-not: '$CLIENT.request({ ..., baseURL: $OVR, ... })'
+                  - pattern-not: '$CLIENT.request({ ..., ...$OPT_SPREAD, ... })'
+                  - pattern-not: '$CLIENT.request({ ..., [$OK]: $OV, ... })'
+                  - metavariable-regex:
+                      metavariable: $PREFIX
+                      regex: ^/[A-Za-z0-9_-][A-Za-z0-9_.-]*[/#?]
+                      constant-propagation: true
           - metavariable-regex:
-              metavariable: $BASE
-              regex: ^/[A-Za-z0-9._~-]+/
-              constant-propagation: true
-        exact: true
-      - patterns:
-          - pattern: '`...`'
-          - pattern: $URL
-          - metavariable-regex:
-              metavariable: $URL
-              regex: ^`/[A-Za-z0-9._~-]+/
+              metavariable: $MOD
+              regex: ^(?:axios|ofetch)$
+          - focus-metavariable: $INPUT
         exact: true
       - patterns:
           - pattern-inside: |

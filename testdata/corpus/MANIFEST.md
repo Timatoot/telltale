@@ -143,3 +143,12 @@ Source review of the 2 newly surfaced findings:
 - **`google-calendar-mcp` — `TRANSPORT-MISSING-AUTH` (`true_positive`, `medium`, `suspected`):** [`src/transports/http.ts:182-629`](google-calendar-mcp/src/transports/http.ts#L182-L629) creates a localhost HTTP server (`this.config.host || '127.0.0.1'`) exposing `StreamableHTTPServerTransport` and `/api/accounts`. It validates browser `Origin` headers via `isLocalhostOrigin` (avoiding `TRANSPORT-DNS-REBINDING` and `TRANSPORT-WILDCARD-CORS`) and uses RFC 8252 loopback OAuth callbacks with `S256` PKCE (avoiding `TRANSPORT-OAUTH-*`), but enforces no authentication on incoming local MCP HTTP requests.
 
 All 12 other vendored repositories preserve identical inventories, coverage counts, and findings (including `airtable-mcp-server`'s existing `TRANSPORT-UNAUTH-EXPOSED` without duplicating `TRANSPORT-MISSING-AUTH`). Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)
+
+## Wave 4 re-baseline
+
+The offline audit of the same 14 pins preserves all 180 scanned files, 78 tools, two resources, 14 transports, zero parse errors, and zero skipped files, while closing one false positive and one registration gap:
+
+- **`arxiv-mcp-server`:** Transport security helper recognition resolves the `TransportSecuritySettings` configuration at [`src/arxiv_mcp_server/server.py:200-258`](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L200-L258), eliminating the previously reviewed `TRANSPORT-DNS-REBINDING` false positive (`aa16397c...`) while retaining all true positives (`CONTRACT-READONLY-WRITE`, `TRANSPORT-MISSING-AUTH`).
+- **`mcp-fetch`:** Zod combinator unwrapping resolves `zodToJsonSchema(FetchArgsSchema)` at [`index.ts:1146`](mcp-fetch/index.ts#L1146) (all 17 `imageFetch` parameters extracted), reducing `unresolved_registrations` from 3 to **2** (total corpus `unresolved_registrations` 31 → **30**); the negative early-exit dispatch at line 1161 and runtime `imageResources` map at line 1418 remain explicitly unresolved.
+
+All 12 other vendored repositories preserve identical inventories, coverage counts, and findings. Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)
