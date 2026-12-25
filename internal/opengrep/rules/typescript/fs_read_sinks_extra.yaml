@@ -197,6 +197,7 @@ rules:
       - pattern: BigInt(...)
         exact: true
       - patterns:
+        - pattern: "`...`"
         - pattern: $TPL
         - metavariable-regex:
             metavariable: $TPL

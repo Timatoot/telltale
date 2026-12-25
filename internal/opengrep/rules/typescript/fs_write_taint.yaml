@@ -535,7 +535,8 @@ rules:
             - pattern: 'function $F(..., { ..., $FTCALL, ... }: $T, ...) { ... }'
             - pattern: 'function (..., { ..., $FTCALL, ... }: $T, ...) { ... }'
             - pattern: '(..., { ..., $FTCALL, ... }: $T, ...) => { ... }'
-            - pattern: 'function $F(..., { ..., $K: $FTCALL, ... }: $T, ...) { ... }'
+            - pattern: 'function $F(..., { ..., $K: $FTCALL, ... }: $T, ...) { ...
+                }'
             - pattern: 'function (..., { ..., $K: $FTCALL, ... }: $T, ...) { ... }'
             - pattern: '(..., { ..., $K: $FTCALL, ... }: $T, ...) => { ... }'
       - not:
@@ -588,7 +589,8 @@ rules:
 
                   '
             where:
-            - comparison: not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$", str($VALUE))
+            - comparison: not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$",
+                str($VALUE))
       - not:
           inside:
             any:
@@ -797,7 +799,8 @@ rules:
 
                   '
             where:
-            - comparison: not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$", str($VALUE))
+            - comparison: not re.match("^(?:require[(]['\"]file-type['\"][)]|await\\s+import[(]['\"]file-type['\"][)])$",
+                str($VALUE))
       - not:
           inside:
             any:
@@ -1147,21 +1150,36 @@ rules:
           inside:
             all:
             - any:
-              - pattern: function $F(..., $FORMAL, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
-              - pattern: function (..., $FORMAL, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
-              - pattern: (..., $FORMAL, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
-              - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
-              - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
-              - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
-              - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: function $F(..., $FORMAL, ...) { ... const $V = $RECEIVER.resolve($BASE,
+                  ...); ... }
+              - pattern: function (..., $FORMAL, ...) { ... const $V = $RECEIVER.resolve($BASE,
+                  ...); ... }
+              - pattern: (..., $FORMAL, ...) => { ... const $V = $RECEIVER.resolve($BASE,
+                  ...); ... }
+              - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... const
+                  $V = $RECEIVER.resolve($BASE, ...); ... }
+              - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... const $V
+                  = $RECEIVER.resolve($BASE, ...); ... }
+              - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... const $V = $RECEIVER.resolve($BASE,
+                  ...); ... }
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                  const $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... const
+                  $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... const $V
+                  = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... const
+                  $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... const
+                  $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... const $V
+                  = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) {
+                  ... const $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ...
+                  const $V = $RECEIVER.resolve($BASE, ...); ... }'
+              - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... const
+                  $V = $RECEIVER.resolve($BASE, ...); ... }'
             where:
             - comparison: str($FORMAL) == str($RECEIVER) or str($FORMAL) == str($BASE)
       - not:
@@ -1177,7 +1195,8 @@ rules:
 
                 '
             where:
-            - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+            - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$",
+                str($VALUE))
       - not:
           inside:
             any:
@@ -1217,9 +1236,15 @@ rules:
               if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)) $USE
 
               '
-          - pattern: "const $RESOLVED = $P.resolve($ROOT, ...);\nif ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)) {\n    $USE\n    ...\n}\n"
-          - pattern: "const $RESOLVED = $P.resolve($ROOT, ...);\nconst $REL = $P.relative($ROOT, $RESOLVED);\nif (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
-          - pattern: "const $RESOLVED = $P.resolve($ROOT, ...);\nconst $REL = $P.relative($ROOT, $RESOLVED);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+          - pattern: "const $RESOLVED = $P.resolve($ROOT, ...);\nif ($RESOLVED ===\
+              \ $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)) {\n    $USE\n    ...\n\
+              }\n"
+          - pattern: "const $RESOLVED = $P.resolve($ROOT, ...);\nconst $REL = $P.relative($ROOT,\
+              \ $RESOLVED);\nif (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL))\
+              \ {\n    $USE\n    ...\n}\n"
+          - pattern: "const $RESOLVED = $P.resolve($ROOT, ...);\nconst $REL = $P.relative($ROOT,\
+              \ $RESOLVED);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep)\
+              \ && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
           - pattern: 'const $RESOLVED = $P.resolve($ROOT, ...);
 
               const $REL = $P.relative($ROOT, $RESOLVED);
@@ -1233,21 +1258,24 @@ rules:
 
               const $REL = $P.relative($ROOT, $RESOLVED);
 
-              if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+              if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+              { throw $ERR; }
 
               $USE
 
               '
           - pattern: 'const $RESOLVED = $P.resolve($ROOT, ...);
 
-              if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep))) { throw $ERR; }
+              if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)))
+              { throw $ERR; }
 
               $USE
 
               '
           - pattern: 'const $RESOLVED = $P.resolve($ROOT, ...);
 
-              if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + $P.sep)) { throw $ERR; }
+              if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + $P.sep)) {
+              throw $ERR; }
 
               $USE
 
@@ -1265,21 +1293,24 @@ rules:
 
               const $REL = $P.relative($ROOT, $RESOLVED);
 
-              if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+              if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+              { return ...; }
 
               $USE
 
               '
           - pattern: 'const $RESOLVED = $P.resolve($ROOT, ...);
 
-              if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep))) { return ...; }
+              if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + $P.sep)))
+              { return ...; }
 
               $USE
 
               '
           - pattern: 'const $RESOLVED = $P.resolve($ROOT, ...);
 
-              if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + $P.sep)) { return ...; }
+              if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + $P.sep)) {
+              return ...; }
 
               $USE
 
@@ -1311,23 +1342,39 @@ rules:
           inside:
             all:
             - any:
-              - pattern: function $F(..., $FORMAL, ...) { ... const $V = resolve($BASE, ...); ... }
-              - pattern: function (..., $FORMAL, ...) { ... const $V = resolve($BASE, ...); ... }
-              - pattern: (..., $FORMAL, ...) => { ... const $V = resolve($BASE, ...); ... }
-              - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... const $V = resolve($BASE, ...); ... }
-              - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... const $V = resolve($BASE, ...); ... }
-              - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... const $V = resolve($BASE, ...); ... }
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... const $V = resolve($BASE, ...); ... }'
-              - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... const $V = resolve($BASE, ...); ... }'
+              - pattern: function $F(..., $FORMAL, ...) { ... const $V = resolve($BASE,
+                  ...); ... }
+              - pattern: function (..., $FORMAL, ...) { ... const $V = resolve($BASE,
+                  ...); ... }
+              - pattern: (..., $FORMAL, ...) => { ... const $V = resolve($BASE, ...);
+                  ... }
+              - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... const
+                  $V = resolve($BASE, ...); ... }
+              - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... const $V
+                  = resolve($BASE, ...); ... }
+              - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... const $V = resolve($BASE,
+                  ...); ... }
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                  const $V = resolve($BASE, ...); ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... const
+                  $V = resolve($BASE, ...); ... }'
+              - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... const $V
+                  = resolve($BASE, ...); ... }'
+              - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... const
+                  $V = resolve($BASE, ...); ... }'
+              - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... const
+                  $V = resolve($BASE, ...); ... }'
+              - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... const $V
+                  = resolve($BASE, ...); ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) {
+                  ... const $V = resolve($BASE, ...); ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ...
+                  const $V = resolve($BASE, ...); ... }'
+              - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... const
+                  $V = resolve($BASE, ...); ... }'
             where:
-            - comparison: re.match("^(?:resolve|relative|isAbsolute|sep)$", str($FORMAL)) or str($FORMAL) == str($BASE)
+            - comparison: re.match("^(?:resolve|relative|isAbsolute|sep)$", str($FORMAL))
+                or str($FORMAL) == str($BASE)
       - not:
           inside:
             all:
@@ -1411,31 +1458,37 @@ rules:
                   if ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep)) $USE
 
                   '
-              - pattern: "const $RESOLVED = resolve($ROOT, ...);\nif ($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep)) {\n    $USE\n    ...\n}\n"
+              - pattern: "const $RESOLVED = resolve($ROOT, ...);\nif ($RESOLVED ===\
+                  \ $ROOT || $RESOLVED.startsWith($ROOT + sep)) {\n    $USE\n    ...\n\
+                  }\n"
               - pattern: 'const $RESOLVED = resolve($ROOT, ...);
 
-                  if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep))) { throw $ERR; }
+                  if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep)))
+                  { throw $ERR; }
 
                   $USE
 
                   '
               - pattern: 'const $RESOLVED = resolve($ROOT, ...);
 
-                  if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + sep)) { throw $ERR; }
+                  if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + sep)) {
+                  throw $ERR; }
 
                   $USE
 
                   '
               - pattern: 'const $RESOLVED = resolve($ROOT, ...);
 
-                  if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep))) { return ...; }
+                  if (!($RESOLVED === $ROOT || $RESOLVED.startsWith($ROOT + sep)))
+                  { return ...; }
 
                   $USE
 
                   '
               - pattern: 'const $RESOLVED = resolve($ROOT, ...);
 
-                  if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + sep)) { return ...; }
+                  if ($RESOLVED !== $ROOT && !$RESOLVED.startsWith($ROOT + sep)) {
+                  return ...; }
 
                   $USE
 
@@ -1463,7 +1516,9 @@ rules:
 
                   '
             - any:
-              - pattern: "const $RESOLVED = resolve($ROOT, ...);\nconst $REL = relative($ROOT, $RESOLVED);\nif (!$REL.startsWith(\"..\") && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+              - pattern: "const $RESOLVED = resolve($ROOT, ...);\nconst $REL = relative($ROOT,\
+                  \ $RESOLVED);\nif (!$REL.startsWith(\"..\") && !isAbsolute($REL))\
+                  \ {\n    $USE\n    ...\n}\n"
               - pattern: 'const $RESOLVED = resolve($ROOT, ...);
 
                   const $REL = relative($ROOT, $RESOLVED);
@@ -1495,12 +1550,15 @@ rules:
 
                       '
                 - any:
-                  - pattern: "const $RESOLVED = resolve($ROOT, ...);\nconst $REL = relative($ROOT, $RESOLVED);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + sep) && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+                  - pattern: "const $RESOLVED = resolve($ROOT, ...);\nconst $REL =\
+                      \ relative($ROOT, $RESOLVED);\nif ($REL !== \"..\" && !$REL.startsWith(\"\
+                      ..\" + sep) && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
                   - pattern: 'const $RESOLVED = resolve($ROOT, ...);
 
                       const $REL = relative($ROOT, $RESOLVED);
 
-                      if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { throw $ERR; }
+                      if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL))
+                      { throw $ERR; }
 
                       $USE
 
@@ -1509,7 +1567,8 @@ rules:
 
                       const $REL = relative($ROOT, $RESOLVED);
 
-                      if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { return ...; }
+                      if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL))
+                      { return ...; }
 
                       $USE
 
@@ -1645,18 +1704,28 @@ rules:
                       - pattern: function $F(..., $FORMAL, ...) { ... }
                       - pattern: function (..., $FORMAL, ...) { ... }
                       - pattern: (..., $FORMAL, ...) => { ... }
-                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                          }
+                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ...
+                          }
                       - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ...
+                          }'
+                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) {
+                          ... }'
                       - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => {
+                          ... }'
                     where:
                     - comparison: str($FORMAL) == str($ROOT_FS)
               - not:
@@ -1665,7 +1734,8 @@ rules:
                     - any:
                       - pattern: "{\n  ...\n  $ROOT_FS = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$", str($VALUE))
+                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$",
+                        str($VALUE))
               - not:
                   inside:
                     any:
@@ -1779,7 +1849,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $REAL_ROOT = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:[A-Za-z_$][A-Za-z0-9_$]*|realpath(?:Sync)?|resolve)\(\s*['\"]", str($VALUE))
+                - comparison: not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:[A-Za-z_$][A-Za-z0-9_$]*|realpath(?:Sync)?|resolve)\(\s*['\"]",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -1887,18 +1958,28 @@ rules:
                       - pattern: function $F(..., $FORMAL, ...) { ... }
                       - pattern: function (..., $FORMAL, ...) { ... }
                       - pattern: (..., $FORMAL, ...) => { ... }
-                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                          }
+                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ...
+                          }
                       - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ...
+                          }'
+                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) {
+                          ... }'
                       - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => {
+                          ... }'
                     where:
                     - comparison: str($FORMAL) == str($ROOT_FS)
               - not:
@@ -1907,7 +1988,8 @@ rules:
                     - any:
                       - pattern: "{\n  ...\n  $ROOT_FS = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$", str($VALUE))
+                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$",
+                        str($VALUE))
               - not:
                   inside:
                     any:
@@ -2025,15 +2107,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($BASE_ROOT)
           - not:
@@ -2042,11 +2131,13 @@ rules:
                 - all:
                   - pattern: "{\n  ...\n  $BASE_ROOT = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]", str($VALUE))
+                  - comparison: not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]",
+                      str($VALUE))
                 - all:
                   - pattern: "{\n  ...\n  $REAL_ROOT = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?[A-Za-z_$][A-Za-z0-9_$]*\(\s*\1\s*\)$", f"{$BASE_ROOT}:{$VALUE}")
+                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?[A-Za-z_$][A-Za-z0-9_$]*\(\s*\1\s*\)$",
+                      f"{$BASE_ROOT}:{$VALUE}")
           - not:
               inside:
                 any:
@@ -2064,14 +2155,17 @@ rules:
               - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
               - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
               - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                  }'
               - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
               - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
               - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
               - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
               - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) {
+                  ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ...
+                  }'
               - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
             where:
             - comparison: str($FORMAL) == str($REAL_ROOT)
@@ -2128,15 +2222,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($REAL_ROOT) or str($FORMAL) == str($FS)
           - not:
@@ -2145,7 +2246,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.promises)?$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.promises)?$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -2154,21 +2256,36 @@ rules:
                 - pattern: "{\n  ...\n  let $FS;\n  ...\n}\n"
                 - pattern: "{\n  ...\n  var $FS;\n  ...\n}\n"
           - any:
-            - inside: '$REAL = $REAL_EXPR;
+            - inside: '$REAL = $FS.realpathSync(...);
 
                 ...
 
                 '
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    ...\n}\n...\n"
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    ...\n}\n...\n"
+            - inside: '$REAL = await $FS.promises.realpath(...);
+
+                ...
+
+                '
+            - inside: '$REAL = await $FS.realpath(...);
+
+                ...
+
+                '
+            - inside: "try {\n    $REAL = $FS.realpathSync(...);\n} catch ($CERR)\
+                \ {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await $FS.promises.realpath(...);\n} catch\
+                \ ($CERR) {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await $FS.realpath(...);\n} catch ($CERR)\
+                \ {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = $FS.realpathSync(...);\n} catch {\n    ...\n\
+                }\n...\n"
+            - inside: "try {\n    $REAL = await $FS.promises.realpath(...);\n} catch\
+                \ {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await $FS.realpath(...);\n} catch {\n  \
+                \  ...\n}\n...\n"
           where:
           - metavariable: $FS_MOD
             regex: ^(?:node:)?fs(?:/promises)?$
-          - metavariable: $REAL_EXPR
-            any:
-            - pattern: $FS.realpathSync(...)
-            - pattern: await $FS.promises.realpath(...)
-            - pattern: await $FS.realpath(...)
         - all:
           - any:
             - inside: 'import { ..., realpathSync, ... } from "$FS_MOD";
@@ -2201,17 +2318,25 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
-                - comparison: str($FORMAL) == str($REAL_ROOT) or re.match("^(?:realpath|realpathSync)$", str($FORMAL))
+                - comparison: str($FORMAL) == str($REAL_ROOT) or re.match("^(?:realpath|realpathSync)$",
+                    str($FORMAL))
           - not:
               inside:
                 all:
@@ -2220,27 +2345,36 @@ rules:
                   - pattern: "{\n  ...\n  let $LOCAL = $VALUE;\n  ...\n}\n"
                   - pattern: "{\n  ...\n  var $LOCAL = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: re.match("^(?:realpath|realpathSync)$", str($LOCAL)) and not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]", str($VALUE))
+                - comparison: re.match("^(?:realpath|realpathSync)$", str($LOCAL))
+                    and not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]",
+                    str($VALUE))
           - not:
               inside:
                 any:
                 - pattern: "{\n  ...\n  let $REAL_ROOT;\n  ...\n}\n"
                 - pattern: "{\n  ...\n  var $REAL_ROOT;\n  ...\n}\n"
           - any:
-            - inside: '$REAL = $REAL_EXPR;
+            - inside: '$REAL = realpathSync(...);
 
                 ...
 
                 '
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    ...\n}\n...\n"
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    ...\n}\n...\n"
+            - inside: '$REAL = await realpath(...);
+
+                ...
+
+                '
+            - inside: "try {\n    $REAL = realpathSync(...);\n} catch ($CERR) {\n\
+                \    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await realpath(...);\n} catch ($CERR) {\n\
+                \    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = realpathSync(...);\n} catch {\n    ...\n\
+                }\n...\n"
+            - inside: "try {\n    $REAL = await realpath(...);\n} catch {\n    ...\n\
+                }\n...\n"
           where:
           - metavariable: $FS_MOD
             regex: ^(?:node:)?fs(?:/promises)?$
-          - metavariable: $REAL_EXPR
-            any:
-            - pattern: realpathSync(...)
-            - pattern: await realpath(...)
         - all:
           - any:
             - inside: 'import * as $BASE from "$FS_MOD";
@@ -2273,28 +2407,38 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
-                - comparison: str($FORMAL) == str($REAL_ROOT) or str($FORMAL) == str($FS) or str($FORMAL) == str($BASE)
+                - comparison: str($FORMAL) == str($REAL_ROOT) or str($FORMAL) == str($FS)
+                    or str($FORMAL) == str($BASE)
           - not:
               inside:
                 any:
                 - all:
                   - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):\1\.promises$", f"{$BASE}:{$VALUE}")
+                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):\1\.promises$",
+                      f"{$BASE}:{$VALUE}")
                 - all:
                   - pattern: "{\n  ...\n  $BASE = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$", str($VALUE))
+                  - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$",
+                      str($VALUE))
           - not:
               inside:
                 any:
@@ -2323,13 +2467,15 @@ rules:
 
                 '
           - any:
-            - inside: '$REAL = $REAL_EXPR;
+            - inside: '$REAL = await $FS.realpath(...);
 
                 ...
 
                 '
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    ...\n}\n...\n"
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await $FS.realpath(...);\n} catch ($CERR)\
+                \ {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await $FS.realpath(...);\n} catch {\n  \
+                \  ...\n}\n...\n"
           where:
           - metavariable: $FS_MOD
             regex: ^(?:node:)?fs$
@@ -2337,9 +2483,6 @@ rules:
             regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
           - metavariable: $BASE
             regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - metavariable: $REAL_EXPR
-            any:
-            - pattern: await $FS.realpath(...)
         - all:
           - inside: 'import { ..., promises, ... } from "$FS_MOD";
 
@@ -2356,15 +2499,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($REAL_ROOT) or str($FORMAL) == 'promises'
           - not:
@@ -2381,19 +2531,18 @@ rules:
 
                 '
           - any:
-            - inside: '$REAL = $REAL_EXPR;
+            - inside: '$REAL = await promises.realpath(...);
 
                 ...
 
                 '
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    ...\n}\n...\n"
-            - inside: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await promises.realpath(...);\n} catch ($CERR)\
+                \ {\n    ...\n}\n...\n"
+            - inside: "try {\n    $REAL = await promises.realpath(...);\n} catch {\n\
+                \    ...\n}\n...\n"
           where:
           - metavariable: $FS_MOD
             regex: ^(?:node:)?fs$
-          - metavariable: $REAL_EXPR
-            any:
-            - pattern: await promises.realpath(...)
       - any:
         - all:
           - any:
@@ -2422,15 +2571,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($P)
           - not:
@@ -2439,7 +2595,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $P = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -2449,65 +2606,62 @@ rules:
             - any:
               - pattern: '$REAL = $REAL_EXPR;
 
-                  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) $USE
+                  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))
+                  $USE
 
                   '
-              - pattern: "$REAL = $REAL_EXPR;\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) {\n    $USE\n    ...\n}\n"
+              - pattern: "$REAL = $REAL_EXPR;\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) {\n    $USE\n    ...\n}\n"
               - pattern: '$REAL = $REAL_EXPR;
 
-                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { throw $ERR; }
+                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)))
+                  { throw $ERR; }
 
                   $USE
 
                   '
               - pattern: '$REAL = $REAL_EXPR;
 
-                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { return ...; }
+                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)))
+                  { return ...; }
 
                   $USE
 
                   '
               - pattern: '$REAL = $REAL_EXPR;
 
-                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))
+                  { throw $ERR; }
 
                   $USE
 
                   '
               - pattern: '$REAL = $REAL_EXPR;
 
-                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }
+                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))
+                  { return ...; }
 
                   $USE
 
                   '
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }\n$USE\n"
-              - pattern: "$REAL = $REAL_EXPR;\n$REL = $P.relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
-              - pattern: "$REAL = $REAL_EXPR;\n$REL = $P.relative($REAL_ROOT, $REAL);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    throw\
+                  \ $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n\
+                  }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))\
+                  \ { throw $ERR; }\n$USE\n"
+              - pattern: "$REAL = $REAL_EXPR;\n$REL = $P.relative($REAL_ROOT, $REAL);\n\
+                  if (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL)) {\n    $USE\n\
+                  \    ...\n}\n"
+              - pattern: "$REAL = $REAL_EXPR;\n$REL = $P.relative($REAL_ROOT, $REAL);\n\
+                  if ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL))\
+                  \ {\n    $USE\n    ...\n}\n"
               - pattern: '$REAL = $REAL_EXPR;
 
                   $REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR; }
-
-                  $USE
-
-                  '
-              - pattern: '$REAL = $REAL_EXPR;
-
-                  $REL = $P.relative($REAL_ROOT, $REAL);
-
-                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...; }
-
-                  $USE
-
-                  '
-              - pattern: '$REAL = $REAL_EXPR;
-
-                  $REL = $P.relative($REAL_ROOT, $REAL);
-
-                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR;
+                  }
 
                   $USE
 
@@ -2516,13 +2670,38 @@ rules:
 
                   $REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...;
+                  }
 
                   $USE
 
                   '
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }\n$STMT\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }\n$STMT\n"
+              - pattern: '$REAL = $REAL_EXPR;
+
+                  $REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { throw $ERR; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = $REAL_EXPR;
+
+                  $REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { return ...; }
+
+                  $USE
+
+                  '
+              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    return\
+                  \ ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$STMT\n"
+              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    return ...;\n\
+                  }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))\
+                  \ { return ...; }\n$STMT\n"
             where:
             - focus: $USE
         - all:
@@ -2536,15 +2715,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - metavariable: $FORMAL
                   regex: ^(?:resolve|relative|isAbsolute|sep)$
@@ -2576,42 +2762,56 @@ rules:
               - any:
                 - pattern: '$REAL = $REAL_EXPR;
 
-                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) $USE
+                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))
+                    $USE
 
                     '
-                - pattern: "$REAL = $REAL_EXPR;\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) {\n    $USE\n    ...\n}\n"
+                - pattern: "$REAL = $REAL_EXPR;\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                    \ + sep)) {\n    $USE\n    ...\n}\n"
                 - pattern: '$REAL = $REAL_EXPR;
 
-                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { throw $ERR; }
+                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)))
+                    { throw $ERR; }
 
                     $USE
 
                     '
                 - pattern: '$REAL = $REAL_EXPR;
 
-                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { return ...; }
+                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)))
+                    { return ...; }
 
                     $USE
 
                     '
                 - pattern: '$REAL = $REAL_EXPR;
 
-                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }
+                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep))
+                    { throw $ERR; }
 
                     $USE
 
                     '
                 - pattern: '$REAL = $REAL_EXPR;
 
-                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }
+                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep))
+                    { return ...; }
 
                     $USE
 
                     '
-                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }\n$USE\n"
-                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }\n$USE\n"
-                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }\n$STMT\n"
-                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }\n$STMT\n"
+                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n  \
+                    \  throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { throw $ERR; }\n$USE\n"
+                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n\
+                    }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT +\
+                    \ sep)) { throw $ERR; }\n$USE\n"
+                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n  \
+                    \  return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { return ...; }\n$STMT\n"
+                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    return\
+                    \ ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { return ...; }\n$STMT\n"
             - all:
               - any:
                 - inside: 'import { ..., relative, isAbsolute, ... } from "$MODULE";
@@ -2635,7 +2835,9 @@ rules:
 
                     '
               - any:
-                - pattern: "$REAL = $REAL_EXPR;\n$REL = relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"..\") && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+                - pattern: "$REAL = $REAL_EXPR;\n$REL = relative($REAL_ROOT, $REAL);\n\
+                    if (!$REL.startsWith(\"..\") && !isAbsolute($REL)) {\n    $USE\n\
+                    \    ...\n}\n"
                 - pattern: '$REAL = $REAL_EXPR;
 
                     $REL = relative($REAL_ROOT, $REAL);
@@ -2671,7 +2873,8 @@ rules:
 
                         $REL = relative($REAL_ROOT, $REAL);
 
-                        if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { throw $ERR; }
+                        if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL))
+                        { throw $ERR; }
 
                         $USE
 
@@ -2680,12 +2883,15 @@ rules:
 
                         $REL = relative($REAL_ROOT, $REAL);
 
-                        if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL)) { return ...; }
+                        if ($REL === ".." || $REL.startsWith(".." + sep) || isAbsolute($REL))
+                        { return ...; }
 
                         $USE
 
                         '
-                    - pattern: "$REAL = $REAL_EXPR;\n$REL = relative($REAL_ROOT, $REAL);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + sep) && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+                    - pattern: "$REAL = $REAL_EXPR;\n$REL = relative($REAL_ROOT, $REAL);\n\
+                        if ($REL !== \"..\" && !$REL.startsWith(\"..\" + sep) && !isAbsolute($REL))\
+                        \ {\n    $USE\n    ...\n}\n"
             where:
             - focus: $USE
       - pattern: $REAL
@@ -2853,18 +3059,28 @@ rules:
                       - pattern: function $F(..., $FORMAL, ...) { ... }
                       - pattern: function (..., $FORMAL, ...) { ... }
                       - pattern: (..., $FORMAL, ...) => { ... }
-                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                          }
+                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ...
+                          }
                       - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ...
+                          }'
+                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) {
+                          ... }'
                       - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => {
+                          ... }'
                     where:
                     - comparison: str($FORMAL) == str($ROOT_FS)
               - not:
@@ -2873,7 +3089,8 @@ rules:
                     - any:
                       - pattern: "{\n  ...\n  $ROOT_FS = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$", str($VALUE))
+                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$",
+                        str($VALUE))
               - not:
                   inside:
                     any:
@@ -2914,7 +3131,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $REAL_ROOT = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:[A-Za-z_$][A-Za-z0-9_$]*|realpath(?:Sync)?|resolve)\(\s*['\"]", str($VALUE))
+                - comparison: not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:[A-Za-z_$][A-Za-z0-9_$]*|realpath(?:Sync)?|resolve)\(\s*['\"]",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -3017,18 +3235,28 @@ rules:
                       - pattern: function $F(..., $FORMAL, ...) { ... }
                       - pattern: function (..., $FORMAL, ...) { ... }
                       - pattern: (..., $FORMAL, ...) => { ... }
-                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                          }
+                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ...
+                          }
                       - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ...
+                          }'
+                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) {
+                          ... }'
                       - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => {
+                          ... }'
                     where:
                     - comparison: str($FORMAL) == str($ROOT_FS)
               - not:
@@ -3037,7 +3265,8 @@ rules:
                     - any:
                       - pattern: "{\n  ...\n  $ROOT_FS = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$", str($VALUE))
+                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$",
+                        str($VALUE))
               - not:
                   inside:
                     any:
@@ -3082,15 +3311,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($BASE_ROOT)
           - not:
@@ -3099,11 +3335,13 @@ rules:
                 - all:
                   - pattern: "{\n  ...\n  $BASE_ROOT = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]", str($VALUE))
+                  - comparison: not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]",
+                      str($VALUE))
                 - all:
                   - pattern: "{\n  ...\n  $REAL_ROOT = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?[A-Za-z_$][A-Za-z0-9_$]*\(\s*\1\s*\)$", f"{$BASE_ROOT}:{$VALUE}")
+                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?[A-Za-z_$][A-Za-z0-9_$]*\(\s*\1\s*\)$",
+                      f"{$BASE_ROOT}:{$VALUE}")
           - not:
               inside:
                 any:
@@ -3121,14 +3359,17 @@ rules:
               - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
               - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
               - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                  }'
               - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
               - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
               - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
               - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
               - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) {
+                  ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ...
+                  }'
               - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
             where:
             - comparison: str($FORMAL) == str($CANON) or str($FORMAL) == str($REAL_ROOT)
@@ -3138,7 +3379,8 @@ rules:
             - any:
               - pattern: "{\n  ...\n  $CANON = $VALUE;\n  ...\n}\n"
             where:
-            - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$", str($VALUE))
+            - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$",
+                str($VALUE))
       - not:
           inside:
             any:
@@ -3178,15 +3420,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($P)
           - not:
@@ -3195,7 +3444,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $P = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -3203,86 +3453,227 @@ rules:
                 - pattern: "{\n  ...\n  var $P;\n  ...\n}\n"
           - all:
             - any:
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = $CANON(...);
 
-                  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) $USE
+                  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))
+                  $USE
 
                   '
-              - pattern: "$REAL = $REAL_EXPR;\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) {\n    $USE\n    ...\n}\n"
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = await $CANON(...);
 
-                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { throw $ERR; }
+                  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))
+                  $USE
+
+                  '
+              - pattern: "$REAL = $CANON(...);\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) {\n    $USE\n    ...\n}\n"
+              - pattern: "$REAL = await $CANON(...);\nif ($REAL === $REAL_ROOT ||\
+                  \ $REAL.startsWith($REAL_ROOT + $P.sep)) {\n    $USE\n    ...\n\
+                  }\n"
+              - pattern: '$REAL = $CANON(...);
+
+                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)))
+                  { throw $ERR; }
 
                   $USE
 
                   '
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = await $CANON(...);
 
-                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { return ...; }
-
-                  $USE
-
-                  '
-              - pattern: '$REAL = $REAL_EXPR;
-
-                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)))
+                  { throw $ERR; }
 
                   $USE
 
                   '
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = $CANON(...);
 
-                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }
+                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)))
+                  { return ...; }
 
                   $USE
 
                   '
-              - pattern: "$REAL = $REAL_EXPR;\n$REL = $P.relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
-              - pattern: "$REAL = $REAL_EXPR;\n$REL = $P.relative($REAL_ROOT, $REAL);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = await $CANON(...);
+
+                  if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)))
+                  { return ...; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = $CANON(...);
+
+                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))
+                  { throw $ERR; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = await $CANON(...);
+
+                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))
+                  { throw $ERR; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = $CANON(...);
+
+                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))
+                  { return ...; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = await $CANON(...);
+
+                  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))
+                  { return ...; }
+
+                  $USE
+
+                  '
+              - pattern: "$REAL = $CANON(...);\n$REL = $P.relative($REAL_ROOT, $REAL);\n\
+                  if (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL)) {\n    $USE\n\
+                  \    ...\n}\n"
+              - pattern: "$REAL = await $CANON(...);\n$REL = $P.relative($REAL_ROOT,\
+                  \ $REAL);\nif (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL))\
+                  \ {\n    $USE\n    ...\n}\n"
+              - pattern: "$REAL = $CANON(...);\n$REL = $P.relative($REAL_ROOT, $REAL);\n\
+                  if ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL))\
+                  \ {\n    $USE\n    ...\n}\n"
+              - pattern: "$REAL = await $CANON(...);\n$REL = $P.relative($REAL_ROOT,\
+                  \ $REAL);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep)\
+                  \ && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+              - pattern: '$REAL = $CANON(...);
 
                   $REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR;
+                  }
 
                   $USE
 
                   '
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = await $CANON(...);
 
                   $REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR;
+                  }
 
                   $USE
 
                   '
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = $CANON(...);
 
                   $REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...;
+                  }
 
                   $USE
 
                   '
-              - pattern: '$REAL = $REAL_EXPR;
+              - pattern: '$REAL = await $CANON(...);
 
                   $REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...;
+                  }
 
                   $USE
 
                   '
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }\n$USE\n"
-              - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }\n$USE\n"
+              - pattern: '$REAL = $CANON(...);
+
+                  $REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { throw $ERR; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = await $CANON(...);
+
+                  $REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { throw $ERR; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = $CANON(...);
+
+                  $REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { return ...; }
+
+                  $USE
+
+                  '
+              - pattern: '$REAL = await $CANON(...);
+
+                  $REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { return ...; }
+
+                  $USE
+
+                  '
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch ($CERR) {\n   \
+                  \ throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch ($CERR) {\n\
+                  \    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch ($CERR) {\n   \
+                  \ throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch ($CERR) {\n\
+                  \    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch ($CERR) {\n   \
+                  \ return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch ($CERR) {\n\
+                  \    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch ($CERR) {\n   \
+                  \ return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch ($CERR) {\n\
+                  \    return ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch {\n    throw $ERR2;\n\
+                  }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))\
+                  \ { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch {\n    throw\
+                  \ $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch {\n    throw $ERR2;\n\
+                  }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))\
+                  \ { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch {\n    throw\
+                  \ $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch {\n    return ...;\n\
+                  }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))\
+                  \ { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch {\n    return\
+                  \ ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { throw $ERR; }\n$USE\n"
+              - pattern: "try {\n    $REAL = $CANON(...);\n} catch {\n    return ...;\n\
+                  }\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep))\
+                  \ { return ...; }\n$USE\n"
+              - pattern: "try {\n    $REAL = await $CANON(...);\n} catch {\n    return\
+                  \ ...;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) { return ...; }\n$USE\n"
             where:
             - focus: $USE
         - all:
@@ -3296,15 +3687,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - metavariable: $FORMAL
                   regex: ^(?:resolve|relative|isAbsolute|sep)$
@@ -3344,42 +3742,98 @@ rules:
 
                     '
               - any:
-                - pattern: '$REAL = $REAL_EXPR;
+                - pattern: '$REAL = $CANON(...);
 
-                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) $USE
+                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))
+                    $USE
 
                     '
-                - pattern: "$REAL = $REAL_EXPR;\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) {\n    $USE\n    ...\n}\n"
-                - pattern: '$REAL = $REAL_EXPR;
+                - pattern: '$REAL = await $CANON(...);
 
-                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { throw $ERR; }
+                    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))
+                    $USE
+
+                    '
+                - pattern: "$REAL = $CANON(...);\nif ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                    \ + sep)) {\n    $USE\n    ...\n}\n"
+                - pattern: "$REAL = await $CANON(...);\nif ($REAL === $REAL_ROOT ||\
+                    \ $REAL.startsWith($REAL_ROOT + sep)) {\n    $USE\n    ...\n}\n"
+                - pattern: '$REAL = $CANON(...);
+
+                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)))
+                    { throw $ERR; }
 
                     $USE
 
                     '
-                - pattern: '$REAL = $REAL_EXPR;
+                - pattern: '$REAL = await $CANON(...);
 
-                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { return ...; }
-
-                    $USE
-
-                    '
-                - pattern: '$REAL = $REAL_EXPR;
-
-                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }
+                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)))
+                    { throw $ERR; }
 
                     $USE
 
                     '
-                - pattern: '$REAL = $REAL_EXPR;
+                - pattern: '$REAL = $CANON(...);
 
-                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }
+                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)))
+                    { return ...; }
 
                     $USE
 
                     '
-                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch ($CERR) {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }\n$USE\n"
-                - pattern: "try {\n    $REAL = $REAL_EXPR;\n} catch {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }\n$USE\n"
+                - pattern: '$REAL = await $CANON(...);
+
+                    if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)))
+                    { return ...; }
+
+                    $USE
+
+                    '
+                - pattern: '$REAL = $CANON(...);
+
+                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep))
+                    { throw $ERR; }
+
+                    $USE
+
+                    '
+                - pattern: '$REAL = await $CANON(...);
+
+                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep))
+                    { throw $ERR; }
+
+                    $USE
+
+                    '
+                - pattern: '$REAL = $CANON(...);
+
+                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep))
+                    { return ...; }
+
+                    $USE
+
+                    '
+                - pattern: '$REAL = await $CANON(...);
+
+                    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep))
+                    { return ...; }
+
+                    $USE
+
+                    '
+                - pattern: "try {\n    $REAL = $CANON(...);\n} catch ($CERR) {\n \
+                    \   throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { throw $ERR; }\n$USE\n"
+                - pattern: "try {\n    $REAL = await $CANON(...);\n} catch ($CERR)\
+                    \ {\n    throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { throw $ERR; }\n$USE\n"
+                - pattern: "try {\n    $REAL = $CANON(...);\n} catch {\n    throw\
+                    \ $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { throw $ERR; }\n$USE\n"
+                - pattern: "try {\n    $REAL = await $CANON(...);\n} catch {\n   \
+                    \ throw $ERR2;\n}\nif ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                    \ + sep)) { throw $ERR; }\n$USE\n"
             - all:
               - any:
                 - inside: 'import { ..., relative, isAbsolute, ... } from "$MODULE";
@@ -3403,8 +3857,13 @@ rules:
 
                     '
               - any:
-                - pattern: "$REAL = $REAL_EXPR;\n$REL = relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"..\") && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
-                - pattern: '$REAL = $REAL_EXPR;
+                - pattern: "$REAL = $CANON(...);\n$REL = relative($REAL_ROOT, $REAL);\n\
+                    if (!$REL.startsWith(\"..\") && !isAbsolute($REL)) {\n    $USE\n\
+                    \    ...\n}\n"
+                - pattern: "$REAL = await $CANON(...);\n$REL = relative($REAL_ROOT,\
+                    \ $REAL);\nif (!$REL.startsWith(\"..\") && !isAbsolute($REL))\
+                    \ {\n    $USE\n    ...\n}\n"
+                - pattern: '$REAL = $CANON(...);
 
                     $REL = relative($REAL_ROOT, $REAL);
 
@@ -3413,7 +3872,25 @@ rules:
                     $USE
 
                     '
-                - pattern: '$REAL = $REAL_EXPR;
+                - pattern: '$REAL = await $CANON(...);
+
+                    $REL = relative($REAL_ROOT, $REAL);
+
+                    if ($REL.startsWith("..") || isAbsolute($REL)) { throw $ERR; }
+
+                    $USE
+
+                    '
+                - pattern: '$REAL = $CANON(...);
+
+                    $REL = relative($REAL_ROOT, $REAL);
+
+                    if ($REL.startsWith("..") || isAbsolute($REL)) { return ...; }
+
+                    $USE
+
+                    '
+                - pattern: '$REAL = await $CANON(...);
 
                     $REL = relative($REAL_ROOT, $REAL);
 
@@ -3434,10 +3911,6 @@ rules:
         regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
       - metavariable: $REAL
         regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-      - metavariable: $REAL_EXPR
-        any:
-        - pattern: $CANON(...)
-        - pattern: await $CANON(...)
       - metavariable: $LITERAL
         regex: ^(?!/+$)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$)).+$
       - metavariable: $USE
@@ -3472,15 +3945,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($FS)
           - not:
@@ -3489,7 +3969,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -3497,59 +3978,80 @@ rules:
                 - pattern: "{\n  ...\n  var $FS;\n  ...\n}\n"
           - any:
             - inside: "$FS.realpath($CAND, ..., ($CB_ERR, $REAL) => {\n  ...\n})\n"
-            - inside: "$FS.realpath($CAND, ..., function ($CB_ERR, $REAL) {\n  ...\n})\n"
+            - inside: "$FS.realpath($CAND, ..., function ($CB_ERR, $REAL) {\n  ...\n\
+                })\n"
             - all:
-              - inside: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n  };\n  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
+              - inside: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n  };\n\
+                  \  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
               - inside: "$CB = ($CB_ERR, $REAL) => {\n  ...\n};\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  $CB(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n\
+                        \  ...\n  $CB(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  $CB = ($CB_ERR, $REAL)\
+                        \ => {\n  ...\n};\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  $CB.$M(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n\
+                        \  ...\n  $CB.$M(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  $CB = ($CB_ERR,\
+                        \ $REAL) => {\n  ...\n};\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  return $CB;\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n\
+                        \  ...\n  return $CB;\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  $CB = ($CB_ERR,\
+                        \ $REAL) => {\n  ...\n};\n  ...\n}\n"
               - not:
                   inside:
                     all:
                     - any:
-                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n\
+                          };\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  $CB\
+                          \ = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^[A-Za-z_$][A-Za-z0-9_$]*\\.realpath$", str($OTHER))
+                    - comparison: not re.match("^[A-Za-z_$][A-Za-z0-9_$]*\\.realpath$",
+                        str($OTHER))
             - all:
-              - inside: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n  }\n  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
+              - inside: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n  }\n\
+                  \  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
               - inside: "function $CB($CB_ERR, $REAL) {\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $CB(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  $CB(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $CB.$M(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  $CB.$M(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  return $CB;\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  return $CB;\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     all:
                     - any:
-                      - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                          }\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  function\
+                          \ $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^[A-Za-z_$][A-Za-z0-9_$]*\\.realpath$", str($OTHER))
+                    - comparison: not re.match("^[A-Za-z_$][A-Za-z0-9_$]*\\.realpath$",
+                        str($OTHER))
         - all:
           - any:
             - inside: 'import { ..., realpath as $RP, ... } from "$FS_MOD";
@@ -3582,15 +4084,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($RP)
           - not:
@@ -3599,7 +4108,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $RP = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)](?:\.realpath)?$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)](?:\.realpath)?$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -3609,55 +4119,73 @@ rules:
             - inside: "$RP($CAND, ..., ($CB_ERR, $REAL) => {\n  ...\n})\n"
             - inside: "$RP($CAND, ..., function ($CB_ERR, $REAL) {\n  ...\n})\n"
             - all:
-              - inside: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n  };\n  ...\n  $RP($CAND, $CB);\n  ...\n}\n"
+              - inside: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n  };\n\
+                  \  ...\n  $RP($CAND, $CB);\n  ...\n}\n"
               - inside: "$CB = ($CB_ERR, $REAL) => {\n  ...\n};\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  $CB(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n\
+                        \  ...\n  $CB(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  $CB = ($CB_ERR, $REAL)\
+                        \ => {\n  ...\n};\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  $CB.$M(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n\
+                        \  ...\n  $CB.$M(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  $CB = ($CB_ERR,\
+                        \ $REAL) => {\n  ...\n};\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  return $CB;\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n\
+                        \  ...\n  return $CB;\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  $CB = ($CB_ERR,\
+                        \ $REAL) => {\n  ...\n};\n  ...\n}\n"
               - not:
                   inside:
                     all:
                     - any:
-                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n  ...\n\
+                          };\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  $CB\
+                          \ = ($CB_ERR, $REAL) => {\n  ...\n};\n  ...\n}\n"
                     where:
                     - comparison: str($OTHER) != str($RP)
             - all:
-              - inside: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n  }\n  ...\n  $RP($CAND, $CB);\n  ...\n}\n"
+              - inside: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n  }\n\
+                  \  ...\n  $RP($CAND, $CB);\n  ...\n}\n"
               - inside: "function $CB($CB_ERR, $REAL) {\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $CB(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  $CB(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $CB.$M(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  $CB.$M(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  return $CB;\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  return $CB;\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     all:
                     - any:
-                      - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                          }\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  function\
+                          \ $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
                     where:
                     - comparison: str($OTHER) != str($RP)
         - all:
@@ -3692,15 +4220,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == 'realpath'
           - not:
@@ -3709,7 +4244,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  realpath = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)](?:\.realpath)?$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)](?:\.realpath)?$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -3719,29 +4255,38 @@ rules:
             - inside: "realpath($CAND, ..., ($CB_ERR, $REAL) => {\n  ...\n})\n"
             - inside: "realpath($CAND, ..., function ($CB_ERR, $REAL) {\n  ...\n})\n"
             - all:
-              - inside: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n  }\n  ...\n  realpath($CAND, $CB);\n  ...\n}\n"
+              - inside: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n  }\n\
+                  \  ...\n  realpath($CAND, $CB);\n  ...\n}\n"
               - inside: "function $CB($CB_ERR, $REAL) {\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $CB(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  $CB(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB(...);\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $CB.$M(...);\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  $CB.$M(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $CB.$M(...);\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     any:
-                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  return $CB;\n  ...\n}\n"
-                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                        }\n  ...\n  return $CB;\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  return $CB;\n  ...\n  function $CB($CB_ERR,\
+                        \ $REAL) {\n  ...\n}\n  ...\n}\n"
               - not:
                   inside:
                     all:
                     - any:
-                      - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  function $CB($CB_ERR, $REAL) {\n  ...\n\
+                          }\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $OTHER(..., $CB, ...);\n  ...\n  function\
+                          \ $CB($CB_ERR, $REAL) {\n  ...\n}\n  ...\n}\n"
                     where:
                     - comparison: str($OTHER) != "realpath"
       - not:
@@ -3844,18 +4389,28 @@ rules:
                       - pattern: function $F(..., $FORMAL, ...) { ... }
                       - pattern: function (..., $FORMAL, ...) { ... }
                       - pattern: (..., $FORMAL, ...) => { ... }
-                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                          }
+                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ...
+                          }
                       - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ...
+                          }'
+                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) {
+                          ... }'
                       - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => {
+                          ... }'
                     where:
                     - comparison: str($FORMAL) == str($ROOT_FS)
               - not:
@@ -3864,7 +4419,8 @@ rules:
                     - any:
                       - pattern: "{\n  ...\n  $ROOT_FS = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$", str($VALUE))
+                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$",
+                        str($VALUE))
               - not:
                   inside:
                     any:
@@ -3905,7 +4461,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $REAL_ROOT = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:[A-Za-z_$][A-Za-z0-9_$]*|realpath(?:Sync)?|resolve)\(\s*['\"]", str($VALUE))
+                - comparison: not re.match("^['\"]|^(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?(?:[A-Za-z_$][A-Za-z0-9_$]*|realpath(?:Sync)?|resolve)\(\s*['\"]",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -3988,18 +4545,28 @@ rules:
                       - pattern: function $F(..., $FORMAL, ...) { ... }
                       - pattern: function (..., $FORMAL, ...) { ... }
                       - pattern: (..., $FORMAL, ...) => { ... }
-                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
+                      - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                          }
+                      - pattern: function (..., { ..., $FORMAL, ... }, ...) { ...
+                          }
                       - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...)
+                          { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ...
+                          }'
+                      - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...)
+                          { ... }'
+                      - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) {
+                          ... }'
                       - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                      - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T,
+                          ...) { ... }'
+                      - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => {
+                          ... }'
                     where:
                     - comparison: str($FORMAL) == str($ROOT_FS)
               - not:
@@ -4008,7 +4575,8 @@ rules:
                     - any:
                       - pattern: "{\n  ...\n  $ROOT_FS = $VALUE;\n  ...\n}\n"
                     where:
-                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$", str($VALUE))
+                    - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)]$",
+                        str($VALUE))
               - not:
                   inside:
                     any:
@@ -4053,15 +4621,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($BASE_ROOT)
           - not:
@@ -4070,11 +4645,13 @@ rules:
                 - all:
                   - pattern: "{\n  ...\n  $BASE_ROOT = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]", str($VALUE))
+                  - comparison: not re.match("^['\"]|^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?resolve\(\s*['\"]",
+                      str($VALUE))
                 - all:
                   - pattern: "{\n  ...\n  $REAL_ROOT = $VALUE;\n  ...\n}\n"
                   where:
-                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?[A-Za-z_$][A-Za-z0-9_$]*\(\s*\1\s*\)$", f"{$BASE_ROOT}:{$VALUE}")
+                  - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):(?:await\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?(?:promises\.)?[A-Za-z_$][A-Za-z0-9_$]*\(\s*\1\s*\)$",
+                      f"{$BASE_ROOT}:{$VALUE}")
           - not:
               inside:
                 any:
@@ -4092,14 +4669,17 @@ rules:
               - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
               - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
               - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                  }'
               - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
               - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
               - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
               - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
               - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
+              - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) {
+                  ... }'
+              - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ...
+                  }'
               - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
             where:
             - comparison: str($FORMAL) == str($REAL_ROOT)
@@ -4131,15 +4711,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - comparison: str($FORMAL) == str($P)
           - not:
@@ -4148,7 +4735,8 @@ rules:
                 - any:
                   - pattern: "{\n  ...\n  $P = $VALUE;\n  ...\n}\n"
                 where:
-                - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$", str($VALUE))
+                - comparison: not re.match("^require[(]['\"](?:node:)?path['\"][)]$",
+                    str($VALUE))
           - not:
               inside:
                 any:
@@ -4156,56 +4744,69 @@ rules:
                 - pattern: "{\n  ...\n  var $P;\n  ...\n}\n"
           - all:
             - any:
-              - pattern: 'if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) $USE
+              - pattern: 'if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT
+                  + $P.sep)) $USE
 
                   '
-              - pattern: "if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep)) {\n    $USE\n    ...\n}\n"
-              - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { throw $ERR; }
+              - pattern: "if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                  \ + $P.sep)) {\n    $USE\n    ...\n}\n"
+              - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT
+                  + $P.sep))) { throw $ERR; }
 
                   $USE
 
                   '
-              - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $P.sep))) { return ...; }
+              - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT
+                  + $P.sep))) { return ...; }
 
                   $USE
 
                   '
-              - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { throw $ERR; }
+              - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT
+                  + $P.sep)) { throw $ERR; }
 
                   $USE
 
                   '
-              - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $P.sep)) { return ...; }
+              - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT
+                  + $P.sep)) { return ...; }
 
                   $USE
 
                   '
-              - pattern: "$REL = $P.relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"..\") && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
-              - pattern: "$REL = $P.relative($REAL_ROOT, $REAL);\nif ($REL !== \"..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+              - pattern: "$REL = $P.relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"\
+                  ..\") && !$P.isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+              - pattern: "$REL = $P.relative($REAL_ROOT, $REAL);\nif ($REL !== \"\
+                  ..\" && !$REL.startsWith(\"..\" + $P.sep) && !$P.isAbsolute($REL))\
+                  \ {\n    $USE\n    ...\n}\n"
               - pattern: '$REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR; }
-
-                  $USE
-
-                  '
-              - pattern: '$REL = $P.relative($REAL_ROOT, $REAL);
-
-                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...; }
-
-                  $USE
-
-                  '
-              - pattern: '$REL = $P.relative($REAL_ROOT, $REAL);
-
-                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { throw $ERR; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { throw $ERR;
+                  }
 
                   $USE
 
                   '
               - pattern: '$REL = $P.relative($REAL_ROOT, $REAL);
 
-                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL)) { return ...; }
+                  if ($REL.startsWith("..") || $P.isAbsolute($REL)) { return ...;
+                  }
+
+                  $USE
+
+                  '
+              - pattern: '$REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { throw $ERR; }
+
+                  $USE
+
+                  '
+              - pattern: '$REL = $P.relative($REAL_ROOT, $REAL);
+
+                  if ($REL === ".." || $REL.startsWith(".." + $P.sep) || $P.isAbsolute($REL))
+                  { return ...; }
 
                   $USE
 
@@ -4223,15 +4824,22 @@ rules:
                   - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: function (..., { ..., $FORMAL, ... }, ...) { ... }
                   - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) {
+                      ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ... }'
+                  - pattern: 'function $F(..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
+                  - pattern: 'function (..., { ..., $FORMAL, ... }: $T, ...) { ...
+                      }'
                   - pattern: '(..., { ..., $FORMAL, ... }: $T, ...) => { ... }'
-                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...) { ... }'
-                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ... }'
+                  - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: 'function (..., { ..., $KEY: $FORMAL, ... }: $T, ...)
+                      { ... }'
+                  - pattern: '(..., { ..., $KEY: $FORMAL, ... }: $T, ...) => { ...
+                      }'
                 where:
                 - metavariable: $FORMAL
                   regex: ^(?:resolve|relative|isAbsolute|sep)$
@@ -4271,26 +4879,32 @@ rules:
 
                     '
               - any:
-                - pattern: 'if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) $USE
+                - pattern: 'if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT
+                    + sep)) $USE
 
                     '
-                - pattern: "if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep)) {\n    $USE\n    ...\n}\n"
-                - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { throw $ERR; }
+                - pattern: "if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                    \ + sep)) {\n    $USE\n    ...\n}\n"
+                - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT
+                    + sep))) { throw $ERR; }
 
                     $USE
 
                     '
-                - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + sep))) { return ...; }
+                - pattern: 'if (!($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT
+                    + sep))) { return ...; }
 
                     $USE
 
                     '
-                - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { throw $ERR; }
+                - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT
+                    + sep)) { throw $ERR; }
 
                     $USE
 
                     '
-                - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + sep)) { return ...; }
+                - pattern: 'if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT
+                    + sep)) { return ...; }
 
                     $USE
 
@@ -4318,7 +4932,8 @@ rules:
 
                     '
               - any:
-                - pattern: "$REL = relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"..\") && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
+                - pattern: "$REL = relative($REAL_ROOT, $REAL);\nif (!$REL.startsWith(\"\
+                    ..\") && !isAbsolute($REL)) {\n    $USE\n    ...\n}\n"
                 - pattern: '$REL = relative($REAL_ROOT, $REAL);
 
                     if ($REL.startsWith("..") || isAbsolute($REL)) { throw $ERR; }
@@ -4374,14 +4989,22 @@ rules:
     - all:
       - all:
         - any:
-          - pattern: "$B = path.basename(...);\n...\nif ($B === \"..\" || $B === \".\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ($B === \"..\" || $B === \".\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = path.basename(...);\n...\nif ($B === \".\" || $B === \"..\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ($B === \".\" || $B === \"..\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = path.basename(...);\n...\nif ([\"..\", \".\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ([\"..\", \".\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = path.basename(...);\n...\nif ([\".\", \"..\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ([\".\", \"..\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ($B === \"..\" || $B === \"\
+              .\") {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ($B === \"..\" || $B === \".\"\
+              ) {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ($B === \".\" || $B === \"\
+              ..\") {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ($B === \".\" || $B === \"..\"\
+              ) {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ([\"..\", \".\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ([\"..\", \".\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ([\".\", \"..\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ([\".\", \"..\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
         where:
         - metavariable: $EXIT
           any:
@@ -4700,9 +5323,11 @@ rules:
           inside:
             any:
             - all:
-              - pattern: |
-                  $MAP.$MUTATOR(...);
+              - pattern: '$MAP.$MUTATOR(...);
+
                   ...
+
+                  '
               where:
               - metavariable: $MUTATOR
                 regex: ^(?!get$)
@@ -4750,9 +5375,11 @@ rules:
           inside:
             any:
             - all:
-              - pattern: |
-                  $MAP.$MUTATOR(...);
+              - pattern: '$MAP.$MUTATOR(...);
+
                   ...
+
+                  '
               where:
               - metavariable: $MUTATOR
                 regex: ^(?!get$)
@@ -4792,13 +5419,16 @@ rules:
     - all:
       - all:
         - any:
-          - pattern: "if ($REAL === $BASE || $REAL.startsWith($STARTS)) {\n  $USE\n  ...\n}"
-          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { throw $ERR; }
+          - pattern: "if ($REAL === $BASE || $REAL.startsWith($STARTS)) {\n  $USE\n\
+              \  ...\n}"
+          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { throw
+              $ERR; }
 
               ...
 
               $USE'
-          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { return ...; }
+          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { return
+              ...; }
 
               ...
 
@@ -4806,15 +5436,18 @@ rules:
           - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) throw $ERR;
 
               $USE'
-          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) return ...;
+          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) return
+              ...;
 
               $USE'
-          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { throw $ERR; }
+          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { throw $ERR;
+              }
 
               ...
 
               $USE'
-          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { return ...; }
+          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { return
+              ...; }
 
               ...
 
@@ -4878,9 +5511,14 @@ rules:
             - not:
                 inside:
                   all:
-                  - pattern: "$FS = $FS_VAL;\n...\n"
+                  - pattern: '$FS = $FS_VAL;
+
+                      ...
+
+                      '
                   where:
-                  - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\\.promises)?$", str($FS_VAL))
+                  - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\\.promises)?$",
+                      str($FS_VAL))
             - not:
                 inside:
                   all:
@@ -4891,14 +5529,19 @@ rules:
                     - pattern: async function (..., $FORMAL, ...) { ... }
                     - pattern: (..., $FORMAL, ...) => { ... }
                     - pattern: async (..., $FORMAL, ...) => { ... }
-                    - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                    - pattern: async function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                    - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                        }
+                    - pattern: async function $F(..., { ..., $FORMAL, ... }, ...)
+                        { ... }
                     - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                     - pattern: async (..., { ..., $FORMAL, ... }, ...) => { ... }
-                    - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                    - pattern: 'async function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                    - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                        { ... }'
+                    - pattern: 'async function $F(..., { ..., $KEY: $FORMAL, ... },
+                        ...) { ... }'
                     - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                    - pattern: 'async (..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                    - pattern: 'async (..., { ..., $KEY: $FORMAL, ... }, ...) => {
+                        ... }'
                   where:
                   - comparison: str($FORMAL) == str($FS)
             - any:
@@ -4963,7 +5606,11 @@ rules:
 
                   '
             - not:
-                inside: "realpathSync = ...;\n...\n"
+                inside: 'realpathSync = ...;
+
+                  ...
+
+                  '
             - not:
                 inside:
                   any:
@@ -4973,10 +5620,13 @@ rules:
                   - pattern: async function (..., realpathSync, ...) { ... }
                   - pattern: (..., realpathSync, ...) => { ... }
                   - pattern: async (..., realpathSync, ...) => { ... }
-                  - pattern: function $F(..., { ..., realpathSync, ... }, ...) { ... }
-                  - pattern: async function $F(..., { ..., realpathSync, ... }, ...) { ... }
+                  - pattern: function $F(..., { ..., realpathSync, ... }, ...) { ...
+                      }
+                  - pattern: async function $F(..., { ..., realpathSync, ... }, ...)
+                      { ... }
                   - pattern: (..., { ..., realpathSync, ... }, ...) => { ... }
-                  - pattern: async (..., { ..., realpathSync, ... }, ...) => { ... }
+                  - pattern: async (..., { ..., realpathSync, ... }, ...) => { ...
+                      }
             - any:
               - inside: 'const $REAL = realpathSync(...);
 
@@ -5009,7 +5659,11 @@ rules:
 
                   '
             - not:
-                inside: "realpath = ...;\n...\n"
+                inside: 'realpath = ...;
+
+                  ...
+
+                  '
             - not:
                 inside:
                   any:
@@ -5020,7 +5674,8 @@ rules:
                   - pattern: (..., realpath, ...) => { ... }
                   - pattern: async (..., realpath, ...) => { ... }
                   - pattern: function $F(..., { ..., realpath, ... }, ...) { ... }
-                  - pattern: async function $F(..., { ..., realpath, ... }, ...) { ... }
+                  - pattern: async function $F(..., { ..., realpath, ... }, ...) {
+                      ... }
                   - pattern: (..., { ..., realpath, ... }, ...) => { ... }
                   - pattern: async (..., { ..., realpath, ... }, ...) => { ... }
             - any:
@@ -5127,13 +5782,16 @@ rules:
     - all:
       - all:
         - any:
-          - pattern: "if ($REAL === $BASE || $REAL.startsWith($STARTS)) {\n  $USE\n  ...\n}"
-          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { throw $ERR; }
+          - pattern: "if ($REAL === $BASE || $REAL.startsWith($STARTS)) {\n  $USE\n\
+              \  ...\n}"
+          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { throw
+              $ERR; }
 
               ...
 
               $USE'
-          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { return ...; }
+          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) { return
+              ...; }
 
               ...
 
@@ -5141,15 +5799,18 @@ rules:
           - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) throw $ERR;
 
               $USE'
-          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) return ...;
+          - pattern: 'if (!($REAL === $BASE || $REAL.startsWith($STARTS))) return
+              ...;
 
               $USE'
-          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { throw $ERR; }
+          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { throw $ERR;
+              }
 
               ...
 
               $USE'
-          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { return ...; }
+          - pattern: 'if ($REAL !== $BASE && !$REAL.startsWith($STARTS)) { return
+              ...; }
 
               ...
 
@@ -5213,9 +5874,14 @@ rules:
             - not:
                 inside:
                   all:
-                  - pattern: "$FS = $FS_VAL;\n...\n"
+                  - pattern: '$FS = $FS_VAL;
+
+                      ...
+
+                      '
                   where:
-                  - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\\.promises)?$", str($FS_VAL))
+                  - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\\.promises)?$",
+                      str($FS_VAL))
             - not:
                 inside:
                   all:
@@ -5226,14 +5892,19 @@ rules:
                     - pattern: async function (..., $FORMAL, ...) { ... }
                     - pattern: (..., $FORMAL, ...) => { ... }
                     - pattern: async (..., $FORMAL, ...) => { ... }
-                    - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                    - pattern: async function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                    - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ...
+                        }
+                    - pattern: async function $F(..., { ..., $FORMAL, ... }, ...)
+                        { ... }
                     - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                     - pattern: async (..., { ..., $FORMAL, ... }, ...) => { ... }
-                    - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
-                    - pattern: 'async function $F(..., { ..., $KEY: $FORMAL, ... }, ...) { ... }'
+                    - pattern: 'function $F(..., { ..., $KEY: $FORMAL, ... }, ...)
+                        { ... }'
+                    - pattern: 'async function $F(..., { ..., $KEY: $FORMAL, ... },
+                        ...) { ... }'
                     - pattern: '(..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
-                    - pattern: 'async (..., { ..., $KEY: $FORMAL, ... }, ...) => { ... }'
+                    - pattern: 'async (..., { ..., $KEY: $FORMAL, ... }, ...) => {
+                        ... }'
                   where:
                   - comparison: str($FORMAL) == str($FS)
             - any:
@@ -5298,7 +5969,11 @@ rules:
 
                   '
             - not:
-                inside: "realpathSync = ...;\n...\n"
+                inside: 'realpathSync = ...;
+
+                  ...
+
+                  '
             - not:
                 inside:
                   any:
@@ -5308,10 +5983,13 @@ rules:
                   - pattern: async function (..., realpathSync, ...) { ... }
                   - pattern: (..., realpathSync, ...) => { ... }
                   - pattern: async (..., realpathSync, ...) => { ... }
-                  - pattern: function $F(..., { ..., realpathSync, ... }, ...) { ... }
-                  - pattern: async function $F(..., { ..., realpathSync, ... }, ...) { ... }
+                  - pattern: function $F(..., { ..., realpathSync, ... }, ...) { ...
+                      }
+                  - pattern: async function $F(..., { ..., realpathSync, ... }, ...)
+                      { ... }
                   - pattern: (..., { ..., realpathSync, ... }, ...) => { ... }
-                  - pattern: async (..., { ..., realpathSync, ... }, ...) => { ... }
+                  - pattern: async (..., { ..., realpathSync, ... }, ...) => { ...
+                      }
             - any:
               - inside: 'const $REAL = realpathSync(...);
 
@@ -5344,7 +6022,11 @@ rules:
 
                   '
             - not:
-                inside: "realpath = ...;\n...\n"
+                inside: 'realpath = ...;
+
+                  ...
+
+                  '
             - not:
                 inside:
                   any:
@@ -5355,7 +6037,8 @@ rules:
                   - pattern: (..., realpath, ...) => { ... }
                   - pattern: async (..., realpath, ...) => { ... }
                   - pattern: function $F(..., { ..., realpath, ... }, ...) { ... }
-                  - pattern: async function $F(..., { ..., realpath, ... }, ...) { ... }
+                  - pattern: async function $F(..., { ..., realpath, ... }, ...) {
+                      ... }
                   - pattern: (..., { ..., realpath, ... }, ...) => { ... }
                   - pattern: async (..., { ..., realpath, ... }, ...) => { ... }
             - any:
@@ -5471,7 +6154,6 @@ rules:
         regex: ^`(?:(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*|(?:[^\\/`${}\"'\r\n])*\$\{[A-Za-z_$][A-Za-z0-9_$]*\}(?:[^\\/`${}\"'\r\n])*[^\\/`${}\"'\r\n.](?:[^\\/`${}\"'\r\n])*)`$
       - focus: $SVAR
       exact: true
-    # A fixed hexadecimal digest cannot contain path traversal separators.
     - all:
       - any:
         - pattern: $H.digest("hex")

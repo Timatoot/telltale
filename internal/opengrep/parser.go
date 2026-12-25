@@ -508,6 +508,9 @@ func (out *scanOutput) result(files []string, repoRel func(string) (string, bool
 		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: rel, Engine: "opengrep", Reason: kind})
 	}
 	for _, hit := range out.Results {
+		if strings.HasPrefix(ruleSuffix(hit.CheckID), "telltale-coverage-probe-") {
+			continue
+		}
 		rel, ok := repoRel(hit.Path)
 		if !ok {
 			return Result{}, errors.New("match outside target manifest")

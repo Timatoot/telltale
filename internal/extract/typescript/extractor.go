@@ -10,8 +10,10 @@ import (
 	"maps"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -32,49 +34,76 @@ const (
 	fileTimeout   = 5 * time.Second
 )
 
+var (
+	jsLanguage  = sync.OnceValue(func() *sitter.Language { return sitter.NewLanguage(js.Language()) })
+	tsLanguage  = sync.OnceValue(func() *sitter.Language { return sitter.NewLanguage(ts.LanguageTypescript()) })
+	tsxLanguage = sync.OnceValue(func() *sitter.Language { return sitter.NewLanguage(ts.LanguageTSX()) })
+)
+
+func grammarFor(filename, lang string) *sitter.Language {
+	switch lang {
+	case model.LangJavaScript:
+		return jsLanguage()
+	case model.LangTypeScript:
+		if path.Ext(filename) == ".tsx" {
+			return tsxLanguage()
+		}
+		return tsLanguage()
+	default:
+		return nil
+	}
+}
+
 // ExtractWithMatches parses each manifest entry once, then links the Go summaries.
 func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []string, matches []opengrep.SinkMatch) (facts.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	p := sitter.NewParser()
-	defer p.Close()
 	modules := make(moduleIndex, len(files))
 	for _, filename := range files {
 		modules[filename] = nil
 	}
 	byFile := make(map[string][]opengrep.SinkMatch)
 	bySource := make(map[string][]opengrep.SinkMatch)
+	hasContractSinks := false
 	for _, m := range matches {
+		if !m.IsTaintRule() {
+			hasContractSinks = true
+		}
 		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
 		if m.IsTaintRule() && len(m.TaintTrace) > 0 {
 			bySource[m.TaintTrace[0].Path] = append(bySource[m.TaintTrace[0].Path], m)
 		}
 	}
 	parseErrors := make(map[string]string)
-	for _, filename := range files {
+
+	type parsedFile struct {
+		summary *moduleSummary
+		reason  string
+		err     error
+	}
+	parsed := make([]parsedFile, len(files))
+	parseOne := func(p *sitter.Parser, lastGrammar **sitter.Language, idx int) {
+		filename := files[idx]
 		if err := ctx.Err(); err != nil {
-			return facts.Result{}, err
+			parsed[idx].err = err
+			return
 		}
 		lang, _ := ingest.LanguageForPath(filename)
-		var grammar *sitter.Language
-		switch lang {
-		case model.LangJavaScript:
-			grammar = sitter.NewLanguage(js.Language())
-		case model.LangTypeScript:
-			if path.Ext(filename) == ".tsx" {
-				grammar = sitter.NewLanguage(ts.LanguageTSX())
-			} else {
-				grammar = sitter.NewLanguage(ts.LanguageTypescript())
-			}
-		default:
-			continue
+		grammar := grammarFor(filename, lang)
+		if grammar == nil {
+			return
 		}
-		if err := p.SetLanguage(grammar); err != nil {
-			return facts.Result{}, fmt.Errorf("initialize %s grammar: %w", lang, err)
+		if *lastGrammar != grammar {
+			if err := p.SetLanguage(grammar); err != nil {
+				parsed[idx].err = fmt.Errorf("initialize %s grammar: %w", lang, err)
+				return
+			}
+			*lastGrammar = grammar
 		}
 		data, err := readSource(snap.Root(), filename)
 		if err != nil {
-			return facts.Result{}, err
+			parsed[idx].err = err
+			return
 		}
 		summary := &moduleSummary{
 			path:                filename,
@@ -102,11 +131,60 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			moduleSummary: summary, path: filename, lang: lang, data: data,
 			counts: make(map[string]int), bodies: make(map[uintptr]*handlerBody),
 			config: nearestConfig(filename, snap.TSConfigs), modules: modules, raw: byFile[filename], rawBySource: bySource[filename],
+			hasContractSinks: hasContractSinks,
 		}
 		if reason := f.parse(ctx, p); reason != "" {
-			parseErrors[filename] = reason
+			parsed[idx].reason = reason
 		} else {
-			modules[filename] = summary
+			parsed[idx].summary = summary
+		}
+	}
+
+	workers := min(runtime.NumCPU(), len(files))
+	if workers <= 1 || len(files) < 4 {
+		p := sitter.NewParser()
+		defer p.Close()
+		var lastGrammar *sitter.Language
+		for i := range files {
+			parseOne(p, &lastGrammar, i)
+			if parsed[i].err != nil {
+				return facts.Result{}, parsed[i].err
+			}
+		}
+	} else {
+		work := make(chan int, len(files))
+		for i := range files {
+			work <- i
+		}
+		close(work)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				p := sitter.NewParser()
+				defer p.Close()
+				var lastGrammar *sitter.Language
+				for idx := range work {
+					if ctx.Err() != nil {
+						parsed[idx].err = ctx.Err()
+						return
+					}
+					parseOne(p, &lastGrammar, idx)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	for i, filename := range files {
+		if parsed[i].err != nil {
+			return facts.Result{}, parsed[i].err
+		}
+		if parsed[i].reason != "" {
+			parseErrors[filename] = parsed[i].reason
+		} else if parsed[i].summary != nil {
+			modules[filename] = parsed[i].summary
 		}
 	}
 	hasSDK := false
@@ -285,6 +363,7 @@ type sourceFile struct {
 	boundMethodCalls         []boundMethodCall
 	fnScopes                 map[uintptr]*scope
 	rootScope                *scope
+	hasContractSinks         bool
 	contractProofs           map[uintptr]*tsContractProof
 	contractCallArgs         map[uintptr][]facts.ContractArg
 }
@@ -308,7 +387,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		if offset >= len(f.data) || ctx.Err() != nil || budget < 0 {
 			return nil
 		}
-		chunk := f.data[offset:min(offset+4096, len(f.data))]
+		chunk := f.data[offset:min(offset+64<<10, len(f.data))]
 		budget -= len(chunk)
 		if budget < 0 {
 			return nil
@@ -333,8 +412,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	cursor := root.Walk()
 	defer cursor.Close()
 	f.indexHits(root)
-	if reason := f.indexContractProvenance(ctx, root); reason != "" {
-		return reason
+	if f.hasContractSinks {
+		if reason := f.indexContractProvenance(ctx, root); reason != "" {
+			return reason
+		}
 	}
 	f.resourceTemplates = make(map[uintptr]bool)
 	f.resourceLists = make(map[serverInstanceKey]bool)
@@ -440,6 +521,19 @@ func children(n *sitter.Node) iter.Seq[*sitter.Node] {
 		if n == nil {
 			return
 		}
+		count := n.NamedChildCount()
+		if count == 0 {
+			return
+		}
+		if count <= 4 {
+			for i := uint(0); i < count; i++ {
+				child := n.NamedChild(i)
+				if child != nil && !child.IsExtra() && !yield(child) {
+					return
+				}
+			}
+			return
+		}
 		cursor := n.Walk()
 		defer cursor.Close()
 		for ok := cursor.GotoFirstChild(); ok; ok = cursor.GotoNextSibling() {
@@ -452,8 +546,14 @@ func children(n *sitter.Node) iter.Seq[*sitter.Node] {
 }
 
 func first(n *sitter.Node) *sitter.Node {
-	for child := range children(n) {
-		return child
+	if n == nil {
+		return nil
+	}
+	count := n.NamedChildCount()
+	for i := uint(0); i < count; i++ {
+		if child := n.NamedChild(i); child != nil && !child.IsExtra() {
+			return child
+		}
 	}
 	return nil
 }

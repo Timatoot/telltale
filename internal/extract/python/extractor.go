@@ -8,9 +8,11 @@ import (
 	"iter"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -47,11 +49,19 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 	return ExtractFiles(ctx, snap.Root(), files, matches)
 }
 
+var pythonLanguage = sync.OnceValue(func() *sitter.Language {
+	return sitter.NewLanguage(grammar.Language())
+})
+
 // ExtractFiles processes the Python partition of a snapshot manifest.
 func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch) (Result, error) {
 	byFile := make(map[string][]opengrep.SinkMatch)
 	bySource := make(map[string][]opengrep.SinkMatch)
+	hasContractSinks := false
 	for _, m := range matches {
+		if !m.IsTaintRule() {
+			hasContractSinks = true
+		}
 		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
 		if m.IsTaintRule() && len(m.TaintTrace) > 0 {
 			bySource[m.TaintTrace[0].Path] = append(bySource[m.TaintTrace[0].Path], m)
@@ -59,21 +69,27 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	p := sitter.NewParser()
-	defer p.Close()
-	if err := p.SetLanguage(sitter.NewLanguage(grammar.Language())); err != nil {
-		return Result{}, fmt.Errorf("initialize Python grammar: %w", err)
-	}
+	lang := pythonLanguage()
 	modules := snapshotModules(files)
 	summaries := make(map[string]*moduleSummary, len(files))
 	parseErrors := make(map[string]string)
-	for _, path := range files {
+
+	type parsedFile struct {
+		summary *moduleSummary
+		reason  string
+		err     error
+	}
+	parsed := make([]parsedFile, len(files))
+	parseOne := func(p *sitter.Parser, idx int) {
+		path := files[idx]
 		if err := ctx.Err(); err != nil {
-			return Result{}, err
+			parsed[idx].err = err
+			return
 		}
 		data, err := root.ReadFile(path)
 		if err != nil {
-			return Result{}, fmt.Errorf("read snapshot %q: %w", path, err)
+			parsed[idx].err = fmt.Errorf("read snapshot %q: %w", path, err)
+			return
 		}
 		summary := &moduleSummary{
 			path:               path,
@@ -88,12 +104,78 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 			classCtors:         make(map[uint64]uint64),
 			typedParamSlots:    make(map[serverInstanceKey]propParamSlot),
 		}
-		f := sourceFile{moduleSummary: summary, data: data, modules: modules, rawSinks: byFile[path], sourceSinks: bySource[path]}
+		f := sourceFile{
+			moduleSummary:    summary,
+			data:             data,
+			modules:          modules,
+			rawSinks:         byFile[path],
+			sourceSinks:      bySource[path],
+			hasContractSinks: hasContractSinks,
+		}
 		if reason := f.parse(ctx, p); reason != "" {
-			parseErrors[path] = reason
+			parsed[idx].reason = reason
+			return
+		}
+		parsed[idx].summary = summary
+	}
+
+	workers := min(runtime.NumCPU(), len(files))
+	if workers <= 1 || len(files) < 4 {
+		p := sitter.NewParser()
+		defer p.Close()
+		if err := p.SetLanguage(lang); err != nil {
+			return Result{}, fmt.Errorf("initialize Python grammar: %w", err)
+		}
+		for i := range files {
+			parseOne(p, i)
+			if parsed[i].err != nil {
+				return Result{}, parsed[i].err
+			}
+		}
+	} else {
+		work := make(chan int, len(files))
+		for i := range files {
+			work <- i
+		}
+		close(work)
+		initErrs := make([]error, workers)
+		var wg sync.WaitGroup
+		for w := range workers {
+			wg.Add(1)
+			go func(workerID int) {
+				defer wg.Done()
+				p := sitter.NewParser()
+				defer p.Close()
+				if err := p.SetLanguage(lang); err != nil {
+					initErrs[workerID] = fmt.Errorf("initialize Python grammar: %w", err)
+					return
+				}
+				for idx := range work {
+					if ctx.Err() != nil {
+						parsed[idx].err = ctx.Err()
+						return
+					}
+					parseOne(p, idx)
+				}
+			}(w)
+		}
+		wg.Wait()
+		for _, err := range initErrs {
+			if err != nil {
+				return Result{}, err
+			}
+		}
+	}
+
+	for i, path := range files {
+		if parsed[i].err != nil {
+			return Result{}, parsed[i].err
+		}
+		if parsed[i].reason != "" {
+			parseErrors[path] = parsed[i].reason
 			continue
 		}
-		summaries[path] = summary
+		summaries[path] = parsed[i].summary
 	}
 	propagateServers(ctx, files, summaries)
 	for _, path := range files {
@@ -202,6 +284,7 @@ type sourceFile struct {
 	callLine            int
 	settingsHostMutated bool
 	settingsHostRHS     []*sitter.Node
+	hasContractSinks    bool
 	contractProofs      map[uintptr]*contractCallProof
 	contractCallArgs    map[uintptr][]facts.ContractArg
 }
@@ -225,7 +308,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		if offset >= len(f.data) || ctx.Err() != nil {
 			return nil
 		}
-		chunk := f.data[offset:min(offset+4096, len(f.data))]
+		chunk := f.data[offset:min(offset+64<<10, len(f.data))]
 		readBudget -= len(chunk)
 		if readBudget < 0 {
 			return nil
@@ -249,8 +332,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.indexSinks(ctx, root); reason != "" {
 		return reason
 	}
-	if reason := f.indexContractProvenance(ctx, root); reason != "" {
-		return reason
+	if f.hasContractSinks {
+		if reason := f.indexContractProvenance(ctx, root); reason != "" {
+			return reason
+		}
 	}
 	cursor := root.Walk()
 	defer cursor.Close()
@@ -1476,6 +1561,19 @@ func children(n *sitter.Node) iter.Seq[*sitter.Node] {
 		if n == nil {
 			return
 		}
+		count := n.NamedChildCount()
+		if count == 0 {
+			return
+		}
+		if count <= 4 {
+			for i := uint(0); i < count; i++ {
+				child := n.NamedChild(i)
+				if child != nil && child.Kind() != "comment" && !yield(child) {
+					return
+				}
+			}
+			return
+		}
 		c := n.Walk()
 		defer c.Close()
 		for ok := c.GotoFirstChild(); ok; ok = c.GotoNextSibling() {
@@ -1488,8 +1586,14 @@ func children(n *sitter.Node) iter.Seq[*sitter.Node] {
 }
 
 func firstChild(n *sitter.Node) *sitter.Node {
-	for child := range children(n) {
-		return child
+	if n == nil {
+		return nil
+	}
+	count := n.NamedChildCount()
+	for i := uint(0); i < count; i++ {
+		if child := n.NamedChild(i); child != nil && child.Kind() != "comment" {
+			return child
+		}
 	}
 	return nil
 }

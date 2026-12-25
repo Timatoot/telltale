@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,9 +33,9 @@ fi
 [ "$1" = scan ]
 [ "$2" = --config ]
 [ "$3" = "$PWD/rules" ]
+[ -f "$3/python/fs_read.yaml" ]
+[ -f "$3/typescript/fs_read.yaml" ]
 for f in fs_read contract_exec_net contract_fs_write cmd_taint fs_write_taint fs_delete_taint ssrf_taint sql_taint; do
-    [ -f "$3/python/$f.yaml" ]
-    [ -f "$3/typescript/$f.yaml" ]
     [ ! -e "$3/python/$f.py" ]
     [ ! -e "$3/typescript/$f.ts" ]
 done
@@ -47,6 +46,12 @@ done
 [ "${12}" = "-j" ]
 [ "${14}" = "--project-root" ]
 target=${15}
+if [ "$target" != "$PWD/fixture" ] && [ "$target" != "$PWD/interfile" ]; then
+    for f in fs_read contract_exec_net contract_fs_write cmd_taint fs_write_taint fs_delete_taint ssrf_taint sql_taint; do
+        [ -f "$3/python/$f.yaml" ]
+        [ -f "$3/typescript/$f.yaml" ]
+    done
+fi
 if [ "${EXPECT_INTERFILE:-0}" = 1 ] && [ "$target" != "$PWD/fixture" ]; then
     [ "$#" = 22 ]
     [ "${13}" = 1 ]
@@ -64,7 +69,7 @@ fi
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	t.Setenv("EXPECT_JOBS", strconv.Itoa(min(4, runtime.NumCPU())))
+	t.Setenv("EXPECT_JOBS", "1")
 	t.Setenv("VERSION", "2.0.0")
 	t.Setenv("EXPECT_INTERFILE", "0")
 }
@@ -634,12 +639,14 @@ func TestAnalyzeShardedLargeFile(t *testing.T) {
 	a := analyzer(t)
 	a.Jobs = 4
 	repo := t.TempDir()
-	// Create one >= 64 KiB file and one small file to exercise both sharded and batched paths.
-	large := strings.Repeat("export const v = 1;\n", (largeFileShardBytes/20)+10)
+	// Create one >= 64 KiB file and one small file with realistic sink tokens so
+	// the prefilter stages a multi-rule pack and exercises both sharded and batched paths.
+	sinkHeader := "import * as fs from \"node:fs\";\nimport * as cp from \"node:child_process\";\nimport * as path from \"node:path\";\nconst r = fs.realpathSync(\"/w\");\nfs.readFileSync(r); fs.writeFileSync(r, \"a\"); fs.unlinkSync(r); cp.exec(r); fetch(r); path.resolve(\"/w\", r); r.startsWith(\"/w\");\n"
+	large := sinkHeader + strings.Repeat("export const v = 1;\n", (largeFileShardBytes/20)+10)
 	if err := os.WriteFile(filepath.Join(repo, "big.ts"), []byte(large), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "small.ts"), []byte("export const s = 2;\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "small.ts"), []byte("import * as cp from \"node:child_process\";\nexport function run(x: string) { cp.exec(x); }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
@@ -734,7 +741,8 @@ func TestAnalyzeShardedOverallTimeout(t *testing.T) {
 		t.Skip("sharding requires at least 2 CPUs")
 	}
 	repo := t.TempDir()
-	big := strings.Repeat("// pad\n", 10000) // > 64 KiB
+	sinkHeader := "import * as fs from \"node:fs\";\nimport * as cp from \"node:child_process\";\nimport * as path from \"node:path\";\nconst r = fs.realpathSync(\"/w\");\nfs.readFileSync(r); fs.writeFileSync(r, \"a\"); fs.unlinkSync(r); cp.exec(r); fetch(r); path.resolve(\"/w\", r); r.startsWith(\"/w\");\n"
+	big := sinkHeader + strings.Repeat("// pad\n", 10000) // > 64 KiB
 	for _, name := range []string{"big1.ts", "big2.ts", "big3.ts"} {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(big), 0o600); err != nil {
 			t.Fatal(err)

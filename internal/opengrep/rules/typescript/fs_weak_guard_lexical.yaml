@@ -6,7 +6,8 @@ rules:
   options:
     taint_interfile: true
   severity: INFO
-  message: Lexical-only path.resolve confinement lacks symlink resolution (fs.realpath / fs.realpathSync).
+  message: Lexical-only path.resolve confinement lacks symlink resolution (fs.realpath
+    / fs.realpathSync).
   metadata:
     category: fs_weak_guard
     guard_reason: lexical_only_no_realpath
@@ -23,41 +24,130 @@ rules:
     sinks:
     - all:
       - any:
-        - inside: 'import $P from "node:path";
+        - all:
+          - any:
+            - inside: 'import $P from "node:path";
 
-            ...
+                ...
 
-            '
-        - inside: 'import $P from "path";
+                '
+            - inside: 'import $P from "path";
 
-            ...
+                ...
 
-            '
-        - inside: 'import * as $P from "node:path";
+                '
+            - inside: 'import * as $P from "node:path";
 
-            ...
+                ...
 
-            '
-        - inside: 'import * as $P from "path";
+                '
+            - inside: 'import * as $P from "path";
 
-            ...
+                ...
 
-            '
-        - inside: '$P = require("node:path");
+                '
+            - inside: '$P = require("node:path");
 
-            ...
+                ...
 
-            '
-        - inside: '$P = require("path");
+                '
+            - inside: '$P = require("path");
 
-            ...
+                ...
 
-            '
-      - inside: '$RESOLVED = $P.resolve($ROOT, ...);
+                '
+          - inside: '$RESOLVED = $P.resolve($ROOT, ...);
 
-          ...
+              ...
 
-          '
+              '
+          - any:
+            - pattern: $RESOLVED.startsWith($R + $P.sep)
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith($R + "/")
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith($R + "\\")
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith(`${$R}/`)
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith(`${$R}${$P.sep}`)
+              where:
+              - focus: $RESOLVED
+            - all:
+              - pattern: $P.relative($ROOT, $RESOLVED)
+              where:
+              - focus: $RESOLVED
+        - all:
+          - any:
+            - inside: 'import { ..., resolve, ... } from "node:path";
+
+                ...
+
+                '
+            - inside: 'import { ..., resolve, ... } from "path";
+
+                ...
+
+                '
+            - inside: 'const { ..., resolve, ... } = require("node:path");
+
+                ...
+
+                '
+            - inside: 'const { ..., resolve, ... } = require("path");
+
+                ...
+
+                '
+            - inside: 'let { ..., resolve, ... } = require("node:path");
+
+                ...
+
+                '
+            - inside: 'let { ..., resolve, ... } = require("path");
+
+                ...
+
+                '
+            - inside: 'var { ..., resolve, ... } = require("node:path");
+
+                ...
+
+                '
+            - inside: 'var { ..., resolve, ... } = require("path");
+
+                ...
+
+                '
+          - inside: '$RESOLVED = resolve($ROOT, ...);
+
+              ...
+
+              '
+          - any:
+            - pattern: $RESOLVED.startsWith($R + sep)
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith($R + "/")
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith($R + "\\")
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith(`${$R}/`)
+              where:
+              - focus: $RESOLVED
+            - pattern: $RESOLVED.startsWith(`${$R}${sep}`)
+              where:
+              - focus: $RESOLVED
+            - all:
+              - pattern: relative($ROOT, $RESOLVED)
+              where:
+              - focus: $RESOLVED
       - not:
           inside:
             all:
@@ -67,23 +157,34 @@ rules:
                   any:
                   - all:
                     - any:
-                      - pattern: "{\n  ...\n  $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  await $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  return $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  return await $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_LHS = $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_LHS = await $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RAW_FS.$RAW_OP($RESOLVED, ...);\n \
+                          \ ...\n}\n"
+                      - pattern: "{\n  ...\n  await $RAW_FS.$RAW_OP($RESOLVED, ...);\n\
+                          \  ...\n}\n"
+                      - pattern: "{\n  ...\n  return $RAW_FS.$RAW_OP($RESOLVED, ...);\n\
+                          \  ...\n}\n"
+                      - pattern: "{\n  ...\n  return await $RAW_FS.$RAW_OP($RESOLVED,\
+                          \ ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RAW_LHS = $RAW_FS.$RAW_OP($RESOLVED,\
+                          \ ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RAW_LHS = await $RAW_FS.$RAW_OP($RESOLVED,\
+                          \ ...);\n  ...\n}\n"
                       - pattern: "{\n  ...\n  $RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  return $RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_LHS = $RAW_OP($RESOLVED, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  return $RAW_OP($RESOLVED, ...);\n  ...\n\
+                          }\n"
+                      - pattern: "{\n  ...\n  $RAW_LHS = $RAW_OP($RESOLVED, ...);\n\
+                          \  ...\n}\n"
                     where:
                     - metavariable: $RAW_OP
                       regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
                   - all:
                     - any:
-                      - pattern: "{\n  ...\n  $RAW_FS.$RAW_OP2($RAW_SRC, $RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  await $RAW_FS.$RAW_OP2($RAW_SRC, $RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_OP2($RAW_SRC, $RESOLVED, ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RAW_FS.$RAW_OP2($RAW_SRC, $RESOLVED,\
+                          \ ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  await $RAW_FS.$RAW_OP2($RAW_SRC, $RESOLVED,\
+                          \ ...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RAW_OP2($RAW_SRC, $RESOLVED, ...);\n\
+                          \  ...\n}\n"
                     where:
                     - metavariable: $RAW_OP2
                       regex: ^(?:rename|copyFile|cp)(?:Sync)?$
@@ -120,9 +221,12 @@ rules:
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  const $FS = require(\"$FSMOD\");\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  const { promises: $FS } = require(\"$FSMOD\");\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  const $FS = require(\"$FSMOD\").promises;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  const $FS = require(\"$FSMOD\");\n  ...\n\
+                      }\n"
+                  - pattern: "{\n  ...\n  const { promises: $FS } = require(\"$FSMOD\"\
+                      );\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  const $FS = require(\"$FSMOD\").promises;\n\
+                      \  ...\n}\n"
                 - not:
                     inside:
                       all:
@@ -130,7 +234,8 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
                       - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($REAL_ROOT)
@@ -140,40 +245,57 @@ rules:
                       - any:
                         - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
                       where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.promises)?$", str($VALUE))
+                      - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.promises)?$",
+                          str($VALUE))
                 - any:
                   - inside: '$REAL_ROOT = $FS.realpathSync(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $FS.realpathSync(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = $FS.realpathSync(...);\n  ...\n\
+                      }\n"
                   - inside: '$REAL_ROOT = await $FS.promises.realpath(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.promises.realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.promises.realpath(...);\n\
+                      \  ...\n}\n"
                   - inside: '$REAL_ROOT = await $FS.realpath(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.realpath(...);\n\
+                      \  ...\n}\n"
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch ($CERR) {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch ($CERR) {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  $REL = $P.relative($REAL_ROOT, $REAL);\n  if ($REL.startsWith(\"..\") || $P.isAbsolute($REL)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  $REL = $P.relative($REAL_ROOT, $REAL);\n  if ($REL.startsWith(\"..\") || $P.isAbsolute($REL)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { return ...; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) {\n    ...\n    $CONSUME_STMT;\n    ...\n  }\n  ...\n\
+                      }\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try\
+                      \ {\n    $REAL = $REAL_EXPR;\n  } catch {\n    throw $ERR2;\n\
+                      \  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try\
+                      \ {\n    $REAL = $REAL_EXPR;\n  } catch ($CERR) {\n    throw\
+                      \ $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  $REL = $P.relative($REAL_ROOT, $REAL);\n\
+                      \  if ($REL.startsWith(\"..\") || $P.isAbsolute($REL)) { throw\
+                      \ $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  $REL = relative($REAL_ROOT, $REAL);\n  if\
+                      \ ($REL.startsWith(\"..\") || isAbsolute($REL)) { throw $ERR;\
+                      \ }\n  $CONSUME_STMT;\n  ...\n}\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs(?:/promises)?$
@@ -193,13 +315,22 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
-                - metavariable: $CONSUME
+                  - pattern: sep
+                - metavariable: $CONSUME_STMT
                   all:
                   - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
+                    - pattern: return $ANY_FS.$OP($REAL, ...);
+                    - pattern: return await $ANY_FS.$OP($REAL, ...);
+                    - pattern: return $OP($REAL, ...);
+                    - pattern: return await $OP($REAL, ...);
+                    - pattern: $DATA = $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = $OP($REAL, ...);
+                    - pattern: $DATA = await $OP($REAL, ...);
+                    - pattern: $ANY_FS.$OP($REAL, ...);
+                    - pattern: await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $OP($REAL, ...);
+                    - pattern: await $OP($REAL, ...);
                   where:
                   - metavariable: $OP
                     regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
@@ -234,21 +365,25 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
-                      - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($BASE) or str($FORMAL) == str($REAL_ROOT)
+                      - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($BASE)
+                          or str($FORMAL) == str($REAL_ROOT)
                 - not:
                     inside:
                       any:
                       - all:
                         - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
                         where:
-                        - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):\1\.promises$", f"{$BASE}:{$VALUE}")
+                        - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):\1\.promises$",
+                            f"{$BASE}:{$VALUE}")
                       - all:
                         - pattern: "{\n  ...\n  $BASE = $VALUE;\n  ...\n}\n"
                         where:
-                        - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$", str($VALUE))
+                        - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$",
+                            str($VALUE))
                 - not:
                     inside: '$FS = $BASE.promises;
 
@@ -265,31 +400,41 @@ rules:
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.realpath(...);\n\
+                      \  ...\n}\n"
                   - inside: '$REAL_ROOT = $BASE.realpathSync(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $BASE.realpathSync(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = $BASE.realpathSync(...);\n\
+                      \  ...\n}\n"
                   - inside: '$REAL_ROOT = await $BASE.promises.realpath(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $BASE.promises.realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await $BASE.promises.realpath(...);\n\
+                      \  ...\n}\n"
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch ($CERR) {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try {\n    $REAL = $REAL_EXPR;\n  } catch ($CERR) {\n    throw $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { return ...; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) {\n    ...\n    $CONSUME_STMT;\n    ...\n  }\n  ...\n\
+                      }\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try\
+                      \ {\n    $REAL = $REAL_EXPR;\n  } catch {\n    throw $ERR2;\n\
+                      \  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  try\
+                      \ {\n    $REAL = $REAL_EXPR;\n  } catch ($CERR) {\n    throw\
+                      \ $ERR2;\n  }\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs$
@@ -307,13 +452,22 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
-                - metavariable: $CONSUME
+                  - pattern: sep
+                - metavariable: $CONSUME_STMT
                   all:
                   - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
+                    - pattern: return $ANY_FS.$OP($REAL, ...);
+                    - pattern: return await $ANY_FS.$OP($REAL, ...);
+                    - pattern: return $OP($REAL, ...);
+                    - pattern: return await $OP($REAL, ...);
+                    - pattern: $DATA = $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = $OP($REAL, ...);
+                    - pattern: $DATA = await $OP($REAL, ...);
+                    - pattern: $ANY_FS.$OP($REAL, ...);
+                    - pattern: await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $OP($REAL, ...);
+                    - pattern: await $OP($REAL, ...);
                   where:
                   - metavariable: $OP
                     regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
@@ -330,10 +484,12 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
-                      - comparison: str($FORMAL) == 'promises' or str($FORMAL) == str($REAL_ROOT)
+                      - comparison: str($FORMAL) == 'promises' or str($FORMAL) ==
+                          str($REAL_ROOT)
                 - not:
                     inside: "{\n  ...\n  promises = $VALUE;\n  ...\n}\n"
                 - any:
@@ -342,15 +498,19 @@ rules:
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await promises.realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await promises.realpath(...);\n\
+                      \  ...\n}\n"
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { return ...; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) {\n    ...\n    $CONSUME_STMT;\n    ...\n  }\n  ...\n\
+                      }\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs$
@@ -364,13 +524,22 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
-                - metavariable: $CONSUME
+                  - pattern: sep
+                - metavariable: $CONSUME_STMT
                   all:
                   - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
+                    - pattern: return $ANY_FS.$OP($REAL, ...);
+                    - pattern: return await $ANY_FS.$OP($REAL, ...);
+                    - pattern: return $OP($REAL, ...);
+                    - pattern: return await $OP($REAL, ...);
+                    - pattern: $DATA = $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = $OP($REAL, ...);
+                    - pattern: $DATA = await $OP($REAL, ...);
+                    - pattern: $ANY_FS.$OP($REAL, ...);
+                    - pattern: await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $OP($REAL, ...);
+                    - pattern: await $OP($REAL, ...);
                   where:
                   - metavariable: $OP
                     regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
@@ -396,8 +565,10 @@ rules:
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  const { realpathSync: $RP } = require(\"$FSMOD\");\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  const { realpath: $RP } = require(\"$FSMOD\");\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  const { realpathSync: $RP } = require(\"\
+                      $FSMOD\");\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  const { realpath: $RP } = require(\"$FSMOD\"\
+                      );\n  ...\n}\n"
                 - not:
                     inside:
                       all:
@@ -405,7 +576,8 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
                       - comparison: str($FORMAL) == str($RP) or str($FORMAL) == str($REAL_ROOT)
@@ -415,7 +587,8 @@ rules:
                       - any:
                         - pattern: "{\n  ...\n  $RP = $VALUE;\n  ...\n}\n"
                       where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$", str($VALUE))
+                      - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$",
+                          str($VALUE))
                 - any:
                   - inside: '$REAL_ROOT = $RP(...);
 
@@ -452,18 +625,22 @@ rules:
                           ...
 
                           '
-                      - pattern: "{\n  ...\n  $REAL_ROOT = $ROOT_FS.realpathSync(...);\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $REAL_ROOT = $ROOT_FS.realpathSync(...);\n\
+                          \  ...\n}\n"
                     where:
                     - metavariable: $ROOT_FSMOD
                       regex: ^(?:node:)?fs$
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { return ...; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) {\n    ...\n    $CONSUME_STMT;\n    ...\n  }\n  ...\n\
+                      }\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs(?:/promises)?$
@@ -481,13 +658,22 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
-                - metavariable: $CONSUME
+                  - pattern: sep
+                - metavariable: $CONSUME_STMT
                   all:
                   - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
+                    - pattern: return $ANY_FS.$OP($REAL, ...);
+                    - pattern: return await $ANY_FS.$OP($REAL, ...);
+                    - pattern: return $OP($REAL, ...);
+                    - pattern: return await $OP($REAL, ...);
+                    - pattern: $DATA = $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = $OP($REAL, ...);
+                    - pattern: $DATA = await $OP($REAL, ...);
+                    - pattern: $ANY_FS.$OP($REAL, ...);
+                    - pattern: await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $OP($REAL, ...);
+                    - pattern: await $OP($REAL, ...);
                   where:
                   - metavariable: $OP
                     regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
@@ -510,10 +696,12 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
-                      - comparison: re.match('^(?:realpath|realpathSync)$', str($FORMAL)) or str($FORMAL) == str($REAL_ROOT)
+                      - comparison: re.match('^(?:realpath|realpathSync)$', str($FORMAL))
+                          or str($FORMAL) == str($REAL_ROOT)
                 - not:
                     inside:
                       all:
@@ -529,21 +717,26 @@ rules:
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = realpathSync(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = realpathSync(...);\n  ...\n\
+                      }\n"
                   - inside: '$REAL_ROOT = await realpath(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await realpath(...);\n  ...\n\
+                      }\n"
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { throw $ERR; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) { return ...; }\n  $CONSUME_STMT;\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL\
+                      \ = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT\
+                      \ + $SEP)) {\n    ...\n    $CONSUME_STMT;\n    ...\n  }\n  ...\n\
+                      }\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs(?:/promises)?$
@@ -559,13 +752,22 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
-                - metavariable: $CONSUME
+                  - pattern: sep
+                - metavariable: $CONSUME_STMT
                   all:
                   - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
+                    - pattern: return $ANY_FS.$OP($REAL, ...);
+                    - pattern: return await $ANY_FS.$OP($REAL, ...);
+                    - pattern: return $OP($REAL, ...);
+                    - pattern: return await $OP($REAL, ...);
+                    - pattern: $DATA = $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $DATA = $OP($REAL, ...);
+                    - pattern: $DATA = await $OP($REAL, ...);
+                    - pattern: $ANY_FS.$OP($REAL, ...);
+                    - pattern: await $ANY_FS.$OP($REAL, ...);
+                    - pattern: $OP($REAL, ...);
+                    - pattern: await $OP($REAL, ...);
                   where:
                   - metavariable: $OP
                     regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
@@ -593,7 +795,8 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
                       - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($REAL_ROOT)
@@ -603,35 +806,69 @@ rules:
                       - any:
                         - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
                       where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$", str($VALUE))
+                      - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$",
+                          str($VALUE))
                 - any:
                   - inside: '$REAL_ROOT = $FS.realpathSync(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $FS.realpathSync(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = $FS.realpathSync(...);\n  ...\n\
+                      }\n"
                   - inside: '$REAL_ROOT = await $FS.promises.realpath(...);
 
                       ...
 
                       '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.promises.realpath(...);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.promises.realpath(...);\n\
+                      \  ...\n}\n"
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n      ...\n      $CONSUME;\n      ...\n    }\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, $OPTS, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  };\n  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  }\n  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND,\
+                      \ ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND,\
+                      \ ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND,\
+                      \ ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL === $REAL_ROOT\
+                      \ || $REAL.startsWith($REAL_ROOT + $SEP)) {\n      ...\n   \
+                      \   $CONSUME;\n      ...\n    }\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND,\
+                      \ $OPTS, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND,\
+                      \ function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND,\
+                      \ function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $CB\
+                      \ = ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  };\n  ...\n  $FS.realpath($CAND,\
+                      \ $CB);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  function\
+                      \ $CB($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  }\n  ...\n  $FS.realpath($CAND, $CB);\n\
+                      \  ...\n}\n"
                 - not:
                     inside:
                       any:
-                      - pattern: "{\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $FS.realpath($CAND, function ($CB_ERR, $REAL) {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n    $REAL = ...;\n    ...\n  };\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL)\
+                          \ => {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n\
+                          }\n"
+                      - pattern: "{\n  ...\n  $FS.realpath($CAND, function ($CB_ERR,\
+                          \ $REAL) {\n    ...\n    $REAL = ...;\n    ...\n  });\n\
+                          \  ...\n}\n"
+                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n\
+                          \    $REAL = ...;\n    ...\n  };\n  ...\n}\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs$
@@ -647,6 +884,7 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
+                  - pattern: sep
                 - metavariable: $CONSUME
                   all:
                   - any:
@@ -676,7 +914,8 @@ rules:
                         - pattern: function $F(..., $FORMAL, ...) { ... }
                         - pattern: function (..., $FORMAL, ...) { ... }
                         - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
+                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) {
+                            ... }
                         - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
                       where:
                       - comparison: str($FORMAL) == str($RP) or str($FORMAL) == str($REAL_ROOT)
@@ -686,7 +925,8 @@ rules:
                       - any:
                         - pattern: "{\n  ...\n  $RP = $VALUE;\n  ...\n}\n"
                       where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)](?:\.realpath)?$", str($VALUE))
+                      - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)](?:\.realpath)?$",
+                          str($VALUE))
                 - all:
                   - any:
                     - inside: 'import * as $ROOT_FS from "$ROOT_FSMOD";
@@ -710,25 +950,56 @@ rules:
                         ...
 
                         '
-                    - pattern: "{\n  ...\n  $REAL_ROOT = $ROOT_FS.realpathSync(...);\n  ...\n}\n"
+                    - pattern: "{\n  ...\n  $REAL_ROOT = $ROOT_FS.realpathSync(...);\n\
+                        \  ...\n}\n"
                   where:
                   - metavariable: $ROOT_FSMOD
                     regex: ^(?:node:)?fs$
                 - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n      ...\n      $CONSUME;\n      ...\n    }\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND, $OPTS, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND, function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND, function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  };\n  ...\n  $RP($CAND, $CB);\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  }\n  ...\n  $RP($CAND, $CB);\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND,\
+                      \ ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND,\
+                      \ ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND,\
+                      \ ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL === $REAL_ROOT\
+                      \ || $REAL.startsWith($REAL_ROOT + $SEP)) {\n      ...\n   \
+                      \   $CONSUME;\n      ...\n    }\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND,\
+                      \ $OPTS, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND,\
+                      \ function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $RP($CAND,\
+                      \ function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n\
+                      \    $CONSUME;\n    ...\n  });\n  ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $CB\
+                      \ = ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  };\n  ...\n  $RP($CAND, $CB);\n \
+                      \ ...\n}\n"
+                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  function\
+                      \ $CB($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT\
+                      \ && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n\
+                      \    $CONSUME;\n    ...\n  }\n  ...\n  $RP($CAND, $CB);\n  ...\n\
+                      }\n"
                 - not:
                     inside:
                       any:
-                      - pattern: "{\n  ...\n  $RP($CAND, ($CB_ERR, $REAL) => {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RP($CAND, function ($CB_ERR, $REAL) {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n    $REAL = ...;\n    ...\n  };\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RP($CAND, ($CB_ERR, $REAL) => {\n \
+                          \   ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
+                      - pattern: "{\n  ...\n  $RP($CAND, function ($CB_ERR, $REAL)\
+                          \ {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n\
+                          }\n"
+                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n\
+                          \    $REAL = ...;\n    ...\n  };\n  ...\n}\n"
                 where:
                 - metavariable: $FSMOD
                   regex: ^(?:node:)?fs$
@@ -744,6 +1015,7 @@ rules:
                   any:
                   - pattern: $P.sep
                   - pattern: '"/"'
+                  - pattern: sep
                 - metavariable: $CONSUME
                   all:
                   - any:
@@ -756,611 +1028,9 @@ rules:
                     regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
             where:
             - metavariable: $CANDIDATE_EXPR
-              pattern: $P.resolve(...)
-      - any:
-        - pattern: $RESOLVED.startsWith($R + $P.sep)
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith($R + "/")
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith($R + "\\")
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith(`${$R}/`)
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith(`${$R}${$P.sep}`)
-          where:
-          - focus: $RESOLVED
-        - all:
-          - pattern: $P.relative($ROOT, $RESOLVED)
-          where:
-          - focus: $RESOLVED
-      where:
-      - metavariable: $RESOLVED
-        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-    - all:
-      - any:
-        - inside: 'import { ..., resolve, ... } from "node:path";
-
-            ...
-
-            '
-        - inside: 'import { ..., resolve, ... } from "path";
-
-            ...
-
-            '
-        - inside: 'const { ..., resolve, ... } = require("node:path");
-
-            ...
-
-            '
-        - inside: 'const { ..., resolve, ... } = require("path");
-
-            ...
-
-            '
-        - inside: 'let { ..., resolve, ... } = require("node:path");
-
-            ...
-
-            '
-        - inside: 'let { ..., resolve, ... } = require("path");
-
-            ...
-
-            '
-        - inside: 'var { ..., resolve, ... } = require("node:path");
-
-            ...
-
-            '
-        - inside: 'var { ..., resolve, ... } = require("path");
-
-            ...
-
-            '
-      - inside: '$RESOLVED = resolve($ROOT, ...);
-
-          ...
-
-          '
-      - not:
-          inside:
-            all:
-            - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n}\n"
-            - not:
-                inside:
-                  any:
-                  - all:
-                    - any:
-                      - pattern: "{\n  ...\n  $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  await $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  return $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  return await $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_LHS = $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_LHS = await $RAW_FS.$RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  return $RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_LHS = $RAW_OP($RESOLVED, ...);\n  ...\n}\n"
-                    where:
-                    - metavariable: $RAW_OP
-                      regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
-                  - all:
-                    - any:
-                      - pattern: "{\n  ...\n  $RAW_FS.$RAW_OP2($RAW_SRC, $RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  await $RAW_FS.$RAW_OP2($RAW_SRC, $RESOLVED, ...);\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $RAW_OP2($RAW_SRC, $RESOLVED, ...);\n  ...\n}\n"
-                    where:
-                    - metavariable: $RAW_OP2
-                      regex: ^(?:rename|copyFile|cp)(?:Sync)?$
-            - any:
-              - all:
-                - any:
-                  - inside: 'import * as $FS from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'import $FS from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: '$FS = require("$FSMOD");
-
-                      ...
-
-                      '
-                  - inside: 'import { ..., promises as $FS, ... } from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'const { promises: $FS } = require("$FSMOD");
-
-                      ...
-
-                      '
-                  - inside: 'const $FS = require("$FSMOD").promises;
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  const $FS = require(\"$FSMOD\");\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  const { promises: $FS } = require(\"$FSMOD\");\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  const $FS = require(\"$FSMOD\").promises;\n  ...\n}\n"
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: function $F(..., $FORMAL, ...) { ... }
-                        - pattern: function (..., $FORMAL, ...) { ... }
-                        - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      where:
-                      - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($REAL_ROOT)
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
-                      where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.promises)?$", str($VALUE))
-                - any:
-                  - inside: '$REAL_ROOT = $FS.realpathSync(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $FS.realpathSync(...);\n  ...\n}\n"
-                  - inside: '$REAL_ROOT = await $FS.promises.realpath(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.promises.realpath(...);\n  ...\n}\n"
-                  - inside: '$REAL_ROOT = await $FS.realpath(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.realpath(...);\n  ...\n}\n"
-                - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                where:
-                - metavariable: $FSMOD
-                  regex: ^(?:node:)?fs(?:/promises)?$
-                - metavariable: $FS
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL_EXPR
-                  any:
-                  - pattern: $FS.realpathSync($RESOLVED)
-                  - pattern: $FS.realpathSync($CANDIDATE_EXPR)
-                  - pattern: await $FS.promises.realpath($RESOLVED)
-                  - pattern: await $FS.promises.realpath($CANDIDATE_EXPR)
-                  - pattern: await $FS.realpath($RESOLVED)
-                  - pattern: await $FS.realpath($CANDIDATE_EXPR)
-                - metavariable: $SEP
-                  any:
-                  - pattern: sep
-                  - pattern: '"/"'
-                - metavariable: $CONSUME
-                  all:
-                  - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
-                  where:
-                  - metavariable: $OP
-                    regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
-              - all:
-                - any:
-                  - inside: 'import * as $BASE from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'import $BASE from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'const $BASE = require("$FSMOD");
-
-                      ...
-
-                      '
-                - any:
-                  - inside: '$FS = $BASE.promises;
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $FS = $BASE.promises;\n  ...\n}\n"
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: function $F(..., $FORMAL, ...) { ... }
-                        - pattern: function (..., $FORMAL, ...) { ... }
-                        - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      where:
-                      - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($BASE) or str($FORMAL) == str($REAL_ROOT)
-                - not:
-                    inside:
-                      any:
-                      - all:
-                        - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
-                        where:
-                        - comparison: not re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):\1\.promises$", f"{$BASE}:{$VALUE}")
-                      - all:
-                        - pattern: "{\n  ...\n  $BASE = $VALUE;\n  ...\n}\n"
-                        where:
-                        - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$", str($VALUE))
-                - not:
-                    inside: '$FS = $BASE.promises;
-
-                      ...
-
-                      $FS = ...;
-
-                      ...
-
-                      '
-                - any:
-                  - inside: '$REAL_ROOT = await $FS.realpath(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.realpath(...);\n  ...\n}\n"
-                  - inside: '$REAL_ROOT = $BASE.realpathSync(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $BASE.realpathSync(...);\n  ...\n}\n"
-                  - inside: '$REAL_ROOT = await $BASE.promises.realpath(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $BASE.promises.realpath(...);\n  ...\n}\n"
-                - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                where:
-                - metavariable: $FSMOD
-                  regex: ^(?:node:)?fs$
-                - metavariable: $FS
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $BASE
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL_EXPR
-                  any:
-                  - pattern: await $FS.realpath($RESOLVED)
-                  - pattern: await $FS.realpath($CANDIDATE_EXPR)
-                - metavariable: $SEP
-                  any:
-                  - pattern: sep
-                  - pattern: '"/"'
-                - metavariable: $CONSUME
-                  all:
-                  - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
-                  where:
-                  - metavariable: $OP
-                    regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
-              - all:
-                - inside: 'import { ..., promises, ... } from "$FSMOD";
-
-                    ...
-
-                    '
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: function $F(..., $FORMAL, ...) { ... }
-                        - pattern: function (..., $FORMAL, ...) { ... }
-                        - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      where:
-                      - comparison: str($FORMAL) == 'promises' or str($FORMAL) == str($REAL_ROOT)
-                - not:
-                    inside: "{\n  ...\n  promises = $VALUE;\n  ...\n}\n"
-                - any:
-                  - inside: '$REAL_ROOT = await promises.realpath(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await promises.realpath(...);\n  ...\n}\n"
-                - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                where:
-                - metavariable: $FSMOD
-                  regex: ^(?:node:)?fs$
-                - metavariable: $REAL
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL_EXPR
-                  any:
-                  - pattern: await promises.realpath($RESOLVED)
-                  - pattern: await promises.realpath($CANDIDATE_EXPR)
-                - metavariable: $SEP
-                  any:
-                  - pattern: sep
-                  - pattern: '"/"'
-                - metavariable: $CONSUME
-                  all:
-                  - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
-                  where:
-                  - metavariable: $OP
-                    regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
-              - all:
-                - any:
-                  - inside: 'import { ..., realpathSync as $RP, ... } from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'import { ..., realpath as $RP, ... } from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'const { realpathSync: $RP } = require("$FSMOD");
-
-                      ...
-
-                      '
-                  - inside: 'const { realpath: $RP } = require("$FSMOD");
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  const { realpathSync: $RP } = require(\"$FSMOD\");\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  const { realpath: $RP } = require(\"$FSMOD\");\n  ...\n}\n"
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: function $F(..., $FORMAL, ...) { ... }
-                        - pattern: function (..., $FORMAL, ...) { ... }
-                        - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      where:
-                      - comparison: str($FORMAL) == str($RP) or str($FORMAL) == str($REAL_ROOT)
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: "{\n  ...\n  $RP = $VALUE;\n  ...\n}\n"
-                      where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs(?:/promises)?['\"][)](?:\.realpath(?:Sync)?)?$", str($VALUE))
-                - any:
-                  - inside: '$REAL_ROOT = $RP(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $RP(...);\n  ...\n}\n"
-                  - inside: '$REAL_ROOT = await $RP(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $RP(...);\n  ...\n}\n"
-                  - all:
-                    - any:
-                      - inside: 'import * as $ROOT_FS from "$ROOT_FSMOD";
-
-                          ...
-
-                          '
-                      - inside: 'import $ROOT_FS from "$ROOT_FSMOD";
-
-                          ...
-
-                          '
-                      - inside: 'const $ROOT_FS = require("$ROOT_FSMOD");
-
-                          ...
-
-                          '
-                    - any:
-                      - inside: '$REAL_ROOT = $ROOT_FS.realpathSync(...);
-
-                          ...
-
-                          '
-                      - pattern: "{\n  ...\n  $REAL_ROOT = $ROOT_FS.realpathSync(...);\n  ...\n}\n"
-                    where:
-                    - metavariable: $ROOT_FSMOD
-                      regex: ^(?:node:)?fs$
-                - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n  $DATA = $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  return $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n  $CONSUME;\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    return $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $REAL = $REAL_EXPR;\n  if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n    ...\n    $CONSUME;\n    ...\n  }\n  ...\n}\n"
-                where:
-                - metavariable: $FSMOD
-                  regex: ^(?:node:)?fs(?:/promises)?$
-                - metavariable: $RP
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL_EXPR
-                  any:
-                  - pattern: $RP($RESOLVED)
-                  - pattern: $RP($CANDIDATE_EXPR)
-                  - pattern: await $RP($RESOLVED)
-                  - pattern: await $RP($CANDIDATE_EXPR)
-                - metavariable: $SEP
-                  any:
-                  - pattern: sep
-                  - pattern: '"/"'
-                - metavariable: $CONSUME
-                  all:
-                  - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
-                  where:
-                  - metavariable: $OP
-                    regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
-              - all:
-                - any:
-                  - inside: 'import * as $FS from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'import $FS from "$FSMOD";
-
-                      ...
-
-                      '
-                  - inside: 'const $FS = require("$FSMOD");
-
-                      ...
-
-                      '
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: function $F(..., $FORMAL, ...) { ... }
-                        - pattern: function (..., $FORMAL, ...) { ... }
-                        - pattern: (..., $FORMAL, ...) => { ... }
-                        - pattern: function $F(..., { ..., $FORMAL, ... }, ...) { ... }
-                        - pattern: (..., { ..., $FORMAL, ... }, ...) => { ... }
-                      where:
-                      - comparison: str($FORMAL) == str($FS) or str($FORMAL) == str($REAL_ROOT)
-                - not:
-                    inside:
-                      all:
-                      - any:
-                        - pattern: "{\n  ...\n  $FS = $VALUE;\n  ...\n}\n"
-                      where:
-                      - comparison: not re.match("^require[(]['\"](?:node:)?fs['\"][)]$", str($VALUE))
-                - any:
-                  - inside: '$REAL_ROOT = $FS.realpathSync(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = $FS.realpathSync(...);\n  ...\n}\n"
-                  - inside: '$REAL_ROOT = await $FS.promises.realpath(...);
-
-                      ...
-
-                      '
-                  - pattern: "{\n  ...\n  $REAL_ROOT = await $FS.promises.realpath(...);\n  ...\n}\n"
-                - any:
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL === $REAL_ROOT || $REAL.startsWith($REAL_ROOT + $SEP)) {\n      ...\n      $CONSUME;\n      ...\n    }\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, $OPTS, ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $FS.realpath($CAND, function ($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { throw $ERR; }\n    $CONSUME;\n    ...\n  });\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  };\n  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
-                  - pattern: "{\n  ...\n  $RESOLVED = $CANDIDATE_EXPR;\n  ...\n  function $CB($CB_ERR, $REAL) {\n    ...\n    if ($REAL !== $REAL_ROOT && !$REAL.startsWith($REAL_ROOT + $SEP)) { return ...; }\n    $CONSUME;\n    ...\n  }\n  ...\n  $FS.realpath($CAND, $CB);\n  ...\n}\n"
-                - not:
-                    inside:
-                      any:
-                      - pattern: "{\n  ...\n  $FS.realpath($CAND, ($CB_ERR, $REAL) => {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $FS.realpath($CAND, function ($CB_ERR, $REAL) {\n    ...\n    $REAL = ...;\n    ...\n  });\n  ...\n}\n"
-                      - pattern: "{\n  ...\n  $CB = ($CB_ERR, $REAL) => {\n    ...\n    $REAL = ...;\n    ...\n  };\n  ...\n}\n"
-                where:
-                - metavariable: $FSMOD
-                  regex: ^(?:node:)?fs$
-                - metavariable: $FS
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $REAL
-                  regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-                - metavariable: $CAND
-                  any:
-                  - pattern: $RESOLVED
-                  - pattern: $CANDIDATE_EXPR
-                - metavariable: $SEP
-                  any:
-                  - pattern: sep
-                  - pattern: '"/"'
-                - metavariable: $CONSUME
-                  all:
-                  - any:
-                    - pattern: $ANY_FS.$OP($REAL, ...)
-                    - pattern: await $ANY_FS.$OP($REAL, ...)
-                    - pattern: $OP($REAL, ...)
-                    - pattern: await $OP($REAL, ...)
-                  where:
-                  - metavariable: $OP
-                    regex: ^(?:readFile|readdir|createReadStream|writeFile|appendFile|createWriteStream|unlink|rm|rmdir|open|rename|copyFile|cp|stat|lstat|mkdir)(?:Sync)?$
-            where:
-            - metavariable: $CANDIDATE_EXPR
-              pattern: resolve(...)
-      - any:
-        - pattern: $RESOLVED.startsWith($R + sep)
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith($R + "/")
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith($R + "\\")
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith(`${$R}/`)
-          where:
-          - focus: $RESOLVED
-        - pattern: $RESOLVED.startsWith(`${$R}${sep}`)
-          where:
-          - focus: $RESOLVED
-        - all:
-          - pattern: relative($ROOT, $RESOLVED)
-          where:
-          - focus: $RESOLVED
+              any:
+              - pattern: $P.resolve(...)
+              - pattern: resolve(...)
       where:
       - metavariable: $RESOLVED
         regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
@@ -1415,14 +1085,22 @@ rules:
     - all:
       - all:
         - any:
-          - pattern: "$B = path.basename(...);\n...\nif ($B === \"..\" || $B === \".\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ($B === \"..\" || $B === \".\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = path.basename(...);\n...\nif ($B === \".\" || $B === \"..\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ($B === \".\" || $B === \"..\") {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = path.basename(...);\n...\nif ([\"..\", \".\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ([\"..\", \".\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = path.basename(...);\n...\nif ([\".\", \"..\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
-          - pattern: "$B = basename(...);\n...\nif ([\".\", \"..\"].includes($B)) {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ($B === \"..\" || $B === \"\
+              .\") {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ($B === \"..\" || $B === \".\"\
+              ) {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ($B === \".\" || $B === \"\
+              ..\") {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ($B === \".\" || $B === \"..\"\
+              ) {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ([\"..\", \".\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ([\"..\", \".\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = path.basename(...);\n...\nif ([\".\", \"..\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
+          - pattern: "$B = basename(...);\n...\nif ([\".\", \"..\"].includes($B))\
+              \ {\n  $EXIT\n}\n...\n$USE"
         where:
         - metavariable: $EXIT
           any:
@@ -1741,9 +1419,11 @@ rules:
           inside:
             any:
             - all:
-              - pattern: |
-                  $MAP.$MUTATOR(...);
+              - pattern: '$MAP.$MUTATOR(...);
+
                   ...
+
+                  '
               where:
               - metavariable: $MUTATOR
                 regex: ^(?!get$)
@@ -1791,9 +1471,11 @@ rules:
           inside:
             any:
             - all:
-              - pattern: |
-                  $MAP.$MUTATOR(...);
+              - pattern: '$MAP.$MUTATOR(...);
+
                   ...
+
+                  '
               where:
               - metavariable: $MUTATOR
                 regex: ^(?!get$)

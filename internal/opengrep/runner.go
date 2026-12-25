@@ -49,7 +49,7 @@ func supported(version string) bool {
 }
 
 func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
-	stage, err := a.stage()
+	stage, err := a.stagePreflight()
 	if err != nil {
 		return "", &FatalError{err}
 	}
@@ -63,7 +63,7 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 		return "", errors.New("expected Opengrep version >= 2.0.0 and < 3.0.0")
 	}
 	fixtures := []string{"selftest_fixture.py", "selftest_fixture.ts", "selftest_fixture.js"}
-	matches, err := SinkAnalyzer{Jobs: a.Jobs}.fixtureScan(ctx, stage, "fixture", fixtures)
+	matches, err := SinkAnalyzer{Jobs: 1}.fixtureScan(ctx, stage, "fixture", fixtures)
 	if err != nil {
 		return "", err
 	}
@@ -160,23 +160,116 @@ func (a SinkAnalyzer) effectiveJobs() int {
 	return jobs
 }
 
+func (a SinkAnalyzer) effectiveJobsFor(fileCount int) int {
+	jobs := a.effectiveJobs()
+	if !a.Interfile && fileCount > 0 && fileCount <= 4 {
+		return 1
+	}
+	return jobs
+}
+
 func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_ Result, err error) {
-	if jobs := a.effectiveJobs(); !a.Interfile && jobs > 1 {
-		largeFiles, smallFiles := partitionSnapshotFiles(snapshot)
-		if len(largeFiles) > 0 {
-			return a.analyzeSharded(ctx, snapshot, largeFiles, smallFiles, jobs)
+	if len(snapshot.Files) == 0 {
+		return Result{}, nil
+	}
+	plan, err := buildSnapshotPlan(snapshot, a.Interfile)
+	if err != nil {
+		return Result{}, &FatalError{err}
+	}
+	if len(plan.stagedRules) == 0 {
+		return Result{}, nil
+	}
+	if a.Interfile && len(snapshot.Files) >= 6 {
+		a.refineInterfilePlan(ctx, snapshot, plan)
+		if len(plan.stagedRules) == 0 {
+			return Result{}, nil
 		}
 	}
-	stage, err := a.stage()
+	realRules := 0
+	for _, sr := range plan.stagedRules {
+		if !sr.isCoverageProbe {
+			realRules++
+		}
+	}
+	if jobs := a.effectiveJobs(); !a.Interfile && jobs > 1 && realRules >= 4 && plan.totalYAML >= 128<<10 {
+		largeFiles, smallFiles := partitionPlanFiles(snapshot, snapshot.Files)
+		if len(largeFiles) > 0 {
+			return a.analyzeShardedPlan(ctx, snapshot, plan, largeFiles, smallFiles, jobs)
+		}
+	}
+	stage, err := a.stagePlan(plan.stagedRules)
 	if err != nil {
 		return Result{}, &FatalError{err}
 	}
 	defer finishStage(stage, &err)
-	out, err := a.scan(ctx, stage, snapshot.Dir(), true)
+	scanAnalyzer := a
+	if !a.Interfile {
+		if realRules == 0 {
+			scanAnalyzer.Jobs = 1
+		} else {
+			scanAnalyzer.Jobs = a.effectiveJobsFor(len(plan.targetedFiles))
+		}
+	}
+	out, err := scanAnalyzer.scan(ctx, stage, snapshot.Dir(), true)
 	if err != nil {
 		return Result{}, err
 	}
 	return out.result(snapshot.Files, snapshot.RepoRelPath)
+}
+
+// refineInterfilePlan runs a fast search-mode sink-existence probe over candidate
+// interfile taint rules so rules with zero real AST sinks in the snapshot are skipped
+// before Opengrep's expensive per-rule interfile call-graph analysis. Fails open on
+// any probe error or partial failure so recall is never reduced.
+func (a SinkAnalyzer) refineInterfilePlan(ctx context.Context, snapshot *ingest.Snapshot, plan *snapshotScanPlan) {
+	var probeRules []stagedRule
+	probedRel := make(map[string]bool)
+	idToRel := make(map[string]string)
+
+	for _, sr := range plan.stagedRules {
+		if !sr.hasInterfile {
+			continue
+		}
+		probeYAML, ids, ok := buildSinkProbeYAML(sr.rel, sr.unscopedYAML, sr.matchedFiles)
+		if !ok {
+			continue
+		}
+		probeRules = append(probeRules, stagedRule{rel: sr.rel, yamlBytes: probeYAML})
+		probedRel[sr.rel] = true
+		for _, id := range ids {
+			idToRel[id] = sr.rel
+		}
+	}
+	if len(probeRules) < 4 {
+		return
+	}
+	stage, err := a.stagePlan(probeRules)
+	if err != nil {
+		return
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+
+	probeAnalyzer := SinkAnalyzer{
+		RunDir:  a.RunDir,
+		Jobs:    1,
+		timeout: min(30*time.Second, a.commandTimeout()),
+	}
+	out, err := probeAnalyzer.scan(ctx, stage, snapshot.Dir(), false)
+	if err != nil || len(out.Errors) != 0 || len(out.SkippedRules) != 0 || len(out.Paths.Skipped) != 0 {
+		return
+	}
+
+	hitsByRel := make(map[string][]string)
+	for _, hit := range out.Results {
+		relPath, ok := snapshot.RepoRelPath(hit.Path)
+		if !ok {
+			continue
+		}
+		if ruleRel, found := idToRel[ruleSuffix(hit.CheckID)]; found {
+			hitsByRel[ruleRel] = append(hitsByRel[ruleRel], relPath)
+		}
+	}
+	plan.applyInterfileProbeResults(probedRel, hitsByRel)
 }
 
 type sizedFile struct {
@@ -188,9 +281,16 @@ func partitionSnapshotFiles(snapshot *ingest.Snapshot) (large, small []string) {
 	if snapshot == nil || snapshot.Root() == nil {
 		return nil, nil
 	}
+	return partitionPlanFiles(snapshot, snapshot.Files)
+}
+
+func partitionPlanFiles(snapshot *ingest.Snapshot, files []string) (large, small []string) {
+	if snapshot == nil || snapshot.Root() == nil {
+		return nil, nil
+	}
 	root := snapshot.Root()
 	var sizedLarge []sizedFile
-	for _, rel := range snapshot.Files {
+	for _, rel := range files {
 		info, err := root.Lstat(rel)
 		if err != nil {
 			small = append(small, rel)
@@ -287,12 +387,42 @@ type scanTask struct {
 	files    []string
 }
 
-func (a SinkAnalyzer) analyzeSharded(ctx context.Context, snapshot *ingest.Snapshot, largeFiles, smallFiles []string, jobs int) (_ Result, err error) {
-	shardCount := min(jobs, 4)
-	groups, err := ruleShardGroups(shardCount)
-	if err != nil {
-		return Result{}, &FatalError{err}
+func shardStagedRules(rules []stagedRule, shardCount int) [][]stagedRule {
+	if shardCount > len(rules) {
+		shardCount = len(rules)
 	}
+	ordered := slices.Clone(rules)
+	slices.SortFunc(ordered, func(a, b stagedRule) int {
+		if len(a.yamlBytes) != len(b.yamlBytes) {
+			if len(a.yamlBytes) > len(b.yamlBytes) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.rel, b.rel)
+	})
+	groups := make([][]stagedRule, shardCount)
+	loads := make([]int64, shardCount)
+	for _, r := range ordered {
+		target := 0
+		for i := 1; i < len(loads); i++ {
+			if loads[i] < loads[target] {
+				target = i
+			}
+		}
+		groups[target] = append(groups[target], r)
+		loads[target] += int64(len(r.yamlBytes))
+	}
+	for i := range groups {
+		slices.SortFunc(groups[i], func(a, b stagedRule) int {
+			return strings.Compare(a.rel, b.rel)
+		})
+	}
+	return groups
+}
+
+func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.Snapshot, plan *snapshotScanPlan, largeFiles, smallFiles []string, jobs int) (_ Result, err error) {
+	shardCount := min(jobs, 4)
 	parent, err := a.stageParent()
 	if err != nil {
 		return Result{}, &FatalError{err}
@@ -303,28 +433,54 @@ func (a SinkAnalyzer) analyzeSharded(ctx context.Context, snapshot *ingest.Snaps
 	}
 	defer finishStage(stage, &err)
 
-	shardDirs := make([]string, len(groups))
-	for i, files := range groups {
-		dir := filepath.Join(stage, "shard-"+strconv.Itoa(i))
-		if err := stageRuleSubset(dir, files); err != nil {
-			return Result{}, &FatalError{err}
+	// Partition rules per language so mixed-language repos never pair a Python-only
+	// shard with a TypeScript large file (which would cause Opengrep to skip the file).
+	rulesByLang := make(map[string][]stagedRule, 2)
+	for _, r := range plan.stagedRules {
+		rl := ruleLang(r.rel)
+		rulesByLang[rl] = append(rulesByLang[rl], r)
+	}
+	shardDirsByLang := make(map[string][]string, len(rulesByLang))
+	shardIdx := 0
+	for _, rl := range []string{"python", "typescript"} {
+		lrules := rulesByLang[rl]
+		if len(lrules) == 0 {
+			continue
 		}
-		shardDirs[i] = dir
+		groups := shardStagedRules(lrules, shardCount)
+		dirs := make([]string, len(groups))
+		for i, rules := range groups {
+			dir := filepath.Join(stage, "shard-"+strconv.Itoa(shardIdx))
+			shardIdx++
+			unscoped := make([]stagedRule, len(rules))
+			for j, r := range rules {
+				unscoped[j] = stagedRule{rel: r.rel, yamlBytes: r.unscopedYAML}
+			}
+			if err := writeStagedRules(dir, unscoped); err != nil {
+				return Result{}, &FatalError{err}
+			}
+			dirs[i] = dir
+		}
+		shardDirsByLang[rl] = dirs
 	}
 
 	var tasks []scanTask
 	for _, rel := range largeFiles {
-		for _, dir := range shardDirs {
+		lang, ok := ingest.LanguageForPath(rel)
+		if !ok {
+			continue
+		}
+		rl := "typescript"
+		if lang == "python" {
+			rl = "python"
+		}
+		for _, dir := range shardDirsByLang[rl] {
 			tasks = append(tasks, scanTask{stageDir: dir, files: []string{rel}})
 		}
 	}
 	if len(smallFiles) > 0 {
 		allDir := filepath.Join(stage, "all")
-		rulesFS, err := fs.Sub(assets, "rules")
-		if err != nil {
-			return Result{}, &FatalError{err}
-		}
-		if err := os.CopyFS(filepath.Join(allDir, "rules"), rulesFS); err != nil {
+		if err := writeStagedRules(allDir, plan.stagedRules); err != nil {
 			return Result{}, &FatalError{err}
 		}
 		for start := 0; start < len(smallFiles); start += smallFileBatchSize {
@@ -396,18 +552,14 @@ func (a SinkAnalyzer) analyzeSharded(ctx context.Context, snapshot *ingest.Snaps
 	return mergeResults(results), nil
 }
 
-func stageRuleSubset(shardDir string, files []string) error {
-	rulesRoot := filepath.Join(shardDir, "rules")
-	for _, rel := range files {
-		data, err := assets.ReadFile("rules/" + rel)
-		if err != nil {
-			return err
-		}
-		dest := filepath.Join(rulesRoot, filepath.FromSlash(rel))
+func writeStagedRules(stageDir string, rules []stagedRule) error {
+	rulesRoot := filepath.Join(stageDir, "rules")
+	for _, r := range rules {
+		dest := filepath.Join(rulesRoot, filepath.FromSlash(r.rel))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dest, data, 0o600); err != nil {
+		if err := os.WriteFile(dest, r.yamlBytes, 0o600); err != nil {
 			return err
 		}
 	}
@@ -432,7 +584,7 @@ func (a SinkAnalyzer) stageParent() (string, error) {
 	return filepath.EvalSymlinks(parent)
 }
 
-func (a SinkAnalyzer) stage() (string, error) {
+func (a SinkAnalyzer) stagePlan(rules []stagedRule) (string, error) {
 	parent, err := a.stageParent()
 	if err != nil {
 		return "", err
@@ -441,14 +593,30 @@ func (a SinkAnalyzer) stage() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rules, err := fs.Sub(assets, "rules")
-	if err == nil {
-		err = os.CopyFS(filepath.Join(stage, "rules"), rules)
-	}
-	if err != nil {
+	if err := writeStagedRules(stage, rules); err != nil {
 		return "", errors.Join(err, os.RemoveAll(stage))
 	}
 	return stage, nil
+}
+
+// stagePreflight stages only the fs_read rules (pruned to preflight fixtures),
+// avoiding ~2 MiB of YAML parsing/compilation during preflight self-tests.
+func (a SinkAnalyzer) stagePreflight() (string, error) {
+	_, dataMap, err := loadEmbeddedRules()
+	if err != nil {
+		return "", err
+	}
+	preflightRules := make([]stagedRule, 0, 2)
+	for _, rel := range []string{"python/fs_read.yaml", "typescript/fs_read.yaml"} {
+		raw, ok := dataMap[rel]
+		if !ok {
+			continue
+		}
+		// Preflight fixtures contain only simple open() / fs.readFileSync(), zero sanitizers.
+		pruned := pruneRuleYAML(rel, raw, scopeFlags{})
+		preflightRules = append(preflightRules, stagedRule{rel: rel, yamlBytes: pruned})
+	}
+	return a.stagePlan(preflightRules)
 }
 
 func (a SinkAnalyzer) commandTimeout() time.Duration {
