@@ -19,7 +19,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testV7StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testV7StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	t.Run("cmd_arg", func(t *testing.T) {
 		vuln, first := audit(t, copyStaticFixture(t, "v7_cmd_arg_vuln"), 1, "--strict")
 		_, second := audit(t, copyStaticFixture(t, "v7_cmd_arg_vuln"), 1, "--strict")
@@ -374,16 +374,11 @@ server.registerTool(
 	})
 
 	t.Run("sweep", func(t *testing.T) {
-		testV7Sweep(t)
+		testV7Sweep(t, sweepBinary)
 	})
 }
 
-func testV7Sweep(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "telltale-sweep")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../telltale-sweep") //nolint:gosec // Test-owned executable output path.
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build sweep: %v\n%s", err, out)
-	}
+func testV7Sweep(t *testing.T, binary string) {
 	fixtures := []string{
 		"v7_cmd_arg_vuln",
 		"v7_ssrf_v7_vuln",
@@ -426,19 +421,26 @@ func testV7Sweep(t *testing.T) {
 		previous = raw
 		var result struct {
 			Repositories []struct {
-				Repository  string `json:"repository"`
-				HighCount   int    `json:"high_count"`
-				MediumCount int    `json:"medium_count"`
-				GatingCount int    `json:"gating_count"`
-				Error       string `json:"error"`
-				ReportFile  string `json:"report_file"`
+				Repository       string         `json:"repository"`
+				CountsBySeverity map[string]int `json:"counts_by_severity"`
+				GatingCount      int            `json:"gating_count"`
+				Error            string         `json:"error"`
+				ReportFile       string         `json:"report_file"`
 			} `json:"repositories"`
 		}
 		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err)
 		}
 		// High-severity findings descend: cmd_arg(12) > ssrf(8) > transport_oauth(6) > weak_path(2) > benign(0).
-		wantTop := []string{"v7_cmd_arg_vuln", "v7_ssrf_v7_vuln", "v7_transport_oauth_vuln", "v7_weak_path_vuln"}
+		wantTop := []struct {
+			repo      string
+			high, med int
+		}{
+			{"v7_cmd_arg_vuln", 12, 0},
+			{"v7_ssrf_v7_vuln", 8, 0},
+			{"v7_transport_oauth_vuln", 6, 7},
+			{"v7_weak_path_vuln", 2, 6},
+		}
 		if len(result.Repositories) != len(fixtures) {
 			t.Fatalf("got %d repositories, want %d", len(result.Repositories), len(fixtures))
 		}
@@ -446,10 +448,20 @@ func testV7Sweep(t *testing.T) {
 			if row.Error != "" {
 				t.Fatalf("unexpected row error: %+v", row)
 			}
-			if i < len(wantTop) && row.Repository != wantTop[i] {
-				t.Fatalf("rank %d = %s, want %s (full=%+v)", i, row.Repository, wantTop[i], result.Repositories)
+			if row.ReportFile == "" {
+				t.Fatalf("missing saved report_file for %s", row.Repository)
 			}
-			if i >= len(wantTop) && (row.GatingCount != 0 || !strings.HasSuffix(row.Repository, "_benign")) {
+			if _, statErr := os.Stat(filepath.Join(reports, row.ReportFile)); statErr != nil {
+				t.Fatalf("saved report missing for %s (%s): %v", row.Repository, row.ReportFile, statErr)
+			}
+			if i < len(wantTop) {
+				if row.Repository != wantTop[i].repo ||
+					row.CountsBySeverity["high"] != wantTop[i].high ||
+					row.CountsBySeverity["medium"] != wantTop[i].med ||
+					row.GatingCount != wantTop[i].high {
+					t.Fatalf("rank %d = %+v, want %+v", i, row, wantTop[i])
+				}
+			} else if row.GatingCount != 0 || row.CountsBySeverity["high"] != 0 || row.CountsBySeverity["medium"] != 0 || !strings.HasSuffix(row.Repository, "_benign") {
 				t.Fatalf("expected benign zero-finding row at rank %d, got %+v", i, row)
 			}
 		}

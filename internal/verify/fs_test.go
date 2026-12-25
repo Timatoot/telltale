@@ -72,8 +72,10 @@ func TestFSVerifierResponses(t *testing.T) {
 			switch kind {
 			case "resource text":
 				path = "content[0].resource.text"
-			case "raw frame", "rpc error":
+			case "raw frame":
 				path = "raw_frame"
+			case "rpc error":
+				path = "error.message"
 			case "rpc error data":
 				path = "error.data"
 			case "data":
@@ -117,7 +119,9 @@ func TestFSVerifierResponses(t *testing.T) {
 					t.Fatal("unexpected payload sequence")
 				}
 				switch kind {
-				case "clean", "echo":
+				case "clean":
+					return fsText(t, "file not found"), nil
+				case "echo":
 					raw, err := os.ReadFile("../../testdata/fixtures/fs_benign/oracle_response.json")
 					if err != nil {
 						t.Fatal(err)
@@ -127,8 +131,10 @@ func TestFSVerifierResponses(t *testing.T) {
 						t.Fatal(err)
 					}
 					return result, nil
-				case "raw frame", "rpc error":
+				case "raw frame":
 					return mcpclient.CallResult{RawFrame: fsJSON(t, map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -1, "message": token}})}, &mcpclient.RPCError{}
+				case "rpc error":
+					return mcpclient.CallResult{}, &mcpclient.RPCError{Code: -1, Message: token}
 				case "rpc error data":
 					var escaped strings.Builder
 					for _, r := range token {

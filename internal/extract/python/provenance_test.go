@@ -304,6 +304,7 @@ def mixed_mkdir_and_write(text):
 		{"mkdir", "fs-write", mkdirPos, "idempotent_dir", true, true},
 		{"chmod", "fs-write", chmodPos, "idempotent_dir", true, true},
 		{"non_idempotent", "fs-write", nonIdempotent, "non_idempotent_dir", false, false},
+		{"path_mkdir_default", "fs-write", pathMkdirDefault, "path_mkdir_default", false, false},
 		{"standalone_chmod", "fs-write", standalone, "standalone_chmod", false, false},
 		{"param_dir", "fs-write", paramDir, "param_dir", false, false},
 		{"mixed_mkdir", "fs-write", mixedMkdir, "mixed_mkdir_and_write", true, true},

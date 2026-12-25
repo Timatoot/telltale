@@ -156,6 +156,15 @@ meta = {"code_challenge_methods_supported":` + tc.methods + `, "redirect_uris":`
 		if len(r.Transports) != 1 || r.Transports[0].WildcardCORS != tc.cors || len(r.OAuthConfigIssues) != tc.issues {
 			t.Fatalf("%s: %+v", tc.setup, r)
 		}
+		if tc.issues == 2 {
+			seenRules := map[string]bool{}
+			for _, iss := range r.OAuthConfigIssues {
+				seenRules[iss.RuleID] = true
+			}
+			if !seenRules["TRANSPORT-OAUTH-INSECURE-CONFIG"] || !seenRules["TRANSPORT-OAUTH-OPEN-REDIRECT"] {
+				t.Fatalf("%s: unexpected OAuth issue kinds %+v", tc.setup, r.OAuthConfigIssues)
+			}
+		}
 	}
 }
 

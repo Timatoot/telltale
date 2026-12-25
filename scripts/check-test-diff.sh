@@ -7,13 +7,14 @@ if [[ "${1:-}" == "--staged" ]]; then
 fi
 
 if [[ "$MODE" == "staged" ]]; then
-  DIFF_CMD=(git diff --cached --unified=0 -- '*_test.go')
+  DIFF_CMD=(git diff --cached --unified=0 -- '*_test.go' 'internal/testutil/**' 'testdata/corpus/expectations.json')
 else
-  DIFF_CMD=(git diff HEAD --unified=0 -- '*_test.go')
+  DIFF_CMD=(git diff HEAD --unified=0 -- '*_test.go' 'internal/testutil/**' 'testdata/corpus/expectations.json')
 fi
 
 diff_out="$("${DIFF_CMD[@]}")"
 cheat_regex='(\bt\.Skip(f|Now)?\s*\(|//\s*nolint\b|//\s*go:build\s+ignore\b|//\s*\+build\s+ignore\b)'
+bad_build_tag_regex='^\+//\s*go:build\s+'
 
 # 1. Check newly created untracked *_test.go files for hard cheats (worktree mode)
 if [[ "$MODE" == "worktree" ]]; then
@@ -24,19 +25,29 @@ if [[ "$MODE" == "worktree" ]]; then
       grep -En "$cheat_regex" "$new_file"
       exit 1
     fi
+    if grep -En '^//\s*go:build\s+' "$new_file" | grep -Ev '^([0-9]+:)?//\s*go:build\s+(staticacceptance|integration)\s*$' >/dev/null 2>&1; then
+      echo "FAIL: Non-canonical build tag found in new test file: $new_file"
+      grep -En '^//\s*go:build\s+' "$new_file"
+      exit 1
+    fi
   done < <(git ls-files --others --exclude-standard -- '*_test.go')
 fi
 
 if [[ -z "$diff_out" ]]; then
-  echo "PASS: No existing *_test.go files modified."
+  echo "PASS: No existing test files or corpus expectations modified."
   exit 0
 fi
 
-# 2. Hard-fail if added lines introduce skips, build-tag exclusions, or //nolint
+# 2. Hard-fail if added lines introduce skips, non-canonical build-tag exclusions, or //nolint
 added_lines="$(printf '%s\n' "$diff_out" | grep -E '^\+([^+]|$)' || true)"
 if printf '%s\n' "$added_lines" | grep -E "$cheat_regex" >/dev/null 2>&1; then
-  echo "FAIL: Test skip, build-tag exclusion, or //nolint added in *_test.go:"
+  echo "FAIL: Test skip, build-tag exclusion, or //nolint added in test diff:"
   printf '%s\n' "$added_lines" | grep -E "$cheat_regex"
+  exit 1
+fi
+if printf '%s\n' "$added_lines" | grep -E "$bad_build_tag_regex" | grep -Ev '^\+//\s*go:build\s+(staticacceptance|integration)\s*$' >/dev/null 2>&1; then
+  echo "FAIL: Non-canonical //go:build tag added in test diff:"
+  printf '%s\n' "$added_lines" | grep -E "$bad_build_tag_regex"
   exit 1
 fi
 
@@ -59,5 +70,5 @@ if printf '%s\n' "$removed_code" | grep -E '(t\.(Error|Errorf|Fatal|Fatalf|Fail|
 else
   echo "REVIEW_NEEDED: Existing test helpers or fixtures were modified/removed."
 fi
-echo "Run @test-verifier in OpenCode to audit the diff."
+echo "Run adversarial-verifier to audit the test diff."
 exit 2

@@ -1,3 +1,5 @@
+//go:build staticacceptance
+
 package opengrep
 
 import (
@@ -81,14 +83,6 @@ func scanSSRFExtraRules(t *testing.T, ruleAssets []string, files map[string]stri
 		t.Fatalf("incomplete scan with %v: errors=%v skipped=%v", ruleAssets, res.ParseErrors, res.FilesSkipped)
 	}
 	return res.Matches
-}
-
-func TestRulesValidation(t *testing.T) {
-	requireRealOpengrep(t)
-	_ = scanSinkFixtures(t, map[string]string{
-		"smoke.py": "x = 1\n",
-		"smoke.ts": "export const x = 1;\n",
-	})
 }
 
 func TestExtraSSRFSinksPython(t *testing.T) {
@@ -261,16 +255,31 @@ server.tool("hostname_mutation", { subdomain: z.string() }, async (args) => {
 });
 `,
 	}
-	matches := scanSinkFixtures(t, positive)
-	hit := false
+	matches := scanSSRFExtraRule(t, "rules/typescript/ssrf_sinks_extra.yaml", positive)
+	// Verify every one of the 9 recall sink tools triggers ssrf-url from the extra
+	// rule itself (not masked by baseline ssrf_taint.yaml) on its sink line.
+	wantLines := map[string]int{
+		"axios_call":        21,
+		"axios_factory":     26,
+		"got_factory":       31,
+		"undici_alias":      36,
+		"undici_origin":     41,
+		"native_https":      46,
+		"transport_http":    51,
+		"transport_sse":     56,
+		"hostname_mutation": 63,
+	}
+	matchedLines := make(map[int]string)
 	for _, m := range matches {
 		if m.RuleID == "ssrf-url" && m.Span.Path == "server.ts" && m.TaintedParameter != "" {
-			hit = true
-			break
+			matchedLines[m.Span.StartLine] = m.TaintedParameter
 		}
 	}
-	if !hit {
-		t.Fatalf("expected ssrf-url match for TypeScript recall sinks; got %+v", matches)
+	for toolName, wantLine := range wantLines {
+		if _, ok := matchedLines[wantLine]; !ok {
+			t.Errorf("ssrf_sinks_extra.yaml missed %s at line %d; matched lines=%v, all matches=%+v",
+				toolName, wantLine, matchedLines, matches)
+		}
 	}
 
 	safe := map[string]string{

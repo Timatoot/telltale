@@ -62,14 +62,6 @@ function additionalFileOperations(name: string) {
     return name.replaceAll(/\.\./g, "");
 }
 
-// REV-12: let/var/split-assign, fsp = fs.promises, plain { promises }, import/CJS aliases, inline args, callbacks.
-import { realpathSync as rps, realpath as rpCb } from "node:fs";
-import { realpath as rpAsync } from "node:fs/promises";
-import { promises as fsPromisesNamed } from "node:fs";
-import { promises } from "node:fs";
-
-const fsp = fs.promises;
-
 // Adversarial controls for REV-12 weak-guard silencing:
 
 function rev12AdvUncheckedCallbackOnJoin(name: string, cb: any) {
@@ -81,5 +73,3 @@ function rev12AdvUncheckedCallbackOnJoin(name: string, cb: any) {
     // ruleid: fs-weak-guard-uncanonicalized-join
     return fs.readFileSync(joined, "utf8");
 }
-
-// Additional REV-12 positive forms:

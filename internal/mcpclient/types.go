@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"strings"
 )
 
@@ -200,7 +199,7 @@ func validBlock(raw json.RawMessage) bool {
 		if !isJSONString(value) || json.Unmarshal(value, &s) != nil {
 			return false
 		}
-		_, err := io.Copy(io.Discard, base64.NewDecoder(base64Encoding(s), strings.NewReader(s)))
+		_, err := base64Encoding(s).Strict().DecodeString(s)
 		return err == nil
 	}
 	switch kind {

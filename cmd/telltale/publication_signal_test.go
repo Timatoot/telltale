@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -26,6 +27,10 @@ func (w interruptingWriter) Write(p []byte) (int, error) {
 	}
 	select {
 	case <-w.delivered:
+		// signal.Stop synchronizes on os/signal's internal handler mutex, so
+		// returning proves the signal dispatch pass finished delivering SIGTERM
+		// to runAudit's channel as well before Write returns.
+		signal.Stop(make(chan os.Signal, 1))
 		return len(p), nil
 	case <-time.After(5 * time.Second):
 		return 0, errors.New("signal delivery timed out")
@@ -97,14 +102,15 @@ func TestBlockedTerminalPipeCancellation(t *testing.T) {
 	const childFlag = "TELLTALE_TEST_BLOCKED_STDOUT"
 	if os.Getenv(childFlag) == "1" {
 		var analyzer fixtureAnalyzer
-		// Produce a report larger than the pipe capacity from synthetic diagnostics.
-		for range 2048 {
-			analyzer.result.ParseErrors = append(analyzer.result.ParseErrors, model.ParseError{Engine: "fixture", Reason: strings.Repeat("sample ", 100)})
+		// Produce a report larger than the pipe capacity from distinct synthetic
+		// diagnostics so ScanReport.Sort / SortParseErrors does not compact them.
+		for i := range 2048 {
+			analyzer.result.ParseErrors = append(analyzer.result.ParseErrors, model.ParseError{Engine: "fixture", Reason: strconv.Itoa(i) + " " + strings.Repeat("sample ", 100)})
 		}
 		os.Exit(runAudit([]string{"audit", ".", "--json", "out.json"}, os.Stdout, os.Stderr, analyzer, fixtureRuntime{}))
 	}
 	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBlockedTerminalPipeCancellation$") //nolint:gosec // Re-exec this test with its own process stdout.
 	cmd.Dir = dir

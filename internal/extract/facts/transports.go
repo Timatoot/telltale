@@ -612,11 +612,17 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 							}
 							if item.depth < MaxTransportCrossFileDepth {
 								for _, sym := range sc.MiddlewareImports {
+									if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddleware {
+										options.Auth = true
+									}
 									if target, _, ok := resolveExport(sym); ok {
 										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
 									}
 								}
 								for _, sym := range sc.MiddlewareCalls {
+									if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddlewareFactory {
+										options.Auth = true
+									}
 									if target, _, ok := resolveExport(sym); ok {
 										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
 									}

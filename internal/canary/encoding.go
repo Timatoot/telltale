@@ -28,6 +28,9 @@ func Variants(token string) []Variant {
 			// depend on arbitrary preceding/following bytes or padding.
 			start := (offset*8 + 5) / 6
 			end := (offset + len(token)) * 8 / 6
+			if end <= start {
+				continue
+			}
 			variants = append(variants, Variant{fmt.Sprintf("%s_offset_%d", enc.name, offset), []byte(encoded[start:end])})
 		}
 	}

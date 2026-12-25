@@ -1,3 +1,5 @@
+//go:build staticacceptance
+
 package opengrep
 
 import (
@@ -18,9 +20,7 @@ import (
 )
 
 func TestEmbeddedRulesValidAndSmokeScan(t *testing.T) {
-	if _, err := exec.LookPath("opengrep"); err != nil {
-		t.Skipf("opengrep not found in PATH: %v", err)
-	}
+	requireRealOpengrep(t)
 
 	rulesFS, err := fs.Sub(assets, "rules")
 	if err != nil {

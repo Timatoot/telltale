@@ -83,6 +83,8 @@ func TestSurfaceIDPathEscapes(t *testing.T) {
 	}
 }
 
+// TestFrozenTaintSinkFingerprints locks down the v1 Python and v2 TS/JS
+// fingerprint digests so schema upgrades never silently alter finding identities.
 func TestFrozenTaintSinkFingerprints(t *testing.T) {
 	for _, tc := range []struct{ path, callee, digest string }{
 		{"server.py", "open", "78ee92818330db3dbf4190f879aca39e76a8779f0973db03cc4428863167d4ae"},
@@ -97,13 +99,6 @@ func TestFrozenTaintSinkFingerprints(t *testing.T) {
 	}
 }
 
-func TestPythonV1Fingerprint(t *testing.T) {
-	const want = "78ee92818330db3dbf4190f879aca39e76a8779f0973db03cc4428863167d4ae"
-	if got := FSFingerprint("FS-PATH-TRAVERSAL", "server.py", "read", "path", "open", 1); got != want {
-		t.Fatalf("Python fingerprint = %q, want %q", got, want)
-	}
-}
-
 func TestFingerprintWireFormat(t *testing.T) {
 	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 	for _, tc := range []struct{ got, preimage string }{
@@ -113,6 +108,7 @@ func TestFingerprintWireFormat(t *testing.T) {
 		{ContractFingerprint("C", "x.py", "tool", "readOnlyHint", "write", "Path.touch", 1), "C\x00x.py\x00tool\x00readOnlyHint\x00write\x00Path.touch\x001"},
 		{FSFingerprint("F", "x.py", "tool", "file", "open", 2), "F\x00x.py\x00tool\x00file\x00open\x002"},
 		{TransportFingerprint("T", "index.ts", "sse", "cors=*", 1), "T\x00index.ts\x00sse\x00sse\x00cors=*\x001"},
+		{OAuthFingerprint("TRANSPORT-OAUTH-OPEN-REDIRECT", "auth.ts", "redirect_uri", 1), "TRANSPORT-OAUTH-OPEN-REDIRECT\x00auth.ts\x00oauth\x00oauth\x00redirect_uri\x001"},
 	} {
 		if tc.got != hash(tc.preimage) {
 			t.Errorf("fingerprint %q, want hash of %q", tc.got, tc.preimage)
@@ -120,30 +116,50 @@ func TestFingerprintWireFormat(t *testing.T) {
 	}
 }
 
-func TestFingerprintUsesContentAndNotCoordinates(t *testing.T) {
-	before := Location{"p.py", 1, 2, 3, 4}
-	after := Location{"p.py", 10, 20, 30, 40}
-	anchors := func(loc Location) []string {
-		return []string{
-			PoisonFingerprint("P", loc.Path, "tool", "description", "phrase"),
-			PoisonFingerprint("P", loc.Path, "tool", "name", "phrase"),
-			PoisonFingerprint("P", loc.Path, "tool", "name", "changed"),
-			LivePoisonFingerprint("P", "tool", "name", "phrase"),
-			LivePoisonFingerprint("P", "tool", "name", "changed"),
-			ContractFingerprint("C", loc.Path, "tool", "hint", "write", "callee", 1),
-			ContractFingerprint("C", loc.Path, "tool", "hint", "write", "different", 1),
-			ContractFingerprint("C", loc.Path, "tool", "hint", "write", "callee", 2),
-			FSFingerprint("F", loc.Path, "tool", "path", "callee", 1),
-			FSFingerprint("F", loc.Path, "tool", "path", "callee", 2),
-			FSFingerprint("F", loc.Path, "tool", "other", "callee", 1),
-		}
-	}
-	got := anchors(before)
-	if !slices.Equal(got, anchors(after)) {
-		t.Fatal("line shift changed identity")
+func TestDistinctAnchorsDoNotCollide(t *testing.T) {
+	got := []string{
+		PoisonFingerprint("P", "p.py", "tool", "description", "phrase"),
+		PoisonFingerprint("P", "p.py", "tool", "name", "phrase"),
+		PoisonFingerprint("P", "p.py", "tool", "name", "changed"),
+		LivePoisonFingerprint("P", "tool", "name", "phrase"),
+		LivePoisonFingerprint("P", "tool", "name", "changed"),
+		ContractFingerprint("C", "p.py", "tool", "hint", "write", "callee", 1),
+		ContractFingerprint("C", "p.py", "tool", "hint", "write", "different", 1),
+		ContractFingerprint("C", "p.py", "tool", "hint", "write", "callee", 2),
+		FSFingerprint("F", "p.py", "tool", "path", "callee", 1),
+		FSFingerprint("F", "p.py", "tool", "path", "callee", 2),
+		FSFingerprint("F", "p.py", "tool", "other", "callee", 1),
+		TransportFingerprint("T", "p.py", "sse", "cors=*", 1),
+		TransportFingerprint("T", "p.py", "sse", "cors=*", 2),
+		TransportFingerprint("T", "p.py", "streamable_http", "cors=*", 1),
+		OAuthFingerprint("O", "p.py", "redirect", 1),
+		OAuthFingerprint("O", "p.py", "redirect", 2),
+		OAuthFingerprint("O", "p.py", "pkce", 1),
 	}
 	slices.Sort(got)
 	if len(slices.Compact(got)) != len(got) {
 		t.Fatal("distinct anchors collided")
+	}
+}
+
+func TestDecodeSurfaceIDPath(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"server.py", "server.py", true},
+		{"src/a%3Ab.ts", "src/a:b.ts", true},
+		{"src/100%25.py", "src/100%.py", true},
+		{"src/a%253Ab.py", "src/a%3Ab.py", true},
+		{"src/a:b.ts", "src/a:b.ts", false},
+		{"src/a%20b.ts", "src/a b.ts", false},
+		{"src/%ZZ.ts", "", false},
+		{"", "", true},
+	} {
+		got, ok := DecodeSurfaceIDPath(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("DecodeSurfaceIDPath(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
 	}
 }

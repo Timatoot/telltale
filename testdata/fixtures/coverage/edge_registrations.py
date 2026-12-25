@@ -21,7 +21,7 @@ def also_clean(value: str):
     return value.strip()
 
 
-for handler in (clean, also_clean):
+for handler in list((clean, also_clean)):
     app.add_tool(handler)
 
 

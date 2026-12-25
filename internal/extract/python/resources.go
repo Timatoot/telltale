@@ -188,7 +188,7 @@ func (f *moduleSummary) prepareImperativeResources(ctx context.Context, modules 
 				uri = targetMod.evalConstString(modules, entry.pendingURI)
 			}
 			loc := entry.location
-			r := f.resourceIDs.New(model.LangPython, f.path, name, uri, &loc, false)
+			r := f.resourceIDs.New(model.LangPython, f.path, name, uri, &loc, true)
 			if uri == nil {
 				locCopy := loc
 				listingGap(&result.UnresolvedRegistrations, &locCopy, "unresolved_resource")

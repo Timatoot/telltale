@@ -1,3 +1,5 @@
+//go:build staticacceptance
+
 package opengrep
 
 import "testing"

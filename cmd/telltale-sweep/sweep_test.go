@@ -1124,3 +1124,50 @@ func TestSweepInterfilePreflightModes(t *testing.T) {
 		})
 	}
 }
+
+type failingSweepWriter struct{}
+
+func (failingSweepWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestDistinctAggregateAndOutputBoundaries(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realDir := filepath.Join(base, "out")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	aliasDir := filepath.Join(base, "alias")
+	if err := os.Symlink(realDir, aliasDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := distinctAggregate(filepath.Join(realDir, "a.json"), ""); err != nil {
+		t.Fatalf("empty aggregate rejected: %v", err)
+	}
+	if err := distinctAggregate(filepath.Join(realDir, "a.json"), filepath.Join(realDir, "b.json")); err != nil {
+		t.Fatalf("distinct files rejected: %v", err)
+	}
+	if err := distinctAggregate(filepath.Join(realDir, "same.json"), filepath.Join(realDir, "same.json")); err == nil || !strings.Contains(err.Error(), "must be distinct") {
+		t.Fatalf("direct collision err = %v, want distinct error", err)
+	}
+	if err := distinctAggregate(filepath.Join(realDir, "same.json"), filepath.Join(aliasDir, "same.json")); err == nil || !strings.Contains(err.Error(), "must be distinct") {
+		t.Fatalf("symlink-aliased parent collision err = %v, want distinct error", err)
+	}
+
+	// mkdirAllTracked must fail cleanly when an ancestor component is an existing regular file.
+	regularFile := filepath.Join(base, "notadir")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mkdirAllTracked(filepath.Join(regularFile, "child"), 0o700); err == nil {
+		t.Fatal("mkdirAllTracked succeeded beneath a regular file")
+	}
+
+	// Broken stdout on --help and --version must exit 2 (fatal error).
+	for _, args := range [][]string{{"--help"}, {"--version"}} {
+		var stderr bytes.Buffer
+		if code := run(t.Context(), args, failingSweepWriter{}, &stderr, nil); code != 2 {
+			t.Fatalf("run(%v) with broken stdout = %d, want 2 (stderr=%s)", args, code, &stderr)
+		}
+	}
+}

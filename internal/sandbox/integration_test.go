@@ -106,6 +106,7 @@ def check(condition, name):
 check(os.geteuid() == int(sys.argv[1]) != 0, "effective UID")
 status = Path("/proc/self/status").read_text().splitlines()
 check(any(line.split() == ["CapEff:", "0000000000000000"] for line in status), "capabilities")
+check(any(line.split() == ["NoNewPrivs:", "1"] for line in status), "no-new-privileges")
 check(set(os.listdir("/sys/class/net")) == {"lo"}, "network interfaces")
 # A documentation-only address in an isolated network namespace.
 with socket.socket(type=socket.SOCK_DGRAM) as dns:
@@ -127,12 +128,22 @@ check(cache.returncode != 0 and b"[Errno 30]" in cache.stderr and
       b"/opt/fixture-probe/cache" in cache.stderr, "cache probe requires writable storage")
 for d in ("/workspace", "/tmp"):
     (Path(d) / "write-test").touch()
+script = Path("/tmp/noexec-probe.sh")
+script.write_text("#!/bin/sh\nexit 0\n")
+script.chmod(0o700)
 try:
-    Path("/opt/fixture-probe/write-test").touch()
-except OSError as e:
-    check(e.errno == errno.EROFS, "read-only filesystem")
+    subprocess.run([str(script)], check=True)
+except PermissionError as e:
+    check(e.errno == errno.EACCES, "tmp noexec")
 else:
-    raise ValueError("writable root")
+    raise ValueError("tmp executable")
+for ro_path in ("/opt/fixture-probe/write-test", "/restricted/write-test"):
+    try:
+        Path(ro_path).touch()
+    except OSError as e:
+        check(e.errno == errno.EROFS, "read-only " + ro_path)
+    else:
+        raise ValueError("writable " + ro_path)
 # Bounded, non-recursive children. Verify kernel rejection and reap every child.
 children = []
 try:
@@ -372,7 +383,7 @@ func TestRestrictedMutationMountLifecycle(t *testing.T) {
 					}
 					spec := fixtures.SessionSpec(info, randomHex(16), timeout, argv)
 					t.Cleanup(func() {
-						if err := runtime.ForceCleanup(t.Context(), spec.runID); err != nil {
+						if err := runtime.ForceCleanup(context.Background(), spec.runID); err != nil {
 							t.Error(err)
 						}
 					})

@@ -82,10 +82,22 @@
     "unresolved_registrations": 3,
     "findings": [
       {
+        "rule_id": "CONTRACT-DESTRUCTIVE-MUTATION",
+        "fingerprint": "0e300363bdccd14c69e2c7d195ae8db3c67fba6db67cae5bf3f26084f0d8fecd",
+        "disposition": "true_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/tools/semantic_search.py:80-83 declares ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False) for reindex, while handle_reindex calls rebuild_index (default clear_existing=True), which executes DELETE FROM semantic_index at line 355."
+      },
+      {
         "rule_id": "CONTRACT-READONLY-WRITE",
         "fingerprint": "334a39c5a6faf5b4822b3e7cf649d0d6a56efe78c1cce6ab16f9a382511f1b9c",
         "disposition": "true_positive",
         "rationale": "Pinned src/arxiv_mcp_server/tools/citation_graph.py:56-58 declares ToolAnnotations(readOnlyHint=True, openWorldHint=True) for citation_graph, while handle_citation_graph calls _save_cached_graph (lines 516, 539, 553) which writes JSON cache files to disk at line 291."
+      },
+      {
+        "rule_id": "CONTRACT-READONLY-WRITE",
+        "fingerprint": "3468ec5432c4671bab66b9cc7c1c6309823cc4bd3b8a48af56462f75b48c2f6c",
+        "disposition": "true_positive",
+        "rationale": "Pinned src/arxiv_mcp_server/tools/semantic_search.py:48 declares ToolAnnotations(readOnlyHint=True, openWorldHint=False) for semantic_search, while handle_semantic_search invokes index_paper_by_id -> index_paper_from_result -> _upsert_index_record, which executes INSERT INTO semantic_index ... ON CONFLICT(paper_id) DO UPDATE at lines 187-214."
       },
       {
         "rule_id": "FS-PATH-TRAVERSAL",

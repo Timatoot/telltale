@@ -1,3 +1,5 @@
+//go:build staticacceptance
+
 package opengrep
 
 import "testing"
@@ -26,8 +28,12 @@ func assertEnvLeakOutcomes(t *testing.T, safe, dynamic, exposure map[string]stri
 		if !match.IsEnvRule() {
 			continue
 		}
-		if match.TaintedParameter == "" {
-			t.Errorf("%s: blank tainted source in match: %+v", match.Span.Path, match)
+		if match.RuleID == "env-exposure" {
+			if match.TaintedParameter != EnvSourceLabel {
+				t.Errorf("%s: env-exposure TaintedParameter = %q, want %q", match.Span.Path, match.TaintedParameter, EnvSourceLabel)
+			}
+		} else if match.TaintedParameter == "" || match.TaintedParameter == EnvSourceLabel {
+			t.Errorf("%s: env-dynamic-lookup unexpected TaintedParameter %q in match: %+v", match.Span.Path, match.TaintedParameter, match)
 		}
 		if hits[match.Span.Path] == nil {
 			hits[match.Span.Path] = make(map[string]int)

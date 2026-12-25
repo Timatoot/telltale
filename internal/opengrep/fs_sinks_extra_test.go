@@ -1,8 +1,9 @@
+//go:build staticacceptance
+
 package opengrep
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,9 +13,7 @@ import (
 
 func scanSinkFixtures(t *testing.T, files map[string]string) []SinkMatch {
 	t.Helper()
-	if _, err := exec.LookPath("opengrep"); err != nil {
-		t.Skipf("opengrep not found in PATH: %v", err)
-	}
+	requireRealOpengrep(t)
 	repo := t.TempDir()
 	for name, src := range files {
 		path := filepath.Join(repo, name)

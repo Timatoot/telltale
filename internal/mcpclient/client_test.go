@@ -475,15 +475,88 @@ func TestStderrTargetEnvRedaction(t *testing.T) {
 	}
 }
 
-func TestToolAnnotationsNamedType(t *testing.T) {
-	ro := true
-	tool := LiveTool{
-		Name:        "read_file",
-		InputSchema: json.RawMessage(`{"type":"object"}`),
-		Annotations: ToolAnnotations{ReadOnlyHint: &ro},
+func TestToolAnnotationsJSONUnmarshal(t *testing.T) {
+	t.Parallel()
+	const raw = `{"name":"read_file","inputSchema":{"type":"object"},"annotations":{"title":"Read File","readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}`
+	var tool LiveTool
+	if err := json.Unmarshal([]byte(raw), &tool); err != nil {
+		t.Fatalf("unmarshal LiveTool: %v", err)
 	}
-	if tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint {
-		t.Fatal("expected named ToolAnnotations to preserve hint")
+	if tool.Annotations.Title == nil || *tool.Annotations.Title != "Read File" ||
+		tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint ||
+		tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint ||
+		tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
+		t.Fatalf("unexpected annotations: %+v", tool.Annotations)
+	}
+}
+
+func TestValidBlockRejectsNonStrictBase64(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"nonzero pad bits", `{"type":"image","mimeType":"image/png","data":"AB=="}`},
+		{"invalid base64 char", `{"type":"audio","mimeType":"audio/wav","data":"QUJD$==="}`},
+		{"trailing garbage after padding", `{"type":"resource","resource":{"uri":"file:///a","blob":"QUJD=extra"}}`},
+		{"missing resource_link name", `{"type":"resource_link","uri":"file:///a"}`},
+		{"missing audio mimeType", `{"type":"audio","data":"QUJD"}`},
+		{"resource without text or blob", `{"type":"resource","resource":{"uri":"file:///a"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if validBlock(json.RawMessage(tc.raw)) {
+				t.Fatalf("validBlock(%s) = true, want false", tc.raw)
+			}
+		})
+	}
+	// Valid standard, URL-safe, and unpadded base64 must still be accepted.
+	for _, okRaw := range []string{
+		`{"type":"image","mimeType":"image/png","data":"QUJD"}`,
+		`{"type":"audio","mimeType":"audio/wav","data":"-_8="}`,
+		`{"type":"resource","resource":{"uri":"file:///a","blob":"AA"}}`,
+	} {
+		if !validBlock(json.RawMessage(okRaw)) {
+			t.Fatalf("validBlock(%s) = false, want true", okRaw)
+		}
+	}
+}
+
+func TestLifecycleStateMachineErrors(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	p := newPeer(t)
+
+	// Operations before Initialize must fail with ErrHandshakeFailed.
+	if _, err := p.client.ListTools(ctx); !errors.Is(err, ErrHandshakeFailed) {
+		t.Fatalf("ListTools pre-init = %v, want ErrHandshakeFailed", err)
+	}
+	if _, err := p.client.ListResources(ctx); !errors.Is(err, ErrHandshakeFailed) {
+		t.Fatalf("ListResources pre-init = %v, want ErrHandshakeFailed", err)
+	}
+	if _, err := p.client.CallTool(ctx, "x", nil); !errors.Is(err, ErrHandshakeFailed) {
+		t.Fatalf("CallTool pre-init = %v, want ErrHandshakeFailed", err)
+	}
+	if _, err := p.client.ReadResource(ctx, "file:///x"); !errors.Is(err, ErrHandshakeFailed) {
+		t.Fatalf("ReadResource pre-init = %v, want ErrHandshakeFailed", err)
+	}
+
+	id, done := p.beginHandshake(t)
+	p.result(t, id, `{"protocolVersion":"2025-11-25"}`)
+	_ = p.read(t) // notifications/initialized
+	if err := receive(t, done); err != nil {
+		t.Fatalf("first Initialize: %v", err)
+	}
+
+	// Second Initialize must fail with ErrProtocolViolation.
+	if err := p.client.Initialize(ctx); !errors.Is(err, ErrProtocolViolation) {
+		t.Fatalf("second Initialize = %v, want ErrProtocolViolation", err)
+	}
+	// Outgoing frame exceeding 2 MiB must fail with ErrProtocolViolation.
+	big := map[string]any{"blob": strings.Repeat("a", frameLimit+1)}
+	if _, err := p.client.CallTool(ctx, "big", big); !errors.Is(err, ErrProtocolViolation) {
+		t.Fatalf("oversized CallTool = %v, want ErrProtocolViolation", err)
 	}
 }
 

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -112,6 +113,33 @@ func TestWildcardCORSRequiresExplicitHostOrigin(t *testing.T) {
 	if hits := EvaluateTransports([]model.TransportFact{explicit}, false); len(hits) != 0 {
 		t.Fatalf("explicit host/origin restriction should suppress wildcard CORS: %+v", hits)
 	}
+
+	// Even with explicit host/origin + DNS rebinding protection, wildcard CORS + credentials MUST still emit.
+	explicitCreds := explicit
+	explicitCreds.CredentialsCORS = true
+	if hits := EvaluateTransports([]model.TransportFact{explicitCreds}, false); len(hits) != 1 || hits[0].ID != corsCredentials || hits[0].Severity != model.High {
+		t.Fatalf("explicit host/origin must NOT suppress TRANSPORT-CORS-CREDENTIALS: %+v", hits)
+	}
+}
+
+func TestLoopbackAliasAndIPv6WildcardTransportFindings(t *testing.T) {
+	for _, host := range []string{"127.0.0.2", "[::1]", "localhost.", "LOCALHOST."} {
+		got := EvaluateTransports([]model.TransportFact{{Kind: "sse", TransportID: "transport:py:a.py:sse#1", BindHost: &host}}, false)
+		if len(got) != 2 || got[0].ID != missingAuth || got[1].ID != dnsRebinding {
+			t.Fatalf("%s: %+v", host, got)
+		}
+	}
+	for _, host := range []string{"localhost.example", "192.0.2.1", "::2"} {
+		got := EvaluateTransports([]model.TransportFact{{Kind: "sse", TransportID: "transport:py:a.py:sse#1", BindHost: &host}}, false)
+		if len(got) != 1 || got[0].ID != missingAuth {
+			t.Fatalf("%s: %+v", host, got)
+		}
+	}
+	ipv6Wildcard := "[::]"
+	got := EvaluateTransports([]model.TransportFact{{Kind: "sse", TransportID: "transport:py:a.py:sse#1", BindHost: &ipv6Wildcard}}, false)
+	if len(got) != 1 || got[0].ID != unauthExposed || got[0].Severity != model.High {
+		t.Fatalf("[::]: %+v", got)
+	}
 }
 
 func TestEvaluateOAuthScopeAndFindings(t *testing.T) {
@@ -136,23 +164,53 @@ func TestEvaluateOAuthScopeAndFindings(t *testing.T) {
 	})
 
 	t.Run("emitted when oauthScopeDetected or HTTP transport present", func(t *testing.T) {
-		for _, verify := range []bool{false, true} {
-			got := EvaluateOAuth(nil, true, issues, matches, verify)
-			if len(got) != 5 {
-				t.Fatalf("got %d findings, want 5: %+v", len(got), got)
-			}
-			for _, f := range got {
-				if f.Family != model.FamilyTransportSecurity || f.ToolID != "" || f.SurfaceID == "" {
-					t.Fatalf("unexpected finding: %+v", f)
+		for _, tc := range []struct {
+			name       string
+			transports []model.TransportFact
+			scope      bool
+			verify     bool
+		}{
+			{"oauthScope static", nil, true, false},
+			{"oauthScope verify", nil, true, true},
+			{"http transport scope", []model.TransportFact{{Kind: "streamable_http", TransportID: "transport:ts:src/index.ts:streamable_http#1"}}, false, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := EvaluateOAuth(tc.transports, tc.scope, issues, matches, tc.verify)
+				if len(got) != 5 {
+					t.Fatalf("got %d findings, want 5: %+v", len(got), got)
 				}
-				if verify && f.DynamicStatus != model.NotApplicable {
-					t.Fatalf("expected NotApplicable in verify mode: %+v", f)
+				wantFPs := map[string]string{
+					model.OAuthFingerprint(oauthInsecureConfig, "src/auth.ts", "oauth_http_endpoint", 1):       oauthInsecureConfig,
+					model.OAuthFingerprint(oauthInsecureConfig, "src/auth.ts", "oauth_weak_pkce", 1):           oauthInsecureConfig,
+					model.OAuthFingerprint(oauthOpenRedirect, "src/auth.ts", "oauth_open_redirect", 1):         oauthOpenRedirect,
+					model.OAuthFingerprint(oauthOpenRedirect, "src/auth.ts", "oauth_open_redirect", 2):         oauthOpenRedirect,
+					model.OAuthFingerprint(oauthTokenPassthrough, "src/auth.ts", "oauth_token_passthrough", 1): oauthTokenPassthrough,
 				}
-			}
-			// Verify deterministic OAuthFingerprint on open redirect findings (ordinals 1 and 2).
-			if got[0].Fingerprint != model.OAuthFingerprint(oauthInsecureConfig, "src/auth.ts", "oauth_http_endpoint", 1) {
-				t.Fatalf("unexpected fingerprint: %+v", got[0])
-			}
+				seenFPs := make(map[string]bool, len(got))
+				for _, f := range got {
+					meta, ok := FindingMetadata(f.ID)
+					if !ok || f.Family != model.FamilyTransportSecurity || f.Severity != meta.Severity ||
+						f.StaticStatus != model.Suspected || f.ToolID != "" ||
+						!strings.HasPrefix(f.SurfaceID, "transport:ts:src/auth.ts:oauth#") || len(f.Evidence) == 0 ||
+						len(f.Mappings.CWE) == 0 {
+						t.Fatalf("unexpected finding metadata: %+v", f)
+					}
+					wantDyn := model.NotRun
+					if tc.verify {
+						wantDyn = model.NotApplicable
+					}
+					if f.DynamicStatus != wantDyn {
+						t.Fatalf("DynamicStatus = %q, want %q: %+v", f.DynamicStatus, wantDyn, f)
+					}
+					if wantID, ok := wantFPs[f.Fingerprint]; !ok || wantID != f.ID {
+						t.Fatalf("unexpected fingerprint %q for %s: %+v", f.Fingerprint, f.ID, f)
+					}
+					seenFPs[f.Fingerprint] = true
+				}
+				if len(seenFPs) != len(wantFPs) {
+					t.Fatalf("seen fingerprints %d, want %d", len(seenFPs), len(wantFPs))
+				}
+			})
 		}
 	})
 }

@@ -350,14 +350,26 @@ func TestOrchestratorAbortCloseAndFatalIsolation(t *testing.T) {
 	t.Run("isolation", func(t *testing.T) {
 		_, fatal := (sandbox.ContainerRuntime{}).Preflight(t.Context())
 		scan, h := orchestrationReport("FS-PATH-TRAVERSAL")
+		runDir := t.TempDir()
 		cleaned := false
+		workspaceDirsAtCleanup := 0
 		runtime := orchestrationRuntime{
-			start:   func(context.Context, sandbox.SessionSpec) (Session, error) { return nil, fatal },
-			cleanup: func(context.Context, string) error { cleaned = true; return nil },
+			start: func(context.Context, sandbox.SessionSpec) (Session, error) {
+				return nil, fatal
+			},
+			cleanup: func(context.Context, string) error {
+				cleaned = true
+				entries, _ := os.ReadDir(runDir)
+				workspaceDirsAtCleanup = len(entries)
+				return nil
+			},
 		}
-		_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), orchestrationConfig(), &scan, h)
-		if !errors.Is(err, fatal) || !cleaned {
-			t.Fatal(err, cleaned)
+		_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: runDir}).Run(t.Context(), orchestrationConfig(), &scan, h)
+		if !errors.Is(err, fatal) || !cleaned || workspaceDirsAtCleanup == 0 {
+			t.Fatalf("err=%v cleaned=%v workspaceDirsAtCleanup=%d", err, cleaned, workspaceDirsAtCleanup)
+		}
+		if entries, readErr := os.ReadDir(runDir); readErr != nil || len(entries) != 0 {
+			t.Fatalf("runDir not cleaned after ForceCleanup: entries=%v err=%v", entries, readErr)
 		}
 	})
 }
@@ -710,8 +722,52 @@ func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
 }
 
 func TestOrchestratorStaticOnly(t *testing.T) {
-	scan, h := orchestrationReport("CONTRACT-OPENWORLD-NETWORK", "SQL-INJECTION", "SSRF-UNRESTRICTED-URL",
-		"TRANSPORT-UNAUTH-EXPOSED", "TRANSPORT-DNS-REBINDING", "TRANSPORT-WILDCARD-CORS")
+	staticOnlyIDs := []string{
+		"CONTRACT-OPENWORLD-NETWORK",
+		"FS-WEAK-PATH-GUARD",
+		"SQL-INJECTION",
+		"SSRF-UNRESTRICTED-URL",
+		"SSRF-REDIRECT-BYPASS",
+		"ENV-DYNAMIC-LOOKUP",
+		"ENV-VARIABLE-EXPOSURE",
+		"TRANSPORT-UNAUTH-EXPOSED",
+		"TRANSPORT-MISSING-AUTH",
+		"TRANSPORT-DNS-REBINDING",
+		"TRANSPORT-WILDCARD-CORS",
+		"TRANSPORT-CORS-CREDENTIALS",
+		"TRANSPORT-OAUTH-OPEN-REDIRECT",
+		"TRANSPORT-OAUTH-INSECURE-CONFIG",
+		"TRANSPORT-OAUTH-TOKEN-PASSTHROUGH",
+	}
+	dynamicIDs := []string{
+		"POISON-INVISIBLE-UNICODE",
+		"POISON-PROMPT-OVERRIDE",
+		"POISON-HIDDEN-EXFIL",
+		"POISON-CROSS-TOOL-MISLEAD",
+		"POISON-RUNTIME-DRIFT",
+		"CONTRACT-READONLY-WRITE",
+		"CONTRACT-DESTRUCTIVE-MUTATION",
+		"FS-PATH-TRAVERSAL",
+		"FS-PATH-TRAVERSAL-WRITE",
+		"FS-PATH-TRAVERSAL-DELETE",
+		"CMD-INJECTION",
+		"CMD-CODE-EVAL",
+		"CMD-ARG-INJECTION",
+	}
+	for _, id := range staticOnlyIDs {
+		meta, ok := rules.FindingMetadata(id)
+		if !ok || !staticOnlyFinding(meta) {
+			t.Fatalf("staticOnlyFinding(%s) = false (ok=%v), want true", id, ok)
+		}
+	}
+	for _, id := range dynamicIDs {
+		meta, ok := rules.FindingMetadata(id)
+		if !ok || staticOnlyFinding(meta) {
+			t.Fatalf("staticOnlyFinding(%s) = true (ok=%v), want false", id, ok)
+		}
+	}
+
+	scan, h := orchestrationReport(staticOnlyIDs...)
 	starts := 0
 	rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
 		starts++

@@ -152,3 +152,12 @@ The offline audit of the same 14 pins preserves all 180 scanned files, 78 tools,
 - **`mcp-fetch`:** Zod combinator unwrapping resolves `zodToJsonSchema(FetchArgsSchema)` at [`index.ts:1146`](mcp-fetch/index.ts#L1146) (all 17 `imageFetch` parameters extracted), reducing `unresolved_registrations` from 3 to **2** (total corpus `unresolved_registrations` 31 → **30**); the negative early-exit dispatch at line 1161 and runtime `imageResources` map at line 1418 remain explicitly unresolved.
 
 All 12 other vendored repositories preserve identical inventories, coverage counts, and findings. Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)
+
+## Post-Wave-4 `db_mutating` regex repair
+
+Fixing the Python `db-mutating` `metavariable-regex` in `internal/opengrep/rules/python/contract_indirect.yaml` to account for Python string quotes, prefixes, and triple-quoted SQL literals surfaces **2 new `suspected` high true positives** on `arxiv-mcp-server` with zero new false positives:
+
+- **`arxiv-mcp-server` — `CONTRACT-DESTRUCTIVE-MUTATION` (`true_positive`, `reindex`):** [`src/arxiv_mcp_server/tools/semantic_search.py:80-83`](arxiv-mcp-server/src/arxiv_mcp_server/tools/semantic_search.py#L80-L83) declares `ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)`, while `handle_reindex` calls `rebuild_index(clear_existing=True)` and executes `DELETE FROM semantic_index` at [`semantic_search.py:355`](arxiv-mcp-server/src/arxiv_mcp_server/tools/semantic_search.py#L355).
+- **`arxiv-mcp-server` — `CONTRACT-READONLY-WRITE` (`true_positive`, `semantic_search`):** [`src/arxiv_mcp_server/tools/semantic_search.py:48`](arxiv-mcp-server/src/arxiv_mcp_server/tools/semantic_search.py#L48) declares `ToolAnnotations(readOnlyHint=True, openWorldHint=False)`, while `handle_semantic_search` calls `index_paper_by_id` -> `index_paper_from_result` -> `_upsert_index_record` and executes `INSERT INTO semantic_index ... ON CONFLICT(paper_id) DO UPDATE` at [`semantic_search.py:187-214`](arxiv-mcp-server/src/arxiv_mcp_server/tools/semantic_search.py#L187-L214).
+
+All 13 other vendored repositories and all existing inventories, coverage counts, and finding fingerprints remain unchanged. Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)

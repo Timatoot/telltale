@@ -1,3 +1,5 @@
+//go:build staticacceptance
+
 package opengrep
 
 import (
@@ -7,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,91 +16,38 @@ import (
 	"github.com/Timatoot/telltale/internal/ingest"
 )
 
-func TestOpengrepArgsIncludeTaintIntrafile(t *testing.T) {
-	for _, interfile := range []bool{false, true} {
-		name := "intrafile"
-		if interfile {
-			name = "interfile"
-		}
-		t.Run(name, func(t *testing.T) {
-			binDir := t.TempDir()
-			argsFile := filepath.Join(t.TempDir(), "args.txt")
-			script := `#!/bin/sh
-set -eu
-printf '%s\n' "$@" > "$ARGS_FILE"
-echo '{"results":[],"errors":[],"paths":{"scanned":[]}}'
-`
-			if err := os.WriteFile(filepath.Join(binDir, "opengrep"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: private synthetic executable in t.TempDir().
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", binDir)
-			t.Setenv("ARGS_FILE", argsFile)
-
-			a := SinkAnalyzer{RunDir: t.TempDir(), Jobs: 1, Interfile: interfile}
-			const target = "/scan/target"
-			if _, err := a.scanTargets(t.Context(), t.TempDir(), t.TempDir(), false, []string{target}); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(argsFile) //nolint:gosec // G304: private temp file written by the test-owned fake opengrep.
-			if err != nil {
-				t.Fatal(err)
-			}
-			args := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-			if count := countArg(args, "--taint-intrafile"); count != 1 {
-				t.Fatalf("opengrep args contain --taint-intrafile %d times: %v", count, args)
-			}
-			if got := slices.Contains(args, "--enable-interfile"); got != interfile {
-				t.Fatalf("interfile=%v, --enable-interfile present=%v in args %v", interfile, got, args)
-			}
-			if len(args) == 0 || args[len(args)-1] != target {
-				t.Fatalf("target %q is not the final opengrep argument: %v", target, args)
-			}
-		})
-	}
-}
-
-func countArg(args []string, want string) int {
-	count := 0
-	for _, arg := range args {
-		if arg == want {
-			count++
-		}
-	}
-	return count
-}
-
-// requireRealOpengrep skips only when the local opengrep is absent, an
-// executable shim script (offline shim), or an engine build that does not
-// support the flag under test.
+// requireRealOpengrep fails closed unless a real supported Opengrep 2.x binary
+// supporting --taint-intrafile is on PATH. Static acceptance tests must never
+// silently skip when the engine is absent or replaced by a shim script.
 func requireRealOpengrep(t *testing.T) {
 	t.Helper()
 	path, err := exec.LookPath("opengrep")
 	if err != nil {
-		t.Skipf("opengrep not found in PATH (offline shim inactive): %v", err)
+		t.Fatalf("opengrep not found in PATH: %v", err)
 	}
 	file, err := os.Open(path) //nolint:gosec // G304: path resolved by exec.LookPath for the local opengrep probe.
 	if err != nil {
-		t.Skipf("open opengrep executable %q: %v", path, err)
+		t.Fatalf("open opengrep executable %q: %v", path, err)
 	}
 	var magic [2]byte
 	_, readErr := io.ReadFull(file, magic[:])
 	_ = file.Close()
 	if readErr == nil && string(magic[:]) == "#!" {
-		t.Skipf("offline shim active: %q is a script shim, not the real opengrep binary", path)
+		t.Fatalf("expected real opengrep binary, got script shim at %q", path)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	versionOut, err := exec.CommandContext(ctx, path, "--version").Output() //nolint:gosec // G204: fixed local opengrep version probe.
 	if err != nil {
-		t.Skipf("offline shim active or opengrep unusable: --version failed: %v", err)
+		t.Fatalf("opengrep --version failed: %v", err)
 	}
 	if version := strings.TrimSpace(string(versionOut)); !supported(version) {
-		t.Skipf("offline shim active or unsupported opengrep version %q", version)
+		t.Fatalf("unsupported opengrep version %q", version)
 	}
 	help, err := exec.CommandContext(ctx, path, "scan", "--help").Output() //nolint:gosec // G204: fixed local opengrep help probe.
 	if err != nil || !bytes.Contains(help, []byte("--taint-intrafile")) {
-		t.Skipf("offline shim active or opengrep lacks --taint-intrafile: %v", err)
+		t.Fatalf("opengrep lacks --taint-intrafile: %v", err)
 	}
 }
 

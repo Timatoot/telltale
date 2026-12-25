@@ -1,135 +1,157 @@
 package rules
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"testing"
 
-	"github.com/Timatoot/telltale/internal/extract"
-	"github.com/Timatoot/telltale/internal/ingest"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
-func TestEnvLeakRuleCatalog(t *testing.T) {
-	for _, tc := range []struct {
-		id       string
-		severity model.Severity
-	}{
-		{envDynamicLookup, model.High},
-		{envExposure, model.High},
-	} {
-		t.Run(tc.id, func(t *testing.T) {
-			f, ok := FindingMetadata(tc.id)
-			if !ok {
-				t.Fatalf("missing catalog entry for %s", tc.id)
+func TestEnvLeakFindingEmission(t *testing.T) {
+	t.Parallel()
+	handler := model.Location{Path: "server.py", StartLine: 5, EndLine: 10}
+	lookupSpan := model.Location{Path: "server.py", StartLine: 7, EndLine: 7, StartColumn: 12, EndColumn: 31}
+	dumpSpan := model.Location{Path: "server.py", StartLine: 14, EndLine: 14, StartColumn: 12, EndColumn: 28}
+
+	lookupTool := model.ToolFact{
+		ToolID:         "py:server.py:lookup",
+		Name:           "lookup",
+		Parameters:     []model.Parameter{{Name: "key", DeclaredType: "str"}},
+		SourceLocation: &handler,
+	}
+	scalarLookupTool := model.ToolFact{
+		ToolID:         "py:server.py:lookup_int",
+		Name:           "lookup_int",
+		Parameters:     []model.Parameter{{Name: "idx", DeclaredType: "int"}},
+		SourceLocation: &handler,
+	}
+	dumpTool := model.ToolFact{
+		ToolID:         "py:server.py:dump",
+		Name:           "dump",
+		Parameters:     []model.Parameter{{Name: "limit", DeclaredType: "int"}},
+		SourceLocation: &handler,
+	}
+	envResource := model.ResourceFact{
+		ResourceID:     "res:py:server.py:env://{key}",
+		Name:           "env",
+		URITemplate:    "env://{key}",
+		Parameters:     []string{"key"},
+		SourceLocation: &handler,
+	}
+
+	for _, verify := range []bool{false, true} {
+		wantDyn := model.NotRun
+		if verify {
+			wantDyn = model.NotApplicable
+		}
+		matches := []opengrep.SinkMatch{
+			{
+				ToolID:           lookupTool.ToolID,
+				SurfaceID:        lookupTool.ToolID,
+				HandlerSpan:      handler,
+				RuleID:           "env-dynamic-lookup",
+				NormalizedCallee: "os.environ.get",
+				CallSpan:         lookupSpan,
+				Span:             lookupSpan,
+				TaintedParameter: "key",
+			},
+			{
+				// Scalar non-string parameter must suppress env-dynamic-lookup.
+				ToolID:           scalarLookupTool.ToolID,
+				SurfaceID:        scalarLookupTool.ToolID,
+				HandlerSpan:      handler,
+				RuleID:           "env-dynamic-lookup",
+				NormalizedCallee: "os.environ.get",
+				CallSpan:         lookupSpan,
+				Span:             lookupSpan,
+				TaintedParameter: "idx",
+			},
+			{
+				// env-exposure does not require a tainted parameter and must NOT be
+				// suppressed even when the tool only accepts scalar parameters.
+				ToolID:           dumpTool.ToolID,
+				SurfaceID:        dumpTool.ToolID,
+				HandlerSpan:      handler,
+				RuleID:           "env-exposure",
+				NormalizedCallee: "dict",
+				CallSpan:         dumpSpan,
+				Span:             dumpSpan,
+				TaintedParameter: "",
+			},
+			{
+				// Resource URI template parameter flowing into env-dynamic-lookup.
+				SurfaceID:        envResource.ResourceID,
+				HandlerSpan:      handler,
+				RuleID:           "env-dynamic-lookup",
+				NormalizedCallee: "os.getenv",
+				CallSpan:         lookupSpan,
+				Span:             lookupSpan,
+				TaintedParameter: "key",
+			},
+		}
+
+		res := EvaluateSurfaces([]model.ToolFact{lookupTool, scalarLookupTool, dumpTool}, []model.ResourceFact{envResource}, matches, verify)
+		if len(res.Hypotheses) != 0 {
+			t.Fatalf("verify=%v: env rules are static-only and must emit 0 hypotheses, got %+v", verify, res.Hypotheses)
+		}
+		if len(res.Findings) != 3 {
+			t.Fatalf("verify=%v: got %d findings (%+v), want 3", verify, len(res.Findings), res.Findings)
+		}
+
+		bySurface := make(map[string]model.Finding, len(res.Findings))
+		for _, f := range res.Findings {
+			bySurface[f.SurfaceID] = f
+			if f.Family != model.FamilyEnvLeak || f.Severity != model.High ||
+				f.StaticStatus != model.Suspected || f.DynamicStatus != wantDyn ||
+				f.Origin != model.OriginStatic || f.Confidence != model.ConfidenceMedium ||
+				f.Fingerprint == "" || !slices.Equal(f.Mappings.CWE, []string{"CWE-200"}) {
+				t.Fatalf("verify=%v: unexpected env finding metadata: %+v", verify, f)
 			}
-			if f.ID != tc.id || f.Family != model.FamilyEnvLeak || f.Severity != tc.severity ||
-				f.Title == "" || f.Summary == "" || f.Remediation == "" ||
-				!slices.Equal(f.Mappings.CWE, []string{"CWE-200"}) {
-				t.Fatalf("unexpected metadata for %s: %+v", tc.id, f)
-			}
-		})
+		}
+
+		if _, leaked := bySurface[scalarLookupTool.ToolID]; leaked {
+			t.Fatalf("verify=%v: scalar int parameter must suppress ENV-DYNAMIC-LOOKUP", verify)
+		}
+		fLookup, ok := bySurface[lookupTool.ToolID]
+		if !ok || fLookup.ID != envDynamicLookup || fLookup.ToolID != lookupTool.ToolID ||
+			len(fLookup.Evidence) != 2 || fLookup.Evidence[0].Detail != "Tool parameter" ||
+			fLookup.Evidence[0].RedactedExcerpt != "key" || fLookup.Evidence[1].RedactedExcerpt != "os.environ.get" {
+			t.Fatalf("verify=%v: bad tool lookup finding: %+v", verify, fLookup)
+		}
+		fDump, ok := bySurface[dumpTool.ToolID]
+		if !ok || fDump.ID != envExposure || fDump.ToolID != dumpTool.ToolID ||
+			len(fDump.Evidence) != 2 || fDump.Evidence[0].Detail != "Process environment" ||
+			fDump.Evidence[0].RedactedExcerpt != "" || fDump.Evidence[1].RedactedExcerpt != "dict" {
+			t.Fatalf("verify=%v: bad dump finding: %+v", verify, fDump)
+		}
+		fRes, ok := bySurface[envResource.ResourceID]
+		if !ok || fRes.ID != envDynamicLookup || fRes.ToolID != "" ||
+			len(fRes.Evidence) != 2 || fRes.Evidence[0].Detail != "Resource parameter" ||
+			fRes.Evidence[0].RedactedExcerpt != "key" || fRes.Evidence[1].RedactedExcerpt != "os.getenv" {
+			t.Fatalf("verify=%v: bad resource lookup finding: %+v", verify, fRes)
+		}
 	}
 }
 
-func TestEnvLeakFindingEmission(t *testing.T) {
-	if _, err := exec.LookPath("opengrep"); err != nil {
-		t.Skipf("opengrep not found in PATH: %v", err)
-	}
-	repo := t.TempDir()
-	fixtures := map[string]string{
-		"server.py": `import os
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("env")
-
-
-@mcp.tool()
-def lookup(key: str) -> str:
-    return os.environ.get(key, "")
-
-
-@mcp.tool()
-def dump() -> dict:
-    return dict(os.environ)
-`,
-		"server.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
-
-const server = new McpServer({ name: "env", version: "1.0.0" });
-
-server.registerTool("lookup", { inputSchema: { key: z.string() } }, async ({ key }) => {
-  return { content: [{ type: "text", text: process.env[key] ?? "" }] };
-});
-
-server.registerTool("dump", {}, async () => {
-  return { content: [{ type: "text", text: JSON.stringify(process.env) }] };
-});
-`,
-	}
-	for name, src := range fixtures {
-		if err := os.WriteFile(filepath.Join(repo, name), []byte(src), 0o600); err != nil {
-			t.Fatalf("write fixture %s: %v", name, err)
-		}
-	}
-	runDir := t.TempDir()
-	snap, err := ingest.CreateSnapshot(t.Context(), repo, runDir)
-	if err != nil {
-		t.Fatalf("create snapshot: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := snap.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	analyzer := opengrep.SinkAnalyzer{RunDir: runDir, Jobs: 1, Interfile: true}
-	sinks, err := analyzer.Analyze(t.Context(), snap)
-	if err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
-	if len(sinks.ParseErrors) != 0 || len(sinks.FilesSkipped) != 0 {
-		t.Fatalf("incomplete engine scan: parse_errors=%v skipped=%v", sinks.ParseErrors, sinks.FilesSkipped)
-	}
-	for _, match := range sinks.Matches {
-		if match.RuleID == "" {
-			t.Fatalf("blank rule ID in match: %+v", match)
-		}
-	}
-	extracted, err := extract.ExtractWithMatches(t.Context(), snap, sinks.Matches)
-	if err != nil {
-		t.Fatalf("extract: %v", err)
-	}
-	if len(extracted.ParseErrors) != 0 {
-		t.Fatalf("unexpected extraction parse errors: %+v", extracted.ParseErrors)
-	}
-	evaluated := EvaluateSurfaces(extracted.Tools, extracted.Resources, extracted.Matches, false)
-	want := map[string]string{
-		"py:server.py:lookup": envDynamicLookup,
-		"py:server.py:dump":   envExposure,
-		"ts:server.ts:lookup": envDynamicLookup,
-		"ts:server.ts:dump":   envExposure,
-	}
-	got := make(map[string]model.Finding)
-	for _, f := range evaluated.Findings {
-		if f.ID != envDynamicLookup && f.ID != envExposure {
-			continue
-		}
-		if f.Family != model.FamilyEnvLeak || f.Severity != model.High || f.Title == "" || f.Summary == "" ||
-			f.Remediation == "" || !slices.Equal(f.Mappings.CWE, []string{"CWE-200"}) ||
-			f.Location == nil || f.Fingerprint == "" || len(f.Evidence) == 0 {
-			t.Fatalf("incomplete environment finding metadata: %+v", f)
-		}
-		got[f.Surface()+":"+f.ID] = f
-	}
-	for surface, ruleID := range want {
-		if _, ok := got[surface+":"+ruleID]; !ok {
-			t.Errorf("missing %s on %s; got %v", ruleID, surface, got)
-		}
-	}
-	if len(got) != len(want) {
-		t.Errorf("unexpected environment findings: got %d, want %d (%v)", len(got), len(want), got)
+func TestEnvDynamicLookupIgnoresEmptyParameter(t *testing.T) {
+	t.Parallel()
+	handler := model.Location{Path: "server.ts", StartLine: 1, EndLine: 5}
+	span := model.Location{Path: "server.ts", StartLine: 3, EndLine: 3, StartColumn: 1, EndColumn: 20}
+	tool := model.ToolFact{ToolID: "ts:server.ts:read", Name: "read", SourceLocation: &handler}
+	// Static/unparameterized env-dynamic-lookup without a tainted parameter must not emit.
+	matches := []opengrep.SinkMatch{{
+		ToolID:           tool.ToolID,
+		SurfaceID:        tool.ToolID,
+		HandlerSpan:      handler,
+		RuleID:           "env-dynamic-lookup",
+		NormalizedCallee: "process.env",
+		CallSpan:         span,
+		Span:             span,
+		TaintedParameter: "",
+	}}
+	res := Evaluate([]model.ToolFact{tool}, matches, false)
+	if len(res.Findings) != 0 {
+		t.Fatalf("expected 0 findings for env-dynamic-lookup with empty TaintedParameter, got %+v", res.Findings)
 	}
 }

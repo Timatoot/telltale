@@ -165,9 +165,16 @@ func TestFSMutVerifier(t *testing.T) {
 					t.Fatalf("calls %d settles %d", calls, settles)
 				}
 				if status == model.Confirmed {
+					wantDiff := "mut_diff=added"
+					switch action {
+					case "overwrite", "replace", "symlink":
+						wantDiff = "mut_diff=changed"
+					case "delete":
+						wantDiff = "mut_diff=removed"
+					}
 					ev := result.Evidence[0]
-					if ev.Source != model.SourceSandboxFS || !strings.Contains(ev.Detail, "boundary_claim=target_env_workspace_placeholder") || !strings.Contains(ev.Detail, "mut_diff=") {
-						t.Fatalf("bad evidence: %+v", ev)
+					if ev.Source != model.SourceSandboxFS || !strings.Contains(ev.Detail, "boundary_claim=target_env_workspace_placeholder") || !strings.Contains(ev.Detail, wantDiff) {
+						t.Fatalf("action=%s bad evidence: %+v (want %q)", action, ev, wantDiff)
 					}
 				}
 				if action == "overwrite" && calls != 11 {

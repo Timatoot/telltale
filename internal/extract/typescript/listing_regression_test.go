@@ -93,23 +93,6 @@ s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: TOO_MANY
 	}
 
 	// Mutated Map and duplicate-key Map both fall back to unresolved_dispatch.
-	rMap := scan(t, map[string]string{
-		"map.ts": lowSetup + `const h1 = () => 1;
-const h2 = () => 2;
-const m1 = new Map([["a", h1]]);
-m1.set("a", h2);
-const m2 = new Map([["b", h1], ["b", h2]]);
-s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
-  tools: [{ name: "a", inputSchema: {} }, { name: "b", inputSchema: {} }],
-}));
-s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
-  const { name, arguments: args } = req.params;
-  if (name === "a") return m1.get(name)(args);
-  return m2.get(name)(args);
-});
-`,
-	})
-	// Check mutated Map directly at top level (not behind `if (name === "a")` which is itself a direct branch):
 	rMutMap := scan(t, map[string]string{
 		"mutmap.ts": lowSetup + `const h1 = () => 1;
 const h2 = () => 2;
@@ -122,7 +105,6 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 });
 `,
 	})
-	_ = rMap
 	if len(rMutMap.UnresolvedRegistrations) != 1 || rMutMap.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
 		t.Fatalf("mutated Map must fail closed: %+v", rMutMap.UnresolvedRegistrations)
 	}

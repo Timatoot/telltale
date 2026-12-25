@@ -300,8 +300,10 @@ func TestCheckIDNormalization(t *testing.T) {
 	for _, prefix := range []string{"", "rules.", "rules.python.", "rules.typescript."} {
 		for id, tainted := range map[string]bool{
 			"fs-write": false, "fs-delete": false, "fs-overwrite": false, "exec": false, "network": false,
+			"network-mutating": false, "db-mutating": false,
 			"fs-read": true, "cmd-exec": true, "cmd-arg-exec": true, "cmd-eval": true, "fs-write-taint": true,
 			"fs-delete-taint": true, "fs-weak-guard": true, "ssrf-url": true, "ssrf-redirect-bypass": true, "sql-query": true,
+			"oauth-open-redirect": true, "oauth-token-passthrough": true,
 			"env-dynamic-lookup": true, "env-exposure": true,
 		} {
 			checkID := prefix + id
@@ -332,9 +334,14 @@ func TestCheckIDNormalization(t *testing.T) {
 			{"ssrf-url-sinks-sessions", "ssrf-url"},
 			{"ssrf-url-sinks-urllib", "ssrf-url"},
 			{"ssrf-url-sinks-media", "ssrf-url"},
+			{"fs-read-sinks-extra", "fs-read"},
+			{"fs-write-sinks-extra", "fs-write-taint"},
+			{"fs-delete-sinks-extra", "fs-delete-taint"},
+			{"cmd-exec-sinks-extra", "cmd-exec"},
+			{"cmd-arg-sinks-extra", "cmd-arg-exec"},
 			{"code-eval-bridge", "cmd-eval"},
 		} {
-			for _, prefix := range []string{"", "rules.", "rules.typescript."} {
+			for _, prefix := range []string{"", "rules.", "rules.python.", "rules.typescript."} {
 				checkID := prefix + tc.raw
 				const scan = `{"results":[{"check_id":%q,"path":"source","start":{"line":1,"col":1},"end":{"line":1,"col":2}}],"paths":{"scanned":["source"]},"errors":[]}`
 				out, err := decodeScan([]byte(fmt.Sprintf(scan, checkID)))
@@ -759,7 +766,212 @@ printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "${16}"
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	_, err = a.Analyze(t.Context(), snap)
+	fatal(t, err)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestOpengrepArgsIncludeTaintIntrafile(t *testing.T) {
+	for _, interfile := range []bool{false, true} {
+		name := "intrafile"
+		if interfile {
+			name = "interfile"
+		}
+		t.Run(name, func(t *testing.T) {
+			argsDir := t.TempDir()
+			argsFile := filepath.Join(argsDir, "args.txt")
+			a := analyzer(t)
+			a.Interfile = interfile
+			s := snapshot(t, a)
+			fake(t, `printf '%s\n' "$@" > "$ARGS_FILE"`+"\n"+`echo '{"results":[],"errors":[],"paths":{"scanned":["read.py","benign.py"]}}'`)
+			t.Setenv("ARGS_FILE", argsFile)
+			if interfile {
+				t.Setenv("EXPECT_INTERFILE", "1")
+			}
+
+			if _, err := a.Analyze(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(argsDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			data, err := root.ReadFile("args.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+			if count := countArg(args, "--taint-intrafile"); count != 1 {
+				t.Fatalf("opengrep args contain --taint-intrafile %d times: %v", count, args)
+			}
+			if got := slices.Contains(args, "--enable-interfile"); got != interfile {
+				t.Fatalf("interfile=%v, --enable-interfile present=%v in args %v", interfile, got, args)
+			}
+			if len(args) == 0 || args[len(args)-1] != s.Dir() {
+				t.Fatalf("target %q is not the final opengrep argument: %v", s.Dir(), args)
+			}
+		})
+	}
+}
+
+func countArg(args []string, want string) int {
+	count := 0
+	for _, arg := range args {
+		if arg == want {
+			count++
+		}
+	}
+	return count
+}
+
+func TestEmbeddedRulesMetadata(t *testing.T) {
+	t.Parallel()
+	rulesFS, err := fs.Sub(assets, "rules")
+	if err != nil {
+		t.Fatalf("open embedded rules: %v", err)
+	}
+	var pyCount, tsCount, ruleCount int
+	err = fs.WalkDir(rulesFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		if !strings.HasSuffix(rel, ".yaml") {
+			t.Errorf("non-YAML file leaked into embedded rules: %s", rel)
+			return nil
+		}
+		if strings.HasPrefix(rel, "python/") {
+			pyCount++
+		}
+		if strings.HasPrefix(rel, "typescript/") {
+			tsCount++
+		}
+		data, err := fs.ReadFile(rulesFS, rel)
+		if err != nil {
+			return err
+		}
+		var fileRules int
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "- id:") {
+				continue
+			}
+			rawID := strings.TrimSpace(strings.TrimPrefix(trimmed, "- id:"))
+			rawID = strings.Trim(rawID, `"'`)
+			fileRules++
+			ruleCount++
+			canonical, ok := normalizeRuleID(rawID)
+			if !ok {
+				t.Errorf("%s: embedded rule id %q is not recognized by normalizeRuleID", rel, rawID)
+			}
+			if canonical == "fs-weak-guard" {
+				if _, hasSub := weakGuardSubRuleIDs[rawID]; !hasSub && !strings.Contains(string(data), "guard_reason:") {
+					t.Errorf("%s: weak guard rule %q lacks guard_reason metadata", rel, rawID)
+				}
+			}
+		}
+		if fileRules == 0 {
+			t.Errorf("%s: embedded YAML defines 0 rules", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk embedded rules: %v", err)
+	}
+	if pyCount == 0 || tsCount == 0 || ruleCount == 0 {
+		t.Fatalf("unexpected embedded rule counts: py=%d ts=%d rules=%d", pyCount, tsCount, ruleCount)
+	}
+}
+
+func TestParserHelpers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rule     string
+		category string
+		oauth    bool
+		env      bool
+		envExp   bool
+	}{
+		{"fs-write", "fs_write", false, false, false},
+		{"fs-delete", "fs_delete", false, false, false},
+		{"fs-overwrite", "fs_overwrite", false, false, false},
+		{"exec", "exec", false, false, false},
+		{"network", "network", false, false, false},
+		{"network-mutating", "network_mutating", false, false, false},
+		{"db-mutating", "db_mutating", false, false, false},
+		{"oauth-open-redirect", "oauth_open_redirect", true, false, false},
+		{"oauth-token-passthrough", "oauth_token_passthrough", true, false, false},
+		{"env-dynamic-lookup", "env_dynamic_lookup", false, true, false},
+		{"env-exposure", "env_exposure", false, true, true},
+	} {
+		m := SinkMatch{RuleID: tc.rule}
+		if got := m.Category(); got != tc.category {
+			t.Errorf("%s Category() = %q, want %q", tc.rule, got, tc.category)
+		}
+		if got := m.IsOAuthRule(); got != tc.oauth {
+			t.Errorf("%s IsOAuthRule() = %v, want %v", tc.rule, got, tc.oauth)
+		}
+		if got := m.IsEnvRule(); got != tc.env {
+			t.Errorf("%s IsEnvRule() = %v, want %v", tc.rule, got, tc.env)
+		}
+		if got := m.IsEnvExposureRule(); got != tc.envExp {
+			t.Errorf("%s IsEnvExposureRule() = %v, want %v", tc.rule, got, tc.envExp)
+		}
+	}
+
+	for _, tc := range []struct{ exe, want string }{
+		{"git", "git"},
+		{"/usr/bin/git", "git"},
+		{`C:\Tools\curl`, "curl"},
+		{"ssh", "ssh"},
+		{"scp", "scp"},
+		{"sftp", "sftp"},
+		{"rsync", "rsync"},
+		{"wget", "wget"},
+		{"tar", "tar"},
+		{"find", "find"},
+		{"rg", "rg"},
+		{"grep", "grep"},
+		{"chrome", "chrome"},
+		{"chromium", "chromium"},
+		{"google-chrome", "google-chrome"},
+		{"google-chrome-stable", "google-chrome-stable"},
+		{"chromium-browser", "chromium-browser"},
+		{"python3", ""},
+		{"", ""},
+	} {
+		if got := ArgBinaryHint(tc.exe); got != tc.want {
+			t.Errorf("ArgBinaryHint(%q) = %q, want %q", tc.exe, got, tc.want)
+		}
+	}
+
+	// EnvExposure rule without metavariable source falls back to EnvSourceLabel.
+	const envScan = `{"results":[{"check_id":"rules.python.env-exposure","path":"srv.py","start":{"line":1,"col":1},"end":{"line":1,"col":12}}],"paths":{"scanned":["srv.py"]},"errors":[]}`
+	out, err := decodeScan([]byte(envScan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := out.result([]string{"srv.py"}, func(p string) (string, bool) { return p, p == "srv.py" })
+	if err != nil || len(res.Matches) != 1 || res.Matches[0].TaintedParameter != EnvSourceLabel {
+		t.Fatalf("env-exposure fallback: matches=%+v err=%v", res.Matches, err)
+	}
+}
+
+func TestShardingHelpersAndBounds(t *testing.T) {
+	t.Parallel()
+	if got := (SinkAnalyzer{Jobs: 4, Interfile: true}).effectiveJobs(); got != 1 {
+		t.Fatalf("interfile effectiveJobs = %d, want 1", got)
+	}
+	if got := (SinkAnalyzer{Jobs: 99}).effectiveJobs(); got > 4 || got < 1 {
+		t.Fatalf("capped effectiveJobs = %d, want [1,4]", got)
+	}
+	if small, large := partitionSnapshotFiles(nil); len(small) != 0 || len(large) != 0 {
+		t.Fatalf("nil snapshot partitioned into small=%v large=%v", small, large)
+	}
+	for _, invalid := range []int{0, 1, 5, -1} {
+		if _, err := ruleShardGroups(invalid); err == nil {
+			t.Fatalf("ruleShardGroups(%d) succeeded, want error", invalid)
+		}
 	}
 }

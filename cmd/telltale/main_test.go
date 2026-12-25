@@ -1482,7 +1482,7 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "s.py"), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, sink := range []string{"ssrf-url", "sql-query"} {
+	for _, sink := range []string{"ssrf-url", "sql-query", "env-dynamic-lookup", "env-exposure"} {
 		t.Run(sink, func(t *testing.T) {
 			engine := fixtureAnalyzer{result: opengrep.Result{Matches: []opengrep.SinkMatch{{RuleID: sink, TaintedParameter: "path", Span: model.Location{Path: "s.py", StartLine: 5, EndLine: 5, StartColumn: 17, EndColumn: 21}}}}}
 			out := filepath.Join(t.TempDir(), "r.json")

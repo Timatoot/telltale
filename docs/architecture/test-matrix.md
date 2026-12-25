@@ -1,8 +1,8 @@
 # Required Edge-Case Test Matrix
 
-This matrix maps security boundaries and edge cases to their implemented tests through v7 ([PLAN_V7.md](../PLAN_V7.md)).
+This matrix maps security boundaries and edge cases to their implemented tests through v7 ([PLAN_V7.md](../plan_archive/PLAN_V7.md)) and post-v7 Wave 4 / `ENV-*` hardening.
 
-Slice 12 checkpoint results are recorded in the [Stage 1 plan](../PLAN_V3_STAGE1.md#slice-12-comprehensive-v3-static-fixture-suite-corpus-uplift-re-baseline--stage-1-hunting-checkpoint-gate). The [Stage 2 plan](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate) records the release-gate results and live Podman status.
+Slice 12 checkpoint results are recorded in the [Stage 1 plan](../plan_archive/PLAN_V3_STAGE1.md#slice-12-comprehensive-v3-static-fixture-suite-corpus-uplift-re-baseline--stage-1-hunting-checkpoint-gate). The [Stage 2 plan](../plan_archive/PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate) records the release-gate results and live Podman status.
 
 | Area | Required cases | Implemented test evidence |
 | :--- | :--- | :--- |
@@ -18,7 +18,7 @@ Slice 12 checkpoint results are recorded in the [Stage 1 plan](../PLAN_V3_STAGE1
 | **Image hazards** | image `VOLUME` (ignored), image `USER root` (overridden), missing HOME/cache on read-only rootfs (crash → `inconclusive`), image absent (`2`), pids-limit hit; **v2:** Node.js container execution under read-only rootfs + `/tmp:noexec` + `pids-limit=64` | `TestRootlessIsolation`, `TestNodeRootlessIsolation`, `TestAuditCleanup` |
 | **Isolation & `--target-env`** | rootful Podman, remote service, missing cgroup controller (all `2`); `containers.conf` `env_host=true` and extra default volume (inspection → `2`); cgroup limits read back after start; **v3 Stage 2:** `--target-env KEY=VALUE` delivery verified in inspect, bare key / blocked loader & runtime keys (`LD_PRELOAD`, `PYTHONPATH`, `NODE_OPTIONS`, `PATH`, `CONTAINER_*`) rejected (`2`), `/restricted-mut` mounted only for FS write/delete sessions and never on other sessions | `TestPreflight`, `TestInspection`, `TestCgroupMismatchesRemove`, `TestRootlessIsolation`, `TestNodeRootlessIsolation`; **v3 Stage 2:** `TestTargetEnv`, `TestInvalidTargetEnv`, `TestParseTargetEnv`, `TestParseTargetEnvLimits`, `TestMutationMountInspection`, `TestRestrictedMutationMountLifecycle`, `TestStage2VerifyCLI` |
 | **Cleanup** | normal exit, per-session timeout, `--verify-budget` exhaustion, `SIGINT`, double `SIGINT`, `SIGKILL` of `telltale` (container self-removes via `--timeout`), concurrent runs don't remove each other's containers; **v3 Stage 2:** disposable `/restricted-mut` temp dirs cleaned on normal, timeout, and interrupted runs | `TestAuditCleanup`, `TestConmonTimeout`, `TestGuardOwnerDeathAndConcurrentRun`, `TestGuardContainerReconciliation`, `TestDoubleSignalAbortsSessionWait`; **v3 Stage 2:** `TestMutationFixtures`, `TestMutationWatchdog`, `TestRestrictedMutationMountLifecycle`, `TestAuditCleanup` (mutation mount SIGINT/SIGKILL subtests) |
-| **Reporting & `telltale-sweep`** | bidi/zero-width/ANSI in descriptions escaped in terminal, HTML, SARIF; `<script>` neutralized in HTML; SARIF has no `message.markdown`; canary token absent from all artifacts; byte-identical JSON across two checkout paths; `ts:`/`js:` tool ID path validation & `target.languages` ordering; fingerprints stable across line-shifting edits and preserved for Python; **v3 Stage 1:** Schema `1.2` determinism with `resources`/`transports`/`call-chain` evidence, `cmd/telltale-sweep` parallel offline sweep ranking findings + unannotated `inferred_sinks` + per-repo error isolation; **v3 Stage 2:** `--target-env` values redacted across all report formats | `TestReporterBoundaries`, `TestJSONSchema`, `TestJSONStaticToolIDPaths`, `TestSARIFSchema`, `TestSARIFSourceRegions`, `TestStaticE2E`, `TestToolIDForLanguage`, `TestPythonV1Fingerprint`, `TestVerifyCanaryRedactionInAllReports`, `TestNodeVerifyCLIOutcomes`; **v3 Stage 1 (Slice 1):** `TestSurfaceIDPathEscapes`, `TestFrozenTaintSinkFingerprints`, `TestJSONStaticSurfaceIDPaths`, `TestSurfaceReports`; **v3 Stage 1 (Slice 11):** `TestSharedStaticPipeline`, `TestSweepDeterminismAndManifestFormats`, `TestSweepIsolatesRepositoryFailures`, `TestSweepAtomicPublication`, `TestSweepInputBoundary`, `TestSweepFlags`, `TestUnannotatedSinkSummary`, `TestSweepUnannotatedSinkRanking`; **Stage 2:** `TestStderrTargetEnvRedaction`, `TestTargetEnvCLIReports`, `TestTargetEnvCLIDiagnostics`, `TestVerifyTargetEnvReportsAndFailures`, `TestStage2VerifyCLI` |
+| **Reporting & `telltale-sweep`** | bidi/zero-width/ANSI in descriptions escaped in terminal, HTML, SARIF; `<script>` neutralized in HTML; SARIF has no `message.markdown`; canary token absent from all artifacts; byte-identical JSON across two checkout paths; `ts:`/`js:` tool ID path validation & `target.languages` ordering; fingerprints stable across line-shifting edits and preserved for Python; **v3 Stage 1:** Schema `1.2` determinism with `resources`/`transports`/`call-chain` evidence, `cmd/telltale-sweep` parallel offline sweep ranking findings + unannotated `inferred_sinks` + per-repo error isolation; **v3 Stage 2:** `--target-env` values redacted across all report formats | `TestReporterBoundaries`, `TestJSONSchema`, `TestJSONStaticToolIDPaths`, `TestSARIFSchema`, `TestSARIFSourceRegions`, `TestStaticE2E`, `TestToolIDForLanguage`, `TestFrozenTaintSinkFingerprints`, `TestVerifyCanaryRedactionInAllReports`, `TestNodeVerifyCLIOutcomes`, `TestPublishSourcePathAndMultiArtifactRollback`, `TestPublishSymlinkReplaceAndRollbackPreservesTarget`, `TestPublishRejectsInvalidSpecialAndAliasedDestinations`; **v3 Stage 1 (Slice 1):** `TestSurfaceIDPathEscapes`, `TestFrozenTaintSinkFingerprints`, `TestJSONStaticSurfaceIDPaths`, `TestSurfaceReports`; **v3 Stage 1 (Slice 11):** `TestSharedStaticPipeline`, `TestSweepDeterminismAndManifestFormats`, `TestSweepIsolatesRepositoryFailures`, `TestSweepAtomicPublication`, `TestSweepInputBoundary`, `TestSweepFlags`, `TestUnannotatedSinkSummary`, `TestSweepUnannotatedSinkRanking`, `TestDistinctAggregateAndOutputBoundaries`; **Stage 2:** `TestStderrTargetEnvRedaction`, `TestTargetEnvCLIReports`, `TestTargetEnvCLIDiagnostics`, `TestVerifyTargetEnvReportsAndFailures`, `TestStage2VerifyCLI` |
 | **Policy / exit codes** | `not_reproduced`/`inconclusive` high finding still gates; `--verified-only` gates on `proven`; `--strict --verify` without `{workspace}` exits `3` when FS hypotheses exist; invalid `--lang` exits `2`; precedence `2` > `1` > `3` > `0`; artifact write failure exits `2` with no partial files; **v3 Stage 1:** `--interfile` preflight failure exits `2`, static-only `SSRF-*`/`SQL-*`/`TRANSPORT-*` map to `not_applicable` under `--verify` without tripping `--strict` exit `3`; **v3 Stage 2:** invalid `--target-env` exits `2` | `TestPolicyEvidenceAndPrecedence`, `TestVerifyNoWorkspacePolicyAndPrecedence`, `TestRunFatalErrorsExit2`, `TestArtifactPublication`, `TestStaticE2E`, `TestVerifyCLIOutcomes`, `TestNodeVerifyCLIOutcomes`; **v3 Stage 1 (Slices 1, 5, 6 & 10):** `TestPolicyStrictCoverage`, `TestTransportAuditCLI`, `TestInterfilePreflightFailure`, `TestInterfileReport`, `TestOrchestratorStaticOnly`, `TestResourceAttributionCLI`; **Stage 2:** `TestParseRejectsInvalidTargetEnvWithoutEchoingValues`, `TestVerifyTargetEnvReportsAndFailures`, `TestOrchestratorStage2PendingOutcomes`, `TestStage2VerifyCLI` |
 
 ## Stage 1 hunting checkpoint evidence (Slice 12)
@@ -49,7 +49,7 @@ V3S1-RISK-02 and V3S1-RISK-03 are covered by the bounded ingestion and extractio
 | Stage 2 environment, isolation, and cleanup | `TestTargetEnv`, `TestMutationMountInspection`, `TestVerifyTargetEnvReportsAndFailures`, `TestMutationWatchdog`, and the live `TestStage2VerifyCLI`, `TestRestrictedMutationMountLifecycle`, and `TestAuditCleanup` cases |
 | Stage 2 expanded corpus (V3S2-RISK-09) | `TestHeldOutCorpus` checks at least 14 pins and exact tool, resource, and transport inventories and coverage diagnostics. `TestValidateCorpusFindings` enforces reviewed finding identities and rejects `proven` false positives. [Corpus manifest](../../testdata/corpus/MANIFEST.md#v3-stage-2--slice-10-expansion) |
 
-All static acceptance checks and live Rootless Podman integration suites above passed on Fedora 44 with Rootless Podman 5.8.9 (`crun`, cgroup v2) and Opengrep 2.0.0. See [Slice 10 release gate results](../PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate).
+All static acceptance checks and live Rootless Podman integration suites above passed on Fedora 44 with Rootless Podman 5.8.9 (`crun`, cgroup v2) and Opengrep 2.0.0. See [Slice 10 release gate results](../plan_archive/PLAN_V3_STAGE2.md#slice-10-expanded-held-out-real-world-oss-corpus-test-matrix-audit-docs-sync--final-v3-release-gate).
 
 ## v4 edge-case coverage
 
@@ -63,7 +63,7 @@ All static acceptance checks and live Rootless Podman integration suites above p
 
 ## v4 release gate
 
-The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0 and check-jsonschema 0.40.0. The Go build and linter caches were redirected to writable directories. [Slice 5 commands](../PLAN_V4.md#slice-5-docs-sync--final-v4-release-gate)
+The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0 and check-jsonschema 0.40.0. The Go build and linter caches were redirected to writable directories. [Slice 5 commands](../plan_archive/PLAN_V4.md#slice-5-docs-sync--final-v4-release-gate)
 
 | Check | Result |
 | --- | --- |
@@ -99,7 +99,7 @@ Both vendored repositories were audited with `--interfile --strict --json` using
 
 ## v5 release gate
 
-The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, and check-jsonschema 0.40.0. Go and linter caches were redirected to writable directories. [Slice 5 commands](../PLAN_V5.md#slice-5-corpus-sync-docs-sync--final-v5-release-gate)
+The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, and check-jsonschema 0.40.0. Go and linter caches were redirected to writable directories. [Slice 5 commands](../plan_archive/PLAN_V5.md#slice-5-corpus-sync-docs-sync--final-v5-release-gate)
 
 | Check | Result |
 | --- | --- |
@@ -126,7 +126,7 @@ The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.
 
 ## v6 release gate
 
-The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../PLAN_V6.md#slice-6-synthetic-fixtures-vendored-corpus-re-baseline-docs-sync--final-v6-release-gate)
+The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../plan_archive/PLAN_V6.md#slice-6-synthetic-fixtures-vendored-corpus-re-baseline-docs-sync--final-v6-release-gate)
 
 | Check | Result |
 | --- | --- |
@@ -153,7 +153,7 @@ The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.
 
 ## v7 release gate
 
-The checks ran on Linux (`linux/amd64`) with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../PLAN_V7.md#release-gate-verification-commands)
+The checks ran on Linux (`linux/amd64`) with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../plan_archive/PLAN_V7.md#release-gate-verification-commands)
 
 | Check | Result |
 | --- | --- |
@@ -166,3 +166,11 @@ The checks ran on Linux (`linux/amd64`) with Go 1.26.11, golangci-lint 2.15.0, O
 | `TestStaticE2E` | Acceptance wrapper exit `0`, including `v7` synthetic CVE pairs (`cmd_arg`, `weak_path`, `ssrf`, `transport_oauth`), overlap deduplication, checkout-independent JSON determinism, and deterministic `telltale-sweep` ranking across worker counts 1 and 4. |
 | `TestHeldOutCorpus` | Acceptance wrapper exit `0` across all 14 re-baselined repositories (180 files, 78 tools, 2 resources, 14 transports, zero parse errors; 2 new source-reviewed `TRANSPORT-MISSING-AUTH` true positives on `arxiv-mcp-server` and `google-calendar-mcp`; all v1–v6 fingerprints preserved; zero `proven` false positives). [Corpus re-baseline](../../testdata/corpus/MANIFEST.md#v7--slice-6-re-baseline) |
 | Live Rootless Podman integration | Exit `0` across `./internal/sandbox/...`, `./internal/verify/...` (including `TestV7DynamicCMDArgInjection` for Python and Node.js), and `./cmd/telltale/...` with `-tags=integration -race -count=1` on Rootless Podman 5.8.9 (`podman --remote=false ps -a --filter label=telltale.run` returned zero leaked containers). |
+
+## Post-v7 Wave 4 & `ENV-*` coverage
+
+| Area | Required cases | Implemented test evidence |
+| :--- | :--- | :--- |
+| **Environment-variable leaks (`ENV-*`)** | `ENV-DYNAMIC-LOOKUP` (suppressed on scalar non-string types, allowlisted/static keys clean, included in `unattributed_leads`, static-only `not_applicable` under `--verify`), `ENV-VARIABLE-EXPOSURE` (not suppressed on scalar types, emits with `Process environment` declared evidence, static-only `not_applicable` under `--verify`). | Annotated `env_leak.{py,ts}` rules, `TestEnvLeakFindingEmission`, `TestEnvDynamicLookupIgnoresEmptyParameter`, `TestEnvLeakSanitizersPython`, `TestEnvLeakSanitizersTypeScript`, `TestSchema12RuleCatalog`, `TestOrchestratorStaticOnly`, `TestVerifyStaticOnlyTaintCLI`, `TestStaticE2E/wave4/fn_twins`, `TestSARIFSchema` |
+| **Intrafile `source_in_call` / `sink_in_call` attribution** | Hermetic synthetic-trace rebasing and fail-closed controls (literals, cycles, variadic/spread calls, destructuring, nested keyword chains) + live Opengrep `--taint-intrafile` cross-function attribution and SSRF allowlist mutation controls. | `TestSourceInCallHermeticRebasingAndFailClosed`, `TestSourceInCallHermeticNestedAndKeywordAndSinkParam`, `TestSourceInCallHermeticCycleAndVariadicFailClosed`, `TestSourceInCallHermeticTypeScriptRebasingAndFailClosed`, `TestSourceInCallHermeticTypeScriptDestructuredAndRestFailClosed`, `TestIntrafileScope*` (`-tags=staticacceptance`) |
+| **Structural contract AST provenance & Wave 4 suites** | Closed-proof AST provenance for idempotent init, read-only safe, non-destructive, unreachable network, `network-mutating`, `db-mutating`, and missing-annotation controls; all 9 `wave4_*` fixture suites, 64/64 companion Opengrep rule tests, and hermetic canary/publish/snapshot-root hardening. | `TestContractProvenanceFlags`, `TestContractMissingAnnotationsEmitZeroFindings`, `TestWave4PromotedFixtureExtraction`, `TestStaticE2E/wave4`, `TestSARIFSchema`, `TestVariants*`, `TestCreateSnapshotRootValidation`, `TestPublish*`, `opengrep test ./internal/opengrep/rules` (64/64) |

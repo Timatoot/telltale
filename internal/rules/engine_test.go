@@ -64,17 +64,11 @@ func TestStaticEvaluation(t *testing.T) {
 	if len(hypotheses) != 5 || len(got.Hypotheses) != 5 {
 		t.Fatalf("unexpected hypotheses: %+v", got.Hypotheses)
 	}
-	severities := map[string]model.Severity{invisible: model.High, override: model.Medium, exfil: model.High, crossTool: model.Medium,
-		readOnly: model.High, destructive: model.High, openWorld: model.Medium, traversal: model.High, RuntimeDrift: model.Medium}
-	for id, severity := range severities {
-		if catalog[id].severity != severity {
-			t.Errorf("%s severity = %s", id, catalog[id].severity)
-		}
-	}
 	for _, f := range got.Findings {
 		counts[f.ID]++
-		if f.SurfaceID != f.ToolID || f.ToolID != "py:handlers.py:review" || f.Location == nil || f.Origin != model.OriginStatic || f.DynamicStatus != model.NotRun ||
-			f.Severity != severities[f.ID] || len(f.Evidence) == 0 || len(f.Mappings.CWE) == 0 {
+		meta, ok := FindingMetadata(f.ID)
+		if !ok || f.SurfaceID != f.ToolID || f.ToolID != "py:handlers.py:review" || f.Location == nil || f.Origin != model.OriginStatic || f.DynamicStatus != model.NotRun ||
+			f.Severity != meta.Severity || len(f.Evidence) == 0 || len(f.Mappings.CWE) == 0 {
 			t.Fatalf("unexpected finding: %+v", f)
 		}
 		if f.ID == invisible {

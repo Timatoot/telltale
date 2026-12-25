@@ -16,6 +16,11 @@ func TestSanitize(t *testing.T) {
 		{"prefix 65fbc132d649a07e7b492a3c20df81e5", "prefix " + redacted},
 		{"local canary-value in canary-value", "local " + redacted + " in " + redacted},
 		{"normal readable description", "normal readable description"},
+		// Low-entropy >=24-char identifiers and low-entropy 32-hex must NOT be falsely redacted.
+		{"aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"long_benign_identifier_name_here", "long_benign_identifier_name_here"},
+		{"00000000000000000000000000000000", "00000000000000000000000000000000"},
+		{"0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcde"},
 	} {
 		if got := Sanitize(tc.input, "canary-value", 512); got != tc.want {
 			t.Errorf("Sanitize(%q) = %q, want %q", tc.input, got, tc.want)

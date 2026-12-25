@@ -11,12 +11,17 @@ import (
 )
 
 func TestEncodedCanaryAcrossReports(t *testing.T) {
-	token := strings.Repeat("0123456789abcdef", 4)
+	// Include characters whose standard vs URL-safe base64 encodings diverge (+,/ vs -,_).
+	token := "?>?>?>?>0123456789abcdef?>?>?>?>0123456789abcdef?>?>?>?>01234567"
 	encodedHex := hex.EncodeToString([]byte(token))
+	stdB64 := base64.StdEncoding.EncodeToString([]byte(token))
+	urlB64 := base64.RawURLEncoding.EncodeToString([]byte(token))
+	if !strings.ContainsAny(stdB64, "+/") || !strings.ContainsAny(urlB64, "-_") {
+		t.Fatalf("test token must produce distinct std (%q) and url (%q) base64", stdB64, urlB64)
+	}
 	for _, value := range []string{
 		token, encodedHex, strings.ToUpper(encodedHex),
-		base64.StdEncoding.EncodeToString([]byte(token)),
-		base64.RawURLEncoding.EncodeToString([]byte(token)),
+		stdB64, urlB64,
 		base64.StdEncoding.EncodeToString([]byte("x" + token + "suffix")),
 		base64.StdEncoding.EncodeToString([]byte("xy" + token + "suffix")),
 	} {
@@ -39,9 +44,18 @@ func TestEncodedCanaryAcrossReports(t *testing.T) {
 			}
 		}
 	}
-	r, _ := reporterFixture()
+
+	// Verify fail-closed output guard catches leaked encoded token on ALL 4 renderers.
+	r, snapshot := reporterFixture()
 	r.Findings[0].ID = encodedHex // Trusted field outside presentation redaction.
-	if data, err := RenderJSON(&r, token); err == nil || data != nil {
-		t.Fatal("final output guard accepted encoded token")
+	for name, render := range map[string]func() ([]byte, error){
+		"json":     func() ([]byte, error) { return RenderJSON(&r, token) },
+		"terminal": func() ([]byte, error) { return RenderTerminal(&r, token, true) },
+		"sarif":    func() ([]byte, error) { return RenderSARIF(&r, token, snapshot) },
+		"html":     func() ([]byte, error) { return RenderHTML(&r, token) },
+	} {
+		if data, err := render(); err == nil || data != nil {
+			t.Fatalf("%s final output guard accepted encoded token", name)
+		}
 	}
 }

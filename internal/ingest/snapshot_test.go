@@ -454,8 +454,13 @@ func TestSubstitutionAfterLstat(t *testing.T) {
 
 func TestCandidateCount(t *testing.T) {
 	repo := tempRoot(t)
+	// Hardlink 10,001 entries to one empty template file (same pattern as
+	// TestSourceByteBudgets) to exercise the exact 10,000-file cap quickly.
+	write(t, repo, "template", nil)
 	for i := 10_000; i >= 0; i-- {
-		write(t, repo, fmt.Sprintf("%05d.py", i), nil)
+		if err := repo.Link("template", fmt.Sprintf("%05d.py", i)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s := snapshot(t, repo)
 	if len(s.Files) != 10_000 || !slices.Equal(s.FilesSkipped, []model.SkippedFile{{Path: "10000.py", Reason: model.CountCap}}) {
@@ -463,6 +468,59 @@ func TestCandidateCount(t *testing.T) {
 	}
 	if _, err := s.Root().Stat("10000.py"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("over-budget file: %v", err)
+	}
+}
+
+func TestCreateSnapshotRootValidation(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	regularFile := filepath.Join(base, "file.py")
+	if err := os.WriteFile(regularFile, []byte("x = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifoPath := filepath.Join(base, "pipe")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"symlink directory", linkDir},
+		{"symlink directory with trailing slash", linkDir + "/"},
+		{"regular file", regularFile},
+		{"fifo", fifoPath},
+		{"nonexistent", filepath.Join(base, "missing")},
+		{"empty path", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			done := make(chan error, 1)
+			go func() {
+				snap, err := CreateSnapshot(t.Context(), tc.path, t.TempDir())
+				if snap != nil {
+					_ = snap.Close()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatalf("CreateSnapshot(%q) succeeded, want fail-closed error", tc.path)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("CreateSnapshot(%q) blocked", tc.path)
+			}
+		})
 	}
 }
 

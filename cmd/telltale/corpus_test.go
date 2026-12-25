@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/rules"
 )
 
 func TestHeldOutCorpus(t *testing.T) {
@@ -78,8 +79,15 @@ func TestHeldOutCorpus(t *testing.T) {
 			if code != report.Summary.AnalysisExitCode {
 				t.Fatalf("exit code %d != report analysis_exit_code %d", code, report.Summary.AnalysisExitCode)
 			}
-			if len(want.Findings) == 0 && code != 0 {
-				t.Fatalf("expected exit 0 for zero-finding expectations, got %d", code)
+			wantExit := 0
+			for _, f := range want.Findings {
+				if meta, ok := rules.FindingMetadata(f.RuleID); ok && (meta.Severity == model.High || meta.Severity == model.Critical) {
+					wantExit = 1
+					break
+				}
+			}
+			if code != wantExit {
+				t.Fatalf("expected exit %d for %s, got %d (findings=%+v)", wantExit, repo, code, report.Findings)
 			}
 			if report.Target.RepoName != repo || report.Target.Mode != "static" ||
 				want.FilesScanned <= 0 || report.Coverage.FilesScanned != want.FilesScanned {

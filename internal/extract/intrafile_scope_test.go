@@ -1,3 +1,5 @@
+//go:build staticacceptance
+
 package extract_test
 
 import (
@@ -103,6 +105,16 @@ server.tool("save_file", { url: z.string(), dir: z.string(), data: z.string() },
 	if counts["CMD-INJECTION"] != 1 || counts["FS-PATH-TRAVERSAL-WRITE"] != 1 {
 		t.Fatalf("findings = %+v, counts = %v", findings, counts)
 	}
+	byRule := make(map[string]model.Finding, len(findings))
+	for _, f := range findings {
+		byRule[f.ID] = f
+	}
+	if byRule["CMD-INJECTION"].ToolID != "ts:server.ts:run_shell" {
+		t.Fatalf("CMD-INJECTION attributed to %q, want ts:server.ts:run_shell", byRule["CMD-INJECTION"].ToolID)
+	}
+	if byRule["FS-PATH-TRAVERSAL-WRITE"].ToolID != "ts:server.ts:save_file" {
+		t.Fatalf("FS-PATH-TRAVERSAL-WRITE attributed to %q, want ts:server.ts:save_file", byRule["FS-PATH-TRAVERSAL-WRITE"].ToolID)
+	}
 }
 
 func TestIntrafileScopePythonHelperSinks(t *testing.T) {
@@ -177,7 +189,10 @@ server.tool("run_shell_literal", { name: z.string() }, async (args) => {
 });
 `,
 		}
-		_, findings := scanIntrafileFixture(t, files)
+		result, findings := scanIntrafileFixture(t, files)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "run_shell_literal" {
+			t.Fatalf("expected run_shell_literal tool extracted, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["CMD-INJECTION"] != 0 {
 			t.Fatalf("literal helper argument produced findings: %+v", findings)
 		}
@@ -203,7 +218,10 @@ server.tool("save_file_literal", { data: z.string() }, async (args) => {
 });
 `,
 		}
-		_, findings := scanIntrafileFixture(t, files)
+		result, findings := scanIntrafileFixture(t, files)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "save_file_literal" {
+			t.Fatalf("expected save_file_literal tool extracted, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL-WRITE"] != 0 {
 			t.Fatalf("literal filename helper produced findings: %+v", findings)
 		}
@@ -236,7 +254,10 @@ server.tool("read_guarded", { name: z.string() }, async (args) => {
 });
 `,
 		}
-		_, findings := scanIntrafileFixture(t, files)
+		result, findings := scanIntrafileFixture(t, files)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "read_guarded" {
+			t.Fatalf("expected read_guarded tool extracted, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL"] != 0 {
 			t.Fatalf("arbitrary helper calls produced findings: %+v", findings)
 		}
@@ -262,7 +283,10 @@ def save_fixed(note: str) -> str:
     return out_path
 `,
 		}
-		_, findings := scanIntrafileFixture(t, files)
+		result, findings := scanIntrafileFixture(t, files)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "save_fixed" {
+			t.Fatalf("expected save_fixed tool extracted, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL-WRITE"] != 0 {
 			t.Fatalf("literal Python helper argument produced findings: %+v", findings)
 		}
@@ -425,7 +449,10 @@ server.tool("nested_read", { name: z.string() }, async (args) => {
 });
 `,
 		}
-		_, findings := scanIntrafileFixture(t, positive)
+		result, findings := scanIntrafileFixture(t, positive)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "nested_read" {
+			t.Fatalf("expected nested_read tool, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL"] != 1 {
 			t.Fatalf("positive nested TypeScript findings=%+v counts=%v", findings, counts)
 		}
@@ -452,7 +479,10 @@ server.tool("nested_read", { name: z.string() }, async (args) => {
 });
 `,
 		}
-		_, findings = scanIntrafileFixture(t, negative)
+		result, findings = scanIntrafileFixture(t, negative)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "nested_read" {
+			t.Fatalf("expected nested_read tool on negative, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL"] != 0 {
 			t.Fatalf("negative nested TypeScript findings=%+v counts=%v", findings, counts)
 		}
@@ -481,7 +511,10 @@ def nested_open(name: str) -> str:
     return path
 `,
 		}
-		_, findings := scanIntrafileFixture(t, positive)
+		result, findings := scanIntrafileFixture(t, positive)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "nested_open" {
+			t.Fatalf("expected nested_open tool, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL-WRITE"] != 1 {
 			t.Fatalf("positive nested Python findings=%+v counts=%v", findings, counts)
 		}
@@ -508,7 +541,10 @@ def nested_open(name: str) -> str:
     return path
 `,
 		}
-		_, findings = scanIntrafileFixture(t, negative)
+		result, findings = scanIntrafileFixture(t, negative)
+		if len(result.Tools) != 1 || result.Tools[0].Name != "nested_open" {
+			t.Fatalf("expected nested_open tool on negative, got %+v", result.Tools)
+		}
 		if counts := findingCounts(findings); counts["FS-PATH-TRAVERSAL-WRITE"] != 0 {
 			t.Fatalf("negative nested Python findings=%+v counts=%v", findings, counts)
 		}

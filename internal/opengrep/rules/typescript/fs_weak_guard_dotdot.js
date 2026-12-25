@@ -8,11 +8,25 @@ function naiveStrip(name) {
     return name.replace(/\.\./g, "");
 }
 
-module.exports = { lexicalOnly, prefixNoSep, naiveStrip, safeRealpath };
+function naiveStripAll(name) {
+    // ruleid: fs-weak-guard-naive-dotdot
+    return name.replaceAll("..", "");
+}
 
-// JavaScript realpath parity: these fixtures are parsed, never executed.
-import { realpathSync as canonical } from "node:fs";
-import { realpath as canonicalAsync } from "node:fs/promises";
+function safeAllowlistStrip(name) {
+    // ok: fs-weak-guard-naive-dotdot
+    return name.replace(/[^A-Za-z0-9._-]+/g, "");
+}
 
-// REV-12 JS parity: let/var/split-assign, fsp = fs.promises, plain { promises }, CJS alias, inline, callback.
-const fsp = fs.promises;
+function safeRealpath(name) {
+    const realRoot = fs.realpathSync(ROOT);
+    const realTarget = fs.realpathSync(path.resolve(realRoot, name));
+    const rel = path.relative(realRoot, realTarget);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error("outside root");
+    }
+    // ok: fs-weak-guard-naive-dotdot
+    return fs.readFileSync(realTarget, "utf8");
+}
+
+module.exports = { naiveStrip, naiveStripAll, safeAllowlistStrip, safeRealpath };

@@ -28,4 +28,4 @@ rules:
               - pattern: '$CURSOR.executescript($SQL)'
           - metavariable-regex:
               metavariable: $SQL
-              regex: (?i)(DELETE|UPDATE|INSERT|DROP|REPLACE|TRUNCATE)
+              regex: (?i)^[rfbu]{0,2}(?:"""|'''|["'])\s*(?:DELETE|UPDATE|INSERT|DROP|REPLACE|TRUNCATE)\b

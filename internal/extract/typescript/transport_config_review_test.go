@@ -29,6 +29,13 @@ func TestOAuthConfigReviewForms(t *testing.T) {
 		if len(r.ParseErrors) != 0 || !r.OAuthScopeDetected || len(r.OAuthConfigIssues) != 2 {
 			t.Fatalf("%s: %+v", source, r)
 		}
+		seenRules := map[string]bool{}
+		for _, iss := range r.OAuthConfigIssues {
+			seenRules[iss.RuleID] = true
+		}
+		if !seenRules["TRANSPORT-OAUTH-INSECURE-CONFIG"] || !seenRules["TRANSPORT-OAUTH-OPEN-REDIRECT"] {
+			t.Fatalf("%s: unexpected OAuth issue kinds %+v", source, r.OAuthConfigIssues)
+		}
 	}
 	control := scan(t, map[string]string{"app.ts": "app.get(`/.well-known/${route}`, handler); const cfg = {requirePKCE:true, redirect_uris:['https://app.example.test/cb']};"})
 	if control.OAuthScopeDetected || len(control.OAuthConfigIssues) != 0 {

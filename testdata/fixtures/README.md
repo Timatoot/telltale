@@ -18,7 +18,7 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `js_compiled_only` | A strict default scan includes `dist/server.js` and discovers one tool. |
 | `opengrep` | The real-engine acceptance test checks sink spans and coverage despite target-authored ignore settings. |
 | `rules` | Handler source shared by the hermetic rule-engine tests. |
-| `v3_transport_vuln` / `v3_transport_benign` | Static HTTP/SSE transport fixtures (`server.py` and `src/index.ts`): positive fixture emits `TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-DNS-REBINDING`, and `TRANSPORT-WILDCARD-CORS`; benign fixture passes with auth, Host/Origin protection, and non-wildcard CORS. |
+| `v3_transport_vuln` / `v3_transport_benign` | Static HTTP/SSE transport fixtures (`server.py` and `src/index.ts`): positive fixture emits `TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-MISSING-AUTH`, `TRANSPORT-DNS-REBINDING`, and `TRANSPORT-WILDCARD-CORS` (5 findings total); benign fixture passes with auth, Host/Origin protection, and non-wildcard CORS. |
 
 ### v3 Stage 1 fixture pairs
 
@@ -33,7 +33,9 @@ Each new family pair contains `server.py`, `src/index.ts`, and an equivalent Jav
 | `v3_ssrf_vuln` / `v3_ssrf_benign` | 3: `SSRF-UNRESTRICTED-URL` | Explicit single-host checks and fixed-authority path concatenation. |
 | `v3_sql_vuln` / `v3_sql_benign` | 3: `SQL-INJECTION` | SQLite parameter binding (Python execute parameters and Node prepared statements). |
 | `v3_resources_vuln` / `v3_resources_benign` | 3: `FS-PATH-TRAVERSAL` attributed to resource IDs | Confined Python readers and TS/JS resource `contents` responses; simple and reserved URI-template expansion. |
-| `v3_transport_vuln` / `v3_transport_benign` | 4: Python wildcard bind + CORS; TypeScript local DNS-rebinding + CORS | Authenticated wildcard listeners with Host protection/non-wildcard CORS; zero findings. |
+| `v3_transport_vuln` / `v3_transport_benign` | 5: Python wildcard bind + CORS; TypeScript local missing-auth + DNS-rebinding + CORS | Authenticated wildcard listeners with Host protection/non-wildcard CORS; zero findings. |
+| `cmd_vuln` / `cmd_benign` | Hermetic Stage 2 command-injection oracle fixture specs (`oracle_actions.json`) exercised by `internal/verify/cmd_test.go`. | Patched argv-array control returning `not_reproduced`. |
+| `fs_mut_vuln` / `fs_mut_benign` | Hermetic Stage 2 filesystem write/delete oracle fixture specs (`oracle_actions.json`) exercised by `internal/verify/fs_mut_test.go`. | Confined control returning `not_reproduced`. |
 
 `v3_callchain_alias` has two tainted delegating tools (Python imported helper and TypeScript `@/core/exec` alias) and two constant-argument controls. Exactly two `CMD-INJECTION` findings retain helper locations and `call-chain` evidence in both default and `--interfile` scans. Its four source files are scanned; `tsconfig.json` is metadata only.
 
@@ -125,4 +127,4 @@ The integration harness requires the following on the test host.
 
 The test harness builds disposable fixture images with `--network=none` and `--pull=never` and removes its tags during cleanup.
 
-The [release checklist](../../docs/PLAN_V2.md#automated-tests-full-v2-gate) includes the tagged container suite and four separate static acceptance checks. The SARIF check also requires `check-jsonschema` on `PATH` and uses the vendored schema offline.
+The [release checklist](../../docs/plan_archive/PLAN_V2.md#automated-tests-full-v2-gate) includes the tagged container suite and four separate static acceptance checks. The SARIF check also requires `check-jsonschema` on `PATH` and uses the vendored schema offline.

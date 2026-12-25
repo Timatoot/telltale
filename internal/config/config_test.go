@@ -179,6 +179,7 @@ func TestParseValidCombinations(t *testing.T) {
 }
 
 func TestParseLanguages(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw  string
 		want []string
@@ -193,9 +194,21 @@ func TestParseLanguages(t *testing.T) {
 			t.Errorf("--lang %q: got %q, %v; want %q", tc.raw, cfg.Languages, err, tc.want)
 		}
 	}
-	for _, raw := range []string{"", "   ", "go", "python,", ",ts", "py,,js", "all,ts", "js,ALL"} {
-		if _, err := Parse([]string{"audit", "./repo", "--lang=" + raw}); err == nil || !strings.Contains(err.Error(), "--lang") {
-			t.Errorf("--lang %q: expected a language error, got %v", raw, err)
+	for _, tc := range []struct {
+		raw     string
+		wantErr string
+	}{
+		{"", "invalid --lang token"},
+		{"   ", "invalid --lang token"},
+		{"go", "invalid --lang token"},
+		{"python,", "invalid --lang token"},
+		{",ts", "invalid --lang token"},
+		{"py,,js", "invalid --lang token"},
+		{"all,ts", "cannot be combined"},
+		{"js,ALL", "cannot be combined"},
+	} {
+		if _, err := Parse([]string{"audit", "./repo", "--lang=" + tc.raw}); err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.wantErr) {
+			t.Errorf("--lang %q: err = %v, want substring %q", tc.raw, err, tc.wantErr)
 		}
 	}
 }
@@ -518,35 +531,84 @@ func TestTokenizeRunCmdRejected(t *testing.T) {
 		t.Run("unquoted_metachar_"+mc, func(t *testing.T) {
 			t.Parallel()
 			raw := "python3 server.py " + mc + " arg"
-			if _, _, err := TokenizeRunCmd(raw); err == nil {
-				t.Fatalf("TokenizeRunCmd(%q) succeeded, expected rejection for metachar %q", raw, mc)
+			_, _, err := TokenizeRunCmd(raw)
+			if err == nil || !strings.Contains(err.Error(), "metacharacter") {
+				t.Fatalf("TokenizeRunCmd(%q) err = %v, want metacharacter rejection", raw, err)
 			}
 		})
 	}
 
 	otherBad := []struct {
-		name string
-		raw  string
+		name    string
+		raw     string
+		wantErr string
 	}{
-		{name: "empty string", raw: ""},
-		{name: "whitespace only", raw: "   \t\n  "},
-		{name: "empty first token", raw: `"" --arg`},
-		{name: "unterminated single quote", raw: "python3 'server.py"},
-		{name: "unterminated double quote", raw: `python3 "server.py`},
-		{name: "unterminated double quote after escaped quote", raw: `python3 "server.py\"`},
-		{name: "trailing backslash outside quotes", raw: `python3 server.py\`},
-		{name: "unquoted variable syntax", raw: "python3 $HOME/server.py"},
-		{name: "unquoted command substitution", raw: "python3 $(pwd)/server.py"},
-		{name: "unquoted backtick substitution", raw: "python3 `pwd`/server.py"},
-		{name: "NUL byte", raw: "python3\x00server.py"},
+		{name: "empty string", raw: "", wantErr: "empty argv"},
+		{name: "whitespace only", raw: "   \t\n  ", wantErr: "empty argv"},
+		{name: "empty first token", raw: `"" --arg`, wantErr: "empty executable"},
+		{name: "single-quoted empty first token", raw: `'' --arg`, wantErr: "empty executable"},
+		{name: "unterminated single quote", raw: "python3 'server.py", wantErr: "unterminated single quote"},
+		{name: "unterminated double quote", raw: `python3 "server.py`, wantErr: "unterminated double quote"},
+		{name: "unterminated double quote after escaped quote", raw: `python3 "server.py\"`, wantErr: "unterminated double quote"},
+		{name: "trailing backslash inside double quote", raw: `python3 "abc\`, wantErr: "unterminated"},
+		{name: "trailing backslash outside quotes", raw: `python3 server.py\`, wantErr: "unterminated escape"},
+		{name: "unquoted variable syntax", raw: "python3 $HOME/server.py", wantErr: "metacharacter"},
+		{name: "unquoted command substitution", raw: "python3 $(pwd)/server.py", wantErr: "metacharacter"},
+		{name: "unquoted backtick substitution", raw: "python3 `pwd`/server.py", wantErr: "metacharacter"},
+		{name: "NUL byte", raw: "python3\x00server.py", wantErr: "NUL"},
 	}
 
 	for _, tc := range otherBad {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, _, err := TokenizeRunCmd(tc.raw); err == nil {
-				t.Fatalf("TokenizeRunCmd(%q) succeeded, expected error", tc.raw)
+			_, _, err := TokenizeRunCmd(tc.raw)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantErr)) {
+				t.Fatalf("TokenizeRunCmd(%q) err = %v, want substring %q", tc.raw, err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidateTargetEnv(t *testing.T) {
+	t.Parallel()
+	valid := []EnvVar{
+		{Key: "API_TOKEN", Value: "secret-123"},
+		{Key: "PYTHONDONTWRITEBYTECODE", Value: "1"},
+	}
+	if err := ValidateTargetEnv(valid); err != nil {
+		t.Fatalf("ValidateTargetEnv(valid) = %v", err)
+	}
+	tooMany := make([]EnvVar, 33)
+	for i := range tooMany {
+		tooMany[i] = EnvVar{Key: fmt.Sprintf("K_%d", i), Value: "v"}
+	}
+	for _, tc := range []struct {
+		name    string
+		entries []EnvVar
+	}{
+		{"over cap", tooMany},
+		{"duplicate key", []EnvVar{{Key: "FOO", Value: "1"}, {Key: "FOO", Value: "2"}}},
+		{"blocked loader key", []EnvVar{{Key: "LD_PRELOAD", Value: "/x.so"}}},
+		{"blocked pythonpath", []EnvVar{{Key: "PYTHONPATH", Value: "/x"}}},
+		{"blocked pythondontwritebytecode value", []EnvVar{{Key: "PYTHONDONTWRITEBYTECODE", Value: "0"}}},
+		{"NUL in value", []EnvVar{{Key: "FOO", Value: "a\x00b"}}},
+		{"oversized value", []EnvVar{{Key: "FOO", Value: strings.Repeat("a", 4097)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := ValidateTargetEnv(tc.entries); err == nil {
+				t.Fatalf("ValidateTargetEnv(%s) succeeded, want error", tc.name)
+			}
+		})
+	}
+}
+
+func TestParseVersionQueryAllowSubcommandFalse(t *testing.T) {
+	t.Parallel()
+	if ok, err := ParseVersionQuery([]string{"--version"}, false); !ok || err != nil {
+		t.Fatalf("--version with allowSubcommand=false: ok=%v err=%v", ok, err)
+	}
+	if ok, err := ParseVersionQuery([]string{"version"}, false); ok || err != nil {
+		t.Fatalf("bare version with allowSubcommand=false: ok=%v err=%v, want (false, nil)", ok, err)
 	}
 }

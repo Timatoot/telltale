@@ -220,6 +220,9 @@ server.read_resource()(handlers.reader)
 	if got["res:py:server.py:doc://one"] != "doc://one" || got["res:py:server.py:db://{table}"] != "db://{table}" {
 		t.Fatalf("resource ids = %+v", result.Resources)
 	}
+	if len(result.Matches) != 1 || result.Matches[0].SurfaceID != "res:py:server.py:doc://one" || result.Matches[0].TaintedParameter != "uri" {
+		t.Fatalf("expected fs-read match attributed to res:py:server.py:doc://one, got %+v", result.Matches)
+	}
 }
 
 func TestFastMCPCompositionWrapper(t *testing.T) {

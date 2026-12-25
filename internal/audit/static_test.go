@@ -52,7 +52,11 @@ func TestSharedStaticPipeline(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := result.Report
-		if r.Tool.OpengrepVersion != "2.0.0" || !r.Tool.InterfileEnabled || r.Coverage.ToolsDiscovered != 1 || !slices.Equal(result.Snapshot.Files, []string{"server.py"}) || (r.Summary.AnalysisExitCode == 1) != (threshold == "high") {
+		if r.SchemaVersion != model.SchemaVersion || r.Target.RepoName == "" ||
+			r.Tool.OpengrepVersion != "2.0.0" || !r.Tool.InterfileEnabled ||
+			r.Coverage.ToolsDiscovered != 1 || !slices.Equal(result.Snapshot.Files, []string{"server.py"}) ||
+			len(r.Findings) != 1 || r.Findings[0].ID != "POISON-INVISIBLE-UNICODE" ||
+			(r.Summary.AnalysisExitCode == 1) != (threshold == "high") {
 			t.Fatalf("unexpected report: %+v", r)
 		}
 		if err := result.Snapshot.Close(); err != nil {

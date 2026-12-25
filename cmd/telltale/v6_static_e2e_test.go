@@ -19,7 +19,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testV6StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testV6StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	t.Run("unattributed leads partial vs non-MCP", func(t *testing.T) {
 		dir := t.TempDir()
 		sarifPath := filepath.Join(dir, "partial.sarif")
@@ -113,6 +113,11 @@ func testV6StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string
 		audit(t, copyStaticFixture(t, "v6_ts_schemas_benign"), 3, "--strict")
 		if len(benign.Findings) != 0 || benign.Coverage.ToolsDiscovered != 4 || len(benign.Coverage.UnresolvedRegistrations) != 2 {
 			t.Fatalf("unexpected benign schema report: findings=%+v coverage=%+v", benign.Findings, benign.Coverage)
+		}
+		for _, gap := range benign.Coverage.UnresolvedRegistrations {
+			if gap.Reason != "unresolved_input_schema" {
+				t.Fatalf("expected unresolved_input_schema gap on benign schema fixture, got %+v", gap)
+			}
 		}
 	})
 
@@ -210,8 +215,13 @@ s.tool("xss_tool", "Check <img src=x onerror=alert(1)>", xssSchema.shape, async 
 		dir := t.TempDir()
 		htmlPath := filepath.Join(dir, "report.html")
 		r, _ := audit(t, repo, 1, "--html", htmlPath)
-		if !r.Summary.CoverageComplete || len(r.Findings) < 2 {
-			t.Fatalf("expected imported schema poison findings: %+v", r.Findings)
+		gotIDs := make(map[string]bool, len(r.Findings))
+		for _, f := range r.Findings {
+			gotIDs[f.ID] = true
+		}
+		if !r.Summary.CoverageComplete || len(r.Findings) != 2 ||
+			!gotIDs["POISON-INVISIBLE-UNICODE"] || !gotIDs["POISON-PROMPT-OVERRIDE"] {
+			t.Fatalf("expected exact POISON-INVISIBLE-UNICODE + POISON-PROMPT-OVERRIDE findings: %+v", r.Findings)
 		}
 		htmlDoc := string(readStaticFile(t, dir, "report.html"))
 		if strings.Contains(htmlDoc, "<script>alert(1)</script>") || strings.Contains(htmlDoc, "<img src=x") {
@@ -223,16 +233,11 @@ s.tool("xss_tool", "Check <img src=x onerror=alert(1)>", xssSchema.shape, async 
 	})
 
 	t.Run("sweep auto-interfile and lead ranking", func(t *testing.T) {
-		testV6Sweep(t)
+		testV6Sweep(t, sweepBinary)
 	})
 }
 
-func testV6Sweep(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "telltale-sweep")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../telltale-sweep") //nolint:gosec // Test-owned executable output path.
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build sweep: %v\n%s", err, out)
-	}
+func testV6Sweep(t *testing.T, binary string) {
 	fixtures := []string{"v6_server_prop_vuln", "v6_leads_partial", "v3_cmd_benign", "ts_coverage", "v6_leads_non_mcp"}
 	var paths []string
 	for _, name := range fixtures {

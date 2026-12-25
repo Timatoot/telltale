@@ -20,7 +20,7 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
-func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte)) {
+func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string) (model.ScanReport, []byte), sweepBinary string) {
 	// Exact rule/surface pairs catch extra findings, duplicates and attribution drift.
 	cases := map[string]map[string]string{
 		"cmd":       {"launch": "CMD-INJECTION", "evaluate": "CMD-CODE-EVAL"},
@@ -171,15 +171,20 @@ func testV3StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...string
 			})
 		}
 	})
-	t.Run("sweep", func(t *testing.T) { testV3Sweep(t, fixtures, scans) })
+	t.Run("sweep", func(t *testing.T) { testV3Sweep(t, sweepBinary, fixtures, scans) })
 }
 
-func testV3Sweep(t *testing.T, fixtures []string, scans map[string]model.ScanReport) {
+func buildSweepBinary(t *testing.T) string {
+	t.Helper()
 	binary := filepath.Join(t.TempDir(), "telltale-sweep")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "../telltale-sweep") //nolint:gosec // Test-owned executable output path.
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build sweep: %v\n%s", err, out)
 	}
+	return binary
+}
+
+func testV3Sweep(t *testing.T, binary string, fixtures []string, scans map[string]model.ScanReport) {
 	var paths []string
 	for _, name := range fixtures {
 		p, err := filepath.Abs(filepath.Join(staticFixtures, name))

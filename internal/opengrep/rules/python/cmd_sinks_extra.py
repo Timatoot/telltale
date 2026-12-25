@@ -1,0 +1,39 @@
+import asyncio
+import pty
+import subprocess
+
+
+def run_pty(cmd: str) -> None:
+    # ruleid: cmd-exec-sinks-extra
+    pty.spawn(cmd)
+
+
+async def run_loop_shell(cmd: str) -> None:
+    loop = asyncio.get_running_loop()
+    # ruleid: cmd-exec-sinks-extra
+    await loop.subprocess_shell(asyncio.SubprocessProtocol, cmd)
+
+
+def run_aliased_shell(cmd: str) -> str:
+    runner = subprocess.run
+    # ruleid: cmd-exec-sinks-extra
+    return runner(cmd, shell=True, capture_output=True, text=True).stdout
+
+
+def run_git_var_argv(ref: str) -> str:
+    argv = ["git", "log", ref]
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_allowlisted_shell(cmd: str) -> str:
+    runner = subprocess.run
+    if cmd not in ("status", "version"):
+        raise ValueError("denied")
+    # ok: cmd-exec-sinks-extra
+    return runner(cmd, shell=True, capture_output=True, text=True).stdout
+
+
+def safe_git_double_dash(ref: str) -> str:
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(["git", "log", "--", ref], shell=False, capture_output=True, text=True).stdout
