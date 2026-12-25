@@ -13,12 +13,14 @@
 > **v7 rule-net expansion** ([docs/plan_archive/PLAN_V7.md](plan_archive/PLAN_V7.md)) adds 8 additive finding IDs in Schema `1.2` (26 total): `CMD-ARG-INJECTION` (with binary-aware offline Podman verification), `FS-WEAK-PATH-GUARD`, expanded SSRF sinks + cross-file class/instance fetcher propagation + `SSRF-REDIRECT-BYPASS`, cross-file HTTP/SSE transport linking & env-fallback host resolution, `TRANSPORT-MISSING-AUTH`, `TRANSPORT-CORS-CREDENTIALS`, and static OAuth security checks (`TRANSPORT-OAUTH-*`). [v7 release-gate evidence](architecture/test-matrix.md#v7-release-gate)
 >
 > **Environment-variable leak rules** add 2 additive finding IDs in Schema `1.2` (28 total): `ENV-DYNAMIC-LOOKUP` and `ENV-VARIABLE-EXPOSURE`.
+>
+> **v8 foundation** ([PLAN_FOUNDATION.md](PLAN_FOUNDATION.md)) cleanly separates the strictly offline `telltale audit` / `telltale-sweep` boundary from the explicitly networked `telltale probe <url>` command, adds additive Canonical JSON Schema `1.3` metadata with era-aware OWASP-mapped SARIF `2.1.0`, authorizes pure-Go `golang.org/x/net` for P1/P2, and introduces the public offline analyzer packages `pkg/schemalint`, `pkg/skillaudit`, and `pkg/appaudit`. [live-probe.md](architecture/live-probe.md)
 
 ---
 
 ## 1. Subsystem Architecture Index
 
-To keep every boundary contract readable and maintainable, detailed contracts live in seven domain-aligned documents:
+To keep every boundary contract readable and maintainable, detailed contracts live in eight domain-aligned documents:
 
 | Document | Scope |
 | :--- | :--- |
@@ -27,8 +29,9 @@ To keep every boundary contract readable and maintainable, detailed contracts li
 | [cross-file-discovery.md](architecture/cross-file-discovery.md) | Multi-phase CST-free cross-module linking, TS/JS imported schemas & handler AST fallback, TS/JS & Python bounded server propagation, `const`/`Enum` resolution, `ListTools`/`CallTool` static routers, static-array loop unrolling, v7 cross-file class/instance HTTP client & transport linking, and zero-surface partial-repo `unattributed_leads`. |
 | [transport-and-oauth.md](architecture/transport-and-oauth.md) | Cross-file HTTP/SSE app/router/middleware/listener linking, env-fallback host resolution, Auth & CORS+Credentials evaluation matrix, and static OAuth redirect/metadata/PKCE/token-passthrough analysis (`TRANSPORT-*`). |
 | [dynamic-verify.md](architecture/dynamic-verify.md) | Rootless Podman fail-closed isolation, `--target-env` & `{workspace}` claims *(Stage 2)*, disposable `/restricted` & `/restricted-mut` mounts, MCP `stdio` wire protocol (`tools/*` + `resources/*`), bounded `argsynth`, verification state machine, and all verifier oracles (including v7 `CMD-ARG-INJECTION` binary-aware offline payloads). |
-| [contracts-and-reporting.md](architecture/contracts-and-reporting.md) | Canonical JSON `1.1` → `1.2` schema contract (28 finding IDs, additive `TransportFact` fields, `unattributed_leads`), `telltale` CLI surface, `cmd/telltale-sweep` batch triage & auto-interfile contract, tool/resource/transport IDs & fingerprints, and Terminal/JSON/SARIF/HTML sanitization & atomic publication. |
-| [test-matrix.md](architecture/test-matrix.md) | Edge-case tests and release-gate evidence through v7 (`V7-RISK-01`–`V7-RISK-06`). |
+| [live-probe.md](architecture/live-probe.md) | Networked `telltale probe <url>` boundary: `internal/rawprobe` two-tier dial-time SSRF blocking, non-following redirects, exact `Host`/header fidelity, finalized `2026-07-28` JSON-RPC error codes, era negotiation state machine, `--active-conformance` mutation boundary, multi-tenant token redaction, Schema `1.3` probe reports, and public offline analyzer (`pkg/*`) contracts. |
+| [contracts-and-reporting.md](architecture/contracts-and-reporting.md) | Canonical JSON `1.1` → `1.2` → `1.3` additive schema contract (28 Schema `1.2` finding IDs, additive `TransportFact` fields, `unattributed_leads`, v8 era/OWASP/check-ID mappings), `telltale` and `telltale probe` CLI surfaces, `cmd/telltale-sweep` batch triage & auto-interfile contract, tool/resource/transport/probe IDs & fingerprints, and Terminal/JSON/SARIF/HTML sanitization & atomic publication. |
+| [test-matrix.md](architecture/test-matrix.md) | Edge-case tests and release-gate evidence through v7 (`V7-RISK-01`–`V7-RISK-06`), extended by v8 foundation/live-probe contracts. |
 
 ---
 
@@ -46,6 +49,8 @@ To keep every boundary contract readable and maintainable, detailed contracts li
 
 **Batch Orchestration (`cmd/telltale-sweep`, *(Stage 1)* + v6):** A separate offline Go CLI that runs bounded parallel `telltale` static audits across a local directory or manifest of pinned repository checkouts and aggregates findings, zero-surface partial-repo `unattributed_leads`, high-risk unannotated `inferred_sinks`, and coverage health into a ranked triage summary. Defaults to `--interfile=auto`, running a fast intrafile pass first and automatically re-running Opengrep `--enable-interfile` on the **same snapshot** when `cross_file_helper_calls > 0` (gracefully falling back to the pass-1 report on timeout/error). `cmd/telltale` itself remains strictly single-repo and stateless.
 
+**Live Probe Pipeline (`telltale probe <url>`, v8 foundation):** The only networked pipeline in telltale, isolated behind `cmd/telltale/probe.go`, `internal/config/probe.go`, `internal/probe`, and `internal/rawprobe`. It validates the target URL, per-principal token sources, and `--era`/`--active-conformance` flags; negotiates the protocol era through `rawprobe` (auto `server/discover` → `initialize` fallback or forced era); runs read-only checks by default and gates state-creating checks behind `--active-conformance`; feeds live schemas and payloads through the shared offline `pkg/*` analyzers; and builds a deterministic `ScanReport` with `schema_version: "1.3"`, `target.mode: "probe"`, `target.endpoint`, and `target.protocol_era`, applying the same policy gate and atomic publication with fail-closed token redaction across all outputs and `stderr`. `internal/audit`, `cmd/telltale-sweep`, and static packages MUST NOT import `internal/rawprobe` or `internal/probe`.
+
 ---
 
 ## 3. Technology Stack Choices
@@ -56,32 +61,39 @@ To keep every boundary contract readable and maintainable, detailed contracts li
 | **Static Extraction** | `go-tree-sitter` (CGo) + official Python, TypeScript (TS & TSX), and JavaScript grammars | Accurate CST extraction across Python, TS/TSX, and JS/JSX without executing target code. Official Tree-sitter modules remain the sole CGo dependencies. |
 | **Static Sink & Taint Engine** | Native `opengrep` CLI `>= 2.0.0, < 3.0.0` + embedded YAML rules (`go:embed`) | Fast single-file sink/taint analysis by default + opt-in `--interfile` *(Stage 1)*; version, flags, and parsers verified at preflight. |
 | **Container Isolation** | CLI-backed `ContainerRuntime` for local **Rootless Podman ≥ 5.0** with `crun` on cgroup v2 | Invoked via `exec.CommandContext` with explicit argument slices (zero shell) and allowlisted env. No Docker, no rootful/remote Podman, no Go container SDKs. |
-| **MCP Protocol Client** | Pure-Go JSON-RPC 2.0 over `stdio` | Language-agnostic transport covering `initialize`, `notifications/initialized`, paginated `tools/list`, `tools/call`, and `resources/*` *(Stage 2)* with strict frame/timeout caps. |
+| **MCP Protocol Clients** | Pure-Go JSON-RPC 2.0 over `stdio` (`internal/mcpclient`) + SSRF-hardened raw `net/http` wire client (`internal/rawprobe`) | Language-agnostic `stdio` transport for `--verify` (`initialize`, paginated `tools/list`, `tools/call`, `resources/*` with strict frame/timeout caps). The live probe uses a dedicated raw HTTP/MCP client (not an auto-normalizing MCP SDK) with dial-time IP validation, non-following redirects, exact `Host`/header fidelity, and bounded response reads. |
+| **Extended Standard Library** | `golang.org/x/net` (pure Go) — `x/net/html` in P1, `x/net/http2` in P2 | The only authorized third-party Go module beyond `go-tree-sitter`; no third-party YAML, JWT, HTTP, or MCP SDK packages. |
 | **HTML Reporting** | Go `html/template` + embedded static CSS | Context-aware automatic HTML escaping, single offline standalone file, zero external requests, zero JavaScript required. |
-| **Persistence / HTTP API** | None (Stateless) | No SQLite, no DB, no HTTP server in `telltale` core. |
+| **Persistence / HTTP API** | None (Stateless) | No SQLite, no DB, no persistent HTTP server in `telltale` core; `telltale probe` is an outbound client. |
 
 ---
 
 ## 4. Package Layout
 
-* `cmd/telltale/` — Single-repo audit CLI entrypoint, flag parsing, signal handling, cleanup guard, atomic artifact publication, and exit-code mapping.
-* `cmd/telltale-sweep/` *(Stage 1)* — Separate offline multi-repo batch scanner and ranked triage aggregator over local checkouts.
-* `internal/audit/` *(Stage 1)* — Shared static audit pipeline (`ingest` → `opengrep` → `extract` → `rules` → `ScanReport` + policy) reused by `cmd/telltale` and `cmd/telltale-sweep` with upfront Opengrep preflight, `ScanSnapshot` snapshot-reuse entrypoint (v6), and zero-surface partial-repo `unattributed_leads` collection (`leads.go`, v6).
+* `cmd/telltale/` — Single-repo audit CLI entrypoint plus v8 `telltale probe` subcommand (`probe.go`), flag parsing, signal handling, cleanup guard, atomic artifact publication, and exit-code mapping.
+* `cmd/telltale-sweep/` *(Stage 1)* — Separate offline multi-repo batch scanner and ranked triage aggregator over local checkouts. MUST remain free of `internal/rawprobe` and `internal/probe` imports.
+* `internal/audit/` *(Stage 1)* — Shared static audit pipeline (`ingest` → `opengrep` → `extract` → `rules` → `ScanReport` + policy) reused by `cmd/telltale` and `cmd/telltale-sweep` with upfront Opengrep preflight, `ScanSnapshot` snapshot-reuse entrypoint (v6), and zero-surface partial-repo `unattributed_leads` collection (`leads.go`, v6). Strictly offline; MUST NOT import live probe packages.
 * `internal/canary/` — Shared canary encoding/variant generator (`encoding.go`) used by dynamic verifiers and report secret redaction.
-* `internal/config/` — Validated CLI configuration (`--lang`, `--include-build`, `--interfile` *(Stage 1)*, `--target-env` *(Stage 2)*, `--run-cmd` shell-free tokenizer, `{workspace}` detection).
+* `internal/config/` — Validated CLI configuration (`--lang`, `--include-build`, `--interfile` *(Stage 1)*, `--target-env` *(Stage 2)*, `--run-cmd` shell-free tokenizer, `{workspace}` detection; v8 `probe.go` parses/validates `telltale probe`, resolves per-principal token sources, sanitizes the report endpoint, and builds token redaction variants).
 * `internal/ingest/` — Symlink-safe multi-language traversal (`os.Root`), language filtering, deferred build-dir exclusions, budgets, private snapshot creation, and bounded read-only `tsconfig.json` alias extraction *(Stage 1)*.
 * `internal/extract/` — Multi-language extraction dispatcher and bounded cross-module call-chain linker *(Stage 1)*.
 * `internal/extract/facts/` — Shared extraction result structs (`Tools`, `Resources` *(Stage 1)*, `Transports` *(Stage 1)*, attributed matches, CST callee enrichments (v6), coverage gaps).
 * `internal/extract/python/` — Tree-sitter Python extractor (Tools, Resources *(Stage 1)*, HTTP/SSE transports *(Stage 1)*, bound methods, direct handler imports, call-chain summaries, bounded server propagation `server_prop.go` (v6), and static routers/loop unrolling `routers.go` (v6)).
 * `internal/extract/typescript/` — Tree-sitter TS/TSX/JS/JSX extractor (Tools, Resources *(Stage 1)*, HTTP/SSE transports *(Stage 1)*, `const`/spread resolution, `tsconfig.json` aliases, barrel re-exports, call-chain summaries, cross-file schema exports `schema_export.go` (v6), bounded server propagation `server_prop.go` (v6), and static routers/loop unrolling `routers.go` (v6)).
 * `internal/opengrep/` — Embedded YAML rules under `rules/python/` and `rules/typescript/` (48 files / 64 rule entries), sound byte-level prefilter & clause pruning (`prefilter.go`), coverage-probe rules, interfile sink-existence probe, intrafile LPT rule sharding, lightweight preflight self-tests (single-file + `--interfile` *(Stage 1)*), subprocess runner, and JSON coverage/taint parser.
-* `internal/model/` — Canonical fact model (`ToolFact`, `ResourceFact` *(Stage 1)*, `TransportFact` *(Stage 1)*), findings, evidence items, coverage accounting, language-prefixed IDs/fingerprints, and `ScanReport` (`1.1` → `1.2`).
-* `internal/rules/` — Pure, deterministic, language-agnostic static evaluators (`poison`, `contract`, `fs`, `cmd` *(Stage 1)*, `ssrf` *(Stage 1)*, `sql` *(Stage 1)*, `env`, `transport` *(Stage 1)*) and verification hypothesis generator.
+* `internal/model/` — Canonical fact model (`ToolFact`, `ResourceFact` *(Stage 1)*, `TransportFact` *(Stage 1)*), findings, evidence items, coverage accounting, language-prefixed IDs/fingerprints, v8 probe fingerprints and era/OWASP metadata, and `ScanReport` (`1.1` → `1.2` → `1.3`).
+* `internal/rules/` — Pure, deterministic, language-agnostic static evaluators (`poison`, `contract`, `fs`, `cmd` *(Stage 1)*, `ssrf` *(Stage 1)*, `sql` *(Stage 1)*, `env`, `transport` *(Stage 1)*), v8 `pkg_adapter.go` for `pkg/linttypes` findings, and verification hypothesis generator.
+* `internal/rawprobe/` *(v8)* — SSRF-hardened raw HTTP/MCP wire client: two-tier dial-time blocked-IP validation (`ssrf.go`), non-following redirects, exact `Host`/raw-header fidelity, bounded response bodies, `--era` negotiation (`negotiate.go`), and finalized `2026-07-28`/stale-draft error-code constants (`errcodes.go`). Live-only; never imported by offline packages.
+* `internal/probe/` *(v8)* — `telltale probe` check catalog/types, budget-enforced deterministic runner, report builder (`target.mode: "probe"`, Schema `1.3`), live checks (HTTP/auth/cache/schema/extensions), and offline `httptest` suites. Live-only.
 * `internal/sandbox/` — Rootless Podman CLI driver: preflight, `create` → `inspect`-assert → `start`, SELinux `:Z` disposable mounts (`/workspace`, `/restricted`, `/restricted-mut` *(Stage 2)*), `--target-env` validation *(Stage 2)*, watchdog, and guaranteed teardown.
 * `internal/mcpclient/` — Bounded MCP JSON-RPC 2.0 `stdio` client (`tools/*` + `resources/*` *(Stage 2)*).
 * `internal/verify/` — Live inventory reconciler, bounded `argsynth` (+ URI-template synthesis *(Stage 2)*), and pure-Go dynamic verifiers (`contract`, `fs` read/write/delete, `cmd` *(Stage 2)*, `resources` *(Stage 2)*).
-* `internal/report/` — Terminal, Canonical JSON, SARIF `2.1.0`, and Standalone HTML (`templates/report.html.tmpl`) reporters; shared sanitizer, canary / `--target-env` redaction guard, atomic publisher, and offline SARIF schema test fixture (`testdata/sarif-2.1.0.schema.json`).
+* `internal/report/` — Terminal, Canonical JSON (`1.3`), era-aware OWASP-mapped SARIF `2.1.0`, and Standalone HTML (`templates/report.html.tmpl`) reporters; shared sanitizer, canary / `--target-env` / probe-token redaction guard, atomic publisher, and offline SARIF schema test fixture (`testdata/sarif-2.1.0.schema.json`).
 * `internal/version/` — Build/CLI version string (`version.go`) shared by `cmd/telltale`, `cmd/telltale-sweep`, and `ScanReport.Tool.Version`.
+* `pkg/linttypes/` *(v8)* — Tiny zero-dependency shared `Finding`/`Severity` result contract for public offline analyzers.
+* `pkg/schemalint/` *(v8 P0)* — Pure-Go JSON Schema 2020-12 static hygiene analyzer (`SCH-01`–`SCH-03`, `x-mcp-header` validation, remote-ref/cycle/DoS checks, ReDoS AST analysis, RFC 6570 URI-template checks). Zero `internal/` imports, zero network/exec.
+* `pkg/skillaudit/` *(v8 P1)* — Pure-Go Agent Skills (`SKILL.md`) analyzer with a bounded stdlib-only frontmatter parser, privilege-trap checks, and deterministic Lethal Trifecta classification. Zero `internal/` imports, zero network/exec.
+* `pkg/appaudit/` *(v8 P1)* — Pure-Go MCP Apps (`ui://`) HTML/CSP/visibility/DOM-XSS analyzer using approved `golang.org/x/net/html`. Zero `internal/` imports, zero network/exec.
 * `internal/testutil/dynamicfixture/` — Integration-test harness (`image.go`) building disposable local OCI fixture images from preloaded base images.
 * `scripts/` — Acceptance and verification wrappers (`check-acceptance.sh`, `check-test-diff.sh`).
 * `testdata/fixtures/` — Positive (vulnerable), negative (benign), and real-CVE-pattern static/dynamic fixtures for Python and TS/JS, plus test-only `Containerfile`s.

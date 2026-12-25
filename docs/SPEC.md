@@ -1,17 +1,20 @@
 # telltale — Product Specification
 
 > **Status:** Current baseline is **v7 + post-v7 Wave 4 / `ENV-*` hardening** (Canonical JSON Schema `1.2`, 28 implemented finding IDs including the additive `ENV-*` environment-variable leak family; latest full live Rootless Podman release gate is v7 and post-v7 static coverage is recorded in [test-matrix.md](architecture/test-matrix.md#v7-release-gate)). The v7 rule-net expansion plan is archived in [PLAN_V7.md](plan_archive/PLAN_V7.md); historical v1–v7 plans live under `docs/plan_archive/`.
+>
+> **v8 foundation (specified; implementation in progress):** Separates the strictly offline `telltale audit` / `telltale-sweep` boundary from the explicitly networked `telltale probe <url>` command, adds the additive Canonical JSON Schema `1.3` metadata model (protocol era, normative level, deprecation milestone, OWASP/SEP/RFC mappings, report check IDs) and era-aware OWASP-mapped SARIF, and establishes the public pure-Go offline analyzer packages `pkg/schemalint`, `pkg/skillaudit`, and `pkg/appaudit`. See [PLAN_FOUNDATION.md](PLAN_FOUNDATION.md) and [live-probe.md](architecture/live-probe.md).
 
 ---
 
 ## 1. Purpose & Primary Users
 
-**telltale** is a local-first, static-first, canary-verified security scanner for Model Context Protocol (MCP) server repositories.
+**telltale** is a local-first, static-first, canary-verified security scanner for Model Context Protocol (MCP) server repositories, with an explicit opt-in live wire probe for deployed HTTP MCP endpoints.
 
 * **Primary Users:**
   1. An AppSec engineer or MCP server author auditing a Python, TypeScript, or JavaScript MCP server repository (including polyglot repositories and static HTTP/SSE servers) before merging or approving it (`telltale audit`).
   2. A security researcher sweeping dozens or hundreds of pinned local open-source MCP repositories to hunt for high-signal, reportable advisories (`telltale-sweep` + targeted `telltale audit --verify`).
-* **Core Value Proposition:** Correlate statically extracted MCP tools, resources, and HTTP/SSE transport configurations with reachable code sinks and cross-file parameter dataflow across Python, TypeScript, and JavaScript repositories; optionally prove high-risk exploits inside a hardened offline container; and emit honest, evidence-backed reports (terminal, Canonical JSON `1.2`, SARIF `2.1.0`, standalone HTML) with a strict low-false-positive bar and without claiming that absence of findings proves safety.
+  3. A security engineer or MCP server operator probing a deployed HTTP MCP endpoint for live conformance, authentication, caching, schema, and extension security defects (`telltale probe`).
+* **Core Value Proposition:** Correlate statically extracted MCP tools, resources, and HTTP/SSE transport configurations with reachable code sinks and cross-file parameter dataflow across Python, TypeScript, and JavaScript repositories; optionally prove high-risk exploits inside a hardened offline container; optionally probe live HTTP/MCP endpoints through an SSRF-hardened raw wire client; and emit honest, evidence-backed reports (terminal, Canonical JSON `1.2` baseline with additive `1.3`, SARIF `2.1.0`, standalone HTML) with a strict low-false-positive bar and without claiming that absence of findings proves safety.
 * **Signal Philosophy:** Every emitted finding represents a high-signal security issue (proven metadata trick, explicit contract mismatch, tainted input reaching a dangerous sink without safe guards, or concrete transport exposure). Unannotated dangerous sinks (`exec`, `fs_write`, `fs_delete`, `network`) are preserved in `inventory[].inferred_sinks` for reconnaissance rather than inflated into noisy findings. On zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`), unattributed taint matches from Opengrep's 11 high-severity taint rules outside `scripts/` (including `cmd-arg-exec`, `ssrf-redirect-bypass`, `env-dynamic-lookup`, and `env-exposure`) are surfaced in a dedicated, additive, non-gating `unattributed_leads` section rather than entering `findings[]` or affecting policy exit codes.
 
 ---
@@ -44,9 +47,24 @@
    * Per-repo coverage health (`tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, parse errors) and interfile escalation/fallback state.
 4. Each completed repository emits a sanitized progress line to `stderr`. With `--out-dir`, its canonical report is published atomically immediately and retained after cancellation or a later output error. The final aggregate JSON/table remain deterministic; failure while publishing them rolls back the aggregate only.
 
+### Flow D: Live HTTP/MCP Probe (`telltale probe <url>`)
+1. User explicitly invokes `telltale probe <url> [flags]` (or `telltale help probe` / `telltale probe --help` to print usage to `stdout` and exit `0`). This is the **only** telltale surface permitted to access the network; `telltale audit` and `telltale-sweep` remain 100% offline and never import the probe packages.
+2. The positional `<url>` must use `http://` or `https://`, have a non-empty host, and contain no userinfo or fragment. Flags may precede or follow `<url>`. `--timeout` (default `10s`) bounds each HTTP request and `--probe-budget` (default `2m`) bounds the whole run.
+3. `--era auto` (default) probes the `2026-07-28` stateless HTTP-native protocol via `POST server/discover` and falls back to `2025-11-25` `initialize` only when the server lacks `server/discover` support. Explicit `--era 2025-11-25 | 2026-07-28 | 2027-draft` values are enforced strictly with no silent fallback.
+4. The default probe schedule is strictly read-only. `--active-conformance` gates every state-creating or mutating probe (task entropy sampling, MRTR replay, webhook harness, DPoP negative matrix, and similar opt-in checks). Disabled opt-in suites record `skipped_opt_in`, never silent success.
+5. All HTTP/MCP wire traffic goes through the raw `net/http` client in `internal/rawprobe`: no auto-normalizing MCP SDK, no automatic redirect following (`http.ErrUseLastResponse`), exact `Host` and header fidelity, strict response-body caps, and two-tier dial-time SSRF blocking. Primary target loopback/RFC 1918 access is denied unless `--allow-private-target` is explicitly passed; server-supplied secondary URLs are **always** blocked from private/loopback/link-local/CGNAT/metadata addresses with zero CLI override.
+6. Optional Principal A / Principal B bearer tokens (`--token-{a,b}`, `--token-{a,b}-env`, `--token-{a,b}-file`; mutually exclusive per principal) enable authenticated and multi-tenant differential probes. Every supplied token and its encoded variants are fed into fail-closed report redaction; the process exits `2` before publishing any artifact if a secret would escape. Tokens are never written to reports, fingerprints, or diagnostics.
+7. Findings are written to a `ScanReport` with `schema_version: "1.3"`, `target.mode: "probe"`, canonical sanitized `target.endpoint`, and `target.protocol_era`. Live wire findings use `origin: "runtime"`, `static_status: "none"`, and `dynamic_status: "confirmed"` and carry era, normative level, deprecation milestone, check ID, OWASP, and SEP/RFC mappings. Artifact publication and policy gating match `telltale audit`; exit precedence is `2 > 1 > 3 > 0`, and `--strict` exits `3` only for `inconclusive` executed probes, not for `skipped_opt_in` suites.
+
 ---
 
 ## 3. In-Scope Targets & Detection Families (Python, TypeScript & JavaScript)
+
+### Offline Audit vs Networked Probe Boundary (v8)
+* **Offline static audit (`telltale audit`, `telltale-sweep`):** Python, TypeScript, and JavaScript repository snapshots plus statically extracted HTTP/SSE and OAuth configurations. No network access, no target code execution, and no imports of `internal/rawprobe` or `internal/probe` from `internal/audit`, `cmd/telltale-sweep`, or any static package. `telltale audit --verify` remains `stdio`-only inside `--network=none` Rootless Podman containers. Schema `1.2`'s 28 implemented finding IDs, severities, and v1–v7 fingerprints remain byte-identical.
+* **Networked live probe (`telltale probe <url>`):** The sole sanctioned outbound network surface, implemented in `internal/rawprobe`, `internal/probe`, and `cmd/telltale/probe.go`. It probes MCP endpoints across `2025-11-25`, `2026-07-28`, and `2027-draft` eras for live HTTP conformance (`HTTP-*`), authentication/OAuth/CIMD security (`AUTH-*`), JSON Schema hygiene (`SCHEMA-*`), Agent Skills safety (`SKILL-*`), MCP Apps UI safety (`APP-*`), and extension security (`TASK-*`, `ELICIT-*`, `MRTR-*`, `CARD-*`, `EVT-*`, `H2STDIO-*`). Every probe test runs offline with `httptest.NewServer` / `httptest.NewTLSServer` and test-only dial hooks.
+* **Shared offline analyzers (`pkg/`):** `pkg/schemalint`, `pkg/skillaudit`, and `pkg/appaudit` are public pure-Go packages with zero `internal/` imports, zero network access, and zero subprocess execution. They operate deterministically on untrusted bytes from both `telltale audit` snapshots and `telltale probe` wire payloads via adapters in `internal/rules/` and `internal/probe/`.
+* **Approved dependency (`golang.org/x/net`):** Pure-Go `golang.org/x/net` is explicitly authorized only for `x/net/html` (P1 MCP Apps HTML tokenization in `pkg/appaudit`) and `x/net/http2` (P2 HTTP/2-over-stdio transport), when first imported by those slices. No third-party YAML, JWT, HTTP, or MCP SDK packages are approved; `go-tree-sitter` plus its official language grammars remain the sole CGo dependencies.
 
 ### Supported Languages & MCP Surfaces
 * **Python (`.py`):**
@@ -117,11 +135,24 @@ Schema `1.2` implements all **28** finding IDs (18 from v1–v6, 8 additive v7 I
 
 Runtime-discovered POISON findings reuse the same rule ID and severity with `origin: runtime`, `static_status: none`, and `dynamic_status: confirmed`. Dynamic confirmation of a static finding preserves its fingerprint, origin, and static status.
 
+### Schema `1.3` Additive Evolution & Era-Aware Findings (v8)
+Schema `1.3` is a strictly additive evolution of `1.2`; all 28 existing finding IDs, severities, anchors, ordering, and v1–v7 fingerprints are preserved. New fields are `omitempty` so static `telltale audit` reports serialize identically when unused.
+
+* **`target` extensions:** `mode` accepts `"static"`, `"verify"`, or `"probe"`; optional `endpoint` holds the canonical probe URL (userinfo/query stripped), and optional `protocol_era` records the negotiated or forced era (`"2025-11-25"` | `"2026-07-28"` | `"2027-draft"`). Probe reports may omit `repo_name` and `languages`.
+* **`findings[]` extensions:** optional `era`, `normative_level` (`"MUST"` | `"SHOULD"` | `"Deprecated"`), and `deprecation_milestone` (for example `"SEP-2596/2027-03-30"` or `"PR-2858/SEP-991"`).
+* **`mappings` extensions:** existing `cwe` plus optional `owasp` (for example `"MCP01"`, `"MCP07"`, `"AST02"`), `spec_refs` (for example `"SEP-2243"`, `"RFC-9728"`), and `check_id` (`"HTTP-01"`, `"AUTH-05"`, `"SCH-01"`, and so on). `ScanReport.Sort()` sorts `cwe`, `owasp`, and `spec_refs` deterministically.
+* **Additive enums:** `family` adds `http_conformance`, `auth_security`, `schema_hygiene`, `skill_security`, `app_security`, and `extension_security`; evidence `source` adds `raw-probe`, `schemalint`, `skillaudit`, `appaudit`, and `h2-stdio`.
+* **Probe findings & fingerprints:** live wire findings use `origin: "runtime"`, `static_status: "none"`, and `dynamic_status: "confirmed"`. Probe fingerprints are `SHA-256(ruleID + "\x00" + endpoint + "\x00" + surface + "\x00" + anchor)` hex strings — never timestamps, request IDs, or bearer tokens.
+* **SARIF `2.1.0`:** rules add optional `properties.tags` with CWEs, OWASP IDs, spec refs, `era:<era>`, and `normative:<level>`; results emit optional `era`, `normative_level`, `deprecation_milestone`, `check_id`, `owasp`, and `spec_refs` properties only when non-empty. `message.markdown` is never used and probe findings with no source location omit `locations`.
+* **Catalogs:** v8 plan finding catalogs (`PLAN_P0.md`, `PLAN_P1.md`, `PLAN_P2.md`) register new deterministic finding IDs with fixed severities in `internal/probe/catalog.go` (live) and `internal/rules/engine.go` (static), preserving all Schema `1.2` IDs. Public offline analyzers emit `pkg/linttypes.Finding` values adapted deterministically into `model.Finding`.
+
 ---
 
 ## 4. Core Product & Security Invariants
 
-* **Zero Target Execution in Default Mode:** Without `--verify`, `telltale` and `telltale-sweep` never run containers, never execute Python or Node.js on repository files, never run repository scripts/hooks, and never invoke `git` or access the network.
+* **Offline Boundary & Zero Target Execution:** Without `--verify`, `telltale audit` never runs containers, never executes Python or Node.js on repository files, never runs repository scripts/hooks, and never invokes `git` or accesses the network. `telltale audit` and `telltale-sweep` remain strictly offline; all live network code lives exclusively behind `telltale probe` (`internal/rawprobe`, `internal/probe`, `cmd/telltale/probe.go`), and `internal/audit`, `cmd/telltale-sweep`, and static packages must never import it.
+* **Live Probe SSRF Boundary:** `telltale probe` uses a dedicated raw `net/http` client with dial-time validation of the actual resolved IP (IPv4-mapped IPv6 unmapped) and no redirect following (`http.ErrUseLastResponse`). Primary user-supplied target loopback/private addresses are blocked unless `--allow-private-target` is explicitly passed; server-supplied secondary URLs (`resource_metadata`, authorization-server metadata, CIMD documents, Server Cards, AI catalogs, and any redirect target) are **always** blocked from loopback, RFC 1918, link-local/cloud-metadata, CGNAT, multicast, unspecified, documentation/benchmark, and IPv6 ULA ranges with zero CLI override. Per-request timeout, total probe budget, and strict response-size caps bound hostile servers.
+* **Live Probe Read-Only Default & Token Hygiene:** Default `telltale probe` checks are strictly read-only; every state-creating or mutating probe is gated behind `--active-conformance` and records `skipped_opt_in` when not enabled. Supplied `--token-a`/`--token-b` values (literal, env, or file; mutually exclusive sources per principal; `b` requires `a`) are never logged or embedded in URLs, fingerprints, or evidence; raw and encoded variants feed fail-closed redaction across terminal, JSON, SARIF, HTML, and `stderr`, aborting with exit `2` before any output leaks.
 * **Bounded Data-Only `tsconfig.json` Parsing:** Static extraction may read in-repo `tsconfig.json` files strictly as bounded JSON/JSONC data (≤ 256 KiB, non-following `os.Root` read) solely for `compilerOptions.baseUrl` and `compilerOptions.paths`. External `extends`, compiler plugins, `package.json`, `.gitignore`, and `.semgrepignore` are never honored; resolved paths cannot escape the snapshot root.
 * **No Image Builds or Pulls:** `telltale` never builds images and never pulls from registries; `--verify` uses only a pre-existing local image (`--pull=never`).
 * **Two Strict Security Boundaries:**
@@ -165,9 +196,18 @@ A finding **gates** when its `severity` ≥ `--fail-on` (default `high`) **and**
 | `2` | **Fatal Execution Error** | Invalid CLI flags (rejected `--run-cmd`, `--lang`, `--target-env`), unreadable repo path, traversal limits exceeded (1,000,000 entries / 256 levels / 2m), missing/incompatible/crashed `opengrep`, unsupported `--interfile`, standalone interfile timeout or memory exhaustion (no fallback), invalid staged embedded rules, failed Podman preflight, post-create isolation mismatch, post-start cgroup mismatch, `SIGINT`/`SIGTERM`, cleanup failure, artifact write failure, or unhandled internal error. Never exits `0`. |
 | `3` | **Strict Coverage Failure** | Only with `--strict`: `coverage_complete` is `false`, or (verify mode) any finding ended with `dynamic_status` `inconclusive` or `skipped`. `not_applicable` never triggers exit `3`. |
 
-* **Precedence:** `2` > `1` > `3` > `0`.
-* **Target misbehavior is not fatal:** server crash, handshake failure, protocol violation, per-session timeout, resource-limit kill, or exhausted verify budget map to `inconclusive`/`skipped`, never exit `2`.
-* **Atomic artifact publication:** All requested outputs must be distinct files in existing directories, staged before publishing, and rolled back on publish/stdout write failure so fatal audits leave zero newly published artifacts (see [contracts-and-reporting.md §4](architecture/contracts-and-reporting.md#4-reporting-sanitization--atomic-publication-internalreport-cmdtelltale) for the post-publish backup-cleanup edge).
+### Exit Codes (`telltale probe`)
+
+| Exit Code | Meaning | Conditions |
+| :--- | :--- | :--- |
+| `0` | **Pass** | Probe completed, artifacts written, no gating findings, and (if `--strict`) no executed probe is `inconclusive`; or a probe `--help` query printed to `stdout`. |
+| `1` | **Policy Violation** | One or more gating findings. Confirmed live wire findings use `origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, so they gate under both default policy and `--verified-only`. |
+| `2` | **Fatal Execution Error** | Invalid probe flags, positional URL, `--era` value, or token configuration (including `--token-b*` without Principal A); `SIGINT`/`SIGTERM`; fail-closed output redaction abort; artifact publication/write failure; or unhandled internal error. Never exits `0`. |
+| `3` | **Strict Probe Failure** | Only with `--strict`: any executed probe ended `inconclusive` (transport error, timeout, truncated or malformed response). Disabled opt-in suites (`--active-conformance`, `--token-b`, P2 opt-in flags) record `skipped_opt_in` and never by themselves trigger exit `3`. |
+
+* **Precedence:** `2` > `1` > `3` > `0` for both `telltale audit` and `telltale probe`.
+* **Target misbehavior is not fatal:** server crash, handshake failure, protocol violation, per-session timeout, resource-limit kill, or exhausted verify budget map to `inconclusive`/`skipped`, never exit `2`. For `telltale probe`, target connection/TLS failures, timeouts, and truncated/malformed responses likewise map to `inconclusive` (exit `3` only under `--strict`), never exit `2`.
+* **Atomic artifact publication:** All requested outputs must be distinct files in existing directories, staged before publishing, and rolled back on publish/stdout write failure so fatal audits and probes leave zero newly published artifacts (see [contracts-and-reporting.md §4](architecture/contracts-and-reporting.md#4-reporting-sanitization--atomic-publication-internalreport-cmdtelltale) for the post-publish backup-cleanup edge).
 
 ---
 
@@ -177,17 +217,18 @@ The following remain deliberately out of scope and must not be implemented witho
 
 * Building or pulling container images of any kind (`Dockerfile`/auto-containerization, entrypoint guessing).
 * Docker, rootful Podman, remote Podman services, or any container runtime other than local Rootless Podman.
-* Dynamic `--verify` over Streamable HTTP or SSE, or relaxing `--network=none` for mock SSRF networks (HTTP/SSE and SSRF remain static-only).
-* Invoking `git`, accessing the network, or reading VCS metadata inside `telltale` or `telltale-sweep`; trusting `package.json`, `.gitignore`, `.semgrepignore`, or `tsconfig.json` compiler plugins / external `extends`.
-* Live web GUI server or HTTP API server (standalone offline HTML report remains in scope).
+* Dynamic `--verify` over Streamable HTTP or SSE, or relaxing `--network=none` for mock SSRF networks (HTTP/SSE and SSRF under `--verify` remain static-only; live HTTP/MCP probing exists only in `telltale probe`).
+* Invoking `git`, reading VCS metadata, or accessing the network inside `telltale audit`, `telltale-sweep`, offline static packages, or `pkg/*` analyzers; trusting `package.json`, `.gitignore`, `.semgrepignore`, or `tsconfig.json` compiler plugins / external `extends`. `telltale probe` is the sole sanctioned outbound network surface and must enforce the `internal/rawprobe` SSRF policy.
+* Live web GUI server or persistent HTTP API server (`telltale probe` is an outbound client; the standalone offline HTML report remains in scope).
 * SQLite or any database/persistence layer or cross-run scan history inside `telltale` core.
 * Local YAML/TOML configuration or suppression file schemas (runtime overrides remain strictly CLI flags).
 * Non-Go verifier subprocesses or third-party plugin loaders.
 * Static extractors beyond Python, TypeScript, and JavaScript (no Go/Rust/Java/C#).
-* Auditing MCP Prompts (`prompts/list`) or serving client capabilities (`roots`, `sampling`, `elicitation`).
+* Auditing MCP Prompts (`prompts/list`) or serving client capabilities (`roots`, `sampling`, `elicitation`), beyond auditing server-side Tasks/MRTR/elicitation payloads specified by the v8 plans.
 * Consumer client-config (`mcp.json`) inventory, `mcp-lock.json` integrity tracking, or cross-tool exposure graphs.
-* OAuth / Token Passthrough **live probing** (offline static OAuth metadata, redirect, and token-passthrough analysis is in scope in v7), dependency CVE / SCA / SBOM scanning, or LLM-as-a-judge / LLM payload generation.
-* Taxonomies other than CWE in schema `1.2`.
+* OAuth / Token Passthrough **live probing** from `telltale audit`, `--verify`, or any surface other than `telltale probe` (offline static OAuth metadata, redirect, and token-passthrough analysis is in scope in v7; live OAuth/CIMD/DCR probing in v8 is scoped to `telltale probe`), dependency CVE / SCA / SBOM scanning, or LLM-as-a-judge / LLM payload generation.
+* Taxonomies other than CWE in schema `1.2`, or beyond CWE plus OWASP MCP/AST mappings and SEP/RFC references in schema `1.3`.
+* Third-party dependencies beyond Go stdlib, existing `go-tree-sitter` modules, and the approved pure-Go `golang.org/x/net` (`x/net/html` in P1, `x/net/http2` in P2); no third-party YAML, JWT, HTTP, or MCP SDK packages.
 
 ---
 
