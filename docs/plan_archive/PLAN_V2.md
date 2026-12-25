@@ -2,21 +2,21 @@
 
 ## Goal Description
 
-Evolve **`telltale`** (`github.com/Timatoot/telltale`) from the completed v1 Python-only scanner ([docs/PLAN.md](PLAN.md)) into the v2 multi-language (`Python`, `TypeScript`, and `JavaScript` `stdio`) MCP security scanner specified in [docs/SPEC.md](SPEC.md) and [docs/ARCHITECTURE.md](ARCHITECTURE.md).
+Evolve **`telltale`** (`github.com/Timatoot/telltale`) from the completed v1 Python-only scanner ([docs/PLAN.md](PLAN.md)) into the v2 multi-language (`Python`, `TypeScript`, and `JavaScript` `stdio`) MCP security scanner specified in [docs/SPEC.md](../SPEC.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md).
 
 The plan is organized into **5 phases / 12 vertical slices**. Each numbered slice:
 - Declares explicit **Depends on**, **Parallelizable with**, **Target files (Create/Modify/Move)**, **numbered checkbox Tasks**, and an exact **CLI Verification** command.
 - Preserves all completed v1 Python behavior, fingerprints, exit-code precedence, and fail-closed Rootless Podman invariants without regression.
-- Embeds explicit test tasks tracing every v2 security boundary risk (`V2-RISK-01` through `V2-RISK-10`) and every v2 row extension of the Required Edge-Case Test Matrix in [docs/ARCHITECTURE.md](ARCHITECTURE.md#5-required-edge-case-test-matrix).
-- Respects all v2 non-goals, dependency freeze constraints, and fail-closed sandbox invariants in [AGENTS.md](../AGENTS.md).
+- Embeds explicit test tasks tracing every v2 security boundary risk (`V2-RISK-01` through `V2-RISK-10`) and every v2 row extension of the Required Edge-Case Test Matrix in [docs/ARCHITECTURE.md](../ARCHITECTURE.md#5-required-edge-case-test-matrix).
+- Respects all v2 non-goals, dependency freeze constraints, and fail-closed sandbox invariants in [AGENTS.md](../../AGENTS.md).
 
 ---
 
 ## Confirmed Decisions
 
 > [!NOTE]
-> 1. **Approved CGo Grammar Additions (Slice 6):** Add official `github.com/tree-sitter/tree-sitter-typescript` (TS & TSX) and `github.com/tree-sitter/tree-sitter-javascript` to [go.mod](../go.mod). All other packages remain Go stdlib only.
-> 2. **Canonical JSON `1.1` (Slice 1):** Additive bump from `1.0` adding `target.languages` (sorted scanned canonical language names) and `ts:`/`js:` `tool_id` prefixes. Existing Python `py:` IDs, all nine frozen finding IDs in [SPEC §3](SPEC.md#frozen-finding-ids-for-schema-1x), and `partialFingerprints["telltale/v1"]` remain unchanged.
+> 1. **Approved CGo Grammar Additions (Slice 6):** Add official `github.com/tree-sitter/tree-sitter-typescript` (TS & TSX) and `github.com/tree-sitter/tree-sitter-javascript` to [go.mod](../../go.mod). All other packages remain Go stdlib only.
+> 2. **Canonical JSON `1.1` (Slice 1):** Additive bump from `1.0` adding `target.languages` (sorted scanned canonical language names) and `ts:`/`js:` `tool_id` prefixes. Existing Python `py:` IDs, all nine frozen finding IDs in [SPEC §3](../SPEC.md#frozen-finding-ids-for-schema-1x), and `partialFingerprints["telltale/v1"]` remain unchanged.
 > 3. **Two-Pass Snapshot-Wide Extraction for Direct Handler Imports (Slices 5 & 7):** Each language extractor parses every snapshot file once, extracts lightweight exported-function summaries + body sinks (never keeping multiple CSTs open in RAM), and resolves direct intra-repo handler imports / bounded barrel re-exports (depth ≤ 4, cycle-checked) in a second in-memory pass. Opengrep `--enable-interfile` stays disabled.
 > 4. **Host Integration Prerequisite (Slice 10):** Live Node.js container integration tests require `docker.io/library/node:22-alpine` preloaded in local Rootless Podman storage alongside `docker.io/library/python:3.12-alpine`, using a stdlib-only Node MCP stdio peer so disposable fixture images build offline (`--network=none --pull=never`).
 > 5. **Held-Out TS/JS Corpus Shortlist (Slice 11):** Curate and confirm 5 permissively licensed (MIT / Apache-2.0 / BSD) real-world TypeScript/JavaScript `stdio` MCP server repositories at pinned upstream commit SHAs upon reaching Slice 11.
@@ -61,7 +61,7 @@ flowchart TD
 
 ## v2 Risk & Edge-Case Traceability Matrix
 
-Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITECTURE.md#44-external-process--security-boundary-contracts) (§4–§5) maps to explicit tests below:
+Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](../ARCHITECTURE.md#44-external-process--security-boundary-contracts) (§4–§5) maps to explicit tests below:
 
 | Risk ID | Area & Risk Summary | Covered In Slice(s) |
 | :--- | :--- | :--- |
@@ -430,16 +430,16 @@ Every new v2 security boundary and edge case from [docs/ARCHITECTURE.md](ARCHITE
   - `[MODIFY]` `docs/PLAN_V2.md`
 - **Tasks:**
   1. [x] Document the new TS/JS static & dynamic fixture catalog and the preloaded `docker.io/library/node:22-alpine` integration prerequisite in `testdata/fixtures/README.md`.
-  2. [x] Audit all 13 rows of [docs/ARCHITECTURE.md](ARCHITECTURE.md#5-required-edge-case-test-matrix) §5 and all 6 criteria of [docs/SPEC.md](SPEC.md#7-v2-acceptance-criteria) §7 against implemented test names, recording exact evidence below and in `docs/ARCHITECTURE.md` with zero gaps and zero v3 scope creep.
+  2. [x] Audit all 13 rows of [docs/ARCHITECTURE.md](../ARCHITECTURE.md#5-required-edge-case-test-matrix) §5 and all 6 criteria of [docs/SPEC.md](../SPEC.md#7-v2-acceptance-criteria) §7 against implemented test names, recording exact evidence below and in `docs/ARCHITECTURE.md` with zero gaps and zero v3 scope creep.
   3. [x] Sync any refined operational notes back to `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md`.
   4. [x] Run the full v2 release verification gate below and verify zero warnings or failures.
 
-All 13 rows have named tests in the [architecture matrix](ARCHITECTURE.md#5-required-edge-case-test-matrix). The table below records the corresponding acceptance evidence.
+All 13 rows have named tests in the [architecture matrix](../ARCHITECTURE.md#5-required-edge-case-test-matrix). The table below records the corresponding acceptance evidence.
 
 | SPEC §7 criterion | Implemented test evidence | Slice 12 result |
 | --- | --- | --- |
 | Multi-language static pipeline accuracy | `TestStaticE2E` checks the family fixtures, split-file attribution, build directories, language selection and coverage diagnostics. `TestSplitFileFindings` checks Python import attribution. | Passed |
-| Held-out real-world corpus | `TestHeldOutCorpus` checks all ten pins against language, file count, inventory and triage expectations. `TestValidateCorpusFindings` exercises stale reviews and false positives. | Passed with the [documented extraction limits](../testdata/corpus/MANIFEST.md#tsjs-baseline-and-coverage-limitations). |
+| Held-out real-world corpus | `TestHeldOutCorpus` checks all ten pins against language, file count, inventory and triage expectations. `TestValidateCorpusFindings` exercises stale reviews and false positives. | Passed with the [documented extraction limits](../../testdata/corpus/MANIFEST.md#tsjs-baseline-and-coverage-limitations). |
 | Dynamic verification proof | `TestDynamicInventory`, `TestDynamicContract`, `TestDynamicFS` and their Node.js counterparts `TestNodeDynamicInventory`, `TestNodeDynamicContract`, `TestNodeDynamicFS` cover both runtimes. `TestFSVerifierSchemaAlternatives` covers schema variants with synthetic responses. | Passed |
 | Isolation and cleanup | `TestPreflight` and `TestInspection` in `internal/sandbox` cover rejected configurations. `TestRootlessIsolation`, `TestNodeRootlessIsolation`, `TestAuditCleanup` and `TestConmonTimeout` cover kernel enforcement, host environment and run-scoped teardown. | Passed |
 | Output validity | `TestJSONSchema`, `TestStaticE2E`, `TestPythonV1Fingerprint`, `TestSARIFSchema` and `TestReporterBoundaries` cover wire format, determinism, source regions and HTML escaping. `TestVerifyCanaryRedactionInAllReports` checks all renderers. | Passed |

@@ -104,7 +104,8 @@ func (b *ResourceBranches) MergeFrom(other *ResourceBranches) {
 
 func (b *ResourceBranches) Lookup(uri string, remaining *int) *model.Location {
 	loc, found := b.exact[uri]
-	for prefix, candidate := range b.prefixes {
+	for _, prefix := range slices.Sorted(maps.Keys(b.prefixes)) {
+		candidate := b.prefixes[prefix]
 		*remaining -= 1 + min(len(prefix), len(uri))
 		if *remaining < 0 {
 			return nil

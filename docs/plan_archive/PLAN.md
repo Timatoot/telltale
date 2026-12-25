@@ -2,22 +2,22 @@
 
 ## Goal Description
 
-Build **`telltale`** (`github.com/Timatoot/telltale`) from the current greenfield checkout (`go.mod` on Go `1.26.11`, `.golangci.yml`, and stub `cmd/telltale/main.go`) into the complete v1 local-first, static-first, canary-verified Python `stdio` MCP security scanner defined in [docs/SPEC.md](SPEC.md) and [docs/ARCHITECTURE.md](ARCHITECTURE.md).
+Build **`telltale`** (`github.com/Timatoot/telltale`) from the current greenfield checkout (`go.mod` on Go `1.26.11`, `.golangci.yml`, and stub `cmd/telltale/main.go`) into the complete v1 local-first, static-first, canary-verified Python `stdio` MCP security scanner defined in [docs/SPEC.md](../SPEC.md) and [docs/ARCHITECTURE.md](../ARCHITECTURE.md).
 
 The plan is organized into **6 phases / 20 vertical slices**. Each numbered milestone lists its dependencies, file owners and verification. Implement the separately gated parts of Slices 2, 8 and 13 in order. Each milestone:
 - Lists owned files, including CLI integration points. Concurrent branches run checks in separate checkouts.
 - Declares explicit **Depends on**, **Parallelizable with**, **Target files (Create/Modify)**, **numbered checkbox Tasks**, and an exact **CLI Verification** command.
 - Starts with **Slice 1** as a working end-to-end walking skeleton with build, race unit tests, and `golangci-lint` green.
 - Embeds explicit test tasks tracing every security boundary risk and every row of the Required Edge-Case Test Matrix in `docs/ARCHITECTURE.md` (§4.4, §4.5, §5).
-- Respects all v1 non-goals, dependency freeze constraints, and fail-closed sandbox invariants in [AGENTS.md](../AGENTS.md).
+- Respects all v1 non-goals, dependency freeze constraints, and fail-closed sandbox invariants in [AGENTS.md](../../AGENTS.md).
 
 ---
 
 ## Confirmed Decisions
 
 > [!NOTE]
-> 1. **`.golangci.yml` path exclusion (Slice 1):** Update [.golangci.yml](../.golangci.yml#L14) from `internal/(sast|sandbox)/` to `internal/(opengrep|sandbox)/` to match [docs/ARCHITECTURE.md](ARCHITECTURE.md#L37).
-> 2. **Sole CGo dependency (Slice 4):** Approved adding `github.com/tree-sitter/go-tree-sitter` and `github.com/tree-sitter/tree-sitter-python` to [go.mod](../go.mod). All other packages remain Go stdlib only.
+> 1. **`.golangci.yml` path exclusion (Slice 1):** Update [.golangci.yml](../../.golangci.yml#L14) from `internal/(sast|sandbox)/` to `internal/(opengrep|sandbox)/` to match [docs/ARCHITECTURE.md](../ARCHITECTURE.md#L37).
+> 2. **Sole CGo dependency (Slice 4):** Approved adding `github.com/tree-sitter/go-tree-sitter` and `github.com/tree-sitter/tree-sitter-python` to [go.mod](../../go.mod). All other packages remain Go stdlib only.
 > 3. **Frozen v1 Rule IDs (Schema `1.0` Public Contract):**
 >    - `POISON-INVISIBLE-UNICODE` (`static_status: proven`, CWE-116 / CWE-1007)
 >    - `POISON-PROMPT-OVERRIDE` (`static_status: suspected`, CWE-77 / CWE-74)
@@ -734,7 +734,7 @@ Every security invariant, residual risk, and row of the Required Edge-Case Test 
   - `[CREATE]` `testdata/fixtures/README.md`
 - **Tasks:**
   1. [x] Audit all 13 rows of `docs/ARCHITECTURE.md` §5 and all `docs/SPEC.md` §7 acceptance criteria against implemented tests; confirm zero gaps and zero v2 scope creep.
-     - [x] Map all 13 matrix rows to implemented tests in [ARCHITECTURE §5](ARCHITECTURE.md#5-required-edge-case-test-matrix) and review the six SPEC §7 criteria below. The CLI, rule catalog, dependencies and runtime backends reviewed remain within SPEC §6.
+     - [x] Map all 13 matrix rows to implemented tests in [ARCHITECTURE §5](../ARCHITECTURE.md#5-required-edge-case-test-matrix) and review the six SPEC §7 criteria below. The CLI, rule catalog, dependencies and runtime backends reviewed remain within SPEC §6.
      - [x] Close the two acceptance evidence gaps recorded below.
   2. [x] Sync final frozen rule IDs, any clarified CLI flag/schema/exit-code details, and operational notes back into `docs/SPEC.md`, `docs/ARCHITECTURE.md`, and `AGENTS.md`.
   3. [x] Document the fixture suite and Rootless Podman integration test prerequisites in `testdata/fixtures/README.md`.

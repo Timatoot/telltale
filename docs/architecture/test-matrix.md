@@ -63,7 +63,7 @@ All static acceptance checks and live Rootless Podman integration suites above p
 
 ## v4 release gate
 
-The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0 and check-jsonschema 0.40.0. The Go build and linter caches were redirected to writable directories. [Slice 5 commands](../plan_archive/PLAN_V4.md#slice-5-docs-sync--final-v4-release-gate)
+*(Historical release-gate snapshot — counts reflect the v4 repository state.)* The checks ran at v4 on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0 and check-jsonschema 0.40.0. The Go build and linter caches were redirected to writable directories. [Slice 5 commands](../plan_archive/PLAN_V4.md#slice-5-docs-sync--final-v4-release-gate)
 
 | Check | Result |
 | --- | --- |
@@ -99,7 +99,7 @@ Both vendored repositories were audited with `--interfile --strict --json` using
 
 ## v5 release gate
 
-The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, and check-jsonschema 0.40.0. Go and linter caches were redirected to writable directories. [Slice 5 commands](../plan_archive/PLAN_V5.md#slice-5-corpus-sync-docs-sync--final-v5-release-gate)
+*(Historical release-gate snapshot — counts reflect the v5 repository state.)* The checks ran at v5 on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, and check-jsonschema 0.40.0. Go and linter caches were redirected to writable directories. [Slice 5 commands](../plan_archive/PLAN_V5.md#slice-5-corpus-sync-docs-sync--final-v5-release-gate)
 
 | Check | Result |
 | --- | --- |
@@ -126,7 +126,7 @@ The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.
 
 ## v6 release gate
 
-The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../plan_archive/PLAN_V6.md#slice-6-synthetic-fixtures-vendored-corpus-re-baseline-docs-sync--final-v6-release-gate)
+*(Historical release-gate snapshot — counts reflect the v6 repository state.)* The checks ran at v6 on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../plan_archive/PLAN_V6.md#slice-6-synthetic-fixtures-vendored-corpus-re-baseline-docs-sync--final-v6-release-gate)
 
 | Check | Result |
 | --- | --- |
@@ -153,7 +153,7 @@ The checks ran on Fedora 44 with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.
 
 ## v7 release gate
 
-The checks ran on Linux (`linux/amd64`) with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../plan_archive/PLAN_V7.md#release-gate-verification-commands)
+*(Historical release-gate snapshot — counts reflect the v7 repository state: 16 test packages, 40 embedded rule entries, and 29 SARIF-validated fixture directories.)* The checks ran at v7 on Linux (`linux/amd64`) with Go 1.26.11, golangci-lint 2.15.0, Opengrep 2.0.0, check-jsonschema 0.40.0, and Rootless Podman 5.8.9. [Slice 6 commands](../plan_archive/PLAN_V7.md#release-gate-verification-commands)
 
 | Check | Result |
 | --- | --- |
@@ -169,8 +169,11 @@ The checks ran on Linux (`linux/amd64`) with Go 1.26.11, golangci-lint 2.15.0, O
 
 ## Post-v7 Wave 4 & `ENV-*` coverage
 
+Current baseline totals: **17** packages with unit tests (+ 1 without tests: `internal/version`), **48** embedded YAML files / **64** rule entries (`64/64` companion Opengrep tests), and **38** SARIF-validated fixture directories in `TestSARIFSchema` (13 `v3_*`, 8 `v6_*`, 8 `v7_*`, and 9 `wave4_*`). Note that the latest full live Rootless Podman integration release-gate record is the v7 gate above.
+
 | Area | Required cases | Implemented test evidence |
 | :--- | :--- | :--- |
 | **Environment-variable leaks (`ENV-*`)** | `ENV-DYNAMIC-LOOKUP` (suppressed on scalar non-string types, allowlisted/static keys clean, included in `unattributed_leads`, static-only `not_applicable` under `--verify`), `ENV-VARIABLE-EXPOSURE` (not suppressed on scalar types, emits with `Process environment` declared evidence, static-only `not_applicable` under `--verify`). | Annotated `env_leak.{py,ts}` rules, `TestEnvLeakFindingEmission`, `TestEnvDynamicLookupIgnoresEmptyParameter`, `TestEnvLeakSanitizersPython`, `TestEnvLeakSanitizersTypeScript`, `TestSchema12RuleCatalog`, `TestOrchestratorStaticOnly`, `TestVerifyStaticOnlyTaintCLI`, `TestStaticE2E/wave4/fn_twins`, `TestSARIFSchema` |
+| **Opengrep prefilter, sharding & full rule validation** | Sound byte-level rule/clause pruning, `paths.include` routing & directed import-graph closure, sink-existence probe YAML generation, intrafile LPT rule sharding across large files, `--taint-intrafile` default flag, and full validation of all 48 YAML / 64 embedded rule entries. | `TestPrefilterRecallOnAllRuleFixtures`, `TestPruneRuleYAMLPreservesStructure`, `TestSinkProbeYAMLBuildsAllTaintRules`, `TestHasPyLiteralCollectionReassign`, `TestPrunePreservesWeakGuardJoinResolveExemption`, `TestDirectedImportGraphAndClosure`, `TestEffectiveJobsForSmallSnapshots`, `TestPruneAndProbeYAMLValidatesWithOpengrep`, `TestRuleShardGroupsPartition`, `TestAnalyzeShardedLargeFile`, `TestAnalyzeShardedOverallTimeout`, `TestOpengrepArgsIncludeTaintIntrafile`, `TestEmbeddedRulesValidAndSmokeScan` |
 | **Intrafile `source_in_call` / `sink_in_call` attribution** | Hermetic synthetic-trace rebasing and fail-closed controls (literals, cycles, variadic/spread calls, destructuring, nested keyword chains) + live Opengrep `--taint-intrafile` cross-function attribution and SSRF allowlist mutation controls. | `TestSourceInCallHermeticRebasingAndFailClosed`, `TestSourceInCallHermeticNestedAndKeywordAndSinkParam`, `TestSourceInCallHermeticCycleAndVariadicFailClosed`, `TestSourceInCallHermeticTypeScriptRebasingAndFailClosed`, `TestSourceInCallHermeticTypeScriptDestructuredAndRestFailClosed`, `TestIntrafileScope*` (`-tags=staticacceptance`) |
-| **Structural contract AST provenance & Wave 4 suites** | Closed-proof AST provenance for idempotent init, read-only safe, non-destructive, unreachable network, `network-mutating`, `db-mutating`, and missing-annotation controls; all 9 `wave4_*` fixture suites, 64/64 companion Opengrep rule tests, and hermetic canary/publish/snapshot-root hardening. | `TestContractProvenanceFlags`, `TestContractMissingAnnotationsEmitZeroFindings`, `TestWave4PromotedFixtureExtraction`, `TestStaticE2E/wave4`, `TestSARIFSchema`, `TestVariants*`, `TestCreateSnapshotRootValidation`, `TestPublish*`, `opengrep test ./internal/opengrep/rules` (64/64) |
+| **Structural contract AST provenance & Wave 4 suites** | Closed-proof AST provenance for idempotent init, read-only safe, non-destructive, unreachable network, `network-mutating`, `db-mutating`, and missing-annotation controls; all 9 `wave4_*` fixture suites, 64/64 companion Opengrep rule tests, and hermetic canary/publish/snapshot-root/report/sweep hardening. | `TestContractProvenanceFlags`, `TestContractMissingAnnotationsEmitZeroFindings`, `TestWave4PromotedFixtureExtraction`, `TestStaticE2E/wave4`, `TestSARIFSchema`, `TestVariants*`, `TestCreateSnapshotRootValidation`, `TestPublish*`, `TestScanWideTreeSitterParseErrorRenders`, `TestUnattributedLeadsCapPriorityOrder`, `TestSweepInterfileOnOpengrepTimeoutAndOOM`, `opengrep test ./internal/opengrep/rules` (64/64) |

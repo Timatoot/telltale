@@ -70,3 +70,52 @@ func TestLeadParameterDisplay(t *testing.T) {
 		}
 	}
 }
+
+func TestUnattributedLeadsCapPriorityOrder(t *testing.T) {
+	t.Run("cmd-exec beats cmd-arg-exec under cap", func(t *testing.T) {
+		matches := make([]opengrep.SinkMatch, 0, maxUnattributedLeads+1)
+		// Give cmd-arg-exec an earlier path so tie-breaking alone would pick it first.
+		matches = append(matches, opengrep.SinkMatch{
+			RuleID: "cmd-arg-exec",
+			Span:   model.Location{Path: "a.py", StartLine: 1},
+		})
+		for i := 1; i <= maxUnattributedLeads; i++ {
+			matches = append(matches, opengrep.SinkMatch{
+				RuleID: "cmd-exec",
+				Span:   model.Location{Path: "z.py", StartLine: i},
+			})
+		}
+		got := collectUnattributedLeads(matches, nil)
+		if len(got) != maxUnattributedLeads {
+			t.Fatalf("len(got) = %d, want %d", len(got), maxUnattributedLeads)
+		}
+		for _, lead := range got {
+			if lead.RuleID != "cmd-exec" {
+				t.Fatalf("expected cmd-exec to outrank cmd-arg-exec, got %q", lead.RuleID)
+			}
+		}
+	})
+
+	t.Run("env-dynamic-lookup beats env-exposure under cap", func(t *testing.T) {
+		matches := make([]opengrep.SinkMatch, 0, maxUnattributedLeads+1)
+		matches = append(matches, opengrep.SinkMatch{
+			RuleID: "env-exposure",
+			Span:   model.Location{Path: "a.py", StartLine: 1},
+		})
+		for i := 1; i <= maxUnattributedLeads; i++ {
+			matches = append(matches, opengrep.SinkMatch{
+				RuleID: "env-dynamic-lookup",
+				Span:   model.Location{Path: "z.py", StartLine: i},
+			})
+		}
+		got := collectUnattributedLeads(matches, nil)
+		if len(got) != maxUnattributedLeads {
+			t.Fatalf("len(got) = %d, want %d", len(got), maxUnattributedLeads)
+		}
+		for _, lead := range got {
+			if lead.RuleID != "env-dynamic-lookup" {
+				t.Fatalf("expected env-dynamic-lookup to outrank env-exposure, got %q", lead.RuleID)
+			}
+		}
+	})
+}

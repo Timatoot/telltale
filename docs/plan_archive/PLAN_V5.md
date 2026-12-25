@@ -235,7 +235,7 @@ flowchart TD
        - Reduced `files_scanned` on repos containing `tests/`/`test/`/`__tests__/` directories.
        - `google-calendar-mcp`: `parse_errors` drops from 3 (`src/tests/unit/**/*.test.ts`) to `0`.
        - `arxiv-mcp-server`: extracts named tools from `tools/*.py` re-exported via `tools/__init__.py` instead of 19 `?1..19` placeholders + 19 `dynamic_listing` gaps; review and record any newly discovered findings or dispatch links in `expectations.json`.
-     - All 14 pins pass. arXiv retains 19 unresolved dispatch links and three schema gaps, with zero new findings. [Corpus re-baseline](../testdata/corpus/MANIFEST.md#v5--slice-5-re-baseline)
+     - All 14 pins pass. arXiv retains 19 unresolved dispatch links and three schema gaps, with zero new findings. [Corpus re-baseline](../../testdata/corpus/MANIFEST.md#v5--slice-5-re-baseline)
   2. [x] **Finalize documentation (`AGENTS.md`, `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/*.md`):**
      - Promote *(v5 planned)* tags across `AGENTS.md`, `docs/SPEC.md`, `docs/ARCHITECTURE.md`, `docs/architecture/static-pipeline.md`, and `docs/architecture/contracts-and-reporting.md` to implemented status and reconcile any contract details adjusted during Slices 1–4.
      - Fill in exact implemented test names and v5 release-gate evidence in `docs/architecture/test-matrix.md`.
@@ -252,7 +252,7 @@ flowchart TD
      - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
      - [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
      - [x] `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-       - Passed on Rootless Podman 5.8.9 across all three packages with zero leaked containers. [Release-gate evidence](architecture/test-matrix.md#v5-release-gate)
+       - Passed on Rootless Podman 5.8.9 across all three packages with zero leaked containers. [Release-gate evidence](../architecture/test-matrix.md#v5-release-gate)
 
 ---
 

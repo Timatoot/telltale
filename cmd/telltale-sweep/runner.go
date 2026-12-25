@@ -102,6 +102,15 @@ func hasOpengrepTimeout(errs []model.ParseError) bool {
 	return false
 }
 
+func hasOpengrepOutOfMemory(errs []model.ParseError) bool {
+	for _, e := range errs {
+		if e.Engine == string(model.SourceOpengrep) && strings.Contains(strings.ToLower(e.Reason), "outofmemory") {
+			return true
+		}
+	}
+	return false
+}
+
 func runPass2(ctx context.Context, pipeline audit.Pipeline, snap *ingest.Snapshot, repoName string, cfg config.Config) (res audit.Result, err error) {
 	// Recover any Pass-2 panic locally so the valid Pass-1 report is preserved.
 	defer func() {
@@ -181,6 +190,16 @@ func scanRepo(parentCtx, repoCtx context.Context, cfg sweepConfig, pipelines swe
 	if parentCtx.Err() != nil {
 		return row, context.Cause(parentCtx)
 	}
+	if cfg.interfile == interfileOn {
+		switch {
+		case hasOpengrepTimeout(winning.Report.Coverage.ParseErrors):
+			row.Error = "timeout"
+			return row, nil
+		case hasOpengrepOutOfMemory(winning.Report.Coverage.ParseErrors):
+			row.Error = "static audit failed"
+			return row, nil
+		}
+	}
 
 	fallback := ""
 	if cfg.interfile == interfileAuto && len(winning.Report.Coverage.AnalysisLimits.CrossFileHelperCalls) > 0 {
@@ -202,6 +221,8 @@ func scanRepo(parentCtx, repoCtx context.Context, cfg sweepConfig, pipelines swe
 				fallback = "timeout"
 			case err2 == nil && repoCtx.Err() == nil && hasOpengrepTimeout(pass2.Report.Coverage.ParseErrors):
 				fallback = "timeout"
+			case err2 == nil && repoCtx.Err() == nil && hasOpengrepOutOfMemory(pass2.Report.Coverage.ParseErrors):
+				fallback = "error"
 			case err2 == nil && repoCtx.Err() == nil:
 				winning = pass2
 			default:

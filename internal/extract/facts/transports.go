@@ -362,7 +362,8 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 	var exports map[string]TransportExportEdge
 	if len(t.exports) > 0 {
 		exports = make(map[string]TransportExportEdge, len(t.exports))
-		for name, exp := range t.exports {
+		for _, name := range slices.Sorted(maps.Keys(t.exports)) {
+			exp := t.exports[name]
 			exports[name] = TransportExportEdge{
 				Name:                  name,
 				LocalID:               idMap[exp.id],
@@ -423,11 +424,15 @@ type scopeRef struct {
 	id   uint32
 }
 
-func isLoopbackEffectiveHost(host *string, defaultLoopback bool) bool {
-	if host == nil {
-		return defaultLoopback
-	}
-	h := strings.ToLower(strings.TrimSuffix(*host, "."))
+func compareScopeRef(a, b scopeRef) int {
+	return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.id, b.id))
+}
+
+// IsLoopbackHost reports whether host is a loopback address or hostname,
+// matching localhost (case-insensitive, optional trailing dot), 127.0.0.0/8,
+// and ::1 (with optional IPv6 brackets).
+func IsLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "localhost" || h == "::1" {
 		return true
@@ -436,6 +441,13 @@ func isLoopbackEffectiveHost(host *string, defaultLoopback bool) bool {
 		return true
 	}
 	return false
+}
+
+func isLoopbackEffectiveHost(host *string, defaultLoopback bool) bool {
+	if host == nil {
+		return defaultLoopback
+	}
+	return IsLoopbackHost(*host)
 }
 
 // LinkTransports resolves single-file and cross-file transport graphs deterministically
@@ -491,8 +503,10 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 		return cmp.Compare(summaries[a].Path, summaries[b].Path)
 	})
 	provenWrappers := make(map[scopeRef]bool)
-	for _, mod := range summaries {
-		for _, exp := range mod.Exports {
+	for _, idx := range sortedIdx {
+		mod := &summaries[idx]
+		for _, name := range slices.Sorted(maps.Keys(mod.Exports)) {
+			exp := mod.Exports[name]
 			if exp.IsWrapper {
 				provenWrappers[scopeRef{mod.Path, exp.LocalID}] = true
 			}
@@ -519,10 +533,9 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 			}
 		}
 	}
-	for target, parents := range incomingMounts {
-		slices.SortFunc(parents, func(a, b scopeRef) int {
-			return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.id, b.id))
-		})
+	for _, target := range slices.SortedFunc(maps.Keys(incomingMounts), compareScopeRef) {
+		parents := incomingMounts[target]
+		slices.SortFunc(parents, compareScopeRef)
 		incomingMounts[target] = slices.Compact(parents)
 	}
 

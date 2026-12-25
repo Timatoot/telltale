@@ -246,7 +246,7 @@ flowchart TD
   2. [x] Build both binaries and verify `--version`:
      - `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
      - `./bin/telltale --version && ./bin/telltale-sweep --version`
-  3. [x] Run full unit, lint, Opengrep rule, and offline static acceptance gates. [Gate results](architecture/test-matrix.md#v4-release-gate)
+  3. [x] Run full unit, lint, Opengrep rule, and offline static acceptance gates. [Gate results](../architecture/test-matrix.md#v4-release-gate)
      - `go test -race -count=1 ./...`
      - `golangci-lint fmt ./... && golangci-lint run ./...`
      - `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`
@@ -254,10 +254,10 @@ flowchart TD
      - `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
      - `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
      - `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-  4. [x] Spot-check `--interfile` on `testdata/corpus/arxiv-mcp-server` and `testdata/corpus/airtable-mcp-server` confirming zero `SemgrepWarning` entries in `coverage.parse_errors`, clean path-free entries in `coverage.analysis_limits.engine_warnings`, and exit `0` under `--strict` where no real coverage gaps exist. [Spot-check results](architecture/test-matrix.md#v4-interfile-spot-checks)
+  4. [x] Spot-check `--interfile` on `testdata/corpus/arxiv-mcp-server` and `testdata/corpus/airtable-mcp-server` confirming zero `SemgrepWarning` entries in `coverage.parse_errors`, clean path-free entries in `coverage.analysis_limits.engine_warnings`, and exit `0` under `--strict` where no real coverage gaps exist. [Spot-check results](../architecture/test-matrix.md#v4-interfile-spot-checks)
   5. [x] Run local Rootless Podman integration suite (if preloaded base images are available):
      - `go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-     - Passed across `internal/sandbox`, `internal/verify`, and `cmd/telltale` on Rootless Podman 5.8.9 after updating `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` for the v4 HTML status badge markup. [Gate results](architecture/test-matrix.md#v4-release-gate)
+     - Passed across `internal/sandbox`, `internal/verify`, and `cmd/telltale` on Rootless Podman 5.8.9 after updating `checkDynamicOutputs` in `cmd/telltale/verify_integration_test.go` for the v4 HTML status badge markup. [Gate results](../architecture/test-matrix.md#v4-release-gate)
 
 ---
 

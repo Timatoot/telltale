@@ -994,4 +994,19 @@ uvicorn.run(app, host="127.0.0.1")
 			t.Fatalf("expected server.py AuthDetected=true and other.py AuthDetected=false, got %+v", r.Transports)
 		}
 	})
+
+	t.Run("settings.host recognizes full loopback set for framework default DNS", func(t *testing.T) {
+		for _, host := range []string{"127.0.0.2", "[::1]", "LOCALHOST."} {
+			r := extract(t, map[string]string{
+				"server.py": "from mcp.server.fastmcp import FastMCP\nmcp = FastMCP(\"srv\")\nmcp.settings.host = \"" + host + "\"\nmcp.run(transport=\"streamable-http\")\n",
+			})
+			if len(r.Transports) != 1 || len(r.ParseErrors) != 0 {
+				t.Fatalf("host %q unexpected result: %+v", host, r)
+			}
+			tr := r.Transports[0]
+			if tr.BindHost == nil || *tr.BindHost != host || !tr.DNSRebindingProtected {
+				t.Fatalf("host %q expected FrameworkDefaultDNS -> DNSRebindingProtected=true, got %+v", host, tr)
+			}
+		}
+	})
 }

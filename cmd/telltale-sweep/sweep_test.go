@@ -1171,3 +1171,81 @@ func TestDistinctAggregateAndOutputBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepInterfileOnOpengrepTimeoutAndOOM(t *testing.T) {
+	const serverSrc = "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.tool()\ndef ping(name: str):\n    \"\"\"Ping.\"\"\"\n    return name\n"
+	for _, tc := range []struct {
+		name      string
+		reason    string
+		wantError string
+	}{
+		{"timeout diagnostic", "Timeout", "timeout"},
+		{"oom diagnostic", "OutOfMemory", "static audit failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "repos", "target", "server.py"), serverSrc)
+			inter := &callbackAnalyzer{
+				analyze: func(_ context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+					return opengrep.Result{
+						ParseErrors: []model.ParseError{{
+							Path:   "server.py",
+							Engine: string(model.SourceOpengrep),
+							Reason: tc.reason,
+						}},
+					}, nil
+				},
+			}
+			dest := filepath.Join(t.TempDir(), "summary.json")
+			var stdout, stderr bytes.Buffer
+			code := runWithAnalyzers(t.Context(), []string{
+				filepath.Join(root, "repos"), "--interfile=on", "--json", dest,
+			}, &stdout, &stderr, sweepAnalyzers{intra: &callbackAnalyzer{}, inter: inter})
+			if code != 2 {
+				t.Fatalf("--interfile=on %s exit = %d, want 2 (stderr=%s)", tc.name, code, &stderr)
+			}
+			rows := readRows(t, dest)
+			if len(rows) != 1 || rows[0].Error != tc.wantError {
+				t.Fatalf("unexpected row for %s: %+v", tc.name, rows)
+			}
+		})
+	}
+
+	t.Run("auto pass2 OOM diagnostic falls back to pass1", func(t *testing.T) {
+		root := t.TempDir()
+		const helperSrc = "from mcp.server.fastmcp import FastMCP\nimport subprocess\napp = FastMCP()\n@app.tool()\ndef run(cmd: str, dispatch):\n    \"\"\"Run command.\"\"\"\n    subprocess.run(cmd, shell=True)\n    return dispatch[cmd](cmd)\n"
+		writeFile(t, filepath.Join(root, "repos", "oom-fallback", "server.py"), helperSrc)
+		intra := &callbackAnalyzer{
+			analyze: func(_ context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				return opengrep.Result{Matches: []opengrep.SinkMatch{{
+					RuleID:           "cmd-exec",
+					Span:             model.Location{Path: "server.py", StartLine: 7, EndLine: 7, StartColumn: 20, EndColumn: 23},
+					TaintedParameter: "cmd",
+				}}}, nil
+			},
+		}
+		inter := &callbackAnalyzer{
+			analyze: func(_ context.Context, _ *ingest.Snapshot) (opengrep.Result, error) {
+				return opengrep.Result{
+					ParseErrors: []model.ParseError{{
+						Path:   "server.py",
+						Engine: string(model.SourceOpengrep),
+						Reason: "OutOfMemory",
+					}},
+				}, nil
+			},
+		}
+		dest := filepath.Join(t.TempDir(), "summary.json")
+		var stdout, stderr bytes.Buffer
+		code := runWithAnalyzers(t.Context(), []string{
+			filepath.Join(root, "repos"), "--json", dest,
+		}, &stdout, &stderr, sweepAnalyzers{intra: intra, inter: inter})
+		if code != 1 {
+			t.Fatalf("auto pass2 OOM fallback exit = %d, want 1 (stderr=%s)", code, &stderr)
+		}
+		rows := readRows(t, dest)
+		if len(rows) != 1 || rows[0].Error != "" || rows[0].InterfileFallback != "error" || rows[0].Gating != 1 {
+			t.Fatalf("unexpected auto pass2 OOM fallback row: %+v", rows)
+		}
+	})
+}

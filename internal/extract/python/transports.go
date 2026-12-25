@@ -898,12 +898,7 @@ func (f *sourceFile) observeSettingsHostMutation(n, target *sitter.Node) {
 }
 
 func isLoopbackHostLiteral(host string) bool {
-	switch strings.ToLower(strings.TrimSpace(host)) {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	default:
-		return false
-	}
+	return facts.IsLoopbackHost(host)
 }
 
 // applySettingsHost resolves settings.host mutations for HTTP transport

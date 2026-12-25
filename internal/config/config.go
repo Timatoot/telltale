@@ -370,7 +370,7 @@ func validateConfig(cfg *Config, seen map[string]bool) error {
 
 // TokenizeRunCmd splits a --run-cmd string into an explicit argv slice without invoking a shell.
 //
-// Rules (ARCHITECTURE.md §4.2):
+// Rules (docs/architecture/contracts-and-reporting.md §2.1):
 //   - Split on unquoted ASCII whitespace.
 //   - Single quotes ('...') are completely literal.
 //   - Inside double quotes ("..."), only \" and \\ are escapes.

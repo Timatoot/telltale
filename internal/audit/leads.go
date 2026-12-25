@@ -22,24 +22,30 @@ type leadKey struct {
 
 func leadRulePriority(ruleID string) int {
 	switch ruleID {
-	case "cmd-exec", "cmd-arg-exec":
+	case "cmd-exec":
 		return 1
-	case "cmd-eval":
+	case "cmd-arg-exec":
 		return 2
-	case "sql-query":
+	case "cmd-eval":
 		return 3
-	case "fs-write-taint":
+	case "sql-query":
 		return 4
-	case "fs-delete-taint":
+	case "fs-write-taint":
 		return 5
-	case "fs-read":
+	case "fs-delete-taint":
 		return 6
-	case "ssrf-redirect-bypass":
+	case "fs-read":
 		return 7
-	case "ssrf-url":
+	case "ssrf-redirect-bypass":
 		return 8
-	default:
+	case "ssrf-url":
 		return 9
+	case "env-dynamic-lookup":
+		return 10
+	case "env-exposure":
+		return 11
+	default:
+		return 12
 	}
 }
 

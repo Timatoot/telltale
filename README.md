@@ -77,7 +77,7 @@ Run dynamic verification against a pre-existing local image (`stdio` transport o
   --json verified-report.json
 ```
 
-> **Note:** `--run-cmd` is parsed with a shell-free tokenizer (shell metacharacters such as `|`, `&`, `;`, `$`, and backticks are rejected). `--target-env` requires explicit literal `KEY=VALUE` pairs, rejects loader/runtime/proxy keys, and redacts secret-like values from reports.
+> **Note:** `--run-cmd` is parsed with a shell-free tokenizer (unquoted shell metacharacters such as `|`, `&`, `;`, `$`, and backticks are rejected). `--target-env` requires explicit literal `KEY=VALUE` pairs, rejects loader/runtime/proxy keys, and redacts secret-like values from reports.
 
 ### 3. Batch Advisory Sweep (`telltale-sweep`)
 
@@ -90,7 +90,7 @@ Scan a directory of local repository checkouts (or a newline-delimited / JSON-ar
   --out-dir per-repo-reports/
 ```
 
-By default, `telltale-sweep` runs `--interfile=auto`: a fast intrafile pass runs first, and Opengrep `--enable-interfile` automatically re-runs on the same snapshot only when cross-file helper calls exceed the Go call-chain depth limit—gracefully falling back to pass 1 on timeout or error.
+By default, `telltale-sweep` runs `--interfile=auto`: a fast intrafile pass runs first, and Opengrep `--enable-interfile` automatically re-runs on the same snapshot whenever `analysis_limits.cross_file_helper_calls` is non-empty (depth > 4, 64-edge cap, unresolved/dynamic imported helpers, or shallow sink-free imported helpers)—gracefully falling back to pass 1 on timeout or error.
 
 ---
 
@@ -150,7 +150,7 @@ Schema `1.2` implements **28** finding IDs across 8 families (see [`docs/SPEC.md
 | `--include-build` | `false` | Include compiled build directories |
 | `--interfile=<mode>` | `auto` | Interfile mode: `auto`, `on` (or bare `--interfile`), or `off` |
 | `--fail-on <level>` | `high` | Minimum gating severity |
-| `--no-color` | `false` | Disable ANSI colors |
+| `--no-color` | `false` | Accepted for CLI parity (sweep emits a plain `tabwriter` table with no ANSI colors) |
 | `--json <path>` | — | Write aggregated triage JSON |
 | `--out-dir <dir>` | — | Write per-repository `ScanReport` JSON files atomically |
 
@@ -205,6 +205,7 @@ See [`testdata/fixtures/README.md`](testdata/fixtures/README.md) for fixture det
 - [`docs/SPEC.md`](docs/SPEC.md) — Product specification, finding catalog, invariants, exit codes, and non-goals
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Pipeline overview, technology choices, and package layout
 - [`docs/architecture/static-pipeline.md`](docs/architecture/static-pipeline.md) — Snapshot boundary, Tree-sitter extraction, Opengrep runner, and rule contracts
+- [`docs/architecture/opengrep-prefilter.md`](docs/architecture/opengrep-prefilter.md) — Opengrep byte-level prefilter, coverage probes, sink probe, LPT sharding, and `--taint-intrafile` attribution
 - [`docs/architecture/cross-file-discovery.md`](docs/architecture/cross-file-discovery.md) — Multi-phase cross-module linking, schema resolution, routers, and `unattributed_leads`
 - [`docs/architecture/transport-and-oauth.md`](docs/architecture/transport-and-oauth.md) — Cross-file HTTP/SSE transport linking, auth/CORS matrix, and static OAuth checks
 - [`docs/architecture/dynamic-verify.md`](docs/architecture/dynamic-verify.md) — Rootless Podman isolation, MCP `stdio` client, `argsynth`, and verifier oracles

@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -670,4 +671,39 @@ func TestUnattributedLeadsReportingAndSanitization(t *testing.T) {
 			t.Fatalf("unattributed leads leaked into SARIF results: %s", sarifOut)
 		}
 	})
+}
+
+func TestScanWideTreeSitterParseErrorRenders(t *testing.T) {
+	r, snapshot := reporterFixture()
+	r.Coverage.ParseErrors = append(r.Coverage.ParseErrors, model.ParseError{
+		Engine: string(model.SourceTreeSitter),
+		Reason: "resource_limit",
+	})
+	r.ApplyPolicy(model.Policy{})
+
+	canonical, err := RenderJSON(&r, testCanary)
+	if err != nil {
+		t.Fatalf("RenderJSON rejected scan-wide tree-sitter parse error: %v", err)
+	}
+	var decoded model.ScanReport
+	if err := json.Unmarshal(canonical, &decoded); err != nil {
+		t.Fatalf("unmarshal canonical JSON: %v", err)
+	}
+	want := model.ParseError{Engine: string(model.SourceTreeSitter), Reason: "resource_limit"}
+	if !slices.Contains(decoded.Coverage.ParseErrors, want) {
+		t.Fatalf("canonical JSON missing scan-wide tree-sitter parse error %+v: %+v", want, decoded.Coverage.ParseErrors)
+	}
+	term, err := RenderTerminal(&r, testCanary, true)
+	if err != nil {
+		t.Fatalf("RenderTerminal rejected scan-wide tree-sitter parse error: %v", err)
+	}
+	if !strings.Contains(string(term), "tree-sitter: resource_limit") {
+		t.Fatalf("terminal output missing scan-wide tree-sitter warning:\n%s", term)
+	}
+	if _, err := RenderHTML(&r, testCanary); err != nil {
+		t.Fatalf("RenderHTML rejected scan-wide tree-sitter parse error: %v", err)
+	}
+	if _, err := RenderSARIF(&r, testCanary, snapshot); err != nil {
+		t.Fatalf("RenderSARIF rejected scan-wide tree-sitter parse error: %v", err)
+	}
 }

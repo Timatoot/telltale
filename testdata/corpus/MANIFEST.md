@@ -119,7 +119,7 @@ The two reviewed transport findings retain their fingerprints and dispositions. 
 
 ## v6 / Slice 6 re-baseline
 
-The offline audit of the same 14 pins with Opengrep 2.0.0 still scans 180 files, inventories 78 tools, two resources, and 14 transports with zero parse errors and zero skipped files, and cuts total `unresolved_registrations` across the corpus from 65 to **31** (−34, −52%). Complete-coverage repositories increase from 7 to **8**.
+The offline audit of the same 14 pins with Opengrep 2.0.0 still scans 180 files, inventories 78 tools, two resources, and 14 transports with zero parse errors and zero skipped files, and cuts total `unresolved_registrations` across the corpus from 65 to **29** (the checked-in v6 `expectations.json` sum; −36, −55%). Complete-coverage repositories increase from 7 to **8**.
 
 | Repository | Unresolved registrations v5 → v6 | Reviewed uplift & findings |
 | --- | ---: | --- |
@@ -135,7 +135,7 @@ All 12 other vendored repositories preserve identical inventories, coverage coun
 
 ## v7 / Slice 6 re-baseline
 
-The offline audit of the same 14 pins with Opengrep 2.0.0 preserves all v6 inventories and coverage counts (180 files, 78 tools, two resources, 14 transports, 31 `unresolved_registrations`, 8 complete-coverage repositories, zero parse errors, and zero skipped files) and preserves every existing v1–v6 finding fingerprint unchanged. Expanding the rule net to all 26 finding IDs surfaces **2 new `suspected` medium `TRANSPORT-MISSING-AUTH` true positives** and **zero new false positives** (zero `proven` false positives across the entire corpus).
+The offline audit of the same 14 pins with Opengrep 2.0.0 preserves all v6 inventories and coverage counts (180 files, 78 tools, two resources, 14 transports, 29 `unresolved_registrations`, 8 complete-coverage repositories, zero parse errors, and zero skipped files) and preserves every existing v1–v6 finding fingerprint unchanged. Expanding the rule net to all 26 finding IDs surfaces **2 new `suspected` medium `TRANSPORT-MISSING-AUTH` true positives** and **zero new false positives** (zero `proven` false positives across the entire corpus).
 
 Source review of the 2 newly surfaced findings:
 
@@ -149,7 +149,7 @@ All 12 other vendored repositories preserve identical inventories, coverage coun
 The offline audit of the same 14 pins preserves all 180 scanned files, 78 tools, two resources, 14 transports, zero parse errors, and zero skipped files, while closing one false positive and one registration gap:
 
 - **`arxiv-mcp-server`:** Transport security helper recognition resolves the `TransportSecuritySettings` configuration at [`src/arxiv_mcp_server/server.py:200-258`](arxiv-mcp-server/src/arxiv_mcp_server/server.py#L200-L258), eliminating the previously reviewed `TRANSPORT-DNS-REBINDING` false positive (`aa16397c...`) while retaining all true positives (`CONTRACT-READONLY-WRITE`, `TRANSPORT-MISSING-AUTH`).
-- **`mcp-fetch`:** Zod combinator unwrapping resolves `zodToJsonSchema(FetchArgsSchema)` at [`index.ts:1146`](mcp-fetch/index.ts#L1146) (all 17 `imageFetch` parameters extracted), reducing `unresolved_registrations` from 3 to **2** (total corpus `unresolved_registrations` 31 → **30**); the negative early-exit dispatch at line 1161 and runtime `imageResources` map at line 1418 remain explicitly unresolved.
+- **`mcp-fetch`:** Zod combinator unwrapping resolves `zodToJsonSchema(FetchArgsSchema)` at [`index.ts:1146`](mcp-fetch/index.ts#L1146) (all 17 `imageFetch` parameters extracted), reducing `unresolved_registrations` from 3 to **2** (total corpus `unresolved_registrations` 29 → **28**, matching checked-in `expectations.json`); the negative early-exit dispatch at line 1161 and runtime `imageResources` map at line 1418 remain explicitly unresolved.
 
 All 12 other vendored repositories preserve identical inventories, coverage counts, and findings. Zero `proven` false positives exist across the entire 14-repository corpus. [Corpus expectations](expectations.json)
 
