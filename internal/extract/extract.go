@@ -53,5 +53,8 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 		}
 		result.Merge(part)
 	}
+	if err := annotateUIAssets(ctx, snap, &result); err != nil {
+		return Result{}, err
+	}
 	return result, nil
 }

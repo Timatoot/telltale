@@ -198,13 +198,13 @@ golangci-lint run ./...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 2, 4, 5
 - **Parallelizable with:** Slice 1, Slice 2, Slice 4, Slice 5
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `go.mod` / `go.sum` — add `golang.org/x/net` (the sole authorized extended-stdlib addition for `golang.org/x/net/html` here and `golang.org/x/net/http2` in P2).
-  - [ ] `[CREATE]` `pkg/appaudit/csp.go` — `_meta.ui.csp` origin linter (`connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains`), default `'unsafe-inline'` detection, `_meta.ui.visibility` vs destructive tool audit, and misplaced `_meta.ui.permissions` check.
-  - [ ] `[CREATE]` `pkg/appaudit/html.go` — `golang.org/x/net/html` tokenizer scanning inline event attributes (`on*=`), `javascript:` URLs, `<script>` text for DOM XSS sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `document.writeln`, `eval(`, `new Function(`, string `setTimeout`/`setInterval`), and wildcard `postMessage(..., '*')` / `postMessage(..., "*")`.
-  - [ ] `[CREATE]` `pkg/appaudit/audit.go` & `pkg/appaudit/appaudit_test.go` — public API `AuditAppResource`, `AuditToolUIMetadata`, and comprehensive positive/negative tests.
-  - [ ] `[CREATE]` `internal/probe/apps.go` & `internal/probe/apps_test.go` — live `resources/list` + mandatory `resources/read` for every `ui://` resource (`[P1-RISK-04]`), content-item `_meta.ui` precedence merge, tool visibility audit against `tools/list`.
-  - [ ] `[MODIFY]` `internal/ingest/snapshot.go`, `internal/extract/`, `internal/audit/static.go` — snapshot bounded static `.html`/`.htm` files (≤ 512 KiB, max 128 files) only when referenced by detected `ui://` resource handlers in the repo, and run `pkg/appaudit` during `telltale audit`.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `APP-*` catalog entries and schedule read-only `CheckMCPApps`.
+  - [x] `[MODIFY]` `go.mod` / `go.sum` — add `golang.org/x/net` (the sole authorized extended-stdlib addition for `golang.org/x/net/html` here and `golang.org/x/net/http2` in P2).
+  - [x] `[CREATE]` `pkg/appaudit/csp.go` — `_meta.ui.csp` origin linter (`connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains`), default `'unsafe-inline'` detection, `_meta.ui.visibility` vs destructive tool audit, and misplaced `_meta.ui.permissions` check.
+  - [x] `[CREATE]` `pkg/appaudit/html.go` — `golang.org/x/net/html` tokenizer scanning inline event attributes (`on*=`), `javascript:` URLs, `<script>` text for DOM XSS sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `document.writeln`, `eval(`, `new Function(`, string `setTimeout`/`setInterval`), and wildcard `postMessage(..., '*')` / `postMessage(..., "*")`.
+  - [x] `[CREATE]` `pkg/appaudit/audit.go` & `pkg/appaudit/appaudit_test.go` — public API `AuditAppResource`, `AuditToolUIMetadata`, and comprehensive positive/negative tests.
+  - [x] `[CREATE]` `internal/probe/apps.go` & `internal/probe/apps_test.go` — live `resources/list` + mandatory `resources/read` for every `ui://` resource (`[P1-RISK-04]`), content-item `_meta.ui` precedence merge, tool visibility audit against `tools/list`.
+  - [x] `[MODIFY]` `internal/ingest/snapshot.go`, `internal/extract/`, `internal/audit/static.go` — snapshot bounded static `.html`/`.htm` files (≤ 512 KiB, max 128 files) only when referenced by detected `ui://` resource handlers in the repo, and run `pkg/appaudit` during `telltale audit`.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `APP-*` catalog entries and schedule read-only `CheckMCPApps`.
 
 #### Exact Public API (`pkg/appaudit`)
 

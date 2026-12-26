@@ -101,10 +101,15 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
+	uiFindings, err := evaluateAppUI(ctx, snap, &result)
+	if err != nil {
+		return Result{}, err
+	}
 	findings := slices.Concat(
 		eval.Findings,
 		rules.EvaluateTransports(result.Transports, cfg.Verify),
 		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
+		uiFindings,
 	)
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},

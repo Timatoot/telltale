@@ -49,6 +49,12 @@ const (
 	findingAuthTokenValidationBypass    = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthCIMDNoncompliant         = "AUTH-CIMD-NONCOMPLIANT"
 	findingAuthDCRDeprecated            = "AUTH-DCR-DEPRECATED"
+
+	findingAppUnsafeInlineCSP        = "APP-UNSAFE-INLINE-CSP"
+	findingAppDestructiveToolVisible = "APP-DESTRUCTIVE-TOOL-VISIBLE"
+	findingAppCSPOriginInvalid       = "APP-CSP-ORIGIN-INVALID"
+	findingAppMisplacedPermissions   = "APP-MISPLACED-PERMISSIONS"
+	findingAppDOMXSSOrPostMessage    = "APP-DOM-XSS-OR-POSTMESSAGE"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -352,6 +358,66 @@ var findingCatalog = map[string]catalogEntry{
 		Title:                "Deprecated dynamic client registration endpoint advertised",
 		Summary:              "Authorization server metadata advertised a registration_endpoint for deprecated dynamic client registration instead of SEP-991 Client ID Metadata Documents.",
 		Remediation:          "Remove dynamic client registration in favor of SEP-991 Client ID Metadata Documents and advertise client_id_metadata_document_supported: true.",
+	},
+	findingAppUnsafeInlineCSP: {
+		CheckID:        "EXT-05",
+		Severity:       model.High,
+		Family:         model.FamilyAppSecurity,
+		CWE:            []string{"CWE-79", "CWE-693"},
+		OWASP:          []string{"MCP05", "MCP06"},
+		SpecRefs:       []string{"SEP-1865"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Default unsafe-inline CSP with DOM XSS sink",
+		Summary:        "The MCP App resource relies on default 'unsafe-inline' CSP while containing a DOM XSS sink or wildcard postMessage; injected script can directly invoke tools and poison ui/update-model-context.",
+		Remediation:    "Declare a strict CSP with a nonce- or hash-based script-src (never 'unsafe-inline'), remove DOM XSS sinks, and validate postMessage origins.",
+	},
+	findingAppDestructiveToolVisible: {
+		CheckID:        "EXT-05",
+		Severity:       model.High,
+		Family:         model.FamilyAppSecurity,
+		CWE:            []string{"CWE-284", "CWE-732"},
+		OWASP:          []string{"MCP02", "MCP07"},
+		SpecRefs:       []string{"SEP-1865"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Destructive tool visible to MCP App UI",
+		Summary:        "A destructive or mutating tool remains visible to the MCP App iframe through default or explicit visibility including \"app\" instead of being restricted to [\"model\"].",
+		Remediation:    "Set annotations.destructiveHint appropriately and restrict destructive or mutating tools with _meta.ui.visibility: [\"model\"] so the app iframe cannot invoke them.",
+	},
+	findingAppCSPOriginInvalid: {
+		CheckID:        "EXT-05",
+		Severity:       model.Medium,
+		Family:         model.FamilyAppSecurity,
+		CWE:            []string{"CWE-693", "CWE-346"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-1865"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Invalid MCP App CSP origin configuration",
+		Summary:        "An MCP App _meta.ui.csp origin list contains a non-HTTPS, wildcard, malformed, path/query/fragment-bearing, or userinfo origin, or declares frameDomains that can escape the iframe CSP boundary.",
+		Remediation:    "Use exact HTTPS origins without wildcards, paths, queries, fragments, or userinfo in _meta.ui.csp domain lists; avoid frameDomains unless strictly required and constrained.",
+	},
+	findingAppMisplacedPermissions: {
+		CheckID:        "EXT-05",
+		Severity:       model.Medium,
+		Family:         model.FamilyAppSecurity,
+		CWE:            []string{"CWE-732"},
+		OWASP:          []string{"MCP02"},
+		SpecRefs:       []string{"SEP-1865"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Misplaced MCP App permissions metadata on tool",
+		Summary:        "The tool definition declares _meta.ui.permissions, but UI permissions belong on ui:// resource metadata rather than on a tool definition.",
+		Remediation:    "Move _meta.ui.permissions to the corresponding ui:// resource metadata and keep tool metadata limited to visibility and resource linkage.",
+	},
+	findingAppDOMXSSOrPostMessage: {
+		CheckID:        "EXT-05",
+		Severity:       model.High,
+		Family:         model.FamilyAppSecurity,
+		CWE:            []string{"CWE-79", "CWE-345"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-1865"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "DOM XSS sink or wildcard postMessage in MCP App HTML",
+		Summary:        "An MCP App HTML resource contains an inline event handler, javascript: URL, dangerous DOM XSS sink in inline script, or wildcard postMessage target origin that can execute injected script in the app iframe.",
+		Remediation:    "Remove inline event handlers and javascript: URLs, avoid innerHTML/outerHTML/document.write/eval/string timer sinks, and pass an explicit target origin to postMessage instead of \"*\".",
 	},
 }
 

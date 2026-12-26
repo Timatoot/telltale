@@ -70,6 +70,9 @@ func isTestSource(name, lang string) bool {
 
 type Snapshot struct {
 	root         *os.Root
+	repo         *os.Root
+	assetMu      sync.Mutex
+	htmlFiles    int
 	Files        []string          // sorted repo-relative POSIX paths
 	Languages    []string          // sorted canonical languages of copied files
 	TSConfigs    []TSConfigAliases // sorted by snapshot-relative config directory
@@ -106,7 +109,11 @@ func (s *Snapshot) Close() error {
 		return nil
 	}
 	s.closeOnce.Do(func() {
-		s.closeErr = errors.Join(s.root.Close(), os.RemoveAll(s.root.Name()))
+		var repoErr error
+		if s.repo != nil {
+			repoErr = s.repo.Close()
+		}
+		s.closeErr = errors.Join(s.root.Close(), os.RemoveAll(s.root.Name()), repoErr)
 	})
 	return s.closeErr
 }
@@ -147,7 +154,12 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("pin repository root: %w", err)
 	}
-	defer func() { _ = repo.Close() }()
+	repoOwned := true
+	defer func() {
+		if repoOwned {
+			_ = repo.Close()
+		}
+	}()
 
 	tempParent := opts.TempParent
 	if tempParent == "" {
@@ -186,10 +198,13 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("identify snapshot directory: %w", err)
 	}
-	s := &Snapshot{root: root}
+	s := &Snapshot{root: root, repo: repo}
 	w := walker{snap: s, ownDir: ownDir, opts: opts}
 	if err := w.walk(ctx, repo, "", 0, false); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
+	}
+	if err := w.includeUIHTMLRefs(ctx); err != nil {
+		return nil, fmt.Errorf("ingest referenced UI HTML: %w", err)
 	}
 	slices.Sort(s.Files)
 	slices.Sort(s.Languages)
@@ -198,6 +213,7 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
 	}
+	repoOwned = false
 	return s, nil
 }
 
@@ -209,6 +225,7 @@ type walker struct {
 	configsSeen         int
 	copiedSources       int // excludes completed deferred build subtrees
 	total               int64
+	htmlRefs            map[string]struct{}
 }
 
 // fdPath names a kernel-owned procfs descriptor link. Its owner keeps f open
@@ -466,8 +483,11 @@ func (w *walker) copyFile(file io.Reader, rel string) (model.SkipReason, error) 
 	}
 	w.snap.Files = append(w.snap.Files, rel)
 	w.copiedSources++
-	if lang, ok := LanguageForPath(rel); ok && !slices.Contains(w.snap.Languages, lang) {
-		w.snap.Languages = append(w.snap.Languages, lang)
+	if lang, ok := LanguageForPath(rel); ok {
+		w.collectUIHTMLRefs(rel, data)
+		if !slices.Contains(w.snap.Languages, lang) {
+			w.snap.Languages = append(w.snap.Languages, lang)
+		}
 	}
 	return "", nil
 }
