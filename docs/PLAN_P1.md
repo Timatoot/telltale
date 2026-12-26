@@ -96,11 +96,11 @@ flowchart TD
 - **Depends on:** `PLAN_FOUNDATION.md` Slice 5
 - **Parallelizable with:** Slice 3, Slice 4, Slice 5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `pkg/skillaudit/frontmatter.go` — bounded stdlib-only YAML frontmatter parser (leading `---` ... `---`, LF/CRLF, ≤ 64 KiB, ≤ 2000 lines; parses scalars, inline `[a, b]` lists, indented `- item` lists, and 1–2 level nested maps like `hooks:` / `metadata:`; flags YAML anchors/aliases `&`/`*`).
-  - [ ] `[CREATE]` `pkg/skillaudit/traps.go` — frontmatter privilege-trap & non-portable harness key rules (`SKL-02`).
-  - [ ] `[CREATE]` `pkg/skillaudit/trifecta.go` — deterministic 3-bit "Lethal Trifecta" classifier + malicious skill primitives (`SKL-03`).
-  - [ ] `[CREATE]` `pkg/skillaudit/audit.go` — public entrypoint `AuditSkill(surface string, content []byte, opts Options) Result`.
-  - [ ] `[CREATE]` `pkg/skillaudit/skillaudit_test.go` — positive/negative unit tests covering `[P1-RISK-01]` and `[P1-RISK-02]`.
+  - [x] `[CREATE]` `pkg/skillaudit/frontmatter.go` — bounded stdlib-only YAML frontmatter parser (leading `---` ... `---`, LF/CRLF, ≤ 64 KiB, ≤ 2000 lines; parses scalars, inline `[a, b]` lists, indented `- item` lists, and 1–2 level nested maps like `hooks:` / `metadata:`; flags YAML anchors/aliases `&`/`*`).
+  - [x] `[CREATE]` `pkg/skillaudit/traps.go` — frontmatter privilege-trap & non-portable harness key rules (`SKL-02`).
+  - [x] `[CREATE]` `pkg/skillaudit/trifecta.go` — deterministic 3-bit "Lethal Trifecta" classifier + malicious skill primitives (`SKL-03`).
+  - [x] `[CREATE]` `pkg/skillaudit/audit.go` — public entrypoint `AuditSkill(surface string, content []byte, opts Options) Result`.
+  - [x] `[CREATE]` `pkg/skillaudit/skillaudit_test.go` — positive/negative unit tests covering `[P1-RISK-01]` and `[P1-RISK-02]`.
 
 #### Exact Public API (`pkg/skillaudit`)
 
