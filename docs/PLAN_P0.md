@@ -216,8 +216,8 @@ golangci-lint run ./pkg/schemalint/... ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 1–4
 - **Parallelizable with:** Slice 1, Slice 2, Slice 3, Slice 5, Slice 6
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/cache.go` & `internal/probe/cache_test.go` — SEP-2549 cache metadata validation, cursor pagination drift check, multi-tenant SHA-256 differential check, and HTTP `Cache-Control`/`Vary` cross-check.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `HTTP-CACHE-*` findings and schedule check (read-only!).
+  - [x] `[CREATE]` `internal/probe/cache.go` & `internal/probe/cache_test.go` — SEP-2549 cache metadata validation, cursor pagination drift check, multi-tenant SHA-256 differential check, and HTTP `Cache-Control`/`Vary` cross-check.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `HTTP-CACHE-*` findings and schedule check (read-only!).
 
 #### Implementation Details (`internal/probe/cache.go`)
 1. **Cacheable methods set:**

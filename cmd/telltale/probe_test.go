@@ -144,7 +144,8 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 		if auth == "Bearer "+tokenA {
 			sawAuth.Store(auth)
 		}
-		if method != "server/discover" && method != "tools/list" {
+		if method != "server/discover" && method != "tools/list" &&
+			method != "prompts/list" && method != "resources/list" && method != "resources/templates/list" {
 			writeInvalid := func() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
@@ -179,11 +180,18 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 				}
 			}
 		}
-		if method == "tools/list" {
+		switch method {
+		case "tools/list":
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
-			return
+		case "prompts/list":
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"prompts":[]}}`)
+		case "resources/list":
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resources":[]}}`)
+		case "resources/templates/list":
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
+		default:
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
 		}
-		writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
 	})
 	outDir := t.TempDir()
 	jsonPath := filepath.Join(outDir, "report.json")

@@ -69,6 +69,12 @@ func DefaultChecks() []Check {
 			Run:               CheckXMCPHeader,
 		},
 		{
+			Name:              "http-cache-leakage",
+			CheckID:           "HTTP-06",
+			RequiresDiscovery: true,
+			Run:               CheckCache,
+		},
+		{
 			Name:    "http-dual-era-drift",
 			CheckID: "HTTP-07",
 			Run:     CheckDualEraDrift,

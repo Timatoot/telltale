@@ -32,6 +32,10 @@ const (
 	findingHTTPLegacyEndpointDrift      = "HTTP-LEGACY-ENDPOINT-DRIFT"
 	findingHTTPHeaderBodySmuggling      = "HTTP-HEADER-BODY-SMUGGLING"
 	findingHTTPStaleDraftErrorCode      = "HTTP-STALE-DRAFT-ERROR-CODE"
+	findingHTTPCacheContractInvalid     = "HTTP-CACHE-CONTRACT-INVALID"
+	findingHTTPCacheScopeDrift          = "HTTP-CACHE-SCOPE-DRIFT"
+	findingHTTPCacheTenantLeak          = "HTTP-CACHE-TENANT-LEAK"
+	findingHTTPCacheHeaderMismatch      = "HTTP-CACHE-HEADER-MISMATCH"
 	findingSchemaXMCPHeaderInvalid      = "SCHEMA-XMCP-HEADER-INVALID"
 	findingSchemaXMCPHeaderSensitive    = "SCHEMA-XMCP-HEADER-SENSITIVE"
 )
@@ -144,6 +148,54 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "HTTP header mismatch returned a stale draft error code",
 		Summary:        "The MCP HTTP endpoint rejected a header/body mismatch with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.",
 		Remediation:    "Replace draft header mismatch error -32001 with the finalized ErrCodeHeaderMismatch code -32020.",
+	},
+	findingHTTPCacheContractInvalid: {
+		CheckID:        "HTTP-06",
+		Severity:       model.Medium,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-524"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2549"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Invalid SEP-2549 cache metadata contract",
+		Summary:        "A cacheable MCP method returned cache metadata with a missing or invalid ttlMs, an invalid cacheScope, or cache metadata on a tools/call response.",
+		Remediation:    "Return valid SEP-2549 cache metadata with ttlMs as a non-negative integer and cacheScope in public/private/none; omit cache metadata on tools/call responses.",
+	},
+	findingHTTPCacheScopeDrift: {
+		CheckID:        "HTTP-06",
+		Severity:       model.High,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-524", "CWE-200"},
+		OWASP:          []string{"MCP01", "MCP07"},
+		SpecRefs:       []string{"SEP-2549"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Cache scope changed across pagination pages",
+		Summary:        "A paginated MCP list method changed its effective cacheScope between pages, allowing a later page to be cached more broadly than the first.",
+		Remediation:    "Keep effective cacheScope consistent across every page of a paginated response and default omitted scopes without weakening page-1 scope.",
+	},
+	findingHTTPCacheTenantLeak: {
+		CheckID:        "HTTP-06",
+		Severity:       model.Critical,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-524", "CWE-200"},
+		OWASP:          []string{"MCP01", "MCP07"},
+		SpecRefs:       []string{"SEP-2549"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Multi-tenant cache leak under public cache scope",
+		Summary:        "Two principals received divergent response payloads for a cacheable method while cacheScope was public or defaulted to public by omitted scope with ttlMs > 0.",
+		Remediation:    "Set cacheScope to private for tenant-specific responses (or omit cache metadata) and ensure shared caches vary on Authorization.",
+	},
+	findingHTTPCacheHeaderMismatch: {
+		CheckID:        "HTTP-06",
+		Severity:       model.Medium,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-524"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2549", "RFC-9111"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Cache metadata disagrees with HTTP cache headers",
+		Summary:        "An authenticated MCP response advertised a private cache scope with public HTTP Cache-Control directives, or was cacheable without Vary: Authorization.",
+		Remediation:    "Align Cache-Control with cacheScope (avoid public/s-maxage for private responses) and emit Vary: Authorization on authenticated cacheable responses.",
 	},
 	findingSchemaXMCPHeaderInvalid: {
 		CheckID:        "HTTP-05",
