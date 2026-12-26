@@ -1,0 +1,355 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/Timatoot/telltale/internal/config"
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/probe"
+)
+
+func newProbeServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, method string, auth string)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read", http.StatusBadRequest)
+			return
+		}
+		var envelope struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		handler(w, r, envelope.Method, r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func writeProbeRPC(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, body)
+}
+
+func readTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("open output dir: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(filepath.Base(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
+}
+
+func TestProbeCLIHelp(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"help", "probe"}, {"probe", "--help"}, {"probe", "-h"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		if code != exitPass || stderr.Len() != 0 {
+			t.Fatalf("run(%v) exit=%d stderr=%q", args, code, stderr.String())
+		}
+		for _, want := range []string{"Usage: telltale probe <url> [flags]", "-token-a", "-token-b", "-active-conformance", "-probe-budget"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("run(%v) help missing %q:\n%s", args, want, stdout.String())
+			}
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--help"}, &stdout, &stderr); code != exitPass || !strings.Contains(stdout.String(), "telltale probe <url> [flags]") {
+		t.Fatalf("top-level help exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestProbeCLIInvalidArgumentsExit2WithoutLeakingTokens(t *testing.T) {
+	t.Parallel()
+	const secret = "synthetic-token-secret"
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "missing URL", args: []string{"probe"}},
+		{name: "bad scheme", args: []string{"probe", "ftp://example.test"}},
+		{name: "invalid era", args: []string{"probe", "https://example.test", "--era", "bad"}},
+		{name: "empty token", args: []string{"probe", "https://example.test", "--token-a", ""}},
+		{name: "token B without A", args: []string{"probe", "https://example.test", "--token-b", secret}},
+		{name: "mutually exclusive token", args: []string{"probe", "https://example.test", "--token-a", secret, "--token-a-env", "HOME"}},
+		{name: "unknown flag", args: []string{"probe", "https://example.test", "--unknown"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(tc.args, &stdout, &stderr)
+			if code != exitFatalError || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Fatalf("run(%v) exit=%d stdout=%q stderr=%q", tc.args, code, stdout.String(), stderr.String())
+			}
+			if strings.Contains(stderr.String(), secret) {
+				t.Fatalf("stderr leaked token: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
+	t.Parallel()
+	const tokenA = "token-alpha-123"
+	var sawAuth atomic.Value
+	srv := newProbeServer(t, func(w http.ResponseWriter, r *http.Request, method, auth string) {
+		sawAuth.Store(auth)
+		if method != "server/discover" {
+			t.Errorf("method = %q", method)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || r.Header.Get("Mcp-Method") != "server/discover" {
+			t.Errorf("headers = %v", r.Header)
+		}
+		writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
+	})
+	outDir := t.TempDir()
+	jsonPath := filepath.Join(outDir, "report.json")
+	sarifPath := filepath.Join(outDir, "report.sarif")
+	htmlPath := filepath.Join(outDir, "report.html")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"probe", srv.URL + "/mcp?token=drop-from-display",
+		"--allow-private-target", "--no-color", "--token-a", tokenA,
+		"--json", jsonPath, "--sarif", sarifPath, "--html", htmlPath,
+	}, &stdout, &stderr)
+	if code != exitPass || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if auth, _ := sawAuth.Load().(string); auth != "Bearer "+tokenA {
+		t.Fatalf("server auth = %q", auth)
+	}
+	raw := readTestFile(t, jsonPath)
+	var scan model.ScanReport
+	if err := json.Unmarshal(raw, &scan); err != nil {
+		t.Fatal(err)
+	}
+	wantEndpoint := strings.TrimSuffix(srv.URL, "/") + "/mcp"
+	if scan.SchemaVersion != "1.3" || scan.Target.Mode != "probe" || scan.Target.Endpoint != wantEndpoint ||
+		scan.Target.ProtocolEra != model.Era20260728 || scan.Target.RepoName != "" ||
+		scan.Summary.AnalysisExitCode != 0 || len(scan.Findings) != 0 || !scan.Summary.CoverageComplete {
+		t.Fatalf("unexpected probe report: %s", raw)
+	}
+	if bytes.Contains(raw, []byte("drop-from-display")) || bytes.Contains(raw, []byte(tokenA)) {
+		t.Fatalf("report leaked query or token: %s", raw)
+	}
+	if !strings.Contains(stdout.String(), "telltale probe: endpoint="+wantEndpoint) ||
+		!strings.Contains(stdout.String(), "era=2026-07-28") ||
+		!strings.Contains(stdout.String(), "findings=0 status=pass") {
+		t.Fatalf("unexpected terminal output: %q", stdout.String())
+	}
+	for _, path := range []string{sarifPath, htmlPath} {
+		data := readTestFile(t, path)
+		if len(data) == 0 {
+			t.Fatalf("empty artifact %s", path)
+		}
+		if bytes.Contains(data, []byte(tokenA)) {
+			t.Fatalf("artifact %s leaked token", path)
+		}
+	}
+}
+
+func TestProbeCLILegacyFallbackAndStrictInconclusive(t *testing.T) {
+	t.Parallel()
+	t.Run("legacy fallback", func(t *testing.T) {
+		t.Parallel()
+		srv := newProbeServer(t, func(w http.ResponseWriter, r *http.Request, method, auth string) {
+			switch method {
+			case "server/discover":
+				w.WriteHeader(http.StatusNotFound)
+			case "initialize":
+				w.Header().Set("Mcp-Session-Id", "legacy-session")
+				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`)
+			default:
+				t.Errorf("unexpected method %q", method)
+			}
+		})
+		dir := t.TempDir()
+		out := filepath.Join(dir, "report.json")
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"probe", srv.URL, "--allow-private-target", "--strict", "--json", out}, &stdout, &stderr)
+		if code != exitPass || stderr.Len() != 0 {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		data := readTestFile(t, out)
+		var scan model.ScanReport
+		if err := json.Unmarshal(data, &scan); err != nil {
+			t.Fatal(err)
+		}
+		if scan.Target.ProtocolEra != model.Era20251125 || scan.Summary.AnalysisExitCode != 0 ||
+			!scan.Summary.CoverageComplete {
+			t.Fatalf("unexpected fallback report: %s", data)
+		}
+	})
+
+	t.Run("strict exits 3 on malformed response", func(t *testing.T) {
+		t.Parallel()
+		srv := newProbeServer(t, func(w http.ResponseWriter, r *http.Request, method, auth string) {
+			writeProbeRPC(w, `not-json`)
+		})
+		for _, strict := range []bool{false, true} {
+			dir := t.TempDir()
+			out := filepath.Join(dir, "report.json")
+			args := []string{"probe", srv.URL, "--allow-private-target", "--json", out}
+			want := exitPass
+			if strict {
+				args = append(args, "--strict")
+				want = 3
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run(args, &stdout, &stderr); code != want || stderr.Len() != 0 {
+				t.Fatalf("strict=%t exit=%d want=%d stdout=%q stderr=%q", strict, code, want, stdout.String(), stderr.String())
+			}
+			data := readTestFile(t, out)
+			var scan model.ScanReport
+			if err := json.Unmarshal(data, &scan); err != nil {
+				t.Fatal(err)
+			}
+			if scan.Summary.AnalysisExitCode != want || scan.Summary.CoverageComplete || len(scan.Findings) != 0 {
+				t.Fatalf("strict=%t report summary=%+v", strict, scan.Summary)
+			}
+		}
+	})
+}
+
+func TestProbeCLIPolicyPrecedenceAndTokenRedaction(t *testing.T) {
+	const tokenA = "tok-alpha-secret"
+	var tokenB = strings.Join([]string{"headerPart", "payloadPart", "signaturePart12345"}, ".")
+	buildResult := func(tokens ...string) *probe.Result {
+		var details strings.Builder
+		for _, token := range tokens {
+			details.WriteString(token)
+			details.WriteByte(' ')
+		}
+		builder := &probe.ProbeReportBuilder{
+			Endpoint: "https://probe.example.test/mcp", ProtocolEra: model.Era20260728,
+			Results: []probe.CheckResult{{
+				Name: "fixture", CheckID: "HTTP-99", Status: probe.StatusCompleted,
+				Findings: []model.Finding{{
+					ID: "HTTP-FIXTURE", Severity: model.High, Title: "token " + tokenA,
+					Summary: "summary " + tokenB, Remediation: "rotate " + tokenA,
+					Mappings: model.Mappings{CWE: []string{"CWE-200"}, OWASP: []string{"MCP07"}, CheckID: "HTTP-99"},
+					Evidence: []model.EvidenceItem{{
+						Kind: model.EvidenceObserved, Source: model.SourceRawProbe,
+						Detail: "observed " + details.String(), RedactedExcerpt: details.String(),
+					}},
+				}},
+			}},
+		}
+		return &probe.Result{Report: builder.Build(model.Policy{FailOn: "high"})}
+	}
+	fakeRunner := func(ctx context.Context, cfg probe.Config) (*probe.Result, error) {
+		return buildResult(cfg.TokenA, cfg.TokenB), nil
+	}
+
+	outDir := t.TempDir()
+	jsonPath := filepath.Join(outDir, "report.json")
+	sarifPath := filepath.Join(outDir, "report.sarif")
+	htmlPath := filepath.Join(outDir, "report.html")
+	var stdout, stderr bytes.Buffer
+	code := runProbeWith([]string{
+		"probe", "https://probe.example.test/mcp", "--no-color",
+		"--token-a", tokenA, "--token-b", tokenB,
+		"--json", jsonPath, "--sarif", sarifPath, "--html", htmlPath,
+	}, &stdout, &stderr, fakeRunner)
+	if code != 1 || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	secretsCfg, err := config.Parse([]string{
+		"probe", "https://probe.example.test/mcp",
+		"--token-a", tokenA, "--token-b", tokenB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := [][]byte{stdout.Bytes()}
+	for _, path := range []string{jsonPath, sarifPath, htmlPath} {
+		outputs = append(outputs, readTestFile(t, path))
+	}
+	for i, data := range outputs {
+		for _, secret := range secretsCfg.RedactedProbeSecrets() {
+			if bytes.Contains(data, []byte(secret)) {
+				t.Fatalf("output %d leaked secret variant %q", i, secret)
+			}
+		}
+		if !bytes.Contains(data, []byte("REDACTED")) {
+			t.Fatalf("output %d did not apply token redaction", i)
+		}
+	}
+
+	t.Run("fail-closed abort exits 2 without artifacts", func(t *testing.T) {
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "report.json")
+		var stdout, stderr bytes.Buffer
+		code := runProbeWith([]string{
+			"probe", "https://probe.example.test/mcp", "--token-a", "schema_version", "--json", dest,
+		}, &stdout, &stderr, func(context.Context, probe.Config) (*probe.Result, error) {
+			builder := &probe.ProbeReportBuilder{Endpoint: "https://probe.example.test/mcp", ProtocolEra: model.Era20260728}
+			return &probe.Result{Report: builder.Build(model.Policy{})}, nil
+		})
+		if code != exitFatalError || stdout.Len() != 0 ||
+			!strings.Contains(stderr.String(), "sensitive value present in report") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		if strings.Contains(stderr.String(), "schema_version") {
+			t.Fatalf("stderr leaked colliding token: %q", stderr.String())
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("artifacts published on fail-closed abort: %v %v", entries, err)
+		}
+	})
+
+	t.Run("stderr fatal diagnostic is redacted", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		encoded := "dG9rLWFscGhhLXNlY3JldA==" // base64.StdEncoding(tokenA)
+		code := runProbeWith([]string{
+			"probe", "https://probe.example.test/mcp", "--token-a", tokenA,
+		}, &stdout, &stderr, func(context.Context, probe.Config) (*probe.Result, error) {
+			return nil, errors.New("runner failed for " + tokenA + " and " + encoded)
+		})
+		if code != exitFatalError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "REDACTED") ||
+			strings.Contains(stderr.String(), tokenA) || strings.Contains(stderr.String(), encoded) {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("publication failure rolls back partial artifacts", func(t *testing.T) {
+		dir := t.TempDir()
+		jsonPath := filepath.Join(dir, "report.json")
+		var stdout, stderr bytes.Buffer
+		code := runProbeWith([]string{
+			"probe", "https://probe.example.test/mcp", "--json", jsonPath,
+			"--sarif", filepath.Join(dir, "missing", "report.sarif"),
+		}, &stdout, &stderr, fakeRunner)
+		if code != exitFatalError || stdout.Len() != 0 || !strings.Contains(stderr.String(), "write sarif report") {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("partial artifacts left behind: %v %v", entries, err)
+		}
+	})
+}

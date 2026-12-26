@@ -1,0 +1,291 @@
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+const (
+	// DefaultProbeTimeout is the default per-HTTP-request timeout for live probes.
+	DefaultProbeTimeout = 10 * time.Second
+	// DefaultProbeBudget is the default total wall-clock budget for a live probe run.
+	DefaultProbeBudget = 2 * time.Minute
+	maxProbeTokenBytes = 16 << 10
+)
+
+// ProbeConfig holds validated options specific to the networked `telltale probe`
+// subcommand. Tokens are retained only for the lifetime of the run and are
+// scrubbed from every output channel via Config.RedactedProbeSecrets.
+type ProbeConfig struct {
+	TargetURL          string // Validated request URL (query preserved)
+	Endpoint           string // Canonical report URL (userinfo/query/fragment stripped)
+	Era                string // "auto", "2025-11-25", "2026-07-28", or "2027-draft"
+	ActiveConformance  bool
+	AllowPrivateTarget bool
+	TokenA             string
+	TokenB             string
+	ProbeBudget        time.Duration
+}
+
+func parseProbe(args []string) (Config, error) {
+	var cfg Config
+	var pc ProbeConfig
+	var tokenA, tokenAEnv, tokenAFile string
+	var tokenB, tokenBEnv, tokenBFile string
+
+	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	fs.StringVar(&pc.Era, "era", "auto", "Protocol era: auto, 2025-11-25, 2026-07-28, or 2027-draft")
+	fs.BoolVar(&pc.ActiveConformance, "active-conformance", false, "Enable opt-in state-creating or mutating conformance probes")
+	fs.BoolVar(&pc.AllowPrivateTarget, "allow-private-target", false, "Allow private/loopback addresses for the primary target only")
+	fs.StringVar(&tokenA, "token-a", "", "Principal A bearer token literal (max 16 KiB)")
+	fs.StringVar(&tokenAEnv, "token-a-env", "", "Environment variable containing Principal A bearer token")
+	fs.StringVar(&tokenAFile, "token-a-file", "", "File containing Principal A bearer token (max 16 KiB)")
+	fs.StringVar(&tokenB, "token-b", "", "Principal B bearer token literal (max 16 KiB)")
+	fs.StringVar(&tokenBEnv, "token-b-env", "", "Environment variable containing Principal B bearer token")
+	fs.StringVar(&tokenBFile, "token-b-file", "", "File containing Principal B bearer token (max 16 KiB)")
+	fs.DurationVar(&cfg.Timeout, "timeout", DefaultProbeTimeout, "Per-HTTP-request timeout")
+	fs.DurationVar(&pc.ProbeBudget, "probe-budget", DefaultProbeBudget, "Total wall-clock probe budget")
+	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
+	fs.StringVar(&cfg.SARIFPath, "sarif", "", "Write SARIF 2.1.0 report to path")
+	fs.StringVar(&cfg.HTMLPath, "html", "", "Write standalone HTML report to path")
+	fs.BoolVar(&cfg.NoColor, "no-color", false, "Disable ANSI color in terminal output")
+	fs.StringVar(&cfg.FailOn, "fail-on", DefaultFailOn, "Minimum gating severity (critical|high|medium|low)")
+	fs.BoolVar(&cfg.VerifiedOnly, "verified-only", false, "Gate only on confirmed dynamic findings")
+	fs.BoolVar(&cfg.Strict, "strict", false, "Exit 3 when any executed probe is inconclusive")
+
+	flagArgs, positionals := SplitArgs(fs, args)
+	if err := fs.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return Config{HelpText: FlagUsage(fs, "telltale probe <url> [flags]")}, nil
+		}
+		return Config{}, fmt.Errorf("parse probe flags: %w", err)
+	}
+	if fs.NArg() > 0 {
+		positionals = append(positionals, fs.Args()...)
+	}
+	if len(positionals) == 0 {
+		return Config{}, errors.New("missing required <url> argument")
+	}
+	if len(positionals) > 1 {
+		return Config{}, errors.New("unexpected extra positional arguments for probe")
+	}
+
+	seen := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
+
+	targetURL, endpoint, err := parseProbeTarget(positionals[0])
+	if err != nil {
+		return Config{}, err
+	}
+	pc.TargetURL = targetURL
+	pc.Endpoint = endpoint
+
+	if !ValidProbeEra(pc.Era) {
+		return Config{}, fmt.Errorf("invalid --era value %q: must be one of auto, 2025-11-25, 2026-07-28, 2027-draft", pc.Era)
+	}
+	if err := validateProbeConfig(&cfg, &pc, seen); err != nil {
+		return Config{}, err
+	}
+
+	tokenA, err = resolveProbeToken("a", seen, tokenA, tokenAEnv, tokenAFile)
+	if err != nil {
+		return Config{}, err
+	}
+	tokenB, err = resolveProbeToken("b", seen, tokenB, tokenBEnv, tokenBFile)
+	if err != nil {
+		return Config{}, err
+	}
+	if tokenB != "" && tokenA == "" {
+		return Config{}, errors.New("--token-b requires Principal A to also be configured")
+	}
+	pc.TokenA = tokenA
+	pc.TokenB = tokenB
+	cfg.Probe = &pc
+	return cfg, nil
+}
+
+func validateProbeConfig(cfg *Config, pc *ProbeConfig, seen map[string]bool) error {
+	if seen["json"] && strings.TrimSpace(cfg.JSONPath) == "" {
+		return errors.New("--json path must not be empty")
+	}
+	if seen["sarif"] && strings.TrimSpace(cfg.SARIFPath) == "" {
+		return errors.New("--sarif path must not be empty")
+	}
+	if seen["html"] && strings.TrimSpace(cfg.HTMLPath) == "" {
+		return errors.New("--html path must not be empty")
+	}
+	if !ValidFailOn(cfg.FailOn) {
+		return fmt.Errorf("invalid --fail-on value %q: must be one of critical, high, medium, low", cfg.FailOn)
+	}
+	if cfg.Timeout <= 0 {
+		return fmt.Errorf("--timeout must be positive, got %s", cfg.Timeout)
+	}
+	if pc.ProbeBudget <= 0 {
+		return fmt.Errorf("--probe-budget must be positive, got %s", pc.ProbeBudget)
+	}
+	return nil
+}
+
+// ValidProbeEra reports whether value is an accepted --era argument.
+func ValidProbeEra(value string) bool {
+	switch value {
+	case "auto", string(model.Era20251125), string(model.Era20260728), string(model.Era2027Draft):
+		return true
+	default:
+		return false
+	}
+}
+
+func parseProbeTarget(raw string) (targetURL, endpoint string, err error) {
+	if raw == "" || strings.TrimSpace(raw) != raw {
+		return "", "", errors.New("invalid target URL: must be a valid http:// or https:// URL")
+	}
+	u, parseErr := url.Parse(raw)
+	if parseErr != nil {
+		return "", "", errors.New("invalid target URL: must be a valid http:// or https:// URL")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", "", errors.New("invalid target URL: scheme must be http or https")
+	}
+	if u.User != nil {
+		return "", "", errors.New("invalid target URL: userinfo is not allowed")
+	}
+	if strings.Contains(raw, "#") || u.Fragment != "" {
+		return "", "", errors.New("invalid target URL: fragment is not allowed")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", "", errors.New("invalid target URL: host must not be empty")
+	}
+	display := *u
+	display.User = nil
+	display.RawQuery = ""
+	display.ForceQuery = false
+	display.Fragment = ""
+	display.RawFragment = ""
+	return u.String(), display.String(), nil
+}
+
+func resolveProbeToken(principal string, seen map[string]bool, literal, envName, filePath string) (string, error) {
+	names := []string{"token-" + principal, "token-" + principal + "-env", "token-" + principal + "-file"}
+	sources := 0
+	for _, name := range names {
+		if seen[name] {
+			sources++
+		}
+	}
+	if sources == 0 {
+		return "", nil
+	}
+	if sources > 1 {
+		return "", fmt.Errorf("--token-%s, --token-%s-env, and --token-%s-file are mutually exclusive", principal, principal, principal)
+	}
+
+	var value string
+	var sourceFlag string
+	switch {
+	case seen[names[0]]:
+		sourceFlag = "--token-" + principal
+		value = literal
+	case seen[names[1]]:
+		sourceFlag = "--token-" + principal + "-env"
+		if envName == "" {
+			return "", fmt.Errorf("%s requires a non-empty environment variable name", sourceFlag)
+		}
+		envValue, ok := os.LookupEnv(envName)
+		if !ok || envValue == "" {
+			return "", fmt.Errorf("%s: environment variable is not set or empty", sourceFlag)
+		}
+		value = envValue
+	case seen[names[2]]:
+		sourceFlag = "--token-" + principal + "-file"
+		if strings.TrimSpace(filePath) == "" {
+			return "", fmt.Errorf("%s requires a non-empty path", sourceFlag)
+		}
+		fileValue, err := readProbeTokenFile(filePath)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", sourceFlag, err)
+		}
+		value = fileValue
+	}
+	if err := validateProbeTokenValue(value); err != nil {
+		return "", fmt.Errorf("%s: %w", sourceFlag, err)
+	}
+	return value, nil
+}
+
+func readProbeTokenFile(path string) (string, error) {
+	file, err := os.Open(path) //nolint:gosec // User-supplied local token file, bounded below and never copied to output.
+	if err != nil {
+		return "", errors.New("cannot read token file")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, maxProbeTokenBytes+3))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return "", errors.New("cannot read token file")
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
+}
+
+func validateProbeTokenValue(value string) error {
+	if strings.TrimSpace(value) == "" {
+		return errors.New("token must not be empty")
+	}
+	if len(value) > maxProbeTokenBytes {
+		return errors.New("token exceeds 16 KiB")
+	}
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return errors.New("token contains a forbidden control character")
+	}
+	return nil
+}
+
+// RedactedProbeSecrets returns the supplied probe tokens and encoded variants
+// that must be scrubbed from terminal, JSON, SARIF, HTML, and stderr output.
+func (cfg Config) RedactedProbeSecrets() []string {
+	if cfg.Probe == nil {
+		return nil
+	}
+	var secrets []string
+	addToken := func(token string) {
+		if len(token) < 6 {
+			return
+		}
+		add := func(value string) {
+			if value != "" && !containsString(secrets, value) {
+				secrets = append(secrets, value)
+			}
+		}
+		add(token)
+		add(base64.StdEncoding.EncodeToString([]byte(token)))
+		add(base64.RawURLEncoding.EncodeToString([]byte(token)))
+		add(url.QueryEscape(token))
+		parts := strings.Split(token, ".")
+		if len(parts) == 3 && len(parts[2]) >= 8 {
+			add(parts[2])
+			add(parts[1])
+		}
+	}
+	addToken(cfg.Probe.TokenA)
+	addToken(cfg.Probe.TokenB)
+	return secrets
+}
+
+func containsString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}

@@ -344,12 +344,12 @@ golangci-lint run ./internal/rawprobe/...
 - **Depends on:** Slice 2, Slice 3
 - **Parallelizable with:** Slice 5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/config/probe.go` & `internal/config/probe_test.go` — parse & validate `telltale probe <url> [flags]`, resolve `--token-{a,b}` / `--token-{a,b}-env` / `--token-{a,b}-file`, sanitize target URL (strip userinfo/query for report display), build redaction secret variants.
-  - [ ] `[MODIFY]` `internal/config/config.go` — dispatch `telltale probe` and update `topLevelHelp` (`telltale help probe`, `telltale probe --help`).
-  - [ ] `[CREATE]` `internal/probe/types.go` — `Check`, `CheckContext`, `CheckResult`, `Status` (`completed` | `skipped_opt_in` | `inconclusive`), `ProbeReportBuilder`.
-  - [ ] `[CREATE]` `internal/probe/runner.go` — budget-enforced deterministic check runner assembling `model.ScanReport` (`Mode: "probe"`, `SchemaVersion: "1.3"`), applying telltale's existing policy gate and exit-code precedence (`2 > 1 > 3 > 0`).
-  - [ ] `[CREATE]` `internal/probe/runner_test.go` — offline `httptest` runner tests, `--strict` exit-3 semantics, token redaction fail-closed test (`[FND-RISK-04]`), and import-graph isolation test (`[FND-RISK-02]` verifying `internal/audit` and `cmd/telltale-sweep` never import `internal/rawprobe` or `internal/probe`).
-  - [ ] `[CREATE]` `cmd/telltale/probe.go` & `[MODIFY]` `cmd/telltale/main.go` — wire `telltale probe` through signal handling, atomic `report.Publish`, and fail-closed redaction on `stderr`.
+  - [x] `[CREATE]` `internal/config/probe.go` & `internal/config/probe_test.go` — parse & validate `telltale probe <url> [flags]`, resolve `--token-{a,b}` / `--token-{a,b}-env` / `--token-{a,b}-file`, sanitize target URL (strip userinfo/query for report display), build redaction secret variants.
+  - [x] `[MODIFY]` `internal/config/config.go` — dispatch `telltale probe` and update `topLevelHelp` (`telltale help probe`, `telltale probe --help`).
+  - [x] `[CREATE]` `internal/probe/types.go` — `Check`, `CheckContext`, `CheckResult`, `Status` (`completed` | `skipped_opt_in` | `inconclusive`), `ProbeReportBuilder`.
+  - [x] `[CREATE]` `internal/probe/runner.go` — budget-enforced deterministic check runner assembling `model.ScanReport` (`Mode: "probe"`, `SchemaVersion: "1.3"`), applying telltale's existing policy gate and exit-code precedence (`2 > 1 > 3 > 0`).
+  - [x] `[CREATE]` `internal/probe/runner_test.go` — offline `httptest` runner tests, `--strict` exit-3 semantics, token redaction fail-closed test (`[FND-RISK-04]`), and import-graph isolation test (`[FND-RISK-02]` verifying `internal/audit` and `cmd/telltale-sweep` never import `internal/rawprobe` or `internal/probe`).
+  - [x] `[CREATE]` `cmd/telltale/probe.go` & `[MODIFY]` `cmd/telltale/main.go` — wire `telltale probe` through signal handling, atomic `report.Publish`, and fail-closed redaction on `stderr`.
 
 #### Exact CLI Surface (`telltale probe <url> [flags]`)
 

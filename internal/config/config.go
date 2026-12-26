@@ -57,6 +57,7 @@ type Config struct {
 	TargetEnv            []EnvVar
 	Timeout              time.Duration
 	VerifyBudget         time.Duration
+	Probe                *ProbeConfig
 
 	originalTargetEnvValues []string
 }
@@ -78,7 +79,9 @@ func ParseVersionQuery(args []string, allowSubcommand bool) (bool, error) {
 
 const topLevelHelp = `Usage:
   telltale audit <repo-path> [flags]
+  telltale probe <url> [flags]
   telltale audit --help
+  telltale probe --help
   telltale --version
 `
 
@@ -108,8 +111,14 @@ func Parse(args []string) (Config, error) {
 	if len(args) == 2 && args[0] == "help" && args[1] == "audit" {
 		args = []string{"audit", "--help"}
 	}
+	if len(args) == 2 && args[0] == "help" && args[1] == "probe" {
+		args = []string{"probe", "--help"}
+	}
+	if args[0] == "probe" {
+		return parseProbe(args[1:])
+	}
 	if args[0] != "audit" {
-		return Config{}, fmt.Errorf(`unknown subcommand %q: expected "audit"`, args[0])
+		return Config{}, fmt.Errorf(`unknown subcommand %q: expected "audit" or "probe"`, args[0])
 	}
 
 	var cfg Config

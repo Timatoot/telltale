@@ -1,0 +1,247 @@
+package probe
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/rawprobe"
+)
+
+const defaultProbeBudget = 2 * time.Minute
+
+// Config configures a live probe runner.
+type Config struct {
+	TargetURL            string
+	Endpoint             string
+	Era                  string
+	ActiveConformance    bool
+	AllowPrivateTarget   bool
+	TokenA               string
+	TokenB               string
+	RequestTimeout       time.Duration
+	ProbeBudget          time.Duration
+	MaxResponseBytes     int64
+	UserAgent            string
+	TLSConfig            *tls.Config
+	PrimaryDialContext   rawprobe.DialFunc
+	SecondaryDialContext rawprobe.DialFunc
+	Policy               model.Policy
+	Checks               []Check
+}
+
+// Result is the outcome of one probe run.
+type Result struct {
+	Report           *model.ScanReport
+	Negotiation      rawprobe.EraNegotiation
+	Checks           []CheckResult
+	NegotiationError error
+}
+
+// DefaultChecks returns the built-in read-only probe schedule in deterministic
+// execution order. Feature check files register their checks here.
+func DefaultChecks() []Check {
+	return nil
+}
+
+// Run negotiates the protocol era and executes the budget-bounded probe
+// schedule against the configured target. Target misbehavior is represented as
+// an inconclusive result, never as a fatal runner error.
+func Run(ctx context.Context, cfg Config) (*Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cfg.TargetURL == "" {
+		return nil, errors.New("probe: target URL is required")
+	}
+	endpoint := cfg.Endpoint
+	if endpoint == "" {
+		endpoint = cfg.TargetURL
+	}
+	budget := cfg.ProbeBudget
+	if budget < 0 {
+		return nil, errors.New("probe: budget must not be negative")
+	}
+	if budget == 0 {
+		budget = defaultProbeBudget
+	}
+
+	client, err := rawprobe.NewClient(rawprobe.Config{
+		TargetURL:            cfg.TargetURL,
+		AllowPrivateTarget:   cfg.AllowPrivateTarget,
+		RequestTimeout:       cfg.RequestTimeout,
+		MaxResponseBytes:     cfg.MaxResponseBytes,
+		UserAgent:            cfg.UserAgent,
+		TLSConfig:            cfg.TLSConfig,
+		PrimaryDialContext:   cfg.PrimaryDialContext,
+		SecondaryDialContext: cfg.SecondaryDialContext,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create probe client: %w", err)
+	}
+	if cfg.TokenA != "" {
+		client.SetBearerToken(cfg.TokenA)
+	}
+
+	budgetCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	forcedEra := model.ProtocolEra(cfg.Era)
+	switch forcedEra {
+	case "", "auto", model.Era20251125, model.Era20260728, model.Era2027Draft:
+	default:
+		return nil, fmt.Errorf("probe: %w: %q", rawprobe.ErrInvalidEra, cfg.Era)
+	}
+	negotiation, negErr := rawprobe.NegotiateEra(budgetCtx, client, forcedEra)
+	if negErr != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("probe interrupted: %w", err)
+		}
+		era := negotiation.Era
+		if era == "" {
+			switch forcedEra {
+			case "", "auto":
+				era = model.Era20260728
+			default:
+				era = forcedEra
+			}
+		}
+		builder := &ProbeReportBuilder{
+			Endpoint:     endpoint,
+			ProtocolEra:  era,
+			Inconclusive: true,
+		}
+		report := builder.Build(cfg.Policy)
+		return &Result{
+			Report:           report,
+			Negotiation:      negotiation,
+			Checks:           []CheckResult{},
+			NegotiationError: negErr,
+		}, nil
+	}
+
+	checks := cfg.Checks
+	if checks == nil {
+		checks = DefaultChecks()
+	}
+	checkCtx := &CheckContext{
+		Context:           budgetCtx,
+		Client:            client,
+		Negotiation:       negotiation,
+		Era:               negotiation.Era,
+		Endpoint:          endpoint,
+		TargetURL:         cfg.TargetURL,
+		ActiveConformance: cfg.ActiveConformance,
+		TokenA:            cfg.TokenA,
+		TokenB:            cfg.TokenB,
+	}
+
+	results := make([]CheckResult, 0, len(checks))
+	budgetExhausted := false
+	for _, check := range checks {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("probe interrupted: %w", err)
+		}
+		result := CheckResult{Name: check.Name, CheckID: check.CheckID}
+		if check.RequiresOptIn && !cfg.ActiveConformance {
+			result.Status = StatusSkippedOptIn
+			result.Detail = "requires --active-conformance"
+			results = append(results, result)
+			continue
+		}
+		if check.RequiresPrincipalB && cfg.TokenB == "" {
+			result.Status = StatusSkippedOptIn
+			result.Detail = "requires --token-b"
+			results = append(results, result)
+			continue
+		}
+		if budgetExhausted || budgetCtx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("probe interrupted: %w", err)
+			}
+			budgetExhausted = true
+			result.Status = StatusInconclusive
+			result.Detail = "probe budget exhausted"
+			results = append(results, result)
+			continue
+		}
+
+		outcome := runCheck(budgetCtx, checkCtx, check)
+		if outcome.timedOut {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("probe interrupted: %w", err)
+			}
+			budgetExhausted = true
+			result.Status = StatusInconclusive
+			result.Detail = "probe budget exhausted"
+			results = append(results, result)
+			continue
+		}
+		normalized := normalizeCheckResult(outcome.result, check)
+		results = append(results, normalized)
+	}
+
+	builder := &ProbeReportBuilder{
+		Endpoint:    endpoint,
+		ProtocolEra: negotiation.Era,
+		Results:     results,
+	}
+	report := builder.Build(cfg.Policy)
+	return &Result{
+		Report:      report,
+		Negotiation: negotiation,
+		Checks:      results,
+	}, nil
+}
+
+type checkOutcome struct {
+	result   CheckResult
+	timedOut bool
+}
+
+func runCheck(ctx context.Context, checkCtx *CheckContext, check Check) checkOutcome {
+	done := make(chan CheckResult, 1)
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- CheckResult{Status: StatusInconclusive, Detail: "check panicked"}
+			}
+		}()
+		if check.Run == nil {
+			done <- CheckResult{Status: StatusInconclusive, Detail: "check has no runner"}
+			return
+		}
+		done <- check.Run(checkCtx)
+	}()
+	select {
+	case result := <-done:
+		return checkOutcome{result: result}
+	case <-ctx.Done():
+		return checkOutcome{timedOut: true}
+	}
+}
+
+func normalizeCheckResult(result CheckResult, check Check) CheckResult {
+	if check.Name != "" {
+		result.Name = check.Name
+	}
+	if check.CheckID != "" {
+		result.CheckID = check.CheckID
+	}
+	if result.Status == "" {
+		result.Status = StatusCompleted
+	}
+	switch result.Status {
+	case StatusCompleted, StatusSkippedOptIn, StatusInconclusive:
+	default:
+		result.Status = StatusInconclusive
+		result.Detail = "invalid check status"
+	}
+	if result.Status != StatusCompleted {
+		result.Findings = nil
+	}
+	return result
+}

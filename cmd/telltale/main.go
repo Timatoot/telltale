@@ -37,6 +37,9 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if isProbeInvocation(args) {
+		return runProbe(args, stdout, stderr)
+	}
 	return runAudit(args, stdout, stderr, nil, verify.Podman{})
 }
 

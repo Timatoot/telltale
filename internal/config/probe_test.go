@@ -1,0 +1,267 @@
+package config
+
+import (
+	"encoding/base64"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
+)
+
+func TestParseProbeDefaultsAndSanitizedEndpoint(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{"probe", "https://example.test/mcp/path?access_token=drop-me#ignored"})
+	if err == nil {
+		t.Fatal("fragment URL unexpectedly accepted")
+	}
+	if strings.Contains(err.Error(), "drop-me") || strings.Contains(err.Error(), "ignored") {
+		t.Fatalf("error echoed raw URL components: %v", err)
+	}
+
+	cfg, err = Parse([]string{"probe", "https://example.test/mcp/path?access_token=drop-me"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Probe == nil {
+		t.Fatal("probe config missing")
+	}
+	if cfg.Probe.TargetURL != "https://example.test/mcp/path?access_token=drop-me" {
+		t.Fatalf("TargetURL = %q", cfg.Probe.TargetURL)
+	}
+	if cfg.Probe.Endpoint != "https://example.test/mcp/path" {
+		t.Fatalf("Endpoint = %q, want query stripped", cfg.Probe.Endpoint)
+	}
+	if cfg.Probe.Era != "auto" || cfg.Probe.ActiveConformance || cfg.Probe.AllowPrivateTarget ||
+		cfg.Probe.TokenA != "" || cfg.Probe.TokenB != "" || cfg.Probe.ProbeBudget != DefaultProbeBudget {
+		t.Fatalf("unexpected probe defaults: %+v", cfg.Probe)
+	}
+	if cfg.Timeout != DefaultProbeTimeout || cfg.FailOn != DefaultFailOn ||
+		cfg.Strict || cfg.VerifiedOnly || cfg.NoColor || cfg.RepoPath != "" || cfg.Languages != nil {
+		t.Fatalf("unexpected shared defaults: %+v", cfg)
+	}
+}
+
+func TestParseProbeFlagsBeforeAndAfterURL(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{
+		"probe", "--active-conformance", "--allow-private-target", "--no-color",
+		"--strict", "--verified-only", "--fail-on=medium",
+		"https://example.test/mcp",
+		"--era", "2027-draft", "--timeout", "3s", "--probe-budget", "15s",
+		"--json", "r.json", "--sarif", "r.sarif", "--html", "r.html",
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	p := cfg.Probe
+	if p == nil || p.Era != string(model.Era2027Draft) || !p.ActiveConformance || !p.AllowPrivateTarget {
+		t.Fatalf("unexpected probe config: %+v", p)
+	}
+	if p.ProbeBudget != 15*time.Second || cfg.Timeout != 3*time.Second || cfg.FailOn != "medium" {
+		t.Fatalf("unexpected durations/policy: %+v", cfg)
+	}
+	if !cfg.Strict || !cfg.VerifiedOnly || !cfg.NoColor || cfg.JSONPath != "r.json" || cfg.SARIFPath != "r.sarif" || cfg.HTMLPath != "r.html" {
+		t.Fatalf("unexpected report flags: %+v", cfg)
+	}
+}
+
+func TestParseProbeHelp(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"help", "probe"}, {"probe", "--help"}, {"probe", "-h"}, {"probe", "https://example.test", "--help"}} {
+		cfg, err := Parse(args)
+		if err != nil {
+			t.Fatalf("Parse(%v): %v", args, err)
+		}
+		if cfg.Probe != nil || cfg.HelpText == "" {
+			t.Fatalf("Parse(%v) help config = %+v", args, cfg)
+		}
+		for _, want := range []string{
+			"Usage: telltale probe <url> [flags]",
+			"-era", "-active-conformance", "-allow-private-target",
+			"-token-a", "-token-a-env", "-token-a-file",
+			"-token-b", "-token-b-env", "-token-b-file",
+			"-probe-budget", "(default 2m0s)", "-timeout", "(default 10s)",
+			"-json", "-sarif", "-html", "-fail-on", "-verified-only", "-strict",
+		} {
+			if !strings.Contains(cfg.HelpText, want) {
+				t.Errorf("Parse(%v) help missing %q:\n%s", args, want, cfg.HelpText)
+			}
+		}
+	}
+}
+
+func TestParseProbeTokens(t *testing.T) {
+	dir := t.TempDir()
+	fileToken := filepath.Join(dir, "a.token")
+	if err := os.WriteFile(fileToken, []byte("file-token-a\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELLTALE_PROBE_TOKEN_A", "env-token-a")
+
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		wantA string
+		wantB string
+	}{
+		{name: "literal A", args: []string{"--token-a", "literal-a"}, wantA: "literal-a"},
+		{name: "env A", args: []string{"--token-a-env", "TELLTALE_PROBE_TOKEN_A"}, wantA: "env-token-a"},
+		{name: "file A trims CRLF", args: []string{"--token-a-file", fileToken}, wantA: "file-token-a"},
+		{name: "literal A and B", args: []string{"--token-a=literal-a", "--token-b=literal-b"}, wantA: "literal-a", wantB: "literal-b"},
+		{name: "env A and file B", args: []string{"--token-a-env", "TELLTALE_PROBE_TOKEN_A", "--token-b-file", fileToken}, wantA: "env-token-a", wantB: "file-token-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"probe", "https://example.test/mcp"}, tc.args...)
+			cfg, err := Parse(args)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if cfg.Probe.TokenA != tc.wantA || cfg.Probe.TokenB != tc.wantB {
+				t.Fatalf("tokens = (%q, %q), want (%q, %q)", cfg.Probe.TokenA, cfg.Probe.TokenB, tc.wantA, tc.wantB)
+			}
+		})
+	}
+}
+
+func TestParseProbeTokenValidation(t *testing.T) {
+	dir := t.TempDir()
+	oversize := filepath.Join(dir, "oversize.token")
+	if err := os.WriteFile(oversize, []byte(strings.Repeat("s", maxProbeTokenBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty.token")
+	if err := os.WriteFile(empty, []byte("\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELLTALE_EMPTY_TOKEN", "")
+	t.Setenv("TELLTALE_SECRET_TOKEN", "synthetic-secret-value")
+
+	const secret = "synthetic-secret-value"
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "literal empty", args: []string{"--token-a", ""}, want: "must not be empty"},
+		{name: "literal whitespace", args: []string{"--token-a", "   "}, want: "must not be empty"},
+		{name: "literal oversize", args: []string{"--token-a", strings.Repeat("s", maxProbeTokenBytes+1)}, want: "16 KiB"},
+		{name: "literal newline", args: []string{"--token-a", "abc\ndef"}, want: "control character"},
+		{name: "mutually exclusive literal/env", args: []string{"--token-a", "x", "--token-a-env", "TELLTALE_SECRET_TOKEN"}, want: "mutually exclusive"},
+		{name: "mutually exclusive all", args: []string{"--token-a=one", "--token-a-env=TELLTALE_SECRET_TOKEN", "--token-a-file=" + oversize}, want: "mutually exclusive"},
+		{name: "empty env name", args: []string{"--token-a-env", ""}, want: "non-empty environment variable name"},
+		{name: "unset env", args: []string{"--token-a-env", "TELLTALE_UNSET_TOKEN"}, want: "not set or empty"},
+		{name: "empty env", args: []string{"--token-a-env", "TELLTALE_EMPTY_TOKEN"}, want: "not set or empty"},
+		{name: "empty file path", args: []string{"--token-a-file", "   "}, want: "non-empty path"},
+		{name: "missing file", args: []string{"--token-a-file", filepath.Join(dir, "missing.token")}, want: "cannot read token file"},
+		{name: "empty file", args: []string{"--token-a-file", empty}, want: "must not be empty"},
+		{name: "oversize file", args: []string{"--token-a-file", oversize}, want: "16 KiB"},
+		{name: "B requires A", args: []string{"--token-b", secret}, want: "requires Principal A"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"probe", "https://example.test/mcp"}, tc.args...)
+			_, err := Parse(args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%v) error = %v, want %q", tc.args, err, tc.want)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked token value: %v", err)
+			}
+		})
+	}
+}
+
+func TestParseProbeRejectsInvalidArguments(t *testing.T) {
+	t.Parallel()
+	const querySecret = "query-secret-value"
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "missing URL", args: []string{"probe"}, want: "missing required <url>"},
+		{name: "extra positional", args: []string{"probe", "https://example.test/a", "https://example.test/b"}, want: "extra positional"},
+		{name: "empty URL", args: []string{"probe", ""}, want: "invalid target URL"},
+		{name: "leading whitespace", args: []string{"probe", " https://example.test"}, want: "invalid target URL"},
+		{name: "unsupported scheme", args: []string{"probe", "ftp://example.test/mcp"}, want: "scheme must be http or https"},
+		{name: "missing scheme", args: []string{"probe", "example.test/mcp"}, want: "invalid target URL"},
+		{name: "empty host", args: []string{"probe", "https:///mcp"}, want: "host must not be empty"},
+		{name: "port only host", args: []string{"probe", "http://:8080/mcp"}, want: "host must not be empty"},
+		{name: "userinfo", args: []string{"probe", "https://user:pass@example.test/mcp?" + querySecret}, want: "userinfo"},
+		{name: "fragment", args: []string{"probe", "https://example.test/mcp?" + querySecret + "#frag"}, want: "fragment"},
+		{name: "trailing fragment", args: []string{"probe", "https://example.test/mcp?" + querySecret + "#"}, want: "fragment"},
+		{name: "invalid era", args: []string{"probe", "https://example.test", "--era", "2024-11-05"}, want: "invalid --era"},
+		{name: "zero timeout", args: []string{"probe", "https://example.test", "--timeout", "0s"}, want: "--timeout must be positive"},
+		{name: "negative budget", args: []string{"probe", "https://example.test", "--probe-budget", "-1s"}, want: "--probe-budget must be positive"},
+		{name: "invalid fail-on", args: []string{"probe", "https://example.test", "--fail-on", "info"}, want: "invalid --fail-on"},
+		{name: "empty json", args: []string{"probe", "https://example.test", "--json", ""}, want: "--json path must not be empty"},
+		{name: "empty sarif", args: []string{"probe", "https://example.test", "--sarif", ""}, want: "--sarif path must not be empty"},
+		{name: "empty html", args: []string{"probe", "https://example.test", "--html", ""}, want: "--html path must not be empty"},
+		{name: "unknown flag", args: []string{"probe", "https://example.test", "--does-not-exist"}, want: "flag provided but not defined"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%v) error = %v, want %q", tc.args, err, tc.want)
+			}
+			if strings.Contains(err.Error(), querySecret) {
+				t.Fatalf("error leaked URL query: %v", err)
+			}
+		})
+	}
+}
+
+func TestRedactedProbeSecrets(t *testing.T) {
+	t.Parallel()
+	tokenA := "tok alpha/123+"
+	jwtToken := strings.Join([]string{"headerPart", "payloadPart", "signaturePart12345"}, ".")
+	cfg, err := Parse([]string{
+		"probe", "https://example.test/mcp",
+		"--token-a", tokenA,
+		"--token-b", jwtToken,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := cfg.RedactedProbeSecrets()
+	var want []string
+	add := func(value string) {
+		if value != "" && !slices.Contains(want, value) {
+			want = append(want, value)
+		}
+	}
+	for _, token := range []string{tokenA, jwtToken} {
+		add(token)
+		add(base64.StdEncoding.EncodeToString([]byte(token)))
+		add(base64.RawURLEncoding.EncodeToString([]byte(token)))
+		add(url.QueryEscape(token))
+		parts := strings.Split(token, ".")
+		if len(parts) == 3 && len(parts[2]) >= 8 {
+			add(parts[2])
+			add(parts[1])
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("RedactedProbeSecrets() = %q, want %q", got, want)
+	}
+	if !slices.Contains(got, "signaturePart12345") || !slices.Contains(got, "payloadPart") {
+		t.Fatalf("JWT segments missing from redaction secrets: %q", got)
+	}
+
+	short, err := Parse([]string{"probe", "https://example.test", "--token-a", "short"})
+	if err != nil {
+		t.Fatalf("Parse short token: %v", err)
+	}
+	if len(short.RedactedProbeSecrets()) != 0 {
+		t.Fatalf("short token returned redaction variants: %q", short.RedactedProbeSecrets())
+	}
+	if len((Config{}).RedactedProbeSecrets()) != 0 {
+		t.Fatal("audit config returned probe redaction variants")
+	}
+}
