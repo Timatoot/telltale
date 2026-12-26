@@ -152,6 +152,11 @@ func DefaultChecks() []Check {
 			RequiresDiscovery: true,
 			Run:               CheckElicitationAndMRTR,
 		},
+		{
+			Name:    "server-cards",
+			CheckID: "CARD-01",
+			Run:     CheckServerCards,
+		},
 	}
 }
 
