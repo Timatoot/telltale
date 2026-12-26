@@ -49,7 +49,7 @@ type PkgAdaptOptions struct {
 // catalog fills missing family, severity, text, and CWE metadata. Output is
 // deterministic for identical inputs.
 func AdaptPkgFinding(f linttypes.Finding, opts PkgAdaptOptions) model.Finding {
-	meta, inCatalog := catalog[f.RuleID]
+	meta, inCatalog := lookupRule(f.RuleID)
 
 	severity := model.Severity(f.Severity)
 	if severity == "" {

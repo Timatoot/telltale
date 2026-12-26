@@ -100,7 +100,7 @@ type Result struct {
 
 // FindingMetadata returns an owned copy of the catalog fields for a rule.
 func FindingMetadata(id string) (model.Finding, bool) {
-	r, ok := catalog[id]
+	r, ok := lookupRule(id)
 	if !ok {
 		return model.Finding{}, false
 	}

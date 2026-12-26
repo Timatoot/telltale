@@ -110,6 +110,12 @@ func DefaultChecks() []Check {
 			CheckID: "AUTH-05",
 			Run:     CheckOAuthDCR,
 		},
+		{
+			Name:              "mcp-apps",
+			CheckID:           "EXT-05",
+			RequiresDiscovery: true,
+			Run:               CheckMCPApps,
+		},
 	}
 }
 

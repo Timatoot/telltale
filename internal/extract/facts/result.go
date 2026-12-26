@@ -6,6 +6,7 @@ import (
 
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/pkg/appaudit"
 )
 
 const (
@@ -26,6 +27,24 @@ type SinkKey struct {
 	Span   model.Location
 }
 
+// UIResource associates a detected ui:// MCP App resource with referenced
+// static HTML assets and parsed _meta.ui metadata.
+type UIResource struct {
+	ResourceID     string
+	URI            string
+	Name           string
+	SourceLocation *model.Location
+	UIMeta         *appaudit.UIMeta
+	HTMLPaths      []string
+}
+
+// UITool carries parsed _meta.ui metadata for one extracted tool.
+type UITool struct {
+	ToolID string
+	Name   string
+	UIMeta *appaudit.UIMeta
+}
+
 type Result struct {
 	Matches                 []opengrep.SinkMatch
 	Transports              []model.TransportFact
@@ -34,6 +53,8 @@ type Result struct {
 	OAuthScopeDetected      bool
 	Tools                   []model.ToolFact
 	Resources               []model.ResourceFact
+	UIResources             []UIResource
+	UITools                 []UITool
 	ParseErrors             []model.ParseError
 	UnresolvedDescriptions  []model.UnresolvedDescription
 	UnresolvedRegistrations []model.UnresolvedRegistration
@@ -49,6 +70,8 @@ func (r *Result) Merge(part Result) {
 	r.OAuthConfigIssues = append(r.OAuthConfigIssues, part.OAuthConfigIssues...)
 	r.OAuthScopeDetected = r.OAuthScopeDetected || part.OAuthScopeDetected
 	r.Resources = append(r.Resources, part.Resources...)
+	r.UIResources = append(r.UIResources, part.UIResources...)
+	r.UITools = append(r.UITools, part.UITools...)
 	r.Tools = append(r.Tools, part.Tools...)
 	r.Matches = append(r.Matches, part.Matches...)
 	r.ParseErrors = append(r.ParseErrors, part.ParseErrors...)

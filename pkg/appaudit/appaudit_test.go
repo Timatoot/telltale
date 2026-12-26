@@ -1,0 +1,390 @@
+package appaudit
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Timatoot/telltale/pkg/linttypes"
+)
+
+func findingIDs(findings []linttypes.Finding) []string {
+	ids := make([]string, len(findings))
+	for i, finding := range findings {
+		ids[i] = finding.RuleID
+	}
+	return ids
+}
+
+func hasFinding(findings []linttypes.Finding, id string) bool {
+	for _, finding := range findings {
+		if finding.RuleID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func assertFindingMetadata(t *testing.T, finding linttypes.Finding, id string, severity linttypes.Severity, cwe, owasp []string, normative string) {
+	t.Helper()
+	if finding.RuleID != id || finding.CheckID != "EXT-05" || finding.Severity != severity ||
+		!finding.Deterministic || finding.Title == "" || finding.Summary == "" || finding.Remediation == "" ||
+		!slices.Equal(finding.CWE, cwe) || !slices.Equal(finding.OWASP, owasp) ||
+		!slices.Equal(finding.SpecRefs, []string{"SEP-1865"}) || finding.NormativeLevel != normative {
+		t.Fatalf("unexpected finding metadata: %+v", finding)
+	}
+}
+
+func TestAuditResourceCSPOrigins(t *testing.T) {
+	t.Run("valid origins no findings", func(t *testing.T) {
+		meta := &UIMeta{CSP: &CSPConfig{
+			ConnectDomains:  []string{"https://api.example.com", "https://cdn.example.com:8443"},
+			ResourceDomains: []string{"https://static.example.com"},
+			BaseURIDomains:  []string{"https://base.example.com"},
+			ScriptSrc:       []string{"'nonce-abc123'"},
+		}}
+		findings := AuditResource("ui://app/main", meta, []byte(`<html><body><p>clean</p></body></html>`))
+		if len(findings) != 0 {
+			t.Fatalf("unexpected findings: %+v", findings)
+		}
+	})
+
+	t.Run("invalid origins rejected", func(t *testing.T) {
+		cases := []struct {
+			field string
+			value string
+			want  string
+		}{
+			{"connectDomains", "http://api.example.com", "https scheme"},
+			{"connectDomains", "ws://api.example.com", "https scheme"},
+			{"connectDomains", "api.example.com", "https scheme"},
+			{"resourceDomains", "*", "wildcard"},
+			{"resourceDomains", "https://*", "wildcard"},
+			{"resourceDomains", "https://cdn.example.com/assets/app.js", "path"},
+			{"resourceDomains", "https://cdn.example.com?a=1", "query"},
+			{"baseUriDomains", "https://base.example.com#frag", "fragment"},
+			{"baseUriDomains", "https://user:pass@base.example.com", "userinfo"},
+			{"connectDomains", "https://", "host"},
+			{"connectDomains", "https://api.example.com/", "path"},
+			{"connectDomains", "", "empty"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.field+"/"+tc.value, func(t *testing.T) {
+				meta := &UIMeta{CSP: &CSPConfig{}}
+				switch tc.field {
+				case "connectDomains":
+					meta.CSP.ConnectDomains = []string{tc.value}
+				case "resourceDomains":
+					meta.CSP.ResourceDomains = []string{tc.value}
+				case "baseUriDomains":
+					meta.CSP.BaseURIDomains = []string{tc.value}
+				}
+				findings := AuditResource("ui://app/main", meta, nil)
+				if len(findings) != 1 {
+					t.Fatalf("findings = %+v, want 1", findings)
+				}
+				assertFindingMetadata(t, findings[0], RuleCSPOriginInvalid, linttypes.SeverityMedium,
+					[]string{"CWE-693", "CWE-346"}, []string{"MCP07"}, "MUST")
+				if findings[0].Surface != "ui://app/main" ||
+					!strings.Contains(findings[0].FieldPath, "_meta.ui.csp."+tc.field) ||
+					!strings.Contains(findings[0].Detail, tc.want) {
+					t.Fatalf("unexpected finding details: %+v", findings[0])
+				}
+			})
+		}
+	})
+
+	t.Run("frameDomains declaration flagged", func(t *testing.T) {
+		meta := &UIMeta{CSP: &CSPConfig{FrameDomains: []string{"https://frame.example.com"}}}
+		findings := AuditResource("ui://app/frame", meta, nil)
+		if len(findings) != 1 || findings[0].RuleID != RuleCSPOriginInvalid ||
+			!strings.Contains(findings[0].Detail, "frameDomains declared") ||
+			!strings.Contains(findings[0].Detail, "iframe CSP boundary escape risk") {
+			t.Fatalf("frameDomains findings = %+v", findings)
+		}
+	})
+}
+
+func TestAuditResourceUnsafeInlineAndDOMXSS(t *testing.T) {
+	t.Run("default unsafe-inline paired with nonce strict csp", func(t *testing.T) {
+		htmlBody := []byte(`<html><body><div id="out"></div><script>document.getElementById("out").innerHTML = location.hash;</script></body></html>`)
+		findings := AuditResource("ui://app/main", nil, htmlBody)
+		if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+			t.Fatalf("default CSP findings = %+v", findings)
+		}
+		for _, finding := range findings {
+			switch finding.RuleID {
+			case RuleDOMXSSOrPostMessage:
+				assertFindingMetadata(t, finding, RuleDOMXSSOrPostMessage, linttypes.SeverityHigh,
+					[]string{"CWE-79", "CWE-345"}, []string{"MCP05"}, "MUST")
+			case RuleUnsafeInlineCSP:
+				assertFindingMetadata(t, finding, RuleUnsafeInlineCSP, linttypes.SeverityHigh,
+					[]string{"CWE-79", "CWE-693"}, []string{"MCP05", "MCP06"}, "MUST")
+				if !strings.Contains(finding.Detail, "ui/update-model-context") {
+					t.Fatalf("unsafe-inline detail missing propagation note: %+v", finding)
+				}
+			}
+		}
+	})
+
+	t.Run("strict nonce CSP with sink does not emit unsafe-inline", func(t *testing.T) {
+		meta := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"'nonce-abc123'", "'self'"}}}
+		findings := AuditResource("ui://app/main", meta, []byte(`<script>eval(location.hash)</script>`))
+		if !hasFinding(findings, RuleDOMXSSOrPostMessage) || hasFinding(findings, RuleUnsafeInlineCSP) {
+			t.Fatalf("strict CSP findings = %+v", findings)
+		}
+	})
+
+	t.Run("explicit unsafe-inline emits with sink", func(t *testing.T) {
+		meta := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"'self'", "'unsafe-inline'"}}}
+		findings := AuditResource("ui://app/main", meta, []byte(`<button onclick="doThing()">go</button>`))
+		if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+			t.Fatalf("explicit unsafe-inline findings = %+v", findings)
+		}
+	})
+
+	t.Run("clean html with default csp has no findings", func(t *testing.T) {
+		htmlBody := []byte(`<!doctype html><html><body>
+			<div class="card" data-on="safe">hello</div>
+			<a href="https://example.com/docs">docs</a>
+			<script>console.log("ok"); window.parent.postMessage({ok:true}, "https://app.example.com");</script>
+		</body></html>`)
+		findings := AuditResource("ui://app/main", nil, htmlBody)
+		if len(findings) != 0 {
+			t.Fatalf("clean html findings = %+v", findings)
+		}
+	})
+
+	sinkCases := []struct {
+		name string
+		html string
+	}{
+		{"inline event", `<img src="x" onerror="alert(1)">`},
+		{"uppercase event", `<body ONLOAD="steal()"></body>`},
+		{"javascript href", `<a href="javascript:alert(1)">x</a>`},
+		{"javascript formaction", `<button formaction="java&#x0A;script:alert(1)">x</button>`},
+		{"innerHTML", `<script>el.innerHTML = input;</script>`},
+		{"outerHTML", `<script>el.outerHTML = input;</script>`},
+		{"insertAdjacentHTML", `<script>el.insertAdjacentHTML("beforeend", input);</script>`},
+		{"document.write", `<script>document.write(input);</script>`},
+		{"document.writeln", `<script>document.writeln(input);</script>`},
+		{"eval", `<script>eval(input);</script>`},
+		{"new Function", `<script>new Function(input)();</script>`},
+		{"setTimeout string", `<script>setTimeout("alert(1)", 10);</script>`},
+		{"setInterval string", `<script>setInterval('alert(1)', 10);</script>`},
+		{"postMessage single quote star", `<script>window.parent.postMessage(data, '*');</script>`},
+		{"postMessage double quote star", `<script>window.parent.postMessage(data, "*");</script>`},
+	}
+	for _, tc := range sinkCases {
+		t.Run("sink/"+tc.name, func(t *testing.T) {
+			meta := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"'nonce-abc123'"}}}
+			findings := AuditResource("ui://app/"+tc.name, meta, []byte(tc.html))
+			if !hasFinding(findings, RuleDOMXSSOrPostMessage) {
+				t.Fatalf("sink %q not detected: %+v", tc.name, findings)
+			}
+			if hasFinding(findings, RuleUnsafeInlineCSP) {
+				t.Fatalf("strict CSP should not emit unsafe-inline: %+v", findings)
+			}
+			for _, finding := range findings {
+				if strings.ContainsAny(finding.Excerpt, "\n\r") || len(finding.Excerpt) > maxExcerptBytes {
+					t.Fatalf("unbounded excerpt: %q (%d bytes)", finding.Excerpt, len(finding.Excerpt))
+				}
+			}
+		})
+	}
+}
+
+func TestAuditResourceEdgeCases(t *testing.T) {
+	t.Run("empty and oversized bodies are bounded", func(t *testing.T) {
+		if findings := AuditResource("ui://app/empty", nil, nil); len(findings) != 0 {
+			t.Fatalf("empty findings = %+v", findings)
+		}
+		body := bytes.Repeat([]byte("a"), maxHTMLBytes+1024)
+		body = append(body, []byte(`<script>eval(x)</script>`)...)
+		findings := AuditResource("ui://app/oversize", nil, body)
+		if hasFinding(findings, RuleDOMXSSOrPostMessage) {
+			t.Fatalf("sink past 512 KiB bound should not be scanned: %+v", findings)
+		}
+		prefix := []byte(`<img src=x onerror=alert(1)>`)
+		findings = AuditResource("ui://app/oversize-prefix", nil, append(prefix, body...))
+		if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+			t.Fatalf("prefix sink findings = %+v", findings)
+		}
+	})
+
+	t.Run("excerpt sanitizes controls and invisible unicode", func(t *testing.T) {
+		htmlBody := []byte("<img src=x onerror=\"alert('\u202e\x01')\">")
+		findings := AuditResource("ui://app/escape", &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"'nonce-1'"}}}, htmlBody)
+		if len(findings) == 0 {
+			t.Fatal("expected event-handler finding")
+		}
+		for _, finding := range findings {
+			if strings.ContainsRune(finding.Excerpt, 0x202E) || strings.ContainsRune(finding.Excerpt, '\x01') ||
+				!strings.Contains(finding.Excerpt, "<U+") {
+				t.Fatalf("excerpt not sanitized: %q", finding.Excerpt)
+			}
+		}
+	})
+
+	t.Run("deterministic ordering", func(t *testing.T) {
+		meta := &UIMeta{CSP: &CSPConfig{
+			ConnectDomains:  []string{"http://bad.example", "*"},
+			ResourceDomains: []string{"https://ok.example/path"},
+			FrameDomains:    []string{"https://frame.example"},
+		}}
+		htmlBody := []byte(`<img src=x onerror=alert(1)><script>eval(a); el.innerHTML = b;</script>`)
+		first := AuditResource("ui://app/deterministic", meta, htmlBody)
+		second := AuditResource("ui://app/deterministic", meta, htmlBody)
+		if len(first) == 0 || !findingsEqual(first, second) {
+			t.Fatalf("non-deterministic output:\nfirst=%+v\nsecond=%+v", first, second)
+		}
+		for i := 1; i < len(first); i++ {
+			if first[i-1].RuleID > first[i].RuleID {
+				t.Fatalf("findings not sorted by rule ID: %v", findingIDs(first))
+			}
+		}
+	})
+}
+
+func findingsEqual(a, b []linttypes.Finding) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].RuleID != b[i].RuleID || a[i].FieldPath != b[i].FieldPath ||
+			a[i].Detail != b[i].Detail || a[i].Excerpt != b[i].Excerpt ||
+			a[i].Line != b[i].Line || a[i].Severity != b[i].Severity {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAuditTools(t *testing.T) {
+	yes, no := true, false
+	appMeta := &UIMeta{Visibility: []string{"model", "app"}}
+
+	t.Run("destructive tool visible by default", func(t *testing.T) {
+		findings := AuditTools([]ToolUISummary{
+			{Name: "delete_record", DestructiveHint: &yes, UIMeta: appMeta},
+		})
+		if len(findings) != 1 || findings[0].RuleID != RuleDestructiveToolVisible {
+			t.Fatalf("findings = %+v", findings)
+		}
+		assertFindingMetadata(t, findings[0], RuleDestructiveToolVisible, linttypes.SeverityHigh,
+			[]string{"CWE-284", "CWE-732"}, []string{"MCP02", "MCP07"}, "SHOULD")
+		if findings[0].Surface != "delete_record" || findings[0].FieldPath != "_meta.ui.visibility" {
+			t.Fatalf("unexpected identity: %+v", findings[0])
+		}
+	})
+
+	t.Run("destructive name classification and visibility", func(t *testing.T) {
+		for _, name := range []string{
+			"delete_file", "remove_item", "drop_table", "destroy_world", "purge_cache",
+			"wipe_data", "truncate_log", "exec_sql", "execute_cmd", "open_shell",
+			"run_command", "write_file", "overwrite_config", "reset_state", "deleteRecord", "writeFile",
+		} {
+			findings := AuditToolsWithAppContext([]ToolUISummary{{Name: name}}, true)
+			if !hasFinding(findings, RuleDestructiveToolVisible) {
+				t.Errorf("destructive name %q not flagged: %+v", name, findings)
+			}
+		}
+		meta := &UIMeta{Visibility: []string{"model"}}
+		for _, summary := range []ToolUISummary{
+			{Name: "delete_file", UIMeta: meta},
+			{Name: "delete_file", DestructiveHint: &no, UIMeta: meta},
+		} {
+			if findings := AuditToolsWithAppContext([]ToolUISummary{summary}, true); len(findings) != 0 {
+				t.Errorf("restricted visibility flagged for %+v: %+v", summary, findings)
+			}
+		}
+	})
+
+	t.Run("read-only and benign tools not flagged", func(t *testing.T) {
+		findings := AuditToolsWithReadOnlyHints([]ToolUISummary{
+			{Name: "delete_preview", UIMeta: appMeta},
+			{Name: "search_docs", UIMeta: &UIMeta{Visibility: []string{"model"}}},
+			{Name: "get_weather", UIMeta: &UIMeta{}},
+		}, true, map[string]bool{"delete_preview": true})
+		if len(findings) != 0 {
+			t.Fatalf("benign findings = %+v", findings)
+		}
+	})
+
+	t.Run("destructive hint false and explicit name still classified", func(t *testing.T) {
+		findings := AuditTools([]ToolUISummary{
+			{Name: "cleanup", DestructiveHint: &no, UIMeta: &UIMeta{Visibility: []string{"app"}}},
+		})
+		if len(findings) != 0 {
+			t.Fatalf("non-destructive benign name flagged: %+v", findings)
+		}
+		findings = AuditTools([]ToolUISummary{
+			{Name: "innocent", DestructiveHint: &yes, UIMeta: &UIMeta{Visibility: []string{"app"}}},
+		})
+		if !hasFinding(findings, RuleDestructiveToolVisible) {
+			t.Fatalf("explicit destructive hint not flagged: %+v", findings)
+		}
+	})
+
+	t.Run("apps context required in AuditTools", func(t *testing.T) {
+		if findings := AuditTools([]ToolUISummary{{Name: "delete_record"}}); len(findings) != 0 {
+			t.Fatalf("destructive tool without app context flagged: %+v", findings)
+		}
+		if findings := AuditToolsWithAppContext([]ToolUISummary{{Name: "delete_record"}}, true); !hasFinding(findings, RuleDestructiveToolVisible) {
+			t.Fatalf("destructive tool with app context not flagged: %+v", findings)
+		}
+	})
+
+	t.Run("misplaced permissions on tool", func(t *testing.T) {
+		findings := AuditTools([]ToolUISummary{
+			{Name: "read_doc", UIMeta: &UIMeta{Permissions: map[string]any{"files": true, "network": []any{"a"}}}},
+		})
+		if len(findings) != 1 || findings[0].RuleID != RuleMisplacedPermissions {
+			t.Fatalf("findings = %+v", findings)
+		}
+		assertFindingMetadata(t, findings[0], RuleMisplacedPermissions, linttypes.SeverityMedium,
+			[]string{"CWE-732"}, []string{"MCP02"}, "MUST")
+		if findings[0].Surface != "read_doc" || findings[0].FieldPath != "_meta.ui.permissions" ||
+			!strings.Contains(findings[0].Excerpt, "files") || !strings.Contains(findings[0].Excerpt, "network") {
+			t.Fatalf("unexpected permissions finding: %+v", findings[0])
+		}
+		if findings := AuditTools([]ToolUISummary{
+			{Name: "read_doc", UIMeta: &UIMeta{Permissions: map[string]any{}}},
+		}); len(findings) != 0 {
+			t.Fatalf("empty permissions flagged: %+v", findings)
+		}
+	})
+
+	t.Run("resource permissions are not misplaced", func(t *testing.T) {
+		meta := &UIMeta{Permissions: map[string]any{"clipboard": true}, CSP: &CSPConfig{ScriptSrc: []string{"'nonce-x'"}}}
+		if findings := AuditResource("ui://app/main", meta, []byte(`<p>ok</p>`)); len(findings) != 0 {
+			t.Fatalf("resource permissions flagged: %+v", findings)
+		}
+	})
+
+	t.Run("aliases match canonical API", func(t *testing.T) {
+		res := AuditResource("ui://app/alias", nil, []byte(`<img onerror=alert(1)>`))
+		alias := AuditAppResource("ui://app/alias", nil, []byte(`<img onerror=alert(1)>`))
+		if !findingsEqual(res, alias) {
+			t.Fatalf("AuditAppResource differs: %+v vs %+v", res, alias)
+		}
+		tools := []ToolUISummary{{Name: "delete_file", UIMeta: appMeta}}
+		if !findingsEqual(AuditTools(tools), AuditToolUIMetadata(tools)) {
+			t.Fatal("AuditToolUIMetadata differs from AuditTools")
+		}
+	})
+
+	t.Run("tool audit deterministic", func(t *testing.T) {
+		tools := []ToolUISummary{
+			{Name: "delete_b", UIMeta: &UIMeta{Permissions: map[string]any{"z": true, "a": true}, Visibility: []string{"app"}}},
+			{Name: "search", UIMeta: &UIMeta{Visibility: []string{"model"}}},
+			{Name: "delete_a", DestructiveHint: &yes},
+		}
+		first := AuditToolsWithAppContext(tools, true)
+		second := AuditToolsWithAppContext(tools, true)
+		if len(first) == 0 || !findingsEqual(first, second) {
+			t.Fatalf("non-deterministic tool audit: %+v vs %+v", first, second)
+		}
+	})
+}
