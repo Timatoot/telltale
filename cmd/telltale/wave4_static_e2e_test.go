@@ -257,6 +257,7 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"transport:ts:ts_cors_wildcard_creds_false.ts:streamable_http#1|TRANSPORT-UNAUTH-EXPOSED":  true,
 			"transport:ts:ts_cors_wildcard_creds_false.ts:streamable_http#1|TRANSPORT-WILDCARD-CORS":   true,
 			"transport:ts:ts_cors_health_only.ts:streamable_http#1|TRANSPORT-UNAUTH-EXPOSED":           true,
+			"transport:ts:ts_cors_dns_rebinding_loopback.ts:streamable_http#1|TRANSPORT-DNS-REBINDING": true,
 			"transport:ts:ts_cors_dns_rebinding_loopback.ts:streamable_http#1|TRANSPORT-MISSING-AUTH":  true,
 			"transport:py:py_dns_fastmcp_default_loopback.py:streamable_http#1|TRANSPORT-MISSING-AUTH": true,
 			"transport:py:py_dns_host_origin_helper.py:streamable_http#1|TRANSPORT-MISSING-AUTH":       true,

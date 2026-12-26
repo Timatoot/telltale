@@ -266,12 +266,53 @@ func (f *sourceFile) transportHost(id uintptr, args *sitter.Node, env *scope) {
 func (f *sourceFile) transportAppOptions(id uintptr, args *sitter.Node, env *scope) {
 	f.appMiddleware(id, args, env)
 	f.transportHost(id, args, env)
+	f.applyDNSRebindingKeywords(id, args, env)
 	if cfg := f.keyword(args, "transport_security"); cfg != nil {
 		f.transports.Inherit(id, f.transportNode(cfg, env))
 		if sym := f.transportSymbol(cfg, env); sym.File != "" {
 			f.transports.InheritImport(id, sym)
 		}
 	}
+}
+
+func (f *sourceFile) applyDNSRebindingKeywords(id uintptr, args *sitter.Node, env *scope) {
+	if id == 0 {
+		return
+	}
+	opts := f.transports.Options(id)
+	if enabled, present, literal := f.keywordBool(args, "enable_dns_rebinding_protection"); present && literal && !enabled {
+		opts.DNSDisabled = true
+	}
+	if f.wildcardHostList(f.keyword(args, "allowed_hosts"), env) ||
+		f.wildcardHostList(f.keyword(args, "allowed_origins"), env) {
+		opts.WildcardAllowedHosts = true
+	}
+}
+
+func (f *sourceFile) wildcardHostList(hosts *sitter.Node, env *scope) bool {
+	if hosts == nil {
+		return false
+	}
+	hosts = unwrapPyExpr(hosts)
+	if hosts == nil {
+		return false
+	}
+	switch hosts.Kind() {
+	case "list", "tuple", "set":
+		for item := range children(hosts) {
+			if s := f.metadataLiteral(item, env); s != nil && strings.TrimSpace(*s) == "*" {
+				return true
+			}
+		}
+		return false
+	case "string", "concatenated_string", "identifier", "call", "binary_operator":
+		for _, s := range f.configStringList(hosts, env, 0) {
+			if strings.TrimSpace(s) == "*" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (f *sourceFile) falsyAuthLiteral(n *sitter.Node) bool {
@@ -363,6 +404,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			return
 		}
 		f.transportHost(id, args, env)
+		f.applyDNSRebindingKeywords(id, args, env)
 		f.transports.Inherit(id, receiver)
 		if receiverSym.File != "" {
 			f.transports.InheritImport(id, receiverSym)
@@ -427,17 +469,21 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			}
 		}
 	case name == "mcp.server.transport_security.TransportSecuritySettings":
-		enabled := f.keyword(args, "enable_dns_rebinding_protection")
-		if enabled != nil && enabled.Kind() == "false" {
-			f.transports.Options(id).DNSDisabled = true
+		opts := f.transports.Options(id)
+		if f.wildcardHostList(f.keyword(args, "allowed_hosts"), env) ||
+			f.wildcardHostList(f.keyword(args, "allowed_origins"), env) {
+			opts.WildcardAllowedHosts = true
+		}
+		enabled, present, literal := f.keywordBool(args, "enable_dns_rebinding_protection")
+		if present && literal && !enabled {
+			opts.DNSDisabled = true
 			break
 		}
-		opts := f.transports.Options(id)
 		if f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) ||
 			f.nonWildcardHostList(f.keyword(args, "allowed_origins"), env) {
 			opts.DNS = true
 			opts.ExplicitHostOrigin = true
-		} else if enabled != nil && enabled.Kind() == "true" {
+		} else if present && literal && enabled {
 			opts.DNS = true
 		}
 	case name == "fastapi.security.HTTPBearer" || name == "fastapi.security.APIKeyHeader":
@@ -736,8 +782,10 @@ func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.N
 			opts.CredentialsCORS = true
 		}
 	case "starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
-		if f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) {
-			opts := f.transports.Options(id)
+		opts := f.transports.Options(id)
+		if f.wildcardHostList(f.keyword(args, "allowed_hosts"), env) {
+			opts.WildcardAllowedHosts = true
+		} else if f.nonWildcardHostList(f.keyword(args, "allowed_hosts"), env) {
 			opts.DNS = true
 			opts.ExplicitHostOrigin = true
 		}
@@ -1688,6 +1736,66 @@ func (f *sourceFile) isMCPRouteGuardOperand(p, child *sitter.Node, env *scope) b
 		return false
 	}
 	return f.isMCPPathCoverageExpr(other, env)
+}
+
+func cliWildcardAllowedHostsLiteral(raw string) bool {
+	fields := strings.Fields(raw)
+	for i, field := range fields {
+		token := strings.Trim(field, `"'`)
+		if value, ok := strings.CutPrefix(token, "--allowed-hosts="); ok && strings.Trim(value, `"'`) == "*" {
+			return true
+		}
+		if token != "--allowed-hosts" || i+1 >= len(fields) {
+			continue
+		}
+		if strings.Trim(fields[i+1], `"'`) == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) observeCLIAllowedHosts(n *sitter.Node) {
+	if f.cliWildcardAllowedHosts || n == nil {
+		return
+	}
+	lit := f.literal(n)
+	if lit == nil {
+		return
+	}
+	if cliWildcardAllowedHostsLiteral(*lit) {
+		f.cliWildcardAllowedHosts = true
+		return
+	}
+	if strings.TrimSpace(*lit) != "--allowed-hosts" {
+		return
+	}
+	parent := n.Parent()
+	if parent == nil {
+		return
+	}
+	found := false
+	steps := 0
+	for child := range children(parent) {
+		if !found {
+			if child.Id() == n.Id() {
+				found = true
+			}
+			continue
+		}
+		steps++
+		if steps > 4 {
+			return
+		}
+		value := child
+		if child.Kind() == "keyword_argument" {
+			value = child.ChildByFieldName("value")
+		}
+		if s := f.literal(value); s != nil && strings.TrimSpace(*s) == "*" {
+			f.cliWildcardAllowedHosts = true
+			return
+		}
+	}
 }
 
 func (f *sourceFile) oauthURLString(n *sitter.Node, env *scope) *string {

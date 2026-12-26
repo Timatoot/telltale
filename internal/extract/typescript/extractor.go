@@ -318,6 +318,7 @@ type sourceFile struct {
 	transportGuarded         map[uintptr][]transportGuardedMiddleware
 	transports               facts.TransportIndex
 	transportActions         []func()
+	cliWildcardAllowedHosts  bool
 	urlGuardChecks           []func()
 	routerActions            []func()
 	resourceIDs              facts.ResourceIDs
@@ -474,6 +475,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 				return "resource_limit"
 			}
 		}
+	}
+	if f.cliWildcardAllowedHosts {
+		f.transports.MarkWildcardAllowedHosts()
 	}
 	f.transportSummary = f.transports.ExportSummary(f.path, f.lang)
 	if ctx.Err() != nil {
@@ -985,6 +989,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
 			f.result.OAuthScopeDetected = true
 		}
+		f.observeCLIAllowedHosts(n)
 	case "call_expression":
 		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")

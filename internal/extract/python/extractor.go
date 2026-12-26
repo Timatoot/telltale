@@ -253,40 +253,41 @@ type sourceFile struct {
 	modules    map[string]string
 	helperRefs []helperReference
 
-	handlers            []handlerUse
-	lowHandlers         map[uintptr]lowHandler
-	listings            []listedTool
-	resourceLists       map[uintptr]bool
-	resourceReaders     []*sitter.Node
-	transports          facts.TransportIndex
-	methodWrites        map[uintptr]map[string]bool
-	classFieldWrites    map[uintptr]map[string]bool
-	initFieldSeen       map[uintptr]map[string]bool
-	unstable            map[string]bool
-	localWrites         map[uintptr]map[string]bool
-	serverClasses       map[uintptr]serverKind
-	wrapperClasses      map[uintptr]*fastWrapperClass
-	lowInstances        map[uintptr]*lowServer
-	instanceIDs         map[uintptr]uint64
-	nextInstanceID      uint64
-	nextProvisionalID   uint64
-	fnIDs               map[uintptr]uint64
-	nextFnID            uint64
-	fnTransportReturn   map[uint64]uintptr
-	fnTransportConf     map[uint64]bool
-	classIDs            map[uintptr]uint64
-	nextClassID         uint64
-	activeProvKey       serverInstanceKey
-	provisionalGaps     map[serverInstanceKey][]model.UnresolvedRegistration
-	forwardServerCalls  []forwardServerCall
-	sdkLine             int
-	listLine            int
-	callLine            int
-	settingsHostMutated bool
-	settingsHostRHS     []*sitter.Node
-	hasContractSinks    bool
-	contractProofs      map[uintptr]*contractCallProof
-	contractCallArgs    map[uintptr][]facts.ContractArg
+	handlers                []handlerUse
+	lowHandlers             map[uintptr]lowHandler
+	listings                []listedTool
+	resourceLists           map[uintptr]bool
+	resourceReaders         []*sitter.Node
+	transports              facts.TransportIndex
+	cliWildcardAllowedHosts bool
+	methodWrites            map[uintptr]map[string]bool
+	classFieldWrites        map[uintptr]map[string]bool
+	initFieldSeen           map[uintptr]map[string]bool
+	unstable                map[string]bool
+	localWrites             map[uintptr]map[string]bool
+	serverClasses           map[uintptr]serverKind
+	wrapperClasses          map[uintptr]*fastWrapperClass
+	lowInstances            map[uintptr]*lowServer
+	instanceIDs             map[uintptr]uint64
+	nextInstanceID          uint64
+	nextProvisionalID       uint64
+	fnIDs                   map[uintptr]uint64
+	nextFnID                uint64
+	fnTransportReturn       map[uint64]uintptr
+	fnTransportConf         map[uint64]bool
+	classIDs                map[uintptr]uint64
+	nextClassID             uint64
+	activeProvKey           serverInstanceKey
+	provisionalGaps         map[serverInstanceKey][]model.UnresolvedRegistration
+	forwardServerCalls      []forwardServerCall
+	sdkLine                 int
+	listLine                int
+	callLine                int
+	settingsHostMutated     bool
+	settingsHostRHS         []*sitter.Node
+	hasContractSinks        bool
+	contractProofs          map[uintptr]*contractCallProof
+	contractCallArgs        map[uintptr][]facts.ContractArg
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -390,6 +391,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	global := &scope{names: make(map[string]binding), writes: globalWrites}
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
+	}
+	if f.cliWildcardAllowedHosts {
+		f.transports.MarkWildcardAllowedHosts()
 	}
 	f.resolveForwardServerCalls(global)
 	if f.sdkLine != 0 {
@@ -650,6 +654,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
 			f.oauthScope = true
 		}
+		f.observeCLIAllowedHosts(n)
 	case "identifier":
 		if b := env.lookup(f.text(n)); b.header != "" {
 			f.headerGuard(n, state.body, b.header, b.headerParts, env)

@@ -32,10 +32,23 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 			}
 			findings = append(findings, f)
 		}
+		dnsTrigger := ""
+		switch {
+		case t.DNSRebindingDisabledExplicit:
+			dnsTrigger = "dns_rebinding_disabled"
+		case t.WildcardAllowedHosts:
+			dnsTrigger = "wildcard_allowed_hosts"
+		}
+		emitDNS := func() {
+			if dnsTrigger != "" {
+				emit(dnsRebinding, dnsTrigger)
+			}
+		}
 		if t.BindHostUnresolved {
 			if !t.AuthDetected {
 				emit(missingAuth, "missing_auth")
 			}
+			emitDNS()
 		} else {
 			host := "localhost"
 			if t.BindHost != nil {
@@ -59,7 +72,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 				if !t.AuthDetected {
 					emit(missingAuth, "missing_auth")
 				}
-				if !t.DNSRebindingProtected {
+				if dnsTrigger == "" && !t.DNSRebindingProtected {
 					emit(dnsRebinding, "missing_host_origin_check")
 				}
 			default:
@@ -67,6 +80,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 					emit(missingAuth, "missing_auth")
 				}
 			}
+			emitDNS()
 		}
 		permissiveCORS := t.WildcardCORS || t.ReflectedCORS
 		if permissiveCORS && t.CredentialsCORS {

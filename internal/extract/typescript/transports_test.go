@@ -53,6 +53,118 @@ app.listen(3000, "0.0.0.0");
 	}
 }
 
+func TestTSDNSRebindingExplicitExtensions(t *testing.T) {
+	readFixture := func(t *testing.T, name string) string {
+		t.Helper()
+		var data []byte
+		var err error
+		switch name {
+		case "vuln.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_dns_rebinding_explicit/vuln.ts")
+		case "benign.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_dns_rebinding_explicit/benign.ts")
+		case "cli_vuln.ts":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_dns_rebinding_explicit/cli_vuln.ts")
+		default:
+			t.Fatalf("unknown fixture %q", name)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	t.Run("fixtures", func(t *testing.T) {
+		vuln := scan(t, map[string]string{"vuln.ts": readFixture(t, "vuln.ts")})
+		clean(t, vuln)
+		if len(vuln.Transports) != 3 {
+			t.Fatalf("got %d transports, want 3: %+v", len(vuln.Transports), vuln.Transports)
+		}
+		for i, tr := range vuln.Transports {
+			if !tr.AuthDetected || tr.BindHost == nil || *tr.BindHost != "127.0.0.1" {
+				t.Fatalf("transport %d unexpected: %+v", i, tr)
+			}
+		}
+		if !vuln.Transports[0].DNSRebindingDisabledExplicit || vuln.Transports[0].WildcardAllowedHosts ||
+			vuln.Transports[1].DNSRebindingDisabledExplicit || !vuln.Transports[1].WildcardAllowedHosts ||
+			vuln.Transports[2].DNSRebindingDisabledExplicit || !vuln.Transports[2].WildcardAllowedHosts {
+			t.Fatalf("unexpected vuln flags: %+v", vuln.Transports)
+		}
+		hits := rules.EvaluateTransports(vuln.Transports, false)
+		wantAnchors := []string{"dns_rebinding_disabled", "wildcard_allowed_hosts", "wildcard_allowed_hosts"}
+		if len(hits) != len(wantAnchors) {
+			t.Fatalf("got findings %+v, want %d", hits, len(wantAnchors))
+		}
+		for i, hit := range hits {
+			if hit.ID != "TRANSPORT-DNS-REBINDING" || len(hit.Evidence) != 1 || hit.Evidence[0].Detail != wantAnchors[i] {
+				t.Fatalf("finding %d = %+v", i, hit)
+			}
+		}
+
+		benign := scan(t, map[string]string{"benign.ts": readFixture(t, "benign.ts")})
+		clean(t, benign)
+		if len(benign.Transports) != 1 {
+			t.Fatalf("unexpected benign extraction: %+v", benign)
+		}
+		tr := benign.Transports[0]
+		if !tr.DNSRebindingProtected || tr.DNSRebindingDisabledExplicit || tr.WildcardAllowedHosts {
+			t.Fatalf("unexpected benign flags: %+v", tr)
+		}
+		if hits := rules.EvaluateTransports(benign.Transports, false); len(hits) != 0 {
+			t.Fatalf("benign fixture emitted findings: %+v", hits)
+		}
+
+		cli := scan(t, map[string]string{"cli_vuln.ts": readFixture(t, "cli_vuln.ts")})
+		clean(t, cli)
+		if len(cli.Transports) != 1 || !cli.Transports[0].WildcardAllowedHosts {
+			t.Fatalf("unexpected CLI extraction: %+v", cli)
+		}
+		hits = rules.EvaluateTransports(cli.Transports, false)
+		if len(hits) != 1 || hits[0].ID != "TRANSPORT-DNS-REBINDING" || hits[0].Evidence[0].Detail != "wildcard_allowed_hosts" {
+			t.Fatalf("unexpected CLI findings: %+v", hits)
+		}
+	})
+
+	for _, form := range []string{
+		`const args = ["server.js", "--allowed-hosts", "*"];`,
+		`const args = ["server.js", "--allowed-hosts=*"];`,
+		`const args = "server.js --allowed-hosts *";`,
+		`const args = "server.js --allowed-hosts=*";`,
+	} {
+		t.Run("CLI form "+form, func(t *testing.T) {
+			r := scan(t, map[string]string{"server.ts": `
+import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+` + form + `
+const app = express();
+app.use((req, res, next) => {
+  if (!req.headers.authorization) return res.sendStatus(401);
+  next();
+});
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");
+`})
+			clean(t, r)
+			if len(r.Transports) != 1 || !r.Transports[0].WildcardAllowedHosts {
+				t.Fatalf("unexpected extraction: %+v", r)
+			}
+		})
+	}
+
+	t.Run("FastMCP httpStream config flags", func(t *testing.T) {
+		r := scan(t, map[string]string{"server.ts": `
+import { FastMCP } from "fastmcp";
+function checkAuth(req: any) { return true; }
+const server = new FastMCP({ authenticate: checkAuth });
+server.start({ transportType: "httpStream", httpStream: { host: "127.0.0.1", enableDnsRebindingProtection: false } });
+`})
+		clean(t, r)
+		if len(r.Transports) != 1 || !r.Transports[0].DNSRebindingDisabledExplicit {
+			t.Fatalf("unexpected extraction: %+v", r)
+		}
+	})
+}
+
 func TestTransportFixtures(t *testing.T) {
 	for _, ext := range []string{"ts", "js"} {
 		for _, tc := range []struct {

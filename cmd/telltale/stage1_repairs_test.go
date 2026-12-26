@@ -238,12 +238,12 @@ uvicorn.run(api, host="0.0.0.0")
 		rules                    []string
 		exit                     int
 	}{
-		{"omitted", "server.ts", unauthenticated + "app.listen(3000);", "::", false, []string{exposed}, 1},
-		{"callback overload", "server.ts", unauthenticated + "app.listen(3000, () => {});", "::", false, []string{exposed}, 1},
-		{"options overload", "server.ts", unauthenticated + "app.listen({port:3000});", "::", false, []string{exposed}, 1},
+		{"omitted", "server.ts", unauthenticated + "app.listen(3000);", "::", false, []string{exposed, "TRANSPORT-DNS-REBINDING"}, 1},
+		{"callback overload", "server.ts", unauthenticated + "app.listen(3000, () => {});", "::", false, []string{exposed, "TRANSPORT-DNS-REBINDING"}, 1},
+		{"options overload", "server.ts", unauthenticated + "app.listen({port:3000});", "::", false, []string{exposed, "TRANSPORT-DNS-REBINDING"}, 1},
 		{"explicit loopback", "server.ts", unauthenticated + "app.listen(3000, '127.0.0.1');", "127.0.0.1", false, []string{"TRANSPORT-DNS-REBINDING", "TRANSPORT-MISSING-AUTH"}, 0},
 		{"explicit wildcard logging guard", "server.ts", logOnly, "0.0.0.0", false, []string{exposed}, 1},
-		{"unresolved", "server.ts", unauthenticated + "app.listen(3000, host);", "", false, []string{"TRANSPORT-MISSING-AUTH"}, 0},
+		{"unresolved", "server.ts", unauthenticated + "app.listen(3000, host);", "", false, []string{"TRANSPORT-DNS-REBINDING", "TRANSPORT-MISSING-AUTH"}, 0},
 		{"enforcing", "server.ts", ts, "0.0.0.0", true, nil, 0},
 		{"chained JSON rejection", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `return res.status(401).json({error: "unauthorized"});`, 1), "0.0.0.0", true, nil, 0},
 		{"send rejection then return", "server.ts", strings.Replace(ts, "return res.sendStatus(401);", `res.status(401).json({error: "unauthorized"}); return;`, 1), "0.0.0.0", true, nil, 0},

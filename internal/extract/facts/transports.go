@@ -29,6 +29,7 @@ type TransportOptions struct {
 	CustomStreamableHTTPPath bool
 	DNS                      bool
 	ExplicitHostOrigin       bool
+	WildcardAllowedHosts     bool
 	CORS                     bool
 	ReflectedCORS            bool
 	CredentialsCORS          bool
@@ -68,6 +69,7 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.FrameworkDefaultDNS = o.FrameworkDefaultDNS || other.FrameworkDefaultDNS
 	o.DNSDisabled = o.DNSDisabled || other.DNSDisabled
 	o.ExplicitHostOrigin = o.ExplicitHostOrigin || other.ExplicitHostOrigin
+	o.WildcardAllowedHosts = o.WildcardAllowedHosts || other.WildcardAllowedHosts
 }
 
 // TransportSymbol identifies a named or default export in another snapshot file.
@@ -317,6 +319,15 @@ func (t *TransportIndex) MountImport(target TransportSymbol, parentID uintptr) {
 
 func (t *TransportIndex) Declare(id uintptr, kind string, loc model.Location) {
 	t.sites = append(t.sites, transportSite{id, kind, loc})
+}
+
+// MarkWildcardAllowedHosts applies a file-level CLI wildcard to every declared transport.
+func (t *TransportIndex) MarkWildcardAllowedHosts() {
+	for _, site := range t.sites {
+		if site.id != 0 {
+			t.Options(site.id).WildcardAllowedHosts = true
+		}
+	}
 }
 
 // ExportSummary freezes the file-local transport graph into a deterministic, CST-free summary.
@@ -749,6 +760,8 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					}
 					fact.AuthDetected = options.Auth || (options.AuthStreamableHTTPOnly && kind == "streamable_http" && !options.CustomStreamableHTTPPath)
 					fact.DNSRebindingProtected = options.DNS || (options.FrameworkDefaultDNS && !options.DNSDisabled && !options.UnknownHost && options.HostSource == "" && kind == "streamable_http" && isLoopbackEffectiveHost(options.Host, defaultLoopbackSeen))
+					fact.DNSRebindingDisabledExplicit = options.DNSDisabled
+					fact.WildcardAllowedHosts = options.WildcardAllowedHosts
 					fact.ExplicitHostOrigin = options.ExplicitHostOrigin
 					fact.WildcardCORS = options.CORS
 					fact.ReflectedCORS = options.ReflectedCORS

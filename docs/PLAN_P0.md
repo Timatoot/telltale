@@ -150,12 +150,12 @@ golangci-lint run ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` Slice 1–2
 - **Parallelizable with:** Slice 1, Slice 4, Slice 5, Slice 6
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go` — add optional `DNSRebindingDisabledExplicit bool` (`json:"-"`) and `WildcardAllowedHosts bool` (`json:"-"`) internal flags on `TransportFact` (no JSON schema break).
-  - [ ] `[MODIFY]` `internal/extract/facts/transports.go` — propagate `DNSRebindingDisabledExplicit` and `WildcardAllowedHosts` through `LinkTransports`.
-  - [ ] `[MODIFY]` `internal/extract/python/transports.go` — detect `enable_dns_rebinding_protection=False` (in `TransportSecuritySettings(...)`, `FastMCP(...)`, Starlette/FastAPI/SSE mounts), `allowed_hosts=["*"]` / `allowed_origins=["*"]`, and CLI `--allowed-hosts *` / `--allowed-hosts=*` literals in transport entrypoints.
-  - [ ] `[MODIFY]` `internal/extract/typescript/transports.go` — detect `enableDnsRebindingProtection: false`, `allowedHosts: ["*"]`, `allowedOrigins: ["*"]`, and `--allowed-hosts *` in SDK/Express/Fastify/Hono transport configs.
-  - [ ] `[MODIFY]` `internal/rules/transport.go` — emit existing `TRANSPORT-DNS-REBINDING` (`medium`, preserving existing anchor `missing_host_origin_check` on loopback, and using explicit anchors `dns_rebinding_disabled` / `wildcard_allowed_hosts` on explicit disablement regardless of bind host, without duplicating on the same transport!).
-  - [ ] `[CREATE]` positive/negative fixtures in `testdata/fixtures/transport_dns_rebinding_explicit/` (Python + TS) and unit tests in `internal/rules/transport_test.go`.
+  - [x] `[MODIFY]` `internal/model/report.go` — add optional `DNSRebindingDisabledExplicit bool` (`json:"-"`) and `WildcardAllowedHosts bool` (`json:"-"`) internal flags on `TransportFact` (no JSON schema break).
+  - [x] `[MODIFY]` `internal/extract/facts/transports.go` — propagate `DNSRebindingDisabledExplicit` and `WildcardAllowedHosts` through `LinkTransports`.
+  - [x] `[MODIFY]` `internal/extract/python/transports.go` — detect `enable_dns_rebinding_protection=False` (in `TransportSecuritySettings(...)`, `FastMCP(...)`, Starlette/FastAPI/SSE mounts), `allowed_hosts=["*"]` / `allowed_origins=["*"]`, and CLI `--allowed-hosts *` / `--allowed-hosts=*` literals in transport entrypoints.
+  - [x] `[MODIFY]` `internal/extract/typescript/transports.go` — detect `enableDnsRebindingProtection: false`, `allowedHosts: ["*"]`, `allowedOrigins: ["*"]`, and `--allowed-hosts *` in SDK/Express/Fastify/Hono transport configs.
+  - [x] `[MODIFY]` `internal/rules/transport.go` — emit existing `TRANSPORT-DNS-REBINDING` (`medium`, preserving existing anchor `missing_host_origin_check` on loopback, and using explicit anchors `dns_rebinding_disabled` / `wildcard_allowed_hosts` on explicit disablement regardless of bind host, without duplicating on the same transport!).
+  - [x] `[CREATE]` positive/negative fixtures in `testdata/fixtures/transport_dns_rebinding_explicit/` (Python + TS) and unit tests in `internal/rules/transport_test.go`.
 
 #### Implementation Guardrails (`[P0-RISK-02]`)
 - Do **NOT** fire `TRANSPORT-DNS-REBINDING` on an authenticated `0.0.0.0` container listener that did not explicitly disable DNS-rebinding protection or set wildcard `allowed_hosts`.

@@ -205,6 +205,113 @@ off_srv.run(transport="sse")
 	})
 }
 
+func TestPythonDNSRebindingExplicitExtensions(t *testing.T) {
+	readFixture := func(t *testing.T, name string) string {
+		t.Helper()
+		var data []byte
+		var err error
+		switch name {
+		case "vuln.py":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_dns_rebinding_explicit/vuln.py")
+		case "benign.py":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_dns_rebinding_explicit/benign.py")
+		case "cli_vuln.py":
+			data, err = os.ReadFile("../../../testdata/fixtures/transport_dns_rebinding_explicit/cli_vuln.py")
+		default:
+			t.Fatalf("unknown fixture %q", name)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	t.Run("fixtures", func(t *testing.T) {
+		vuln := extract(t, map[string]string{"vuln.py": readFixture(t, "vuln.py")})
+		if len(vuln.Transports) != 3 || len(vuln.ParseErrors) != 0 {
+			t.Fatalf("unexpected vuln extraction: %+v", vuln)
+		}
+		if !vuln.Transports[0].DNSRebindingDisabledExplicit || vuln.Transports[0].WildcardAllowedHosts ||
+			vuln.Transports[1].DNSRebindingDisabledExplicit || !vuln.Transports[1].WildcardAllowedHosts ||
+			vuln.Transports[2].DNSRebindingDisabledExplicit || !vuln.Transports[2].WildcardAllowedHosts {
+			t.Fatalf("unexpected vuln flags: %+v", vuln.Transports)
+		}
+		hits := rules.EvaluateTransports(vuln.Transports, false)
+		if len(hits) != 3 {
+			t.Fatalf("got findings %+v, want 3 DNS-rebinding findings", hits)
+		}
+		wantAnchors := []string{"dns_rebinding_disabled", "wildcard_allowed_hosts", "wildcard_allowed_hosts"}
+		for i, hit := range hits {
+			if hit.ID != "TRANSPORT-DNS-REBINDING" || len(hit.Evidence) != 1 || hit.Evidence[0].Detail != wantAnchors[i] {
+				t.Fatalf("finding %d = %+v", i, hit)
+			}
+		}
+
+		benign := extract(t, map[string]string{"benign.py": readFixture(t, "benign.py")})
+		if len(benign.Transports) != 1 || len(benign.ParseErrors) != 0 {
+			t.Fatalf("unexpected benign extraction: %+v", benign)
+		}
+		tr := benign.Transports[0]
+		if !tr.DNSRebindingProtected || tr.DNSRebindingDisabledExplicit || tr.WildcardAllowedHosts {
+			t.Fatalf("unexpected benign flags: %+v", tr)
+		}
+		if hits := rules.EvaluateTransports(benign.Transports, false); len(hits) != 0 {
+			t.Fatalf("benign fixture emitted findings: %+v", hits)
+		}
+
+		cli := extract(t, map[string]string{"cli_vuln.py": readFixture(t, "cli_vuln.py")})
+		if len(cli.Transports) != 1 || len(cli.ParseErrors) != 0 || !cli.Transports[0].WildcardAllowedHosts {
+			t.Fatalf("unexpected CLI extraction: %+v", cli)
+		}
+		hits = rules.EvaluateTransports(cli.Transports, false)
+		if len(hits) != 1 || hits[0].ID != "TRANSPORT-DNS-REBINDING" || hits[0].Evidence[0].Detail != "wildcard_allowed_hosts" {
+			t.Fatalf("unexpected CLI findings: %+v", hits)
+		}
+	})
+
+	t.Run("FastMCP keyword and TrustedHostMiddleware wildcard", func(t *testing.T) {
+		r := extract(t, map[string]string{"server.py": `
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+direct = FastMCP("direct", enable_dns_rebinding_protection=False)
+direct.run(transport="sse", host="127.0.0.1")
+
+wild_hosts = FastMCP("wild-hosts", allowed_origins=["*"])
+api = wild_hosts.sse_app()
+api.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
+`})
+		if len(r.Transports) != 2 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected extraction: %+v", r)
+		}
+		if !r.Transports[0].DNSRebindingDisabledExplicit || r.Transports[0].WildcardAllowedHosts {
+			t.Fatalf("direct transport flags: %+v", r.Transports[0])
+		}
+		if r.Transports[1].DNSRebindingDisabledExplicit || !r.Transports[1].WildcardAllowedHosts {
+			t.Fatalf("middleware transport flags: %+v", r.Transports[1])
+		}
+	})
+
+	for _, form := range []string{
+		`args = ["server.py", "--allowed-hosts", "*"]`,
+		`args = ["server.py", "--allowed-hosts=*"]`,
+		`args = "server.py --allowed-hosts *"`,
+		`args = "server.py --allowed-hosts=*"`,
+	} {
+		t.Run("CLI form "+form, func(t *testing.T) {
+			r := extract(t, map[string]string{"server.py": `
+from mcp.server.fastmcp import FastMCP
+mcp = FastMCP("cli", auth=object())
+` + form + `
+mcp.run(transport="streamable-http", host="127.0.0.1")
+`})
+			if len(r.Transports) != 1 || len(r.ParseErrors) != 0 || !r.Transports[0].WildcardAllowedHosts {
+				t.Fatalf("unexpected extraction: %+v", r)
+			}
+		})
+	}
+}
+
 func TestPythonSettingsHostAssignments(t *testing.T) {
 	t.Run("env default settings host resolves wildcard bind", func(t *testing.T) {
 		r := extract(t, map[string]string{"server.py": `

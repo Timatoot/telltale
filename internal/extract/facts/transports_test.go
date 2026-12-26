@@ -39,7 +39,8 @@ func TestLinkTransportsCrossFileAndIsolation(t *testing.T) {
 		}
 		tr := got[0]
 		if tr.BindHost == nil || *tr.BindHost != "0.0.0.0" || tr.BindHostSource != "env_default" ||
-			!tr.AuthDetected || !tr.WildcardCORS || !tr.CredentialsCORS {
+			!tr.AuthDetected || !tr.WildcardCORS || !tr.CredentialsCORS ||
+			tr.DNSRebindingDisabledExplicit || tr.WildcardAllowedHosts {
 			t.Fatalf("unexpected linked transport: %+v", tr)
 		}
 	})
@@ -117,6 +118,32 @@ func TestLinkTransportsCrossFileAndIsolation(t *testing.T) {
 			t.Fatalf("cycle failed: %+v", got)
 		}
 	})
+}
+
+func TestLinkTransportsPropagatesDNSRebindingFlags(t *testing.T) {
+	var app TransportIndex
+	app.Options(1).DNSDisabled = true
+	app.Options(1).WildcardAllowedHosts = true
+	app.Options(1).Bind(new("127.0.0.1"))
+	app.Declare(2, "streamable_http", model.Location{Path: "app.ts", StartLine: 4})
+	app.Inherit(2, 1)
+	app.Export("app", 1, false)
+
+	var index TransportIndex
+	index.MountImport(TransportSymbol{File: "app.ts", Name: "app"}, 1)
+
+	remaining := 64 << 10
+	got := LinkTransports(context.Background(), []TransportModuleSummary{
+		app.ExportSummary("app.ts", model.LangTypeScript),
+		index.ExportSummary("index.ts", model.LangTypeScript),
+	}, &remaining)
+	if len(got) != 1 {
+		t.Fatalf("got %d transports, want 1: %+v", len(got), got)
+	}
+	tr := got[0]
+	if !tr.DNSRebindingDisabledExplicit || !tr.WildcardAllowedHosts {
+		t.Fatalf("flags not propagated: %+v", tr)
+	}
 }
 
 func TestOAuthStaticHelpers(t *testing.T) {

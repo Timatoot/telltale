@@ -201,10 +201,7 @@ func (f *sourceFile) transportHost(id uintptr, n *sitter.Node) {
 
 func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 	enabled := f.constantValue(options.values["enableDnsRebindingProtection"])
-	if kind(enabled) == "false" {
-		f.transports.Options(id).DNSDisabled = true
-		return
-	}
+	wildcard := false
 	restricted := false
 	for _, key := range []string{"allowedHosts", "allowedOrigins"} {
 		list := f.constantValue(options.values[key])
@@ -216,22 +213,52 @@ func (f *sourceFile) dnsOptions(id uintptr, options fields) {
 		for entry := range children(list) {
 			count++
 			v := f.literal(f.constantValue(entry))
-			if v == nil || *v == "*" {
+			if v == nil {
 				valid = false
-				break
+				continue
+			}
+			if strings.TrimSpace(*v) == "*" {
+				wildcard = true
+				valid = false
 			}
 		}
 		if count > 0 && valid {
 			restricted = true
-			break
 		}
 	}
 	opts := f.transports.Options(id)
-	if restricted {
+	if wildcard {
+		opts.WildcardAllowedHosts = true
+	}
+	if kind(enabled) == "false" {
+		opts.DNSDisabled = true
+		return
+	}
+	if restricted && !wildcard {
 		opts.DNS = true
 		opts.ExplicitHostOrigin = true
 	} else if kind(enabled) == "true" {
 		opts.DNS = true
+	}
+}
+
+func (f *sourceFile) dnsOptionsFromArgs(id uintptr, args *sitter.Node) {
+	count := 0
+	for arg := range children(args) {
+		count++
+		if count > 8 {
+			return
+		}
+		opts := f.object(f.constantValue(arg))
+		if len(opts.values) == 0 {
+			continue
+		}
+		if opts.values["enableDnsRebindingProtection"] == nil &&
+			opts.values["allowedHosts"] == nil &&
+			opts.values["allowedOrigins"] == nil {
+			continue
+		}
+		f.dnsOptions(id, opts)
 	}
 }
 
@@ -413,15 +440,21 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		"@modelcontextprotocol/node.NodeStreamableHTTPServerTransport", "@modelcontextprotocol/node.StreamableHTTPServerTransport":
 		kindName = "streamable_http"
 		f.deferTransport(func() {
-			f.dnsOptions(id, f.object(f.constantValue(firstArg)))
+			f.dnsOptionsFromArgs(id, args)
 		})
 	case "@modelcontextprotocol/server.createMcpHandler":
 		kindName = "streamable_http"
+		f.deferTransport(func() {
+			f.dnsOptionsFromArgs(id, args)
+		})
 	case "@modelcontextprotocol/node.toNodeHandler":
 		f.transports.Inherit(f.transportNode(firstArg, env), id)
 		if sym := f.transportSymbol(firstArg, env); sym.File != "" {
 			f.transports.MountImport(sym, id)
 		}
+		f.deferTransport(func() {
+			f.dnsOptionsFromArgs(id, args)
+		})
 	case "express":
 		if f.expressApps == nil {
 			f.expressApps = make(map[uintptr]bool)
@@ -480,6 +513,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 	}
 	if strings.HasSuffix(f.text(fn), "createMcpExpressApp") {
 		f.transports.Options(id).FrameworkDefaultDNS = true
+		f.deferTransport(func() {
+			f.dnsOptionsFromArgs(id, args)
+		})
 	}
 	if ref.role == fastConstructor {
 		auth := f.object(firstArg).values["authenticate"]
@@ -1188,6 +1224,62 @@ func (f *sourceFile) inspectOAuthObject(n *sitter.Node) {
 				f.recordOAuthIssue("TRANSPORT-OAUTH-INSECURE-CONFIG", "oauth_weak_pkce", val,
 					"OAuth PKCE enforcement is explicitly disabled", key+": false")
 			}
+		}
+	}
+}
+
+func cliWildcardAllowedHostsLiteral(raw string) bool {
+	fields := strings.Fields(raw)
+	for i, field := range fields {
+		token := strings.Trim(field, `"'`)
+		if value, ok := strings.CutPrefix(token, "--allowed-hosts="); ok && strings.Trim(value, `"'`) == "*" {
+			return true
+		}
+		if token != "--allowed-hosts" || i+1 >= len(fields) {
+			continue
+		}
+		if strings.Trim(fields[i+1], `"'`) == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) observeCLIAllowedHosts(n *sitter.Node) {
+	if f.cliWildcardAllowedHosts || n == nil {
+		return
+	}
+	lit := f.literal(n)
+	if lit == nil {
+		return
+	}
+	if cliWildcardAllowedHostsLiteral(*lit) {
+		f.cliWildcardAllowedHosts = true
+		return
+	}
+	if strings.TrimSpace(*lit) != "--allowed-hosts" {
+		return
+	}
+	parent := n.Parent()
+	if parent == nil {
+		return
+	}
+	found := false
+	steps := 0
+	for child := range children(parent) {
+		if !found {
+			if child.Id() == n.Id() {
+				found = true
+			}
+			continue
+		}
+		steps++
+		if steps > 4 {
+			return
+		}
+		if s := f.literal(child); s != nil && strings.TrimSpace(*s) == "*" {
+			f.cliWildcardAllowedHosts = true
+			return
 		}
 	}
 }

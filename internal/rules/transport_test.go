@@ -93,6 +93,68 @@ func TestTransportFindings(t *testing.T) {
 	}
 }
 
+func TestTransportDNSRebindingExplicitAnchors(t *testing.T) {
+	loopback := "127.0.0.1"
+	wildcard := "0.0.0.0"
+	nonLoopback := "192.0.2.1"
+	loc := model.Location{Path: "server.py", StartLine: 4}
+	for _, tc := range []struct {
+		name             string
+		host             *string
+		unresolved       bool
+		protected        bool
+		explicitDisabled bool
+		wildcardHosts    bool
+		anchor           string
+	}{
+		{"loopback unprotected keeps existing anchor", &loopback, false, false, false, false, "missing_host_origin_check"},
+		{"loopback protected stays clean", &loopback, false, true, false, false, ""},
+		{"loopback explicit disable", &loopback, false, false, true, false, "dns_rebinding_disabled"},
+		{"loopback wildcard allowed hosts", &loopback, false, false, false, true, "wildcard_allowed_hosts"},
+		{"loopback both flags emit once", &loopback, false, false, true, true, "dns_rebinding_disabled"},
+		{"wildcard bind explicit disable", &wildcard, false, false, true, false, "dns_rebinding_disabled"},
+		{"wildcard bind wildcard allowed hosts", &wildcard, false, false, false, true, "wildcard_allowed_hosts"},
+		{"authenticated wildcard bind without explicit flags stays clean", &wildcard, false, false, false, false, ""},
+		{"unresolved explicit disable", nil, true, false, true, false, "dns_rebinding_disabled"},
+		{"unresolved wildcard allowed hosts", nil, true, false, false, true, "wildcard_allowed_hosts"},
+		{"non-loopback explicit disable", &nonLoopback, false, false, true, false, "dns_rebinding_disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := model.TransportFact{
+				TransportID:                  model.TransportIDForLanguage("py", loc.Path, "streamable_http", 1),
+				Kind:                         "streamable_http",
+				Location:                     loc,
+				BindHost:                     tc.host,
+				BindHostUnresolved:           tc.unresolved,
+				AuthDetected:                 true,
+				DNSRebindingProtected:        tc.protected,
+				DNSRebindingDisabledExplicit: tc.explicitDisabled,
+				WildcardAllowedHosts:         tc.wildcardHosts,
+			}
+			for _, verify := range []bool{false, true} {
+				hits := EvaluateTransports([]model.TransportFact{tr}, verify)
+				if tc.anchor == "" {
+					if len(hits) != 0 {
+						t.Fatalf("expected no findings, got %+v", hits)
+					}
+					continue
+				}
+				if len(hits) != 1 {
+					t.Fatalf("got %d findings, want 1: %+v", len(hits), hits)
+				}
+				f := hits[0]
+				if f.ID != dnsRebinding || f.Family != model.FamilyTransportSecurity || f.Severity != model.Medium ||
+					!slices.Equal(f.Mappings.CWE, []string{"CWE-350", "CWE-346"}) ||
+					len(f.Evidence) != 1 || f.Evidence[0].Detail != tc.anchor ||
+					f.Fingerprint != model.TransportFingerprint(dnsRebinding, loc.Path, tr.Kind, tc.anchor, 1) ||
+					(f.DynamicStatus == model.NotApplicable) != verify {
+					t.Fatalf("unexpected finding: %+v", f)
+				}
+			}
+		})
+	}
+}
+
 func TestWildcardCORSRequiresExplicitHostOrigin(t *testing.T) {
 	host := "0.0.0.0"
 	loc := model.Location{Path: "app.ts", StartLine: 8}
