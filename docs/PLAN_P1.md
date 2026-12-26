@@ -303,8 +303,8 @@ golangci-lint run ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 1–4
 - **Parallelizable with:** Slice 1, Slice 2, Slice 3, Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/elicitation.go` & `internal/probe/elicitation_test.go` — retired `-32042`/`elicitationId` detection, `-32021` capability gating, `elicitation/create` form-mode & URL-mode payload linter, and `--active-conformance` MRTR `requestState` tamper + cross-principal replay probes.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `ELICIT-*` / `MRTR-*` catalog entries and schedule `CheckElicitationAndMRTR`.
+  - [x] `[CREATE]` `internal/probe/elicitation.go` & `internal/probe/elicitation_test.go` — retired `-32042`/`elicitationId` detection, `-32021` capability gating, `elicitation/create` form-mode & URL-mode payload linter, and `--active-conformance` MRTR `requestState` tamper + cross-principal replay probes.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `ELICIT-*` / `MRTR-*` catalog entries and schedule `CheckElicitationAndMRTR`.
 
 #### Exact Checks (`internal/probe/elicitation.go`)
 1. **Passive / Read-Only Protocol Checks (`EXT-03`, `era >= 2026-07-28`):**

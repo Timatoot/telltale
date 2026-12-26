@@ -24,6 +24,7 @@ type Config struct {
 	TokenB               string
 	TaskTool             string
 	TaskSampleCount      int
+	ElicitationTool      string
 	RequestTimeout       time.Duration
 	ProbeBudget          time.Duration
 	MaxResponseBytes     int64
@@ -145,6 +146,12 @@ func DefaultChecks() []Check {
 			RequiresDiscovery:  true,
 			Run:                CheckTaskCrossPrincipal,
 		},
+		{
+			Name:              "elicitation-mrtr",
+			CheckID:           "EXT-03",
+			RequiresDiscovery: true,
+			Run:               CheckElicitationAndMRTR,
+		},
 	}
 }
 
@@ -242,6 +249,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		TokenB:            cfg.TokenB,
 		TaskTool:          cfg.TaskTool,
 		TaskSampleCount:   cfg.TaskSampleCount,
+		ElicitationTool:   cfg.ElicitationTool,
 		oauthCache:        newOAuthMemo(),
 	}
 

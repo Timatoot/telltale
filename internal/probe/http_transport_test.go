@@ -264,8 +264,8 @@ func TestHTTPDNSRebindingCompliantServer(t *testing.T) {
 		result.Report.Target.ProtocolEra != model.Era20260728 {
 		t.Fatalf("unexpected report summary/target: %+v %+v", result.Report.Summary, result.Report.Target)
 	}
-	if len(result.Checks) != 17 {
-		t.Fatalf("checks = %d, want 17", len(result.Checks))
+	if len(result.Checks) != 18 {
+		t.Fatalf("checks = %d, want 18", len(result.Checks))
 	}
 	for _, check := range result.Checks {
 		if check.CheckID == "EXT-02" && check.Status == StatusSkippedOptIn {

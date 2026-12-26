@@ -47,6 +47,7 @@ type CheckContext struct {
 	TokenB            string
 	TaskTool          string
 	TaskSampleCount   int
+	ElicitationTool   string
 
 	oauthCache *oauthMemo
 }

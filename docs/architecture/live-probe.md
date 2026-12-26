@@ -29,6 +29,7 @@ This document specifies the v8 networked `telltale probe <url>` boundary defined
 | `--allow-private-target` | `false` | Allows loopback/RFC 1918/private addresses on the **primary target URL only**; secondary server-supplied URLs remain strictly blocked. |
 | `--token-a` / `--token-a-env` / `--token-a-file` | `""` | Principal A bearer token. The three sources are mutually exclusive; passing an empty value or an unset env/file exits `2`. File values trim trailing `\r\n`. Max 16 KiB. |
 | `--token-b` / `--token-b-env` / `--token-b-file` | `""` | Principal B bearer token for multi-tenant differential checks (same rules). Requires Principal A to also be configured, else exit `2`. |
+| `--elicitation-tool` | `""` | Explicit read-only elicitation tool name for active MRTR `requestState` probes (`--active-conformance`). Must be non-empty when supplied. |
 | `--timeout` | `10s` | Positive Go duration; per-HTTP-request timeout. |
 | `--probe-budget` | `2m` | Positive Go duration; total wall-clock probe budget across the run. |
 | `--task-tool` | `""` | Explicit tool name for active task sampling. Rejects empty, control-character, or >256-byte values with exit `2`. Bypasses automatic `tools/list` safe-tool selection. |
