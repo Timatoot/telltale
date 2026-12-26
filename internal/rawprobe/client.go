@@ -35,6 +35,9 @@ type Config struct {
 	TLSConfig            *tls.Config   // Optional; used by offline httptest.NewTLSServer tests
 	PrimaryDialContext   func(ctx context.Context, network, addr string) (net.Conn, error)
 	SecondaryDialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	// PrimaryTransport, when non-nil, replaces the default primary HTTP
+	// transport (for example, an HTTP/2-over-stdio pipe transport).
+	PrimaryTransport http.RoundTripper
 }
 
 // Request is a single raw HTTP request. A nil Headers map sends no
@@ -146,8 +149,12 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	c := &Client{cfg: cfg}
+	var primaryTransport http.RoundTripper = c.newTransport(primaryDial, false)
+	if cfg.PrimaryTransport != nil {
+		primaryTransport = cfg.PrimaryTransport
+	}
 	c.primaryHTTP = &http.Client{
-		Transport:     c.newTransport(primaryDial, false),
+		Transport:     primaryTransport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       cfg.RequestTimeout,
 	}

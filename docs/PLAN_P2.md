@@ -154,14 +154,14 @@ golangci-lint run ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md`, `PLAN_P0.md` (`headers.go`, `cache.go`, `pkg/schemalint`), `PLAN_P1.md` (`golang.org/x/net` in `go.mod`)
 - **Parallelizable with:** Slice 1, Slice 2, Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/h2stdio/pipeconn.go` — pure-Go `PipeConn` implementing `net.Conn` over `(io.ReadCloser, io.WriteCloser)` with `SetDeadline`/`SetReadDeadline`/`SetWriteDeadline` support, byte-sniffer on initial read to detect **stdout debug pollution** before HTTP/2 client/server preface, and raw `SETTINGS` frame inspector capturing peer `SETTINGS` parameters (`SETTINGS_MAX_CONCURRENT_STREAMS`, `SETTINGS_MAX_HEADER_LIST_SIZE`, `SETTINGS_MAX_FRAME_SIZE`, `SETTINGS_INITIAL_WINDOW_SIZE`).
-  - [ ] `[CREATE]` `internal/h2stdio/transport.go` — builds an `http.RoundTripper` backed by `golang.org/x/net/http2.Transport{AllowHTTP: true, DialTLSContext: ...}` wrapping `PipeConn` so P0's `rawprobe.Client` / probe checks run directly over local stdio pipes!
-  - [ ] `[CREATE]` `internal/h2stdio/h2stdio_test.go` — offline pure-Go `io.Pipe()` tests with an in-process `http2.Server` verifying clean H2-over-stdio round trips, stdout pollution detection (`"debug: starting server\n"` before H2 frame), unbounded `SETTINGS` DoS detection, and reuse of P0 SEP-2243/2549/2106 checks!
-  - [ ] `[MODIFY]` `internal/config/probe.go` — add H2-over-stdio target flags:
+  - [x] `[CREATE]` `internal/h2stdio/pipeconn.go` — pure-Go `PipeConn` implementing `net.Conn` over `(io.ReadCloser, io.WriteCloser)` with `SetDeadline`/`SetReadDeadline`/`SetWriteDeadline` support, byte-sniffer on initial read to detect **stdout debug pollution** before HTTP/2 client/server preface, and raw `SETTINGS` frame inspector capturing peer `SETTINGS` parameters (`SETTINGS_MAX_CONCURRENT_STREAMS`, `SETTINGS_MAX_HEADER_LIST_SIZE`, `SETTINGS_MAX_FRAME_SIZE`, `SETTINGS_INITIAL_WINDOW_SIZE`).
+  - [x] `[CREATE]` `internal/h2stdio/transport.go` — builds an `http.RoundTripper` backed by `golang.org/x/net/http2.Transport{AllowHTTP: true, DialTLSContext: ...}` wrapping `PipeConn` so P0's `rawprobe.Client` / probe checks run directly over local stdio pipes!
+  - [x] `[CREATE]` `internal/h2stdio/h2stdio_test.go` — offline pure-Go `io.Pipe()` tests with an in-process `http2.Server` verifying clean H2-over-stdio round trips, stdout pollution detection (`"debug: starting server\n"` before H2 frame), unbounded `SETTINGS` DoS detection, and reuse of P0 SEP-2243/2549/2106 checks!
+  - [x] `[MODIFY]` `internal/config/probe.go` — add H2-over-stdio target flags:
     - `telltale probe --h2-stdio --image <local-oci-ref> [--run-cmd "<cmd>"] [--target-env KEY=VALUE]` (safe Rootless Podman default reusing `internal/sandbox/` fail-closed `--network=none` isolation!)
     - `--unsafe-host-stdio --stdio-cmd "<cmd>"` (explicit opt-in for local developer binaries, parsed with `config`'s shell-free tokenizer — `[P2-RISK-03]`)
-  - [ ] `[CREATE]` `internal/probe/h2stdio.go` — orchestrates H2-over-stdio session (Podman or explicit `--unsafe-host-stdio`), runs `H2-01` stdout pollution & `H2-02` `SETTINGS` DoS checks, and delegates into P0's `CheckHeaderSmuggling`, `CheckCache`, and `CheckSchemaLint` over the `h2stdio` transport!
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `cmd/telltale/probe.go` — register `H2STDIO-*` catalog entries and wire `--h2-stdio` mode cleanly with unconditional container/process cleanup.
+  - [x] `[CREATE]` `internal/probe/h2stdio.go` — orchestrates H2-over-stdio session (Podman or explicit `--unsafe-host-stdio`), runs `H2-01` stdout pollution & `H2-02` `SETTINGS` DoS checks, and delegates into P0's `CheckHeaderSmuggling`, `CheckCache`, and `CheckSchemaLint` over the `h2stdio` transport!
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `cmd/telltale/probe.go` — register `H2STDIO-*` catalog entries and wire `--h2-stdio` mode cleanly with unconditional container/process cleanup.
 
 #### Exact Thresholds (`internal/h2stdio/`)
 1. **Stdout Debug Pollution (`H2STDIO-STDOUT-POLLUTION`, `high`):**

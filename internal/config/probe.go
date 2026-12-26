@@ -25,6 +25,11 @@ const (
 	MinTaskSampleCount = 10
 	// MaxTaskSampleCount is the maximum bounded task sample count.
 	MaxTaskSampleCount = 30
+	// H2StdioEndpoint is the canonical report endpoint for H2-over-stdio probes.
+	H2StdioEndpoint = "h2-stdio://stdio"
+	// H2StdioTargetURL is the synthetic HTTP URL used for rawprobe checks over
+	// local stdio pipes (the h2stdio transport ignores the authority).
+	H2StdioTargetURL   = "http://h2-stdio.local/mcp"
 	maxProbeTokenBytes = 16 << 10
 	maxTaskToolName    = 256
 )
@@ -44,6 +49,10 @@ type ProbeConfig struct {
 	ProbeBudget        time.Duration
 	TaskTool           string
 	TaskSampleCount    int
+	H2Stdio            bool
+	UnsafeHostStdio    bool
+	StdioCmd           string
+	StdioCmdArgv       []string
 }
 
 func parseProbe(args []string) (Config, error) {
@@ -51,6 +60,8 @@ func parseProbe(args []string) (Config, error) {
 	var pc ProbeConfig
 	var tokenA, tokenAEnv, tokenAFile string
 	var tokenB, tokenBEnv, tokenBFile string
+	var targetEnvErr error
+	var err error
 
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -69,6 +80,17 @@ func parseProbe(args []string) (Config, error) {
 	fs.DurationVar(&pc.ProbeBudget, "probe-budget", DefaultProbeBudget, "Total wall-clock probe budget")
 	fs.StringVar(&pc.TaskTool, "task-tool", "", "Explicit readOnlyHint=true tool name for active task sampling")
 	fs.IntVar(&pc.TaskSampleCount, "task-sample-count", DefaultTaskSampleCount, "Active task sample count (10-30)")
+	fs.BoolVar(&pc.H2Stdio, "h2-stdio", false, "Probe HTTP/2 over stdio (requires --image or --unsafe-host-stdio)")
+	fs.StringVar(&cfg.Image, "image", "", "Pre-existing local OCI image ref for --h2-stdio")
+	fs.StringVar(&cfg.RunCmd, "run-cmd", "", "Override container ENTRYPOINT/CMD for --h2-stdio (shell-free)")
+	fs.Func("target-env", "Literal target environment KEY=VALUE for --h2-stdio (repeatable)", func(pair string) error {
+		if targetEnvErr == nil {
+			targetEnvErr = cfg.addTargetEnv(pair)
+		}
+		return nil
+	})
+	fs.BoolVar(&pc.UnsafeHostStdio, "unsafe-host-stdio", false, "Explicitly run --stdio-cmd on the host (unsafe; bypasses Podman)")
+	fs.StringVar(&pc.StdioCmd, "stdio-cmd", "", "Host command argv for --unsafe-host-stdio (shell-free tokenizer)")
 	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
 	fs.StringVar(&cfg.SARIFPath, "sarif", "", "Write SARIF 2.1.0 report to path")
 	fs.StringVar(&cfg.HTMLPath, "html", "", "Write standalone HTML report to path")
@@ -84,25 +106,37 @@ func parseProbe(args []string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("parse probe flags: %w", err)
 	}
+	if targetEnvErr != nil {
+		return Config{}, targetEnvErr
+	}
 	if fs.NArg() > 0 {
 		positionals = append(positionals, fs.Args()...)
 	}
-	if len(positionals) == 0 {
-		return Config{}, errors.New("missing required <url> argument")
-	}
-	if len(positionals) > 1 {
-		return Config{}, errors.New("unexpected extra positional arguments for probe")
+	h2Mode := pc.H2Stdio || pc.UnsafeHostStdio
+	if h2Mode {
+		if len(positionals) > 0 {
+			return Config{}, errors.New("unexpected positional arguments with --h2-stdio mode")
+		}
+		pc.H2Stdio = true
+		pc.TargetURL = H2StdioTargetURL
+		pc.Endpoint = H2StdioEndpoint
+	} else {
+		if len(positionals) == 0 {
+			return Config{}, errors.New("missing required <url> argument")
+		}
+		if len(positionals) > 1 {
+			return Config{}, errors.New("unexpected extra positional arguments for probe")
+		}
+		targetURL, endpoint, err := parseProbeTarget(positionals[0])
+		if err != nil {
+			return Config{}, err
+		}
+		pc.TargetURL = targetURL
+		pc.Endpoint = endpoint
 	}
 
 	seen := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
-
-	targetURL, endpoint, err := parseProbeTarget(positionals[0])
-	if err != nil {
-		return Config{}, err
-	}
-	pc.TargetURL = targetURL
-	pc.Endpoint = endpoint
 
 	if !ValidProbeEra(pc.Era) {
 		return Config{}, fmt.Errorf("invalid --era value %q: must be one of auto, 2025-11-25, 2026-07-28, 2027-draft", pc.Era)
@@ -172,6 +206,64 @@ func validateProbeConfig(cfg *Config, pc *ProbeConfig, seen map[string]bool) err
 	if pc.TaskSampleCount < MinTaskSampleCount || pc.TaskSampleCount > MaxTaskSampleCount {
 		return fmt.Errorf("--task-sample-count must be between %d and %d, got %d",
 			MinTaskSampleCount, MaxTaskSampleCount, pc.TaskSampleCount)
+	}
+
+	h2Mode := pc.H2Stdio || pc.UnsafeHostStdio
+	if !h2Mode {
+		switch {
+		case seen["image"]:
+			return errors.New("--image requires --h2-stdio")
+		case seen["run-cmd"]:
+			return errors.New("--run-cmd requires --h2-stdio")
+		case seen["target-env"] || len(cfg.TargetEnv) > 0:
+			return errors.New("--target-env requires --h2-stdio")
+		case seen["stdio-cmd"]:
+			return errors.New("--stdio-cmd requires --unsafe-host-stdio")
+		}
+		return nil
+	}
+
+	if pc.UnsafeHostStdio {
+		switch {
+		case seen["image"]:
+			return errors.New("--image cannot be combined with --unsafe-host-stdio")
+		case seen["run-cmd"]:
+			return errors.New("--run-cmd cannot be combined with --unsafe-host-stdio")
+		case seen["target-env"] || len(cfg.TargetEnv) > 0:
+			return errors.New("--target-env cannot be combined with --unsafe-host-stdio")
+		case !seen["stdio-cmd"] || strings.TrimSpace(pc.StdioCmd) == "":
+			return errors.New("--unsafe-host-stdio requires --stdio-cmd")
+		}
+		argv, _, err := TokenizeRunCmd(pc.StdioCmd)
+		if err != nil {
+			return fmt.Errorf("invalid --stdio-cmd: %w", err)
+		}
+		pc.StdioCmdArgv = argv
+		return nil
+	}
+
+	if seen["stdio-cmd"] {
+		return errors.New("--stdio-cmd requires --unsafe-host-stdio")
+	}
+	if seen["image"] && strings.TrimSpace(cfg.Image) == "" {
+		return errors.New("--image must not be empty")
+	}
+	if strings.HasPrefix(strings.TrimSpace(cfg.Image), "-") {
+		return errors.New("--image must not start with '-'")
+	}
+	if strings.TrimSpace(cfg.Image) == "" {
+		return errors.New("--h2-stdio requires --image or --unsafe-host-stdio")
+	}
+	if seen["run-cmd"] {
+		argv, hasWorkspace, err := TokenizeRunCmd(cfg.RunCmd)
+		if err != nil {
+			return fmt.Errorf("invalid --run-cmd: %w", err)
+		}
+		cfg.RunCmdArgv = argv
+		if hasWorkspace {
+			cfg.HasWorkspaceClaim = true
+			cfg.WorkspaceClaimSource = "run_cmd_workspace_placeholder"
+		}
 	}
 	return nil
 }

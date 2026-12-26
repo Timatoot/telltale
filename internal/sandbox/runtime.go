@@ -142,12 +142,12 @@ func (ContainerRuntime) ForceCleanup(ctx context.Context, runID string) error {
 	return errors.Join(failures...)
 }
 
-// StdioSession uses the MCP client's bounded stderr ring and redaction.
-// Close closes stdin, gives the target a bounded grace period, and joins teardown.
-type StdioSession struct {
-	*mcpclient.Client
+// stdioProcess owns the attached container process and its raw stdio pipes.
+type stdioProcess struct {
 	lifetime context.Context
 	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   io.ReadCloser
 	stop     context.CancelCauseFunc
 	exited   chan struct{}
 	done     chan struct{}
@@ -157,8 +157,16 @@ type StdioSession struct {
 
 // Context bounds snapshots and settling waits to the lifetime of this session.
 // Its cancellation cause preserves watchdog failures during non-RPC work.
-func (s *StdioSession) Context() context.Context { return s.lifetime }
+func (p *stdioProcess) Context() context.Context { return p.lifetime }
 
+// StdioSession uses the MCP client's bounded stderr ring and redaction.
+// Close closes stdin, gives the target a bounded grace period, and joins teardown.
+type StdioSession struct {
+	*stdioProcess
+	*mcpclient.Client
+}
+
+// Close closes stdin, gives the target a bounded grace period, and joins teardown.
 func (s *StdioSession) Close() error {
 	s.closing.Store(true)
 	_ = s.stdin.Close()
@@ -178,7 +186,60 @@ func (s *Session) Start(ctx context.Context) (*StdioSession, error) {
 	return s.start(ctx, "/sys/fs/cgroup")
 }
 
+// RawStdioSession exposes a running container's raw stdio streams without the
+// line-delimited MCP client. Callers own the streams until Close completes.
+type RawStdioSession struct {
+	*stdioProcess
+}
+
+// Stdin returns the writable container stdin stream.
+func (s *RawStdioSession) Stdin() io.WriteCloser { return s.stdin }
+
+// Stdout returns the readable container stdout stream.
+func (s *RawStdioSession) Stdout() io.ReadCloser { return s.stdout }
+
+// Stderr returns the readable container stderr stream.
+func (s *RawStdioSession) Stderr() io.ReadCloser { return s.stderr }
+
+// StartRaw creates, inspects and starts the container using the same fail-closed
+// isolation boundary as Start, returning raw stdio streams for other protocols.
+func (s *Session) StartRaw(ctx context.Context) (*RawStdioSession, error) {
+	p, err := s.startProcess(ctx, "/sys/fs/cgroup")
+	if err != nil {
+		return nil, err
+	}
+	return &RawStdioSession{stdioProcess: p}, nil
+}
+
+// Close closes stdin, gives the target a bounded grace period, and joins teardown.
+func (s *RawStdioSession) Close() error {
+	s.closing.Store(true)
+	_ = s.stdin.Close()
+	timer := time.NewTimer(gracePeriod)
+	select {
+	case <-s.exited:
+	case <-timer.C:
+		s.stop(errGraceStop)
+	}
+	timer.Stop()
+	<-s.done
+	_ = s.stdout.Close()
+	_ = s.stderr.Close()
+	return s.err
+}
+
 func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSession, error) {
+	p, err := s.startProcess(parent, cgroupRoot)
+	if err != nil {
+		return nil, err
+	}
+	return &StdioSession{
+		stdioProcess: p,
+		Client:       mcpclient.New(p.lifetime, p.stdin, p.stdout, p.stderr),
+	}, nil
+}
+
+func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdioProcess, error) {
 	if !s.started.CompareAndSwap(false, true) {
 		return nil, errors.New("session already started")
 	}
@@ -221,7 +282,7 @@ func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSessio
 		return nil, errors.Join(err, removeSession(ctx, s.id), joinWatch())
 	}
 
-	stream := &StdioSession{lifetime: ctx, stdin: stdin, stop: stop, done: make(chan struct{}), exited: make(chan struct{})}
+	stream := &stdioProcess{lifetime: ctx, stdin: stdin, stdout: stdout, stderr: stderr, stop: stop, done: make(chan struct{}), exited: make(chan struct{})}
 	var waitErr error
 	go func() {
 		waitErr = cmd.Wait()
@@ -267,7 +328,6 @@ func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSessio
 		<-stream.done
 		return nil, errors.Join(err, stream.err)
 	}
-	stream.Client = mcpclient.New(ctx, stdin, stdout, stderr)
 	return stream, nil
 }
 
