@@ -37,17 +37,21 @@ type Check struct {
 // CheckContext is the bounded context supplied to one scheduled check.
 type CheckContext struct {
 	context.Context
-	Client            *rawprobe.Client
-	Negotiation       rawprobe.EraNegotiation
-	Era               model.ProtocolEra
-	Endpoint          string
-	TargetURL         string
-	ActiveConformance bool
-	TokenA            string
-	TokenB            string
-	TaskTool          string
-	TaskSampleCount   int
-	ElicitationTool   string
+	Client             *rawprobe.Client
+	Negotiation        rawprobe.EraNegotiation
+	Era                model.ProtocolEra
+	Endpoint           string
+	TargetURL          string
+	ActiveConformance  bool
+	TokenA             string
+	TokenB             string
+	TaskTool           string
+	TaskSampleCount    int
+	ElicitationTool    string
+	WebhookListen      string
+	WebhookCallbackURL string
+	WebhookTLSCert     string
+	WebhookTLSKey      string
 
 	oauthCache *oauthMemo
 }
@@ -61,11 +65,12 @@ func (c *CheckContext) HasTokenB() bool { return c != nil && c.TokenB != "" }
 // CheckResult carries one scheduled check's status, optional observation, and
 // findings. Findings are only emitted for completed checks.
 type CheckResult struct {
-	Name     string
-	CheckID  string
-	Status   Status
-	Detail   string
-	Findings []model.Finding
+	Name             string
+	CheckID          string
+	Status           Status
+	Detail           string
+	Findings         []model.Finding
+	RedactionSecrets []string
 }
 
 // ProbeReportBuilder deterministically assembles a probe-mode ScanReport.

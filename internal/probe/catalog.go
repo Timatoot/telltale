@@ -72,10 +72,14 @@ const (
 	findingMRTRTamperableOrReplayable = "MRTR-TAMPERABLE-OR-REPLAYABLE"
 	findingElicitPayloadUnsafe        = "ELICIT-PAYLOAD-UNSAFE"
 
-	findingCardStaleWellKnownPath   = "CARD-STALE-WELLKNOWN-PATH"
-	findingCardContractInvalid      = "CARD-CONTRACT-INVALID"
-	findingCardSecretHeaderPhishing = "CARD-SECRET-HEADER-PHISHING"
-	findingCardCrossDomainHop       = "CARD-CROSS-DOMAIN-HOP"
+	findingCardStaleWellKnownPath    = "CARD-STALE-WELLKNOWN-PATH"
+	findingCardContractInvalid       = "CARD-CONTRACT-INVALID"
+	findingCardSecretHeaderPhishing  = "CARD-SECRET-HEADER-PHISHING"
+	findingCardCrossDomainHop        = "CARD-CROSS-DOMAIN-HOP"
+	findingEventProtocolDrift        = "EVENT-PROTOCOL-DRIFT"
+	findingEventWebhookSSRFOrHTTP    = "EVENT-WEBHOOK-SSRF-OR-HTTP"
+	findingEventWebhookSignatureWeak = "EVENT-WEBHOOK-SIGNATURE-WEAK"
+	findingEventWebhookReplayOrTTL   = "EVENT-WEBHOOK-REPLAY-OR-TTL"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -645,6 +649,54 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Unverified cross-domain Server Card or AI Catalog hop",
 		Summary:        "A Server Card or AI Catalog cross-domain endpoint or resource_metadata reference lacked matching verified AI Catalog provenance, redirected, or was blocked by the secondary SSRF dialer.",
 		Remediation:    "Keep Server Card and AI Catalog references same-origin or list cross-domain targets in a verified AI Catalog, never redirect secondary fetches, and block private or link-local addresses at dial time.",
+	},
+	findingEventProtocolDrift: {
+		CheckID:        "EVT-01",
+		Severity:       model.Medium,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-755"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-3415"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Events extension protocol drift",
+		Summary:        "An MCP endpoint advertising the io.modelcontextprotocol/events extension drifted from SEP-3415 by mis-handling events/list or Mcp-Name headers, skipping the webhook verification challenge, or emitting stale draft callback error -32015 instead of finalized -32027.",
+		Remediation:    "Serve events/list with validated Mcp-Method headers, reject mismatched Mcp-Name headers on events/subscribe and events/unsubscribe with HTTP 400 and JSON-RPC error -32020, complete webhook verification challenges, and use finalized CallbackEndpointError -32027 instead of draft -32015.",
+	},
+	findingEventWebhookSSRFOrHTTP: {
+		CheckID:        "EVT-02",
+		Severity:       model.Critical,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-918", "CWE-319"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-3415"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Webhook delivery URL accepted HTTP or SSRF target",
+		Summary:        "The events/subscribe handler accepted a non-HTTPS delivery.url or a loopback or link-local metadata webhook target instead of rejecting it with InvalidParams -32602 or CallbackEndpointError -32027.",
+		Remediation:    "Require HTTPS webhook delivery URLs and reject loopback, private, link-local, metadata, and non-global addresses during subscribe validation and delivery; never follow redirects or deliver to non-HTTPS endpoints.",
+	},
+	findingEventWebhookSignatureWeak: {
+		CheckID:        "EVT-03",
+		Severity:       model.High,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-345", "CWE-347"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-3415"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Weak webhook signature verification",
+		Summary:        "A webhook verification challenge or event delivery used a missing or invalid HMAC-SHA256 signature, including signing re-serialized JSON instead of the exact raw request bytes.",
+		Remediation:    "Sign every webhook verification challenge and event delivery with Standard Webhooks HMAC-SHA256 over the exact raw request bytes and verify signatures with constant-time comparison before processing.",
+	},
+	findingEventWebhookReplayOrTTL: {
+		CheckID:        "EVT-03",
+		Severity:       model.Medium,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-294", "CWE-400"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-3415"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Webhook replay identifier collision or unbounded TTL",
+		Summary:        "A webhook delivery reused eventId as webhook-id or omitted webhook-id, or events/subscribe failed to clamp an absurdly large TTL suggestion to a bounded refreshBefore grant of at most seven days.",
+		Remediation:    "Generate a unique high-entropy webhook-id distinct from eventId for every delivery and clamp server-granted refreshBefore values to a bounded TTL window.",
 	},
 }
 

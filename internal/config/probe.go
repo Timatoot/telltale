@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +46,10 @@ type ProbeConfig struct {
 	ProbeBudget        time.Duration
 	TaskTool           string
 	TaskSampleCount    int
+	WebhookListen      string
+	WebhookCallbackURL string
+	WebhookTLSCert     string
+	WebhookTLSKey      string
 }
 
 func parseProbe(args []string) (Config, error) {
@@ -69,6 +75,10 @@ func parseProbe(args []string) (Config, error) {
 	fs.DurationVar(&pc.ProbeBudget, "probe-budget", DefaultProbeBudget, "Total wall-clock probe budget")
 	fs.StringVar(&pc.TaskTool, "task-tool", "", "Explicit readOnlyHint=true tool name for active task sampling")
 	fs.IntVar(&pc.TaskSampleCount, "task-sample-count", DefaultTaskSampleCount, "Active task sample count (10-30)")
+	fs.StringVar(&pc.WebhookListen, "webhook-listen", "", "Ephemeral webhook callback listener host:port (requires --active-conformance)")
+	fs.StringVar(&pc.WebhookCallbackURL, "webhook-callback-url", "", "Externally reachable https:// base URL for the webhook listener (requires --active-conformance)")
+	fs.StringVar(&pc.WebhookTLSCert, "webhook-tls-cert", "", "Optional webhook listener TLS certificate path (requires --webhook-tls-key)")
+	fs.StringVar(&pc.WebhookTLSKey, "webhook-tls-key", "", "Optional webhook listener TLS key path (requires --webhook-tls-cert)")
 	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
 	fs.StringVar(&cfg.SARIFPath, "sarif", "", "Write SARIF 2.1.0 report to path")
 	fs.StringVar(&cfg.HTMLPath, "html", "", "Write standalone HTML report to path")
@@ -172,6 +182,80 @@ func validateProbeConfig(cfg *Config, pc *ProbeConfig, seen map[string]bool) err
 	if pc.TaskSampleCount < MinTaskSampleCount || pc.TaskSampleCount > MaxTaskSampleCount {
 		return fmt.Errorf("--task-sample-count must be between %d and %d, got %d",
 			MinTaskSampleCount, MaxTaskSampleCount, pc.TaskSampleCount)
+	}
+	return validateProbeWebhookFlags(pc, seen)
+}
+
+func validateProbeWebhookFlags(pc *ProbeConfig, seen map[string]bool) error {
+	webhookFlagNames := []string{"webhook-listen", "webhook-callback-url", "webhook-tls-cert", "webhook-tls-key"}
+	anySupplied := false
+	for _, name := range webhookFlagNames {
+		if seen[name] {
+			anySupplied = true
+			break
+		}
+	}
+	if !anySupplied {
+		return nil
+	}
+	if !pc.ActiveConformance {
+		return errors.New("webhook harness flags require --active-conformance")
+	}
+
+	if seen["webhook-listen"] {
+		if strings.TrimSpace(pc.WebhookListen) == "" {
+			return errors.New("--webhook-listen must not be empty")
+		}
+		if strings.ContainsAny(pc.WebhookListen, "\r\n\x00") {
+			return errors.New("--webhook-listen contains a forbidden control character")
+		}
+		host, port, err := net.SplitHostPort(pc.WebhookListen)
+		if err != nil || port == "" {
+			return errors.New("--webhook-listen must be a valid host:port address")
+		}
+		if strings.ContainsAny(host, "\r\n\x00") {
+			return errors.New("--webhook-listen contains a forbidden control character")
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 0 || portNumber > 65535 {
+			return errors.New("--webhook-listen requires a valid TCP port")
+		}
+	}
+
+	if seen["webhook-callback-url"] {
+		if strings.TrimSpace(pc.WebhookCallbackURL) == "" {
+			return errors.New("--webhook-callback-url must not be empty")
+		}
+		if strings.ContainsAny(pc.WebhookCallbackURL, "\r\n\x00") {
+			return errors.New("--webhook-callback-url contains a forbidden control character")
+		}
+		if !strings.HasPrefix(pc.WebhookCallbackURL, "https://") {
+			return errors.New("--webhook-callback-url must use https://")
+		}
+		parsed, err := url.Parse(pc.WebhookCallbackURL)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Hostname() == "" {
+			return errors.New("--webhook-callback-url must be a valid https:// URL")
+		}
+		if parsed.User != nil {
+			return errors.New("--webhook-callback-url must not contain userinfo")
+		}
+		if parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(pc.WebhookCallbackURL, "#") {
+			return errors.New("--webhook-callback-url must not contain a query or fragment")
+		}
+	}
+
+	certSet := seen["webhook-tls-cert"]
+	keySet := seen["webhook-tls-key"]
+	if certSet || keySet {
+		if certSet && strings.TrimSpace(pc.WebhookTLSCert) == "" {
+			return errors.New("--webhook-tls-cert must not be empty")
+		}
+		if keySet && strings.TrimSpace(pc.WebhookTLSKey) == "" {
+			return errors.New("--webhook-tls-key must not be empty")
+		}
+		if certSet != keySet {
+			return errors.New("--webhook-tls-cert and --webhook-tls-key must be provided together")
+		}
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -25,6 +26,10 @@ type Config struct {
 	TaskTool             string
 	TaskSampleCount      int
 	ElicitationTool      string
+	WebhookListen        string
+	WebhookCallbackURL   string
+	WebhookTLSCert       string
+	WebhookTLSKey        string
 	RequestTimeout       time.Duration
 	ProbeBudget          time.Duration
 	MaxResponseBytes     int64
@@ -42,6 +47,7 @@ type Result struct {
 	Negotiation      rawprobe.EraNegotiation
 	Checks           []CheckResult
 	NegotiationError error
+	RedactionSecrets []string
 }
 
 // DefaultChecks returns the built-in read-only probe schedule in deterministic
@@ -153,9 +159,17 @@ func DefaultChecks() []Check {
 			Run:               CheckElicitationAndMRTR,
 		},
 		{
-			Name:    "server-cards",
-			CheckID: "CARD-01",
-			Run:     CheckServerCards,
+			{
+				Name:    "server-cards",
+				CheckID: "CARD-01",
+				Run:     CheckServerCards,
+			},
+			{
+				Name:              "events-webhooks",
+				CheckID:           "EVT-01",
+				RequiresDiscovery: true,
+				Run:               CheckEventsAndWebhooks,
+			},
 		},
 	}
 }
@@ -243,19 +257,23 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		checks = DefaultChecks()
 	}
 	checkCtx := &CheckContext{
-		Context:           budgetCtx,
-		Client:            client,
-		Negotiation:       negotiation,
-		Era:               era,
-		Endpoint:          endpoint,
-		TargetURL:         cfg.TargetURL,
-		ActiveConformance: cfg.ActiveConformance,
-		TokenA:            cfg.TokenA,
-		TokenB:            cfg.TokenB,
-		TaskTool:          cfg.TaskTool,
-		TaskSampleCount:   cfg.TaskSampleCount,
-		ElicitationTool:   cfg.ElicitationTool,
-		oauthCache:        newOAuthMemo(),
+		Context:            budgetCtx,
+		Client:             client,
+		Negotiation:        negotiation,
+		Era:                era,
+		Endpoint:           endpoint,
+		TargetURL:          cfg.TargetURL,
+		ActiveConformance:  cfg.ActiveConformance,
+		TokenA:             cfg.TokenA,
+		TokenB:             cfg.TokenB,
+		TaskTool:           cfg.TaskTool,
+		TaskSampleCount:    cfg.TaskSampleCount,
+		ElicitationTool:    cfg.ElicitationTool,
+		WebhookListen:      cfg.WebhookListen,
+		WebhookCallbackURL: cfg.WebhookCallbackURL,
+		WebhookTLSCert:     cfg.WebhookTLSCert,
+		WebhookTLSKey:      cfg.WebhookTLSKey,
+		oauthCache:         newOAuthMemo(),
 	}
 
 	results := make([]CheckResult, 0, len(checks))
@@ -320,13 +338,27 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		Results:      results,
 		Inconclusive: negotiation.AuthRequired && cfg.TokenA != "",
 	}
+	redactionSecrets := collectProbeRedactionSecrets(results)
 	report := builder.Build(cfg.Policy)
 	return &Result{
 		Report:           report,
 		Negotiation:      negotiation,
 		Checks:           results,
 		NegotiationError: negErr,
+		RedactionSecrets: redactionSecrets,
 	}, nil
+}
+
+func collectProbeRedactionSecrets(results []CheckResult) []string {
+	var secrets []string
+	for _, result := range results {
+		for _, secret := range result.RedactionSecrets {
+			if secret != "" && !slices.Contains(secrets, secret) {
+				secrets = append(secrets, secret)
+			}
+		}
+	}
+	return secrets
 }
 
 type checkOutcome struct {

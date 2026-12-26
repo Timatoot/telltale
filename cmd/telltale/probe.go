@@ -105,6 +105,10 @@ func runProbeWith(args []string, stdout, stderr io.Writer, execute probeRunnerFu
 		TaskTool:           cfg.Probe.TaskTool,
 		TaskSampleCount:    cfg.Probe.TaskSampleCount,
 		ElicitationTool:    cfg.Probe.ElicitationTool,
+		WebhookListen:      cfg.Probe.WebhookListen,
+		WebhookCallbackURL: cfg.Probe.WebhookCallbackURL,
+		WebhookTLSCert:     cfg.Probe.WebhookTLSCert,
+		WebhookTLSKey:      cfg.Probe.WebhookTLSKey,
 		RequestTimeout:     cfg.Timeout,
 		ProbeBudget:        cfg.Probe.ProbeBudget,
 		Policy: model.Policy{
@@ -115,6 +119,9 @@ func runProbeWith(args []string, stdout, stderr io.Writer, execute probeRunnerFu
 	})
 	if runErr == nil && (result == nil || result.Report == nil) {
 		runErr = errors.New("probe runner returned no report")
+	}
+	if result != nil && len(result.RedactionSecrets) > 0 {
+		secrets.Extra = append(secrets.Extra, result.RedactionSecrets...)
 	}
 	if runErr == nil {
 		output, err = prepareProbeOutput(result.Report, cfg, secrets, noColor)

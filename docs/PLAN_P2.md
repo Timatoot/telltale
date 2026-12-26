@@ -111,14 +111,14 @@ golangci-lint run ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` + `PLAN_P0.md`
 - **Parallelizable with:** Slice 1, Slice 3, Slice 4
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/config/probe.go` — add opt-in webhook harness flags (valid ONLY with `--active-conformance`, else exit `2`):
+  - [x] `[MODIFY]` `internal/config/probe.go` — add opt-in webhook harness flags (valid ONLY with `--active-conformance`, else exit `2`):
     - `--webhook-listen <host:port>` (e.g., `127.0.0.1:0` or `0.0.0.0:8443`)
     - `--webhook-callback-url <https://...>` (externally reachable HTTPS base URL for the listener; must be `https://`)
     - `--webhook-tls-cert <path>` & `--webhook-tls-key <path>` (optional; if both omitted and `--webhook-listen` is set, generate an ephemeral in-memory ECDSA P-256 self-signed cert valid for 10 minutes!)
-  - [ ] `[CREATE]` `internal/probe/events.go` — passive `capabilities.extensions["io.modelcontextprotocol/events"]`, `events/list`, `Mcp-Name`, `-32027` (vs stale `-32015`), and active `delivery.url` HTTP/SSRF rejection probes.
-  - [ ] `[CREATE]` `internal/probe/webhook_harness.go` — bounded ephemeral TLS callback receiver verifying challenge handshake, raw-byte `HMAC-SHA256`, `webhook-id != eventId`, and `refreshBefore` clamping (`[P2-RISK-02]`).
-  - [ ] `[CREATE]` `internal/probe/events_test.go` — offline `httptest.NewTLSServer` tests simulating both compliant and broken webhook senders/receivers.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `EVENT-*` catalog entries and schedule `CheckEventsAndWebhooks`.
+  - [x] `[CREATE]` `internal/probe/events.go` — passive `capabilities.extensions["io.modelcontextprotocol/events"]`, `events/list`, `Mcp-Name`, `-32027` (vs stale `-32015`), and active `delivery.url` HTTP/SSRF rejection probes.
+  - [x] `[CREATE]` `internal/probe/webhook_harness.go` — bounded ephemeral TLS callback receiver verifying challenge handshake, raw-byte `HMAC-SHA256`, `webhook-id != eventId`, and `refreshBefore` clamping (`[P2-RISK-02]`).
+  - [x] `[CREATE]` `internal/probe/events_test.go` — offline `httptest.NewTLSServer` tests simulating both compliant and broken webhook senders/receivers.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `EVENT-*` catalog entries and schedule `CheckEventsAndWebhooks`.
 
 #### Exact Checks (`internal/probe/events.go` & `webhook_harness.go`)
 1. **Read-only checks (`EVT-01`):**
