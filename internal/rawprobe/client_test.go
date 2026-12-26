@@ -1324,3 +1324,88 @@ func TestNegotiateEraMalformedAndTruncated(t *testing.T) {
 		}
 	})
 }
+
+func TestIsBlockedAddrZonesAndReservedRanges(t *testing.T) {
+	blocked := []string{
+		"192.0.0.1",
+		"100::1",
+		"2001:db8::1",
+		"64:ff9b::127.0.0.1",
+		"64:ff9b:1::127.0.0.1",
+		"64:ff9b::127.0.0.1%eth0",
+		"fe80::1%eth0",
+		"::1%lo",
+		"2606:4700:4700::1111%eth0",
+	}
+	for _, s := range blocked {
+		if !IsBlockedAddr(netip.MustParseAddr(s)) {
+			t.Errorf("IsBlockedAddr(%s) = false, want true", s)
+		}
+	}
+
+	dial := NewHardenedDialer(false, &net.Dialer{Timeout: time.Second})
+	_, err := dial(context.Background(), "tcp", net.JoinHostPort("64:ff9b::127.0.0.1%eth0", "443"))
+	var blockedErr *BlockedAddressError
+	if !errors.As(err, &blockedErr) {
+		t.Fatalf("dial zoned NAT64 error = %v, want *BlockedAddressError", err)
+	}
+}
+
+func TestNegotiateEraAuthRequiredPreservesChallengeAndEra(t *testing.T) {
+	const prmHeader = `Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"`
+
+	t.Run("auto 401 on discover and initialize keeps 2026 era and challenge headers", func(t *testing.T) {
+		d := newRPCDispatchServer(t, func(w http.ResponseWriter, seen rpcSeenRequest, req *http.Request) {
+			w.Header().Set("WWW-Authenticate", prmHeader)
+			w.WriteHeader(http.StatusUnauthorized)
+		})
+		c := mustNewTestClient(t, Config{TargetURL: d.server.URL, AllowPrivateTarget: true})
+		neg, err := NegotiateEra(context.Background(), c, "auto")
+		if err == nil {
+			t.Fatal("401 unexpectedly succeeded")
+		}
+		var negErr *NegotiationError
+		if !errors.As(err, &negErr) || negErr.StatusCode != http.StatusUnauthorized || negErr.Era != model.Era20260728 {
+			t.Fatalf("error = %v (%+v)", err, negErr)
+		}
+		if neg.Era != model.Era20260728 || neg.FallbackUsed || !neg.AuthRequired {
+			t.Fatalf("negotiation = %+v", neg)
+		}
+		if got := neg.AuthChallengeHeaders.Get("WWW-Authenticate"); got != prmHeader {
+			t.Fatalf("WWW-Authenticate = %q, want %q", got, prmHeader)
+		}
+		if d.countMethod("server/discover") != 1 || d.countMethod("initialize") != 1 {
+			t.Fatalf("request counts = %+v", d.requestsSnapshot())
+		}
+	})
+
+	t.Run("auto 401 with 2026 header marks AuthRequired without fallback", func(t *testing.T) {
+		d := newRPCDispatchServer(t, func(w http.ResponseWriter, seen rpcSeenRequest, req *http.Request) {
+			w.Header().Set("MCP-Protocol-Version", "2026-07-28")
+			w.Header().Set("WWW-Authenticate", prmHeader)
+			w.WriteHeader(http.StatusUnauthorized)
+		})
+		c := mustNewTestClient(t, Config{TargetURL: d.server.URL, AllowPrivateTarget: true})
+		neg, err := NegotiateEra(context.Background(), c, "auto")
+		if err == nil || !neg.AuthRequired || neg.Era != model.Era20260728 ||
+			neg.AuthChallengeHeaders.Get("WWW-Authenticate") != prmHeader ||
+			d.countMethod("initialize") != 0 {
+			t.Fatalf("neg=%+v err=%v", neg, err)
+		}
+	})
+
+	for _, era := range []model.ProtocolEra{model.Era20260728, model.Era20251125, model.Era2027Draft} {
+		t.Run("forced "+string(era)+" 401 sets AuthRequired", func(t *testing.T) {
+			d := newRPCDispatchServer(t, func(w http.ResponseWriter, seen rpcSeenRequest, req *http.Request) {
+				w.Header().Set("WWW-Authenticate", prmHeader)
+				w.WriteHeader(http.StatusUnauthorized)
+			})
+			c := mustNewTestClient(t, Config{TargetURL: d.server.URL, AllowPrivateTarget: true})
+			neg, err := NegotiateEra(context.Background(), c, era)
+			if err == nil || !neg.AuthRequired || neg.Era != era ||
+				neg.AuthChallengeHeaders.Get("WWW-Authenticate") != prmHeader {
+				t.Fatalf("forced %s: neg=%+v err=%v", era, neg, err)
+			}
+		})
+	}
+}

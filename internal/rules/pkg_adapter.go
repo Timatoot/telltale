@@ -63,6 +63,9 @@ func AdaptPkgFinding(f linttypes.Finding, opts PkgAdaptOptions) model.Finding {
 	if len(cwe) == 0 && inCatalog {
 		cwe = slices.Clone(meta.cwe)
 	}
+	if cwe == nil {
+		cwe = []string{}
+	}
 
 	origin := opts.Origin
 	if origin == "" {

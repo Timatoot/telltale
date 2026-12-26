@@ -266,3 +266,50 @@ func TestProbeReportTerminalAndHTMLPresentation(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeReportHostileRemoteSurfaceIDs(t *testing.T) {
+	r := probeReportFixture()
+	hostileNames := []string{
+		"res:evil",
+		"transport:evil",
+		"py:../etc/passwd",
+		"ts:/etc/shadow",
+		"js:C:\\windows\\system32",
+	}
+	r.Findings = nil
+	for i, name := range hostileNames {
+		r.Findings = append(r.Findings, model.Finding{
+			ID:            "SCHEMA-HYGIENE-VIOLATION",
+			Fingerprint:   model.ProbeFingerprint("SCHEMA-HYGIENE-VIOLATION", r.Target.Endpoint, name, string(rune('a'+i))),
+			Origin:        model.OriginRuntime,
+			Family:        model.FamilySchemaHygiene,
+			Title:         "Hostile surface name",
+			Summary:       "Untrusted remote server name.",
+			Severity:      model.Medium,
+			Confidence:    model.ConfidenceHigh,
+			StaticStatus:  model.None,
+			DynamicStatus: model.Confirmed,
+			ToolID:        name,
+			SurfaceID:     name,
+			Mappings:      model.Mappings{CWE: []string{"CWE-20"}},
+		})
+	}
+	r.ApplyPolicy(model.Policy{})
+
+	if _, err := RenderJSON(&r, ""); err != nil {
+		t.Fatalf("RenderJSON rejected probe hostile remote surface IDs: %v", err)
+	}
+	if _, err := RenderSARIF(&r, "", nil); err != nil {
+		t.Fatalf("RenderSARIF rejected probe hostile remote surface IDs: %v", err)
+	}
+	if _, err := RenderTerminal(&r, "", true); err != nil {
+		t.Fatalf("RenderTerminal rejected probe hostile remote surface IDs: %v", err)
+	}
+	page, err := RenderHTML(&r, "")
+	if err != nil {
+		t.Fatalf("RenderHTML rejected probe hostile remote surface IDs: %v", err)
+	}
+	if !bytes.Contains(page, []byte("<span>telltale / probe</span>")) {
+		t.Fatalf("probe HTML badge unexpected: %s", page)
+	}
+}

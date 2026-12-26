@@ -265,3 +265,19 @@ func TestRedactedProbeSecrets(t *testing.T) {
 		t.Fatal("audit config returned probe redaction variants")
 	}
 }
+
+func TestRedactedProbeSecretsSkipsShortJWTPayload(t *testing.T) {
+	t.Parallel()
+	token := strings.Join([]string{"eyJhbGciOiJub25lIn0", "e30", "signaturePart12345"}, ".")
+	cfg, err := Parse([]string{"probe", "https://example.test/mcp", "--token-a", token})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := cfg.RedactedProbeSecrets()
+	if !slices.Contains(got, "signaturePart12345") {
+		t.Fatalf("JWT signature missing from redaction secrets: %q", got)
+	}
+	if slices.Contains(got, "e30") {
+		t.Fatalf("short JWT payload should not be added to fail-closed redaction list: %q", got)
+	}
+}

@@ -31,13 +31,17 @@ func (e *BlockedAddressError) Error() string {
 var blockedCIDRs = mustParsePrefixes(
 	"0.0.0.0/8",       // "this network" / unspecified range
 	"100.64.0.0/10",   // CGNAT
+	"192.0.0.0/24",    // IETF protocol assignments
 	"192.0.2.0/24",    // TEST-NET-1 documentation
 	"198.18.0.0/15",   // benchmarking
 	"198.51.100.0/24", // TEST-NET-2 documentation
 	"203.0.113.0/24",  // TEST-NET-3 documentation
 	"240.0.0.0/4",     // reserved / broadcast
+	"100::/64",        // IPv6 discard-only prefix
+	"2001:db8::/32",   // IPv6 documentation
 	"fc00::/7",        // IPv6 unique local addresses
 	"64:ff9b::/96",    // NAT64 well-known prefix
+	"64:ff9b:1::/48",  // NAT64 local-use prefix
 )
 
 func mustParsePrefixes(raw ...string) []netip.Prefix {
@@ -49,9 +53,10 @@ func mustParsePrefixes(raw ...string) []netip.Prefix {
 }
 
 // IsBlockedAddr reports whether ip is forbidden for rawprobe network access.
-// IPv4-mapped IPv6 addresses are unmapped before classification.
+// IPv4-mapped IPv6 addresses are unmapped before classification, and any
+// interface-scoped (zoned) address is rejected.
 func IsBlockedAddr(ip netip.Addr) bool {
-	if !ip.IsValid() {
+	if !ip.IsValid() || ip.Zone() != "" {
 		return true
 	}
 	ip = ip.Unmap()

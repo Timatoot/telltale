@@ -50,6 +50,7 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 		return nil, errors.New("invalid target mode")
 	}
 	r := *input
+	p.probeMode = r.Target.Mode == "probe"
 	r.Tool.Name = p.ident(r.Tool.Name)
 	r.Tool.Version = p.ident(r.Tool.Version)
 	r.Tool.OpengrepVersion = p.ident(r.Tool.OpengrepVersion)
@@ -121,6 +122,7 @@ func project[T any](items []T, transform func(T) T) []T {
 type presentation struct {
 	scrub      *strings.Replacer
 	singleLine bool
+	probeMode  bool
 	err        error
 }
 
@@ -170,6 +172,9 @@ func (p *presentation) path(s string) string {
 }
 
 func (p *presentation) id(id string) string {
+	if p.probeMode {
+		return p.ident(id)
+	}
 	if prefix, body, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
 		case "res", "transport":

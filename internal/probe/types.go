@@ -22,12 +22,15 @@ const (
 
 // Check is a scheduled probe check. RequiresOptIn gates state-creating or
 // mutating checks behind --active-conformance; RequiresPrincipalB gates
-// multi-tenant differential checks behind --token-b.
+// multi-tenant differential checks behind --token-b; RequiresDiscovery marks
+// checks that depend on a completed server/discover or initialize handshake
+// and cannot execute against an auth-challenged (HTTP 401) endpoint.
 type Check struct {
 	Name               string
 	CheckID            string
 	RequiresOptIn      bool
 	RequiresPrincipalB bool
+	RequiresDiscovery  bool
 	Run                func(*CheckContext) CheckResult
 }
 

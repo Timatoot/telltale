@@ -15,13 +15,15 @@ import (
 // EraNegotiation records the negotiated protocol era and captured result
 // payloads from server/discover or legacy initialize.
 type EraNegotiation struct {
-	Era               model.ProtocolEra
-	FallbackUsed      bool
-	DiscoverResult    json.RawMessage // Populated on 2026-07-28+
-	InitializeResult  json.RawMessage // Populated on 2025-11-25
-	SessionID         string          // Populated only on 2025-11-25
-	SupportedVersions []string        // Extracted from -32022 error.data.supported if returned
-	StaleErrorCode    int             // Non-zero if server emitted draft -32004 instead of -32022
+	Era                  model.ProtocolEra
+	FallbackUsed         bool
+	AuthRequired         bool            // True when discovery/initialize returned HTTP 401
+	AuthChallengeHeaders http.Header     // Cloned headers from the 401 challenge response
+	DiscoverResult       json.RawMessage // Populated on 2026-07-28+
+	InitializeResult     json.RawMessage // Populated on 2025-11-25
+	SessionID            string          // Populated only on 2025-11-25
+	SupportedVersions    []string        // Extracted from -32022 error.data.supported if returned
+	StaleErrorCode       int             // Non-zero if server emitted draft -32004 instead of -32022
 }
 
 // ErrInvalidEra is returned when a forced protocol era is not recognized.
@@ -114,6 +116,8 @@ func negotiateAuto(ctx context.Context, client *Client) (EraNegotiation, error) 
 		switch httpResp.StatusCode {
 		case http.StatusUnauthorized:
 			if indicatesEra(httpResp.Headers, era) {
+				partial.AuthRequired = true
+				partial.AuthChallengeHeaders = httpResp.Headers.Clone()
 				return partial, &NegotiationError{
 					Era:        era,
 					StatusCode: httpResp.StatusCode,
@@ -121,7 +125,7 @@ func negotiateAuto(ctx context.Context, client *Client) (EraNegotiation, error) 
 					Err:        err,
 				}
 			}
-			return fallbackToInitialize(ctx, client, stale, supported)
+			return fallbackAfterUnauthorized(ctx, client, era, httpResp.Headers, stale, supported, err)
 		case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed:
 			return fallbackToInitialize(ctx, client, stale, supported)
 		default:
@@ -141,13 +145,15 @@ func negotiateAuto(ctx context.Context, client *Client) (EraNegotiation, error) 
 
 	if httpResp.StatusCode == http.StatusUnauthorized {
 		if indicatesEra(httpResp.Headers, era) {
+			partial.AuthRequired = true
+			partial.AuthChallengeHeaders = httpResp.Headers.Clone()
 			return partial, &NegotiationError{
 				Era:        era,
 				StatusCode: httpResp.StatusCode,
 				Message:    "authentication required before discovery",
 			}
 		}
-		return fallbackToInitialize(ctx, client, stale, supported)
+		return fallbackAfterUnauthorized(ctx, client, era, httpResp.Headers, stale, supported, nil)
 	}
 
 	if rpcResp != nil && rpcResp.Error != nil {
@@ -173,6 +179,10 @@ func negotiateDiscoverStrict(ctx context.Context, client *Client, era model.Prot
 	rpcResp, httpResp, err := sendDiscover(ctx, client, era)
 	stale, supported := inspectRPCFailure(rpcResp)
 	partial := EraNegotiation{Era: era, StaleErrorCode: stale, SupportedVersions: supported}
+	if httpResp != nil && httpResp.StatusCode == http.StatusUnauthorized {
+		partial.AuthRequired = true
+		partial.AuthChallengeHeaders = httpResp.Headers.Clone()
+	}
 	if err != nil {
 		return partial, &NegotiationError{Era: era, StatusCode: statusCode(httpResp), Err: err}
 	}
@@ -183,9 +193,14 @@ func negotiateDiscoverStrict(ctx context.Context, client *Client, era model.Prot
 		if rpcResp != nil && rpcResp.Error != nil {
 			return partial, rpcErrorNegotiation(era, httpResp, rpcResp)
 		}
+		msg := ""
+		if httpResp.StatusCode == http.StatusUnauthorized {
+			msg = "authentication required before discovery"
+		}
 		return partial, &NegotiationError{
 			Era:        era,
 			StatusCode: httpResp.StatusCode,
+			Message:    msg,
 			Err:        fmt.Errorf("unexpected HTTP status %d", httpResp.StatusCode),
 		}
 	}
@@ -199,6 +214,32 @@ func negotiateDiscoverStrict(ctx context.Context, client *Client, era model.Prot
 		return partial, &NegotiationError{Era: era, StatusCode: httpResp.StatusCode, Err: errors.New("missing JSON-RPC result")}
 	}
 	return EraNegotiation{Era: era, DiscoverResult: rpcResp.Result}, nil
+}
+
+func fallbackAfterUnauthorized(ctx context.Context, client *Client, discoverEra model.ProtocolEra, discoverHeaders http.Header, stale int, supported []string, discoverErr error) (EraNegotiation, error) {
+	neg, err := fallbackToInitialize(ctx, client, stale, supported)
+	if err == nil {
+		return neg, nil
+	}
+	var negErr *NegotiationError
+	if errors.As(err, &negErr) && negErr.StatusCode == http.StatusUnauthorized {
+		// Both server/discover and initialize returned HTTP 401 without an era
+		// signal: the endpoint requires authentication before MCP dispatch, so
+		// retain the target era tentatively along with the challenge headers.
+		return EraNegotiation{
+			Era:                  discoverEra,
+			AuthRequired:         true,
+			AuthChallengeHeaders: discoverHeaders.Clone(),
+			StaleErrorCode:       stale,
+			SupportedVersions:    supported,
+		}, &NegotiationError{
+			Era:        discoverEra,
+			StatusCode: http.StatusUnauthorized,
+			Message:    "authentication required before discovery",
+			Err:        discoverErr,
+		}
+	}
+	return neg, err
 }
 
 func fallbackToInitialize(ctx context.Context, client *Client, stale int, supported []string) (EraNegotiation, error) {
@@ -260,6 +301,10 @@ func negotiateInitialize(ctx context.Context, client *Client, fallbackUsed bool,
 	req := Request{Method: http.MethodPost, Headers: headers}
 	rpcReq := RPCRequest{JSONRPC: "2.0", ID: 1, Method: "initialize", Params: params}
 	rpcResp, httpResp, err := client.postRPC(ctx, false, req, rpcReq)
+	if httpResp != nil && httpResp.StatusCode == http.StatusUnauthorized {
+		partial.AuthRequired = true
+		partial.AuthChallengeHeaders = httpResp.Headers.Clone()
+	}
 	if err != nil {
 		return partial, &NegotiationError{Era: era, StatusCode: statusCode(httpResp), Err: err}
 	}

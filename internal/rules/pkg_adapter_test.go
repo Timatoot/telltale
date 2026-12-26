@@ -441,3 +441,10 @@ func findingIDs(findings []model.Finding) []string {
 	}
 	return ids
 }
+
+func TestAdaptPkgFindingNonNilEmptyCWE(t *testing.T) {
+	got := AdaptPkgFinding(linttypes.Finding{RuleID: "UNLISTED-RULE", Surface: "tool"}, PkgAdaptOptions{})
+	if got.Mappings.CWE == nil || len(got.Mappings.CWE) != 0 {
+		t.Fatalf("Mappings.CWE = %#v, want non-nil empty slice", got.Mappings.CWE)
+	}
+}

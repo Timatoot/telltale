@@ -440,10 +440,10 @@ golangci-lint run ./...
 ## Foundation Release Gate
 
 Before starting [PLAN_P0.md](PLAN_P0.md), every gate below must be green:
-- [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-- [ ] `CGO_ENABLED=1 go test -race -count=1 ./...`
-- [ ] `golangci-lint fmt ./... && golangci-lint run ./...`
-- [ ] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-- [ ] `bash scripts/check-test-diff.sh`
+- [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./...`
+- [x] `golangci-lint fmt ./... && golangci-lint run ./...`
+- [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+- [x] `bash scripts/check-test-diff.sh`

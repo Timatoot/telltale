@@ -29,7 +29,7 @@ pre { margin:.3rem 0 .6rem; padding:.65rem; background:#f5f6f2; white-space:pre-
 .oracle dt { font-weight:600 } .oracle dd { margin:0 }
 </style>
 </head>
-<body><header><span>telltale / {{.Target.Mode}} audit</span><h1>{{if .Target.RepoName}}{{.Target.RepoName}}{{else}}telltale probe{{end}}</h1>
+<body><header><span>telltale / {{if eq .Target.Mode "probe"}}probe{{else}}{{.Target.Mode}} audit{{end}}</span><h1>{{if .Target.RepoName}}{{.Target.RepoName}}{{else}}telltale probe{{end}}</h1>
 {{with .Target.Endpoint}}<p>Endpoint: <code>{{.}}</code></p>{{end}}
 <div class="metrics"><strong>{{status .Summary.AnalysisExitCode}}</strong><span>Gating findings: {{.Summary.GatingCount}}</span>
 {{with .Target.ProtocolEra}}<span>Protocol era: {{.}}</span>{{end}}

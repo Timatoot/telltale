@@ -96,31 +96,33 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, fmt.Errorf("probe: %w: %q", rawprobe.ErrInvalidEra, cfg.Era)
 	}
 	negotiation, negErr := rawprobe.NegotiateEra(budgetCtx, client, forcedEra)
+	era := negotiation.Era
+	if era == "" {
+		switch forcedEra {
+		case "", "auto":
+			era = model.Era20260728
+		default:
+			era = forcedEra
+		}
+	}
 	if negErr != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("probe interrupted: %w", err)
 		}
-		era := negotiation.Era
-		if era == "" {
-			switch forcedEra {
-			case "", "auto":
-				era = model.Era20260728
-			default:
-				era = forcedEra
+		if !negotiation.AuthRequired {
+			builder := &ProbeReportBuilder{
+				Endpoint:     endpoint,
+				ProtocolEra:  era,
+				Inconclusive: true,
 			}
+			report := builder.Build(cfg.Policy)
+			return &Result{
+				Report:           report,
+				Negotiation:      negotiation,
+				Checks:           []CheckResult{},
+				NegotiationError: negErr,
+			}, nil
 		}
-		builder := &ProbeReportBuilder{
-			Endpoint:     endpoint,
-			ProtocolEra:  era,
-			Inconclusive: true,
-		}
-		report := builder.Build(cfg.Policy)
-		return &Result{
-			Report:           report,
-			Negotiation:      negotiation,
-			Checks:           []CheckResult{},
-			NegotiationError: negErr,
-		}, nil
 	}
 
 	checks := cfg.Checks
@@ -131,7 +133,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		Context:           budgetCtx,
 		Client:            client,
 		Negotiation:       negotiation,
-		Era:               negotiation.Era,
+		Era:               era,
 		Endpoint:          endpoint,
 		TargetURL:         cfg.TargetURL,
 		ActiveConformance: cfg.ActiveConformance,
@@ -155,6 +157,17 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		if check.RequiresPrincipalB && cfg.TokenB == "" {
 			result.Status = StatusSkippedOptIn
 			result.Detail = "requires --token-b"
+			results = append(results, result)
+			continue
+		}
+		if check.RequiresDiscovery && negotiation.AuthRequired {
+			if cfg.TokenA == "" {
+				result.Status = StatusSkippedOptIn
+				result.Detail = "requires --token-a for authenticated discovery"
+			} else {
+				result.Status = StatusInconclusive
+				result.Detail = "authenticated discovery failed with HTTP 401"
+			}
 			results = append(results, result)
 			continue
 		}
@@ -185,15 +198,17 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 
 	builder := &ProbeReportBuilder{
-		Endpoint:    endpoint,
-		ProtocolEra: negotiation.Era,
-		Results:     results,
+		Endpoint:     endpoint,
+		ProtocolEra:  era,
+		Results:      results,
+		Inconclusive: negotiation.AuthRequired && cfg.TokenA != "",
 	}
 	report := builder.Build(cfg.Policy)
 	return &Result{
-		Report:      report,
-		Negotiation: negotiation,
-		Checks:      results,
+		Report:           report,
+		Negotiation:      negotiation,
+		Checks:           results,
+		NegotiationError: negErr,
 	}, nil
 }
 

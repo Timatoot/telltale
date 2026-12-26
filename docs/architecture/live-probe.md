@@ -118,11 +118,11 @@ Secondary lookups must call `DoSecondary`, never `Do`, even when `--allow-privat
 
 `IsBlockedAddr(netip.Addr) bool` returns `true` for:
 
-* invalid addresses, loopback (`127.0.0.0/8`, `::1`), private/RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and IPv6 ULA (`fc00::/7`) via `IsPrivate`;
+* invalid addresses and any interface-scoped (zoned) address (`ip.Zone() != ""`), loopback (`127.0.0.0/8`, `::1`), private/RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and IPv6 ULA (`fc00::/7`) via `IsPrivate`;
 * link-local unicast/multicast (`169.254.0.0/16`, `fe80::/10`) and multicast;
 * unspecified (`0.0.0.0/8`, `::`);
 * CGNAT (`100.64.0.0/10`);
-* documentation/benchmark ranges (`192.0.2.0/24`, `198.18.0.0/15`).
+* IETF protocol, documentation, discard, reserved/broadcast, benchmarking, and NAT64 ranges (`192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `240.0.0.0/4`, `100::/64`, `2001:db8::/32`, `64:ff9b::/96`, `64:ff9b:1::/48`).
 
 Hardened dial sequence (`NewHardenedDialer(allowPrivate bool, dialer *net.Dialer)`), executed on **every** dial:
 
@@ -162,13 +162,15 @@ Supported eras: `2025-11-25` (`Era20251125`), `2026-07-28` (`Era20260728`, state
 func NegotiateEra(ctx context.Context, client *Client, forcedEra model.ProtocolEra) (EraNegotiation, error)
 
 type EraNegotiation struct {
-	Era               model.ProtocolEra
-	FallbackUsed      bool
-	DiscoverResult    json.RawMessage // Populated on 2026-07-28+
-	InitializeResult  json.RawMessage // Populated on 2025-11-25
-	SessionID         string          // Populated only on 2025-11-25
-	SupportedVersions []string        // Extracted from -32022 error.data.supported if returned
-	StaleErrorCode    int             // Non-zero if server emitted draft -32004 instead of -32022
+	Era                  model.ProtocolEra
+	FallbackUsed         bool
+	AuthRequired         bool            // True when discovery/initialize returned HTTP 401
+	AuthChallengeHeaders http.Header     // Cloned headers from the 401 challenge response
+	DiscoverResult       json.RawMessage // Populated on 2026-07-28+
+	InitializeResult     json.RawMessage // Populated on 2025-11-25
+	SessionID            string          // Populated only on 2025-11-25
+	SupportedVersions    []string        // Extracted from -32022 error.data.supported if returned
+	StaleErrorCode       int             // Non-zero if server emitted draft -32004 instead of -32022
 }
 ```
 
@@ -176,7 +178,7 @@ type EraNegotiation struct {
 
 1. **Discover (`2026-07-28`):** Send `POST` to the target with body `{"jsonrpc":"2.0","id":1,"method":"server/discover"}`, headers `Content-Type: application/json`, `Accept: application/json`, `MCP-Protocol-Version: 2026-07-28`, and `Mcp-Method: server/discover`. Do not send a session header. Attach `Authorization: Bearer <token-a>` when supplied.
 2. **Success:** HTTP `200` with valid JSON-RPC response carrying `result` and no `error` → return `Era20260728`, `FallbackUsed: false`, populated `DiscoverResult`.
-3. **Auth challenge (`401`):** Record `Era20260728` tentatively when the response `MCP-Protocol-Version` header or `WWW-Authenticate` challenge indicates `2026-07-28`; if `--token-a` was supplied, retry the discovery request with its bearer header. Do not silently fall back from a forced era.
+3. **Auth challenge (`401`):** Record `AuthRequired: true` and `AuthChallengeHeaders` alongside tentative `Era20260728` when the response `MCP-Protocol-Version` header or `WWW-Authenticate` challenge indicates `2026-07-28` — or when both `server/discover` and fallback `initialize` return `401`. In `internal/probe`, an auth-challenged target still runs checks that do not require authenticated discovery (`AUTH-*`, unauthenticated `HTTP-*`, etc.); checks marked `RequiresDiscovery: true` record `skipped_opt_in` when `--token-a` was omitted, or `inconclusive` when a supplied `--token-a` was rejected with `401`. Do not silently fall back from a forced era.
 4. **Legacy fallback triggers:** JSON-RPC error `-32022` (or stale draft `-32004`, recording `StaleErrorCode = -32004` and extracting `SupportedVersions` from `error.data.supported` when present), JSON-RPC `-32601`, or HTTP `404` / `405` (or a `400` indicating unsupported `server/discover`) → fall back to `2025-11-25`.
 5. **Initialize fallback (`2025-11-25`):** Send `POST` JSON-RPC `initialize` with `params: {"protocolVersion":"2025-11-25","clientInfo":{"name":"telltale","version":"<version>"},"capabilities":{}}` and `Accept: application/json, text/event-stream` as appropriate. On success return `Era20251125`, `FallbackUsed: true`, populated `InitializeResult`, and `SessionID` from the `Mcp-Session-Id` response header when present. Legacy session headers are only populated on `2025-11-25`; `2026-07-28` is stateless and never echoes `Mcp-Session-Id`.
 6. **Errors:** If neither path succeeds, return a typed error so the runner records `inconclusive` (or exit `2` only for explicit invalid `--era` flags), never a fabricated era.
@@ -227,7 +229,7 @@ For each supplied token `T` with `len(T) >= 6`, `RedactedProbeSecrets()` returns
 1. `T` verbatim.
 2. `base64.StdEncoding.EncodeToString([]byte(T))` and `base64.RawURLEncoding.EncodeToString([]byte(T))`.
 3. `url.QueryEscape(T)`.
-4. If `T` has exactly 3 dot-separated JWT segments (`header.payload.signature`) and `len(signature) >= 8`: the signature segment and the payload segment.
+4. If `T` has exactly 3 dot-separated JWT segments (`header.payload.signature`) and `len(signature) >= 8`: the signature segment, plus the payload segment when `len(payload) >= 8`.
 
 The combined slice for both principals is passed into `report.RedactionSecrets{Extra: cfg.RedactedProbeSecrets()}` for **every** output channel: terminal, Canonical JSON, SARIF, HTML, and `stderr` fatal/progress diagnostics.
 

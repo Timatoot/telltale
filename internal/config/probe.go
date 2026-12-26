@@ -273,7 +273,9 @@ func (cfg Config) RedactedProbeSecrets() []string {
 		parts := strings.Split(token, ".")
 		if len(parts) == 3 && len(parts[2]) >= 8 {
 			add(parts[2])
-			add(parts[1])
+			if len(parts[1]) >= 8 {
+				add(parts[1])
+			}
 		}
 	}
 	addToken(cfg.Probe.TokenA)

@@ -654,3 +654,157 @@ func TestOfflinePackagesDoNotImportRawProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestRunProbeAuthRequiredExecutesChecks(t *testing.T) {
+	const challenge = `Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource"`
+	server := newDispatchServer(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		w.Header().Set("WWW-Authenticate", challenge)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+
+	t.Run("unauthenticated 401 runs auth checks and skips discovery checks", func(t *testing.T) {
+		var authCheckRan atomic.Bool
+		var discCheckRan atomic.Bool
+		checks := []Check{
+			{
+				Name:    "oauth-prm",
+				CheckID: "AUTH-01",
+				Run: func(cc *CheckContext) CheckResult {
+					authCheckRan.Store(true)
+					if !cc.Negotiation.AuthRequired || cc.Negotiation.AuthChallengeHeaders.Get("WWW-Authenticate") != challenge ||
+						cc.Era != model.Era20260728 {
+						t.Errorf("unexpected auth-required context: era=%s neg=%+v", cc.Era, cc.Negotiation)
+					}
+					return CheckResult{
+						Status: StatusCompleted,
+						Findings: []model.Finding{{
+							ID: "AUTH-PRM-INVALID", Severity: model.High,
+							Title: "Invalid PRM", Summary: "s", Remediation: "r",
+						}},
+					}
+				},
+			},
+			{
+				Name:              "schema-lint",
+				CheckID:           "SCH-01",
+				RequiresDiscovery: true,
+				Run: func(*CheckContext) CheckResult {
+					discCheckRan.Store(true)
+					return CheckResult{Status: StatusCompleted}
+				},
+			},
+		}
+		cfg := probeRunConfig(server.server.URL, "https://mcp.example.test/mcp")
+		cfg.Checks = checks
+		cfg.Policy = model.Policy{FailOn: "high", Strict: true}
+
+		res, err := Run(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !authCheckRan.Load() || discCheckRan.Load() {
+			t.Fatalf("authCheckRan=%t discCheckRan=%t", authCheckRan.Load(), discCheckRan.Load())
+		}
+		if res.NegotiationError == nil || !res.Negotiation.AuthRequired || res.Report.Target.ProtocolEra != model.Era20260728 {
+			t.Fatalf("unexpected negotiation state: %+v", res)
+		}
+		if len(res.Checks) != 2 || res.Checks[0].Status != StatusCompleted || res.Checks[1].Status != StatusSkippedOptIn {
+			t.Fatalf("checks = %+v", res.Checks)
+		}
+		if res.Report.Summary.AnalysisExitCode != 1 || len(res.Report.Findings) != 1 || !res.Report.Summary.CoverageComplete {
+			t.Fatalf("unexpected summary/findings: summary=%+v findings=%+v", res.Report.Summary, res.Report.Findings)
+		}
+	})
+
+	t.Run("unauthenticated 401 with clean auth check passes under strict", func(t *testing.T) {
+		cfg := probeRunConfig(server.server.URL, "https://mcp.example.test/mcp")
+		cfg.Checks = []Check{
+			{Name: "oauth-prm", CheckID: "AUTH-01", Run: func(*CheckContext) CheckResult { return CheckResult{Status: StatusCompleted} }},
+			{Name: "schema-lint", CheckID: "SCH-01", RequiresDiscovery: true, Run: func(*CheckContext) CheckResult { return CheckResult{Status: StatusCompleted} }},
+		}
+		cfg.Policy = model.Policy{FailOn: "high", Strict: true}
+		res, err := Run(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if res.Report.Summary.AnalysisExitCode != 0 || !res.Report.Summary.CoverageComplete {
+			t.Fatalf("unexpected strict clean summary: %+v", res.Report.Summary)
+		}
+	})
+
+	t.Run("rejected token A marks discovery check and report inconclusive", func(t *testing.T) {
+		var authCheckRan atomic.Bool
+		cfg := probeRunConfig(server.server.URL, "https://mcp.example.test/mcp")
+		cfg.TokenA = "rejected-token-123"
+		cfg.Checks = []Check{
+			{Name: "oauth-prm", CheckID: "AUTH-01", Run: func(*CheckContext) CheckResult {
+				authCheckRan.Store(true)
+				return CheckResult{Status: StatusCompleted}
+			}},
+			{Name: "schema-lint", CheckID: "SCH-01", RequiresDiscovery: true, Run: func(*CheckContext) CheckResult {
+				t.Error("discovery check ran after 401")
+				return CheckResult{Status: StatusCompleted}
+			}},
+		}
+		cfg.Policy = model.Policy{FailOn: "high", Strict: true}
+		res, err := Run(context.Background(), cfg)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if !authCheckRan.Load() || res.Checks[1].Status != StatusInconclusive ||
+			res.Report.Summary.AnalysisExitCode != 3 || res.Report.Summary.CoverageComplete {
+			t.Fatalf("unexpected rejected-token result: checks=%+v summary=%+v", res.Checks, res.Report.Summary)
+		}
+	})
+}
+
+func TestAllOfflinePackagesDoNotImportRawProbe(t *testing.T) {
+	root := filepath.Join("..", "..")
+	forbidden := map[string]bool{
+		"github.com/Timatoot/telltale/internal/rawprobe": true,
+		"github.com/Timatoot/telltale/internal/probe":    true,
+	}
+	offlineDirs := []string{
+		"internal/ingest",
+		"internal/extract",
+		"internal/opengrep",
+		"internal/rules",
+		"internal/model",
+		"internal/report",
+		"internal/sandbox",
+		"internal/verify",
+		"pkg",
+	}
+	for _, dir := range offlineDirs {
+		scanned := 0
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() || !strings.HasSuffix(path, ".go") {
+				return nil
+			}
+			scanned++
+			file, parseErr := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if parseErr != nil {
+				return parseErr
+			}
+			for _, spec := range file.Imports {
+				importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
+				if unquoteErr != nil {
+					return unquoteErr
+				}
+				if forbidden[importPath] {
+					t.Errorf("%s imports forbidden networked package %s", path, importPath)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("scan %s: %v", dir, err)
+		}
+		if scanned == 0 {
+			t.Fatalf("no Go files scanned in %s", dir)
+		}
+	}
+}
