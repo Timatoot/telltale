@@ -26,9 +26,12 @@ const (
 )
 
 type oauthProtectedResource struct {
-	Resource             string   `json:"resource"`
-	AuthorizationServers []string `json:"authorization_servers"`
-	ScopesSupported      []string `json:"scopes_supported"`
+	Resource                      string   `json:"resource"`
+	AuthorizationServers          []string `json:"authorization_servers"`
+	ScopesSupported               []string `json:"scopes_supported"`
+	DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported"`
+	DPoPBoundAccessTokens         bool     `json:"dpop_bound_access_tokens"`
+	rawBody                       []byte
 }
 
 type oauthASMetadata struct {
@@ -42,6 +45,9 @@ type oauthASMetadata struct {
 	CodeChallengeMethodsSupported              []string `json:"code_challenge_methods_supported"`
 	AuthorizationResponseISSParameterSupported *bool    `json:"authorization_response_iss_parameter_supported"`
 	ClientIDMetadataDocumentSupported          *bool    `json:"client_id_metadata_document_supported"`
+	DPoPSigningAlgValuesSupported              []string `json:"dpop_signing_alg_values_supported"`
+	DPoPBoundAccessTokens                      bool     `json:"dpop_bound_access_tokens"`
+	rawBody                                    []byte
 }
 
 type oauthEndpointField struct {
@@ -518,6 +524,7 @@ func parseAndValidateOAuthPRM(cc *CheckContext, body []byte) (*oauthProtectedRes
 	if err := json.Unmarshal(body, &prm); err != nil {
 		return nil, []model.Finding{finding("malformed_metadata", "Protected resource metadata document has invalid field types.")}
 	}
+	prm.rawBody = slices.Clone(body)
 
 	var findings []model.Finding
 	expected, expectedOK := canonicalOAuthResourceURL(probeTargetURL(cc))
@@ -634,6 +641,7 @@ func loadOAuthASMetadata(cc *CheckContext, asURL string) (*oauthASMetadata, stri
 	if err := json.Unmarshal(resp.Body, &metadata); err != nil {
 		return cacheResult(nil, "authorization server metadata has invalid field types")
 	}
+	metadata.rawBody = slices.Clone(resp.Body)
 	return cacheResult(&metadata, "")
 }
 
@@ -945,7 +953,7 @@ func parseBearerResourceMetadata(headers http.Header) (string, bool) {
 			continue
 		}
 		if name, rest, ok := splitAuthScheme(chunk); ok {
-			inBearer = strings.EqualFold(name, "Bearer")
+			inBearer = strings.EqualFold(name, "Bearer") || strings.EqualFold(name, "DPoP")
 			if inBearer {
 				hasBearer = true
 				if value, found := authParamValue(rest, "resource_metadata"); found && metadata == "" {

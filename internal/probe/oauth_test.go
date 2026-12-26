@@ -52,7 +52,7 @@ func newOAuthTestContext(t *testing.T, targetURL string, era model.ProtocolEra, 
 func writeOAuthJSON(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = io.WriteString(w, body)
+	_ = json.NewEncoder(w).Encode(json.RawMessage(body))
 }
 
 func compliantOAuthPRM(srvURL, resourcePath string) string {

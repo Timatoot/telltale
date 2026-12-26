@@ -113,8 +113,16 @@ func FindingMetadata(id string) (model.Finding, bool) {
 	if !ok {
 		return model.Finding{}, false
 	}
+	mappings := model.Mappings{CWE: slices.Clone(r.cwe)}
+	normative := model.NormativeLevel("")
+	if extra, ok := staticRuleV13Metadata[id]; ok {
+		mappings.OWASP = slices.Clone(extra.owasp)
+		mappings.SpecRefs = slices.Clone(extra.specRefs)
+		mappings.CheckID = extra.checkID
+		normative = extra.normativeLevel
+	}
 	return model.Finding{ID: id, Family: r.family, Severity: r.severity, Title: r.title, Summary: r.summary,
-		Remediation: r.remediation, Mappings: model.Mappings{CWE: slices.Clone(r.cwe)}}, true
+		Remediation: r.remediation, Mappings: mappings, NormativeLevel: normative}, true
 }
 
 func staticFinding(id string, toolID string, loc *model.Location, fingerprint string, evidence ...model.EvidenceItem) model.Finding {

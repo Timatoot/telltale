@@ -1928,12 +1928,24 @@ func (f *sourceFile) inspectOAuthCall(n, fn, args *sitter.Node, env *scope) {
 			oauthContext = true
 		}
 	}
+	wifContext := f.wifCallContext(fn, env)
+	for arg := range children(args) {
+		if arg.Kind() != "keyword_argument" {
+			continue
+		}
+		if f.wifContextKey(f.text(arg.ChildByFieldName("name"))) {
+			wifContext = true
+		}
+	}
+	blockContext := oauthContext || wifContext
 	for arg := range children(args) {
 		if arg.Kind() != "keyword_argument" {
 			continue
 		}
 		key := f.text(arg.ChildByFieldName("name"))
-		f.checkOAuthEntry(key, arg.ChildByFieldName("value"), arg, oauthContext, env)
+		val := arg.ChildByFieldName("value")
+		f.checkWIFEntry(key, val, arg, blockContext, env)
+		f.checkOAuthEntry(key, val, arg, oauthContext, env)
 	}
 }
 
@@ -1948,6 +1960,7 @@ func (f *sourceFile) inspectOAuthDict(n *sitter.Node, env *scope) {
 	}
 	var pairs []kv
 	oauthContext := false
+	wifContext := false
 	for pair := range children(n) {
 		if pair.Kind() != "pair" {
 			continue
@@ -1965,8 +1978,13 @@ func (f *sourceFile) inspectOAuthDict(n *sitter.Node, env *scope) {
 			"issuer_url", "resource_server_url":
 			oauthContext = true
 		}
+		if f.wifContextKey(*k) {
+			wifContext = true
+		}
 	}
+	blockContext := oauthContext || wifContext
 	for _, p := range pairs {
+		f.checkWIFEntry(p.key, p.val, p.pair, blockContext, env)
 		f.checkOAuthEntry(p.key, p.val, p.pair, oauthContext, env)
 	}
 }

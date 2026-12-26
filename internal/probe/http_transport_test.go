@@ -264,11 +264,11 @@ func TestHTTPDNSRebindingCompliantServer(t *testing.T) {
 		result.Report.Target.ProtocolEra != model.Era20260728 {
 		t.Fatalf("unexpected report summary/target: %+v %+v", result.Report.Summary, result.Report.Target)
 	}
-	if len(result.Checks) != 18 {
-		t.Fatalf("checks = %d, want 18", len(result.Checks))
+	if len(result.Checks) != 21 {
+		t.Fatalf("checks = %d, want 21", len(result.Checks))
 	}
 	for _, check := range result.Checks {
-		if check.CheckID == "EXT-02" && check.Status == StatusSkippedOptIn {
+		if (check.CheckID == "EXT-02" || check.CheckID == "AUTH-06") && check.Status == StatusSkippedOptIn {
 			continue
 		}
 		if check.Status != StatusCompleted {
@@ -640,7 +640,7 @@ func TestHTTPDualEraDriftLegacy2025Server(t *testing.T) {
 		t.Fatalf("unexpected legacy report: target=%+v summary=%+v", result.Report.Target, result.Report.Summary)
 	}
 	for _, check := range result.Checks {
-		if check.CheckID == "EXT-02" && check.Status == StatusSkippedOptIn {
+		if (check.CheckID == "EXT-02" || check.CheckID == "AUTH-06") && check.Status == StatusSkippedOptIn {
 			continue
 		}
 		if check.Status != StatusCompleted {
