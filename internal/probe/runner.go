@@ -22,6 +22,8 @@ type Config struct {
 	AllowPrivateTarget   bool
 	TokenA               string
 	TokenB               string
+	TaskTool             string
+	TaskSampleCount      int
 	RequestTimeout       time.Duration
 	ProbeBudget          time.Duration
 	MaxResponseBytes     int64
@@ -122,6 +124,27 @@ func DefaultChecks() []Check {
 			RequiresDiscovery: true,
 			Run:               CheckSkills,
 		},
+		{
+			Name:              "tasks-conformance",
+			CheckID:           "EXT-01",
+			RequiresDiscovery: true,
+			Run:               CheckTasks,
+		},
+		{
+			Name:              "tasks-entropy",
+			CheckID:           "EXT-02",
+			RequiresOptIn:     true,
+			RequiresDiscovery: true,
+			Run:               CheckTaskEntropy,
+		},
+		{
+			Name:               "tasks-cross-principal",
+			CheckID:            "EXT-02",
+			RequiresOptIn:      true,
+			RequiresPrincipalB: true,
+			RequiresDiscovery:  true,
+			Run:                CheckTaskCrossPrincipal,
+		},
 	}
 }
 
@@ -217,6 +240,8 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		ActiveConformance: cfg.ActiveConformance,
 		TokenA:            cfg.TokenA,
 		TokenB:            cfg.TokenB,
+		TaskTool:          cfg.TaskTool,
+		TaskSampleCount:   cfg.TaskSampleCount,
 		oauthCache:        newOAuthMemo(),
 	}
 

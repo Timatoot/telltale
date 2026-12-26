@@ -268,9 +268,9 @@ golangci-lint run ./pkg/appaudit/... ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 1–4
 - **Parallelizable with:** Slice 1, Slice 2, Slice 3, Slice 5
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/config/probe.go` — add optional active-mode tuning flags `--task-tool <name>` (explicit read-only tool to invoke for task sampling) and `--task-sample-count <n>` (default `16`, bounded `[10, 30]`).
-  - [ ] `[CREATE]` `internal/probe/tasks.go` & `internal/probe/tasks_test.go` — read-only protocol/capability/header checks (`EXT-01`) + active task ID entropy/predictability analyzer & cross-principal existence oracle check (`EXT-02`).
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `TASK-*` findings and schedule `CheckTasks`.
+  - [x] `[MODIFY]` `internal/config/probe.go` — add optional active-mode tuning flags `--task-tool <name>` (explicit read-only tool to invoke for task sampling) and `--task-sample-count <n>` (default `16`, bounded `[10, 30]`).
+  - [x] `[CREATE]` `internal/probe/tasks.go` & `internal/probe/tasks_test.go` — read-only protocol/capability/header checks (`EXT-01`) + active task ID entropy/predictability analyzer & cross-principal existence oracle check (`EXT-02`).
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `TASK-*` findings and schedule `CheckTasks`.
 
 #### Exact Checks (`internal/probe/tasks.go`)
 1. **Discovery gate:** Inspect `server/discover` capabilities for `extensions["io.modelcontextprotocol/tasks"]`. If absent, still probe removed methods (`tasks/list`, `tasks/result`) if `era >= 2026-07-28`; skip task creation if tasks extension is unsupported (`not_applicable`).

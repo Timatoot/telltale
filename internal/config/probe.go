@@ -19,7 +19,14 @@ const (
 	DefaultProbeTimeout = 10 * time.Second
 	// DefaultProbeBudget is the default total wall-clock budget for a live probe run.
 	DefaultProbeBudget = 2 * time.Minute
+	// DefaultTaskSampleCount is the default number of task IDs sampled by active task checks.
+	DefaultTaskSampleCount = 16
+	// MinTaskSampleCount is the minimum bounded task sample count.
+	MinTaskSampleCount = 10
+	// MaxTaskSampleCount is the maximum bounded task sample count.
+	MaxTaskSampleCount = 30
 	maxProbeTokenBytes = 16 << 10
+	maxTaskToolName    = 256
 )
 
 // ProbeConfig holds validated options specific to the networked `telltale probe`
@@ -34,6 +41,8 @@ type ProbeConfig struct {
 	TokenA             string
 	TokenB             string
 	ProbeBudget        time.Duration
+	TaskTool           string
+	TaskSampleCount    int
 }
 
 func parseProbe(args []string) (Config, error) {
@@ -56,6 +65,8 @@ func parseProbe(args []string) (Config, error) {
 	fs.StringVar(&tokenBFile, "token-b-file", "", "File containing Principal B bearer token (max 16 KiB)")
 	fs.DurationVar(&cfg.Timeout, "timeout", DefaultProbeTimeout, "Per-HTTP-request timeout")
 	fs.DurationVar(&pc.ProbeBudget, "probe-budget", DefaultProbeBudget, "Total wall-clock probe budget")
+	fs.StringVar(&pc.TaskTool, "task-tool", "", "Explicit readOnlyHint=true tool name for active task sampling")
+	fs.IntVar(&pc.TaskSampleCount, "task-sample-count", DefaultTaskSampleCount, "Active task sample count (10-30)")
 	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
 	fs.StringVar(&cfg.SARIFPath, "sarif", "", "Write SARIF 2.1.0 report to path")
 	fs.StringVar(&cfg.HTMLPath, "html", "", "Write standalone HTML report to path")
@@ -133,6 +144,21 @@ func validateProbeConfig(cfg *Config, pc *ProbeConfig, seen map[string]bool) err
 	}
 	if pc.ProbeBudget <= 0 {
 		return fmt.Errorf("--probe-budget must be positive, got %s", pc.ProbeBudget)
+	}
+	if seen["task-tool"] && strings.TrimSpace(pc.TaskTool) == "" {
+		return errors.New("--task-tool must not be empty")
+	}
+	if pc.TaskTool != "" {
+		if len(pc.TaskTool) > maxTaskToolName {
+			return fmt.Errorf("--task-tool exceeds %d bytes", maxTaskToolName)
+		}
+		if strings.ContainsAny(pc.TaskTool, "\r\n\x00") {
+			return errors.New("--task-tool contains a forbidden control character")
+		}
+	}
+	if pc.TaskSampleCount < MinTaskSampleCount || pc.TaskSampleCount > MaxTaskSampleCount {
+		return fmt.Errorf("--task-sample-count must be between %d and %d, got %d",
+			MinTaskSampleCount, MaxTaskSampleCount, pc.TaskSampleCount)
 	}
 	return nil
 }

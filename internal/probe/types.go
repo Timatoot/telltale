@@ -45,6 +45,8 @@ type CheckContext struct {
 	ActiveConformance bool
 	TokenA            string
 	TokenB            string
+	TaskTool          string
+	TaskSampleCount   int
 
 	oauthCache *oauthMemo
 }
