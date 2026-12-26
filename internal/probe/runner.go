@@ -22,6 +22,7 @@ type Config struct {
 	AllowPrivateTarget   bool
 	TokenA               string
 	TokenB               string
+	ElicitationTool      string
 	RequestTimeout       time.Duration
 	ProbeBudget          time.Duration
 	MaxResponseBytes     int64
@@ -115,6 +116,12 @@ func DefaultChecks() []Check {
 			CheckID:           "EXT-05",
 			RequiresDiscovery: true,
 			Run:               CheckMCPApps,
+		},
+		{
+			Name:              "elicitation-mrtr",
+			CheckID:           "EXT-03",
+			RequiresDiscovery: true,
+			Run:               CheckElicitationAndMRTR,
 		},
 	}
 }
@@ -211,6 +218,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		ActiveConformance: cfg.ActiveConformance,
 		TokenA:            cfg.TokenA,
 		TokenB:            cfg.TokenB,
+		ElicitationTool:   cfg.ElicitationTool,
 		oauthCache:        newOAuthMemo(),
 	}
 

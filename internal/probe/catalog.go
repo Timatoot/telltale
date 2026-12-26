@@ -55,6 +55,11 @@ const (
 	findingAppCSPOriginInvalid       = "APP-CSP-ORIGIN-INVALID"
 	findingAppMisplacedPermissions   = "APP-MISPLACED-PERMISSIONS"
 	findingAppDOMXSSOrPostMessage    = "APP-DOM-XSS-OR-POSTMESSAGE"
+
+	findingElicitRetiredOrUngated     = "ELICIT-RETIRED-OR-UNGATED"
+	findingMRTRUnsignedRequestState   = "MRTR-UNSIGNED-REQUEST-STATE"
+	findingMRTRTamperableOrReplayable = "MRTR-TAMPERABLE-OR-REPLAYABLE"
+	findingElicitPayloadUnsafe        = "ELICIT-PAYLOAD-UNSAFE"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -418,6 +423,55 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "DOM XSS sink or wildcard postMessage in MCP App HTML",
 		Summary:        "An MCP App HTML resource contains an inline event handler, javascript: URL, dangerous DOM XSS sink in inline script, or wildcard postMessage target origin that can execute injected script in the app iframe.",
 		Remediation:    "Remove inline event handlers and javascript: URLs, avoid innerHTML/outerHTML/document.write/eval/string timer sinks, and pass an explicit target origin to postMessage instead of \"*\".",
+	},
+	findingElicitRetiredOrUngated: {
+		CheckID:              "EXT-03",
+		Severity:             model.Medium,
+		Family:               model.FamilyExtensionSec,
+		CWE:                  []string{"CWE-755", "CWE-284"},
+		OWASP:                []string{"MCP07"},
+		SpecRefs:             []string{"SEP-2322"},
+		NormativeLevel:       model.NormativeDeprecated,
+		DeprecationMilestone: "SEP-2322/2026-07-28",
+		Title:                "Retired URL elicitation flow or ungated elicitation capability",
+		Summary:              "A 2026-07-28+ MCP server emitted retired URL elicitation error -32042 or elicitationId metadata, or accepted an elicitation-advertising tool call without client elicitation capability instead of returning HTTP 400 and JSON-RPC error -32021.",
+		Remediation:          "Remove retired -32042 and elicitationId flows, express URL elicitation through MRTR InputRequiredResult, and reject requests lacking the elicitation client capability with HTTP 400 and -32021.",
+	},
+	findingMRTRUnsignedRequestState: {
+		CheckID:        "EXT-03",
+		Severity:       model.High,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-345", "CWE-565"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2322"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Unsigned raw Base64 JSON MRTR requestState",
+		Summary:        "The server returned an MRTR requestState that base64-decodes directly to valid JSON without a JWS or JWE signature/encryption envelope, leaving attacker-controlled retry state unprotected.",
+		Remediation:    "Protect requestState with authenticated encryption or a verified signature (such as AEAD or a signed JWT) and bind it to the authenticated principal and originating request.",
+	},
+	findingMRTRTamperableOrReplayable: {
+		CheckID:        "EXT-03",
+		Severity:       model.Critical,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-345", "CWE-294"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2322"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "MRTR requestState accepted after tampering or cross-principal replay",
+		Summary:        "The server accepted a 1-bit mutated MRTR requestState retry or a Principal A requestState replayed by Principal B with action decline instead of rejecting invalid or cross-user state.",
+		Remediation:    "Validate requestState integrity and principal binding on every MRTR retry and reject invalid, modified, or cross-user state with HTTP 400 and JSON-RPC error -32602.",
+	},
+	findingElicitPayloadUnsafe: {
+		CheckID:        "EXT-04",
+		Severity:       model.High,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-522", "CWE-601"},
+		OWASP:          []string{"MCP03", "MCP07"},
+		SpecRefs:       []string{"SEP-1036"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Unsafe elicitation/create payload",
+		Summary:        "An elicitation/create request violated EXT-04 payload safety: form mode requested nested or non-primitive schema, credential-harvesting fields or clickable URLs, or URL mode used non-HTTPS, punycode, or credential-leaking query parameters.",
+		Remediation:    "Use flat primitive form schemas with no credential fields or clickable URLs, or URL mode with an HTTPS non-punycode URL free of pre-auth and identity-leaking query parameters.",
 	},
 }
 

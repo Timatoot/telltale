@@ -33,6 +33,7 @@ type ProbeConfig struct {
 	AllowPrivateTarget bool
 	TokenA             string
 	TokenB             string
+	ElicitationTool    string
 	ProbeBudget        time.Duration
 }
 
@@ -54,6 +55,7 @@ func parseProbe(args []string) (Config, error) {
 	fs.StringVar(&tokenB, "token-b", "", "Principal B bearer token literal (max 16 KiB)")
 	fs.StringVar(&tokenBEnv, "token-b-env", "", "Environment variable containing Principal B bearer token")
 	fs.StringVar(&tokenBFile, "token-b-file", "", "File containing Principal B bearer token (max 16 KiB)")
+	fs.StringVar(&pc.ElicitationTool, "elicitation-tool", "", "Explicit read-only elicitation tool for active MRTR probes")
 	fs.DurationVar(&cfg.Timeout, "timeout", DefaultProbeTimeout, "Per-HTTP-request timeout")
 	fs.DurationVar(&pc.ProbeBudget, "probe-budget", DefaultProbeBudget, "Total wall-clock probe budget")
 	fs.StringVar(&cfg.JSONPath, "json", "", "Write Canonical JSON "+model.SchemaVersion+" report to path")
@@ -124,6 +126,9 @@ func validateProbeConfig(cfg *Config, pc *ProbeConfig, seen map[string]bool) err
 	}
 	if seen["html"] && strings.TrimSpace(cfg.HTMLPath) == "" {
 		return errors.New("--html path must not be empty")
+	}
+	if seen["elicitation-tool"] && strings.TrimSpace(pc.ElicitationTool) == "" {
+		return errors.New("--elicitation-tool must not be empty")
 	}
 	if !ValidFailOn(cfg.FailOn) {
 		return fmt.Errorf("invalid --fail-on value %q: must be one of critical, high, medium, low", cfg.FailOn)

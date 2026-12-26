@@ -45,6 +45,7 @@ type CheckContext struct {
 	ActiveConformance bool
 	TokenA            string
 	TokenB            string
+	ElicitationTool   string
 
 	oauthCache *oauthMemo
 }

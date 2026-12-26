@@ -266,6 +266,28 @@ func TestRedactedProbeSecrets(t *testing.T) {
 	}
 }
 
+func TestParseProbeElicitationTool(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{"probe", "https://example.test/mcp", "--elicitation-tool", "ask_user"})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Probe == nil || cfg.Probe.ElicitationTool != "ask_user" {
+		t.Fatalf("ElicitationTool = %+v", cfg.Probe)
+	}
+	help, err := Parse([]string{"probe", "--help"})
+	if err != nil {
+		t.Fatalf("Parse help: %v", err)
+	}
+	if !strings.Contains(help.HelpText, "-elicitation-tool") {
+		t.Fatalf("probe help missing --elicitation-tool:\n%s", help.HelpText)
+	}
+	if _, err := Parse([]string{"probe", "https://example.test/mcp", "--elicitation-tool", "  "}); err == nil ||
+		!strings.Contains(err.Error(), "--elicitation-tool must not be empty") {
+		t.Fatalf("empty --elicitation-tool error = %v", err)
+	}
+}
+
 func TestRedactedProbeSecretsSkipsShortJWTPayload(t *testing.T) {
 	t.Parallel()
 	token := strings.Join([]string{"eyJhbGciOiJub25lIn0", "e30", "signaturePart12345"}, ".")
