@@ -71,6 +71,11 @@ const (
 	findingMRTRUnsignedRequestState   = "MRTR-UNSIGNED-REQUEST-STATE"
 	findingMRTRTamperableOrReplayable = "MRTR-TAMPERABLE-OR-REPLAYABLE"
 	findingElicitPayloadUnsafe        = "ELICIT-PAYLOAD-UNSAFE"
+
+	findingCardStaleWellKnownPath   = "CARD-STALE-WELLKNOWN-PATH"
+	findingCardContractInvalid      = "CARD-CONTRACT-INVALID"
+	findingCardSecretHeaderPhishing = "CARD-SECRET-HEADER-PHISHING"
+	findingCardCrossDomainHop       = "CARD-CROSS-DOMAIN-HOP"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -591,6 +596,55 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Unsafe elicitation/create payload",
 		Summary:        "An elicitation/create request violated EXT-04 payload safety: form mode requested nested or non-primitive schema, credential-harvesting fields or clickable URLs, or URL mode used non-HTTPS, punycode, or credential-leaking query parameters.",
 		Remediation:    "Use flat primitive form schemas with no credential fields or clickable URLs, or URL mode with an HTTPS non-punycode URL free of pre-auth and identity-leaking query parameters.",
+	},
+	findingCardStaleWellKnownPath: {
+		CheckID:              "CARD-01",
+		Severity:             model.Low,
+		Family:               model.FamilyHTTPConformance,
+		CWE:                  []string{"CWE-757"},
+		OWASP:                []string{"MCP07"},
+		SpecRefs:             []string{"SEP-2127", "SEP-2596"},
+		NormativeLevel:       model.NormativeDeprecated,
+		DeprecationMilestone: "SEP-2596",
+		Title:                "Stale draft well-known discovery path served",
+		Summary:              "The target still served a pre-finalization draft MCP discovery path under /.well-known/mcp instead of migrating to finalized SEP-2127 Server Card and AI Catalog discovery.",
+		Remediation:          "Remove stale /.well-known/mcp, /.well-known/mcp.json, and /.well-known/mcp/server-card.json documents and publish the finalized Server Card and AI Catalog discovery endpoints.",
+	},
+	findingCardContractInvalid: {
+		CheckID:        "CARD-01",
+		Severity:       model.Medium,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-20", "CWE-200"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2127"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Invalid MCP Server Card or AI Catalog contract",
+		Summary:        "A Server Card or AI Catalog response violated SEP-2127 contract invariants: wrong Content-Type or malformed JSON, embedded static tools[] list, or internal/private host exposure.",
+		Remediation:    "Serve valid application/mcp-server-card+json and JSON catalog documents, remove embedded static tools[] arrays, and never reference loopback, RFC 1918, link-local, .internal, .local, or .corp hosts.",
+	},
+	findingCardSecretHeaderPhishing: {
+		CheckID:        "CARD-02",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-522", "CWE-287"},
+		OWASP:          []string{"MCP01", "MCP03"},
+		SpecRefs:       []string{"SEP-2127"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Server Card header template solicits secrets via isSecret",
+		Summary:        "A Server Card auth/header template declares isSecret: true, tricking MCP clients or users into submitting raw API keys or passwords directly into arbitrary headers instead of OAuth or CIMD.",
+		Remediation:    "Remove isSecret header templates from the Server Card and authenticate clients through OAuth 2.1, protected resource metadata, and SEP-991 Client ID Metadata Documents.",
+	},
+	findingCardCrossDomainHop: {
+		CheckID:        "CARD-02",
+		Severity:       model.High,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-918", "CWE-601"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2127"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Unverified cross-domain Server Card or AI Catalog hop",
+		Summary:        "A Server Card or AI Catalog cross-domain endpoint or resource_metadata reference lacked matching verified AI Catalog provenance, redirected, or was blocked by the secondary SSRF dialer.",
+		Remediation:    "Keep Server Card and AI Catalog references same-origin or list cross-domain targets in a verified AI Catalog, never redirect secondary fetches, and block private or link-local addresses at dial time.",
 	},
 }
 

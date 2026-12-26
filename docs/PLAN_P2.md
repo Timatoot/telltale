@@ -83,8 +83,8 @@ flowchart TD
 - **Depends on:** `PLAN_FOUNDATION.md` + `PLAN_P0.md`
 - **Parallelizable with:** Slice 2, Slice 3, Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/servercard.go` & `internal/probe/servercard_test.go` — Server Card & AI Catalog discovery, schema/header checks, stale-path warnings, phishing-header detection, and cross-domain hop auditing.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `CARD-*` catalog entries and schedule read-only `CheckServerCards`.
+  - [x] `[CREATE]` `internal/probe/servercard.go` & `internal/probe/servercard_test.go` — Server Card & AI Catalog discovery, schema/header checks, stale-path warnings, phishing-header detection, and cross-domain hop auditing.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `CARD-*` catalog entries and schedule read-only `CheckServerCards`.
 
 #### Exact Checks (`internal/probe/servercard.go`, read-only)
 1. **Finalized endpoints:**
