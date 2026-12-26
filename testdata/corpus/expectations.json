@@ -232,7 +232,32 @@
       "js:server/index.js:type_text"
     ],
     "unresolved_registrations": 18,
-    "findings": [],
+    "findings": [
+      {
+        "rule_id": "SCHEMA-HYGIENE-VIOLATION",
+        "fingerprint": "4f1285cd7cca616d4070fd377287fd4972189eeaee8ef4a1dd98a13f300c742b",
+        "disposition": "true_positive",
+        "rationale": "Explicit literal parameterless tool inputSchema declares type object and empty properties without the recommended additionalProperties: false."
+      },
+      {
+        "rule_id": "SCHEMA-HYGIENE-VIOLATION",
+        "fingerprint": "5209d2773efd52784cc47fe51900a9b50f2b2ad76447d7f37bdcda8548f66747",
+        "disposition": "true_positive",
+        "rationale": "Explicit literal parameterless tool inputSchema declares type object and empty properties without the recommended additionalProperties: false."
+      },
+      {
+        "rule_id": "SCHEMA-HYGIENE-VIOLATION",
+        "fingerprint": "826d91e69d27ea5bb7aad40635e468a552c57a76736c4835acec196eb0bf0f37",
+        "disposition": "true_positive",
+        "rationale": "Explicit literal parameterless tool inputSchema declares type object and empty properties without the recommended additionalProperties: false."
+      },
+      {
+        "rule_id": "SCHEMA-HYGIENE-VIOLATION",
+        "fingerprint": "cc41a6551634254c816a995b0eb5a961685e5de33958d9cbcc5e791a52972efe",
+        "disposition": "true_positive",
+        "rationale": "Explicit literal parameterless tool inputSchema declares type object and empty properties without the recommended additionalProperties: false."
+      }
+    ],
     "unresolved_descriptions": 2,
     "resource_ids": [],
     "transport_ids": [

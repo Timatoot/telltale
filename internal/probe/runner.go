@@ -69,6 +69,12 @@ func DefaultChecks() []Check {
 			Run:               CheckXMCPHeader,
 		},
 		{
+			Name:              "schema-hygiene",
+			CheckID:           "SCH-01",
+			RequiresDiscovery: true,
+			Run:               CheckSchemaHygiene,
+		},
+		{
 			Name:              "http-cache-leakage",
 			CheckID:           "HTTP-06",
 			RequiresDiscovery: true,

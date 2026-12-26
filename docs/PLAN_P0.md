@@ -309,13 +309,13 @@ golangci-lint run ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 2, 4, 5
 - **Parallelizable with:** Slice 1, Slice 2, Slice 4, Slice 5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `pkg/schemalint/lint.go` — public entrypoint `LintTool(name, description string, inputSchema json.RawMessage, opts Options) []linttypes.Finding`, `LintURITemplate(surface, uriTemplate string) []linttypes.Finding`, `LintMetadataText(surface, fieldPath, text string) []linttypes.Finding`.
-  - [ ] `[CREATE]` `pkg/schemalint/refs.go` — remote `$ref`/`$dynamicRef` ban, RFC 6901 local JSON Pointer resolution, 3-color DFS (`white`/`gray`/`black`) cycle detector, and deterministic DoS cap counters (`MaxBytes: 256 KiB`, `MaxDepth: 32`, `MaxComposition: 64`, `MaxSubschemas: 512`).
-  - [ ] `[CREATE]` `pkg/schemalint/redos.go` — PCRE backreference/lookaround pre-scanner + Go stdlib `regexp/syntax` AST analyzer (star height ≥ 2 nested quantifiers, overlapping alternations inside quantifiers) + RFC 6570 `uriTemplate` adjacent unconstrained expression checker (CVE-2026-0621).
-  - [ ] `[CREATE]` `pkg/schemalint/hygiene.go` — parameterless tools missing `"additionalProperties": false`, SEP-986 name validation, invisible Unicode (`unicode.Cf`), BiDi overrides (`U+202A`–`U+202E`, `U+2066`–`U+2069`), and Unicode Tag smuggling (`U+E0000`–`U+E007F`).
-  - [ ] `[CREATE]` `pkg/schemalint/schemalint_test.go` — comprehensive positive/negative unit tests covering `[P0-RISK-06]`.
-  - [ ] `[CREATE]` `internal/probe/schema.go` — live `telltale probe` check passing every `tools/list` tool schema & `resources/templates/list` URI template into `pkg/schemalint`.
-  - [ ] `[MODIFY]` `internal/extract/facts/result.go`, `internal/extract/typescript/schema.go`, `internal/extract/python/schema.go` (or existing schema extraction), `internal/rules/engine.go` — wire `pkg/schemalint` into offline `telltale audit` on statically extracted JSON tool schemas and resource URI templates without regressing existing v1–v7 fixtures!
+  - [x] `[CREATE]` `pkg/schemalint/lint.go` — public entrypoint `LintTool(name, description string, inputSchema json.RawMessage, opts Options) []linttypes.Finding`, `LintURITemplate(surface, uriTemplate string) []linttypes.Finding`, `LintMetadataText(surface, fieldPath, text string) []linttypes.Finding`.
+  - [x] `[CREATE]` `pkg/schemalint/refs.go` — remote `$ref`/`$dynamicRef` ban, RFC 6901 local JSON Pointer resolution, 3-color DFS (`white`/`gray`/`black`) cycle detector, and deterministic DoS cap counters (`MaxBytes: 256 KiB`, `MaxDepth: 32`, `MaxComposition: 64`, `MaxSubschemas: 512`).
+  - [x] `[CREATE]` `pkg/schemalint/redos.go` — PCRE backreference/lookaround pre-scanner + Go stdlib `regexp/syntax` AST analyzer (star height ≥ 2 nested quantifiers, overlapping alternations inside quantifiers) + RFC 6570 `uriTemplate` adjacent unconstrained expression checker (CVE-2026-0621).
+  - [x] `[CREATE]` `pkg/schemalint/hygiene.go` — parameterless tools missing `"additionalProperties": false`, SEP-986 name validation, invisible Unicode (`unicode.Cf`), BiDi overrides (`U+202A`–`U+202E`, `U+2066`–`U+2069`), and Unicode Tag smuggling (`U+E0000`–`U+E007F`).
+  - [x] `[CREATE]` `pkg/schemalint/schemalint_test.go` — comprehensive positive/negative unit tests covering `[P0-RISK-06]`.
+  - [x] `[CREATE]` `internal/probe/schema.go` — live `telltale probe` check passing every `tools/list` tool schema & `resources/templates/list` URI template into `pkg/schemalint`.
+  - [x] `[MODIFY]` `internal/extract/facts/result.go`, `internal/extract/typescript/schema.go`, `internal/extract/python/schema.go` (or existing schema extraction), `internal/rules/engine.go` — wire `pkg/schemalint` into offline `telltale audit` on statically extracted JSON tool schemas and resource URI templates without regressing existing v1–v7 fixtures!
 
 #### Exact Public API (`pkg/schemalint`)
 

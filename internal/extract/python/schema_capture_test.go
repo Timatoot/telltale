@@ -37,8 +37,8 @@ async def list_tools():
 	if len(writeTool.RawInputSchema) == 0 || !strings.Contains(string(writeTool.RawInputSchema), `"x-mcp-header"`) {
 		t.Fatalf("raw schema not captured: %q", string(writeTool.RawInputSchema))
 	}
-	if len(result.Tools[1].RawInputSchema) != 0 {
-		t.Fatalf("benign schema without x-mcp-header should not be captured: %q", string(result.Tools[1].RawInputSchema))
+	if len(result.Tools[1].RawInputSchema) == 0 {
+		t.Fatalf("explicit benign JSON Schema literal should be captured for schemalint: %q", string(result.Tools[1].RawInputSchema))
 	}
 
 	eval := rules.Evaluate(result.Tools, nil, false)

@@ -15,7 +15,7 @@ fast.addTool({
 
 const low = new Server({ name: "catalog", version: "1.0" }, { capabilities: { tools: {} } });
 low.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [{ name: "ping", description: "Check readiness.", inputSchema: { type: "object" } }],
+    tools: [{ name: "ping", description: "Check readiness.", inputSchema: { type: "object", additionalProperties: false } }],
 }));
 low.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (request.params.name === "ping") {

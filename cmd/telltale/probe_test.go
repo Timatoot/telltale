@@ -250,6 +250,10 @@ func TestProbeCLILegacyFallbackAndStrictInconclusive(t *testing.T) {
 			case "initialize":
 				w.Header().Set("Mcp-Session-Id", "legacy-session")
 				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`)
+			case "tools/list":
+				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+			case "resources/templates/list":
+				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
 			default:
 				t.Errorf("unexpected method %q", method)
 			}

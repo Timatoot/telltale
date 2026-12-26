@@ -1,7 +1,6 @@
 package python
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -19,8 +18,8 @@ type rawSchemaLimits struct {
 }
 
 // captureRawJSONSchema serializes an explicitly declared Python dict/JSON
-// literal inputSchema into bounded JSON bytes for static schema hygiene
-// checks. It never charges the extraction metadata budget.
+// Schema literal inputSchema into bounded JSON bytes for static schema
+// hygiene checks. It never charges the extraction metadata budget.
 func (f *sourceFile) captureRawJSONSchema(node *sitter.Node) json.RawMessage {
 	if node == nil {
 		return nil
@@ -32,12 +31,15 @@ func (f *sourceFile) captureRawJSONSchema(node *sitter.Node) json.RawMessage {
 		return nil
 	}
 	span := f.data[node.StartByte():node.EndByte()]
-	if len(span) > maxRawSchemaBytes || !bytes.Contains(span, []byte("x-mcp-header")) {
+	if len(span) > maxRawSchemaBytes {
 		return nil
 	}
 	limits := rawSchemaLimits{}
 	value, ok := f.rawJSONSchemaValue(node, 0, &limits)
 	if !ok {
+		return nil
+	}
+	if m, ok := value.(map[string]any); ok && len(m) == 0 {
 		return nil
 	}
 	encoded, err := json.Marshal(value)

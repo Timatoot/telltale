@@ -9,6 +9,7 @@ import (
 
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/pkg/linttypes"
 	"github.com/Timatoot/telltale/pkg/schemalint"
 )
 
@@ -32,6 +33,11 @@ const (
 	traversal             = "FS-PATH-TRAVERSAL"
 	schemaXMCPInvalid     = schemalint.RuleXMCPHeaderInvalid
 	schemaXMCPSensitive   = schemalint.RuleXMCPHeaderSensitive
+	schemaRemoteRef       = schemalint.RuleRemoteRef
+	schemaDOSLimit        = schemalint.RuleDOSLimit
+	schemaReDoSPattern    = schemalint.RuleReDoSPattern
+	schemaURITemplate     = schemalint.RuleURITemplateAmbiguous
+	schemaHygiene         = schemalint.RuleHygieneViolation
 )
 
 type rule struct {
@@ -71,6 +77,11 @@ var catalog = map[string]rule{
 	envExposure:           envExposureRule,
 	schemaXMCPInvalid:     {model.FamilySchemaHygiene, model.Medium, "Invalid x-mcp-header schema annotation", "A tool inputSchema declares an x-mcp-header annotation that violates SEP-2243 or RFC 9110 header-name, uniqueness, reachability, or scalar-type constraints.", "Use a unique RFC 9110 tchar header name (max 128 bytes) on a directly reachable top-level property whose type is string, boolean, or integer.", []string{"CWE-113", "CWE-20"}},
 	schemaXMCPSensitive:   {model.FamilySchemaHygiene, model.High, "Sensitive data bound to an HTTP header via x-mcp-header", "A tool parameter whose name or x-mcp-header annotation indicates credentials, secrets, or PII is mirrored into an HTTP request header.", "Do not mirror credentials, secrets, or PII into HTTP headers; pass them only in the authorized request body or omit the x-mcp-header annotation.", []string{"CWE-532", "CWE-200"}},
+	schemaRemoteRef:       {model.FamilySchemaHygiene, model.High, "Remote JSON Schema reference", "A tool inputSchema uses a remote $ref or $dynamicRef, allowing schema loading from an external URI instead of a local reference.", "Use only local #/$defs or #/properties JSON Pointer references; inline or vendor external schemas into the tool inputSchema.", []string{"CWE-918", "CWE-611"}},
+	schemaDOSLimit:        {model.FamilySchemaHygiene, model.Medium, "JSON Schema resource limit exceeded", "A tool inputSchema exceeds schema size, nesting depth, composition, or subschema limits or contains a cyclic local reference.", "Reduce JSON Schema size, nesting depth, composition branches, or subschema count and remove cyclic $ref chains.", []string{"CWE-674", "CWE-400"}},
+	schemaReDoSPattern:    {model.FamilySchemaHygiene, model.High, "Regular expression vulnerable to ReDoS", "A JSON Schema pattern contains a backreference, lookaround, nested quantifier, or overlapping alternation that can cause catastrophic backtracking.", "Replace the pattern with a linear-time regex without backreferences, lookarounds, nested unbounded quantifiers, or overlapping alternations.", []string{"CWE-1333"}},
+	schemaURITemplate:     {model.FamilySchemaHygiene, model.Medium, "Ambiguous RFC 6570 URI template", "A URI template contains adjacent unconstrained expressions with no literal delimiter, allowing ambiguous expansion (CVE-2026-0621).", "Separate RFC 6570 expressions with a literal delimiter or combine the variables with explicit anchoring.", []string{"CWE-1333", "CWE-20"}},
+	schemaHygiene:         {model.FamilySchemaHygiene, model.Medium, "JSON Schema hygiene violation", "A tool definition violates JSON Schema 2020-12 or MCP tool metadata hygiene requirements, including invalid SEP-986 names, parameterless schemas missing additionalProperties: false, or hidden Unicode.", "Use SEP-986 tool names, explicit parameterless tool schemas with additionalProperties: false, valid local JSON Pointers, and clean visible metadata text.", []string{"CWE-20", "CWE-116"}},
 	traversal:             {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
 }
 
@@ -138,9 +149,10 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		t := &r.Inventory[i]
 		t.Parameters = slices.Clone(t.Parameters)
 		t.InferredSinks = nil
-		r.Findings = append(r.Findings, evalXMCPHeaders(*t)...)
+		var poisonFindings []model.Finding
 		if t.SourceLocation != nil {
-			r.Findings = append(r.Findings, staticPoison(*t)...)
+			poisonFindings = staticPoison(*t)
+			r.Findings = append(r.Findings, poisonFindings...)
 			hits := byHandler[handler{t.ToolID, *t.SourceLocation}]
 			if len(hits) > 0 {
 				paramTypes := make(map[string]string, len(t.Parameters))
@@ -152,6 +164,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 				t.InferredSinks = r.evalSinks(t.ToolID, t.Name, t, paramTypes, hits, verify)
 			}
 		}
+		r.Findings = append(r.Findings, evalToolSchemas(*t, poisonFindings)...)
 	}
 	for i := range r.Resources {
 		res := &r.Resources[i]
@@ -160,6 +173,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		if res.SourceLocation != nil {
 			res.InferredSinks = r.evalSinks(res.ResourceID, res.ResourceID, nil, res.ParameterTypes, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
 		}
+		r.Findings = append(r.Findings, evalResourceTemplates(*res)...)
 	}
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
 	report.Sort()
@@ -337,11 +351,20 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 	return sinks
 }
 
-func evalXMCPHeaders(t model.ToolFact) []model.Finding {
-	if len(t.RawInputSchema) == 0 {
+func evalToolSchemas(t model.ToolFact, poisonFindings []model.Finding) []model.Finding {
+	raw := t.RawInputSchema
+	if len(raw) == 0 {
 		return nil
 	}
-	lintFindings := schemalint.LintXMCPHeader(t.Name, t.RawInputSchema)
+	desc := ""
+	if t.DescriptionResolved && t.DeclaredDescription != nil {
+		desc = *t.DeclaredDescription
+	}
+	lintFindings := schemalint.LintTool(t.Name, desc, raw, schemalint.Options{})
+	if len(lintFindings) == 0 {
+		return nil
+	}
+	lintFindings = filterStaticSchemaPoisonDuplicates(lintFindings, poisonFindings)
 	if len(lintFindings) == 0 {
 		return nil
 	}
@@ -352,6 +375,79 @@ func evalXMCPHeaders(t model.ToolFact) []model.Finding {
 		opts.Location = &copied
 	}
 	return AdaptPkgFindings(lintFindings, opts)
+}
+
+func evalResourceTemplates(res model.ResourceFact) []model.Finding {
+	if res.URITemplate == "" {
+		return nil
+	}
+	lintFindings := schemalint.LintURITemplate(res.ResourceID, res.URITemplate)
+	if len(lintFindings) == 0 {
+		return nil
+	}
+	opts := PkgAdaptOptions{SurfaceID: res.ResourceID}
+	if res.SourceLocation != nil {
+		loc := *res.SourceLocation
+		opts.Path = loc.Path
+		opts.Location = &loc
+	}
+	return AdaptPkgFindings(lintFindings, opts)
+}
+
+// filterStaticSchemaPoisonDuplicates suppresses schema-lint Unicode findings
+// when the existing static POISON-INVISIBLE-UNICODE detector already reports
+// the same tool field, so v1-v7 fixture/corpus findings stay byte-stable.
+func filterStaticSchemaPoisonDuplicates(lintFindings []linttypes.Finding, poisonFindings []model.Finding) []linttypes.Finding {
+	if len(poisonFindings) == 0 {
+		return lintFindings
+	}
+	poisonFields := make(map[string]bool)
+	for _, finding := range poisonFindings {
+		if finding.ID != invisible {
+			continue
+		}
+		for _, evidence := range finding.Evidence {
+			if evidence.Kind == model.EvidenceDeclared && evidence.Detail != "" {
+				poisonFields[evidence.Detail] = true
+			}
+		}
+	}
+	if len(poisonFields) == 0 {
+		return lintFindings
+	}
+	out := lintFindings[:0]
+	for _, finding := range lintFindings {
+		if finding.RuleID == schemalint.RuleHygieneViolation && isSchemaUnicodeFinding(finding.Detail) {
+			field := finding.FieldPath
+			if poisonFields[field] || poisonFields[normalizeSchemaFieldForPoison(field)] {
+				continue
+			}
+		}
+		out = append(out, finding)
+	}
+	return out
+}
+
+func isSchemaUnicodeFinding(detail string) bool {
+	return strings.Contains(detail, "invisible Unicode") ||
+		strings.Contains(detail, "BiDi override") ||
+		strings.Contains(detail, "Unicode Tag smuggling")
+}
+
+func normalizeSchemaFieldForPoison(field string) string {
+	if strings.HasPrefix(field, "/properties/") {
+		rest := strings.TrimPrefix(field, "/properties/")
+		if name, suffix, ok := strings.Cut(rest, "/"); ok {
+			name = strings.ReplaceAll(strings.ReplaceAll(name, "~1", "/"), "~0", "~")
+			if suffix == "description" {
+				return "param:" + name + ".description"
+			}
+		}
+	}
+	if field == "/description" {
+		return "description"
+	}
+	return field
 }
 
 func weakGuardDetail(reason string) string {

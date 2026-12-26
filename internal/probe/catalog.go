@@ -39,6 +39,11 @@ const (
 	findingHTTPCacheHeaderMismatch      = "HTTP-CACHE-HEADER-MISMATCH"
 	findingSchemaXMCPHeaderInvalid      = "SCHEMA-XMCP-HEADER-INVALID"
 	findingSchemaXMCPHeaderSensitive    = "SCHEMA-XMCP-HEADER-SENSITIVE"
+	findingSchemaRemoteRef              = "SCHEMA-REMOTE-REF"
+	findingSchemaDOSLimit               = "SCHEMA-DOS-LIMIT"
+	findingSchemaReDoSPattern           = "SCHEMA-REDOS-PATTERN"
+	findingSchemaURITemplateAmbiguous   = "SCHEMA-URI-TEMPLATE-AMBIGUOUS"
+	findingSchemaHygieneViolation       = "SCHEMA-HYGIENE-VIOLATION"
 	findingAuthPRMInvalid               = "AUTH-PRM-INVALID"
 	findingAuthASMetadataInsecure       = "AUTH-AS-METADATA-INSECURE"
 	findingAuthTokenValidationBypass    = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
@@ -226,6 +231,66 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Sensitive data bound to an HTTP header via x-mcp-header",
 		Summary:        "A tool parameter whose name or x-mcp-header annotation indicates credentials, secrets, or PII is mirrored into an HTTP request header.",
 		Remediation:    "Do not mirror credentials, secrets, or PII into HTTP headers; pass them only in the authorized request body or omit the x-mcp-header annotation.",
+	},
+	findingSchemaRemoteRef: {
+		CheckID:        "SCH-01",
+		Severity:       model.High,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-918", "CWE-611"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-2106"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Remote JSON Schema reference",
+		Summary:        "A tool inputSchema uses a remote $ref or $dynamicRef, allowing schema loading from an external URI instead of a local reference.",
+		Remediation:    "Use only local #/$defs or #/properties JSON Pointer references; inline or vendor external schemas into the tool inputSchema.",
+	},
+	findingSchemaDOSLimit: {
+		CheckID:        "SCH-01",
+		Severity:       model.Medium,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-674", "CWE-400"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-2106"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "JSON Schema resource limit exceeded",
+		Summary:        "A tool inputSchema exceeds schema size, nesting depth, composition, or subschema limits or contains a cyclic local reference.",
+		Remediation:    "Reduce JSON Schema size, nesting depth, composition branches, or subschema count and remove cyclic $ref chains.",
+	},
+	findingSchemaReDoSPattern: {
+		CheckID:        "SCH-02",
+		Severity:       model.High,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-1333"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-2106"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Regular expression vulnerable to ReDoS",
+		Summary:        "A JSON Schema pattern contains a backreference, lookaround, nested quantifier, or overlapping alternation that can cause catastrophic backtracking.",
+		Remediation:    "Replace the pattern with a linear-time regex without backreferences, lookarounds, nested unbounded quantifiers, or overlapping alternations.",
+	},
+	findingSchemaURITemplateAmbiguous: {
+		CheckID:        "SCH-02",
+		Severity:       model.Medium,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-1333", "CWE-20"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"RFC-6570"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Ambiguous RFC 6570 URI template",
+		Summary:        "A URI template contains adjacent unconstrained expressions with no literal delimiter, allowing ambiguous expansion (CVE-2026-0621).",
+		Remediation:    "Separate RFC 6570 expressions with a literal delimiter or combine the variables with explicit anchoring.",
+	},
+	findingSchemaHygieneViolation: {
+		CheckID:        "SCH-03",
+		Severity:       model.Medium,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-20", "CWE-116"},
+		OWASP:          []string{"MCP03", "MCP05"},
+		SpecRefs:       []string{"SEP-986", "SEP-2106"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "JSON Schema hygiene violation",
+		Summary:        "A tool definition violates JSON Schema 2020-12 or MCP tool metadata hygiene requirements, including invalid SEP-986 names, parameterless schemas missing additionalProperties: false, or hidden Unicode.",
+		Remediation:    "Use SEP-986 tool names, explicit parameterless tool schemas with additionalProperties: false, valid local JSON Pointers, and clean visible metadata text.",
 	},
 	findingAuthPRMInvalid: {
 		CheckID:        "AUTH-01",

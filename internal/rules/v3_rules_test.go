@@ -46,6 +46,11 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"TRANSPORT-OAUTH-TOKEN-PASSTHROUGH", model.Medium, []string{"CWE-287"}},
 		{"SCHEMA-XMCP-HEADER-INVALID", model.Medium, []string{"CWE-113", "CWE-20"}},
 		{"SCHEMA-XMCP-HEADER-SENSITIVE", model.High, []string{"CWE-532", "CWE-200"}},
+		{"SCHEMA-REMOTE-REF", model.High, []string{"CWE-918", "CWE-611"}},
+		{"SCHEMA-DOS-LIMIT", model.Medium, []string{"CWE-674", "CWE-400"}},
+		{"SCHEMA-REDOS-PATTERN", model.High, []string{"CWE-1333"}},
+		{"SCHEMA-URI-TEMPLATE-AMBIGUOUS", model.Medium, []string{"CWE-1333", "CWE-20"}},
+		{"SCHEMA-HYGIENE-VIOLATION", model.Medium, []string{"CWE-20", "CWE-116"}},
 	}
 	if len(catalog) != len(cases) {
 		t.Fatalf("catalog contains %d rules, want %d", len(catalog), len(cases))

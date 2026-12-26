@@ -1,7 +1,6 @@
 package typescript
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -18,21 +17,24 @@ type rawSchemaLimits struct {
 	nodes int
 }
 
-// captureRawJSONSchema serializes an explicitly declared JS/TS object literal
-// inputSchema (including a local const reference) into bounded JSON bytes for
-// static schema hygiene checks. It never charges the extraction metadata budget.
+// captureRawJSONSchema serializes an explicitly declared JS/TS JSON Schema
+// object literal (including a local const reference) into bounded JSON bytes
+// for static schema hygiene checks. It never charges the extraction metadata budget.
 func (f *sourceFile) captureRawJSONSchema(node *sitter.Node) json.RawMessage {
 	resolved := f.resolveConstForCapture(node)
 	if resolved == nil || kind(resolved) != "object" {
 		return nil
 	}
 	span := f.data[resolved.StartByte():resolved.EndByte()]
-	if len(span) > maxRawSchemaBytes || !bytes.Contains(span, []byte("x-mcp-header")) {
+	if len(span) > maxRawSchemaBytes {
 		return nil
 	}
 	limits := rawSchemaLimits{}
 	value, ok := f.rawJSONSchemaValue(resolved, 0, &limits)
 	if !ok {
+		return nil
+	}
+	if m, ok := value.(map[string]any); ok && len(m) == 0 {
 		return nil
 	}
 	encoded, err := json.Marshal(value)
