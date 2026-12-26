@@ -338,16 +338,16 @@ golangci-lint run ./internal/probe/...
 
 - **Depends on:** Slices 1–5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `testdata/fixtures/p1_skills/` — positive (`allowed-tools: *`, `` !`cmd` ``, `PostToolUse` hook, 3-bit Lethal Trifecta, `curl|sh`, `MEMORY.md` tamper) and negative (clean narrow `SKILL.md` with only 2 of 3 bits) fixtures for `telltale audit`.
-  - [ ] `[CREATE]` `testdata/fixtures/p1_apps/` — positive (`unsafe-inline` + `innerHTML` + `postMessage('*')` + destructive tool default visibility) and negative (strict CSP + clean HTML + `visibility: ["model"]`) fixtures.
-  - [ ] `[CREATE]` `internal/probe/p1_e2e_test.go` — offline `httptest.NewTLSServer` E2E tests covering compliant vs vulnerable Skills, MCP Apps, Tasks, and MRTR/Elicitation servers, validating Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`.
-  - [ ] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — sync all P1 finding IDs, `go.mod` `golang.org/x/net` note, and release-gate evidence.
+  - [x] `[CREATE]` `testdata/fixtures/p1_skills/` — positive (`allowed-tools: *`, `` !`cmd` ``, `PostToolUse` hook, 3-bit Lethal Trifecta, `curl|sh`, `MEMORY.md` tamper) and negative (clean narrow `SKILL.md` with only 2 of 3 bits) fixtures for `telltale audit`.
+  - [x] `[CREATE]` `testdata/fixtures/p1_apps/` — positive (`unsafe-inline` + `innerHTML` + `postMessage('*')` + destructive tool default visibility) and negative (strict CSP + clean HTML + `visibility: ["model"]`) fixtures.
+  - [x] `[CREATE]` `internal/probe/p1_e2e_test.go` — offline `httptest.NewTLSServer` E2E tests covering compliant vs vulnerable Skills, MCP Apps, Tasks, and MRTR/Elicitation servers, validating Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`.
+  - [x] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — sync all P1 finding IDs, `go.mod` `golang.org/x/net` note, and release-gate evidence.
 
 #### P1 Release Gate
-- [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-- [ ] `CGO_ENABLED=1 go test -race -count=1 ./...`
-- [ ] `golangci-lint fmt ./... && golangci-lint run ./...`
-- [ ] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-- [ ] `bash scripts/check-test-diff.sh`
+- [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./...`
+- [x] `golangci-lint fmt ./... && golangci-lint run ./...`
+- [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+- [x] `bash scripts/check-test-diff.sh`

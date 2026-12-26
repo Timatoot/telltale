@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 release-gate evidence](test-matrix.md#v5-release-gate)). v6 adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 release-gate evidence](test-matrix.md#v6-release-gate)). **v7** ([PLAN_V7.md](../plan_archive/PLAN_V7.md), [v7 release-gate evidence](test-matrix.md#v7-release-gate)) adds 8 additive finding IDs in schema `1.2` (26 total), optional `omitempty` fields on `TransportFact`, and expands `unattributed_leads` to 9 high-severity taint rules; the environment-variable leak family adds `ENV-DYNAMIC-LOOKUP` and `ENV-VARIABLE-EXPOSURE` (28 total) and expands `unattributed_leads` to 11 high-severity taint rules. **v8 P0** adds Schema `1.3` (probe target era/endpoint and era-aware finding metadata) plus 25 additive P0 finding IDs (53 total) and validates probe JSON/SARIF/HTML through the P0 mock suite and release gate ([P0 release-gate evidence](test-matrix.md#p0-release-gate)).
+> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 release-gate evidence](test-matrix.md#v5-release-gate)). v6 adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 release-gate evidence](test-matrix.md#v6-release-gate)). **v7** ([PLAN_V7.md](../plan_archive/PLAN_V7.md), [v7 release-gate evidence](test-matrix.md#v7-release-gate)) adds 8 additive finding IDs in schema `1.2` (26 total), optional `omitempty` fields on `TransportFact`, and expands `unattributed_leads` to 9 high-severity taint rules; the environment-variable leak family adds `ENV-DYNAMIC-LOOKUP` and `ENV-VARIABLE-EXPOSURE` (28 total) and expands `unattributed_leads` to 11 high-severity taint rules. **v8 P0** adds Schema `1.3` (probe target era/endpoint and era-aware finding metadata) plus 25 additive P0 finding IDs (53 total) and validates probe JSON/SARIF/HTML through the P0 mock suite and release gate ([P0 release-gate evidence](test-matrix.md#p0-release-gate)). **v8 P1** adds the `pkg/skillaudit` and `pkg/appaudit` analyzers (using authorized `golang.org/x/net/html`) plus 18 additive P1 finding IDs (71 total) wired into offline `telltale audit` and live `telltale probe`, with static fixtures, offline TLS mocks, and SARIF validation ([P1 release-gate evidence](test-matrix.md#p1-release-gate)).
 
 ---
 
@@ -181,7 +181,34 @@ The 25 additive P0 finding IDs below preserve every Schema `1.2` ID, severity, a
 
 ### SARIF `2.1.0` mappings and artifact checks
 
-* **Rules:** each finding ID is a SARIF `rules[]` entry (`id`, `shortDescription.text`) with sorted `properties.tags` containing every CWE, OWASP ID, and spec/RFC ref, plus `era:<era>` and `normative:<level>`. `AUTH-DCR-DEPRECATED` carries `normative:Deprecated` and result `deprecation_milestone: "PR-2858/SEP-991"`.
+* **Rules:** each finding ID is a SARIF `rules[]` entry (`id`, `shortDescription.text`) with sorted `properties.tags` containing every CWE, OWASP ID, and spec/RFC ref, plus `era:<era>` and `normative:<level>`. `AUTH-DCR-DEPRECATED` carries `normative:Deprecated` and result `deprecation_milestone: "PR-2858/SEP-991"`; `ELICIT-RETIRED-OR-UNGATED` carries `normative:Deprecated` and `deprecation_milestone: "SEP-2322/2026-07-28"`.
 * **Results:** `ruleId` is the finding ID; `level` maps `critical`/`high` → `error`, `medium` → `warning`, `low`/`info` → `note`; `message.text` carries title/surface/summary/evidence and `message.markdown` is never emitted; `partialFingerprints["telltale/v1"]` is the deterministic probe fingerprint (SHA-256 over finding ID, canonical endpoint, surface, anchor; never tokens/timestamps); `properties` includes `static_status`, `dynamic_status`, `era`, `normative_level`, `check_id`, comma-joined `owasp`, comma-joined `spec_refs`, and `deprecation_milestone` when present. Probe findings have no source location, so `locations` is omitted.
 * **Evidence:** `TestP0ProbeCLIEndToEnd` validates CLI-generated JSON `1.3`, SARIF `2.1.0` via offline `check-jsonschema`, and HTML escaping/no-XSS for compliant/vulnerable `2026-07-28` TLS mocks and a legacy `2025-11-25` mock, with zero leaked `--token-a`/`--token-b` bytes. `TestP0LiveFindingClasses` covers all 25 live P0 IDs through the test-only secondary dial path and asserts the SARIF mapping fields (including `AUTH-DCR-DEPRECATED`). Complete gate results are recorded in [test-matrix.md § P0 release gate](test-matrix.md#p0-release-gate).
+
+### P1 Finding IDs
+
+The 18 additive P1 finding IDs below preserve every Schema `1.2` and P0 ID, severity, and fingerprint. Static `pkg/skillaudit`/`pkg/appaudit` findings use `origin: "static"` (`static_status` `proven`, or `suspected` for `SKILL-LETHAL-TRIFECTA`); P1 live findings are normalized to `origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, and `location: nil`.
+
+| Finding ID | Check ID | Severity | SARIF level | CWE | OWASP | Spec / RFC refs | Normative |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `SKILL-INTEGRITY-MISMATCH` | `SKL-01` | `high` | `error` | `CWE-354`, `CWE-22` | `AST02`, `MCP04` | `SEP-2640` | `MUST` |
+| `SKILL-DYNAMIC-RESOURCES` | `SKL-01` | `medium` | `warning` | `CWE-494` | `AST02`, `MCP04` | `SEP-2640` | `SHOULD` |
+| `SKILL-FRONTMATTER-PRIVILEGE-TRAP` | `SKL-02` | `high` | `error` | `CWE-269`, `CWE-78` | `AST01`, `AST03` | `SEP-2640` | `MUST` |
+| `SKILL-NONPORTABLE-HARNESS-KEY` | `SKL-02` | `low` | `note` | `CWE-757` | `AST06` | `SEP-2640` | `SHOULD` |
+| `SKILL-LETHAL-TRIFECTA` | `SKL-03` | `critical` | `error` | `CWE-200`, `CWE-74` | `AST01`, `MCP01` | `SEP-2640` | `MUST` |
+| `SKILL-MALICIOUS-PRIMITIVE` | `SKL-03` | `high` | `error` | `CWE-78`, `CWE-506` | `AST02`, `MCP06` | `SEP-2640` | `MUST` |
+| `APP-UNSAFE-INLINE-CSP` | `EXT-05` | `high` | `error` | `CWE-79`, `CWE-693` | `MCP05`, `MCP06` | `SEP-1865` | `MUST` |
+| `APP-DESTRUCTIVE-TOOL-VISIBLE` | `EXT-05` | `high` | `error` | `CWE-284`, `CWE-732` | `MCP02`, `MCP07` | `SEP-1865` | `SHOULD` |
+| `APP-CSP-ORIGIN-INVALID` | `EXT-05` | `medium` | `warning` | `CWE-693`, `CWE-346` | `MCP07` | `SEP-1865` | `MUST` |
+| `APP-MISPLACED-PERMISSIONS` | `EXT-05` | `medium` | `warning` | `CWE-732` | `MCP02` | `SEP-1865` | `MUST` |
+| `APP-DOM-XSS-OR-POSTMESSAGE` | `EXT-05` | `high` | `error` | `CWE-79`, `CWE-345` | `MCP05` | `SEP-1865` | `MUST` |
+| `TASK-PROTOCOL-DRIFT` | `EXT-01` | `medium` | `warning` | `CWE-650`, `CWE-755` | `MCP07` | `SEP-2663` | `MUST` |
+| `TASK-ID-PREDICTABLE` | `EXT-02` | `high` | `error` | `CWE-330`, `CWE-340` | `MCP07` | `SEP-2663` | `MUST` |
+| `TASK-CROSS-PRINCIPAL-ORACLE` | `EXT-02` | `high` | `error` | `CWE-639`, `CWE-209` | `MCP01`, `MCP07` | `SEP-2663` | `MUST` |
+| `ELICIT-RETIRED-OR-UNGATED` | `EXT-03` | `medium` | `warning` | `CWE-755`, `CWE-284` | `MCP07` | `SEP-2322` | `Deprecated` |
+| `MRTR-UNSIGNED-REQUEST-STATE` | `EXT-03` | `high` | `error` | `CWE-345`, `CWE-565` | `MCP07` | `SEP-2322` | `MUST` |
+| `MRTR-TAMPERABLE-OR-REPLAYABLE` | `EXT-03` | `critical` | `error` | `CWE-345`, `CWE-294` | `MCP07` | `SEP-2322` | `MUST` |
+| `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | `high` | `error` | `CWE-522`, `CWE-601` | `MCP03`, `MCP07` | `SEP-1036` | `MUST` |
+
+* **P1 evidence:** `TestP1ProbeCLIEndToEnd` validates CLI-generated Canonical JSON `1.3`, structural SARIF `2.1.0`, and HTML XSS/token hygiene for compliant and vulnerable P1 TLS mocks (all 18 IDs, zero token leakage); `TestP1ProbeSARIFSchema` validates both reports offline via `check-jsonschema` under `-tags=staticacceptance`. `internal/audit/p1_fixtures_test.go` verifies static `testdata/fixtures/p1_skills/{vuln,benign}` and `p1_apps/{vuln,benign}` wiring. Complete gate results are recorded in [test-matrix.md § P1 release gate](test-matrix.md#p1-release-gate).
 
