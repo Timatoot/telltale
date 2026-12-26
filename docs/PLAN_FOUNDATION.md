@@ -239,11 +239,11 @@ golangci-lint run ./...
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 2, Slice 5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/rawprobe/errcodes.go` — finalized `2026-07-28` + stale draft JSON-RPC error code constants and classification helpers.
-  - [ ] `[CREATE]` `internal/rawprobe/ssrf.go` — `IsBlockedAddr(netip.Addr) bool` and `NewHardenedDialer(allowPrivate bool, dialer *net.Dialer) DialFunc` implementing dial-time DNS resolution + IPv4-mapped IPv6 unmapping + blocked-CIDR rejection.
-  - [ ] `[CREATE]` `internal/rawprobe/client.go` — `Client`, `Config`, `Request`, `Response`, `Do(ctx, Request)`, `DoSecondary(ctx, Request)`, `PostJSONRPC(ctx, RPCRequest)`, non-following redirects (`http.ErrUseLastResponse`), strict response size caps, exact `req.Host` override, raw header injection.
-  - [ ] `[CREATE]` `internal/rawprobe/negotiate.go` — `NegotiateEra(ctx, client, forcedEra)` implementing `2026-07-28` `server/discover` probe with `2025-11-25` `initialize` fallback.
-  - [ ] `[CREATE]` `internal/rawprobe/client_test.go` — exhaustive offline `httptest` tests covering `[FND-RISK-01]`, `[FND-RISK-05]`, `[FND-RISK-06]`.
+  - [x] `[CREATE]` `internal/rawprobe/errcodes.go` — finalized `2026-07-28` + stale draft JSON-RPC error code constants and classification helpers.
+  - [x] `[CREATE]` `internal/rawprobe/ssrf.go` — `IsBlockedAddr(netip.Addr) bool` and `NewHardenedDialer(allowPrivate bool, dialer *net.Dialer) DialFunc` implementing dial-time DNS resolution + IPv4-mapped IPv6 unmapping + blocked-CIDR rejection.
+  - [x] `[CREATE]` `internal/rawprobe/client.go` — `Client`, `Config`, `Request`, `Response`, `Do(ctx, Request)`, `DoSecondary(ctx, Request)`, `PostJSONRPC(ctx, RPCRequest)`, non-following redirects (`http.ErrUseLastResponse`), strict response size caps, exact `req.Host` override, raw header injection.
+  - [x] `[CREATE]` `internal/rawprobe/negotiate.go` — `NegotiateEra(ctx, client, forcedEra)` implementing `2026-07-28` `server/discover` probe with `2025-11-25` `initialize` fallback.
+  - [x] `[CREATE]` `internal/rawprobe/client_test.go` — exhaustive offline `httptest` tests covering `[FND-RISK-01]`, `[FND-RISK-05]`, `[FND-RISK-06]`.
 
 #### Exact Go Contracts (`internal/rawprobe`)
 
