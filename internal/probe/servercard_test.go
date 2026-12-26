@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -412,6 +413,11 @@ func TestServerCardInternalPrivateHosts(t *testing.T) {
 		{"endpoints ipv6 loopback", `{"endpoints":["http://[::1]:8080/mcp"]}`},
 		{"endpoints metadata ip", `{"endpoints":[{"url":"http://169.254.169.254/latest/meta-data/"}]}`},
 		{"endpoints plain internal string", `{"endpoints":["service.internal:9000"]}`},
+		{"endpoint cgnat", `{"endpoint":"http://100.64.0.1/mcp"}`},
+		{"endpoint ipv4 mapped loopback", `{"endpoint":"http://[::ffff:127.0.0.1]/mcp"}`},
+		{"endpoint ipv4 mapped cgnat", `{"endpoint":"http://[::ffff:100.64.0.1]/mcp"}`},
+		{"endpoint ipv6 ula", `{"endpoint":"http://[fd00::1]/mcp"}`},
+		{"endpoint unspecified", `{"endpoint":"http://0.0.0.0/mcp"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1242,4 +1248,139 @@ func TestServerCardRunnerReportMetadata(t *testing.T) {
 	if report.Summary.GatingCount != 2 {
 		t.Fatalf("gating count = %d, want 2 (high and medium findings)", report.Summary.GatingCount)
 	}
+}
+
+func TestServerCardCatalogEdgeCasesAndPortNormalization(t *testing.T) {
+	t.Run("catalog provenance accepts 401 and 405 but rejects 404 and 500", func(t *testing.T) {
+		secondary, _ := serverCardRecordedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/ok-401":
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/ok-405":
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			case "/missing":
+				http.NotFound(w, r)
+			case "/broken":
+				w.WriteHeader(http.StatusInternalServerError)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		dial := serverCardFixedDialer(t, strings.TrimPrefix(secondary.URL, "http://"))
+		card := `{"endpoint":[
+			"http://auth.example/ok-401",
+			"http://method.example/ok-405",
+			"http://missing.example/missing",
+			"http://broken.example/broken"
+		]}`
+		catalog := `{"entries":[
+			{"endpoint":"http://auth.example/ok-401"},
+			{"endpoint":"http://method.example/ok-405"},
+			{"endpoint":"http://missing.example/missing"},
+			{"endpoint":"http://broken.example/broken"}
+		]}`
+		primary, _ := serverCardRecordedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp/server-card":
+				serverCardWriteResponse(w, http.StatusOK, serverCardMediaType, card)
+			case "/.well-known/ai-catalog.json":
+				serverCardWriteResponse(w, http.StatusOK, "application/json", catalog)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		result := CheckServerCards(newServerCardContext(t, primary.URL+"/mcp", "", dial))
+		if result.Status != StatusCompleted {
+			t.Fatalf("result = %+v", result)
+		}
+		hops := findingsByID(result.Findings, findingCardCrossDomainHop)
+		if len(hops) != 4 {
+			t.Fatalf("expected 4 hop findings (2 catalog failures + 2 unverified card hops), got %d: %+v", len(hops), hops)
+		}
+		for _, finding := range hops {
+			detail := finding.Evidence[0].Detail
+			if strings.Contains(detail, "auth.example") || strings.Contains(detail, "method.example") {
+				t.Fatalf("401/405 catalog entry unexpectedly flagged: %+v", finding)
+			}
+		}
+	})
+
+	t.Run("named server map collision extracts all entries", func(t *testing.T) {
+		secondary, secondaryRecorder := serverCardRecordedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			serverCardWriteResponse(w, http.StatusOK, "application/json", `{"ok":true}`)
+		})
+		dial := serverCardFixedDialer(t, strings.TrimPrefix(secondary.URL, "http://"))
+		card := `{"endpoint":"http://api.example/mcp","resource_metadata":"http://other.example/meta"}`
+		catalog := `{"mcpServers":{
+			"mcp":{"endpoint":"http://api.example/mcp"},
+			"other":{"endpoint":"http://other.example/meta"}
+		}}`
+		primary, _ := serverCardRecordedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp/server-card":
+				serverCardWriteResponse(w, http.StatusOK, serverCardMediaType, card)
+			case "/.well-known/ai-catalog.json":
+				serverCardWriteResponse(w, http.StatusOK, "application/json", catalog)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		result := CheckServerCards(newServerCardContext(t, primary.URL+"/mcp", "", dial))
+		if result.Status != StatusCompleted || len(result.Findings) != 0 {
+			t.Fatalf("named server map result = %+v", result)
+		}
+		if got := len(secondaryRecorder.snapshot()); got != 2 {
+			t.Fatalf("secondary requests = %d, want 2", got)
+		}
+	})
+
+	t.Run("default port normalization and trailing slash target URL", func(t *testing.T) {
+		primary, recorder := serverCardRecordedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp/server-card":
+				serverCardWriteResponse(w, http.StatusOK, serverCardMediaType, `{"endpoint":"/mcp"}`)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+		result := CheckServerCards(newServerCardContext(t, primary.URL+"/mcp/", "", nil))
+		if result.Status != StatusCompleted || len(result.Findings) != 0 {
+			t.Fatalf("trailing slash result = %+v", result)
+		}
+		var sawCardPath bool
+		for _, req := range recorder.snapshot() {
+			if req.Path == "/mcp/server-card" {
+				sawCardPath = true
+			}
+		}
+		if !sawCardPath {
+			t.Fatalf("expected /mcp/server-card request, got %+v", recorder.snapshot())
+		}
+
+		for _, tc := range []struct {
+			a, b string
+			same bool
+		}{
+			{"http://example.com:80/mcp", "http://example.com/mcp", true},
+			{"https://example.com:443/mcp", "https://example.com/mcp", true},
+			{"http://example.com/mcp", "https://example.com/mcp", false},
+		} {
+			oa, err := url.Parse(tc.a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ob, err := url.Parse(tc.b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ka, oka := serverCardOriginKeyParsed(oa)
+			kb, okb := serverCardOriginKeyParsed(ob)
+			if !oka || !okb {
+				t.Fatalf("origin parse failed for %+v", tc)
+			}
+			if (ka == kb) != tc.same {
+				t.Fatalf("%s vs %s: ka=%q kb=%q want same=%t", tc.a, tc.b, ka, kb, tc.same)
+			}
+		}
+	})
 }

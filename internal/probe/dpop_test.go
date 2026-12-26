@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -266,6 +267,20 @@ func TestDPoPProofGeneratorAndThumbprint(t *testing.T) {
 	if _, err := JWKThumbprint(nil); err == nil {
 		t.Fatal("JWKThumbprint accepted nil key")
 	}
+
+	// Deterministic padding when r or s is shorter than 32 bytes.
+	shortSig, err := encodeECDSASignature(big.NewInt(1), big.NewInt(2))
+	if err != nil {
+		t.Fatalf("encodeECDSASignature short values: %v", err)
+	}
+	if len(shortSig) != 64 || shortSig[31] != 1 || shortSig[63] != 2 {
+		t.Fatalf("unexpected short ECDSA signature padding: len=%d bytes=%x", len(shortSig), shortSig)
+	}
+	for i := 0; i < 31; i++ {
+		if shortSig[i] != 0 || shortSig[32+i] != 0 {
+			t.Fatalf("non-zero padding byte at %d: %x", i, shortSig)
+		}
+	}
 }
 
 func TestDPoPNegativeMatrixCompliantServerRejectsAllSevenProbes(t *testing.T) {
@@ -484,6 +499,41 @@ func TestDPoPNegativeMatrixGatingAndNotAdvertised(t *testing.T) {
 	t.Run("missing context is inconclusive", func(t *testing.T) {
 		if result := CheckDPoP(nil); result.Status != StatusInconclusive {
 			t.Fatalf("nil context result = %+v", result)
+		}
+	})
+
+	t.Run("dpop_bound_access_tokens_required in PRM triggers matrix", func(t *testing.T) {
+		var srv *httptest.Server
+		var probeCount atomic.Int32
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp":
+				if r.Header.Get("Authorization") == "" {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				probeCount.Add(1)
+				w.Header().Set("WWW-Authenticate", `DPoP error="invalid_dpop_proof"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/.well-known/oauth-protected-resource":
+				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
+					`{"resource":%q,"authorization_servers":[%q],"dpop_bound_access_tokens_required":true}`,
+					srv.URL+"/mcp", srv.URL))
+			case "/.well-known/oauth-authorization-server":
+				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
+					`{"issuer":%q,"token_endpoint":%q}`,
+					srv.URL, srv.URL+"/token"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, tokenA, true)
+		cc.ActiveConformance = true
+		result := CheckDPoP(cc)
+		if result.Status != StatusCompleted || len(result.Findings) != 0 || probeCount.Load() != 7 {
+			t.Fatalf("dpop_bound_access_tokens_required result = %+v probes=%d", result, probeCount.Load())
 		}
 	})
 }

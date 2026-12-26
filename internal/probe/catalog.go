@@ -727,8 +727,8 @@ var findingCatalog = map[string]catalogEntry{
 		SpecRefs:       []string{"SEP-3415"},
 		NormativeLevel: model.NormativeMUST,
 		Title:          "Events extension protocol drift",
-		Summary:        "An MCP endpoint advertising the io.modelcontextprotocol/events extension drifted from SEP-3415 by mis-handling events/list or Mcp-Name headers, skipping the webhook verification challenge, or emitting stale draft callback error -32015 instead of finalized -32027.",
-		Remediation:    "Serve events/list with validated Mcp-Method headers, reject mismatched Mcp-Name headers on events/subscribe and events/unsubscribe with HTTP 400 and JSON-RPC error -32020, complete webhook verification challenges, and use finalized CallbackEndpointError -32027 instead of draft -32015.",
+		Summary:        "An MCP endpoint advertising the io.modelcontextprotocol/events extension drifted from SEP-3415 by mis-handling events/list or Mcp-Name headers, or emitting stale draft callback error -32015 instead of finalized -32027.",
+		Remediation:    "Serve events/list with validated Mcp-Method headers, reject mismatched Mcp-Name headers on events/subscribe and events/unsubscribe with HTTP 400 and JSON-RPC error -32020, and use finalized CallbackEndpointError -32027 instead of draft -32015.",
 	},
 	findingEventWebhookSSRFOrHTTP: {
 		CheckID:        "EVT-02",

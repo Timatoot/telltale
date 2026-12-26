@@ -79,6 +79,7 @@ type pipeProbeSessionOptions struct {
 	maxHeaderBytes int
 	prefix         []byte
 	rawPreface     []byte
+	closeWrite     bool
 }
 
 type fakeH2StdioSession struct {
@@ -104,7 +105,7 @@ func newFakeH2StdioSession(t *testing.T, opts pipeProbeSessionOptions) *fakeH2St
 		serveDone:  make(chan struct{}),
 	}
 	switch {
-	case opts.rawPreface != nil:
+	case opts.rawPreface != nil || opts.closeWrite:
 		go func() {
 			defer close(session.serveDone)
 			drainDone := make(chan struct{})
@@ -112,7 +113,12 @@ func newFakeH2StdioSession(t *testing.T, opts pipeProbeSessionOptions) *fakeH2St
 				_, _ = io.Copy(io.Discard, clientToServerR)
 				close(drainDone)
 			}()
-			_, _ = serverToClientW.Write(opts.rawPreface)
+			if len(opts.rawPreface) > 0 {
+				_, _ = serverToClientW.Write(opts.rawPreface)
+			}
+			if opts.closeWrite {
+				_ = serverToClientW.Close()
+			}
 			<-drainDone
 		}()
 	case opts.server != nil:
@@ -734,6 +740,67 @@ func TestHostH2StdioSessionStartErrors(t *testing.T) {
 	}
 	if _, err := startHostH2StdioSession(t.Context(), []string{"/nonexistent/telltale-h2-target"}); err == nil {
 		t.Fatal("missing executable unexpectedly started")
+	}
+}
+
+func TestRunH2StdioIncompleteAndClientPrefaceInconclusive(t *testing.T) {
+	t.Parallel()
+	emptySettingsTruncated := []byte{0, 0, 6, h2stdio.FrameTypeSettings, 0, 0, 0, 0, 0}
+	clientPreface := []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "empty EOF", raw: nil},
+		{name: "truncated settings frame", raw: emptySettingsTruncated},
+		{name: "echoed client preface", raw: clientPreface},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := newFakeH2StdioSession(t, pipeProbeSessionOptions{
+				rawPreface: tc.raw,
+				closeWrite: true,
+			})
+			cfg := h2TestConfig(session)
+			cfg.RequestTimeout = 100 * time.Millisecond
+			cfg.ProbeBudget = 2 * time.Second
+			result, err := RunH2Stdio(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("RunH2Stdio: %v", err)
+			}
+			pollution := checkResultByName(t, result.Checks, "h2-stdio-stdout-pollution")
+			if pollution.Status != StatusInconclusive || len(pollution.Findings) != 0 {
+				t.Fatalf("H2-01 = %+v, want inconclusive with no findings", pollution)
+			}
+			if result.Report.Summary.AnalysisExitCode != 3 || result.Report.Summary.CoverageComplete {
+				t.Fatalf("strict summary = %+v, want exit 3 incomplete", result.Report.Summary)
+			}
+		})
+	}
+}
+
+func TestRunH2StdioFastExitingHostProcessPreservesStdoutPollution(t *testing.T) {
+	t.Parallel()
+	printfPath, err := exec.LookPath("printf")
+	if err != nil {
+		t.Fatalf("printf not available: %v", err)
+	}
+	for range 10 {
+		result, err := RunH2Stdio(t.Context(), Config{
+			H2Stdio:         true,
+			UnsafeHostStdio: true,
+			StdioCmdArgv:    []string{printfPath, "debug: fast exit pollution\\n"},
+			Era:             "2027-draft",
+			RequestTimeout:  500 * time.Millisecond,
+			ProbeBudget:     3 * time.Second,
+			Policy:          model.Policy{FailOn: "high", Strict: true},
+		})
+		if err != nil {
+			t.Fatalf("RunH2Stdio: %v", err)
+		}
+		findings := h2TestFindingsByID(result.Report.Findings, findingH2StdioStdoutPollution)
+		if len(findings) != 1 || !strings.Contains(findings[0].Evidence[0].Detail, "debug: fast exit pollution") {
+			t.Fatalf("fast-exit host pollution findings = %+v, want H2STDIO-STDOUT-POLLUTION", findings)
+		}
 	}
 }
 

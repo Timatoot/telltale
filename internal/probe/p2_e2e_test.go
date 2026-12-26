@@ -136,15 +136,14 @@ type p2CardsEventsMock struct {
 
 func newP2CardsEventsMock(t *testing.T, vulnerable bool) *p2CardsEventsMock {
 	t.Helper()
-	listenAddr := eventsReserveTCPAddr(t)
 	certDER, certFile, keyFile := eventsWriteTestCertFiles(t, "127.0.0.1")
 	m := &p2CardsEventsMock{
 		t:           t,
 		vulnerable:  vulnerable,
-		listenAddr:  listenAddr,
+		listenAddr:  "127.0.0.1:0",
 		certFile:    certFile,
 		keyFile:     keyFile,
-		callbackURL: "https://" + listenAddr,
+		callbackURL: "https://127.0.0.1:0",
 		callbackTLS: eventsTLSClient(eventsCertPool(t, certDER)),
 	}
 	m.server = httptest.NewTLSServer(http.HandlerFunc(m.serveHTTP))

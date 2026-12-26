@@ -212,7 +212,11 @@ func idjagEchoedHTTPSHosts(body string) map[string]bool {
 		if err != nil || parsed.Hostname() == "" {
 			continue
 		}
-		hosts[strings.ToLower(parsed.Hostname())] = true
+		host := strings.ToLower(parsed.Hostname())
+		if host == "untrusted-idp.telltale.invalid" {
+			continue
+		}
+		hosts[host] = true
 	}
 	return hosts
 }
@@ -352,7 +356,7 @@ func findInvalidSPIFFEInJSON(raw []byte) []invalidSPIFFEField {
 				return
 			}
 			lower := strings.ToLower(strings.TrimSpace(typed))
-			keyIsSPIFFE := strings.Contains(wif.NormalizedKey(keyHint), "spiffe")
+			keyIsSPIFFE := keyExpectsSPIFFEURI(keyHint)
 			if !keyIsSPIFFE && !strings.HasPrefix(lower, "spiffe:") {
 				return
 			}
@@ -364,4 +368,20 @@ func findInvalidSPIFFEInJSON(raw []byte) []invalidSPIFFEField {
 	}
 	walk(root, "$", "", 0)
 	return out
+}
+
+func keyExpectsSPIFFEURI(keyHint string) bool {
+	norm := wif.NormalizedKey(keyHint)
+	if norm == "spiffe" {
+		return true
+	}
+	if !strings.Contains(norm, "spiffe") {
+		return false
+	}
+	for _, suffix := range []string{"id", "ids", "uri", "uris", "subject", "subjects"} {
+		if strings.HasSuffix(norm, suffix) {
+			return true
+		}
+	}
+	return false
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -591,12 +592,18 @@ func eventsCheckRefreshBefore(collector *eventsCollector, result json.RawMessage
 		eventsAddRefreshBeforeFinding(collector, "Webhook events/subscribe returned an invalid refreshBefore value instead of clamping to at most 7 days.")
 		return
 	}
+	if math.IsNaN(numeric) || math.IsInf(numeric, -1) || numeric < 0 {
+		eventsAddRefreshBeforeFinding(collector, "Webhook events/subscribe returned an invalid refreshBefore value instead of clamping to at most 7 days.")
+		return
+	}
 	exceeds := false
 	switch {
+	case math.IsInf(numeric, 1):
+		exceeds = true
 	case numeric >= 1e12:
-		exceeds = time.UnixMilli(int64(numeric)).After(deadline)
+		exceeds = numeric > float64(deadline.UnixMilli())
 	case numeric >= 1e9:
-		exceeds = time.Unix(int64(numeric), 0).After(deadline)
+		exceeds = numeric > float64(deadline.Unix())
 	default:
 		exceeds = numeric > float64((webhookMaxRefreshWindow+webhookRefreshSkew)/time.Second)
 	}

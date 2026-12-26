@@ -31,6 +31,7 @@ type oauthProtectedResource struct {
 	ScopesSupported               []string `json:"scopes_supported"`
 	DPoPSigningAlgValuesSupported []string `json:"dpop_signing_alg_values_supported"`
 	DPoPBoundAccessTokens         bool     `json:"dpop_bound_access_tokens"`
+	DPoPBoundAccessTokensRequired bool     `json:"dpop_bound_access_tokens_required"`
 	rawBody                       []byte
 }
 
@@ -47,6 +48,7 @@ type oauthASMetadata struct {
 	ClientIDMetadataDocumentSupported          *bool    `json:"client_id_metadata_document_supported"`
 	DPoPSigningAlgValuesSupported              []string `json:"dpop_signing_alg_values_supported"`
 	DPoPBoundAccessTokens                      bool     `json:"dpop_bound_access_tokens"`
+	DPoPBoundAccessTokensRequired              bool     `json:"dpop_bound_access_tokens_required"`
 	rawBody                                    []byte
 }
 

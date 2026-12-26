@@ -78,9 +78,10 @@ func (f *sourceFile) checkWIFObjectEntry(key string, val, locNode *sitter.Node, 
 	if !secret || val == nil {
 		return
 	}
-	if inOAuthBlock || isContext {
-		f.result.OAuthScopeDetected = true
+	if !inOAuthBlock && !isContext {
+		return
 	}
+	f.result.OAuthScopeDetected = true
 	if wif.IsTestPath(f.path) {
 		return
 	}

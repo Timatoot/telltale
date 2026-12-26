@@ -13,7 +13,10 @@ import (
 	"github.com/Timatoot/telltale/internal/rawprobe"
 )
 
-const defaultProbeBudget = 2 * time.Minute
+const (
+	defaultProbeBudget = 2 * time.Minute
+	checkCleanupGrace  = 5 * time.Second
+)
 
 // Config configures a live probe runner.
 type Config struct {
@@ -349,11 +352,12 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		outcome := runCheck(budgetCtx, checkCtx, check)
 		if outcome.timedOut {
 			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("probe interrupted: %w", err)
+				return &Result{RedactionSecrets: outcome.result.RedactionSecrets}, fmt.Errorf("probe interrupted: %w", err)
 			}
 			budgetExhausted = true
 			result.Status = StatusInconclusive
 			result.Detail = "probe budget exhausted"
+			result.RedactionSecrets = outcome.result.RedactionSecrets
 			results = append(results, result)
 			continue
 		}
@@ -413,7 +417,14 @@ func runCheck(ctx context.Context, checkCtx *CheckContext, check Check) checkOut
 	case result := <-done:
 		return checkOutcome{result: result}
 	case <-ctx.Done():
-		return checkOutcome{timedOut: true}
+		grace := time.NewTimer(checkCleanupGrace)
+		defer grace.Stop()
+		select {
+		case result := <-done:
+			return checkOutcome{result: result, timedOut: true}
+		case <-grace.C:
+			return checkOutcome{timedOut: true}
+		}
 	}
 }
 

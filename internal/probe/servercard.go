@@ -516,11 +516,7 @@ func serverCardStringHasInternalHost(raw string) bool {
 	if err != nil {
 		return false
 	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
-		return true
-	}
-	return false
+	return rawprobe.IsBlockedAddr(addr)
 }
 
 func serverCardHostFromString(raw string) string {
@@ -786,7 +782,7 @@ func serverCardCatalogListValue(value any) ([]any, bool) {
 	case []any:
 		return typed, true
 	case map[string]any:
-		if serverCardLooksLikeCatalogEntry(typed) {
+		if !serverCardLooksLikeNamedServerMap(typed) && serverCardLooksLikeCatalogEntry(typed) {
 			return nil, false
 		}
 		keys := sortedServerCardKeys(typed)
@@ -798,6 +794,30 @@ func serverCardCatalogListValue(value any) ([]any, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func serverCardLooksLikeNamedServerMap(obj map[string]any) bool {
+	if len(obj) == 0 {
+		return false
+	}
+	for _, value := range obj {
+		child, ok := value.(map[string]any)
+		if !ok || !serverCardLooksLikeCatalogEntry(child) {
+			return false
+		}
+	}
+	if len(obj) > 1 {
+		return true
+	}
+	for key := range obj {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "transport", "server", "mcp", "card":
+			return false
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func serverCardLooksLikeCatalogEntry(obj map[string]any) bool {
@@ -939,8 +959,20 @@ func auditServerCardCatalog(
 						display, audit.statusCode,
 					),
 				)
-			default:
+			case audit.statusCode >= 200 && audit.statusCode < 300,
+				audit.statusCode == http.StatusUnauthorized,
+				audit.statusCode == http.StatusMethodNotAllowed:
 				verified[canonical] = true
+			default:
+				addFinding(
+					findingCardCrossDomainHop,
+					"ai-catalog.json",
+					anchor,
+					fmt.Sprintf(
+						"AI Catalog cross-domain reference %s returned HTTP %d and could not be verified.",
+						display, audit.statusCode,
+					),
+				)
 			}
 		}
 	}

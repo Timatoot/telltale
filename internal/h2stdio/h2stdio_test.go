@@ -163,8 +163,13 @@ func TestPipeConnSniffsTruncatedAndEmptyInputs(t *testing.T) {
 			t.Fatalf("ReadAll: %v", err)
 		}
 		result := conn.SniffResult()
-		if !result.Complete || result.Pollution || result.SettingsObserved {
-			t.Fatalf("SniffResult = %+v, want clean empty EOF", result)
+		if !result.Complete || !result.Incomplete || result.Pollution || result.SettingsObserved {
+			t.Fatalf("SniffResult = %+v, want incomplete empty EOF", result)
+		}
+		// Repeated Read after EOF returns io.EOF immediately without blocking.
+		n, err := conn.Read(make([]byte, 8))
+		if n != 0 || !errors.Is(err, io.EOF) {
+			t.Fatalf("repeated Read after EOF = (%d, %v), want (0, io.EOF)", n, err)
 		}
 	})
 	t.Run("partial pollution", func(t *testing.T) {
@@ -786,4 +791,61 @@ func TestReuseP0ChecksOverH2Stdio(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPipeConnSettingsACKAndConcurrentDeadlines(t *testing.T) {
+	t.Parallel()
+	t.Run("leading SETTINGS ACK skipped before parameter SETTINGS", func(t *testing.T) {
+		ack := []byte{0, 0, 0, h2stdio.FrameTypeSettings, 0x01, 0, 0, 0, 0}
+		settings := encodeSettingsFrame(
+			settingEntry{id: h2stdio.SettingMaxConcurrentStreams, value: 128},
+			settingEntry{id: h2stdio.SettingMaxHeaderListSize, value: 8192},
+		)
+		wire := append(append([]byte(nil), ack...), settings...)
+		conn := h2stdio.NewPipeConn(io.NopCloser(bytes.NewReader(wire)), discardWriteCloser{io.Discard})
+		t.Cleanup(func() { _ = conn.Close() })
+		readConnAll(t, conn, wire)
+		sniff := conn.SniffResult()
+		if !sniff.Complete || sniff.Incomplete || sniff.Pollution || !sniff.SettingsObserved {
+			t.Fatalf("SniffResult = %+v, want valid SETTINGS after ACK", sniff)
+		}
+		if violations := h2stdio.SettingsViolations(sniff.Settings); len(violations) != 0 {
+			t.Fatalf("violations = %+v, want none", violations)
+		}
+	})
+
+	t.Run("malformed SETTINGS ACK with non-zero length flags pollution", func(t *testing.T) {
+		badACK := encodeSettingsFrame(settingEntry{id: h2stdio.SettingMaxConcurrentStreams, value: 128})
+		badACK[4] = 0x01
+		conn := h2stdio.NewPipeConn(io.NopCloser(bytes.NewReader(badACK)), discardWriteCloser{io.Discard})
+		t.Cleanup(func() { _ = conn.Close() })
+		readConnAll(t, conn, badACK)
+		sniff := conn.SniffResult()
+		if !sniff.Complete || !sniff.Pollution || sniff.SettingsObserved {
+			t.Fatalf("SniffResult = %+v, want pollution for non-zero SETTINGS ACK", sniff)
+		}
+	})
+
+	t.Run("concurrent SetReadDeadline unblocks active Read", func(t *testing.T) {
+		peerRead, _ := io.Pipe()
+		conn := h2stdio.NewPipeConn(peerRead, discardWriteCloser{io.Discard})
+		t.Cleanup(func() { _ = conn.Close() })
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := conn.Read(make([]byte, 16))
+			errCh <- err
+		}()
+		time.Sleep(30 * time.Millisecond)
+		if err := conn.SetReadDeadline(time.Now()); err != nil {
+			t.Fatalf("SetReadDeadline: %v", err)
+		}
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("unblocked Read err = %v, want ErrDeadlineExceeded", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Read remained blocked after concurrent SetReadDeadline")
+		}
+	})
 }

@@ -12,7 +12,7 @@ Schema `1.2` *(Stage 1)* is a strictly additive evolution of `1.1` (`1.0` → `1
 
 Top-level object fields:
 
-* **`schema_version`** (`string`): `"1.1"` (v2) → `"1.2"` *(Stage 1)*.
+* **`schema_version`** (`string`): `"1.1"` (v2) → `"1.2"` *(Stage 1)* → `"1.3"` *(v8 P0–P2; see [§5](#5-schema-13-p0-finding-ids--sarif-mapping))*.
 * **`tool`** (`object`): `name` (`"telltale"`), `version`, `opengrep_version`, `runtime_backend` (`"none"` | `"podman"`), `runtime_version` (nullable string), `interfile_enabled` (`bool`, *(Stage 1)*).
 * **`target`** (`object`): `repo_name`, `mode` (`"static"` | `"verify"`), `languages` (sorted subset of `"javascript"`, `"python"`, `"typescript"`), `image` (nullable: `ref`, `image_id`).
 * **`coverage`** (`object`):

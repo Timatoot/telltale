@@ -444,9 +444,12 @@ func TestParseProbeWebhookValidation(t *testing.T) {
 		{name: "callback missing host", args: []string{"--active-conformance", "--webhook-callback-url", "https:///hook"}, want: "valid https:// URL"},
 		{name: "callback userinfo", args: []string{"--active-conformance", "--webhook-callback-url", "https://user:pass@example.test/hook"}, want: "userinfo"},
 		{name: "callback query", args: []string{"--active-conformance", "--webhook-callback-url", "https://example.test/hook?x=1"}, want: "query or fragment"},
+		{name: "callback bare question mark", args: []string{"--active-conformance", "--webhook-callback-url", "https://example.test/hook?"}, want: "query or fragment"},
 		{name: "callback fragment", args: []string{"--active-conformance", "--webhook-callback-url", "https://example.test/hook#frag"}, want: "query or fragment"},
 		{name: "cert without key", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "cert.pem"}, want: "together"},
 		{name: "key without cert", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-key", "key.pem"}, want: "together"},
+		{name: "cert control char", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "cert.pem\n", "--webhook-tls-key", "key.pem"}, want: "control character"},
+		{name: "key control char", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "cert.pem", "--webhook-tls-key", "key.pem\r"}, want: "control character"},
 		{name: "empty cert", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "  ", "--webhook-tls-key", "key.pem"}, want: "--webhook-tls-cert must not be empty"},
 		{name: "empty key", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "cert.pem", "--webhook-tls-key", "  "}, want: "--webhook-tls-key must not be empty"},
 	}

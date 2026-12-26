@@ -319,7 +319,9 @@ func oauthDPoPAdvertised(cc *CheckContext, flow *oauthFlow) bool {
 	if flow == nil || flow.prm == nil {
 		return false
 	}
-	if len(flow.prm.DPoPSigningAlgValuesSupported) > 0 || flow.prm.DPoPBoundAccessTokens {
+	if len(flow.prm.DPoPSigningAlgValuesSupported) > 0 ||
+		flow.prm.DPoPBoundAccessTokens ||
+		flow.prm.DPoPBoundAccessTokensRequired {
 		return true
 	}
 	for _, asURL := range boundedOAuthAuthorizationServers(flow.prm) {
@@ -327,7 +329,9 @@ func oauthDPoPAdvertised(cc *CheckContext, flow *oauthFlow) bool {
 		if problem != "" || metadata == nil {
 			continue
 		}
-		if len(metadata.DPoPSigningAlgValuesSupported) > 0 || metadata.DPoPBoundAccessTokens {
+		if len(metadata.DPoPSigningAlgValuesSupported) > 0 ||
+			metadata.DPoPBoundAccessTokens ||
+			metadata.DPoPBoundAccessTokensRequired {
 			return true
 		}
 	}

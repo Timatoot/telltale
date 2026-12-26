@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,19 +199,6 @@ func newEventsCheckContext(t *testing.T, srv *httptest.Server, advertised, activ
 	}
 }
 
-func eventsReserveTCPAddr(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve local port: %v", err)
-	}
-	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatalf("close reserved listener: %v", err)
-	}
-	return addr
-}
-
 func eventsCertPool(t *testing.T, der []byte) *x509.CertPool {
 	t.Helper()
 	cert, err := x509.ParseCertificate(der)
@@ -372,6 +360,9 @@ func eventsSendEvent(client *http.Client, callbackURL, secret, mode string) (int
 	case "missing_webhook_id_standard":
 		includeID = false
 	case "missing_signature":
+		signature = ""
+	case "unsigned_no_id":
+		includeID = false
 		signature = ""
 	}
 	return eventsSendWebhook(client, callbackURL, webhookID, timestamp, signature, includeID, body)
@@ -813,13 +804,12 @@ type eventsHarnessFixture struct {
 
 func newEventsHarnessFixture(t *testing.T, behavior eventsHarnessFixtureBehavior) *eventsHarnessFixture {
 	t.Helper()
-	listenAddr := eventsReserveTCPAddr(t)
 	certDER, certFile, keyFile := eventsWriteTestCertFiles(t, "127.0.0.1")
 	pool := eventsCertPool(t, certDER)
 	fixture := &eventsHarnessFixture{
 		t:              t,
-		listenAddr:     listenAddr,
-		callbackURL:    "https://" + listenAddr,
+		listenAddr:     "127.0.0.1:0",
+		callbackURL:    "https://127.0.0.1:0",
 		callbackClient: eventsTLSClient(pool),
 		tlsCertFile:    certFile,
 		tlsKeyFile:     keyFile,
@@ -942,6 +932,8 @@ func (f *eventsHarnessFixture) serveSubscribe(w http.ResponseWriter, req eventsT
 		// omit refreshBefore
 	case "numeric_huge":
 		result["refreshBefore"] = int64(864000000000)
+	case "numeric_overflow":
+		result["refreshBefore"] = 1e20
 	default:
 		f.t.Errorf("unknown refreshMode %q", f.behavior.refreshMode)
 	}
@@ -994,9 +986,9 @@ func TestEventsHarnessCompliantFlow(t *testing.T) {
 	if err != nil || len(key) != 32 {
 		t.Fatalf("decoded secret key len=%d err=%v, want 32 bytes", len(key), err)
 	}
-	callbackPattern := regexp.MustCompile(`^https://` + regexp.QuoteMeta(fixture.listenAddr) + `/telltale-wh/[0-9a-f]{32}$`)
+	callbackPattern := regexp.MustCompile(`^https://127\.0\.0\.1:[1-9][0-9]*/telltale-wh/[0-9a-f]{32}$`)
 	if !callbackPattern.MatchString(deliveryURL) {
-		t.Fatalf("delivery.url = %q, want exact random /telltale-wh/<32-hex> path", deliveryURL)
+		t.Fatalf("delivery.url = %q, want exact bound port + random /telltale-wh/<32-hex> path", deliveryURL)
 	}
 	if ttlMs != webhookAbsurdTTLMs {
 		t.Fatalf("ttlMs = %d, want %d", ttlMs, webhookAbsurdTTLMs)
@@ -1126,6 +1118,13 @@ func TestEventsHarnessReplayAndTTLFindings(t *testing.T) {
 			challengeMode:  "valid",
 			eventMode:      "valid",
 			refreshMode:    "numeric_huge",
+			wantDetailPart: "7-day",
+		},
+		{
+			name:           "float64 overflow refreshBefore",
+			challengeMode:  "valid",
+			eventMode:      "valid",
+			refreshMode:    "numeric_overflow",
 			wantDetailPart: "7-day",
 		},
 		{
@@ -1261,16 +1260,15 @@ func TestEventsHarnessSecretsPropagateThroughRunner(t *testing.T) {
 }
 
 func TestEventsWebhookHarnessBoundsTLSAndShutdown(t *testing.T) {
-	addr := eventsReserveTCPAddr(t)
-	callbackBase := "https://" + addr + "/base/"
 	harness, err := startWebhookHarness(webhookHarnessConfig{
-		ListenAddr:  addr,
-		CallbackURL: callbackBase,
+		ListenAddr:  "127.0.0.1:0",
+		CallbackURL: "https://127.0.0.1:0/base/",
 	})
 	if err != nil {
 		t.Fatalf("startWebhookHarness: %v", err)
 	}
 	t.Cleanup(func() { harness.shutdown(context.Background()) })
+	addr := harness.listener.Addr().String()
 
 	pathPattern := regexp.MustCompile(`^/base/telltale-wh/[0-9a-f]{32}$`)
 	if !pathPattern.MatchString(harness.callbackPath) {
@@ -1375,10 +1373,9 @@ func TestEventsWebhookHarnessBoundsTLSAndShutdown(t *testing.T) {
 }
 
 func TestEventsWebhookHarnessRequestCap(t *testing.T) {
-	addr := eventsReserveTCPAddr(t)
 	harness, err := startWebhookHarness(webhookHarnessConfig{
-		ListenAddr:  addr,
-		CallbackURL: "https://" + addr,
+		ListenAddr:  "127.0.0.1:0",
+		CallbackURL: "https://127.0.0.1:0",
 	})
 	if err != nil {
 		t.Fatalf("startWebhookHarness: %v", err)
@@ -1410,14 +1407,14 @@ func TestEventsWebhookHarnessRequestCap(t *testing.T) {
 }
 
 func TestEventsWebhookHarnessShutdownIgnoresCanceledContext(t *testing.T) {
-	addr := eventsReserveTCPAddr(t)
 	harness, err := startWebhookHarness(webhookHarnessConfig{
-		ListenAddr:  addr,
-		CallbackURL: "https://" + addr,
+		ListenAddr:  "127.0.0.1:0",
+		CallbackURL: "https://127.0.0.1:0",
 	})
 	if err != nil {
 		t.Fatalf("startWebhookHarness: %v", err)
 	}
+	addr := harness.listener.Addr().String()
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
@@ -1434,18 +1431,17 @@ func TestEventsWebhookHarnessShutdownIgnoresCanceledContext(t *testing.T) {
 }
 
 func TestEventsWebhookHarnessCertificateErrors(t *testing.T) {
-	addr := eventsReserveTCPAddr(t)
 	if _, err := startWebhookHarness(webhookHarnessConfig{
-		ListenAddr:  addr,
-		CallbackURL: "https://" + addr,
+		ListenAddr:  "127.0.0.1:0",
+		CallbackURL: "https://127.0.0.1:0",
 		TLSCertFile: "missing-cert.pem",
 		TLSKeyFile:  "missing-key.pem",
 	}); err == nil || !strings.Contains(err.Error(), "load webhook TLS certificate") {
 		t.Fatalf("missing cert error = %v", err)
 	}
 	if _, err := startWebhookHarness(webhookHarnessConfig{
-		ListenAddr:  addr,
-		CallbackURL: "http://" + addr,
+		ListenAddr:  "127.0.0.1:0",
+		CallbackURL: "http://127.0.0.1:0",
 	}); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("non-https callback error = %v", err)
 	}
@@ -1511,5 +1507,109 @@ func TestEventsCatalogAndDefaultSchedule(t *testing.T) {
 	if check.Name != "events-webhooks" || !check.RequiresDiscovery || check.RequiresOptIn ||
 		check.Run == nil {
 		t.Fatalf("unexpected events check registration: %+v", check)
+	}
+}
+
+func TestEventsHarnessUnsignedMissingWebhookIDFlagsBoth(t *testing.T) {
+	fixture := newEventsHarnessFixture(t, eventsHarnessFixtureBehavior{
+		challengeMode: "valid",
+		eventMode:     "unsigned_no_id",
+	})
+	result := CheckEventsAndWebhooks(fixture.checkContext(true, ""))
+	if result.Status != StatusCompleted {
+		t.Fatalf("status=%s detail=%q", result.Status, result.Detail)
+	}
+	if sig := findingsByID(result.Findings, findingEventWebhookSignatureWeak); len(sig) != 1 {
+		t.Fatalf("signature findings = %d, want 1: %+v", len(sig), result.Findings)
+	}
+	if replay := findingsByID(result.Findings, findingEventWebhookReplayOrTTL); len(replay) != 1 {
+		t.Fatalf("replay findings = %d, want 1: %+v", len(replay), result.Findings)
+	}
+}
+
+func TestEventsHarnessTimeoutAwaitsUnsubscribeAndPreservesSecrets(t *testing.T) {
+	certDER, certFile, keyFile := eventsWriteTestCertFiles(t, "127.0.0.1")
+	pool := eventsCertPool(t, certDER)
+	var unsubscribed atomic.Bool
+	var capturedSecret string
+	var secretMu sync.Mutex
+	server := newEventsTestServer(t, func(w http.ResponseWriter, req eventsTestRequest) {
+		switch req.Method {
+		case "server/discover":
+			eventsWriteRPCResult(w, http.StatusOK, map[string]any{
+				"protocolVersion": string(model.Era20260728),
+				"capabilities": map[string]any{
+					"extensions": map[string]any{eventsExtensionKey: map[string]any{}},
+				},
+			})
+		case "events/list":
+			eventsWriteRPCResult(w, http.StatusOK, map[string]any{
+				"resultType": "complete",
+				"events":     []any{map[string]any{"name": "incident.created", "delivery": []string{"webhook"}}},
+			})
+		case "events/subscribe":
+			headerName := req.Header.Get("Mcp-Name")
+			if headerName != eventsParamString(req, "name") {
+				eventsWriteRPCError(w, http.StatusBadRequest, rawprobe.ErrCodeHeaderMismatch, "header mismatch")
+				return
+			}
+			deliveryURL := eventsParamDelivery(req, "url")
+			if !strings.Contains(deliveryURL, webhookPathPrefix) {
+				eventsWriteRPCError(w, http.StatusBadRequest, -32602, "rejected")
+				return
+			}
+			secret := eventsParamDelivery(req, "secret")
+			secretMu.Lock()
+			capturedSecret = secret
+			secretMu.Unlock()
+			_, _, _ = eventsSendChallenge(eventsTLSClient(pool), deliveryURL, secret, "valid")
+			// Never deliver an event so harness.waitForEvent waits until budget expiration.
+			eventsWriteRPCResult(w, http.StatusOK, map[string]any{
+				"resultType":    "complete",
+				"id":            "sub_timeout",
+				"refreshBefore": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			})
+		case "events/unsubscribe":
+			time.Sleep(80 * time.Millisecond)
+			unsubscribed.Store(true)
+			eventsWriteRPCResult(w, http.StatusOK, map[string]any{"resultType": "complete"})
+		}
+	})
+	transport, ok := server.server.Client().Transport.(*http.Transport)
+	if !ok || transport.TLSClientConfig == nil {
+		t.Fatal("test server missing TLS config")
+	}
+	result, err := Run(context.Background(), Config{
+		TargetURL:          server.server.URL + "/mcp",
+		Endpoint:           server.server.URL + "/mcp",
+		Era:                "auto",
+		ActiveConformance:  true,
+		AllowPrivateTarget: true,
+		RequestTimeout:     2 * time.Second,
+		ProbeBudget:        600 * time.Millisecond,
+		TLSConfig:          transport.TLSClientConfig.Clone(),
+		WebhookListen:      "127.0.0.1:0",
+		WebhookCallbackURL: "https://127.0.0.1:0",
+		WebhookTLSCert:     certFile,
+		WebhookTLSKey:      keyFile,
+		Checks: []Check{{
+			Name:              "events-webhooks",
+			CheckID:           "EVT-01",
+			RequiresDiscovery: true,
+			Run:               CheckEventsAndWebhooks,
+		}},
+		Policy: model.Policy{FailOn: "high", Strict: true},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !unsubscribed.Load() {
+		t.Fatal("Run returned before deferred events/unsubscribe completed")
+	}
+	secretMu.Lock()
+	secret := capturedSecret
+	secretMu.Unlock()
+	if secret == "" || !slices.Contains(result.RedactionSecrets, secret) {
+		t.Fatalf("budget timeout dropped webhook secret %q from %q", secret, result.RedactionSecrets)
 	}
 }

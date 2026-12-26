@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	h2StdioCleanupTimeout = 15 * time.Second
-	hostStdioGrace        = time.Second
-	hostStdioTermGrace    = 500 * time.Millisecond
+	h2StdioCleanupTimeout       = 15 * time.Second
+	h2StdioSniffFallbackTimeout = 200 * time.Millisecond
+	hostStdioGrace              = time.Second
+	hostStdioTermGrace          = 500 * time.Millisecond
 )
 
 type h2StdioSession interface {
@@ -173,6 +174,11 @@ func RunH2Stdio(ctx context.Context, cfg Config) (result *Result, err error) {
 	}
 
 	sniff := transport.Conn().SniffResult()
+	if !sniff.Complete && budgetCtx.Err() == nil {
+		sniffCtx, sniffCancel := context.WithTimeout(budgetCtx, h2StdioSniffFallbackTimeout)
+		sniff = transport.Conn().Sniff(sniffCtx)
+		sniffCancel()
+	}
 	results := make([]CheckResult, 0, len(delegatedResults)+2)
 	results = append(results,
 		h2StdioPollutionResult(checkCtx, sniff),
@@ -205,7 +211,7 @@ func h2StdioPollutionResult(cc *CheckContext, sniff h2stdio.SniffResult) CheckRe
 		result.Findings = []model.Finding{
 			h2StdioFinding(cc, findingH2StdioStdoutPollution, "stdout", "stdout_preface", detail),
 		}
-	case sniff.Complete:
+	case sniff.Complete && !sniff.Incomplete && sniff.SettingsObserved && !sniff.ClientPreface:
 		result.Status = StatusCompleted
 		result.Detail = "server stdout began with a valid HTTP/2 preface"
 	default:
@@ -351,23 +357,32 @@ func startPodmanH2StdioSession(ctx context.Context, cfg Config) (h2StdioSession,
 		cleanupErr := cleanupPodmanRun(cleanupCtx, runtime, runID, fixtures, runDir)
 		return nil, errors.Join(err, cleanupErr)
 	}
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		if stderr := raw.Stderr(); stderr != nil {
+			_, _ = io.Copy(io.Discard, stderr)
+		}
+	}()
 	return &podmanH2StdioSession{
-		raw:      raw,
-		runtime:  runtime,
-		runID:    runID,
-		fixtures: fixtures,
-		runDir:   runDir,
+		raw:        raw,
+		runtime:    runtime,
+		runID:      runID,
+		fixtures:   fixtures,
+		runDir:     runDir,
+		stderrDone: stderrDone,
 	}, nil
 }
 
 type podmanH2StdioSession struct {
-	raw       *sandbox.RawStdioSession
-	runtime   sandbox.ContainerRuntime
-	runID     string
-	fixtures  *sandbox.FixtureManager
-	runDir    string
-	closeOnce sync.Once
-	closeErr  error
+	raw        *sandbox.RawStdioSession
+	runtime    sandbox.ContainerRuntime
+	runID      string
+	fixtures   *sandbox.FixtureManager
+	runDir     string
+	stderrDone chan struct{}
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 func (s *podmanH2StdioSession) Stdout() io.ReadCloser { return s.raw.Stdout() }
@@ -380,6 +395,9 @@ func (s *podmanH2StdioSession) Close() error {
 			if err := s.raw.Close(); err != nil && !isH2TargetCloseError(err) {
 				errs = append(errs, err)
 			}
+		}
+		if s.stderrDone != nil {
+			<-s.stderrDone
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), h2StdioCleanupTimeout)
 		defer cancel()
@@ -460,21 +478,24 @@ func startHostH2StdioSession(ctx context.Context, argv []string) (*hostH2StdioSe
 	if err != nil {
 		return nil, fmt.Errorf("probe: create stdio stdin: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("probe: create stdio stdout: %w", err)
 	}
+	cmd.Stdout = stdoutW
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = stdoutW.Close()
+		_ = stdoutR.Close()
 		return nil, fmt.Errorf("probe: start --stdio-cmd: %w", err)
 	}
+	_ = stdoutW.Close()
 	session := &hostH2StdioSession{
 		cmd:    cmd,
 		stdin:  stdin,
-		stdout: stdout,
+		stdout: stdoutR,
 		exited: make(chan struct{}),
 	}
 	go func() {

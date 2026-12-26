@@ -222,6 +222,57 @@ const cfg = { issuerUrl: "https://auth.example.test", clientSecret: "fixture-har
 			t.Fatalf("test path findings = %+v, want none", findings)
 		}
 	})
+
+	t.Run("unrelated client_secret and private_key and wifi config stay clean in OAuth/HTTP repo", func(t *testing.T) {
+		extracted := extractWIFRepo(t, map[string]string{
+			"server.py": `from mcp.server.fastmcp import FastMCP
+from mcp.server.auth.settings import AuthSettings
+import os
+
+mcp = FastMCP("demo")
+auth = AuthSettings(
+    issuer_url="https://auth.example.test",
+    token_endpoint="https://auth.example.test/token",
+    client_secret=os.getenv("CLIENT_SECRET", ""),
+)
+tls = {"private_key": "/etc/ssl/key.pem"}
+stripe = {"client_secret": "sk_live_unrelated_non_oauth"}
+wifi = {"wifi_ssid": "corp", "client_secret": "wifi-key-123"}
+standalone_secret = "not-oauth-wif"
+client_secret = "standalone-non-oauth-secret"
+private_key = "standalone-non-oauth-key"
+workload_secret = "python-workload-context-secret"
+app = mcp.streamable_http_app()
+`,
+			"config.ts": `import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+
+export const oauth = {
+  issuerUrl: "https://auth.example.test",
+  clientSecret: process.env.CLIENT_SECRET,
+};
+export const tls = { privateKey: "/etc/ssl/key.pem" };
+export const stripe = { clientSecret: "sk_live_unrelated_ts" };
+export const wifiConfig = { wifiSsid: "corp", clientSecret: "wifi-ts-123" };
+export const clientSecret = "standalone-ts-client-secret";
+export const workloadSecret = "ts-workload-context-secret";
+`,
+		})
+		findings := EvaluateOAuth(extracted.Transports, extracted.OAuthScopeDetected, extracted.OAuthConfigIssues, nil, false)
+		var secrets []model.Finding
+		for _, finding := range findings {
+			if finding.ID == wifStaticSecret {
+				secrets = append(secrets, finding)
+			}
+		}
+		if len(secrets) != 2 {
+			t.Fatalf("expected only 2 workload_secret findings, got %d: %+v", len(secrets), findings)
+		}
+		for _, finding := range secrets {
+			if !strings.Contains(finding.Evidence[0].Detail, "workload_secret") {
+				t.Fatalf("unexpected non-workload finding: %+v", finding)
+			}
+		}
+	})
 }
 
 func TestWIFStaticRuleCatalogMetadata(t *testing.T) {

@@ -75,9 +75,10 @@ func (f *sourceFile) checkWIFEntry(key string, val, locNode *sitter.Node, inOAut
 	if !secret || val == nil {
 		return
 	}
-	if inOAuthBlock || isContext {
-		f.oauthScope = true
+	if !inOAuthBlock && !isContext {
+		return
 	}
+	f.oauthScope = true
 	if wif.IsTestPath(f.path) {
 		return
 	}

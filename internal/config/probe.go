@@ -334,7 +334,7 @@ func validateProbeWebhookFlags(pc *ProbeConfig, seen map[string]bool) error {
 		if parsed.User != nil {
 			return errors.New("--webhook-callback-url must not contain userinfo")
 		}
-		if parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(pc.WebhookCallbackURL, "#") {
+		if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(pc.WebhookCallbackURL, "#") {
 			return errors.New("--webhook-callback-url must not contain a query or fragment")
 		}
 	}
@@ -347,6 +347,12 @@ func validateProbeWebhookFlags(pc *ProbeConfig, seen map[string]bool) error {
 		}
 		if keySet && strings.TrimSpace(pc.WebhookTLSKey) == "" {
 			return errors.New("--webhook-tls-key must not be empty")
+		}
+		if strings.ContainsAny(pc.WebhookTLSCert, "\r\n\x00") {
+			return errors.New("--webhook-tls-cert contains a forbidden control character")
+		}
+		if strings.ContainsAny(pc.WebhookTLSKey, "\r\n\x00") {
+			return errors.New("--webhook-tls-key contains a forbidden control character")
 		}
 		if certSet != keySet {
 			return errors.New("--webhook-tls-cert and --webhook-tls-key must be provided together")

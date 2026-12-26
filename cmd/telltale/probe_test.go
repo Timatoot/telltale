@@ -530,3 +530,39 @@ func TestProbeCLIH2StdioInvalidArgumentsAndTargetEnvRedaction(t *testing.T) {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, redactOut.String(), redactErr.String())
 	}
 }
+
+func TestProbeCLIWebhookWiringAndValidation(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"probe", "https://probe.example.test/mcp",
+		"--webhook-listen", "127.0.0.1:0",
+		"--webhook-callback-url", "https://127.0.0.1:0",
+	}, &stdout, &stderr)
+	if code != exitFatalError || !strings.Contains(stderr.String(), "--active-conformance") {
+		t.Fatalf("webhook without active exit=%d stderr=%q", code, stderr.String())
+	}
+
+	var captured probe.Config
+	runner := func(_ context.Context, cfg probe.Config) (*probe.Result, error) {
+		captured = cfg
+		builder := &probe.ProbeReportBuilder{Endpoint: cfg.Endpoint, ProtocolEra: model.Era20260728}
+		return &probe.Result{Report: builder.Build(model.Policy{FailOn: cfg.Policy.FailOn})}, nil
+	}
+	var out, errBuf bytes.Buffer
+	code = runProbeWith([]string{
+		"probe", "https://probe.example.test/mcp", "--active-conformance",
+		"--webhook-listen", "127.0.0.1:0",
+		"--webhook-callback-url", "https://callback.example.test/hook",
+		"--webhook-tls-cert", "cert.pem",
+		"--webhook-tls-key", "key.pem",
+	}, &out, &errBuf, runner)
+	if code != exitPass || errBuf.Len() != 0 {
+		t.Fatalf("webhook wiring exit=%d stderr=%q", code, errBuf.String())
+	}
+	if !captured.ActiveConformance || captured.WebhookListen != "127.0.0.1:0" ||
+		captured.WebhookCallbackURL != "https://callback.example.test/hook" ||
+		captured.WebhookTLSCert != "cert.pem" || captured.WebhookTLSKey != "key.pem" {
+		t.Fatalf("captured webhook config = %+v", captured)
+	}
+}

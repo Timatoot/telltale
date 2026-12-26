@@ -194,6 +194,12 @@ func TestIDJAGLeakedIdPAllowlist(t *testing.T) {
 			wantFinding: false,
 		},
 		{
+			name:        "untrusted_issuer_plus_single_docs_url_clean",
+			status:      http.StatusBadRequest,
+			body:        `{"error":"invalid_issuer","error_description":"untrusted issuer https://untrusted-idp.telltale.invalid","error_uri":"https://docs.example/errors"}`,
+			wantFinding: false,
+		},
+		{
 			name:        "generic_error_clean",
 			status:      http.StatusBadRequest,
 			body:        `{"error":"invalid_request"}`,
@@ -457,6 +463,37 @@ func TestWIFLiveSPIFFEMetadataLint(t *testing.T) {
 		if len(findings) != 1 || findings[0].SurfaceID != "server/discover" ||
 			!strings.Contains(findings[0].Evidence[0].Detail, "$.spiffe_id") {
 			t.Fatalf("discover SPIFFE findings = %+v", result.Findings)
+		}
+	})
+
+	t.Run("non-URI spiffe metadata keys stay clean while spiffe_id is validated", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp":
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/.well-known/oauth-protected-resource":
+				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
+					`{"resource":%q,"authorization_servers":[%q],"spiffe_trust_domain":"prod.example.org","spiffe_bundle_endpoint":"https://bundles.example/jwks","spiffe_id":"https://not-spiffe.example"}`,
+					srv.URL+"/mcp", srv.URL))
+			case "/.well-known/oauth-authorization-server":
+				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
+					`{"issuer":%q,"token_endpoint":%q}`,
+					srv.URL, srv.URL+"/token"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		result := CheckWIF(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		findings := findingsByID(result.Findings, findingAuthWIFSPIFFEInvalid)
+		if len(findings) != 1 || !strings.Contains(findings[0].Evidence[0].Detail, "$.spiffe_id") {
+			t.Fatalf("expected only $.spiffe_id finding, got %+v", findings)
 		}
 	})
 

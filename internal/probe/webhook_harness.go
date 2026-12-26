@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +107,7 @@ func startWebhookHarness(cfg webhookHarnessConfig) (*webhookHarness, error) {
 	callbackURL.Path = callbackPath
 	callbackURL.RawPath = ""
 	callbackURL.RawQuery = ""
+	callbackURL.ForceQuery = false
 	callbackURL.Fragment = ""
 
 	var secretBytes [32]byte
@@ -121,6 +123,14 @@ func startWebhookHarness(cfg webhookHarnessConfig) (*webhookHarness, error) {
 	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return nil, fmt.Errorf("listen on webhook address: %w", err)
+	}
+	if base.Port() == "0" {
+		tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+		if !ok || tcpAddr.Port <= 0 {
+			_ = listener.Close()
+			return nil, errors.New("webhook listener did not bind a valid TCP port")
+		}
+		callbackURL.Host = net.JoinHostPort(base.Hostname(), strconv.Itoa(tcpAddr.Port))
 	}
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{cert},
@@ -360,7 +370,7 @@ func (h *webhookHarness) handleDelivery(w http.ResponseWriter, r *http.Request, 
 	}
 	h.mu.Lock()
 	h.eventsReceived++
-	if !signatureOK && webhookID != "" {
+	if !signatureOK && (webhookID != "" || len(r.Header.Values("webhook-signature")) == 0) {
 		h.signatureWeak = true
 	}
 	if webhookID == "" || (eventID != "" && webhookID == eventID) {
@@ -506,7 +516,9 @@ func (h *webhookHarness) shutdown(ctx context.Context) {
 	h.shutdownOnce.Do(func() {
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), webhookShutdownTimeout)
 		defer cancel()
-		_ = h.server.Shutdown(shutdownCtx)
+		if err := h.server.Shutdown(shutdownCtx); err != nil {
+			_ = h.server.Close()
+		}
 		_ = h.listener.Close()
 		select {
 		case <-h.serveDone:

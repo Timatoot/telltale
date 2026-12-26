@@ -38,6 +38,8 @@ const (
 	clientPreface           = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 	settingsHeaderLen       = 9
 	settingsEntryLen        = 6
+	settingsFlagACK         = 0x01
+	maxSettingsACKs         = 4
 	maxSettingsPayloadBytes = 1 << 20
 	maxPollutionRawBytes    = 256
 	maxPollutionExcerpt     = 192
@@ -190,16 +192,21 @@ type PipeConn struct {
 	closeOnce    sync.Once
 	closeErr     error
 
-	deadlineMu    sync.Mutex
-	readDeadline  time.Time
-	writeDeadline time.Time
+	deadlineMu      sync.Mutex
+	readDeadline    time.Time
+	writeDeadline   time.Time
+	readDeadlineCh  chan struct{}
+	writeDeadlineCh chan struct{}
 
-	readMu      sync.Mutex
-	buffered    []byte
-	pendingErr  error
-	sniffDone   bool
-	sniffDoneCh chan struct{}
-	sniffOnce   sync.Once
+	readMu        sync.Mutex
+	buffered      []byte
+	pendingErr    error
+	readStreamErr error
+	sniffDone     bool
+	sniffOffset   int
+	sniffAckCount int
+	sniffDoneCh   chan struct{}
+	sniffOnce     sync.Once
 
 	writeMu    sync.Mutex
 	writeErrMu sync.Mutex
@@ -213,13 +220,15 @@ type PipeConn struct {
 // peer's initial bytes for HTTP/2 prefaces and stdout debug pollution.
 func NewPipeConn(reader io.ReadCloser, writer io.WriteCloser) *PipeConn {
 	return &PipeConn{
-		reader:       reader,
-		writer:       writer,
-		readCh:       make(chan readChunk),
-		writeCh:      make(chan writeRequest),
-		writeStopped: make(chan struct{}),
-		closed:       make(chan struct{}),
-		sniffDoneCh:  make(chan struct{}),
+		reader:          reader,
+		writer:          writer,
+		readCh:          make(chan readChunk),
+		writeCh:         make(chan writeRequest),
+		writeStopped:    make(chan struct{}),
+		closed:          make(chan struct{}),
+		sniffDoneCh:     make(chan struct{}),
+		readDeadlineCh:  make(chan struct{}),
+		writeDeadlineCh: make(chan struct{}),
 	}
 }
 
@@ -238,7 +247,11 @@ func (a pipeAddr) String() string  { return string(a) }
 func (c *PipeConn) SetDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	c.readDeadline = t
+	close(c.readDeadlineCh)
+	c.readDeadlineCh = make(chan struct{})
 	c.writeDeadline = t
+	close(c.writeDeadlineCh)
+	c.writeDeadlineCh = make(chan struct{})
 	c.deadlineMu.Unlock()
 	return nil
 }
@@ -247,6 +260,8 @@ func (c *PipeConn) SetDeadline(t time.Time) error {
 func (c *PipeConn) SetReadDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	c.readDeadline = t
+	close(c.readDeadlineCh)
+	c.readDeadlineCh = make(chan struct{})
 	c.deadlineMu.Unlock()
 	return nil
 }
@@ -255,20 +270,22 @@ func (c *PipeConn) SetReadDeadline(t time.Time) error {
 func (c *PipeConn) SetWriteDeadline(t time.Time) error {
 	c.deadlineMu.Lock()
 	c.writeDeadline = t
+	close(c.writeDeadlineCh)
+	c.writeDeadlineCh = make(chan struct{})
 	c.deadlineMu.Unlock()
 	return nil
 }
 
-func (c *PipeConn) readDeadlineValue() time.Time {
+func (c *PipeConn) readDeadlineState() (time.Time, <-chan struct{}) {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
-	return c.readDeadline
+	return c.readDeadline, c.readDeadlineCh
 }
 
-func (c *PipeConn) writeDeadlineValue() time.Time {
+func (c *PipeConn) writeDeadlineState() (time.Time, <-chan struct{}) {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
-	return c.writeDeadline
+	return c.writeDeadline, c.writeDeadlineCh
 }
 
 // Close closes the underlying reader and writer and interrupts blocked I/O.
@@ -325,6 +342,38 @@ func (c *PipeConn) WaitSniff(ctx context.Context) SniffResult {
 	case <-ctx.Done():
 	case <-c.closed:
 	}
+	return c.SniffResult()
+}
+
+// Sniff ensures the initial stdout preface has been read and classified,
+// bounded by ctx, even if the HTTP/2 transport stopped before its read loop
+// consumed initial buffered bytes.
+func (c *PipeConn) Sniff(ctx context.Context) SniffResult {
+	if result := c.SniffResult(); result.Complete {
+		return result
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return c.SniffResult()
+	}
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.sniffDone || c.isClosed() {
+		return c.SniffResult()
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = c.SetReadDeadline(deadline)
+	} else {
+		_ = c.SetReadDeadline(time.Time{})
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.SetReadDeadline(time.Unix(1, 0))
+	})
+	defer stop()
+	c.startReadPump()
+	_ = c.sniffLocked()
 	return c.SniffResult()
 }
 
@@ -453,48 +502,89 @@ func (c *PipeConn) Write(p []byte) (int, error) {
 	default:
 	}
 
-	deadline := c.writeDeadlineValue()
-	var timer *time.Timer
-	var timerC <-chan time.Time
-	if !deadline.IsZero() {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return 0, os.ErrDeadlineExceeded
-		}
-		timer = time.NewTimer(remaining)
-		defer timer.Stop()
-		timerC = timer.C
-	}
-
 	req := writeRequest{data: append([]byte(nil), p...), done: make(chan error, 1)}
-	select {
-	case c.writeCh <- req:
-	case <-timerC:
-		return 0, os.ErrDeadlineExceeded
-	case <-c.closed:
-		return 0, net.ErrClosed
-	case <-c.writeStopped:
-		return 0, c.writeFailure()
-	}
-	select {
-	case err := <-req.done:
-		if err != nil {
-			return 0, err
+sendLoop:
+	for {
+		deadline, deadlineCh := c.writeDeadlineState()
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(remaining)
+			timerC = timer.C
 		}
-		return len(p), nil
-	case <-timerC:
-		return 0, os.ErrDeadlineExceeded
-	case <-c.closed:
-		return 0, net.ErrClosed
-	case <-c.writeStopped:
+		select {
+		case c.writeCh <- req:
+			if timer != nil {
+				timer.Stop()
+			}
+			break sendLoop
+		case <-timerC:
+			return 0, os.ErrDeadlineExceeded
+		case <-deadlineCh:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-c.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, net.ErrClosed
+		case <-c.writeStopped:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, c.writeFailure()
+		}
+	}
+	for {
+		deadline, deadlineCh := c.writeDeadlineState()
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return 0, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(remaining)
+			timerC = timer.C
+		}
 		select {
 		case err := <-req.done:
+			if timer != nil {
+				timer.Stop()
+			}
 			if err != nil {
 				return 0, err
 			}
 			return len(p), nil
-		default:
-			return 0, c.writeFailure()
+		case <-timerC:
+			return 0, os.ErrDeadlineExceeded
+		case <-deadlineCh:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-c.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, net.ErrClosed
+		case <-c.writeStopped:
+			if timer != nil {
+				timer.Stop()
+			}
+			select {
+			case err := <-req.done:
+				if err != nil {
+					return 0, err
+				}
+				return len(p), nil
+			default:
+				return 0, c.writeFailure()
+			}
 		}
 	}
 }
@@ -538,28 +628,43 @@ func (c *PipeConn) Read(p []byte) (int, error) {
 }
 
 func (c *PipeConn) rawReadLocked() ([]byte, error) {
-	deadline := c.readDeadlineValue()
-	var timer *time.Timer
-	var timerC <-chan time.Time
-	if !deadline.IsZero() {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, os.ErrDeadlineExceeded
-		}
-		timer = time.NewTimer(remaining)
-		defer timer.Stop()
-		timerC = timer.C
+	if c.readStreamErr != nil {
+		return nil, c.readStreamErr
 	}
-	select {
-	case chunk := <-c.readCh:
-		if chunk.err != nil {
-			return nil, chunk.err
+	for {
+		deadline, deadlineCh := c.readDeadlineState()
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if !deadline.IsZero() {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return nil, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(remaining)
+			timerC = timer.C
 		}
-		return chunk.data, nil
-	case <-timerC:
-		return nil, os.ErrDeadlineExceeded
-	case <-c.closed:
-		return nil, net.ErrClosed
+		select {
+		case chunk := <-c.readCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			if chunk.err != nil {
+				c.readStreamErr = chunk.err
+				return nil, chunk.err
+			}
+			return chunk.data, nil
+		case <-timerC:
+			return nil, os.ErrDeadlineExceeded
+		case <-deadlineCh:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-c.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return nil, net.ErrClosed
+		}
 	}
 }
 
@@ -598,77 +703,109 @@ func isTimeoutError(err error) bool {
 // classifySniffLocked returns true once the initial preface has been fully
 // classified.
 func (c *PipeConn) classifySniffLocked() bool {
-	buf := c.buffered
-	if len(buf) == 0 {
-		return false
-	}
-	if len(buf) <= len(clientPreface) && bytes.HasPrefix([]byte(clientPreface), buf) {
-		if len(buf) == len(clientPreface) {
-			c.setSniffResult(SniffResult{Complete: true, ClientPreface: true})
+	for {
+		buf := c.buffered[c.sniffOffset:]
+		if len(buf) == 0 {
+			return false
+		}
+		if c.sniffOffset == 0 {
+			if len(buf) <= len(clientPreface) && bytes.HasPrefix([]byte(clientPreface), buf) {
+				if len(buf) == len(clientPreface) {
+					c.setSniffResult(SniffResult{Complete: true, ClientPreface: true})
+					return true
+				}
+				return false
+			}
+			if bytes.HasPrefix(buf, []byte(clientPreface)) {
+				c.setSniffResult(SniffResult{Complete: true, ClientPreface: true})
+				return true
+			}
+		}
+		if len(buf) < settingsHeaderLen {
+			return false
+		}
+		length := int(buf[0])<<16 | int(buf[1])<<8 | int(buf[2])
+		frameType := buf[3]
+		flags := buf[4]
+		streamID := binary.BigEndian.Uint32(buf[5:9]) & 0x7fffffff
+		if frameType != FrameTypeSettings || streamID != 0 {
+			c.setSniffResult(SniffResult{
+				Complete:  true,
+				Pollution: true,
+				Excerpt:   sanitizePollutionExcerpt(buf),
+			})
 			return true
 		}
-		return false
-	}
-	if bytes.HasPrefix(buf, []byte(clientPreface)) {
-		c.setSniffResult(SniffResult{Complete: true, ClientPreface: true})
-		return true
-	}
-	if len(buf) < settingsHeaderLen {
-		return false
-	}
-	length := int(buf[0])<<16 | int(buf[1])<<8 | int(buf[2])
-	frameType := buf[3]
-	streamID := binary.BigEndian.Uint32(buf[5:9])
-	if frameType != FrameTypeSettings || streamID != 0 || length%settingsEntryLen != 0 {
-		c.setSniffResult(SniffResult{
-			Complete:  true,
-			Pollution: true,
-			Excerpt:   sanitizePollutionExcerpt(buf),
-		})
-		return true
-	}
-	if length > maxSettingsPayloadBytes {
+		if flags&settingsFlagACK != 0 {
+			if length != 0 {
+				c.setSniffResult(SniffResult{
+					Complete:  true,
+					Pollution: true,
+					Excerpt:   sanitizePollutionExcerpt(buf),
+				})
+				return true
+			}
+			if c.sniffAckCount >= maxSettingsACKs {
+				c.setSniffResult(SniffResult{
+					Complete:   true,
+					Incomplete: true,
+				})
+				return true
+			}
+			c.sniffAckCount++
+			c.sniffOffset += settingsHeaderLen
+			continue
+		}
+		if length%settingsEntryLen != 0 {
+			c.setSniffResult(SniffResult{
+				Complete:  true,
+				Pollution: true,
+				Excerpt:   sanitizePollutionExcerpt(buf),
+			})
+			return true
+		}
+		if length > maxSettingsPayloadBytes {
+			c.setSniffResult(SniffResult{
+				Complete:   true,
+				Incomplete: true,
+			})
+			return true
+		}
+		total := settingsHeaderLen + length
+		if len(buf) < total {
+			return false
+		}
+		values := make(map[uint16]uint32, length/settingsEntryLen)
+		for offset := settingsHeaderLen; offset < total; offset += settingsEntryLen {
+			id := binary.BigEndian.Uint16(buf[offset : offset+2])
+			value := binary.BigEndian.Uint32(buf[offset+2 : offset+6])
+			values[id] = value
+		}
 		c.setSniffResult(SniffResult{
 			Complete:         true,
-			Incomplete:       true,
 			SettingsObserved: true,
-			Settings:         Settings{Observed: true},
+			Settings:         Settings{Observed: true, Values: values},
 		})
 		return true
 	}
-	total := settingsHeaderLen + length
-	if len(buf) < total {
-		return false
-	}
-	values := make(map[uint16]uint32, length/settingsEntryLen)
-	for offset := settingsHeaderLen; offset < total; offset += settingsEntryLen {
-		id := binary.BigEndian.Uint16(buf[offset : offset+2])
-		value := binary.BigEndian.Uint32(buf[offset+2 : offset+6])
-		values[id] = value
-	}
-	c.setSniffResult(SniffResult{
-		Complete:         true,
-		SettingsObserved: true,
-		Settings:         Settings{Observed: true, Values: values},
-	})
-	return true
 }
 
 func (c *PipeConn) finishSniffOnReadErrorLocked() {
-	buf := c.buffered
+	buf := c.buffered[c.sniffOffset:]
 	if len(buf) == 0 {
-		c.setSniffResult(SniffResult{Complete: true})
+		c.setSniffResult(SniffResult{Complete: true, Incomplete: true})
 		return
 	}
-	if len(buf) <= len(clientPreface) && bytes.HasPrefix([]byte(clientPreface), buf) {
+	if c.sniffOffset == 0 && len(buf) <= len(clientPreface) && bytes.HasPrefix([]byte(clientPreface), buf) {
 		c.setSniffResult(SniffResult{Complete: true, Incomplete: true})
 		return
 	}
 	if len(buf) >= settingsHeaderLen {
 		length := int(buf[0])<<16 | int(buf[1])<<8 | int(buf[2])
 		frameType := buf[3]
-		streamID := binary.BigEndian.Uint32(buf[5:9])
-		if frameType == FrameTypeSettings && streamID == 0 && length%settingsEntryLen == 0 {
+		flags := buf[4]
+		streamID := binary.BigEndian.Uint32(buf[5:9]) & 0x7fffffff
+		if frameType == FrameTypeSettings && streamID == 0 && flags&settingsFlagACK == 0 && length%settingsEntryLen == 0 {
 			// A valid SETTINGS header with a truncated payload is an incomplete
 			// connection, not stdout debug pollution.
 			c.setSniffResult(SniffResult{Complete: true, Incomplete: true})

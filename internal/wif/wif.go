@@ -6,6 +6,7 @@ package wif
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -134,7 +135,40 @@ func IsContextKey(key string) bool {
 			return true
 		}
 	}
-	return normalized == "wif" || strings.HasPrefix(normalized, "wif") || strings.HasSuffix(normalized, "wif")
+	return slices.Contains(splitContextKeySegments(key), "wif")
+}
+
+func splitContextKeySegments(key string) []string {
+	var segments []string
+	var current strings.Builder
+	flush := func() {
+		if current.Len() > 0 {
+			segments = append(segments, strings.ToLower(current.String()))
+			current.Reset()
+		}
+	}
+	for i := 0; i < len(key); i++ {
+		ch := key[i]
+		isLower := ch >= 'a' && ch <= 'z'
+		isUpper := ch >= 'A' && ch <= 'Z'
+		isDigit := ch >= '0' && ch <= '9'
+		if !isLower && !isUpper && !isDigit {
+			flush()
+			continue
+		}
+		if isUpper && current.Len() > 0 {
+			prev := key[i-1]
+			prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			prevUpper := prev >= 'A' && prev <= 'Z'
+			nextLower := i+1 < len(key) && key[i+1] >= 'a' && key[i+1] <= 'z'
+			if prevLowerOrDigit || (prevUpper && nextLower) {
+				flush()
+			}
+		}
+		current.WriteByte(ch)
+	}
+	flush()
+	return segments
 }
 
 // IsHardcodedSecret reports whether value is a non-empty, non-placeholder

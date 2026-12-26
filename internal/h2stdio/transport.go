@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/net/http2"
 )
@@ -20,9 +21,44 @@ var ErrAlreadyDialed = errors.New("h2stdio: stdio connection already dialed")
 // Transport implements http.RoundTripper over a single HTTP/2 prior-knowledge
 // (h2c) connection carried by stdio pipes.
 type Transport struct {
-	conn   *PipeConn
-	rt     *http2.Transport
-	dialed atomic.Bool
+	conn       *PipeConn
+	dialedConn *transportConn
+	rt         *http2.Transport
+	dialed     atomic.Bool
+}
+
+type transportConn struct {
+	*PipeConn
+	closed atomic.Bool
+}
+
+func (c *transportConn) Read(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	n, err := c.PipeConn.Read(p)
+	if c.closed.Load() && err != nil {
+		return n, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *transportConn) Write(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	n, err := c.PipeConn.Write(p)
+	if c.closed.Load() && err != nil {
+		return n, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *transportConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		_ = c.SetDeadline(time.Unix(1, 0))
+	}
+	return nil
 }
 
 // NewTransport builds an HTTP/2 prior-knowledge RoundTripper over reader
@@ -30,7 +66,10 @@ type Transport struct {
 // both streams via Close.
 func NewTransport(reader io.ReadCloser, writer io.WriteCloser) *Transport {
 	conn := NewPipeConn(reader, writer)
-	t := &Transport{conn: conn}
+	t := &Transport{
+		conn:       conn,
+		dialedConn: &transportConn{PipeConn: conn},
+	}
 	t.rt = &http2.Transport{
 		AllowHTTP: true,
 		DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
@@ -40,7 +79,7 @@ func NewTransport(reader io.ReadCloser, writer io.WriteCloser) *Transport {
 			if !t.dialed.CompareAndSwap(false, true) {
 				return nil, ErrAlreadyDialed
 			}
-			return conn, nil
+			return t.dialedConn, nil
 		},
 	}
 	return t
@@ -62,7 +101,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("h2stdio: nil request")
 	}
 	stop := context.AfterFunc(req.Context(), func() {
-		_ = t.conn.Close()
+		_ = t.dialedConn.Close()
 	})
 	resp, err := t.rt.RoundTrip(req)
 	if err != nil {
@@ -109,6 +148,9 @@ func (b *contextBody) Close() error {
 func (t *Transport) Close() error {
 	if t == nil {
 		return nil
+	}
+	if t.dialedConn != nil {
+		_ = t.dialedConn.Close()
 	}
 	t.rt.CloseIdleConnections()
 	if t.conn != nil {
