@@ -371,3 +371,92 @@ func TestRedactedProbeSecretsSkipsShortJWTPayload(t *testing.T) {
 		t.Fatalf("short JWT payload should not be added to fail-closed redaction list: %q", got)
 	}
 }
+
+func TestParseProbeWebhookFlags(t *testing.T) {
+	t.Parallel()
+	defaults, err := Parse([]string{"probe", "https://example.test/mcp"})
+	if err != nil {
+		t.Fatalf("Parse defaults: %v", err)
+	}
+	if defaults.Probe.WebhookListen != "" || defaults.Probe.WebhookCallbackURL != "" ||
+		defaults.Probe.WebhookTLSCert != "" || defaults.Probe.WebhookTLSKey != "" {
+		t.Fatalf("unexpected webhook defaults: %+v", defaults.Probe)
+	}
+
+	cfg, err := Parse([]string{
+		"probe", "https://example.test/mcp", "--active-conformance",
+		"--webhook-listen", "127.0.0.1:0",
+		"--webhook-callback-url", "https://callback.example.test/base",
+		"--webhook-tls-cert", "cert.pem",
+		"--webhook-tls-key", "key.pem",
+	})
+	if err != nil {
+		t.Fatalf("Parse valid webhook flags: %v", err)
+	}
+	p := cfg.Probe
+	if p == nil || p.WebhookListen != "127.0.0.1:0" ||
+		p.WebhookCallbackURL != "https://callback.example.test/base" ||
+		p.WebhookTLSCert != "cert.pem" || p.WebhookTLSKey != "key.pem" {
+		t.Fatalf("unexpected webhook config: %+v", p)
+	}
+
+	for _, args := range [][]string{
+		{"probe", "https://example.test/mcp", "--active-conformance", "--webhook-listen", "0.0.0.0:8443"},
+		{"probe", "https://example.test/mcp", "--active-conformance", "--webhook-callback-url", "https://example.test"},
+		{"probe", "https://example.test/mcp", "--active-conformance", "--webhook-tls-cert", "cert.pem", "--webhook-tls-key", "key.pem"},
+		{"probe", "--active-conformance", "--webhook-listen", "[::1]:8443", "https://example.test/mcp"},
+	} {
+		if _, err := Parse(args); err != nil {
+			t.Fatalf("Parse(%v): %v", args, err)
+		}
+	}
+
+	help, err := Parse([]string{"probe", "--help"})
+	if err != nil {
+		t.Fatalf("Parse help: %v", err)
+	}
+	for _, want := range []string{"-webhook-listen", "-webhook-callback-url", "-webhook-tls-cert", "-webhook-tls-key"} {
+		if !strings.Contains(help.HelpText, want) {
+			t.Fatalf("probe help missing %s:\n%s", want, help.HelpText)
+		}
+	}
+}
+
+func TestParseProbeWebhookValidation(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "listen without active", args: []string{"--webhook-listen", "127.0.0.1:0"}, want: "--active-conformance"},
+		{name: "callback without active", args: []string{"--webhook-callback-url", "https://example.test"}, want: "--active-conformance"},
+		{name: "cert without active", args: []string{"--webhook-tls-cert", "cert.pem"}, want: "--active-conformance"},
+		{name: "key without active", args: []string{"--webhook-tls-key", "key.pem"}, want: "--active-conformance"},
+		{name: "empty listen", args: []string{"--active-conformance", "--webhook-listen", "  "}, want: "--webhook-listen must not be empty"},
+		{name: "bad listen", args: []string{"--active-conformance", "--webhook-listen", "not-an-address"}, want: "host:port"},
+		{name: "bad listen port", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:abc"}, want: "port"},
+		{name: "listen port overflow", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:70000"}, want: "port"},
+		{name: "listen control char", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:80\n"}, want: "control character"},
+		{name: "empty callback", args: []string{"--active-conformance", "--webhook-callback-url", "  "}, want: "--webhook-callback-url must not be empty"},
+		{name: "http callback", args: []string{"--active-conformance", "--webhook-callback-url", "http://example.test/hook"}, want: "https://"},
+		{name: "ftp callback", args: []string{"--active-conformance", "--webhook-callback-url", "ftp://example.test/hook"}, want: "https://"},
+		{name: "callback missing host", args: []string{"--active-conformance", "--webhook-callback-url", "https:///hook"}, want: "valid https:// URL"},
+		{name: "callback userinfo", args: []string{"--active-conformance", "--webhook-callback-url", "https://user:pass@example.test/hook"}, want: "userinfo"},
+		{name: "callback query", args: []string{"--active-conformance", "--webhook-callback-url", "https://example.test/hook?x=1"}, want: "query or fragment"},
+		{name: "callback fragment", args: []string{"--active-conformance", "--webhook-callback-url", "https://example.test/hook#frag"}, want: "query or fragment"},
+		{name: "cert without key", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "cert.pem"}, want: "together"},
+		{name: "key without cert", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-key", "key.pem"}, want: "together"},
+		{name: "empty cert", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "  ", "--webhook-tls-key", "key.pem"}, want: "--webhook-tls-cert must not be empty"},
+		{name: "empty key", args: []string{"--active-conformance", "--webhook-listen", "127.0.0.1:0", "--webhook-tls-cert", "cert.pem", "--webhook-tls-key", "  "}, want: "--webhook-tls-key must not be empty"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"probe", "https://example.test/mcp"}, tc.args...)
+			_, err := Parse(args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%v) error = %v, want %q", tc.args, err, tc.want)
+			}
+		})
+	}
+}
