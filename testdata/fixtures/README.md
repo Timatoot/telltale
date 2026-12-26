@@ -10,6 +10,7 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `contract_vuln` / `contract_benign` | Three explicit annotation mismatches on the positive fixture and zero on the benign control. |
 | `fs_vuln` / `fs_benign` | One static filesystem finding and zero on the confined reader. Each directory also has a synthetic JSON response for hermetic verifier tests. |
 | `registration_forms` | Direct and decorator registrations, low-level annotation titles, opaque input schemas and a synthetic credential in a declared type. |
+| `p0_schemalint/{vuln,benign}` | P0 static schema-lint fixtures in Python + TypeScript: `vuln` emits 16 findings across 12 tools (`SCHEMA-REMOTE-REF`, `SCHEMA-DOS-LIMIT`, `SCHEMA-REDOS-PATTERN`, `SCHEMA-XMCP-HEADER-INVALID`, `SCHEMA-XMCP-HEADER-SENSITIVE`, `SCHEMA-HYGIENE-VIOLATION`); `benign` is a clean 4-tool control with zero findings (`TestP0SchemaLintFixturePositive` / `TestP0SchemaLintFixtureBenign`). |
 | `coverage` | A loop registration, unresolved description, duplicate tool name and cross-file helpers. The registration gap gives strict exit `3`. |
 | `ts_poison_vuln` / `ts_poison_benign` | Four metadata findings, including proven invisible Unicode, and zero on the benign control. |
 | `ts_contract_vuln` / `ts_contract_benign` | Three suspected annotation mismatches and zero on the benign control. |

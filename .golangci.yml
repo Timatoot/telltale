@@ -15,6 +15,12 @@ linters:
         linters:
           - gosec
         text: "G204"
+      # The P0 end-to-end test harness executes the locally built telltale CLI,
+      # the Go toolchain, and the offline SARIF validator with explicit argv.
+      - path: internal/probe/p0_e2e_test.go
+        linters:
+          - gosec
+        text: "G204"
 
 formatters:
   enable:

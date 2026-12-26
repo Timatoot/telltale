@@ -370,15 +370,15 @@ golangci-lint run ./...
 
 - **Depends on:** Slices 1–6
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/p0_e2e_test.go` — end-to-end `telltale probe` CLI tests against in-process mock `httptest.NewTLSServer` targets: (1) fully compliant `2026-07-28` server (exit `0`, zero findings), (2) vulnerable `2026-07-28` server triggering every P0 finding class (exit `1`, valid Canonical JSON `1.3`, valid SARIF `2.1.0` via `check-jsonschema`, valid HTML with zero XSS, zero leaked `--token-a`/`--token-b`), (3) legacy `2025-11-25` server auto-negotiated cleanly.
-  - [ ] `[CREATE]` `testdata/fixtures/p0_schemalint/` — positive & negative static schema fixtures (remote `$ref`, ReDoS regex, `x-mcp-header` PII/invalid, benign schema).
-  - [ ] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — record all P0 finding IDs, SARIF mappings, and release-gate evidence.
+  - [x] `[CREATE]` `internal/probe/p0_e2e_test.go` — end-to-end `telltale probe` CLI tests against in-process mock `httptest.NewTLSServer` targets: (1) fully compliant `2026-07-28` server (exit `0`, zero findings), (2) vulnerable `2026-07-28` server triggering every P0 finding class (exit `1`, valid Canonical JSON `1.3`, valid SARIF `2.1.0` via `check-jsonschema`, valid HTML with zero XSS, zero leaked `--token-a`/`--token-b`), (3) legacy `2025-11-25` server auto-negotiated cleanly.
+  - [x] `[CREATE]` `testdata/fixtures/p0_schemalint/` — positive & negative static schema fixtures (remote `$ref`, ReDoS regex, `x-mcp-header` PII/invalid, benign schema).
+  - [x] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — record all P0 finding IDs, SARIF mappings, and release-gate evidence.
 
 #### P0 Release Gate
-- [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-- [ ] `CGO_ENABLED=1 go test -race -count=1 ./...`
-- [ ] `golangci-lint fmt ./... && golangci-lint run ./...`
-- [ ] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-- [ ] `bash scripts/check-test-diff.sh`
+- [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./...`
+- [x] `golangci-lint fmt ./... && golangci-lint run ./...`
+- [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+- [x] `bash scripts/check-test-diff.sh`

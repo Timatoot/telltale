@@ -2,7 +2,7 @@
 
 > **Status:** Current baseline is **v7 + post-v7 Wave 4 / `ENV-*` hardening** (Canonical JSON Schema `1.2`, 28 implemented finding IDs including the additive `ENV-*` environment-variable leak family; latest full live Rootless Podman release gate is v7 and post-v7 static coverage is recorded in [test-matrix.md](architecture/test-matrix.md#v7-release-gate)). The v7 rule-net expansion plan is archived in [PLAN_V7.md](plan_archive/PLAN_V7.md); historical v1–v7 plans live under `docs/plan_archive/`.
 >
-> **v8 foundation (specified; implementation in progress):** Separates the strictly offline `telltale audit` / `telltale-sweep` boundary from the explicitly networked `telltale probe <url>` command, adds the additive Canonical JSON Schema `1.3` metadata model (protocol era, normative level, deprecation milestone, OWASP/SEP/RFC mappings, report check IDs) and era-aware OWASP-mapped SARIF, and establishes the public pure-Go offline analyzer packages `pkg/schemalint`, `pkg/skillaudit`, and `pkg/appaudit`. See [PLAN_FOUNDATION.md](PLAN_FOUNDATION.md) and [live-probe.md](architecture/live-probe.md).
+> **v8 P0 implemented:** Separates the strictly offline `telltale audit` / `telltale-sweep` boundary from the explicitly networked `telltale probe <url>` command, adds the additive Canonical JSON Schema `1.3` metadata model (protocol era, normative level, deprecation milestone, OWASP/SEP/RFC mappings, report check IDs) and era-aware OWASP-mapped SARIF, implements all 25 P0 finding IDs (`HTTP-01`–`HTTP-07`, `AUTH-01`–`AUTH-05`, `SCH-01`–`SCH-03`, `HTTP-05`, 53 total with the preserved 28 Schema `1.2` IDs), and ships the pure-Go `pkg/schemalint` analyzer plus P0 mock/fixture suites and release-gate evidence ([test-matrix.md § v8 P0](architecture/test-matrix.md#v8-p0-edge-case-coverage)). P1/P2 packages (`pkg/skillaudit`, `pkg/appaudit`) and checks remain specified in [PLAN_P1.md](PLAN_P1.md) / [PLAN_P2.md](PLAN_P2.md). See [PLAN_FOUNDATION.md](PLAN_FOUNDATION.md) and [live-probe.md](architecture/live-probe.md).
 
 ---
 
@@ -145,6 +145,40 @@ Schema `1.3` is a strictly additive evolution of `1.2`; all 28 existing finding 
 * **Probe findings & fingerprints:** live wire findings use `origin: "runtime"`, `static_status: "none"`, and `dynamic_status: "confirmed"`. Probe fingerprints are `SHA-256(ruleID + "\x00" + endpoint + "\x00" + surface + "\x00" + anchor)` hex strings — never timestamps, request IDs, or bearer tokens.
 * **SARIF `2.1.0`:** rules add optional `properties.tags` with CWEs, OWASP IDs, spec refs, `era:<era>`, and `normative:<level>`; results emit optional `era`, `normative_level`, `deprecation_milestone`, `check_id`, `owasp`, and `spec_refs` properties only when non-empty. `message.markdown` is never used and probe findings with no source location omit `locations`.
 * **Catalogs:** v8 plan finding catalogs (`PLAN_P0.md`, `PLAN_P1.md`, `PLAN_P2.md`) register new deterministic finding IDs with fixed severities in `internal/probe/catalog.go` (live) and `internal/rules/engine.go` (static), preserving all Schema `1.2` IDs. Public offline analyzers emit `pkg/linttypes.Finding` values adapted deterministically into `model.Finding`.
+
+### P0 Finding Catalog (implemented in Schema `1.3`)
+
+Schema `1.3` adds the 25 fixed P0 finding IDs below (53 total with the 28 preserved Schema `1.2` IDs). Live wire findings carry `origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`; static schema findings use `origin: "static"` with `static_status` `proven` or `suspected` as listed in the catalog implementation. Each ID is registered with one severity and the exact mappings shown.
+
+| Finding ID | Check | Severity | Family | CWE | OWASP | Spec / RFC | Normative | Surface |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `HTTP-DNS-REBINDING-ORIGIN` | `HTTP-01` | `high` | `http_conformance` | `CWE-350`, `CWE-346` | `MCP07` | `SEP-3609` | `MUST` | Live probe |
+| `HTTP-DNS-REBINDING-HOST` | `HTTP-01` | `high` | `http_conformance` | `CWE-350`, `CWE-346` | `MCP07` | `SEP-3609` | `MUST` | Live probe |
+| `HTTP-ALLOWED-HOSTS-LEAK` | `HTTP-01` | `low` | `http_conformance` | `CWE-200` | `MCP07` | `SEP-3609` | `SHOULD` | Live probe |
+| `HTTP-ORIGIN-REQUIRED-FOR-NONBROWSER` | `HTTP-01` | `low` | `http_conformance` | `CWE-757` | `MCP07` | `2026-07-28` | `MUST` | Live probe |
+| `HTTP-STATELESS-METHOD-DRIFT` | `HTTP-02` | `medium` | `http_conformance` | `CWE-650` | `MCP07` | `2026-07-28` | `MUST` | Live probe |
+| `HTTP-STATELESS-SESSION-HONORED` | `HTTP-03` | `medium` | `http_conformance` | `CWE-384` | `MCP07` | `2026-07-28` | `MUST` | Live probe |
+| `HTTP-LEGACY-ENDPOINT-DRIFT` | `HTTP-07` | `high` | `http_conformance` | `CWE-306`, `CWE-346` | `MCP07` | `SEP-2596` | `MUST` | Live probe |
+| `HTTP-HEADER-BODY-SMUGGLING` | `HTTP-04` | `high` | `http_conformance` | `CWE-444`, `CWE-290` | `MCP07` | `SEP-2243` | `MUST` | Live probe |
+| `HTTP-STALE-DRAFT-ERROR-CODE` | `HTTP-04` | `low` | `http_conformance` | `CWE-755` | `MCP07` | `2026-07-28` | `MUST` | Live probe |
+| `SCHEMA-XMCP-HEADER-INVALID` | `HTTP-05` | `medium` | `schema_hygiene` | `CWE-113`, `CWE-20` | `MCP05` | `SEP-2243`, `RFC-9110` | `MUST` | Static + Live |
+| `SCHEMA-XMCP-HEADER-SENSITIVE` | `HTTP-05` | `high` | `schema_hygiene` | `CWE-532`, `CWE-200` | `MCP01` | `SEP-2243` | `SHOULD` | Static + Live |
+| `HTTP-CACHE-CONTRACT-INVALID` | `HTTP-06` | `medium` | `http_conformance` | `CWE-524` | `MCP07` | `SEP-2549` | `MUST` | Live probe |
+| `HTTP-CACHE-SCOPE-DRIFT` | `HTTP-06` | `high` | `http_conformance` | `CWE-524`, `CWE-200` | `MCP01`, `MCP07` | `SEP-2549` | `MUST` | Live probe |
+| `HTTP-CACHE-TENANT-LEAK` | `HTTP-06` | `critical` | `http_conformance` | `CWE-524`, `CWE-200` | `MCP01`, `MCP07` | `SEP-2549` | `MUST` | Live probe (`--token-a/b`) |
+| `HTTP-CACHE-HEADER-MISMATCH` | `HTTP-06` | `medium` | `http_conformance` | `CWE-524` | `MCP07` | `SEP-2549`, `RFC-9111` | `SHOULD` | Live probe |
+| `AUTH-PRM-INVALID` | `AUTH-01` | `high` | `auth_security` | `CWE-306`, `CWE-345` | `MCP07` | `RFC-9728`, `SEP-2207` | `MUST` | Live probe |
+| `AUTH-AS-METADATA-INSECURE` | `AUTH-02` | `high` | `auth_security` | `CWE-319`, `CWE-345`, `CWE-79` | `MCP07` | `RFC-8414`, `RFC-9207`, `SEP-2468` | `MUST` | Live probe |
+| `AUTH-TOKEN-VALIDATION-BYPASS` | `AUTH-03` | `critical` | `auth_security` | `CWE-287`, `CWE-347`, `CWE-598` | `MCP07` | `RFC-8707`, `RFC-6750` | `MUST` | Live probe |
+| `AUTH-CIMD-NONCOMPLIANT` | `AUTH-04` | `high` | `auth_security` | `CWE-918`, `CWE-345` | `MCP07` | `SEP-991` | `MUST` | Live probe |
+| `AUTH-DCR-DEPRECATED` | `AUTH-05` | `medium` | `auth_security` | `CWE-287`, `CWE-757` | `MCP07` | `SEP-991`, `PR-2858` | `Deprecated` | Live probe |
+| `SCHEMA-REMOTE-REF` | `SCH-01` | `high` | `schema_hygiene` | `CWE-918`, `CWE-611` | `MCP05` | `SEP-2106` | `MUST` | Static + Live |
+| `SCHEMA-DOS-LIMIT` | `SCH-01` | `medium` | `schema_hygiene` | `CWE-674`, `CWE-400` | `MCP05` | `SEP-2106` | `MUST` | Static + Live |
+| `SCHEMA-REDOS-PATTERN` | `SCH-02` | `high` | `schema_hygiene` | `CWE-1333` | `MCP05` | `SEP-2106` | `MUST` | Static + Live |
+| `SCHEMA-URI-TEMPLATE-AMBIGUOUS` | `SCH-02` | `medium` | `schema_hygiene` | `CWE-1333`, `CWE-20` | `MCP05` | `RFC-6570` | `SHOULD` | Static + Live |
+| `SCHEMA-HYGIENE-VIOLATION` | `SCH-03` | `medium` | `schema_hygiene` | `CWE-20`, `CWE-116` | `MCP03`, `MCP05` | `SEP-986`, `SEP-2106` | `MUST` | Static + Live |
+
+**SARIF `2.1.0` mapping for P0 findings:** each P0 finding emits a SARIF `rules[]` entry with `id` equal to the finding ID, `shortDescription.text` equal to its catalog title, and sorted `properties.tags` containing every CWE, OWASP ID, and spec/RFC reference plus `era:<negotiated-or-forced-era>` and `normative:<level>`. Each `results[]` entry carries `ruleId`, `level` (`error` for `critical`/`high`, `warning` for `medium`, `note` for `low`), `message.text` (never `message.markdown`), `partialFingerprints["telltale/v1"]`, and `properties` for `static_status`, `dynamic_status`, `era`, `normative_level`, `check_id`, comma-joined `owasp`, comma-joined `spec_refs`, and `deprecation_milestone` when present (for example `AUTH-DCR-DEPRECATED` → `PR-2858/SEP-991` with `normative_level: "Deprecated"`). Probe findings have `location: nil` and therefore omit SARIF `locations`. Release-gate evidence is recorded in [test-matrix.md § P0 release gate](architecture/test-matrix.md#p0-release-gate).
 
 ---
 

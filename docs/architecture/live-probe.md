@@ -295,3 +295,35 @@ type Finding struct {
 * `pkg/skillaudit` (P1) — bounded stdlib-only `SKILL.md` frontmatter parser, privilege traps, and 3-bit Lethal Trifecta classification (`SKL-02`, `SKL-03`).
 * `pkg/appaudit` (P1) — MCP Apps `ui://` HTML/CSP/visibility/DOM-XSS analysis (`EXT-05`), using approved `golang.org/x/net/html` (the only authorized `golang.org/x/net` import in P1; `x/net/http2` is authorized for P2).
 * All three packages have **zero `internal/` imports**, no network access, no subprocess execution, deterministic output ordering, and operate on untrusted bytes with explicit size/depth/complexity caps. They are invoked both from `telltale audit` (on repository snapshots) and `telltale probe` (on live wire payloads) through deterministic adapters.
+
+---
+
+## 11. Implemented P0 Live Checks & Finding Catalog (Schema `1.3`)
+
+The default read-only `telltale probe` schedule registers the P0 checks below in deterministic order (`internal/probe/runner.go`): `http-dns-rebinding` (`HTTP-01`), `http-stateless-hygiene` (`HTTP-02`/`HTTP-03`), `http-header-smuggling` (`HTTP-04`), `schema-x-mcp-header` (`HTTP-05`), `schema-hygiene` (`SCH-01`–`SCH-03`), `http-cache-leakage` (`HTTP-06`), `http-dual-era-drift` (`HTTP-07`), and `oauth-prm`, `oauth-as-metadata`, `oauth-token-validation`, `oauth-cimd`, `oauth-dcr` (`AUTH-01`–`AUTH-05`). Every live P0 finding ID, fixed severity, family, CWE/OWASP/spec mappings, and normative level from the [SPEC P0 catalog](../SPEC.md#p0-finding-catalog-implemented-in-schema-13) is implemented in `internal/probe/catalog.go`.
+
+| Check ID | Check function | Finding IDs | Primary mapping (`check_id` / SARIF tags) |
+| :--- | :--- | :--- | :--- |
+| `HTTP-01` | `CheckDNSRebinding` | `HTTP-DNS-REBINDING-ORIGIN`, `HTTP-DNS-REBINDING-HOST`, `HTTP-ALLOWED-HOSTS-LEAK`, `HTTP-ORIGIN-REQUIRED-FOR-NONBROWSER` | `check_id: HTTP-01`; `MCP07`, `SEP-3609` (or `2026-07-28` for omitted-Origin) |
+| `HTTP-02` | `CheckStatelessHygiene` | `HTTP-STATELESS-METHOD-DRIFT` | `check_id: HTTP-02`; `MCP07`, `2026-07-28` |
+| `HTTP-03` | `CheckStatelessHygiene` | `HTTP-STATELESS-SESSION-HONORED` | `check_id: HTTP-03`; `MCP07`, `2026-07-28` |
+| `HTTP-04` | `CheckHeaderSmuggling` | `HTTP-HEADER-BODY-SMUGGLING`, `HTTP-STALE-DRAFT-ERROR-CODE` | `check_id: HTTP-04`; `MCP07`, `SEP-2243` / `2026-07-28` |
+| `HTTP-05` | `CheckXMCPHeader` + `pkg/schemalint` | `SCHEMA-XMCP-HEADER-INVALID`, `SCHEMA-XMCP-HEADER-SENSITIVE` | `check_id: HTTP-05`; `MCP05` / `MCP01`, `SEP-2243`, `RFC-9110` |
+| `HTTP-06` | `CheckCache` | `HTTP-CACHE-CONTRACT-INVALID`, `HTTP-CACHE-SCOPE-DRIFT`, `HTTP-CACHE-TENANT-LEAK`, `HTTP-CACHE-HEADER-MISMATCH` | `check_id: HTTP-06`; `MCP07` (plus `MCP01` for scope drift/tenant leak), `SEP-2549`, `RFC-9111` |
+| `HTTP-07` | `CheckDualEraDrift` | `HTTP-LEGACY-ENDPOINT-DRIFT` | `check_id: HTTP-07`; `MCP07`, `SEP-2596` |
+| `AUTH-01` | `CheckOAuthPRM` | `AUTH-PRM-INVALID` | `check_id: AUTH-01`; `MCP07`, `RFC-9728`, `SEP-2207` |
+| `AUTH-02` | `CheckOAuthASMetadata` | `AUTH-AS-METADATA-INSECURE` | `check_id: AUTH-02`; `MCP07`, `RFC-8414`, `RFC-9207`, `SEP-2468` |
+| `AUTH-03` | `CheckOAuthTokenValidation` | `AUTH-TOKEN-VALIDATION-BYPASS` | `check_id: AUTH-03`; `MCP07`, `RFC-8707`, `RFC-6750` |
+| `AUTH-04` | `CheckOAuthCIMD` | `AUTH-CIMD-NONCOMPLIANT` | `check_id: AUTH-04`; `MCP07`, `SEP-991` |
+| `AUTH-05` | `CheckOAuthDCR` | `AUTH-DCR-DEPRECATED` | `check_id: AUTH-05`; `MCP07`, `SEP-991`, `PR-2858`; `normative_level: Deprecated`; `deprecation_milestone: PR-2858/SEP-991` |
+| `SCH-01` | `CheckSchemaHygiene` + `pkg/schemalint` | `SCHEMA-REMOTE-REF`, `SCHEMA-DOS-LIMIT` | `check_id: SCH-01`; `MCP05`, `SEP-2106` |
+| `SCH-02` | `CheckSchemaHygiene` + `pkg/schemalint` | `SCHEMA-REDOS-PATTERN`, `SCHEMA-URI-TEMPLATE-AMBIGUOUS` | `check_id: SCH-02`; `MCP05`, `SEP-2106` / `RFC-6570` |
+| `SCH-03` | `CheckSchemaHygiene` + `pkg/schemalint` | `SCHEMA-HYGIENE-VIOLATION` | `check_id: SCH-03`; `MCP03`, `MCP05`, `SEP-986`, `SEP-2106` |
+
+**SARIF mapping:** every P0 live finding is normalized to `origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, `location: nil`, and evidence `source: "raw-probe"` (or `source: "schemalint"` for schema wire findings). SARIF `rules[].properties.tags` contains CWEs, OWASP IDs, spec refs, `era:2026-07-28` (or the negotiated/forced era), and `normative:<level>`; SARIF `results[].properties` contains `static_status`, `dynamic_status`, `era`, `normative_level`, `check_id`, comma-joined `owasp`, comma-joined `spec_refs`, and `deprecation_milestone` when present. `message.markdown` is never emitted.
+
+### P0 mock suites & fixtures
+
+* `internal/probe/p0_e2e_test.go` (`TestP0ProbeCLIEndToEnd`) builds the real `telltale` CLI and runs it against in-process `httptest.NewTLSServer` mock targets (trust supplied through a private test-only CA file, never production TLS overrides): a fully compliant `2026-07-28` server exits `0` with zero findings and valid artifacts; a vulnerable `2026-07-28` server exits `1`, emits every P0 finding reachable through the real fail-closed secondary SSRF dialer (22 of the 25 live IDs), validates Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`, produces HTML with escaped `<script>` payloads and no executable script tags, and leaks zero `--token-a`/`--token-b` bytes across terminal, JSON, SARIF, and HTML; a legacy `2025-11-25` server is auto-negotiated through `server/discover` fallback to `initialize` and exits `0` with zero findings.
+* `TestP0LiveFindingClasses` exercises the same vulnerable TLS mock with the documented test-only `SecondaryDialContext` hook so secondary OAuth metadata fetches can complete offline, asserting that all **25** live P0 finding IDs are emitted and that rendered JSON, SARIF, and HTML preserve exact catalog metadata (including `AUTH-DCR-DEPRECATED` `Deprecated` / `PR-2858/SEP-991`), zero XSS, and zero token leakage.
+* `testdata/fixtures/p0_schemalint/{vuln,benign}` provides Python + TypeScript static schema fixtures covering remote `$ref`, cyclic `$ref` (`SCHEMA-DOS-LIMIT`), ReDoS patterns, `x-mcp-header` PII/invalid annotations, parameterless `additionalProperties`/invalid-name hygiene violations, and a clean benign control. `TestP0SchemaLintFixturePositive` and `TestP0SchemaLintFixtureBenign` assert exact counts (16 findings across 12 vulnerable tools; zero across 4 benign tools). Release-gate commands and results are recorded in [test-matrix.md § P0 release gate](./test-matrix.md#p0-release-gate).

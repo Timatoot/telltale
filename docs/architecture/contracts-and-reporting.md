@@ -2,7 +2,7 @@
 
 This document specifies the external contracts of `telltale` and `telltale-sweep`: Canonical JSON reporting (`1.2` implemented in Stage 1 Slice 1), CLI flags and tokenization, identity/fingerprints, and output sanitization/publication.
 
-> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 release-gate evidence](test-matrix.md#v5-release-gate)). v6 adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 release-gate evidence](test-matrix.md#v6-release-gate)). **v7** ([PLAN_V7.md](../plan_archive/PLAN_V7.md), [v7 release-gate evidence](test-matrix.md#v7-release-gate)) adds 8 additive finding IDs in schema `1.2` (26 total), optional `omitempty` fields on `TransportFact`, and expands `unattributed_leads` to 9 high-severity taint rules; the environment-variable leak family adds `ENV-DYNAMIC-LOOKUP` and `ENV-VARIABLE-EXPOSURE` (28 total) and expands `unattributed_leads` to 11 high-severity taint rules.
+> Stage 1 (Slices 1–12) implements schema `1.2`, the identity contracts, and offline batch reporting. v4 extends schema `1.2` with optional engine warnings and implements version queries and structured HTML evidence ([v4 release-gate evidence](test-matrix.md#v4-release-gate)). v5 adds `--help` usage output/exit `0` and exempts non-secret sandbox fixture paths from heuristic secret redaction ([v5 release-gate evidence](test-matrix.md#v5-release-gate)). v6 adds optional non-gating `unattributed_leads` (`omitempty`) in schema `1.2` and tri-state `--interfile=auto|on|off` auto-escalation in `cmd/telltale-sweep` ([v6 release-gate evidence](test-matrix.md#v6-release-gate)). **v7** ([PLAN_V7.md](../plan_archive/PLAN_V7.md), [v7 release-gate evidence](test-matrix.md#v7-release-gate)) adds 8 additive finding IDs in schema `1.2` (26 total), optional `omitempty` fields on `TransportFact`, and expands `unattributed_leads` to 9 high-severity taint rules; the environment-variable leak family adds `ENV-DYNAMIC-LOOKUP` and `ENV-VARIABLE-EXPOSURE` (28 total) and expands `unattributed_leads` to 11 high-severity taint rules. **v8 P0** adds Schema `1.3` (probe target era/endpoint and era-aware finding metadata) plus 25 additive P0 finding IDs (53 total) and validates probe JSON/SARIF/HTML through the P0 mock suite and release gate ([P0 release-gate evidence](test-matrix.md#p0-release-gate)).
 
 ---
 
@@ -144,3 +144,44 @@ A separate Go binary keeping `cmd/telltale` strictly single-repo and stateless.
   4. **Terminal output:** Executes the `writeTerminal` callback (e.g., writing to `stdout`, catching `EPIPE` on closed pipes).
   5. **Finish & rollback:** A deferred `finish(rollback)` runs in reverse artifact order with `rollback := err != nil`. Any error or `SIGINT`/`SIGTERM` during phases 1–4 rolls back every published artifact (restoring backups or removing newly created files) and removes temp files so failed publishes leave zero partial artifacts. Note one post-publication edge: if phases 1–4 succeed (`err == nil`, so `rollback == false`) and removing a backup file in `finish(false)` then fails, `Publish` returns a non-nil error (exit `2`) while leaving the already-published files in place.
   * Sweep repository reports are separate atomic publications: each completed report remains available if a later repository, aggregate publication, or console write fails. The final aggregate rolls back independently.
+
+---
+
+## 5. Schema `1.3` P0 Finding IDs & SARIF Mapping
+
+The 25 additive P0 finding IDs below preserve every Schema `1.2` ID, severity, and v1–v7 fingerprint. Each is registered with fixed metadata in `internal/probe/catalog.go` (live) and/or `internal/rules/engine.go` (static schema checks). Canonical JSON probe reports use `schema_version: "1.3"`, `target.mode: "probe"`, canonical `target.endpoint`, and `target.protocol_era`; live findings use `origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, and `mappings` containing `cwe`, `owasp`, `spec_refs`, and `check_id`.
+
+| Finding ID | Check ID | Severity | SARIF level | CWE | OWASP | Spec / RFC refs | Normative |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `HTTP-DNS-REBINDING-ORIGIN` | `HTTP-01` | `high` | `error` | `CWE-350`, `CWE-346` | `MCP07` | `SEP-3609` | `MUST` |
+| `HTTP-DNS-REBINDING-HOST` | `HTTP-01` | `high` | `error` | `CWE-350`, `CWE-346` | `MCP07` | `SEP-3609` | `MUST` |
+| `HTTP-ALLOWED-HOSTS-LEAK` | `HTTP-01` | `low` | `note` | `CWE-200` | `MCP07` | `SEP-3609` | `SHOULD` |
+| `HTTP-ORIGIN-REQUIRED-FOR-NONBROWSER` | `HTTP-01` | `low` | `note` | `CWE-757` | `MCP07` | `2026-07-28` | `MUST` |
+| `HTTP-STATELESS-METHOD-DRIFT` | `HTTP-02` | `medium` | `warning` | `CWE-650` | `MCP07` | `2026-07-28` | `MUST` |
+| `HTTP-STATELESS-SESSION-HONORED` | `HTTP-03` | `medium` | `warning` | `CWE-384` | `MCP07` | `2026-07-28` | `MUST` |
+| `HTTP-LEGACY-ENDPOINT-DRIFT` | `HTTP-07` | `high` | `error` | `CWE-306`, `CWE-346` | `MCP07` | `SEP-2596` | `MUST` |
+| `HTTP-HEADER-BODY-SMUGGLING` | `HTTP-04` | `high` | `error` | `CWE-444`, `CWE-290` | `MCP07` | `SEP-2243` | `MUST` |
+| `HTTP-STALE-DRAFT-ERROR-CODE` | `HTTP-04` | `low` | `note` | `CWE-755` | `MCP07` | `2026-07-28` | `MUST` |
+| `SCHEMA-XMCP-HEADER-INVALID` | `HTTP-05` | `medium` | `warning` | `CWE-113`, `CWE-20` | `MCP05` | `SEP-2243`, `RFC-9110` | `MUST` |
+| `SCHEMA-XMCP-HEADER-SENSITIVE` | `HTTP-05` | `high` | `error` | `CWE-532`, `CWE-200` | `MCP01` | `SEP-2243` | `SHOULD` |
+| `HTTP-CACHE-CONTRACT-INVALID` | `HTTP-06` | `medium` | `warning` | `CWE-524` | `MCP07` | `SEP-2549` | `MUST` |
+| `HTTP-CACHE-SCOPE-DRIFT` | `HTTP-06` | `high` | `error` | `CWE-524`, `CWE-200` | `MCP01`, `MCP07` | `SEP-2549` | `MUST` |
+| `HTTP-CACHE-TENANT-LEAK` | `HTTP-06` | `critical` | `error` | `CWE-524`, `CWE-200` | `MCP01`, `MCP07` | `SEP-2549` | `MUST` |
+| `HTTP-CACHE-HEADER-MISMATCH` | `HTTP-06` | `medium` | `warning` | `CWE-524` | `MCP07` | `SEP-2549`, `RFC-9111` | `SHOULD` |
+| `AUTH-PRM-INVALID` | `AUTH-01` | `high` | `error` | `CWE-306`, `CWE-345` | `MCP07` | `RFC-9728`, `SEP-2207` | `MUST` |
+| `AUTH-AS-METADATA-INSECURE` | `AUTH-02` | `high` | `error` | `CWE-319`, `CWE-345`, `CWE-79` | `MCP07` | `RFC-8414`, `RFC-9207`, `SEP-2468` | `MUST` |
+| `AUTH-TOKEN-VALIDATION-BYPASS` | `AUTH-03` | `critical` | `error` | `CWE-287`, `CWE-347`, `CWE-598` | `MCP07` | `RFC-8707`, `RFC-6750` | `MUST` |
+| `AUTH-CIMD-NONCOMPLIANT` | `AUTH-04` | `high` | `error` | `CWE-918`, `CWE-345` | `MCP07` | `SEP-991` | `MUST` |
+| `AUTH-DCR-DEPRECATED` | `AUTH-05` | `medium` | `warning` | `CWE-287`, `CWE-757` | `MCP07` | `SEP-991`, `PR-2858` | `Deprecated` |
+| `SCHEMA-REMOTE-REF` | `SCH-01` | `high` | `error` | `CWE-918`, `CWE-611` | `MCP05` | `SEP-2106` | `MUST` |
+| `SCHEMA-DOS-LIMIT` | `SCH-01` | `medium` | `warning` | `CWE-674`, `CWE-400` | `MCP05` | `SEP-2106` | `MUST` |
+| `SCHEMA-REDOS-PATTERN` | `SCH-02` | `high` | `error` | `CWE-1333` | `MCP05` | `SEP-2106` | `MUST` |
+| `SCHEMA-URI-TEMPLATE-AMBIGUOUS` | `SCH-02` | `medium` | `warning` | `CWE-1333`, `CWE-20` | `MCP05` | `RFC-6570` | `SHOULD` |
+| `SCHEMA-HYGIENE-VIOLATION` | `SCH-03` | `medium` | `warning` | `CWE-20`, `CWE-116` | `MCP03`, `MCP05` | `SEP-986`, `SEP-2106` | `MUST` |
+
+### SARIF `2.1.0` mappings and artifact checks
+
+* **Rules:** each finding ID is a SARIF `rules[]` entry (`id`, `shortDescription.text`) with sorted `properties.tags` containing every CWE, OWASP ID, and spec/RFC ref, plus `era:<era>` and `normative:<level>`. `AUTH-DCR-DEPRECATED` carries `normative:Deprecated` and result `deprecation_milestone: "PR-2858/SEP-991"`.
+* **Results:** `ruleId` is the finding ID; `level` maps `critical`/`high` → `error`, `medium` → `warning`, `low`/`info` → `note`; `message.text` carries title/surface/summary/evidence and `message.markdown` is never emitted; `partialFingerprints["telltale/v1"]` is the deterministic probe fingerprint (SHA-256 over finding ID, canonical endpoint, surface, anchor; never tokens/timestamps); `properties` includes `static_status`, `dynamic_status`, `era`, `normative_level`, `check_id`, comma-joined `owasp`, comma-joined `spec_refs`, and `deprecation_milestone` when present. Probe findings have no source location, so `locations` is omitted.
+* **Evidence:** `TestP0ProbeCLIEndToEnd` validates CLI-generated JSON `1.3`, SARIF `2.1.0` via offline `check-jsonschema`, and HTML escaping/no-XSS for compliant/vulnerable `2026-07-28` TLS mocks and a legacy `2025-11-25` mock, with zero leaked `--token-a`/`--token-b` bytes. `TestP0LiveFindingClasses` covers all 25 live P0 IDs through the test-only secondary dial path and asserts the SARIF mapping fields (including `AUTH-DCR-DEPRECATED`). Complete gate results are recorded in [test-matrix.md § P0 release gate](test-matrix.md#p0-release-gate).
+
