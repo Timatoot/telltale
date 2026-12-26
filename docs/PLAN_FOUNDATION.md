@@ -388,9 +388,9 @@ golangci-lint run ./...
 - **Depends on:** Slice 2
 - **Parallelizable with:** Slice 3, Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `pkg/linttypes/types.go` — tiny zero-dependency shared result contract (`Finding`, `Severity`, `Location`, `Evidence`) OR keep each `pkg/{schemalint,skillaudit,appaudit}` completely self-contained with matching field shapes (prefer tiny `pkg/linttypes` so CI callers importing multiple `pkg/*` packages get one unified `Finding` type!).
-  - [ ] `[CREATE]` `internal/rules/pkg_adapter.go` — deterministic adapter converting `linttypes.Finding` into `model.Finding` (applying catalog metadata, `OriginStatic` vs `OriginRuntime`, `StaticStatus`, `DynamicStatus`, `Fingerprint`, `Era`, `NormativeLevel`, `Mappings`).
-  - [ ] `[CREATE]` `internal/rules/pkg_adapter_test.go` — verify deterministic sorting, fingerprint stability, and zero `internal/` imports inside `pkg/...` via `go/parser` import test.
+  - [x] `[CREATE]` `pkg/linttypes/types.go` — tiny zero-dependency shared result contract (`Finding`, `Severity`, `Location`, `Evidence`) OR keep each `pkg/{schemalint,skillaudit,appaudit}` completely self-contained with matching field shapes (prefer tiny `pkg/linttypes` so CI callers importing multiple `pkg/*` packages get one unified `Finding` type!).
+  - [x] `[CREATE]` `internal/rules/pkg_adapter.go` — deterministic adapter converting `linttypes.Finding` into `model.Finding` (applying catalog metadata, `OriginStatic` vs `OriginRuntime`, `StaticStatus`, `DynamicStatus`, `Fingerprint`, `Era`, `NormativeLevel`, `Mappings`).
+  - [x] `[CREATE]` `internal/rules/pkg_adapter_test.go` — verify deterministic sorting, fingerprint stability, and zero `internal/` imports inside `pkg/...` via `go/parser` import test.
 
 #### Exact Contract (`pkg/linttypes/types.go`)
 
