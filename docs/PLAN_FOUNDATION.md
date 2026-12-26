@@ -117,10 +117,10 @@ All probes across Foundation, P0, P1, and P2 MUST import these constants from `i
 - **Depends on:** Current committed v7 + `ENV-*` baseline
 - **Parallelizable with:** None (fast doc prerequisite)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `docs/SPEC.md` — add Flow D (`telltale probe <url>`), update §3/§5/§6 to document the `audit` (offline) vs `probe` (networked, SSRF-hardened) boundary, Schema `1.3` additive evolution, and `golang.org/x/net` approval.
-  - [ ] `[MODIFY]` `docs/ARCHITECTURE.md` — index `docs/architecture/live-probe.md` and new packages (`internal/rawprobe`, `internal/probe`, `pkg/schemalint`, `pkg/skillaudit`, `pkg/appaudit`).
-  - [ ] `[MODIFY]` `AGENTS.md` — update the stop-rule and dependency freeze paragraphs so implementing agents know `telltale probe`, `pkg/{schemalint,skillaudit,appaudit}`, Schema `1.3`, and `golang.org/x/net` are explicitly in scope, while `telltale audit`/`telltale-sweep` stay strictly offline and zero-target-exec.
-  - [ ] `[CREATE]` `docs/architecture/live-probe.md` — document the `rawprobe.Client` two-tier SSRF contract, finalized `2026-07-28` error codes, era negotiation state machine, `--active-conformance` mutation boundary, and multi-tenant token redaction contract.
+  - [x] `[MODIFY]` `docs/SPEC.md` — add Flow D (`telltale probe <url>`), update §3/§5/§6 to document the `audit` (offline) vs `probe` (networked, SSRF-hardened) boundary, Schema `1.3` additive evolution, and `golang.org/x/net` approval.
+  - [x] `[MODIFY]` `docs/ARCHITECTURE.md` — index `docs/architecture/live-probe.md` and new packages (`internal/rawprobe`, `internal/probe`, `pkg/schemalint`, `pkg/skillaudit`, `pkg/appaudit`).
+  - [x] `[MODIFY]` `AGENTS.md` — update the stop-rule and dependency freeze paragraphs so implementing agents know `telltale probe`, `pkg/{schemalint,skillaudit,appaudit}`, Schema `1.3`, and `golang.org/x/net` are explicitly in scope, while `telltale audit`/`telltale-sweep` stay strictly offline and zero-target-exec.
+  - [x] `[CREATE]` `docs/architecture/live-probe.md` — document the `rawprobe.Client` two-tier SSRF contract, finalized `2026-07-28` error codes, era negotiation state machine, `--active-conformance` mutation boundary, and multi-tenant token redaction contract.
 
 #### Verification
 ```bash
@@ -134,12 +134,12 @@ git diff --stat docs/ AGENTS.md
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 3, Slice 5
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go` — bump `SchemaVersion = "1.3"`, add additive enums/fields, update `ScanReport.Sort()`.
-  - [ ] `[MODIFY]` `internal/model/fingerprint.go` — add `ProbeFingerprint(ruleID, endpoint, surface, anchor string) string` (leaving all existing static fingerprint functions byte-identical).
-  - [ ] `[MODIFY]` `internal/report/json.go` — allow `Target.Mode == "probe"`, sanitize `Target.Endpoint`/`Target.ProtocolEra`, sanitize new `Finding` & `Mappings` fields while preserving `omitempty` cleanliness on static reports.
-  - [ ] `[MODIFY]` `internal/report/sarif.go` — emit era, normative level, deprecation milestone, spec refs, check ID, CWE, and OWASP tags into SARIF `2.1.0`-valid `rules[].properties.tags` and `results[].properties`.
-  - [ ] `[MODIFY]` `internal/report/terminal.go` & `internal/report/templates/report.html.tmpl` — render `Target.Endpoint`, `Target.ProtocolEra`, `Mappings.OWASP`, `Mappings.SpecRefs`, and `NormativeLevel` cleanly (strictly via `html/template` auto-escaping, zero `template.HTML`).
-  - [ ] `[MODIFY]` existing tests asserting `schema_version == "1.2"` (`internal/report/*_test.go`, `cmd/telltale/*_test.go`, `internal/audit/*_test.go`) to expect `"1.3"`, and add `[FND-RISK-03]` unit tests including offline `check-jsonschema` SARIF validation.
+  - [x] `[MODIFY]` `internal/model/report.go` — bump `SchemaVersion = "1.3"`, add additive enums/fields, update `ScanReport.Sort()`.
+  - [x] `[MODIFY]` `internal/model/fingerprint.go` — add `ProbeFingerprint(ruleID, endpoint, surface, anchor string) string` (leaving all existing static fingerprint functions byte-identical).
+  - [x] `[MODIFY]` `internal/report/json.go` — allow `Target.Mode == "probe"`, sanitize `Target.Endpoint`/`Target.ProtocolEra`, sanitize new `Finding` & `Mappings` fields while preserving `omitempty` cleanliness on static reports.
+  - [x] `[MODIFY]` `internal/report/sarif.go` — emit era, normative level, deprecation milestone, spec refs, check ID, CWE, and OWASP tags into SARIF `2.1.0`-valid `rules[].properties.tags` and `results[].properties`.
+  - [x] `[MODIFY]` `internal/report/terminal.go` & `internal/report/templates/report.html.tmpl` — render `Target.Endpoint`, `Target.ProtocolEra`, `Mappings.OWASP`, `Mappings.SpecRefs`, and `NormativeLevel` cleanly (strictly via `html/template` auto-escaping, zero `template.HTML`).
+  - [x] `[MODIFY]` existing tests asserting `schema_version == "1.2"` (`internal/report/*_test.go`, `cmd/telltale/*_test.go`, `internal/audit/*_test.go`) to expect `"1.3"`, and add `[FND-RISK-03]` unit tests including offline `check-jsonschema` SARIF validation.
 
 #### Exact Go Contracts (`internal/model/report.go`)
 

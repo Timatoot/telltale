@@ -73,7 +73,7 @@ func TestHeldOutCorpus(t *testing.T) {
 			if err := json.Unmarshal(readStaticFile(t, dir, "report.json"), &report); err != nil {
 				t.Fatal(err)
 			}
-			if report.SchemaVersion != "1.2" {
+			if report.SchemaVersion != "1.3" {
 				t.Fatalf("schema: %q", report.SchemaVersion)
 			}
 			if code != report.Summary.AnalysisExitCode {

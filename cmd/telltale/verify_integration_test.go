@@ -202,7 +202,7 @@ func observeAuditWithSecrets(t *testing.T, exe, repo, tag, runCmd string, code i
 		t.Fatal(err)
 	}
 	r := obs.report
-	if r.SchemaVersion != "1.2" || r.Target.Mode != "verify" || r.Tool.RuntimeBackend != "podman" || r.Target.Image == nil || r.Target.Image.Ref != tag || r.Summary.AnalysisExitCode != code {
+	if r.SchemaVersion != "1.3" || r.Target.Mode != "verify" || r.Tool.RuntimeBackend != "podman" || r.Target.Image == nil || r.Target.Image.Ref != tag || r.Summary.AnalysisExitCode != code {
 		t.Fatal("incorrect verify report metadata")
 	}
 	checkDynamicOutputs(t, r, sarif, stdout.String(), string(html))

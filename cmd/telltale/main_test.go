@@ -88,7 +88,7 @@ func TestRunEmptyTempDirPassAndJSONArtifact(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal written JSON artifact: %v", err)
 	}
-	if got.SchemaVersion != "1.2" || got.Target.Languages == nil || len(got.Target.Languages) != 0 || got.Tool.Name != "telltale" || got.Target.Mode != "static" ||
+	if got.SchemaVersion != "1.3" || got.Target.Languages == nil || len(got.Target.Languages) != 0 || got.Tool.Name != "telltale" || got.Target.Mode != "static" ||
 		got.Inventory == nil || got.Resources == nil || got.Transports == nil || got.Tool.InterfileEnabled || got.Findings == nil ||
 		!got.Summary.PolicyPassed || !got.Summary.CoverageComplete || got.Summary.AnalysisExitCode != exitPass {
 		t.Fatalf("unexpected canonical report: %s", raw)
@@ -674,7 +674,7 @@ func TestArtifactPublication(t *testing.T) {
 					if code != 1 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "static_status=suspected") || strings.ContainsRune(stdout.String(), '\x1b') {
 						t.Fatalf("exit %d stdout=%q stderr=%q", code, &stdout, &stderr)
 					}
-					for name, want := range map[string]string{"result.json": `"schema_version": "1.2"`, "result.html": "<!doctype html>", "result.sarif": `"columnKind": "unicodeCodePoints"`} {
+					for name, want := range map[string]string{"result.json": `"schema_version": "1.3"`, "result.html": "<!doctype html>", "result.sarif": `"columnKind": "unicodeCodePoints"`} {
 						data, err := out.ReadFile(name)
 						if err != nil || !bytes.Contains(data, []byte(want)) || !bytes.Contains(data, []byte("POISON-PROMPT-OVERRIDE")) {
 							t.Fatalf("%s: %v: %s", name, err, data)

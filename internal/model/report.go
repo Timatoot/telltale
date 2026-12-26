@@ -8,12 +8,28 @@ import (
 	"slices"
 )
 
-const SchemaVersion = "1.2"
+const SchemaVersion = "1.3"
 
 const (
 	LangPython     = "python"
 	LangTypeScript = "typescript"
 	LangJavaScript = "javascript"
+)
+
+type ProtocolEra string
+
+const (
+	Era20251125  ProtocolEra = "2025-11-25"
+	Era20260728  ProtocolEra = "2026-07-28"
+	Era2027Draft ProtocolEra = "2027-draft"
+)
+
+type NormativeLevel string
+
+const (
+	NormativeMUST       NormativeLevel = "MUST"
+	NormativeSHOULD     NormativeLevel = "SHOULD"
+	NormativeDeprecated NormativeLevel = "Deprecated"
 )
 
 type Severity string
@@ -44,6 +60,12 @@ const (
 	FamilySQLInjection      Family = "sql_injection"
 	FamilyTransportSecurity Family = "transport_security"
 	FamilyEnvLeak           Family = "env_leak"
+	FamilyHTTPConformance   Family = "http_conformance"
+	FamilyAuthSecurity      Family = "auth_security"
+	FamilySchemaHygiene     Family = "schema_hygiene"
+	FamilySkillSecurity     Family = "skill_security"
+	FamilyAppSecurity       Family = "app_security"
+	FamilyExtensionSec      Family = "extension_security"
 )
 
 type Confidence string
@@ -72,6 +94,11 @@ const (
 	SourceMCPStdio   EvidenceSource = "mcp-stdio"
 	SourceSandboxFS  EvidenceSource = "sandbox-fs"
 	SourceCLI        EvidenceSource = "cli"
+	SourceRawProbe   EvidenceSource = "raw-probe"
+	SourceSchemaLint EvidenceSource = "schemalint"
+	SourceSkillAudit EvidenceSource = "skillaudit"
+	SourceAppAudit   EvidenceSource = "appaudit"
+	SourceH2Stdio    EvidenceSource = "h2-stdio"
 )
 
 type StaticStatus string
@@ -147,10 +174,12 @@ type Tool struct {
 }
 
 type Target struct {
-	RepoName  string   `json:"repo_name"`
-	Mode      string   `json:"mode"`
-	Languages []string `json:"languages"`
-	Image     *Image   `json:"image"`
+	RepoName    string      `json:"repo_name"`
+	Mode        string      `json:"mode"` // "static" | "verify" | "probe"
+	Languages   []string    `json:"languages"`
+	Image       *Image      `json:"image"`
+	Endpoint    string      `json:"endpoint,omitempty"`     // Canonical probe URL (userinfo/query stripped)
+	ProtocolEra ProtocolEra `json:"protocol_era,omitempty"` // Negotiated or forced MCP era
 }
 type Image struct {
 	Ref     string `json:"ref"`
@@ -315,24 +344,27 @@ type UnattributedLead struct {
 }
 
 type Finding struct {
-	ID            string         `json:"id"`
-	Fingerprint   string         `json:"fingerprint"`
-	Origin        Origin         `json:"origin"`
-	Family        Family         `json:"family"`
-	Title         string         `json:"title"`
-	Summary       string         `json:"summary"`
-	Remediation   string         `json:"remediation"`
-	Severity      Severity       `json:"severity"`
-	Confidence    Confidence     `json:"confidence"`
-	StaticStatus  StaticStatus   `json:"static_status"`
-	DynamicStatus DynamicStatus  `json:"dynamic_status"`
-	DynamicReason *DynamicReason `json:"dynamic_reason"`
-	Gating        bool           `json:"gating"`
-	ToolID        string         `json:"tool_id"`
-	SurfaceID     string         `json:"surface_id,omitempty"`
-	Location      *Location      `json:"location"`
-	Evidence      []EvidenceItem `json:"evidence"`
-	Mappings      Mappings       `json:"mappings"`
+	ID                   string         `json:"id"`
+	Fingerprint          string         `json:"fingerprint"`
+	Origin               Origin         `json:"origin"`
+	Family               Family         `json:"family"`
+	Title                string         `json:"title"`
+	Summary              string         `json:"summary"`
+	Remediation          string         `json:"remediation"`
+	Severity             Severity       `json:"severity"`
+	Confidence           Confidence     `json:"confidence"`
+	StaticStatus         StaticStatus   `json:"static_status"`
+	DynamicStatus        DynamicStatus  `json:"dynamic_status"`
+	DynamicReason        *DynamicReason `json:"dynamic_reason"`
+	Gating               bool           `json:"gating"`
+	ToolID               string         `json:"tool_id"`
+	SurfaceID            string         `json:"surface_id,omitempty"`
+	Location             *Location      `json:"location"`
+	Evidence             []EvidenceItem `json:"evidence"`
+	Mappings             Mappings       `json:"mappings"`
+	Era                  ProtocolEra    `json:"era,omitempty"`
+	NormativeLevel       NormativeLevel `json:"normative_level,omitempty"`
+	DeprecationMilestone string         `json:"deprecation_milestone,omitempty"` // e.g., "SEP-2596/2027-03-30"
 }
 
 // Surface returns the reported identity for both new surfaces and tool-only findings.
@@ -345,7 +377,10 @@ type EvidenceItem struct {
 	RedactedExcerpt string         `json:"redacted_excerpt"`
 }
 type Mappings struct {
-	CWE []string `json:"cwe"`
+	CWE      []string `json:"cwe"`
+	OWASP    []string `json:"owasp,omitempty"`     // e.g., "MCP01", "MCP07", "AST02"
+	SpecRefs []string `json:"spec_refs,omitempty"` // e.g., "SEP-2243", "RFC-9728"
+	CheckID  string   `json:"check_id,omitempty"`  // e.g., "HTTP-04", "AUTH-01", "SCH-01"
 }
 type Summary struct {
 	CountsBySeverity      map[Severity]int      `json:"counts_by_severity"`
@@ -398,6 +433,8 @@ func (r *ScanReport) Sort() {
 			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Detail, b.Detail), cmp.Compare(a.RedactedExcerpt, b.RedactedExcerpt))
 		})
 		slices.Sort(f.Mappings.CWE)
+		slices.Sort(f.Mappings.OWASP)
+		slices.Sort(f.Mappings.SpecRefs)
 	}
 	order(r.Findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Fingerprint, b.Fingerprint))

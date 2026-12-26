@@ -100,6 +100,14 @@ func TestSARIFSchema(t *testing.T) {
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 || !bytes.Contains(out, []byte("invalid-level")) {
 		t.Fatalf("validator did not diagnose invalid result level: %v\n%s", err, out)
 	}
+	probe := probeReportFixture()
+	probeSARIF, err := RenderSARIF(&probe, testCanary, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := validate(probeSARIF); err != nil {
+		t.Fatalf("probe SARIF validation failed: %v\n%s", err, out)
+	}
 }
 
 // Exercise the real CLI and engine across v3, v6, v7, and wave4 fixtures

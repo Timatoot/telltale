@@ -71,8 +71,15 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 		status = color + status + "\x1b[0m"
 	}
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "telltale audit: repo=%s mode=%s findings=%d status=%s\n",
-		r.Target.RepoName, r.Target.Mode, len(r.Findings), status)
+	if r.Target.Mode == "probe" {
+		fmt.Fprintf(&out, "telltale probe: endpoint=%s mode=%s", r.Target.Endpoint, r.Target.Mode)
+	} else {
+		fmt.Fprintf(&out, "telltale audit: repo=%s mode=%s", r.Target.RepoName, r.Target.Mode)
+	}
+	if r.Target.ProtocolEra != "" {
+		fmt.Fprintf(&out, " era=%s", r.Target.ProtocolEra)
+	}
+	fmt.Fprintf(&out, " findings=%d status=%s\n", len(r.Findings), status)
 	languages := strings.Join(r.Target.Languages, ", ")
 	if languages == "" {
 		languages = "none"
@@ -92,6 +99,24 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 		fmt.Fprintf(&out, "\n  static_status=%s dynamic_status=%s", f.StaticStatus, f.DynamicStatus)
 		if f.DynamicReason != nil {
 			fmt.Fprintf(&out, " (%s)", *f.DynamicReason)
+		}
+		if f.Era != "" {
+			fmt.Fprintf(&out, " era=%s", f.Era)
+		}
+		if f.NormativeLevel != "" {
+			fmt.Fprintf(&out, " normative_level=%s", f.NormativeLevel)
+		}
+		if f.Mappings.CheckID != "" {
+			fmt.Fprintf(&out, " check_id=%s", f.Mappings.CheckID)
+		}
+		if len(f.Mappings.OWASP) > 0 {
+			fmt.Fprintf(&out, " owasp=%s", strings.Join(f.Mappings.OWASP, ","))
+		}
+		if len(f.Mappings.SpecRefs) > 0 {
+			fmt.Fprintf(&out, " spec_refs=%s", strings.Join(f.Mappings.SpecRefs, ","))
+		}
+		if f.DeprecationMilestone != "" {
+			fmt.Fprintf(&out, " deprecation_milestone=%s", f.DeprecationMilestone)
 		}
 		fmt.Fprintln(&out)
 		fmt.Fprintf(&out, "  %s\n", f.Summary)

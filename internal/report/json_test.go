@@ -18,7 +18,7 @@ func emptyReport() model.ScanReport {
 func TestJSONSchema(t *testing.T) {
 	r := emptyReport()
 	const want = `{
-	"schema_version":"1.2","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null,"interfile_enabled":false},
+	"schema_version":"1.3","tool":{"name":"telltale","version":"dev","opengrep_version":"","runtime_backend":"none","runtime_version":null,"interfile_enabled":false},
 	"target":{"repo_name":"repo","mode":"static","languages":[],"image":null},
 	"coverage":{"files_scanned":0,"files_skipped":[],"parse_errors":[],"tools_discovered":0,"resources_discovered":0,"transports_discovered":0,"unresolved_registrations":[],"unresolved_descriptions":[],"analysis_limits":{"cross_file_helper_calls":[]}},
 	"inventory":[],"resources":[],"transports":[],"findings":[],

@@ -46,7 +46,7 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	if code := input.Summary.AnalysisExitCode; code != 0 && code != 1 && code != 3 {
 		return nil, errors.New("invalid analysis exit code")
 	}
-	if input.Target.Mode != "static" && input.Target.Mode != "verify" {
+	if input.Target.Mode != "static" && input.Target.Mode != "verify" && input.Target.Mode != "probe" {
 		return nil, errors.New("invalid target mode")
 	}
 	r := *input
@@ -56,10 +56,17 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	r.Tool.RuntimeBackend = p.ident(r.Tool.RuntimeBackend)
 	r.Tool.RuntimeVersion = p.optionalIdent(r.Tool.RuntimeVersion)
 	r.Target.RepoName = strings.ToValidUTF8(r.Target.RepoName, "�")
-	if !fs.ValidPath(r.Target.RepoName) || strings.Contains(r.Target.RepoName, "/") || windowsAbsolute(r.Target.RepoName) {
-		return nil, errors.New("expected a repository basename")
+	if r.Target.RepoName != "" || r.Target.Mode != "probe" {
+		if !fs.ValidPath(r.Target.RepoName) || strings.Contains(r.Target.RepoName, "/") || windowsAbsolute(r.Target.RepoName) {
+			return nil, errors.New("expected a repository basename")
+		}
 	}
 	r.Target.RepoName = p.ident(r.Target.RepoName)
+	r.Target.Endpoint = p.text(r.Target.Endpoint)
+	if r.Target.Mode == "probe" && r.Target.Endpoint == "" {
+		return nil, errors.New("expected a probe target endpoint")
+	}
+	r.Target.ProtocolEra = model.ProtocolEra(p.ident(string(r.Target.ProtocolEra)))
 	r.Target.Languages = make([]string, 0, len(input.Target.Languages))
 	for _, lang := range input.Target.Languages {
 		switch lang {
@@ -323,6 +330,12 @@ func (p *presentation) finding(f model.Finding) model.Finding {
 		return e
 	})
 	f.Mappings.CWE = project(f.Mappings.CWE, p.ident)
+	f.Mappings.OWASP = project(f.Mappings.OWASP, p.ident)
+	f.Mappings.SpecRefs = project(f.Mappings.SpecRefs, p.ident)
+	f.Mappings.CheckID = p.ident(f.Mappings.CheckID)
+	f.Era = model.ProtocolEra(p.ident(string(f.Era)))
+	f.NormativeLevel = model.NormativeLevel(p.ident(string(f.NormativeLevel)))
+	f.DeprecationMilestone = p.ident(f.DeprecationMilestone)
 	return f
 }
 

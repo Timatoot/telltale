@@ -256,7 +256,7 @@ func testV3Sweep(t *testing.T, binary string, fixtures []string, scans map[strin
 			}
 			a, _ := json.Marshal(scan)
 			b, _ := json.Marshal(saved)
-			if !bytes.Equal(a, b) || saved.SchemaVersion != "1.2" {
+			if !bytes.Equal(a, b) || saved.SchemaVersion != "1.3" {
 				t.Fatalf("per-repo report mismatch: %s", row.Repository)
 			}
 			if row.Repository == "v3_cmd_benign" && row.Unannotated != 3 {

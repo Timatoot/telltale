@@ -16,9 +16,14 @@ type sarifText struct {
 	Text string `json:"text"`
 }
 
+type sarifRuleProperties struct {
+	Tags []string `json:"tags,omitempty"`
+}
+
 type sarifRule struct {
-	ID               string    `json:"id"`
-	ShortDescription sarifText `json:"shortDescription"`
+	ID               string               `json:"id"`
+	ShortDescription sarifText            `json:"shortDescription"`
+	Properties       *sarifRuleProperties `json:"properties,omitempty"`
 }
 
 type sarifRegion struct {
@@ -93,7 +98,11 @@ func RenderSARIFWithSecrets(input *model.ScanReport, secrets RedactionSecrets, s
 	seen := make(map[string]bool)
 	for _, f := range r.Findings {
 		if !seen[f.ID] {
-			driver.Rules = append(driver.Rules, sarifRule{f.ID, sarifText{f.Title}})
+			rule := sarifRule{ID: f.ID, ShortDescription: sarifText{f.Title}}
+			if tags := sarifRuleTags(f); len(tags) > 0 {
+				rule.Properties = &sarifRuleProperties{Tags: tags}
+			}
+			driver.Rules = append(driver.Rules, rule)
 			seen[f.ID] = true
 		}
 		var msg strings.Builder
@@ -111,6 +120,24 @@ func RenderSARIFWithSecrets(input *model.ScanReport, secrets RedactionSecrets, s
 		if f.DynamicReason != nil {
 			result.Properties["dynamic_reason"] = string(*f.DynamicReason)
 		}
+		if f.Era != "" {
+			result.Properties["era"] = string(f.Era)
+		}
+		if f.NormativeLevel != "" {
+			result.Properties["normative_level"] = string(f.NormativeLevel)
+		}
+		if f.DeprecationMilestone != "" {
+			result.Properties["deprecation_milestone"] = f.DeprecationMilestone
+		}
+		if f.Mappings.CheckID != "" {
+			result.Properties["check_id"] = f.Mappings.CheckID
+		}
+		if len(f.Mappings.OWASP) > 0 {
+			result.Properties["owasp"] = strings.Join(f.Mappings.OWASP, ",")
+		}
+		if len(f.Mappings.SpecRefs) > 0 {
+			result.Properties["spec_refs"] = strings.Join(f.Mappings.SpecRefs, ",")
+		}
 		if loc := f.Location; loc != nil {
 			var l sarifLocation
 			l.Physical.Artifact.URI = loc.Path
@@ -120,6 +147,21 @@ func RenderSARIFWithSecrets(input *model.ScanReport, secrets RedactionSecrets, s
 		run.Results = append(run.Results, result)
 	}
 	return marshalReport(sarifLog{Version: "2.1.0", Runs: []sarifRun{run}}, secrets)
+}
+
+func sarifRuleTags(f model.Finding) []string {
+	tags := make([]string, 0, len(f.Mappings.CWE)+len(f.Mappings.OWASP)+len(f.Mappings.SpecRefs)+2)
+	tags = append(tags, f.Mappings.CWE...)
+	tags = append(tags, f.Mappings.OWASP...)
+	tags = append(tags, f.Mappings.SpecRefs...)
+	if f.Era != "" {
+		tags = append(tags, "era:"+string(f.Era))
+	}
+	if f.NormativeLevel != "" {
+		tags = append(tags, "normative:"+string(f.NormativeLevel))
+	}
+	slices.Sort(tags)
+	return slices.Compact(tags)
 }
 
 func sarifLevel(severity model.Severity) string {

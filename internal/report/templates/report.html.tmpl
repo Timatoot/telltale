@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{.Target.RepoName}} · telltale audit</title>
+<title>{{if .Target.RepoName}}{{.Target.RepoName}}{{else}}{{.Target.Endpoint}}{{end}} · telltale audit</title>
 <style>
 :root { color-scheme:light; font:100%/1.55 system-ui,sans-serif; color:#19352e; background:#f5f6f2 }
 body { margin:0 auto; max-width:64rem; padding:2rem clamp(1rem,5vw,4rem); overflow-wrap:anywhere }
@@ -29,15 +29,18 @@ pre { margin:.3rem 0 .6rem; padding:.65rem; background:#f5f6f2; white-space:pre-
 .oracle dt { font-weight:600 } .oracle dd { margin:0 }
 </style>
 </head>
-<body><header><span>telltale / {{.Target.Mode}} audit</span><h1>{{.Target.RepoName}}</h1>
+<body><header><span>telltale / {{.Target.Mode}} audit</span><h1>{{if .Target.RepoName}}{{.Target.RepoName}}{{else}}telltale probe{{end}}</h1>
+{{with .Target.Endpoint}}<p>Endpoint: <code>{{.}}</code></p>{{end}}
 <div class="metrics"><strong>{{status .Summary.AnalysisExitCode}}</strong><span>Gating findings: {{.Summary.GatingCount}}</span>
+{{with .Target.ProtocolEra}}<span>Protocol era: {{.}}</span>{{end}}
 <span>Languages: {{range $i, $lang := .Target.Languages}}{{if $i}}, {{end}}{{$lang}}{{else}}none{{end}}</span>
 <span>Files scanned: {{.Coverage.FilesScanned}}</span><span>Tools discovered: {{.Coverage.ToolsDiscovered}}</span>
 <span>Resources discovered: {{.Coverage.ResourcesDiscovered}}</span><span>Transports discovered: {{.Coverage.TransportsDiscovered}}</span>{{with .UnattributedLeads}}<span>Unattributed leads: {{len .}}</span>{{end}}</div></header>
 <main><section><h2>Findings ({{len .Findings}})</h2>
-{{range .Findings}}<article><div class="badges"><span class="badge severity-{{.Severity}}">{{.Severity}}</span> <code>{{.ID}}</code>{{if .Gating}} <span class="badge badge-policy">gates policy</span>{{end}}</div>
+{{range .Findings}}<article><div class="badges"><span class="badge severity-{{.Severity}}">{{.Severity}}</span> <code>{{.ID}}</code>{{if .Gating}} <span class="badge badge-policy">gates policy</span>{{end}}{{with .NormativeLevel}} <span class="badge">{{.}}</span>{{end}}{{with .Era}} <span class="badge">era: {{.}}</span>{{end}}{{with .Mappings.CheckID}} <span class="badge">{{.}}</span>{{end}}</div>
 <h3>{{.Title}}</h3><code>{{.Surface}}{{with .Location}} · {{.Path}}:{{.StartLine}}:{{.StartColumn}}{{end}}</code>
 <p>{{.Summary}}</p><p class="badges"><span class="badge status-{{.StaticStatus}}">Static: {{.StaticStatus}}</span> <span class="badge status-{{.DynamicStatus}}">Dynamic: {{.DynamicStatus}}{{with .DynamicReason}} ({{.}}){{end}}</span></p>
+{{if or .Mappings.OWASP .Mappings.SpecRefs .DeprecationMilestone}}<p class="badges">{{with .Mappings.OWASP}}<span class="badge">OWASP: {{range $i, $v := .}}{{if $i}}, {{end}}{{$v}}{{end}}</span>{{end}}{{with .Mappings.SpecRefs}} <span class="badge">Spec: {{range $i, $v := .}}{{if $i}}, {{end}}{{$v}}{{end}}</span>{{end}}{{with .DeprecationMilestone}} <span class="badge">Deprecated: {{.}}</span>{{end}}</p>{{end}}
 {{range .Evidence}}<blockquote>{{.Kind}} · {{.Source}}{{with formatEvidence .}}
 <p><strong>Payload</strong></p><pre><code>{{.Payload}}</code></pre>
 <dl class="oracle">{{range .Metadata}}<dt>{{.Label}}</dt><dd><code>{{.Value}}</code></dd>{{end}}</dl>

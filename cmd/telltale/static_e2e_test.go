@@ -52,8 +52,8 @@ func TestStaticE2E(t *testing.T) {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			t.Fatal(err)
 		}
-		if r.SchemaVersion != "1.2" {
-			t.Fatalf("canonical schema version %q, want 1.2", r.SchemaVersion)
+		if r.SchemaVersion != "1.3" {
+			t.Fatalf("canonical schema version %q, want 1.3", r.SchemaVersion)
 		}
 		if r.Summary.AnalysisExitCode != wantExit {
 			t.Fatalf("report exit %d, want %d", r.Summary.AnalysisExitCode, wantExit)
