@@ -94,7 +94,7 @@ func TestProbeCLIHelp(t *testing.T) {
 		if code != exitPass || stderr.Len() != 0 {
 			t.Fatalf("run(%v) exit=%d stderr=%q", args, code, stderr.String())
 		}
-		for _, want := range []string{"Usage: telltale probe <url> [flags]", "-token-a", "-token-b", "-active-conformance", "-probe-budget"} {
+		for _, want := range []string{"Usage: telltale probe <url> [flags]", "-token-a", "-token-b", "-active-conformance", "-probe-budget", "-task-tool", "-task-sample-count"} {
 			if !strings.Contains(stdout.String(), want) {
 				t.Fatalf("run(%v) help missing %q:\n%s", args, want, stdout.String())
 			}
@@ -104,6 +104,34 @@ func TestProbeCLIHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--help"}, &stdout, &stderr); code != exitPass || !strings.Contains(stdout.String(), "telltale probe <url> [flags]") {
 		t.Fatalf("top-level help exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestProbeCLITaskFlagsWiredAndValidated(t *testing.T) {
+	t.Parallel()
+	var captured probe.Config
+	runner := func(_ context.Context, cfg probe.Config) (*probe.Result, error) {
+		captured = cfg
+		builder := &probe.ProbeReportBuilder{Endpoint: cfg.Endpoint, ProtocolEra: model.Era20260728}
+		return &probe.Result{Report: builder.Build(model.Policy{FailOn: cfg.Policy.FailOn})}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := runProbeWith([]string{
+		"probe", "https://example.test/mcp",
+		"--task-tool", "safe_read", "--task-sample-count", "12", "--active-conformance",
+	}, &stdout, &stderr, runner)
+	if code != exitPass || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if captured.TaskTool != "safe_read" || captured.TaskSampleCount != 12 || !captured.ActiveConformance {
+		t.Fatalf("captured probe config task fields = tool %q count %d active %t",
+			captured.TaskTool, captured.TaskSampleCount, captured.ActiveConformance)
+	}
+
+	var badOut, badErr bytes.Buffer
+	if code := run([]string{"probe", "https://example.test/mcp", "--task-sample-count", "9"}, &badOut, &badErr); code != exitFatalError ||
+		!strings.Contains(badErr.String(), "between 10 and 30") {
+		t.Fatalf("invalid task sample count exit=%d stderr=%q", code, badErr.String())
 	}
 }
 
@@ -145,7 +173,8 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 			sawAuth.Store(auth)
 		}
 		if method != "server/discover" && method != "tools/list" &&
-			method != "prompts/list" && method != "resources/list" && method != "resources/templates/list" {
+			method != "prompts/list" && method != "resources/list" && method != "resources/templates/list" &&
+			method != "tasks/list" && method != "tasks/result" {
 			writeInvalid := func() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
@@ -189,6 +218,8 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resources":[]}}`)
 		case "resources/templates/list":
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
+		case "tasks/list", "tasks/result":
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`)
 		default:
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
 		}

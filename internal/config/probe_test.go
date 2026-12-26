@@ -86,6 +86,7 @@ func TestParseProbeHelp(t *testing.T) {
 			"-token-a", "-token-a-env", "-token-a-file",
 			"-token-b", "-token-b-env", "-token-b-file",
 			"-probe-budget", "(default 2m0s)", "-timeout", "(default 10s)",
+			"-task-tool", "-task-sample-count", "(default 16)",
 			"-json", "-sarif", "-html", "-fail-on", "-verified-only", "-strict",
 		} {
 			if !strings.Contains(cfg.HelpText, want) {
@@ -174,6 +175,65 @@ func TestParseProbeTokenValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseProbeTaskFlags(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{"probe", "https://example.test/mcp"})
+	if err != nil {
+		t.Fatalf("Parse defaults: %v", err)
+	}
+	if cfg.Probe.TaskTool != "" || cfg.Probe.TaskSampleCount != DefaultTaskSampleCount {
+		t.Fatalf("task defaults = (%q, %d), want (\"\", %d)",
+			cfg.Probe.TaskTool, cfg.Probe.TaskSampleCount, DefaultTaskSampleCount)
+	}
+
+	for _, count := range []string{"10", "30"} {
+		cfg, err := Parse([]string{
+			"probe", "https://example.test/mcp",
+			"--task-tool", "safe_read", "--task-sample-count", count,
+		})
+		if err != nil {
+			t.Fatalf("Parse count %s: %v", count, err)
+		}
+		if cfg.Probe.TaskTool != "safe_read" || cfg.Probe.TaskSampleCount != mustAtoi(t, count) {
+			t.Fatalf("task config = (%q, %d)", cfg.Probe.TaskTool, cfg.Probe.TaskSampleCount)
+		}
+	}
+
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "count below min", args: []string{"--task-sample-count", "9"}, want: "between 10 and 30"},
+		{name: "count above max", args: []string{"--task-sample-count", "31"}, want: "between 10 and 30"},
+		{name: "count zero", args: []string{"--task-sample-count", "0"}, want: "between 10 and 30"},
+		{name: "empty task-tool", args: []string{"--task-tool", "   "}, want: "--task-tool must not be empty"},
+		{name: "newline task-tool", args: []string{"--task-tool", "safe\nread"}, want: "forbidden control character"},
+		{name: "oversize task-tool", args: []string{"--task-tool", strings.Repeat("a", maxTaskToolName+1)}, want: "exceeds"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"probe", "https://example.test/mcp"}, tc.args...)
+			_, err := Parse(args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%v) error = %v, want %q", tc.args, err, tc.want)
+			}
+		})
+	}
+}
+
+func mustAtoi(t *testing.T, raw string) int {
+	t.Helper()
+	value := 0
+	for _, ch := range raw {
+		if ch < '0' || ch > '9' {
+			t.Fatalf("invalid integer %q", raw)
+		}
+		value = value*10 + int(ch-'0')
+	}
+	return value
 }
 
 func TestParseProbeRejectsInvalidArguments(t *testing.T) {

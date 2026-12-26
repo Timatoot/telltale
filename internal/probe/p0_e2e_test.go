@@ -491,6 +491,8 @@ func (m *p0MockServer) writeVulnerableResult(w http.ResponseWriter, r *http.Requ
 		writeP0RPCResult(w, http.StatusOK, map[string]any{"contents": []any{}})
 	case "tools/call":
 		writeP0RPCResult(w, http.StatusOK, map[string]any{"content": []any{}})
+	case "tasks/list", "tasks/result":
+		writeP0RPCError(w, http.StatusOK, -32601, "method not found")
 	default:
 		writeP0RPCResult(w, http.StatusOK, map[string]any{"ok": true})
 	}

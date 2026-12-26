@@ -102,6 +102,8 @@ func runProbeWith(args []string, stdout, stderr io.Writer, execute probeRunnerFu
 		AllowPrivateTarget: cfg.Probe.AllowPrivateTarget,
 		TokenA:             cfg.Probe.TokenA,
 		TokenB:             cfg.Probe.TokenB,
+		TaskTool:           cfg.Probe.TaskTool,
+		TaskSampleCount:    cfg.Probe.TaskSampleCount,
 		RequestTimeout:     cfg.Timeout,
 		ProbeBudget:        cfg.Probe.ProbeBudget,
 		Policy: model.Policy{

@@ -55,6 +55,10 @@ const (
 	findingAppCSPOriginInvalid       = "APP-CSP-ORIGIN-INVALID"
 	findingAppMisplacedPermissions   = "APP-MISPLACED-PERMISSIONS"
 	findingAppDOMXSSOrPostMessage    = "APP-DOM-XSS-OR-POSTMESSAGE"
+
+	findingTaskProtocolDrift        = "TASK-PROTOCOL-DRIFT"
+	findingTaskIDPredictable        = "TASK-ID-PREDICTABLE"
+	findingTaskCrossPrincipalOracle = "TASK-CROSS-PRINCIPAL-ORACLE"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -418,6 +422,42 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "DOM XSS sink or wildcard postMessage in MCP App HTML",
 		Summary:        "An MCP App HTML resource contains an inline event handler, javascript: URL, dangerous DOM XSS sink in inline script, or wildcard postMessage target origin that can execute injected script in the app iframe.",
 		Remediation:    "Remove inline event handlers and javascript: URLs, avoid innerHTML/outerHTML/document.write/eval/string timer sinks, and pass an explicit target origin to postMessage instead of \"*\".",
+	},
+	findingTaskProtocolDrift: {
+		CheckID:        "EXT-01",
+		Severity:       model.Medium,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-650", "CWE-755"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2663"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Tasks extension protocol drift",
+		Summary:        "A 2026-07-28 MCP endpoint drifted from the SEP-2663 Tasks extension contract by accepting removed tasks/list or tasks/result methods, failing to require the tasks client capability with HTTP 400 and -32021, or failing to enforce Mcp-Name taskId correspondence with HTTP 400 and -32020.",
+		Remediation:    "Remove tasks/list and tasks/result, reject task methods from clients that omit the io.modelcontextprotocol/tasks capability with HTTP 400 and -32021, and reject Mcp-Name/taskId mismatches with HTTP 400 and -32020 instead of stale draft error codes.",
+	},
+	findingTaskIDPredictable: {
+		CheckID:        "EXT-02",
+		Severity:       model.High,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-330", "CWE-340"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2663"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Predictable task identifier",
+		Summary:        "Sampled task IDs used sequential or monotonic counters, timestamp-prefixed UUIDv1/UUIDv7/ULID/epoch identifiers, or less than 128 bits of effective entropy, allowing task existence enumeration or guessing.",
+		Remediation:    "Generate task IDs with at least 128 bits of cryptographically secure randomness from an unpredictable generator without counters, timestamps, or low-entropy structure.",
+	},
+	findingTaskCrossPrincipalOracle: {
+		CheckID:        "EXT-02",
+		Severity:       model.High,
+		Family:         model.FamilyExtensionSec,
+		CWE:            []string{"CWE-639", "CWE-209"},
+		OWASP:          []string{"MCP01", "MCP07"},
+		SpecRefs:       []string{"SEP-2663"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Cross-principal task existence oracle",
+		Summary:        "Principal B received divergent tasks/get responses for a task created by Principal A versus a nonexistent task, leaking whether another caller's task exists or returning its task data instead of uniform HTTP 401/403 or identical -32602 errors.",
+		Remediation:    "Enforce per-caller task ownership before lookup and return uniform HTTP 401/403 or identical -32602 Invalid Params errors with indistinguishable messages for unauthorized and nonexistent task IDs.",
 	},
 }
 

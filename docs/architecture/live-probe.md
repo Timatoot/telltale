@@ -31,6 +31,8 @@ This document specifies the v8 networked `telltale probe <url>` boundary defined
 | `--token-b` / `--token-b-env` / `--token-b-file` | `""` | Principal B bearer token for multi-tenant differential checks (same rules). Requires Principal A to also be configured, else exit `2`. |
 | `--timeout` | `10s` | Positive Go duration; per-HTTP-request timeout. |
 | `--probe-budget` | `2m` | Positive Go duration; total wall-clock probe budget across the run. |
+| `--task-tool` | `""` | Explicit tool name for active task sampling. Rejects empty, control-character, or >256-byte values with exit `2`. Bypasses automatic `tools/list` safe-tool selection. |
+| `--task-sample-count` | `16` | Active task sampling count bounded to `[10, 30]`; values outside the bounds exit `2`. |
 | `--json`, `--sarif`, `--html`, `--no-color` | `""` / `false` | Identical distinct-path, staging, atomic-publication, and rollback contract as `telltale audit`. |
 | `--fail-on`, `--verified-only`, `--strict` | `high` / `false` / `false` | Same policy gate and severity threshold as `telltale audit`; probe-specific `--strict` semantics below. |
 

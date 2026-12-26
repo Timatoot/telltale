@@ -192,6 +192,10 @@ func newHTTPTransportServer(t *testing.T, opts httpTransportServerOptions) *http
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+		case "tasks/list", "tasks/result":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`)
 		default:
 			reject(http.StatusBadRequest)
 		}
@@ -260,10 +264,13 @@ func TestHTTPDNSRebindingCompliantServer(t *testing.T) {
 		result.Report.Target.ProtocolEra != model.Era20260728 {
 		t.Fatalf("unexpected report summary/target: %+v %+v", result.Report.Summary, result.Report.Target)
 	}
-	if len(result.Checks) != 13 {
-		t.Fatalf("checks = %d, want 13", len(result.Checks))
+	if len(result.Checks) != 16 {
+		t.Fatalf("checks = %d, want 16", len(result.Checks))
 	}
 	for _, check := range result.Checks {
+		if check.CheckID == "EXT-02" && check.Status == StatusSkippedOptIn {
+			continue
+		}
 		if check.Status != StatusCompleted {
 			t.Fatalf("check %q status = %s, want completed", check.Name, check.Status)
 		}
@@ -633,6 +640,9 @@ func TestHTTPDualEraDriftLegacy2025Server(t *testing.T) {
 		t.Fatalf("unexpected legacy report: target=%+v summary=%+v", result.Report.Target, result.Report.Summary)
 	}
 	for _, check := range result.Checks {
+		if check.CheckID == "EXT-02" && check.Status == StatusSkippedOptIn {
+			continue
+		}
 		if check.Status != StatusCompleted {
 			t.Fatalf("legacy check %q status = %s detail=%q", check.Name, check.Status, check.Detail)
 		}
