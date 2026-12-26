@@ -336,7 +336,7 @@ The default read-only `telltale probe` schedule registers the P0 checks below in
 
 ## 12. Implemented P1 Live Checks & Finding Catalog (Schema `1.3`)
 
-The `telltale probe` schedule registers the P1 checks below in deterministic order (`internal/probe/runner.go`): `agent-skills` (`CheckSkills`), `mcp-apps` (`CheckMCPApps`), `tasks-conformance` (`CheckTasks`), `tasks-entropy` (`CheckTaskEntropy`, opt-in), `tasks-cross-principal` (`CheckTaskCrossPrincipal`, opt-in + Principal B), and `elicitation-mrtr` (`CheckElicitationAndMRTR`). Every P1 live finding ID, fixed severity, family, CWE/OWASP/spec mapping, and normative/deprecation metadata from the [SPEC P1 catalog](../SPEC.md#p1-finding-catalog-implemented-in-schema-13) is implemented in `internal/probe/catalog.go`; static `pkg/skillaudit` and `pkg/appaudit` findings register in `internal/rules/appcatalog.go` and `internal/rules/engine.go`.
+The `telltale probe` schedule registers the P1 checks below in deterministic order (`internal/probe/runner.go`): `mcp-apps` (`CheckMCPApps`), `agent-skills` (`CheckSkills`), `tasks-conformance` (`CheckTasks`), `tasks-entropy` (`CheckTaskEntropy`, opt-in), `tasks-cross-principal` (`CheckTaskCrossPrincipal`, opt-in + Principal B), and `elicitation-mrtr` (`CheckElicitationAndMRTR`). Every P1 live finding ID, fixed severity, family, CWE/OWASP/spec mapping, and normative/deprecation metadata from the [SPEC P1 catalog](../SPEC.md#p1-finding-catalog-implemented-in-schema-13) is implemented in `internal/probe/catalog.go`; static `pkg/skillaudit` and `pkg/appaudit` findings register in `internal/rules/appcatalog.go` and `internal/rules/engine.go`.
 
 | Check ID | Check function | Finding IDs | Primary mapping (`check_id` / SARIF tags) |
 | :--- | :--- | :--- | :--- |

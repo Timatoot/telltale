@@ -8,7 +8,7 @@ import (
 
 // catalogEntry is the fixed metadata registered for one live probe finding ID.
 // Severity, family, mappings, and normative level are stable contracts from
-// docs/PLAN_P0.md; presentation text is fixed per finding ID as well.
+// docs/PLAN_P0.md and docs/PLAN_P1.md; presentation text is fixed per finding ID as well.
 type catalogEntry struct {
 	CheckID              string
 	Severity             model.Severity

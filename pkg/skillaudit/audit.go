@@ -123,7 +123,9 @@ func AuditSkill(surface string, content []byte, opts Options) Result {
 func lintFrontmatterTraps(surface string, fm parsedFrontmatter) []linttypes.Finding {
 	var findings []linttypes.Finding
 	for _, issue := range fm.issues {
-		if issue.kind != "anchor_alias" {
+		switch issue.kind {
+		case "anchor_alias", "too_large", "too_many_lines":
+		default:
 			continue
 		}
 		fieldPath := "frontmatter"

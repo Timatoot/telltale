@@ -1,8 +1,6 @@
 package audit
 
 import (
-	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -15,25 +13,15 @@ import (
 )
 
 // evaluateAppUI runs pkg/appaudit over static ui:// resource HTML assets and
-// tool UI metadata discovered in the snapshot. HTML files are copied into the
-// snapshot via the bounded ingest helper before reading, keeping analysis
-// strictly offline and bounded.
-func evaluateAppUI(ctx context.Context, snap *ingest.Snapshot, result *facts.Result) ([]model.Finding, error) {
+// tool UI metadata already copied into the immutable snapshot. Static analysis
+// reads strictly from snap.Root() and snap.HTMLFiles (never the live repo).
+func evaluateAppUI(snap *ingest.Snapshot, result *facts.Result) []model.Finding {
 	if snap == nil || result == nil || snap.Root() == nil {
-		return nil, nil
-	}
-	var refs []string
-	for _, resource := range result.UIResources {
-		refs = append(refs, resource.HTMLPaths...)
-	}
-	if len(refs) > 0 {
-		if _, err := snap.AddHTMLFiles(ctx, refs); err != nil {
-			return nil, fmt.Errorf("include referenced UI HTML: %w", err)
-		}
+		return nil
 	}
 
-	existing := make(map[string]bool, len(snap.Files))
-	for _, file := range snap.Files {
+	existing := make(map[string]bool, len(snap.HTMLFiles))
+	for _, file := range snap.HTMLFiles {
 		existing[file] = true
 	}
 	resolveHTML := func(candidate string) []string {
@@ -42,7 +30,7 @@ func evaluateAppUI(ctx context.Context, snap *ingest.Snapshot, result *facts.Res
 		}
 		base := filepathBaseSlash(candidate)
 		var matches []string
-		for _, file := range snap.Files {
+		for _, file := range snap.HTMLFiles {
 			if existing[file] && filepathBaseSlash(file) == base {
 				matches = append(matches, file)
 			}
@@ -168,7 +156,7 @@ func evaluateAppUI(ctx context.Context, snap *ingest.Snapshot, result *facts.Res
 
 	report := model.ScanReport{Findings: findings}
 	report.Sort()
-	return report.Findings, nil
+	return report.Findings
 }
 
 func filepathBaseSlash(name string) string {

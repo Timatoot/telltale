@@ -72,8 +72,11 @@ func TestP1SkillFixtures(t *testing.T) {
 
 func TestP1AppFixtures(t *testing.T) {
 	vuln := scanP1Fixture(t, "p1_apps/vuln")
-	if !slices.Contains(vuln.Snapshot.Files, "ui/main.html") {
-		t.Fatalf("referenced UI HTML missing from snapshot: %v", vuln.Snapshot.Files)
+	if !slices.Contains(vuln.Snapshot.HTMLFiles, "ui/main.html") {
+		t.Fatalf("referenced UI HTML missing from snapshot HTMLFiles: %v", vuln.Snapshot.HTMLFiles)
+	}
+	if slices.Contains(vuln.Snapshot.Files, "ui/main.html") {
+		t.Fatalf("UI HTML leaked into snapshot source Files: %v", vuln.Snapshot.Files)
 	}
 	byID := make(map[string]int)
 	for _, finding := range vuln.Report.Findings {
@@ -111,8 +114,11 @@ func TestP1AppFixtures(t *testing.T) {
 	}
 
 	benign := scanP1Fixture(t, "p1_apps/benign")
-	if !slices.Contains(benign.Snapshot.Files, "ui/main.html") {
-		t.Fatalf("benign UI HTML missing from snapshot: %v", benign.Snapshot.Files)
+	if !slices.Contains(benign.Snapshot.HTMLFiles, "ui/main.html") {
+		t.Fatalf("benign UI HTML missing from snapshot HTMLFiles: %v", benign.Snapshot.HTMLFiles)
+	}
+	if slices.Contains(benign.Snapshot.Files, "ui/main.html") {
+		t.Fatalf("benign UI HTML leaked into snapshot source Files: %v", benign.Snapshot.Files)
 	}
 	if len(benign.Report.Findings) != 0 {
 		t.Fatalf("benign app fixture findings = %+v", benign.Report.Findings)

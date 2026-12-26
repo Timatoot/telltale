@@ -112,6 +112,9 @@ func cspOriginIssue(raw string) string {
 	if strings.ContainsAny(trimmed, " \t\r\n") {
 		return "origin contains whitespace"
 	}
+	if strings.ContainsAny(trimmed, ";,") {
+		return "origin contains invalid CSP delimiter"
+	}
 	if strings.Contains(trimmed, "@") {
 		return "origin must not include userinfo"
 	}
@@ -167,10 +170,8 @@ func hasUnsafeInline(meta *UIMeta) bool {
 		token := strings.ToLower(strings.TrimSpace(raw))
 		unquoted := strings.Trim(token, `"'`)
 		switch {
-		case unquoted == "unsafe-inline":
+		case unquoted == "unsafe-inline", unquoted == "*":
 			return true
-		case unquoted == "*":
-			strict = false
 		case strings.HasPrefix(unquoted, "nonce-") ||
 			strings.HasPrefix(unquoted, "sha256-") ||
 			strings.HasPrefix(unquoted, "sha384-") ||

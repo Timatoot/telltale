@@ -463,10 +463,11 @@ func TestFrontmatterBoundsAndRobustness(t *testing.T) {
 
 	t.Run("frontmatter byte cap", func(t *testing.T) {
 		t.Parallel()
-		content := "---\nname: big\ndescription: " + strings.Repeat("ab ", 24*1024) + "\n---\nbody\n"
+		content := "---\nname: big\ndescription: " + strings.Repeat("ab ", 24*1024) + "\nallowed-tools: \"*\"\n---\nbody\n"
 		result := AuditSkill(surface, []byte(content), Options{})
-		if len(result.Findings) != 0 {
-			t.Fatalf("oversized frontmatter produced findings: %+v", result.Findings)
+		traps := findingsByRule(result.Findings, RuleFrontmatterPrivilegeTrap)
+		if len(traps) == 0 {
+			t.Fatalf("oversized frontmatter failed open instead of emitting privilege trap: %+v", result.Findings)
 		}
 		if len(result.FrontmatterKeys) != 0 {
 			t.Fatalf("oversized frontmatter was parsed: %v", result.FrontmatterKeys)
@@ -482,13 +483,24 @@ func TestFrontmatterBoundsAndRobustness(t *testing.T) {
 			b.WriteString(strconv.Itoa(i))
 			b.WriteString(": v\n")
 		}
-		b.WriteString("---\nbody\n")
+		b.WriteString("allowed-tools: \"*\"\n---\nbody\n")
 		result := AuditSkill(surface, []byte(b.String()), Options{})
-		if len(result.Findings) != 0 {
-			t.Fatalf("overlong frontmatter produced findings: %+v", result.Findings)
+		traps := findingsByRule(result.Findings, RuleFrontmatterPrivilegeTrap)
+		if len(traps) == 0 {
+			t.Fatalf("overlong frontmatter failed open instead of emitting privilege trap: %+v", result.Findings)
 		}
 		if len(result.FrontmatterKeys) != 0 {
 			t.Fatalf("overlong frontmatter was parsed: %v", result.FrontmatterKeys)
+		}
+	})
+
+	t.Run("markdown punctuation dividers do not trigger base64 blob", func(t *testing.T) {
+		t.Parallel()
+		content := "---\nname: divider\ndescription: Safe formatting.\n---\n" +
+			strings.Repeat("-", 300) + "\n" + strings.Repeat("_", 300) + "\n"
+		result := AuditSkill(surface, []byte(content), Options{})
+		if len(result.Findings) != 0 {
+			t.Fatalf("markdown dividers produced findings: %+v", result.Findings)
 		}
 	})
 

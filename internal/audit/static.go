@@ -102,10 +102,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
-	uiFindings, err := evaluateAppUI(ctx, snap, &result)
-	if err != nil {
-		return Result{}, err
-	}
+	uiFindings := evaluateAppUI(snap, &result)
 	skillFindings, err := evaluateSkills(snap)
 	if err != nil {
 		return Result{}, err

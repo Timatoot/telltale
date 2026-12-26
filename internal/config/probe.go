@@ -141,6 +141,14 @@ func validateProbeConfig(cfg *Config, pc *ProbeConfig, seen map[string]bool) err
 	if seen["elicitation-tool"] && strings.TrimSpace(pc.ElicitationTool) == "" {
 		return errors.New("--elicitation-tool must not be empty")
 	}
+	if pc.ElicitationTool != "" {
+		if len(pc.ElicitationTool) > maxTaskToolName {
+			return fmt.Errorf("--elicitation-tool exceeds %d bytes", maxTaskToolName)
+		}
+		if strings.ContainsAny(pc.ElicitationTool, "\r\n\x00") {
+			return errors.New("--elicitation-tool contains a forbidden control character")
+		}
+	}
 	if !ValidFailOn(cfg.FailOn) {
 		return fmt.Errorf("invalid --fail-on value %q: must be one of critical, high, medium, low", cfg.FailOn)
 	}

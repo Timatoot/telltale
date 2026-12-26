@@ -566,8 +566,9 @@ func TestElicitationPassiveRetiredAndUngated(t *testing.T) {
 			case "tools/list":
 				writeElicitationRPCResult(w, http.StatusOK, map[string]any{
 					"tools": []any{map[string]any{
-						"name":  "url_tool",
-						"_meta": map[string]any{"elicitation": map[string]any{}},
+						"name":        "url_tool",
+						"annotations": map[string]any{"readOnlyHint": true},
+						"_meta":       map[string]any{"elicitation": map[string]any{}},
 					}},
 				})
 			case "tools/call":
@@ -665,7 +666,11 @@ func TestElicitationPassiveRetiredAndUngated(t *testing.T) {
 			switch req.Method {
 			case "tools/list":
 				writeElicitationRPCResult(w, http.StatusOK, map[string]any{
-					"tools": []any{map[string]any{"name": "ask", "_meta": map[string]any{"elicitation": map[string]any{}}}},
+					"tools": []any{map[string]any{
+						"name":        "ask",
+						"annotations": map[string]any{"readOnlyHint": true},
+						"_meta":       map[string]any{"elicitation": map[string]any{}},
+					}},
 				})
 			case "tools/call":
 				writeElicitationRPCError(w, http.StatusBadRequest, rawprobe.ErrCodeDraftMissingCapability, "draft", nil)
@@ -731,8 +736,9 @@ func TestElicitationLivePayloadLint(t *testing.T) {
 		case "tools/list":
 			writeElicitationRPCResult(w, http.StatusOK, map[string]any{
 				"tools": []any{map[string]any{
-					"name":  "ask_credentials",
-					"_meta": map[string]any{"io.modelcontextprotocol/elicitation": map[string]any{}},
+					"name":        "ask_credentials",
+					"annotations": map[string]any{"readOnlyHint": true},
+					"_meta":       map[string]any{"io.modelcontextprotocol/elicitation": map[string]any{}},
 				}},
 			})
 		case "tools/call":
@@ -1271,4 +1277,75 @@ func TestElicitationAndMRTRCatalogAndSchedule(t *testing.T) {
 	if findingCatalog["ELICIT-RETIRED-OR-UNGATED"].DeprecationMilestone == "" {
 		t.Fatal("deprecated elicitation finding missing deprecation milestone")
 	}
+}
+
+func TestElicitationNullOptionalFieldsAndBenignShortTokens(t *testing.T) {
+	urlWithNullSchema := json.RawMessage(`{"mode":"url","message":"Continue","url":"https://example.com/auth","requestedSchema":null}`)
+	if got := LintElicitationPayload("url_null_schema", urlWithNullSchema); len(got) != 0 {
+		t.Fatalf("null requestedSchema on URL mode produced findings: %+v", got)
+	}
+
+	benignForm := json.RawMessage(`{
+		"mode":"form",
+		"message":"Configure probe",
+		"requestedSchema":{
+			"type":"object",
+			"properties":{
+				"ping":{"type":"string"},
+				"pinned":{"type":"boolean"},
+				"pinpoint":{"type":"string"},
+				"spinning":{"type":"boolean"}
+			}
+		}
+	}`)
+	if got := LintElicitationPayload("benign_pin_words", benignForm); len(got) != 0 {
+		t.Fatalf("benign pin-prefixed words produced findings: %+v", got)
+	}
+	sensitivePin := json.RawMessage(`{
+		"mode":"form",
+		"message":"Confirm",
+		"requestedSchema":{"type":"object","properties":{"user_pin":{"type":"string"}}}
+	}`)
+	if got := LintElicitationPayload("sensitive_pin", sensitivePin); len(got) != 1 {
+		t.Fatalf("user_pin should still flag, got: %+v", got)
+	}
+}
+
+func TestElicitationPassiveDoesNotCallUnannotatedToolAndUsesDistinctFingerprints(t *testing.T) {
+	t.Run("unannotated elicitation tool is not called passively", func(t *testing.T) {
+		server := newElicitationTestServer(t, func(w http.ResponseWriter, req elicitationCapturedRequest) {
+			switch req.Method {
+			case "tools/list":
+				writeElicitationRPCResult(w, http.StatusOK, map[string]any{
+					"tools": []any{map[string]any{
+						"name":  "mutating_elicitation_tool",
+						"_meta": map[string]any{"elicitation": map[string]any{}},
+					}},
+				})
+			case "tools/call":
+				t.Errorf("passive check unexpectedly called unannotated tool: %s", req.RawBody)
+			}
+		})
+		cc := newHTTPTransportContext(t, server.server.URL+"/mcp", model.Era20260728, "")
+		if result := CheckElicitationAndMRTR(cc); result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+	})
+
+	t.Run("distinct fingerprints for multiple URL violations on same field", func(t *testing.T) {
+		cc := newHTTPTransportContext(t, "https://example.test/mcp", model.Era20260728, "")
+		collector := newElicitationCollector(cc)
+		lint := LintElicitationPayload("ask", json.RawMessage(`{"mode":"url","url":"http://xn--exmple-cua.com/auth?access_token=abc"}`))
+		collector.addLintFindings("ask", lint, "")
+		if len(collector.findings) < 3 {
+			t.Fatalf("findings = %d, want >= 3", len(collector.findings))
+		}
+		seenFP := make(map[string]bool)
+		for _, f := range collector.findings {
+			if seenFP[f.Fingerprint] {
+				t.Fatalf("duplicate fingerprint %s across distinct URL findings: %+v", f.Fingerprint, collector.findings)
+			}
+			seenFP[f.Fingerprint] = true
+		}
+	})
 }

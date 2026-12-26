@@ -270,6 +270,7 @@ func CheckTaskCrossPrincipal(cc *CheckContext) CheckResult {
 	if taskA == "" {
 		return CheckResult{Status: StatusCompleted, Detail: "server did not create a task for cross-principal probe (not_applicable)"}
 	}
+	defer taskCancelBestEffort(cc, cc.TokenA, taskA)
 	taskNonexistent, err := taskRandomNonexistentID(taskA)
 	if err != nil {
 		return CheckResult{Status: StatusInconclusive, Detail: "cross-principal probe could not generate nonexistent task ID"}
@@ -411,6 +412,7 @@ func taskSelectSafeTool(cc *CheckContext) (string, bool, string, bool) {
 	}
 	seenCursors := make(map[string]bool)
 	cursor := ""
+	var preferredTaskZeroArg, fallbackZeroArg, fallbackTaskSupport string
 	for page := 0; page < taskMaxToolsPages; page++ {
 		var params any
 		if cursor != "" {
@@ -455,20 +457,32 @@ func taskSelectSafeTool(cc *CheckContext) (string, bool, string, bool) {
 			if tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint {
 				continue
 			}
+			if strings.TrimSpace(tool.Name) == "" {
+				continue
+			}
 			taskSupport := cmp.Or(tool.Execution.TaskSupport, tool.TaskSupport)
 			declaredTaskSupport := taskSupport == "optional" || taskSupport == "required"
-			if declaredTaskSupport || taskZeroRequiredParams(tool.InputSchema) {
-				if strings.TrimSpace(tool.Name) == "" {
-					continue
-				}
-				return tool.Name, true, "", false
+			zeroArgs := taskZeroRequiredParams(tool.InputSchema)
+			switch {
+			case declaredTaskSupport && zeroArgs && preferredTaskZeroArg == "":
+				preferredTaskZeroArg = tool.Name
+			case zeroArgs && fallbackZeroArg == "":
+				fallbackZeroArg = tool.Name
+			case declaredTaskSupport && fallbackTaskSupport == "":
+				fallbackTaskSupport = tool.Name
 			}
+		}
+		if preferredTaskZeroArg != "" {
+			return preferredTaskZeroArg, true, "", false
 		}
 		if result.NextCursor == "" || seenCursors[result.NextCursor] {
 			break
 		}
 		seenCursors[result.NextCursor] = true
 		cursor = result.NextCursor
+	}
+	if chosen := cmp.Or(preferredTaskZeroArg, fallbackZeroArg, fallbackTaskSupport); chosen != "" {
+		return chosen, true, "", false
 	}
 	return "", false, taskNoSafeToolDetail, false
 }
@@ -923,7 +937,7 @@ func taskEpochPrefixMatches(id string, now time.Time) bool {
 }
 
 func taskIDsLowEntropy(ids []string) bool {
-	if len(ids) == 0 {
+	if len(ids) < 2 {
 		return false
 	}
 	runes := make([][]rune, len(ids))

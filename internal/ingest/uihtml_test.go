@@ -38,12 +38,15 @@ UNUSED = "ui/unused.html"
 	}
 
 	s := snapshot(t, repo)
-	if !slices.Contains(s.Files, "ui/view.html") {
-		t.Fatalf("referenced HTML missing from snapshot: %v", s.Files)
+	if !slices.Contains(s.HTMLFiles, "ui/view.html") {
+		t.Fatalf("referenced HTML missing from HTMLFiles: %v", s.HTMLFiles)
+	}
+	if slices.Contains(s.Files, "ui/view.html") {
+		t.Fatalf("HTML must not be added to source Files slice: %v", s.Files)
 	}
 	for _, excluded := range []string{"ui/unused.html", "ui/big.html", "ui/link.html"} {
-		if slices.Contains(s.Files, excluded) {
-			t.Fatalf("unexpected HTML %q in snapshot: %v", excluded, s.Files)
+		if slices.Contains(s.HTMLFiles, excluded) || slices.Contains(s.Files, excluded) {
+			t.Fatalf("unexpected HTML %q in snapshot: files=%v html=%v", excluded, s.Files, s.HTMLFiles)
 		}
 		if _, err := s.Root().Lstat(excluded); err == nil {
 			t.Fatalf("excluded HTML %q exists in snapshot root", excluded)
@@ -73,23 +76,26 @@ func TestAddHTMLFilesCrossFileAndCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := snapshot(t, repo)
-	if len(s.Files) != 1 || s.Files[0] != "server.py" {
-		t.Fatalf("unreferenced HTML snapshotted: %v", s.Files)
+	if len(s.Files) != 1 || s.Files[0] != "server.py" || len(s.HTMLFiles) != 0 {
+		t.Fatalf("unreferenced HTML snapshotted: files=%v html=%v", s.Files, s.HTMLFiles)
 	}
 	var refs []string
 	for i := 0; i < maxHTMLFiles+2; i++ {
 		refs = append(refs, fmt.Sprintf("assets/page-%03d.html", i))
 	}
 	refs = append(refs, "assets/link.html", "../outside.html", "assets/missing.html")
-	added, err := s.AddHTMLFiles(context.Background(), refs)
+	added, err := s.addHTMLFiles(context.Background(), repo, refs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(added) != maxHTMLFiles {
 		t.Fatalf("added = %d, want %d", len(added), maxHTMLFiles)
 	}
-	if slices.Contains(s.Files, "assets/link.html") || slices.Contains(s.Files, "assets/outside.html") {
-		t.Fatalf("symlink/traversal copied: %v", s.Files)
+	if len(s.Files) != 1 || s.Files[0] != "server.py" {
+		t.Fatalf("addHTMLFiles mutated source Files slice: %v", s.Files)
+	}
+	if slices.Contains(s.HTMLFiles, "assets/link.html") || slices.Contains(s.HTMLFiles, "assets/outside.html") {
+		t.Fatalf("symlink/traversal copied: %v", s.HTMLFiles)
 	}
 	hasCountCap := false
 	for _, skip := range s.FilesSkipped {
@@ -105,7 +111,7 @@ func TestAddHTMLFilesCrossFileAndCaps(t *testing.T) {
 	}
 	// Re-adding is idempotent and does not duplicate skip entries.
 	before := len(s.FilesSkipped)
-	if _, err := s.AddHTMLFiles(context.Background(), refs); err != nil {
+	if _, err := s.addHTMLFiles(context.Background(), repo, refs); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.FilesSkipped) != before {

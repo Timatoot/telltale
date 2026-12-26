@@ -72,11 +72,10 @@ func isTestSource(name, lang string) bool {
 
 type Snapshot struct {
 	root         *os.Root
-	repo         *os.Root
-	assetMu      sync.Mutex
 	htmlFiles    int
-	Files        []string          // sorted repo-relative POSIX paths
+	Files        []string          // sorted repo-relative POSIX source paths
 	SkillFiles   []string          // sorted repo-relative POSIX paths of copied SKILL.md bundles
+	HTMLFiles    []string          // sorted repo-relative POSIX paths of copied referenced UI HTML assets
 	Languages    []string          // sorted canonical languages of copied files
 	TSConfigs    []TSConfigAliases // sorted by snapshot-relative config directory
 	FilesSkipped []model.SkippedFile
@@ -107,6 +106,9 @@ func (s *Snapshot) RepoRelPath(snapshotPath string) (string, bool) {
 	if _, ok := slices.BinarySearch(s.SkillFiles, cleaned); ok {
 		return cleaned, true
 	}
+	if _, ok := slices.BinarySearch(s.HTMLFiles, cleaned); ok {
+		return cleaned, true
+	}
 	return "", false
 }
 
@@ -115,11 +117,7 @@ func (s *Snapshot) Close() error {
 		return nil
 	}
 	s.closeOnce.Do(func() {
-		var repoErr error
-		if s.repo != nil {
-			repoErr = s.repo.Close()
-		}
-		s.closeErr = errors.Join(s.root.Close(), os.RemoveAll(s.root.Name()), repoErr)
+		s.closeErr = errors.Join(s.root.Close(), os.RemoveAll(s.root.Name()))
 	})
 	return s.closeErr
 }
@@ -160,12 +158,7 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("pin repository root: %w", err)
 	}
-	repoOwned := true
-	defer func() {
-		if repoOwned {
-			_ = repo.Close()
-		}
-	}()
+	defer func() { _ = repo.Close() }()
 
 	tempParent := opts.TempParent
 	if tempParent == "" {
@@ -204,23 +197,23 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("identify snapshot directory: %w", err)
 	}
-	s := &Snapshot{root: root, repo: repo}
+	s := &Snapshot{root: root}
 	w := walker{snap: s, ownDir: ownDir, opts: opts}
 	if err := w.walk(ctx, repo, "", 0, false); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
 	}
-	if err := w.includeUIHTMLRefs(ctx); err != nil {
+	if err := w.includeUIHTMLRefs(ctx, repo); err != nil {
 		return nil, fmt.Errorf("ingest referenced UI HTML: %w", err)
 	}
 	slices.Sort(s.Files)
 	slices.Sort(s.SkillFiles)
+	slices.Sort(s.HTMLFiles)
 	slices.Sort(s.Languages)
 	slices.SortFunc(s.TSConfigs, func(a, b TSConfigAliases) int { return cmp.Compare(a.Dir, b.Dir) })
 	slices.SortFunc(s.FilesSkipped, func(a, b model.SkippedFile) int { return cmp.Compare(a.Path, b.Path) })
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("ingest repository: %w", err)
 	}
-	repoOwned = false
 	return s, nil
 }
 

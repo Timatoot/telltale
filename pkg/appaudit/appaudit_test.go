@@ -387,4 +387,22 @@ func TestAuditTools(t *testing.T) {
 			t.Fatalf("non-deterministic tool audit: %+v vs %+v", first, second)
 		}
 	})
+
+	t.Run("csp wildcard order independence, delimiter rejection, and 3-arg postMessage", func(t *testing.T) {
+		wildcardFirst := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"*", "'nonce-abc'"}}}
+		wildcardSecond := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"'nonce-abc'", "*"}}}
+		xssHTML := []byte(`<script>window.parent.postMessage(payload, '*', [channel.port2]);</script>`)
+		f1 := AuditResource("ui://app/order1", wildcardFirst, xssHTML)
+		f2 := AuditResource("ui://app/order2", wildcardSecond, xssHTML)
+		if !hasFinding(f1, RuleUnsafeInlineCSP) || !hasFinding(f2, RuleUnsafeInlineCSP) {
+			t.Fatalf("wildcard script-src order dependence: f1=%+v f2=%+v", f1, f2)
+		}
+		if !hasFinding(f1, RuleDOMXSSOrPostMessage) {
+			t.Fatalf("3-arg wildcard postMessage missed: %+v", f1)
+		}
+		semiMeta := &UIMeta{CSP: &CSPConfig{ConnectDomains: []string{"https://api.example.com;evil"}}}
+		if got := AuditResource("ui://app/semi", semiMeta, nil); !hasFinding(got, RuleCSPOriginInvalid) {
+			t.Fatalf("semicolon in CSP origin not flagged: %+v", got)
+		}
+	})
 }

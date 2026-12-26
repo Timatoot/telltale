@@ -205,7 +205,7 @@ Schema `1.3` adds the 18 fixed P1 finding IDs below (71 total with the 28 preser
 | `ELICIT-RETIRED-OR-UNGATED` | `EXT-03` | `medium` | `extension_security` | `CWE-755`, `CWE-284` | `MCP07` | `SEP-2322` | `Deprecated` (`SEP-2322/2026-07-28`) | Live probe |
 | `MRTR-UNSIGNED-REQUEST-STATE` | `EXT-03` | `high` | `extension_security` | `CWE-345`, `CWE-565` | `MCP07` | `SEP-2322` | `MUST` | Live (`--active-conformance`) |
 | `MRTR-TAMPERABLE-OR-REPLAYABLE` | `EXT-03` | `critical` | `extension_security` | `CWE-345`, `CWE-294` | `MCP07` | `SEP-2322` | `MUST` | Live (`--active-conformance`) |
-| `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | `high` | `extension_security` | `CWE-522`, `CWE-601` | `MCP03`, `MCP07` | `SEP-1036` | `MUST` | Static + Live |
+| `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | `high` | `extension_security` | `CWE-522`, `CWE-601` | `MCP03`, `MCP07` | `SEP-1036` | `MUST` | Live probe |
 
 **Static P1 surface integration:** `telltale audit` snapshots regular `SKILL.md` bundles from the repo root, `skills/**`, and `.claude/skills/**` (keeping other `.claude/` content excluded) and referenced static `.html`/`.htm` files for `ui://` resource handlers via bounded non-following `os.Root` reads. `pkg/skillaudit` and `pkg/appaudit` emit deterministic `pkg/linttypes.Finding` values adapted into static findings with evidence sources `skillaudit` and `appaudit`. `golang.org/x/net` (`v0.43.0`) is present in `go.mod` solely for `x/net/html` tokenization in `pkg/appaudit` (plus P2 `x/net/http2`); no third-party YAML, JWT, HTTP, or MCP SDK dependencies are used.
 

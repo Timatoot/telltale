@@ -130,7 +130,7 @@ func lintHTML(surface string, htmlBody []byte) htmlAuditResult {
 					)
 				}
 			}
-			if tag == "script" {
+			if tag == "script" && tt == html.StartTagToken {
 				inScript = true
 			}
 		case html.EndTagToken:
@@ -195,8 +195,9 @@ func scanScriptText(text string, startLine int, add func(fieldPath, detail, exce
 	}
 }
 
-// findWildcardPostMessages detects postMessage calls whose final argument is a
-// literal "*" target origin, including nested calls in the message argument.
+// findWildcardPostMessages detects postMessage calls whose targetOrigin
+// (second argument, with or without a third transfer argument) is a literal
+// "*", including nested calls in the message argument.
 func findWildcardPostMessages(text string) []scriptMatch {
 	var matches []scriptMatch
 	calls := postMessageCall.FindAllStringIndex(text, 32)
@@ -206,12 +207,11 @@ func findWildcardPostMessages(text string) []scriptMatch {
 		if closeParen < 0 {
 			continue
 		}
-		args := text[openParen+1 : closeParen]
-		lastComma := lastTopLevelComma(args)
-		if lastComma < 0 {
+		args := splitTopLevelArgs(text[openParen+1 : closeParen])
+		if len(args) < 2 {
 			continue
 		}
-		target := strings.TrimSpace(args[lastComma+1:])
+		target := strings.TrimSpace(args[1])
 		if target == `'*'` || target == `"*"` {
 			matches = append(matches, scriptMatch{name: "postMessage", start: loc[0], end: closeParen + 1})
 		}
@@ -252,10 +252,11 @@ func matchingParen(text string, open int) int {
 	return -1
 }
 
-func lastTopLevelComma(args string) int {
+func splitTopLevelArgs(args string) []string {
+	var parts []string
 	depth := 0
 	var quote byte
-	last := -1
+	start := 0
 	for i := 0; i < len(args); i++ {
 		c := args[i]
 		if quote != 0 {
@@ -279,11 +280,13 @@ func lastTopLevelComma(args string) int {
 			}
 		case ',':
 			if depth == 0 {
-				last = i
+				parts = append(parts, args[start:i])
+				start = i + 1
 			}
 		}
 	}
-	return last
+	parts = append(parts, args[start:])
+	return parts
 }
 
 func contextExcerpt(text string, start, end int) string {

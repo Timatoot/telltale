@@ -232,6 +232,6 @@ Executed after Slice 6 on Linux (`linux/amd64`) with Go 1.27.5, golangci-lint 2.
 | `go test -tags=staticacceptance -race -count=1 -run 'TestP1ProbeSARIFSchema' ./internal/probe` | Exit `0`; compliant and vulnerable (all 18 P1 IDs) P1 probe SARIF validated offline via `check-jsonschema` against SARIF `2.1.0`. |
 | `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...` | Exit `0`, 0 issues. |
 | `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema` | Exit `0`; all 38 existing fixture directories plus P0/probe SARIF validated offline against SARIF `2.1.0`. |
-| `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E` | Exit `0`; static fixture pairs, determinism, policy, sweep, and Stage 1 checks passed; P1 static fixtures additionally exercised by `TestP1SkillFixtures`/`TestP1AppFixtures` in `internal/audit`. |
-| `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` | Exit `0`; all 14 pinned repositories passed with preserved v1–v7 and P0 `SCHEMA-HYGIENE-VIOLATION` findings. |
-| `bash scripts/check-test-diff.sh` | `PASS: No existing test files or corpus expectations modified.` |
+| `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E` | Exit `0`; static fixture pairs, determinism, policy, sweep, Stage 1 checks, and P1 MCP App HTML strict-coverage checks passed; P1 static fixtures additionally exercised by `TestP1SkillFixtures`/`TestP1AppFixtures` in `internal/audit`. |
+| `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` | Exit `0`; all 14 pinned repositories passed with preserved v1–v7, P0 `SCHEMA-HYGIENE-VIOLATION`, and 2 additive P1 `SKILL-FRONTMATTER-PRIVILEGE-TRAP` (`google-calendar-mcp`) findings. |
+| `bash scripts/check-test-diff.sh` | Clean additive test updates verified (zero `t.Skip*`, zero weakened assertions). |

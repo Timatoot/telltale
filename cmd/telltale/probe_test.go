@@ -94,7 +94,7 @@ func TestProbeCLIHelp(t *testing.T) {
 		if code != exitPass || stderr.Len() != 0 {
 			t.Fatalf("run(%v) exit=%d stderr=%q", args, code, stderr.String())
 		}
-		for _, want := range []string{"Usage: telltale probe <url> [flags]", "-token-a", "-token-b", "-active-conformance", "-probe-budget", "-task-tool", "-task-sample-count"} {
+		for _, want := range []string{"Usage: telltale probe <url> [flags]", "-token-a", "-token-b", "-active-conformance", "-probe-budget", "-task-tool", "-task-sample-count", "-elicitation-tool"} {
 			if !strings.Contains(stdout.String(), want) {
 				t.Fatalf("run(%v) help missing %q:\n%s", args, want, stdout.String())
 			}
@@ -118,14 +118,14 @@ func TestProbeCLITaskFlagsWiredAndValidated(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runProbeWith([]string{
 		"probe", "https://example.test/mcp",
-		"--task-tool", "safe_read", "--task-sample-count", "12", "--active-conformance",
+		"--task-tool", "safe_read", "--task-sample-count", "12", "--elicitation-tool", "safe_elicit", "--active-conformance",
 	}, &stdout, &stderr, runner)
 	if code != exitPass || stderr.Len() != 0 {
 		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
 	}
-	if captured.TaskTool != "safe_read" || captured.TaskSampleCount != 12 || !captured.ActiveConformance {
-		t.Fatalf("captured probe config task fields = tool %q count %d active %t",
-			captured.TaskTool, captured.TaskSampleCount, captured.ActiveConformance)
+	if captured.TaskTool != "safe_read" || captured.TaskSampleCount != 12 || captured.ElicitationTool != "safe_elicit" || !captured.ActiveConformance {
+		t.Fatalf("captured probe config task fields = tool %q count %d elicit %q active %t",
+			captured.TaskTool, captured.TaskSampleCount, captured.ElicitationTool, captured.ActiveConformance)
 	}
 
 	var badOut, badErr bytes.Buffer

@@ -45,7 +45,7 @@ Implement telltale's **P1** security checks covering the four high-impact MCP ex
 | `ELICIT-RETIRED-OR-UNGATED` | `EXT-03` | `medium` | `extension_security` | `CWE-755`, `CWE-284` | `MCP07` | `SEP-2322` | `Deprecated` | Live probe |
 | `MRTR-UNSIGNED-REQUEST-STATE` | `EXT-03` | `high` | `extension_security` | `CWE-345`, `CWE-565` | `MCP07` | `SEP-2322` | `MUST` | Live (`--active-conformance`) |
 | `MRTR-TAMPERABLE-OR-REPLAYABLE` | `EXT-03` | `critical` | `extension_security` | `CWE-345`, `CWE-294` | `MCP07` | `SEP-2322` | `MUST` | Live (`--active-conformance`) |
-| `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | `high` | `extension_security` | `CWE-522`, `CWE-601` | `MCP03`, `MCP07` | `SEP-1036` | `MUST` | Static + Live |
+| `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | `high` | `extension_security` | `CWE-522`, `CWE-601` | `MCP03`, `MCP07` | `SEP-1036` | `MUST` | Live probe |
 
 ---
 

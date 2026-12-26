@@ -20,7 +20,7 @@ import (
 
 const (
 	appsListMaxResponseBytes = 1 << 20
-	appsReadMaxResponseBytes = 512 << 10
+	appsReadMaxResponseBytes = 1 << 20
 	appsMaxPages             = 50
 	appsMaxHTMLBytes         = 512 << 10
 )
@@ -151,9 +151,13 @@ func probeAppResources(cc *CheckContext) ([]appsResource, string, bool) {
 				continue
 			}
 			seenURIs[uri] = true
+			listMeta, err := uiMetaFromRawMeta(resource.Meta)
+			if err != nil {
+				return nil, "malformed MCP Apps resources/list _meta.ui", true
+			}
 			resources = append(resources, appsResource{
 				URI:      uri,
-				ListMeta: uiMetaFromRawMeta(resource.Meta),
+				ListMeta: listMeta,
 			})
 		}
 		if result.NextCursor == "" || seenCursors[result.NextCursor] {
@@ -211,10 +215,14 @@ func probeAppTools(cc *CheckContext) ([]appaudit.ToolUISummary, map[string]bool,
 			if tool.Annotations.ReadOnlyHint != nil && *tool.Annotations.ReadOnlyHint {
 				readOnly[tool.Name] = true
 			}
+			toolMeta, err := uiMetaFromRawMeta(tool.Meta)
+			if err != nil {
+				return nil, nil, "malformed MCP Apps tools/list _meta.ui", true
+			}
 			tools = append(tools, appaudit.ToolUISummary{
 				Name:            tool.Name,
 				DestructiveHint: tool.Annotations.DestructiveHint,
-				UIMeta:          uiMetaFromRawMeta(tool.Meta),
+				UIMeta:          toolMeta,
 			})
 		}
 		if result.NextCursor == "" || seenCursors[result.NextCursor] {
@@ -255,7 +263,10 @@ func auditAppResource(cc *CheckContext, resource appsResource) ([]linttypes.Find
 	}
 	var findings []linttypes.Finding
 	for _, content := range result.Contents {
-		contentMeta := uiMetaFromRawMeta(content.Meta)
+		contentMeta, err := uiMetaFromRawMeta(content.Meta)
+		if err != nil {
+			return nil, "malformed MCP Apps resources/read _meta.ui", true
+		}
 		effective := mergeUIMeta(resource.ListMeta, contentMeta)
 		htmlBody, err := appsContentHTML(content)
 		if err != nil {
@@ -270,9 +281,10 @@ func auditAppResource(cc *CheckContext, resource appsResource) ([]linttypes.Find
 }
 
 func appsContentHTML(content appsContent) ([]byte, error) {
-	if len(bytes.TrimSpace(content.Text)) > 0 {
+	trimmedText := bytes.TrimSpace(content.Text)
+	if len(trimmedText) > 0 && !bytes.Equal(trimmedText, []byte("null")) {
 		var text string
-		if err := json.Unmarshal(content.Text, &text); err != nil {
+		if err := json.Unmarshal(trimmedText, &text); err != nil {
 			return nil, err
 		}
 		return []byte(text), nil
@@ -294,27 +306,27 @@ func appsContentHTML(content appsContent) ([]byte, error) {
 	return nil, fmt.Errorf("invalid base64 blob")
 }
 
-func uiMetaFromRawMeta(rawMeta map[string]json.RawMessage) *appaudit.UIMeta {
+func uiMetaFromRawMeta(rawMeta map[string]json.RawMessage) (*appaudit.UIMeta, error) {
 	if len(rawMeta) == 0 {
-		return nil
+		return nil, nil
 	}
 	uiRaw, ok := rawMeta["ui"]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	trimmed := bytes.TrimSpace(uiRaw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
+		return nil, nil
 	}
 	var meta appaudit.UIMeta
 	if err := json.Unmarshal(uiRaw, &meta); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode _meta.ui: %w", err)
 	}
-	return &meta
+	return &meta, nil
 }
 
 // mergeUIMeta merges content-item _meta.ui over resources/list metadata with
-// content-item precedence for every ui field (P1-RISK-04).
+// content-item precedence for every ui and CSP subfield (P1-RISK-04).
 func mergeUIMeta(listMeta, contentMeta *appaudit.UIMeta) *appaudit.UIMeta {
 	if listMeta == nil && contentMeta == nil {
 		return nil
@@ -327,13 +339,39 @@ func mergeUIMeta(listMeta, contentMeta *appaudit.UIMeta) *appaudit.UIMeta {
 		out = cloneUIMeta(listMeta)
 	}
 	if contentMeta.CSP != nil {
-		out.CSP = cloneCSP(contentMeta.CSP)
+		out.CSP = mergeCSPConfig(out.CSP, contentMeta.CSP)
 	}
 	if contentMeta.Visibility != nil {
 		out.Visibility = slices.Clone(contentMeta.Visibility)
 	}
 	if contentMeta.Permissions != nil {
 		out.Permissions = maps.Clone(contentMeta.Permissions)
+	}
+	return out
+}
+
+func mergeCSPConfig(base, override *appaudit.CSPConfig) *appaudit.CSPConfig {
+	if base == nil {
+		return cloneCSP(override)
+	}
+	if override == nil {
+		return cloneCSP(base)
+	}
+	out := cloneCSP(base)
+	if override.ConnectDomains != nil {
+		out.ConnectDomains = slices.Clone(override.ConnectDomains)
+	}
+	if override.ResourceDomains != nil {
+		out.ResourceDomains = slices.Clone(override.ResourceDomains)
+	}
+	if override.FrameDomains != nil {
+		out.FrameDomains = slices.Clone(override.FrameDomains)
+	}
+	if override.BaseURIDomains != nil {
+		out.BaseURIDomains = slices.Clone(override.BaseURIDomains)
+	}
+	if override.ScriptSrc != nil {
+		out.ScriptSrc = slices.Clone(override.ScriptSrc)
 	}
 	return out
 }

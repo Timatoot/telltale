@@ -261,7 +261,8 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 // into strict verification coverage gaps.
 func staticOnlyFinding(f model.Finding) bool {
 	switch f.Family {
-	case model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilyEnvLeak:
+	case model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilyEnvLeak,
+		model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene:
 		return true
 	default:
 		return f.ID == "CONTRACT-OPENWORLD-NETWORK" || f.ID == "FS-WEAK-PATH-GUARD"

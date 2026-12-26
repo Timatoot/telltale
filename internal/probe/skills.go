@@ -20,7 +20,7 @@ import (
 
 const (
 	skillsListMaxResponseBytes = 1 << 20
-	skillsReadMaxResponseBytes = 512 << 10
+	skillsReadMaxResponseBytes = 1 << 20
 	skillsMaxPages             = 50
 	skillsMaxContentBytes      = 512 << 10
 	skillsMaxDeclaredValues    = 64
@@ -132,6 +132,12 @@ func probeSkillsList(cc *CheckContext) (entries []json.RawMessage, notApplicable
 			return nil, false, "truncated skills/list response", true
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if page == 0 {
+				if rpcResp, err := rawprobe.DecodeRPCResponse(resp.Body); err == nil &&
+					rpcResp.Error != nil && rpcResp.Error.Code == rawprobe.ErrCodeMethodNotFound {
+					return nil, true, "", false
+				}
+			}
 			break
 		}
 		rpcResp, err := rawprobe.DecodeRPCResponse(resp.Body)
@@ -274,12 +280,17 @@ func auditSkillEntry(cc *CheckContext, rawEntry json.RawMessage) ([]model.Findin
 
 	audit := skillaudit.AuditSkill(skillURI, content, skillaudit.Options{})
 	for _, lintFinding := range audit.Findings {
+		anchor := lintFinding.FieldPath
+		if anchor == "body" || anchor == "allowed-tools" || anchor == "" {
+			anchor = fmt.Sprintf("%s@L%d:%s", anchor, lintFinding.Line, lintFinding.Detail)
+		}
 		finding := rules.AdaptPkgFinding(lintFinding, rules.PkgAdaptOptions{
 			Origin:    model.OriginRuntime,
 			Era:       cc.Era,
 			Endpoint:  probeReportEndpoint(cc),
 			SurfaceID: surface,
 			Family:    model.FamilySkillSecurity,
+			Anchor:    anchor,
 		})
 		finding.Location = nil
 		findings = append(findings, finding)
@@ -664,7 +675,9 @@ func skillNameParityProblems(decl skillDeclaration) []string {
 		problems = append(problems, fmt.Sprintf("name %s: %s", skillQuote(name), issue))
 	} else {
 		if !skillHasTraversal(decl.primaryURI) {
-			if segment, ok := skillURIParitySegment(decl.primaryURI); ok && segment != name {
+			if parsed, err := url.Parse(decl.primaryURI); err == nil && parsed.User != nil {
+				problems = append(problems, "URI must not contain userinfo")
+			} else if segment, ok := skillURIParitySegment(decl.primaryURI); ok && segment != name {
 				problems = append(problems, fmt.Sprintf("name %s does not match URI segment %s", skillQuote(name), skillQuote(segment)))
 			}
 		}
@@ -703,7 +716,7 @@ func skillURIParitySegment(rawURI string) (string, bool) {
 	}
 	host := parsed.Host
 	if parsed.User != nil {
-		return parsed.User.String(), true
+		return "", false
 	}
 	if parsed.Hostname() != "" && parsed.Port() != "" {
 		host = parsed.Host

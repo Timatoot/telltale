@@ -766,6 +766,11 @@ func TestOrchestratorStaticOnly(t *testing.T) {
 			t.Fatalf("staticOnlyFinding(%s) = true (ok=%v), want false", id, ok)
 		}
 	}
+	for _, family := range []model.Family{model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene} {
+		if !staticOnlyFinding(model.Finding{Family: family}) {
+			t.Fatalf("staticOnlyFinding(family=%s) = false, want true", family)
+		}
+	}
 
 	scan, h := orchestrationReport(staticOnlyIDs...)
 	starts := 0

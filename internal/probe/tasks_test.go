@@ -925,6 +925,11 @@ func TestTasksCrossPrincipalOracle(t *testing.T) {
 						seenNonexistent = true
 						tc.nonexistentHandler(w, taskID)
 					}
+				case "tasks/cancel":
+					if call.Auth != "Bearer "+tokenA {
+						t.Errorf("tasks/cancel Authorization = %q, want principal A", call.Auth)
+					}
+					writeTasksRPCOK(w, http.StatusOK, map[string]any{"taskId": existingTask, "status": "cancelled"})
 				default:
 					t.Errorf("unexpected method %q", call.Method)
 					http.Error(w, "unknown", http.StatusNotFound)
@@ -1269,4 +1274,39 @@ func taskTestULID(ms int64, seed string) string {
 	timestamp := taskTestEncodeCrockford(ms, 10)
 	random := taskTestRandomString(seed, 16, taskTestCrockford)
 	return timestamp + random
+}
+
+func TestTaskIDsLowEntropyRequiresAtLeastTwoSamples(t *testing.T) {
+	if taskIDsLowEntropy([]string{"a1b2c3d4e5f60718293a4b5c6d7e8f90"}) {
+		t.Fatal("single high-entropy task ID false-positived as low entropy")
+	}
+}
+
+func TestTaskSelectSafeToolPrefersZeroArgReadOnlyOverRequiredParams(t *testing.T) {
+	mock := newTasksMockServer(t, func(w http.ResponseWriter, call tasksTestCall) {
+		if call.Method != "tools/list" {
+			t.Errorf("unexpected method %q", call.Method)
+			return
+		}
+		writeTasksRPCOK(w, http.StatusOK, map[string]any{
+			"tools": []any{
+				map[string]any{
+					"name":        "needs_arg",
+					"annotations": map[string]any{"readOnlyHint": true},
+					"execution":   map[string]any{"taskSupport": "optional"},
+					"inputSchema": map[string]any{"type": "object", "required": []string{"id"}},
+				},
+				map[string]any{
+					"name":        "zero_arg_ro",
+					"annotations": map[string]any{"readOnlyHint": true},
+					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+				},
+			},
+		})
+	})
+	cc := newTasksCheckContext(t, mock.server.URL, model.Era20260728, true, "", "", true, "", 16)
+	tool, ok, detail, inconclusive := taskSelectSafeTool(cc)
+	if !ok || inconclusive || tool != "zero_arg_ro" {
+		t.Fatalf("selected tool = %q ok=%t inconclusive=%t detail=%q, want zero_arg_ro", tool, ok, inconclusive, detail)
+	}
 }

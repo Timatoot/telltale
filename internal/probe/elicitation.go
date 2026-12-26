@@ -182,14 +182,8 @@ func lintElicitationParams(surface string, params map[string]json.RawMessage, pr
 			add("mode", "elicitation mode must be a string", &findings)
 		}
 	}
-	hasSchema := false
-	if _, ok := params["requestedSchema"]; ok {
-		hasSchema = true
-	}
-	hasURL := false
-	if _, ok := params["url"]; ok {
-		hasURL = true
-	}
+	hasSchema := hasRawJSONKey(params, "requestedSchema")
+	hasURL := hasRawJSONKey(params, "url")
 	if hasMode && mode != "form" && mode != "url" {
 		add("mode", fmt.Sprintf("unsupported elicitation mode %q", clipElicitationText(mode, 48)), &findings)
 	}
@@ -341,7 +335,7 @@ func lintURLElicitationParams(surface string, params map[string]json.RawMessage,
 	for _, key := range elicitationSensitiveQueryKeys(parsed) {
 		add("url", fmt.Sprintf("pre-auth or identity-leaking query parameter %q in elicitation URL", clipElicitationText(key, 64)))
 	}
-	if _, hasSchema := params["requestedSchema"]; hasSchema {
+	if hasRawJSONKey(params, "requestedSchema") {
 		add("requestedSchema", "url mode elicitation must not include requestedSchema")
 	}
 }
@@ -448,9 +442,6 @@ func matchSensitiveElicitationToken(text string) (string, bool) {
 			return token, true
 		}
 		if len(tokenCompact) >= 5 && strings.Contains(compact, tokenCompact) {
-			return token, true
-		}
-		if len(tokenCompact) <= 4 && (strings.HasPrefix(compact, tokenCompact) || strings.HasSuffix(compact, tokenCompact)) {
 			return token, true
 		}
 	}
@@ -748,7 +739,7 @@ func selectElicitationGatingTool(cc *CheckContext, tools []elicitationToolInfo, 
 		return cc.ElicitationTool
 	}
 	for _, tool := range tools {
-		if tool.ElicitationAdvertised {
+		if tool.ReadOnlyHint && tool.ElicitationAdvertised {
 			return tool.Name
 		}
 	}
@@ -1161,6 +1152,9 @@ func (c *elicitationCollector) addLintFindings(surface string, findings []lintty
 			}
 		}
 		anchor := cmp.Or(fieldPath, lintFinding.Detail, lintFinding.RuleID)
+		if fieldPath != "" && lintFinding.Detail != "" {
+			anchor = fieldPath + ":" + lintFinding.Detail
+		}
 		detail := lintFinding.Detail
 		if fieldPath != "" && !strings.Contains(detail, fieldPath) {
 			detail = fmt.Sprintf("%s at %s", detail, fieldPath)

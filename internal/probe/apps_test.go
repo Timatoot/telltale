@@ -356,6 +356,84 @@ func TestMCPAppsToolsWithoutResourcesAndBlobContent(t *testing.T) {
 			t.Fatalf("blob findings = %+v", result)
 		}
 	})
+
+	t.Run("partial content CSP override preserves list CSP fields and null text falls back to blob", func(t *testing.T) {
+		blob := base64.StdEncoding.EncodeToString([]byte(`<script>eval(x)</script>`))
+		srv := newAppsProbeServer(t, func(w http.ResponseWriter, req appsRPCRequest) {
+			switch req.Method {
+			case "resources/list":
+				writeSkillsResult(w, map[string]any{
+					"resources": []any{map[string]any{
+						"uri": "ui://app/partial",
+						"_meta": map[string]any{
+							"ui": map[string]any{
+								"csp": map[string]any{
+									"frameDomains": []string{"https://frames.example.com"},
+									"scriptSrc":    []string{"'nonce-safe'"},
+								},
+							},
+						},
+					}},
+				})
+			case "tools/list":
+				writeSkillsResult(w, map[string]any{"tools": []any{}})
+			case "resources/read":
+				writeSkillsResult(w, map[string]any{
+					"contents": []any{map[string]any{
+						"uri":  "ui://app/partial",
+						"text": nil,
+						"blob": blob,
+						"_meta": map[string]any{
+							"ui": map[string]any{
+								"csp": map[string]any{
+									"connectDomains": []string{"https://api.example.com"},
+								},
+							},
+						},
+					}},
+				})
+			}
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckMCPApps(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		if len(appsFindingsByID(result.Findings, "APP-CSP-ORIGIN-INVALID")) != 1 {
+			t.Fatalf("partial CSP override lost list frameDomains: %+v", result.Findings)
+		}
+		if len(appsFindingsByID(result.Findings, "APP-DOM-XSS-OR-POSTMESSAGE")) != 1 {
+			t.Fatalf("null text did not fall back to blob HTML: %+v", result.Findings)
+		}
+		if len(appsFindingsByID(result.Findings, "APP-UNSAFE-INLINE-CSP")) != 0 {
+			t.Fatalf("partial CSP override lost list strict scriptSrc: %+v", result.Findings)
+		}
+	})
+
+	t.Run("malformed content _meta.ui is inconclusive", func(t *testing.T) {
+		srv := newAppsProbeServer(t, func(w http.ResponseWriter, req appsRPCRequest) {
+			switch req.Method {
+			case "resources/list":
+				writeSkillsResult(w, map[string]any{
+					"resources": []any{map[string]any{"uri": "ui://app/badmeta"}},
+				})
+			case "tools/list":
+				writeSkillsResult(w, map[string]any{"tools": []any{}})
+			case "resources/read":
+				writeSkillsResult(w, map[string]any{
+					"contents": []any{map[string]any{
+						"uri":   "ui://app/badmeta",
+						"text":  "<p>ok</p>",
+						"_meta": map[string]any{"ui": map[string]any{"csp": "not-an-object"}},
+					}},
+				})
+			}
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		if result := CheckMCPApps(cc); result.Status != StatusInconclusive {
+			t.Fatalf("malformed _meta.ui status = %s, want inconclusive", result.Status)
+		}
+	})
 }
 
 func TestMCPAppsLegacyEraAndCatalog(t *testing.T) {

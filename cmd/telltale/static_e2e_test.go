@@ -466,6 +466,29 @@ s.registerTool("defDestruct", { inputSchema: { path: z.string() } }, ({ path } =
 			t.Fatalf("findings=%+v, coverage=%+v", r.Findings, r.Coverage)
 		}
 	})
+
+	t.Run("P1 MCP App HTML with real Opengrep preserves strict coverage", func(t *testing.T) {
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, "ui"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeStaticFile(t, repo, "ui/main.html", []byte(`<html><body><p>ok</p></body></html>`))
+		writeStaticFile(t, repo, "server.py", []byte(`from mcp.server.fastmcp import FastMCP
+app = FastMCP("p1-strict-html")
+
+@app.resource("ui://app/main", meta={"ui": {"csp": {"connectDomains": ["https://api.example.com"], "scriptSrc": ["'nonce-safe123'"]}}})
+def main():
+    return open("ui/main.html", encoding="utf-8").read()
+
+@app.tool()
+def read_it(path: str):
+    return open(path).read()
+`))
+		r, _ := audit(t, repo, 0, "--strict", "--fail-on", "critical")
+		if !r.Summary.CoverageComplete || len(r.Coverage.FilesSkipped) != 0 || r.Coverage.FilesScanned != 1 {
+			t.Fatalf("strict HTML coverage regressed: coverage=%+v summary=%+v", r.Coverage, r.Summary)
+		}
+	})
 }
 
 func strconvQuote(s string) string {

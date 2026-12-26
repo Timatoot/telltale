@@ -69,11 +69,14 @@ def remove_item():
 	}()
 	r := result.Report
 
-	if !slices.Contains(result.Snapshot.Files, "ui/view.html") {
-		t.Fatalf("referenced UI HTML missing from snapshot: %v", result.Snapshot.Files)
+	if !slices.Contains(result.Snapshot.HTMLFiles, "ui/view.html") {
+		t.Fatalf("referenced UI HTML missing from snapshot HTMLFiles: %v", result.Snapshot.HTMLFiles)
 	}
-	if slices.Contains(result.Snapshot.Files, "ui/unused.html") {
-		t.Fatalf("unreferenced HTML was snapshotted: %v", result.Snapshot.Files)
+	if slices.Contains(result.Snapshot.Files, "ui/view.html") {
+		t.Fatalf("HTML asset leaked into snapshot source Files: %v", result.Snapshot.Files)
+	}
+	if slices.Contains(result.Snapshot.HTMLFiles, "ui/unused.html") || slices.Contains(result.Snapshot.Files, "ui/unused.html") {
+		t.Fatalf("unreferenced HTML was snapshotted: files=%v html=%v", result.Snapshot.Files, result.Snapshot.HTMLFiles)
 	}
 
 	byID := make(map[string][]model.Finding)

@@ -473,7 +473,7 @@ func scanBase64Blobs(content []byte) []base64Blob {
 		for j < len(content) && isBase64AlphabetByte(content[j]) {
 			j++
 		}
-		if j-i >= 256 {
+		if j-i >= 256 && hasBase64Alnum(content[i:j]) {
 			scanned++
 			if scanned <= maxBase64BlobsScanned && len(blobs) < maxBase64BlobFindings {
 				blobs = append(blobs, base64Blob{start: i, end: j})
@@ -485,6 +485,19 @@ func scanBase64Blobs(content []byte) []base64Blob {
 		i = j
 	}
 	return blobs
+}
+
+func hasBase64Alnum(run []byte) bool {
+	alnum := 0
+	for _, b := range run {
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+			alnum++
+			if alnum >= 16 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isBase64AlphabetByte(b byte) bool {

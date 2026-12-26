@@ -111,8 +111,37 @@ func uiRegionEndLine(lines []string, uriLine, baseIndent int) int {
 	if uriLine <= 0 || uriLine > len(lines) {
 		return uriLine
 	}
+	// If the ui:// literal sits inside a multi-line decorator or registration
+	// call (e.g. `@app.resource(\n    "ui://app/main",\n    meta={...},\n)`),
+	// anchor baseIndent and bracket depth on the opening statement line.
+	startIdx := uriLine - 1
+	depth := 0
+	for back := startIdx; back >= 0 && startIdx-back <= 8; back-- {
+		raw := lines[back]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		if back < startIdx {
+			indent := leadingIndent(raw)
+			delta := bracketDelta(raw)
+			if delta > 0 && indent < baseIndent {
+				baseIndent = indent
+				depth = 0
+				for k := back; k <= startIdx; k++ {
+					depth += bracketDelta(lines[k])
+				}
+				break
+			}
+			if indent < baseIndent {
+				break
+			}
+		}
+	}
+	if depth == 0 {
+		depth = bracketDelta(lines[startIdx])
+	}
 	end := uriLine
-	depth := bracketDelta(lines[uriLine-1])
 	seenHandler := false
 	for idx := uriLine; idx < len(lines) && idx < uriLine+maxUIScanLines; idx++ {
 		raw := lines[idx]
@@ -399,21 +428,20 @@ func resolveHTMLCandidate(srcRel, ref string) []string {
 	return candidates
 }
 
-// AddHTMLFiles copies referenced static HTML files from the pinned repository
-// root into the snapshot. It enforces bounded file sizes, a 128-file cap for
-// all static HTML assets, regular-file checks, and non-following symlink
-// semantics through os.Root. It returns the newly added snapshot paths.
-func (s *Snapshot) AddHTMLFiles(ctx context.Context, refs []string) ([]string, error) {
-	if s == nil || s.root == nil || s.repo == nil {
+// addHTMLFiles copies referenced static HTML files from the pinned repository
+// root into the snapshot during snapshot creation. It enforces bounded file
+// sizes, a 128-file cap for all static HTML assets, regular-file checks, and
+// non-following symlink semantics through os.Root, storing paths strictly in
+// s.HTMLFiles (never s.Files) so Opengrep coverage stays scoped to source files.
+func (s *Snapshot) addHTMLFiles(ctx context.Context, repo *os.Root, refs []string) ([]string, error) {
+	if s == nil || s.root == nil || repo == nil {
 		return nil, nil
 	}
-	s.assetMu.Lock()
-	defer s.assetMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(s.Files))
-	for _, existing := range s.Files {
+	seen := make(map[string]bool, len(s.HTMLFiles))
+	for _, existing := range s.HTMLFiles {
 		seen[existing] = true
 	}
 	seenSkipped := make(map[string]bool, len(s.FilesSkipped))
@@ -449,7 +477,7 @@ func (s *Snapshot) AddHTMLFiles(ctx context.Context, refs []string) ([]string, e
 	}
 	for _, rel := range candidates {
 		addExpanded(rel)
-		_, _, exists, err := s.readRepoRegularFile(rel, maxHTMLFileBytes)
+		_, _, exists, err := readRepoRegularHTMLFile(repo, rel, maxHTMLFileBytes)
 		if err != nil {
 			return nil, fmt.Errorf("inspect referenced HTML %q: %w", rel, err)
 		}
@@ -460,7 +488,7 @@ func (s *Snapshot) AddHTMLFiles(ctx context.Context, refs []string) ([]string, e
 		match, cached := basenameCache[base]
 		if !cached {
 			var findErr error
-			match, findErr = s.findUniqueRepoHTMLByBasename(ctx, base)
+			match, findErr = findUniqueRepoHTMLByBasename(ctx, repo, base)
 			if findErr != nil {
 				return nil, findErr
 			}
@@ -478,7 +506,7 @@ func (s *Snapshot) AddHTMLFiles(ctx context.Context, refs []string) ([]string, e
 		if err := ctx.Err(); err != nil {
 			return added, err
 		}
-		data, reason, exists, err := s.readRepoRegularFile(rel, maxHTMLFileBytes)
+		data, reason, exists, err := readRepoRegularHTMLFile(repo, rel, maxHTMLFileBytes)
 		if err != nil {
 			return added, fmt.Errorf("read referenced HTML %q: %w", rel, err)
 		}
@@ -501,18 +529,18 @@ func (s *Snapshot) AddHTMLFiles(ctx context.Context, refs []string) ([]string, e
 		if err := s.root.WriteFile(rel, data, 0o600); err != nil {
 			return added, fmt.Errorf("write snapshot HTML file: %w", err)
 		}
-		s.Files = append(s.Files, rel)
+		s.HTMLFiles = append(s.HTMLFiles, rel)
 		s.htmlFiles++
 		seen[rel] = true
 		added = append(added, rel)
 	}
-	slices.Sort(s.Files)
+	slices.Sort(s.HTMLFiles)
 	slices.Sort(added)
 	return added, nil
 }
 
-// includeUIHTMLRefs is used during snapshot creation before Files is sorted.
-func (w *walker) includeUIHTMLRefs(ctx context.Context) error {
+// includeUIHTMLRefs is used during snapshot creation before HTMLFiles is sorted.
+func (w *walker) includeUIHTMLRefs(ctx context.Context, repo *os.Root) error {
 	if len(w.htmlRefs) == 0 {
 		return nil
 	}
@@ -521,17 +549,17 @@ func (w *walker) includeUIHTMLRefs(ctx context.Context) error {
 		refs = append(refs, rel)
 	}
 	slices.Sort(refs)
-	_, err := w.snap.AddHTMLFiles(ctx, refs)
+	_, err := w.snap.addHTMLFiles(ctx, repo, refs)
 	return err
 }
 
-func (s *Snapshot) findUniqueRepoHTMLByBasename(ctx context.Context, base string) (string, error) {
+func findUniqueRepoHTMLByBasename(ctx context.Context, repo *os.Root, base string) (string, error) {
 	if base == "" || base == "." || base == "/" {
 		return "", nil
 	}
 	var matches []string
 	visited := 0
-	err := fs.WalkDir(s.repo.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(repo.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -578,7 +606,7 @@ func validHTMLRel(rel string) bool {
 	return strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm")
 }
 
-func (s *Snapshot) readRepoRegularFile(rel string, limit int64) ([]byte, model.SkipReason, bool, error) {
+func readRepoRegularHTMLFile(repo *os.Root, rel string, limit int64) ([]byte, model.SkipReason, bool, error) {
 	if !validHTMLRel(rel) {
 		return nil, "", false, nil
 	}
@@ -593,7 +621,7 @@ func (s *Snapshot) readRepoRegularFile(rel string, limit int64) ([]byte, model.S
 		} else {
 			prefix += "/" + part
 		}
-		info, err := s.repo.Lstat(prefix)
+		info, err := repo.Lstat(prefix)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil, "", false, nil
@@ -616,7 +644,7 @@ func (s *Snapshot) readRepoRegularFile(rel string, limit int64) ([]byte, model.S
 			return nil, model.SizeCap, true, nil
 		}
 	}
-	file, err := s.repo.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: descriptor-relative path under pinned repository root.
+	file, err := repo.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: descriptor-relative path under pinned repository root.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, "", false, nil

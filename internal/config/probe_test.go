@@ -346,6 +346,14 @@ func TestParseProbeElicitationTool(t *testing.T) {
 		!strings.Contains(err.Error(), "--elicitation-tool must not be empty") {
 		t.Fatalf("empty --elicitation-tool error = %v", err)
 	}
+	if _, err := Parse([]string{"probe", "https://example.test/mcp", "--elicitation-tool", strings.Repeat("a", 257)}); err == nil ||
+		!strings.Contains(err.Error(), "exceeds 256 bytes") {
+		t.Fatalf("oversized --elicitation-tool error = %v", err)
+	}
+	if _, err := Parse([]string{"probe", "https://example.test/mcp", "--elicitation-tool", "bad\r\nname"}); err == nil ||
+		!strings.Contains(err.Error(), "forbidden control character") {
+		t.Fatalf("control-char --elicitation-tool error = %v", err)
+	}
 }
 
 func TestRedactedProbeSecretsSkipsShortJWTPayload(t *testing.T) {
