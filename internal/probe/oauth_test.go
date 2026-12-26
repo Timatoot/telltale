@@ -1054,3 +1054,55 @@ func TestOAuthEndpointSchemeAndResourceCanonicalization(t *testing.T) {
 		t.Fatalf("unexpected url fixture: %s", rawURL)
 	}
 }
+
+func TestOAuthMemoizesDiscoveryAndASMetadata(t *testing.T) {
+	var mu sync.Mutex
+	counts := make(map[string]int)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		counts[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource":
+			writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(`{"resource":%q,"authorization_servers":[%q],"scopes_supported":["read"]}`, srv.URL+"/mcp", srv.URL))
+		case "/.well-known/oauth-authorization-server":
+			writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(`{
+				"issuer":%q,
+				"authorization_endpoint":%q,
+				"token_endpoint":%q,
+				"code_challenge_methods_supported":["S256"],
+				"authorization_response_iss_parameter_supported":true,
+				"client_id_metadata_document_supported":true
+			}`, srv.URL, srv.URL+"/authorize", srv.URL+"/token"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+	for _, fn := range []func(*CheckContext) CheckResult{
+		CheckOAuthPRM,
+		CheckOAuthASMetadata,
+		CheckOAuthTokenValidation,
+		CheckOAuthCIMD,
+		CheckOAuthDCR,
+	} {
+		res := fn(cc)
+		if res.Status != StatusCompleted || len(res.Findings) != 0 {
+			t.Fatalf("unexpected check result: %+v", res)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if counts["/.well-known/oauth-protected-resource"] != 1 {
+		t.Fatalf("PRM fetches = %d, want 1", counts["/.well-known/oauth-protected-resource"])
+	}
+	if counts["/.well-known/oauth-authorization-server"] != 1 {
+		t.Fatalf("AS metadata fetches = %d, want 1", counts["/.well-known/oauth-authorization-server"])
+	}
+}

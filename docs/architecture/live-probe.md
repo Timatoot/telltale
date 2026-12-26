@@ -82,6 +82,7 @@ type Request struct {
 	RawHeaders       [][2]string // Optional exact-key/exact-value headers bypassing CanonicalMIMEHeaderKey
 	Body             []byte
 	MaxResponseBytes int64       // Per-request override (e.g., 5120 for CIMD 5 KiB cap); 0 uses client default
+	SkipBody         bool        // Stop after reading response headers (e.g., open SSE probes)
 }
 
 type Response struct {

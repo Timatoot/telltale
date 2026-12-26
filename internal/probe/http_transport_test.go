@@ -638,3 +638,117 @@ func TestHTTPDualEraDriftLegacy2025Server(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPStatelessHygieneStreamingSSEDoesNotTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "event: endpoint\ndata: /messages\n\n")
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := rawprobe.NewClient(rawprobe.Config{
+		TargetURL:          srv.URL + "/mcp",
+		AllowPrivateTarget: true,
+		RequestTimeout:     500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("rawprobe.NewClient: %v", err)
+	}
+	cc := &CheckContext{
+		Context:   context.Background(),
+		Client:    client,
+		Era:       model.Era20260728,
+		Endpoint:  srv.URL + "/mcp",
+		TargetURL: srv.URL + "/mcp",
+	}
+	result := CheckStatelessHygiene(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPStatelessMethodDrift)
+	if len(findings) != 1 || findings[0].SurfaceID != "GET" {
+		t.Fatalf("streaming SSE GET findings = %+v, want GET drift", findings)
+	}
+}
+
+func TestHTTPDualEraDriftSSEAuthProtectedMissingOrigin(t *testing.T) {
+	const token = "token-alpha-123"
+	var sawAuthOnBadOriginSSE atomic.Bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/mcp":
+			if origin := r.Header.Get("Origin"); origin != "" && origin != srv.URL {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+		case "/sse":
+			// Enforces auth (checked above), forgets Origin validation, and streams SSE indefinitely.
+			if r.Header.Get("Origin") == badProbeOrigin {
+				sawAuthOnBadOriginSSE.Store(true)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "event: endpoint\ndata: /messages\n\n")
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := rawprobe.NewClient(rawprobe.Config{
+		TargetURL:          srv.URL + "/mcp",
+		AllowPrivateTarget: true,
+		RequestTimeout:     500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("rawprobe.NewClient: %v", err)
+	}
+	cc := &CheckContext{
+		Context:   context.Background(),
+		Client:    client,
+		Era:       model.Era20260728,
+		Endpoint:  srv.URL + "/mcp",
+		TargetURL: srv.URL + "/mcp",
+		TokenA:    token,
+	}
+	result := CheckDualEraDrift(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	if !sawAuthOnBadOriginSSE.Load() {
+		t.Fatal("expected /sse Origin probe to attach Principal A Authorization header")
+	}
+	findings := findingsByID(result.Findings, findingHTTPLegacyEndpointDrift)
+	if len(findings) != 1 || findings[0].SurfaceID != "/sse" {
+		t.Fatalf("findings = %+v, want /sse legacy drift", findings)
+	}
+	if !strings.Contains(findings[0].Evidence[0].Detail, "missing Origin protection") {
+		t.Fatalf("unexpected finding detail: %+v", findings[0].Evidence[0])
+	}
+}

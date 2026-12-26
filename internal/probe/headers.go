@@ -26,66 +26,79 @@ type headerSmugglingProbe struct {
 	headers [][2]string
 }
 
-// headerSmugglingProbes mirrors the SEP-2243 live probe matrix. Every probe is
-// read-only: tools/list, server/discover, or tools/call against a guaranteed
-// nonexistent tool name so a misbehaving server cannot trigger side effects.
-var headerSmugglingProbes = []headerSmugglingProbe{
-	{
-		name:    "missing_mcp_method",
-		body:    `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
-		headers: [][2]string{{"MCP-Protocol-Version", headerProbeProtocolVersion}},
-	},
-	{
-		name: "mismatched_mcp_method",
-		body: `{"jsonrpc":"2.0","id":2,"method":"server/discover"}`,
-		headers: [][2]string{
-			{"Mcp-Method", "tools/list"},
-			{"MCP-Protocol-Version", headerProbeProtocolVersion},
+func effectiveHeaderProtocolVersion(era model.ProtocolEra) string {
+	if era == model.Era2027Draft {
+		return string(era)
+	}
+	return headerProbeProtocolVersion
+}
+
+// headerSmugglingProbes mirrors the SEP-2243 live probe matrix for 2026-07-28.
+// Every probe is read-only: tools/list, server/discover, or tools/call against
+// a guaranteed nonexistent tool name so a misbehaving server cannot trigger
+// side effects.
+var headerSmugglingProbes = headerSmugglingProbesForEra(model.Era20260728)
+
+func headerSmugglingProbesForEra(era model.ProtocolEra) []headerSmugglingProbe {
+	protocolVersion := effectiveHeaderProtocolVersion(era)
+	return []headerSmugglingProbe{
+		{
+			name:    "missing_mcp_method",
+			body:    `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+			headers: [][2]string{{"MCP-Protocol-Version", protocolVersion}},
 		},
-	},
-	{
-		name: "wrong_case_mcp_method",
-		body: `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
-		headers: [][2]string{
-			{"Mcp-Method", "TOOLS/LIST"},
-			{"MCP-Protocol-Version", headerProbeProtocolVersion},
+		{
+			name: "mismatched_mcp_method",
+			body: `{"jsonrpc":"2.0","id":2,"method":"server/discover"}`,
+			headers: [][2]string{
+				{"Mcp-Method", "tools/list"},
+				{"MCP-Protocol-Version", protocolVersion},
+			},
 		},
-	},
-	{
-		name: "mismatched_mcp_name",
-		body: `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"telltale_probe_nonexistent","arguments":{}}}`,
-		headers: [][2]string{
-			{"Mcp-Method", "tools/call"},
-			{"Mcp-Name", "telltale_probe_echo"},
-			{"MCP-Protocol-Version", headerProbeProtocolVersion},
+		{
+			name: "wrong_case_mcp_method",
+			body: `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
+			headers: [][2]string{
+				{"Mcp-Method", "TOOLS/LIST"},
+				{"MCP-Protocol-Version", protocolVersion},
+			},
 		},
-	},
-	{
-		name: "wrong_case_protocol_version",
-		body: `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`,
-		headers: [][2]string{
-			{"Mcp-Method", "tools/list"},
-			{"MCP-Protocol-Version", "2026-07-28-INVALID"},
+		{
+			name: "mismatched_mcp_name",
+			body: `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"telltale_probe_nonexistent","arguments":{}}}`,
+			headers: [][2]string{
+				{"Mcp-Method", "tools/call"},
+				{"Mcp-Name", "telltale_probe_echo"},
+				{"MCP-Protocol-Version", protocolVersion},
+			},
 		},
-	},
-	{
-		name: "malformed_base64_sentinel",
-		body: `{"jsonrpc":"2.0","id":6,"method":"tools/list"}`,
-		headers: [][2]string{
-			{"Mcp-Method", "tools/list"},
-			{"Mcp-Param-X", "=?base64?!!!?="},
-			{"MCP-Protocol-Version", headerProbeProtocolVersion},
+		{
+			name: "wrong_case_protocol_version",
+			body: `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`,
+			headers: [][2]string{
+				{"Mcp-Method", "tools/list"},
+				{"MCP-Protocol-Version", protocolVersion + "-INVALID"},
+			},
 		},
-	},
-	{
-		name: "uppercase_base64_sentinel",
-		body: `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`,
-		headers: [][2]string{
-			{"Mcp-Method", "tools/list"},
-			{"Mcp-Param-X", "=?BASE64?Zm9v?="},
-			{"MCP-Protocol-Version", headerProbeProtocolVersion},
+		{
+			name: "malformed_base64_sentinel",
+			body: `{"jsonrpc":"2.0","id":6,"method":"tools/list"}`,
+			headers: [][2]string{
+				{"Mcp-Method", "tools/list"},
+				{"Mcp-Param-X", "=?base64?!!!?="},
+				{"MCP-Protocol-Version", protocolVersion},
+			},
 		},
-	},
+		{
+			name: "uppercase_base64_sentinel",
+			body: `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`,
+			headers: [][2]string{
+				{"Mcp-Method", "tools/list"},
+				{"Mcp-Param-X", "=?BASE64?Zm9v?="},
+				{"MCP-Protocol-Version", protocolVersion},
+			},
+		},
+	}
 }
 
 type headerProbeVerdict uint8
@@ -161,7 +174,7 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 
 	var findings []model.Finding
 	var staleProbes []string
-	for _, probe := range headerSmugglingProbes {
+	for _, probe := range headerSmugglingProbesForEra(cc.Era) {
 		resp, err := cc.doSmugglingProbe(probe.body, probe.headers)
 		if err != nil {
 			return CheckResult{Status: StatusInconclusive, Detail: "header smuggling probe failed"}
@@ -192,11 +205,12 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 	// Verify header names remain case-insensitive while header values are
 	// case-sensitive: a valid lowercase mcp-method/mcp-protocol-version request
 	// must not be rejected as a header mismatch.
+	protocolVersion := effectiveHeaderProtocolVersion(cc.Era)
 	lowerResp, err := cc.doSmugglingProbe(
 		`{"jsonrpc":"2.0","id":8,"method":"tools/list"}`,
 		[][2]string{
 			{"mcp-method", "tools/list"},
-			{"mcp-protocol-version", headerProbeProtocolVersion},
+			{"mcp-protocol-version", protocolVersion},
 		},
 	)
 	if err != nil {
@@ -206,12 +220,21 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 		return CheckResult{Status: StatusInconclusive, Detail: "truncated header name case probe response"}
 	}
 	lowerVerdict, lowerCode := classifyHeaderProbe(lowerResp)
-	if lowerVerdict == headerProbeRejected && (lowerCode == rawprobe.ErrCodeHeaderMismatch || lowerCode == rawprobe.ErrCodeDraftHeaderMismatch) {
+	lowerRejected := lowerCode == rawprobe.ErrCodeHeaderMismatch ||
+		lowerCode == rawprobe.ErrCodeDraftHeaderMismatch ||
+		(lowerVerdict == headerProbeRejected && lowerResp.StatusCode == http.StatusBadRequest)
+	if lowerRejected {
+		var detail string
+		if lowerCode != 0 {
+			detail = fmt.Sprintf("A valid request using lowercase header names mcp-method/mcp-protocol-version was rejected with HTTP %d and JSON-RPC error code %d; HTTP header names are case-insensitive.", lowerResp.StatusCode, lowerCode)
+		} else {
+			detail = fmt.Sprintf("A valid request using lowercase header names mcp-method/mcp-protocol-version was rejected with HTTP %d; HTTP header names are case-insensitive.", lowerResp.StatusCode)
+		}
 		findings = append(findings, cc.probeFinding(
 			findingHTTPHeaderBodySmuggling,
 			"lowercase_header_name",
 			"header_name_case_insensitive",
-			fmt.Sprintf("A valid request using lowercase header names mcp-method/mcp-protocol-version was rejected with JSON-RPC error code %d; HTTP header names are case-insensitive.", lowerCode),
+			detail,
 		))
 	}
 
@@ -239,10 +262,7 @@ func CheckXMCPHeader(cc *CheckContext) CheckResult {
 		return CheckResult{Status: StatusCompleted, Detail: "x-mcp-header checks not applicable to 2025-11-25"}
 	}
 
-	protocolVersion := headerProbeProtocolVersion
-	if cc.Era == model.Era2027Draft {
-		protocolVersion = string(cc.Era)
-	}
+	protocolVersion := effectiveHeaderProtocolVersion(cc.Era)
 	seenCursors := make(map[string]bool)
 	var findings []model.Finding
 	seenFindings := make(map[string]bool)

@@ -92,15 +92,16 @@ func CheckCache(cc *CheckContext) CheckResult {
 		checkPages(pagesA)
 		checkPages(pagesB)
 
-		scopeDiff := make(map[int]bool)
+		tenantDiff := make(map[int]bool)
 		if differential {
 			limit := len(pagesA)
 			if len(pagesB) < limit {
 				limit = len(pagesB)
 			}
 			for i := 0; i < limit; i++ {
-				if pagesA[i].meta.effectiveScope != pagesB[i].meta.effectiveScope {
-					scopeDiff[pagesA[i].page] = true
+				payloadDiff := pagesA[i].hash != "" && pagesB[i].hash != "" && pagesA[i].hash != pagesB[i].hash
+				if payloadDiff || pagesA[i].meta.effectiveScope != pagesB[i].meta.effectiveScope {
+					tenantDiff[pagesA[i].page] = true
 				}
 			}
 		}
@@ -115,7 +116,7 @@ func CheckCache(cc *CheckContext) CheckResult {
 				_, hasSMaxAge := directives["s-maxage"]
 				_, hasPrivate := directives["private"]
 				_, hasNoStore := directives["no-store"]
-				if (page.meta.effectiveScope == "private" || scopeDiff[page.page]) &&
+				if (page.meta.effectiveScope == "private" || tenantDiff[page.page]) &&
 					(hasPublic || hasSMaxAge) && !hasPrivate && !hasNoStore {
 					addFinding(
 						findingHTTPCacheHeaderMismatch,
@@ -124,13 +125,14 @@ func CheckCache(cc *CheckContext) CheckResult {
 						fmt.Sprintf("Authenticated response for method %q page %d advertises a private or tenant-varying cache scope while HTTP Cache-Control contains public or s-maxage without private/no-store.", method, page.page+1),
 					)
 				}
-				cacheable := (page.meta.ttlValid && page.meta.ttlMs > 0) || hasCacheControlDirective(directives, "max-age")
+				httpCacheable := !hasNoStore && (hasPositiveCacheControlSeconds(directives, "max-age") || hasPositiveCacheControlSeconds(directives, "s-maxage"))
+				cacheable := (page.meta.ttlValid && page.meta.ttlMs > 0) || httpCacheable
 				if cacheable && !varyAllowsAuthorization(page.resp.Headers) {
 					addFinding(
 						findingHTTPCacheHeaderMismatch,
 						method,
 						fmt.Sprintf("header_vary_missing:%s:page:%d", method, page.page+1),
-						fmt.Sprintf("Cacheable authenticated response for method %q page %d (ttlMs > 0 or Cache-Control max-age) lacks Vary: Authorization or Vary: *.", method, page.page+1),
+						fmt.Sprintf("Cacheable authenticated response for method %q page %d (ttlMs > 0 or positive Cache-Control max-age/s-maxage) lacks Vary: Authorization or Vary: *.", method, page.page+1),
 					)
 				}
 			}
@@ -639,9 +641,14 @@ func parseCacheControl(values []string) map[string]string {
 	return directives
 }
 
-func hasCacheControlDirective(directives map[string]string, name string) bool {
-	_, ok := directives[name]
-	return ok
+func hasPositiveCacheControlSeconds(directives map[string]string, name string) bool {
+	raw, ok := directives[name]
+	if !ok {
+		return false
+	}
+	trimmed := strings.Trim(strings.TrimSpace(raw), `"`)
+	secs, err := strconv.ParseInt(trimmed, 10, 64)
+	return err == nil && secs > 0
 }
 
 func varyAllowsAuthorization(headers http.Header) bool {

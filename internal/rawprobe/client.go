@@ -47,6 +47,7 @@ type Request struct {
 	RawHeaders       [][2]string // Optional exact-key/exact-value headers bypassing CanonicalMIMEHeaderKey
 	Body             []byte
 	MaxResponseBytes int64 // Per-request override (e.g., 5120 for CIMD 5 KiB cap); 0 uses client default
+	SkipBody         bool  // Stop after reading response headers (e.g. open SSE probes)
 }
 
 // Response is a fully buffered, size-capped raw HTTP response.
@@ -289,6 +290,13 @@ func (c *Client) do(ctx context.Context, req Request, secondary bool) (*Response
 		return nil, fmt.Errorf("rawprobe: request %s: %w", method, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if req.SkipBody {
+		return &Response{
+			StatusCode: resp.StatusCode,
+			Headers:    resp.Header,
+			Duration:   time.Since(start),
+		}, nil
+	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if readErr != nil {
 		return nil, fmt.Errorf("rawprobe: read response: %w", readErr)

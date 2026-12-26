@@ -425,6 +425,7 @@ func CheckStatelessHygiene(cc *CheckContext) CheckResult {
 			Method:           method,
 			Headers:          headers,
 			MaxResponseBytes: statelessProbeResponseSize,
+			SkipBody:         method == http.MethodGet,
 		})
 	}
 
@@ -578,6 +579,9 @@ func CheckDualEraDrift(cc *CheckContext) CheckResult {
 		siblingURL.Fragment = ""
 		siblingURL.RawFragment = ""
 		headers := http.Header{"Origin": []string{origin}}
+		if useAuth && cc.TokenA != "" {
+			headers.Set("Authorization", "Bearer "+cc.TokenA)
+		}
 		if strings.HasSuffix(siblingPath, "/sse") {
 			headers.Set("Accept", "text/event-stream")
 			return cc.Client.Do(ctx, rawprobe.Request{
@@ -585,13 +589,11 @@ func CheckDualEraDrift(cc *CheckContext) CheckResult {
 				URL:              siblingURL.String(),
 				Headers:          headers,
 				MaxResponseBytes: statelessProbeResponseSize,
+				SkipBody:         true,
 			})
 		}
 		headers.Set("Content-Type", "application/json")
 		headers.Set("Accept", "application/json, text/event-stream")
-		if useAuth && cc.TokenA != "" {
-			headers.Set("Authorization", "Bearer "+cc.TokenA)
-		}
 		return cc.Client.Do(ctx, rawprobe.Request{
 			Method:           http.MethodPost,
 			URL:              siblingURL.String(),

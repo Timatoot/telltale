@@ -205,6 +205,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		ActiveConformance: cfg.ActiveConformance,
 		TokenA:            cfg.TokenA,
 		TokenB:            cfg.TokenB,
+		oauthCache:        newOAuthMemo(),
 	}
 
 	results := make([]CheckResult, 0, len(checks))

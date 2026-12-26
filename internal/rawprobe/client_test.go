@@ -1409,3 +1409,33 @@ func TestNegotiateEraAuthRequiredPreservesChallengeAndEra(t *testing.T) {
 		})
 	}
 }
+
+func TestClientDoSkipBodyHandlesOpenSSEStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: endpoint\ndata: /messages\n\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	c := mustNewTestClient(t, Config{
+		TargetURL:          srv.URL + "/sse",
+		AllowPrivateTarget: true,
+		RequestTimeout:     500 * time.Millisecond,
+	})
+	resp, err := c.Do(context.Background(), Request{
+		Method:   http.MethodGet,
+		Headers:  http.Header{"Accept": []string{"text/event-stream"}},
+		SkipBody: true,
+	})
+	if err != nil {
+		t.Fatalf("Do(SkipBody=true) on open SSE stream failed: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Headers.Get("Content-Type"), "text/event-stream") || len(resp.Body) != 0 {
+		t.Fatalf("unexpected SSE response: status=%d ct=%q body=%q", resp.StatusCode, resp.Headers.Get("Content-Type"), resp.Body)
+	}
+}

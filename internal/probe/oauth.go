@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/rawprobe"
@@ -69,6 +70,29 @@ type oauthFlow struct {
 	prm           *oauthProtectedResource
 	prmFindings   []model.Finding
 	notApplicable string
+}
+
+type oauthASCached struct {
+	metadata *oauthASMetadata
+	problem  string
+}
+
+type oauthMemo struct {
+	mu         sync.Mutex
+	flowLoaded bool
+	flow       *oauthFlow
+	asByURL    map[string]oauthASCached
+}
+
+func newOAuthMemo() *oauthMemo {
+	return &oauthMemo{asByURL: make(map[string]oauthASCached)}
+}
+
+func (cc *CheckContext) getOAuthMemo() *oauthMemo {
+	if cc.oauthCache == nil {
+		cc.oauthCache = newOAuthMemo()
+	}
+	return cc.oauthCache
 }
 
 // ValidateCIMDClientIDURL validates a SEP-991 Client ID Metadata Document URL
@@ -166,7 +190,10 @@ func CheckOAuthPRM(cc *CheckContext) CheckResult {
 	if !flow.applicable {
 		return CheckResult{Status: StatusCompleted, Detail: flow.notApplicableDetail()}
 	}
-	findings := flow.prmFindings
+	findings := make([]model.Finding, 0, len(flow.prmFindings))
+	for _, f := range flow.prmFindings {
+		findings = append(findings, cloneFinding(f))
+	}
 	sortProbeFindings(findings)
 	return CheckResult{Status: StatusCompleted, Findings: findings}
 }
@@ -369,6 +396,15 @@ func (f *oauthFlow) notApplicableDetail() string {
 }
 
 func loadOAuthFlow(cc *CheckContext) (*oauthFlow, error) {
+	memo := cc.getOAuthMemo()
+	memo.mu.Lock()
+	if memo.flowLoaded {
+		flow := memo.flow
+		memo.mu.Unlock()
+		return flow, nil
+	}
+	memo.mu.Unlock()
+
 	flow := &oauthFlow{}
 	spec := httpProbeRPCForEra(cc.Era)
 	resp, err := cc.doHTTPProbe(spec, httpProbeOptions{auth: false, maxBytes: oauthMaxResponseBytes})
@@ -384,6 +420,9 @@ func loadOAuthFlow(cc *CheckContext) (*oauthFlow, error) {
 		body, found := fetchWellKnownOAuthPRM(cc)
 		if !found {
 			flow.notApplicable = "endpoint responded without an OAuth challenge and no protected resource metadata document was found"
+			memo.mu.Lock()
+			memo.flowLoaded, memo.flow = true, flow
+			memo.mu.Unlock()
 			return flow, nil
 		}
 		flow.applicable = true
@@ -391,6 +430,9 @@ func loadOAuthFlow(cc *CheckContext) (*oauthFlow, error) {
 	default:
 		flow.notApplicable = fmt.Sprintf("endpoint returned HTTP %d without an OAuth challenge", resp.StatusCode)
 	}
+	memo.mu.Lock()
+	memo.flowLoaded, memo.flow = true, flow
+	memo.mu.Unlock()
 	return flow, nil
 }
 
@@ -544,9 +586,24 @@ func boundedOAuthAuthorizationServers(prm *oauthProtectedResource) []string {
 }
 
 func loadOAuthASMetadata(cc *CheckContext, asURL string) (*oauthASMetadata, string) {
+	memo := cc.getOAuthMemo()
+	memo.mu.Lock()
+	if cached, ok := memo.asByURL[asURL]; ok {
+		memo.mu.Unlock()
+		return cached.metadata, cached.problem
+	}
+	memo.mu.Unlock()
+
+	cacheResult := func(metadata *oauthASMetadata, problem string) (*oauthASMetadata, string) {
+		memo.mu.Lock()
+		memo.asByURL[asURL] = oauthASCached{metadata: metadata, problem: problem}
+		memo.mu.Unlock()
+		return metadata, problem
+	}
+
 	metadataURL, ok := oauthASMetadataURL(asURL)
 	if !ok {
-		return nil, "malformed authorization server URL"
+		return cacheResult(nil, "malformed authorization server URL")
 	}
 	resp, err := cc.Client.DoSecondary(checkContext(cc), rawprobe.Request{
 		Method:           http.MethodGet,
@@ -556,28 +613,28 @@ func loadOAuthASMetadata(cc *CheckContext, asURL string) (*oauthASMetadata, stri
 	})
 	if err != nil {
 		if oauthSecondaryBlocked(err) {
-			return nil, "authorization server metadata targets private IP or redirects"
+			return cacheResult(nil, "authorization server metadata targets private IP or redirects")
 		}
-		return nil, "authorization server metadata fetch failed"
+		return cacheResult(nil, "authorization server metadata fetch failed")
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return nil, "authorization server metadata redirects and redirects are not followed"
+		return cacheResult(nil, "authorization server metadata redirects and redirects are not followed")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Sprintf("authorization server metadata returned HTTP %d instead of 200", resp.StatusCode)
+		return cacheResult(nil, fmt.Sprintf("authorization server metadata returned HTTP %d instead of 200", resp.StatusCode))
 	}
 	if resp.Truncated {
-		return nil, "authorization server metadata response was truncated"
+		return cacheResult(nil, "authorization server metadata response was truncated")
 	}
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(resp.Body, &object); err != nil || object == nil {
-		return nil, "authorization server metadata is not a JSON object"
+		return cacheResult(nil, "authorization server metadata is not a JSON object")
 	}
 	var metadata oauthASMetadata
 	if err := json.Unmarshal(resp.Body, &metadata); err != nil {
-		return nil, "authorization server metadata has invalid field types"
+		return cacheResult(nil, "authorization server metadata has invalid field types")
 	}
-	return &metadata, ""
+	return cacheResult(&metadata, "")
 }
 
 func oauthASMetadataURL(asURL string) (string, bool) {

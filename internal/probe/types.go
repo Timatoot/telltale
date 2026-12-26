@@ -45,6 +45,8 @@ type CheckContext struct {
 	ActiveConformance bool
 	TokenA            string
 	TokenB            string
+
+	oauthCache *oauthMemo
 }
 
 // HasTokenA reports whether Principal A credentials were supplied.

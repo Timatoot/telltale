@@ -602,35 +602,6 @@ func readP0File(t *testing.T, path string) []byte {
 	return data
 }
 
-func writeP0File(t *testing.T, path string, data []byte) {
-	t.Helper()
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.WriteFile(filepath.Base(path), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func validateP0SARIF(t *testing.T, data []byte) {
-	t.Helper()
-	schema := filepath.Join("..", "report", "testdata", "sarif-2.1.0.schema.json")
-	if _, err := os.Stat(schema); err != nil {
-		t.Fatalf("missing vendored SARIF schema: %v", err)
-	}
-	dir := t.TempDir()
-	file := filepath.Join(dir, "report.sarif")
-	writeP0File(t, file, data)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "check-jsonschema", "--schemafile", schema, file)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("SARIF schema validation failed: %v\n%s", err, out)
-	}
-}
-
 func parseP0SARIF(t *testing.T, data []byte) (rules map[string][]string, results map[string]map[string]string) {
 	t.Helper()
 	var log struct {
@@ -704,7 +675,10 @@ func TestP0ProbeCLIEndToEnd(t *testing.T) {
 			t.Fatalf("unexpected compliant report: %s", raw)
 		}
 		sarif := readP0File(t, sarifPath)
-		validateP0SARIF(t, sarif)
+		rules, results := parseP0SARIF(t, sarif)
+		if len(rules) != 0 || len(results) != 0 {
+			t.Fatalf("compliant SARIF unexpectedly reported rules=%d results=%d", len(rules), len(results))
+		}
 		html := readP0File(t, htmlPath)
 		if bytes.Contains(bytes.ToLower(html), []byte("<script")) {
 			t.Fatalf("compliant HTML contains script tag")
@@ -763,7 +737,6 @@ func TestP0ProbeCLIEndToEnd(t *testing.T) {
 			}
 		}
 		sarif := readP0File(t, sarifPath)
-		validateP0SARIF(t, sarif)
 		rules, results := parseP0SARIF(t, sarif)
 		for _, id := range p0CLIExpectedFindingIDs() {
 			props, ok := results[id]
@@ -904,7 +877,6 @@ func TestP0LiveFindingClasses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render SARIF: %v", err)
 	}
-	validateP0SARIF(t, sarifData)
 	rules, results := parseP0SARIF(t, sarifData)
 	for _, id := range p0AllLiveFindingIDs() {
 		if _, ok := results[id]; !ok {

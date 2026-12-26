@@ -434,3 +434,82 @@ func TestXMCPHeaderLiveProbeEvidenceVariesByTool(t *testing.T) {
 		t.Fatalf("fingerprints did not distinguish tools: %+v", invalid)
 	}
 }
+
+func TestHeaderSmugglingLowercaseRejectionVariantsAnd2027Era(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		wantFound bool
+	}{
+		{"stale_draft_32001", http.StatusBadRequest, `{"jsonrpc":"2.0","id":8,"error":{"code":-32001,"message":"header mismatch"}}`, true},
+		{"plain_http_400", http.StatusBadRequest, `{"error":"bad header casing"}`, true},
+		{"http_403_not_header_mismatch", http.StatusForbidden, `{"error":"forbidden"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var req struct {
+					ID int `json:"id"`
+				}
+				_ = json.Unmarshal(body, &req)
+				w.Header().Set("Content-Type", "application/json")
+				if req.ID == 8 {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+			result := CheckHeaderSmuggling(cc)
+			if result.Status != StatusCompleted {
+				t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+			}
+			findings := findingsByID(result.Findings, findingHTTPHeaderBodySmuggling)
+			if tc.wantFound {
+				if len(findings) != 1 || findings[0].SurfaceID != "lowercase_header_name" {
+					t.Fatalf("findings = %+v, want 1 lowercase_header_name finding", findings)
+				}
+			} else if len(findings) != 0 {
+				t.Fatalf("findings = %+v, want 0 findings for HTTP %d", findings, tc.status)
+			}
+		})
+	}
+
+	t.Run("2027-draft era forwards negotiated version header", func(t *testing.T) {
+		var mu sync.Mutex
+		var versions []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			versions = append(versions, r.Header.Get("MCP-Protocol-Version"))
+			mu.Unlock()
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				ID int `json:"id"`
+			}
+			_ = json.Unmarshal(body, &req)
+			w.Header().Set("Content-Type", "application/json")
+			if req.ID == 8 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":8,"result":{"tools":[]}}`)
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+		}))
+		t.Cleanup(srv.Close)
+
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era2027Draft, "")
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusCompleted || len(result.Findings) != 0 {
+			t.Fatalf("2027-draft result = %+v", result)
+		}
+		if !slices.Contains(versions, "2027-draft") || !slices.Contains(versions, "2027-draft-INVALID") {
+			t.Fatalf("observed MCP-Protocol-Version headers = %v, want 2027-draft and 2027-draft-INVALID", versions)
+		}
+	})
+}

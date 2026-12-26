@@ -707,3 +707,58 @@ func TestCacheScheduledInDefaultChecks(t *testing.T) {
 		t.Fatal("DefaultChecks missing HTTP-06")
 	}
 }
+
+func TestCacheHeaderMismatchTenantDivergenceAndNoStoreZeroMaxAge(t *testing.T) {
+	t.Run("tenant payload divergence under Cache-Control public with Vary Authorization", func(t *testing.T) {
+		cs := newCacheTestServer(t, func(req cacheRequest, page int) cacheServerResponse {
+			if req.Method == "tools/list" {
+				toolName := "tenant_a_tool"
+				if req.Token == "token-b" {
+					toolName = "tenant_b_tool"
+				}
+				return cacheServerResponse{
+					CacheControl: "public, max-age=60",
+					Vary:         "Authorization",
+					Result:       fmt.Sprintf(`{"tools":[{"name":%q}]}`, toolName),
+				}
+			}
+			return cleanCacheResponder(req, page)
+		})
+		cc := newCacheContext(t, cs.server.URL+"/mcp", model.Era20260728, "token-a", "token-b")
+		result := CheckCache(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		mismatches := findingsByID(result.Findings, findingHTTPCacheHeaderMismatch)
+		if len(mismatches) != 1 || mismatches[0].SurfaceID != "tools/list" {
+			t.Fatalf("header mismatch findings = %+v, want 1 on tools/list", mismatches)
+		}
+	})
+
+	t.Run("no-store and max-age=0 without Vary Authorization stays clean", func(t *testing.T) {
+		cs := newCacheTestServer(t, func(req cacheRequest, page int) cacheServerResponse {
+			switch req.Method {
+			case "tools/list":
+				return cacheServerResponse{
+					CacheControl: "private, no-store, max-age=0",
+					Result:       `{"tools":[]}`,
+				}
+			case "prompts/list":
+				return cacheServerResponse{
+					CacheControl: "no-cache, max-age=0",
+					Result:       `{"prompts":[]}`,
+				}
+			default:
+				return cleanCacheResponder(req, page)
+			}
+		})
+		cc := newCacheContext(t, cs.server.URL+"/mcp", model.Era20260728, "token-a", "")
+		result := CheckCache(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		if len(result.Findings) != 0 {
+			t.Fatalf("non-cacheable responses emitted findings: %+v", result.Findings)
+		}
+	})
+}
