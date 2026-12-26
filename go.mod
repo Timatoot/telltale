@@ -10,4 +10,7 @@ require (
 	golang.org/x/net v0.43.0
 )
 
-require github.com/mattn/go-pointer v0.0.1 // indirect
+require (
+	github.com/mattn/go-pointer v0.0.1 // indirect
+	golang.org/x/text v0.28.0 // indirect
+)

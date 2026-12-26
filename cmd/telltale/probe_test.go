@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/model"
@@ -459,4 +460,73 @@ func TestProbeCLIPolicyPrecedenceAndTokenRedaction(t *testing.T) {
 			t.Fatalf("partial artifacts left behind: %v %v", entries, err)
 		}
 	})
+}
+
+func TestProbeCLIH2StdioWiring(t *testing.T) {
+	t.Parallel()
+	var captured probe.Config
+	runner := func(_ context.Context, cfg probe.Config) (*probe.Result, error) {
+		captured = cfg
+		builder := &probe.ProbeReportBuilder{Endpoint: cfg.Endpoint, ProtocolEra: "2027-draft"}
+		return &probe.Result{Report: builder.Build(model.Policy{FailOn: cfg.Policy.FailOn, Strict: cfg.Policy.Strict})}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := runProbeWith([]string{
+		"probe", "--h2-stdio", "--image", "localhost/mcp-h2:v1",
+		"--run-cmd", "python -u server.py --bind {workspace}",
+		"--target-env", "API_KEY=super-secret-h2-value",
+		"--target-env", "MODE=prod-mode",
+		"--timeout", "3s", "--probe-budget", "20s", "--strict",
+	}, &stdout, &stderr, runner)
+	if code != exitPass || stderr.Len() != 0 {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if !captured.H2Stdio || captured.UnsafeHostStdio || captured.Image != "localhost/mcp-h2:v1" ||
+		captured.Endpoint != "h2-stdio://stdio" || captured.TargetURL != "http://h2-stdio.local/mcp" ||
+		captured.RequestTimeout != 3*time.Second || captured.ProbeBudget != 20*time.Second ||
+		!captured.Policy.Strict {
+		t.Fatalf("captured podman h2 config = %+v", captured)
+	}
+	if len(captured.RunCmdArgv) != 5 || captured.RunCmdArgv[0] != "python" || captured.RunCmdArgv[4] != "/workspace" {
+		t.Fatalf("captured RunCmdArgv = %q", captured.RunCmdArgv)
+	}
+	if len(captured.TargetEnv) != 2 || captured.TargetEnv[0].Key != "API_KEY" ||
+		captured.TargetEnv[0].Value != "super-secret-h2-value" || captured.TargetEnv[1].Key != "MODE" {
+		t.Fatalf("captured TargetEnv = %+v", captured.TargetEnv)
+	}
+
+	var unsafeOut, unsafeErr bytes.Buffer
+	code = runProbeWith([]string{
+		"probe", "--unsafe-host-stdio", "--stdio-cmd", "python -u server.py",
+	}, &unsafeOut, &unsafeErr, runner)
+	if code != exitPass || unsafeErr.Len() != 0 {
+		t.Fatalf("unsafe host exit=%d stderr=%q", code, unsafeErr.String())
+	}
+	if !captured.H2Stdio || !captured.UnsafeHostStdio ||
+		len(captured.StdioCmdArgv) != 3 || captured.StdioCmdArgv[0] != "python" ||
+		captured.StdioCmdArgv[2] != "server.py" {
+		t.Fatalf("captured host h2 config = %+v", captured)
+	}
+}
+
+func TestProbeCLIH2StdioInvalidArgumentsAndTargetEnvRedaction(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"probe", "--h2-stdio"}, &stdout, &stderr); code != exitFatalError ||
+		!strings.Contains(stderr.String(), "--image") {
+		t.Fatalf("missing h2 image exit=%d stderr=%q", code, stderr.String())
+	}
+
+	const secret = "super-secret-env-value"
+	var redactOut, redactErr bytes.Buffer
+	code := runProbeWith([]string{
+		"probe", "--h2-stdio", "--image", "localhost/mcp-h2:v1",
+		"--target-env", "API_KEY=" + secret, "--target-env", "MODE=prod-mode",
+	}, &redactOut, &redactErr, func(context.Context, probe.Config) (*probe.Result, error) {
+		return nil, errors.New("runner failed for " + secret + " and prod-mode")
+	})
+	if code != exitFatalError || redactOut.Len() != 0 || !strings.Contains(redactErr.String(), "REDACTED") ||
+		strings.Contains(redactErr.String(), secret) || strings.Contains(redactErr.String(), "prod-mode") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, redactOut.String(), redactErr.String())
+	}
 }

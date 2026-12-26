@@ -18,6 +18,7 @@ type catalogEntry struct {
 	SpecRefs             []string
 	NormativeLevel       model.NormativeLevel
 	DeprecationMilestone string
+	Era                  model.ProtocolEra
 	Title                string
 	Summary              string
 	Remediation          string
@@ -80,6 +81,8 @@ const (
 	findingEventWebhookSSRFOrHTTP    = "EVENT-WEBHOOK-SSRF-OR-HTTP"
 	findingEventWebhookSignatureWeak = "EVENT-WEBHOOK-SIGNATURE-WEAK"
 	findingEventWebhookReplayOrTTL   = "EVENT-WEBHOOK-REPLAY-OR-TTL"
+	findingH2StdioStdoutPollution    = "H2STDIO-STDOUT-POLLUTION"
+	findingH2StdioSettingsDOSUnbound = "H2STDIO-SETTINGS-DOS-UNBOUNDED"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -698,6 +701,32 @@ var findingCatalog = map[string]catalogEntry{
 		Summary:        "A webhook delivery reused eventId as webhook-id or omitted webhook-id, or events/subscribe failed to clamp an absurdly large TTL suggestion to a bounded refreshBefore grant of at most seven days.",
 		Remediation:    "Generate a unique high-entropy webhook-id distinct from eventId for every delivery and clamp server-granted refreshBefore values to a bounded TTL window.",
 	},
+	findingH2StdioStdoutPollution: {
+		CheckID:        "H2-01",
+		Severity:       model.High,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-20", "CWE-444"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-3646"},
+		NormativeLevel: model.NormativeMUST,
+		Era:            model.Era2027Draft,
+		Title:          "HTTP/2 over stdio stdout polluted before preface",
+		Summary:        "The target wrote non-HTTP/2 debug output or invalid frame header bytes to stdout before its initial HTTP/2 SETTINGS frame, breaking prior-knowledge HTTP/2 framing and enabling protocol confusion or smuggling.",
+		Remediation:    "Write all diagnostic logging to stderr and emit only HTTP/2 frames on stdout, beginning with a valid SETTINGS frame.",
+	},
+	findingH2StdioSettingsDOSUnbound: {
+		CheckID:        "H2-02",
+		Severity:       model.Medium,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-400", "CWE-770"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-3646", "RFC-9113"},
+		NormativeLevel: model.NormativeSHOULD,
+		Era:            model.Era2027Draft,
+		Title:          "Unbounded HTTP/2 SETTINGS limits on stdio",
+		Summary:        "The peer's initial HTTP/2 SETTINGS frame omitted or exceeded bounded stream concurrency, header list size, frame size, or initial flow-control window limits, exposing clients to resource exhaustion.",
+		Remediation:    "Advertise bounded initial SETTINGS values: SETTINGS_MAX_CONCURRENT_STREAMS <= 1024, SETTINGS_MAX_HEADER_LIST_SIZE <= 65536, SETTINGS_MAX_FRAME_SIZE <= 1048576, and SETTINGS_INITIAL_WINDOW_SIZE <= 16777216.",
+	},
 }
 
 // buildProbeFinding constructs a runtime probe finding with fixed catalog
@@ -730,5 +759,8 @@ func buildProbeFinding(id, endpoint, surface, anchor, detail string) model.Findi
 	}
 	finding.NormativeLevel = entry.NormativeLevel
 	finding.DeprecationMilestone = entry.DeprecationMilestone
+	if entry.Era != "" {
+		finding.Era = entry.Era
+	}
 	return finding
 }

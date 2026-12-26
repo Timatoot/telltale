@@ -460,3 +460,122 @@ func TestParseProbeWebhookValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestParseProbeH2StdioPodmanFlags(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{
+		"probe", "--h2-stdio", "--image", "localhost/mcp-h2:v1",
+		"--run-cmd", "python -u server.py --bind {workspace}",
+		"--target-env", "API_KEY=super-secret-h2-value",
+		"--target-env", "MODE=prod-mode",
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	p := cfg.Probe
+	if p == nil || !p.H2Stdio || p.UnsafeHostStdio {
+		t.Fatalf("probe h2 config = %+v", p)
+	}
+	if p.TargetURL != H2StdioTargetURL || p.Endpoint != H2StdioEndpoint {
+		t.Fatalf("h2 target = (%q, %q), want (%q, %q)", p.TargetURL, p.Endpoint, H2StdioTargetURL, H2StdioEndpoint)
+	}
+	if p.Era != "auto" {
+		t.Fatalf("default h2 era = %q, want auto", p.Era)
+	}
+	if cfg.Image != "localhost/mcp-h2:v1" {
+		t.Fatalf("image = %q", cfg.Image)
+	}
+	if !slices.Equal(cfg.RunCmdArgv, []string{"python", "-u", "server.py", "--bind", "/workspace"}) {
+		t.Fatalf("RunCmdArgv = %q", cfg.RunCmdArgv)
+	}
+	if !cfg.HasWorkspaceClaim || cfg.WorkspaceClaimSource != "run_cmd_workspace_placeholder" {
+		t.Fatalf("workspace claim = %t/%q", cfg.HasWorkspaceClaim, cfg.WorkspaceClaimSource)
+	}
+	wantEnv := []EnvVar{{Key: "API_KEY", Value: "super-secret-h2-value"}, {Key: "MODE", Value: "prod-mode"}}
+	if !slices.Equal(cfg.TargetEnv, wantEnv) {
+		t.Fatalf("TargetEnv = %+v, want %+v", cfg.TargetEnv, wantEnv)
+	}
+	if got := cfg.RedactedTargetEnvValues(); !slices.Equal(got, []string{"super-secret-h2-value", "prod-mode"}) {
+		t.Fatalf("RedactedTargetEnvValues() = %q", got)
+	}
+	if p.StdioCmd != "" || len(p.StdioCmdArgv) != 0 {
+		t.Fatalf("unexpected host stdio config: %+v", p)
+	}
+}
+
+func TestParseProbeH2StdioUnsafeHostFlags(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"probe", "--unsafe-host-stdio", "--stdio-cmd", "python -u server.py --flag 'a b'"},
+		{"probe", "--h2-stdio", "--unsafe-host-stdio", "--stdio-cmd", `python -u "server file.py"`},
+	} {
+		cfg, err := Parse(args)
+		if err != nil {
+			t.Fatalf("Parse(%v): %v", args, err)
+		}
+		p := cfg.Probe
+		if p == nil || !p.H2Stdio || !p.UnsafeHostStdio {
+			t.Fatalf("Parse(%v) config = %+v", args, p)
+		}
+		if p.TargetURL != H2StdioTargetURL || p.Endpoint != H2StdioEndpoint {
+			t.Fatalf("Parse(%v) target = (%q, %q)", args, p.TargetURL, p.Endpoint)
+		}
+		wantArgv := []string{"python", "-u", "server.py", "--flag", "a b"}
+		if strings.Contains(strings.Join(args, " "), "server file.py") {
+			wantArgv = []string{"python", "-u", "server file.py"}
+		}
+		if !slices.Equal(p.StdioCmdArgv, wantArgv) {
+			t.Fatalf("Parse(%v) StdioCmdArgv = %q, want %q", args, p.StdioCmdArgv, wantArgv)
+		}
+	}
+}
+
+func TestParseProbeH2HelpFlags(t *testing.T) {
+	t.Parallel()
+	help, err := Parse([]string{"probe", "--help"})
+	if err != nil {
+		t.Fatalf("Parse help: %v", err)
+	}
+	for _, flag := range []string{"-h2-stdio", "-image", "-run-cmd", "-target-env", "-unsafe-host-stdio", "-stdio-cmd"} {
+		if !strings.Contains(help.HelpText, flag) {
+			t.Fatalf("probe help missing %s:\n%s", flag, help.HelpText)
+		}
+	}
+}
+
+func TestParseProbeH2InvalidCombinations(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "h2 missing image", args: []string{"probe", "--h2-stdio"}, want: "requires --image or --unsafe-host-stdio"},
+		{name: "h2 empty image", args: []string{"probe", "--h2-stdio", "--image", "  "}, want: "--image must not be empty"},
+		{name: "h2 dash image", args: []string{"probe", "--h2-stdio", "--image", "-bad"}, want: "must not start with '-'"},
+		{name: "safe with stdio-cmd", args: []string{"probe", "--h2-stdio", "--image", "ref", "--stdio-cmd", "cat"}, want: "--stdio-cmd requires --unsafe-host-stdio"},
+		{name: "unsafe missing stdio-cmd", args: []string{"probe", "--unsafe-host-stdio"}, want: "--unsafe-host-stdio requires --stdio-cmd"},
+		{name: "unsafe empty stdio-cmd", args: []string{"probe", "--unsafe-host-stdio", "--stdio-cmd", "  "}, want: "--unsafe-host-stdio requires --stdio-cmd"},
+		{name: "unsafe with image", args: []string{"probe", "--unsafe-host-stdio", "--stdio-cmd", "cat", "--image", "ref"}, want: "cannot be combined with --unsafe-host-stdio"},
+		{name: "unsafe with run-cmd", args: []string{"probe", "--unsafe-host-stdio", "--stdio-cmd", "cat", "--run-cmd", "cat"}, want: "cannot be combined with --unsafe-host-stdio"},
+		{name: "unsafe with target-env", args: []string{"probe", "--unsafe-host-stdio", "--stdio-cmd", "cat", "--target-env", "A=B"}, want: "cannot be combined with --unsafe-host-stdio"},
+		{name: "invalid run-cmd", args: []string{"probe", "--h2-stdio", "--image", "ref", "--run-cmd", "echo hi; id"}, want: "invalid --run-cmd"},
+		{name: "empty run-cmd", args: []string{"probe", "--h2-stdio", "--image", "ref", "--run-cmd", "  "}, want: "invalid --run-cmd"},
+		{name: "invalid stdio-cmd", args: []string{"probe", "--unsafe-host-stdio", "--stdio-cmd", "echo hi && id"}, want: "invalid --stdio-cmd"},
+		{name: "run-cmd without h2", args: []string{"probe", "https://example.test", "--run-cmd", "cat"}, want: "--run-cmd requires --h2-stdio"},
+		{name: "image without h2", args: []string{"probe", "https://example.test", "--image", "ref"}, want: "--image requires --h2-stdio"},
+		{name: "target-env without h2", args: []string{"probe", "https://example.test", "--target-env", "A=B"}, want: "--target-env requires --h2-stdio"},
+		{name: "stdio-cmd without unsafe", args: []string{"probe", "https://example.test", "--stdio-cmd", "cat"}, want: "--stdio-cmd requires --unsafe-host-stdio"},
+		{name: "positional with h2", args: []string{"probe", "--h2-stdio", "--image", "ref", "https://example.test"}, want: "unexpected positional arguments"},
+		{name: "forbidden target-env", args: []string{"probe", "--h2-stdio", "--image", "ref", "--target-env", "PATH=/bin"}, want: "forbidden environment key"},
+		{name: "duplicate target-env", args: []string{"probe", "--h2-stdio", "--image", "ref", "--target-env", "A=1", "--target-env", "A=2"}, want: "duplicate key"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%v) error = %v, want substring %q", tc.args, err, tc.want)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/rawprobe"
 )
@@ -39,6 +40,17 @@ type Config struct {
 	SecondaryDialContext rawprobe.DialFunc
 	Policy               model.Policy
 	Checks               []Check
+
+	H2Stdio         bool
+	UnsafeHostStdio bool
+	Image           string
+	RunCmd          string
+	RunCmdArgv      []string
+	TargetEnv       []config.EnvVar
+	StdioCmd        string
+	StdioCmdArgv    []string
+
+	h2SessionFactory func(context.Context, Config) (h2StdioSession, error)
 }
 
 // Result is the outcome of one probe run.
@@ -159,17 +171,15 @@ func DefaultChecks() []Check {
 			Run:               CheckElicitationAndMRTR,
 		},
 		{
-			{
-				Name:    "server-cards",
-				CheckID: "CARD-01",
-				Run:     CheckServerCards,
-			},
-			{
-				Name:              "events-webhooks",
-				CheckID:           "EVT-01",
-				RequiresDiscovery: true,
-				Run:               CheckEventsAndWebhooks,
-			},
+			Name:    "server-cards",
+			CheckID: "CARD-01",
+			Run:     CheckServerCards,
+		},
+		{
+			Name:              "events-webhooks",
+			CheckID:           "EVT-01",
+			RequiresDiscovery: true,
+			Run:               CheckEventsAndWebhooks,
 		},
 	}
 }
@@ -180,6 +190,9 @@ func DefaultChecks() []Check {
 func Run(ctx context.Context, cfg Config) (*Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if cfg.H2Stdio {
+		return RunH2Stdio(ctx, cfg)
 	}
 	if cfg.TargetURL == "" {
 		return nil, errors.New("probe: target URL is required")

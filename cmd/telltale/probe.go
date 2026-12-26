@@ -54,7 +54,7 @@ func runProbeWith(args []string, stdout, stderr io.Writer, execute probeRunnerFu
 		_, _ = fmt.Fprintf(stderr, "telltale: probe configuration missing\n")
 		return exitFatalError
 	}
-	secrets := report.RedactionSecrets{Extra: cfg.RedactedProbeSecrets()}
+	secrets := report.RedactionSecrets{Extra: append(cfg.RedactedProbeSecrets(), cfg.RedactedTargetEnvValues()...)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -109,6 +109,14 @@ func runProbeWith(args []string, stdout, stderr io.Writer, execute probeRunnerFu
 		WebhookCallbackURL: cfg.Probe.WebhookCallbackURL,
 		WebhookTLSCert:     cfg.Probe.WebhookTLSCert,
 		WebhookTLSKey:      cfg.Probe.WebhookTLSKey,
+		H2Stdio:            cfg.Probe.H2Stdio,
+		UnsafeHostStdio:    cfg.Probe.UnsafeHostStdio,
+		Image:              cfg.Image,
+		RunCmd:             cfg.RunCmd,
+		RunCmdArgv:         append([]string(nil), cfg.RunCmdArgv...),
+		TargetEnv:          append([]config.EnvVar(nil), cfg.TargetEnv...),
+		StdioCmd:           cfg.Probe.StdioCmd,
+		StdioCmdArgv:       append([]string(nil), cfg.Probe.StdioCmdArgv...),
 		RequestTimeout:     cfg.Timeout,
 		ProbeBudget:        cfg.Probe.ProbeBudget,
 		Policy: model.Policy{
