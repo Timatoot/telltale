@@ -1,6 +1,7 @@
 package typescript
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -27,6 +28,7 @@ type schemaSummary struct {
 	unresolvedDescriptions []string
 	metadataBytes          int
 	zodObject              bool
+	rawSchema              json.RawMessage
 }
 
 type schemaExprKind uint8
@@ -494,6 +496,7 @@ func (f *sourceFile) buildObjectSchemaExpr(n *sitter.Node, trail constTrail, dep
 			paramsMap[name] = p
 		}
 		summary := finalizeSchemaSummary(schemaJSONSchema, paramsMap, paramDescExprs, complete, &f.remaining)
+		summary.rawSchema = f.captureRawJSONSchema(n)
 		return &schemaExpr{kind: schemaExprLiteral, summary: summary}
 	}
 
@@ -717,6 +720,7 @@ func cloneSchemaSummary(s schemaSummary) schemaSummary {
 	out.params = slices.Clone(s.params)
 	out.paramDescExprs = maps.Clone(s.paramDescExprs)
 	out.unresolvedDescriptions = slices.Clone(s.unresolvedDescriptions)
+	out.rawSchema = slices.Clone(s.rawSchema)
 	return out
 }
 
@@ -902,6 +906,9 @@ func (m *moduleSummary) applySchemaSummary(index moduleIndex, tool *model.ToolFa
 	m.remaining -= summary.metadataBytes
 	if m.remaining < 0 {
 		return
+	}
+	if len(tool.RawInputSchema) == 0 && len(summary.rawSchema) > 0 {
+		tool.RawInputSchema = slices.Clone(summary.rawSchema)
 	}
 	for _, p := range summary.params {
 		m.remaining -= 48 + len(p.Name)

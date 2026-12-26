@@ -57,6 +57,18 @@ func DefaultChecks() []Check {
 			Run:               CheckStatelessHygiene,
 		},
 		{
+			Name:              "http-header-smuggling",
+			CheckID:           "HTTP-04",
+			RequiresDiscovery: true,
+			Run:               CheckHeaderSmuggling,
+		},
+		{
+			Name:              "schema-x-mcp-header",
+			CheckID:           "HTTP-05",
+			RequiresDiscovery: true,
+			Run:               CheckXMCPHeader,
+		},
+		{
 			Name:    "http-dual-era-drift",
 			CheckID: "HTTP-07",
 			Run:     CheckDualEraDrift,

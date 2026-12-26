@@ -137,6 +137,9 @@ func (f *sourceFile) parameterCall(spec *sitter.Node) zodCall {
 }
 
 func (f *sourceFile) schema(tool *model.ToolFact, n *sitter.Node) {
+	if len(tool.RawInputSchema) == 0 {
+		tool.RawInputSchema = f.captureRawJSONSchema(n)
+	}
 	expr := f.buildSchemaExpr(n, constTrail{}, 0, false)
 	if expr != nil && expr.hasImport() {
 		f.pendingSchemas[len(f.result.Tools)] = pendingSchema{expr: expr, mode: pendingDirect}

@@ -197,7 +197,7 @@ The raw client preserves header case/value intentionally so `MCP-Protocol-Versio
 
 ## 7. Read-Only Default & `--active-conformance` Mutation Boundary
 
-The default `telltale probe` schedule is **strictly read-only**: discovery/metadata fetches, capability/list/read calls, unauthenticated/authenticated safe JSON-RPC requests, and negative HTTP header/Origin/Host probes that cannot create or mutate server state. It never calls mutating tools or creates sessions/tasks/webhooks.
+The default `telltale probe` schedule is **strictly read-only**: discovery/metadata fetches, capability/list/read calls, unauthenticated/authenticated safe JSON-RPC requests, and negative HTTP header/Origin/Host probes that cannot create or mutate server state. It never calls mutating tools or creates sessions/tasks/webhooks. Header/body smuggling checks (`HTTP-04`) send only read-only discovery/list methods or `tools/call` targeting a guaranteed nonexistent tool name, and `x-mcp-header` linting (`HTTP-05`) validates `tools/list` schemas through `pkg/schemalint` without mutating target state.
 
 `--active-conformance` is required before any state-creating or mutating probe may run:
 

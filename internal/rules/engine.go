@@ -9,6 +9,7 @@ import (
 
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
+	"github.com/Timatoot/telltale/pkg/schemalint"
 )
 
 const (
@@ -29,6 +30,8 @@ const (
 	destructive           = "CONTRACT-DESTRUCTIVE-MUTATION"
 	openWorld             = "CONTRACT-OPENWORLD-NETWORK"
 	traversal             = "FS-PATH-TRAVERSAL"
+	schemaXMCPInvalid     = schemalint.RuleXMCPHeaderInvalid
+	schemaXMCPSensitive   = schemalint.RuleXMCPHeaderSensitive
 )
 
 type rule struct {
@@ -66,6 +69,8 @@ var catalog = map[string]rule{
 	sqlInjection:          queryRule,
 	envDynamicLookup:      envLookupRule,
 	envExposure:           envExposureRule,
+	schemaXMCPInvalid:     {model.FamilySchemaHygiene, model.Medium, "Invalid x-mcp-header schema annotation", "A tool inputSchema declares an x-mcp-header annotation that violates SEP-2243 or RFC 9110 header-name, uniqueness, reachability, or scalar-type constraints.", "Use a unique RFC 9110 tchar header name (max 128 bytes) on a directly reachable top-level property whose type is string, boolean, or integer.", []string{"CWE-113", "CWE-20"}},
+	schemaXMCPSensitive:   {model.FamilySchemaHygiene, model.High, "Sensitive data bound to an HTTP header via x-mcp-header", "A tool parameter whose name or x-mcp-header annotation indicates credentials, secrets, or PII is mirrored into an HTTP request header.", "Do not mirror credentials, secrets, or PII into HTTP headers; pass them only in the authorized request body or omit the x-mcp-header annotation.", []string{"CWE-532", "CWE-200"}},
 	traversal:             {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
 }
 
@@ -133,6 +138,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		t := &r.Inventory[i]
 		t.Parameters = slices.Clone(t.Parameters)
 		t.InferredSinks = nil
+		r.Findings = append(r.Findings, evalXMCPHeaders(*t)...)
 		if t.SourceLocation != nil {
 			r.Findings = append(r.Findings, staticPoison(*t)...)
 			hits := byHandler[handler{t.ToolID, *t.SourceLocation}]
@@ -329,6 +335,23 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		}
 	}
 	return sinks
+}
+
+func evalXMCPHeaders(t model.ToolFact) []model.Finding {
+	if len(t.RawInputSchema) == 0 {
+		return nil
+	}
+	lintFindings := schemalint.LintXMCPHeader(t.Name, t.RawInputSchema)
+	if len(lintFindings) == 0 {
+		return nil
+	}
+	opts := PkgAdaptOptions{SurfaceID: t.ToolID, ToolID: t.ToolID}
+	if loc := t.MetadataLocation(); loc != nil {
+		opts.Path = loc.Path
+		copied := *loc
+		opts.Location = &copied
+	}
+	return AdaptPkgFindings(lintFindings, opts)
 }
 
 func weakGuardDetail(reason string) string {

@@ -175,9 +175,9 @@ golangci-lint run ./...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 1–4, Slice 6 (`pkg/schemalint`)
 - **Parallelizable with:** Slice 1, Slice 2, Slice 4, Slice 5 (once Slice 6 package skeleton exists)
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/headers.go` & `internal/probe/headers_test.go` — live SEP-2243 header-body smuggling probes (`HTTP-04`).
-  - [ ] `[CREATE]` `pkg/schemalint/x_mcp_header.go` & `pkg/schemalint/x_mcp_header_test.go` — static & live `x-mcp-header` schema linter (`HTTP-05`).
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go`, `internal/rules/engine.go` — wire catalog entries and run `x-mcp-header` lint on both live `tools/list` and static extracted schemas.
+  - [x] `[CREATE]` `internal/probe/headers.go` & `internal/probe/headers_test.go` — live SEP-2243 header-body smuggling probes (`HTTP-04`).
+  - [x] `[CREATE]` `pkg/schemalint/x_mcp_header.go` & `pkg/schemalint/x_mcp_header_test.go` — static & live `x-mcp-header` schema linter (`HTTP-05`).
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go`, `internal/rules/engine.go` — wire catalog entries and run `x-mcp-header` lint on both live `tools/list` and static extracted schemas.
 
 #### Exact Live Probe Matrix (`internal/probe/headers.go`, `era >= 2026-07-28`, read-only)
 

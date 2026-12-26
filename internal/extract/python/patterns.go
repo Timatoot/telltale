@@ -902,7 +902,7 @@ func (f *sourceFile) parseToolCall(call *sitter.Node, env *scope) *toolDescripto
 		descriptionVisibleNUL: tool.DescriptionVisibleNUL,
 		annotations:           tool.Annotations, declaredTitle: tool.DeclaredTitle, titleOpaque: tool.TitleOpaque,
 		annotationTitleOpaque: tool.AnnotationTitleOpaque, parameters: tool.Parameters,
-		parametersIncomplete: tool.ParametersIncomplete, gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
+		parametersIncomplete: tool.ParametersIncomplete, rawInputSchema: f.captureRawJSONSchema(schema), gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
 		location:    f.location(call),
 		pendingName: pendingName, pendingDesc: tool.pendingDesc, pendingTitle: tool.pendingTitle, pendingAnnTitle: tool.pendingAnnTitle,
 	}

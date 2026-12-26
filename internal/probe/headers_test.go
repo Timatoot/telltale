@@ -1,0 +1,436 @@
+package probe
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/rawprobe"
+)
+
+type headerSmugglingServerOptions struct {
+	acceptAll      bool
+	staleDraftCode bool
+	authToken      string
+	skipNameCheck  bool
+	dispatcherMiss bool
+	toolsJSON      string
+	toolsResult    string
+	toolsPages     int
+}
+
+func newHeaderSmugglingServer(t *testing.T, opts headerSmugglingServerOptions) (*httptest.Server, *int, *[]string) {
+	t.Helper()
+	var mu sync.Mutex
+	requests := 0
+	var calledTools []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		if opts.authToken != "" && r.Header.Get("Authorization") != "Bearer "+opts.authToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read", http.StatusBadRequest)
+			return
+		}
+		var envelope struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name   string `json:"name"`
+				Cursor string `json:"cursor"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if opts.acceptAll {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+			return
+		}
+		rejectHeader := func() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			if opts.staleDraftCode {
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"draft header mismatch"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+		}
+		if opts.dispatcherMiss && envelope.Method == "tools/call" {
+			mu.Lock()
+			calledTools = append(calledTools, envelope.Params.Name)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"unknown tool"}}`)
+			return
+		}
+		if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" ||
+			r.Header.Get("Mcp-Method") == "" || r.Header.Get("Mcp-Method") != envelope.Method {
+			rejectHeader()
+			return
+		}
+		if !opts.skipNameCheck && envelope.Method == "tools/call" && r.Header.Get("Mcp-Name") != envelope.Params.Name {
+			rejectHeader()
+			return
+		}
+		for key, values := range r.Header {
+			if !strings.HasPrefix(strings.ToLower(key), "mcp-param-") {
+				continue
+			}
+			valid := len(values) == 1 && strings.HasPrefix(values[0], "=?base64?") && strings.HasSuffix(values[0], "?=")
+			if valid {
+				payload := strings.TrimSuffix(strings.TrimPrefix(values[0], "=?base64?"), "?=")
+				_, err := base64.StdEncoding.DecodeString(payload)
+				valid = err == nil
+			}
+			if !valid {
+				rejectHeader()
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch envelope.Method {
+		case "server/discover":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
+		case "tools/list":
+			if opts.toolsResult != "" {
+				_, _ = io.WriteString(w, opts.toolsResult)
+				return
+			}
+			if opts.toolsPages > 0 {
+				opts.toolsPages--
+				next := ""
+				if opts.toolsPages > 0 {
+					next = "cursor-next"
+				}
+				pages, _ := json.Marshal(map[string]any{"tools": []any{}, "nextCursor": next})
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":`+string(pages)+`}`)
+				return
+			}
+			tools := opts.toolsJSON
+			if tools == "" {
+				tools = `[]`
+			}
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":`+tools+`}}`)
+		case "tools/call":
+			mu.Lock()
+			calledTools = append(calledTools, envelope.Params.Name)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":4,"result":{"content":[]}}`)
+		default:
+			rejectHeader()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &requests, &calledTools
+}
+
+func TestHeaderSmugglingCompliantServer(t *testing.T) {
+	srv, requests, calledTools := newHeaderSmugglingServer(t, headerSmugglingServerOptions{})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("compliant server result = %+v", result)
+	}
+	if *requests != 8 {
+		t.Fatalf("requests = %d, want 8 (7 negative probes + lowercase header-name check)", *requests)
+	}
+	if len(*calledTools) != 0 {
+		t.Fatalf("compliant server executed tool calls: %v", *calledTools)
+	}
+}
+
+func TestHeaderSmugglingAcceptedProbesFlagged(t *testing.T) {
+	srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{acceptAll: true})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPHeaderBodySmuggling)
+	if len(findings) != len(headerSmugglingProbes) {
+		t.Fatalf("smuggling findings = %d, want %d: %+v", len(findings), len(headerSmugglingProbes), findings)
+	}
+	surfaces := make([]string, 0, len(findings))
+	for _, finding := range findings {
+		surfaces = append(surfaces, finding.SurfaceID)
+		if finding.Severity != model.High || finding.Family != model.FamilyHTTPConformance ||
+			finding.Mappings.CheckID != "HTTP-04" ||
+			!slices.Equal(finding.Mappings.CWE, []string{"CWE-444", "CWE-290"}) ||
+			!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+			!slices.Equal(finding.Mappings.SpecRefs, []string{"SEP-2243"}) ||
+			finding.NormativeLevel != model.NormativeMUST ||
+			len(finding.Evidence) != 1 || finding.Evidence[0].Source != model.SourceRawProbe {
+			t.Fatalf("unexpected smuggling finding metadata: %+v", finding)
+		}
+	}
+	slices.Sort(surfaces)
+	wantSurfaces := make([]string, len(headerSmugglingProbes))
+	for i, probe := range headerSmugglingProbes {
+		wantSurfaces[i] = probe.name
+	}
+	slices.Sort(wantSurfaces)
+	if !slices.Equal(surfaces, wantSurfaces) {
+		t.Fatalf("surfaces = %v, want %v", surfaces, wantSurfaces)
+	}
+}
+
+func TestHeaderSmugglingDispatcherErrorReachesSmuggling(t *testing.T) {
+	srv, _, calledTools := newHeaderSmugglingServer(t, headerSmugglingServerOptions{
+		dispatcherMiss: true,
+		skipNameCheck:  true,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPHeaderBodySmuggling)
+	if len(findings) != 1 || findings[0].SurfaceID != "mismatched_mcp_name" {
+		t.Fatalf("smuggling findings = %+v, want mismatched_mcp_name", findings)
+	}
+	if !strings.Contains(findings[0].Evidence[0].Detail, "-32602") {
+		t.Fatalf("detail missing dispatcher error code: %q", findings[0].Evidence[0].Detail)
+	}
+	if !slices.Equal(*calledTools, []string{"telltale_probe_nonexistent"}) {
+		t.Fatalf("called tools = %v, want only nonexistent probe target", *calledTools)
+	}
+}
+
+func TestHeaderSmugglingStaleDraftCode(t *testing.T) {
+	srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{staleDraftCode: true})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	if got := findingsByID(result.Findings, findingHTTPHeaderBodySmuggling); len(got) != 0 {
+		t.Fatalf("stale draft server flagged as smuggling: %+v", got)
+	}
+	stale := findingsByID(result.Findings, findingHTTPStaleDraftErrorCode)
+	if len(stale) != 1 {
+		t.Fatalf("stale findings = %+v, want 1", stale)
+	}
+	finding := stale[0]
+	if finding.Severity != model.Low || finding.Family != model.FamilyHTTPConformance ||
+		finding.Mappings.CheckID != "HTTP-04" ||
+		!slices.Equal(finding.Mappings.CWE, []string{"CWE-755"}) ||
+		!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+		!slices.Equal(finding.Mappings.SpecRefs, []string{"2026-07-28"}) ||
+		finding.NormativeLevel != model.NormativeMUST ||
+		!strings.Contains(finding.Evidence[0].Detail, "-32001") ||
+		!strings.Contains(finding.Evidence[0].Detail, "mismatched_mcp_method") {
+		t.Fatalf("unexpected stale finding: %+v", finding)
+	}
+}
+
+func TestHeaderSmugglingLowercaseHeaderNameRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	lowercaseSeen := false
+	for _, finding := range result.Findings {
+		if strings.Contains(finding.Evidence[0].Detail, "lowercase header names") {
+			lowercaseSeen = true
+		}
+	}
+	if !lowercaseSeen {
+		t.Fatalf("lowercase header-name rejection not flagged: %+v", result.Findings)
+	}
+}
+
+func TestHeaderSmugglingLegacyEraSkipped(t *testing.T) {
+	srv, requests, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, "")
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("legacy result = %+v", result)
+	}
+	if *requests != 0 {
+		t.Fatalf("legacy era sent %d requests", *requests)
+	}
+}
+
+func TestHeaderSmugglingAttachesPrincipalToken(t *testing.T) {
+	const token = "token-alpha-123"
+	srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{authToken: token})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, token)
+	result := CheckHeaderSmuggling(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("authenticated compliant server result = %+v", result)
+	}
+}
+
+func TestXMCPHeaderLiveProbeFindings(t *testing.T) {
+	tools := `[
+		{"name":"write_file","inputSchema":{"type":"object","properties":{
+			"password":{"type":"string","x-mcp-header":"X-Password"},
+			"region":{"type":"number","x-mcp-header":"Region"}
+		}}},
+		{"name":"read_file","inputSchema":{"type":"object","properties":{
+			"path":{"type":"string","x-mcp-header":"X-Path"}
+		}}}
+	]`
+	srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{toolsJSON: tools})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckXMCPHeader(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	invalid := findingsByID(result.Findings, findingSchemaXMCPHeaderInvalid)
+	if len(invalid) != 1 || invalid[0].SurfaceID != "write_file" {
+		t.Fatalf("invalid findings = %+v, want one for write_file", invalid)
+	}
+	if invalid[0].Severity != model.Medium || invalid[0].Family != model.FamilySchemaHygiene ||
+		invalid[0].Mappings.CheckID != "HTTP-05" ||
+		!slices.Equal(invalid[0].Mappings.CWE, []string{"CWE-113", "CWE-20"}) ||
+		!slices.Equal(invalid[0].Mappings.OWASP, []string{"MCP05"}) ||
+		!slices.Equal(invalid[0].Mappings.SpecRefs, []string{"SEP-2243", "RFC-9110"}) ||
+		invalid[0].NormativeLevel != model.NormativeMUST {
+		t.Fatalf("unexpected invalid live metadata: %+v", invalid[0])
+	}
+	sensitive := findingsByID(result.Findings, findingSchemaXMCPHeaderSensitive)
+	if len(sensitive) != 1 || sensitive[0].SurfaceID != "write_file" ||
+		sensitive[0].Severity != model.High || sensitive[0].Family != model.FamilySchemaHygiene ||
+		!slices.Equal(sensitive[0].Mappings.CWE, []string{"CWE-532", "CWE-200"}) ||
+		!slices.Equal(sensitive[0].Mappings.OWASP, []string{"MCP01"}) ||
+		!slices.Equal(sensitive[0].Mappings.SpecRefs, []string{"SEP-2243"}) ||
+		sensitive[0].NormativeLevel != model.NormativeSHOULD {
+		t.Fatalf("unexpected sensitive live findings: %+v", sensitive)
+	}
+}
+
+func TestXMCPHeaderLiveProbePaginationAndCycle(t *testing.T) {
+	var pages int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pages++
+		if r.Header.Get("Mcp-Method") != "tools/list" || r.Header.Get("MCP-Protocol-Version") != "2026-07-28" {
+			http.Error(w, "headers", http.StatusBadRequest)
+			return
+		}
+		if pages == 1 {
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"tool_a","inputSchema":{"properties":{"p":{"type":"number","x-mcp-header":"P"}}}}],"nextCursor":"c1"}}`)
+			return
+		}
+		// Repeating cursor must not loop forever.
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"tool_b","inputSchema":{"properties":{"q":{"type":"string","x-mcp-header":"bad header"}}}}],"nextCursor":"c2"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckXMCPHeader(cc)
+	if result.Status != StatusCompleted || len(findingsByID(result.Findings, findingSchemaXMCPHeaderInvalid)) != 2 {
+		t.Fatalf("unexpected pagination result: status=%s findings=%+v", result.Status, result.Findings)
+	}
+	if pages != 3 {
+		t.Fatalf("pages = %d, want 3 (stopped when repeated cursor c2 was offered)", pages)
+	}
+}
+
+func TestXMCPHeaderLiveProbeEraAndErrors(t *testing.T) {
+	t.Run("legacy era skipped", func(t *testing.T) {
+		srv, requests, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, "")
+		result := CheckXMCPHeader(cc)
+		if result.Status != StatusCompleted || len(result.Findings) != 0 || *requests != 0 {
+			t.Fatalf("legacy x-mcp-header result = %+v requests=%d", result, *requests)
+		}
+	})
+
+	t.Run("malformed result inconclusive", func(t *testing.T) {
+		srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{toolsResult: `not-json`})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckXMCPHeader(cc)
+		if result.Status != StatusInconclusive {
+			t.Fatalf("malformed result status = %s detail=%q", result.Status, result.Detail)
+		}
+	})
+
+	t.Run("method not found clean", func(t *testing.T) {
+		srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{
+			toolsResult: `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no tools"}}`,
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckXMCPHeader(cc)
+		if result.Status != StatusCompleted || len(result.Findings) != 0 {
+			t.Fatalf("method-not-found result = %+v", result)
+		}
+	})
+
+	t.Run("token attached", func(t *testing.T) {
+		const token = "token-alpha-123"
+		srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{authToken: token})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, token)
+		result := CheckXMCPHeader(cc)
+		if result.Status != StatusCompleted || len(result.Findings) != 0 {
+			t.Fatalf("authenticated x-mcp-header result = %+v", result)
+		}
+	})
+}
+
+func TestHeaderProbeClassifications(t *testing.T) {
+	t.Parallel()
+	response := func(status int, body string) *rawprobe.Response {
+		return &rawprobe.Response{StatusCode: status, Body: []byte(body)}
+	}
+	tests := []struct {
+		name string
+		resp *rawprobe.Response
+		want headerProbeVerdict
+		code int
+	}{
+		{"finalized mismatch", response(400, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"mismatch"}}`), headerProbeRejected, -32020},
+		{"stale draft", response(400, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"draft"}}`), headerProbeStaleDraft, -32001},
+		{"dispatcher invalid params", response(200, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool"}}`), headerProbeSmuggled, -32602},
+		{"dispatcher method not found", response(400, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no method"}}`), headerProbeSmuggled, -32601},
+		{"accepted result", response(200, `{"jsonrpc":"2.0","id":1,"result":{}}`), headerProbeSmuggled, 0},
+		{"unsupported version", response(400, `{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"version"}}`), headerProbeRejected, -32022},
+		{"generic 400", response(400, `{"error":"rejected"}`), headerProbeRejected, 0},
+		{"not found", response(404, `not found`), headerProbeOther, 0},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, code := classifyHeaderProbe(tc.resp)
+			if got != tc.want || code != tc.code {
+				t.Fatalf("classify = (%v, %d), want (%v, %d)", got, code, tc.want, tc.code)
+			}
+		})
+	}
+}
+
+func TestXMCPHeaderLiveProbeEvidenceVariesByTool(t *testing.T) {
+	tools := `[
+		{"name":"one","inputSchema":{"properties":{"p":{"type":"number","x-mcp-header":"P"}}}},
+		{"name":"two","inputSchema":{"properties":{"p":{"type":"number","x-mcp-header":"P"}}}}
+	]`
+	srv, _, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{toolsJSON: tools})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckXMCPHeader(cc)
+	invalid := findingsByID(result.Findings, findingSchemaXMCPHeaderInvalid)
+	if len(invalid) != 2 || invalid[0].Fingerprint == invalid[1].Fingerprint {
+		t.Fatalf("fingerprints did not distinguish tools: %+v", invalid)
+	}
+}

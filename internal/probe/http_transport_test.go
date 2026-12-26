@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -95,10 +96,18 @@ func newHTTPTransportServer(t *testing.T, opts httpTransportServerOptions) *http
 		}
 		var envelope struct {
 			Method string `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
 		}
 		if err := json.Unmarshal(body, &envelope); err != nil {
 			reject(http.StatusBadRequest)
 			return
+		}
+		rejectHeader := func() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
 		}
 		origin := r.Header.Get("Origin")
 		switch {
@@ -126,6 +135,32 @@ func newHTTPTransportServer(t *testing.T, opts httpTransportServerOptions) *http
 			reject(http.StatusNotFound)
 			return
 		}
+		if opts.Era != model.Era20251125 {
+			if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" ||
+				r.Header.Get("Mcp-Method") == "" || r.Header.Get("Mcp-Method") != envelope.Method {
+				rejectHeader()
+				return
+			}
+			if envelope.Method == "tools/call" && r.Header.Get("Mcp-Name") != envelope.Params.Name {
+				rejectHeader()
+				return
+			}
+			for key, values := range r.Header {
+				if !strings.HasPrefix(strings.ToLower(key), "mcp-param-") {
+					continue
+				}
+				valid := len(values) == 1 && strings.HasPrefix(values[0], "=?base64?") && strings.HasSuffix(values[0], "?=")
+				if valid {
+					payload := strings.TrimSuffix(strings.TrimPrefix(values[0], "=?base64?"), "?=")
+					_, err := base64.StdEncoding.DecodeString(payload)
+					valid = err == nil
+				}
+				if !valid {
+					rejectHeader()
+					return
+				}
+			}
+		}
 		if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
 			if opts.SessionReject {
 				w.Header().Set("Content-Type", "application/json")
@@ -148,13 +183,18 @@ func newHTTPTransportServer(t *testing.T, opts httpTransportServerOptions) *http
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{}}}`)
 			return
 		}
-		if envelope.Method != "server/discover" {
+		switch envelope.Method {
+		case "server/discover":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
+		case "tools/list":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+		default:
 			reject(http.StatusBadRequest)
-			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -220,8 +260,8 @@ func TestHTTPDNSRebindingCompliantServer(t *testing.T) {
 		result.Report.Target.ProtocolEra != model.Era20260728 {
 		t.Fatalf("unexpected report summary/target: %+v %+v", result.Report.Summary, result.Report.Target)
 	}
-	if len(result.Checks) != 3 {
-		t.Fatalf("checks = %d, want 3", len(result.Checks))
+	if len(result.Checks) != 5 {
+		t.Fatalf("checks = %d, want 5", len(result.Checks))
 	}
 	for _, check := range result.Checks {
 		if check.Status != StatusCompleted {

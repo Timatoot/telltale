@@ -2,6 +2,7 @@ package python
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -181,6 +182,7 @@ type toolDescriptor struct {
 	annotationTitleOpaque bool
 	parameters            []model.Parameter
 	parametersIncomplete  bool
+	rawInputSchema        json.RawMessage
 	gaps                  []string
 	nameReason            string
 	schemaGap             bool
@@ -389,6 +391,7 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 			DescriptionVisibleNUL: d.descriptionVisibleNUL,
 			Annotations:           d.annotations, DeclaredTitle: d.declaredTitle, TitleOpaque: d.titleOpaque,
 			AnnotationTitleOpaque: d.annotationTitleOpaque, Parameters: slices.Clone(d.parameters), ParametersIncomplete: d.parametersIncomplete,
+			RawInputSchema: d.rawInputSchema,
 		},
 		name: name, gaps: d.gaps,
 		pendingName: pendingName, pendingDesc: d.pendingDesc, pendingTitle: d.pendingTitle, pendingAnnTitle: d.pendingAnnTitle,

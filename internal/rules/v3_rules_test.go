@@ -44,6 +44,8 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"TRANSPORT-OAUTH-OPEN-REDIRECT", model.High, []string{"CWE-601"}},
 		{"TRANSPORT-OAUTH-INSECURE-CONFIG", model.Medium, []string{"CWE-319", "CWE-345"}},
 		{"TRANSPORT-OAUTH-TOKEN-PASSTHROUGH", model.Medium, []string{"CWE-287"}},
+		{"SCHEMA-XMCP-HEADER-INVALID", model.Medium, []string{"CWE-113", "CWE-20"}},
+		{"SCHEMA-XMCP-HEADER-SENSITIVE", model.High, []string{"CWE-532", "CWE-200"}},
 	}
 	if len(catalog) != len(cases) {
 		t.Fatalf("catalog contains %d rules, want %d", len(catalog), len(cases))

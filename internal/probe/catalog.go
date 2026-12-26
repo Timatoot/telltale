@@ -30,6 +30,10 @@ const (
 	findingHTTPStatelessMethodDrift     = "HTTP-STATELESS-METHOD-DRIFT"
 	findingHTTPStatelessSessionHonored  = "HTTP-STATELESS-SESSION-HONORED"
 	findingHTTPLegacyEndpointDrift      = "HTTP-LEGACY-ENDPOINT-DRIFT"
+	findingHTTPHeaderBodySmuggling      = "HTTP-HEADER-BODY-SMUGGLING"
+	findingHTTPStaleDraftErrorCode      = "HTTP-STALE-DRAFT-ERROR-CODE"
+	findingSchemaXMCPHeaderInvalid      = "SCHEMA-XMCP-HEADER-INVALID"
+	findingSchemaXMCPHeaderSensitive    = "SCHEMA-XMCP-HEADER-SENSITIVE"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -116,6 +120,54 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Legacy SSE endpoint exposed without matching protections",
 		Summary:        "A legacy /sse or /messages endpoint remains reachable without the authentication or Origin protections enforced on the primary MCP endpoint.",
 		Remediation:    "Remove legacy SSE endpoints or enforce the same authentication and Origin/Host validation as the primary MCP endpoint.",
+	},
+	findingHTTPHeaderBodySmuggling: {
+		CheckID:        "HTTP-04",
+		Severity:       model.High,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-444", "CWE-290"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-2243"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "HTTP endpoint failed to enforce Mcp-Method/Mcp-Name header/body correspondence",
+		Summary:        "The MCP HTTP endpoint accepted a malformed, mismatched, or wrongly cased Mcp-Method, Mcp-Name, MCP-Protocol-Version, or Mcp-Param-* header instead of rejecting it at the header boundary with HTTP 400 and JSON-RPC error -32020.",
+		Remediation:    "Validate Mcp-Method, Mcp-Name, MCP-Protocol-Version, and Mcp-Param-* headers against the JSON-RPC request body before dispatch, case-sensitively on values, and reject mismatches with HTTP 400 and JSON-RPC error -32020.",
+	},
+	findingHTTPStaleDraftErrorCode: {
+		CheckID:        "HTTP-04",
+		Severity:       model.Low,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-755"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"2026-07-28"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "HTTP header mismatch returned a stale draft error code",
+		Summary:        "The MCP HTTP endpoint rejected a header/body mismatch with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.",
+		Remediation:    "Replace draft header mismatch error -32001 with the finalized ErrCodeHeaderMismatch code -32020.",
+	},
+	findingSchemaXMCPHeaderInvalid: {
+		CheckID:        "HTTP-05",
+		Severity:       model.Medium,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-113", "CWE-20"},
+		OWASP:          []string{"MCP05"},
+		SpecRefs:       []string{"SEP-2243", "RFC-9110"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Invalid x-mcp-header schema annotation",
+		Summary:        "A tool inputSchema declares an x-mcp-header annotation that violates SEP-2243 or RFC 9110 header-name, uniqueness, reachability, or scalar-type constraints.",
+		Remediation:    "Use a unique RFC 9110 tchar header name (max 128 bytes) on a directly reachable top-level property whose type is string, boolean, or integer.",
+	},
+	findingSchemaXMCPHeaderSensitive: {
+		CheckID:        "HTTP-05",
+		Severity:       model.High,
+		Family:         model.FamilySchemaHygiene,
+		CWE:            []string{"CWE-532", "CWE-200"},
+		OWASP:          []string{"MCP01"},
+		SpecRefs:       []string{"SEP-2243"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Sensitive data bound to an HTTP header via x-mcp-header",
+		Summary:        "A tool parameter whose name or x-mcp-header annotation indicates credentials, secrets, or PII is mirrored into an HTTP request header.",
+		Remediation:    "Do not mirror credentials, secrets, or PII into HTTP headers; pass them only in the authorized request body or omit the x-mcp-header annotation.",
 	},
 }
 

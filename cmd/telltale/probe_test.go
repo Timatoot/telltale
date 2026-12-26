@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -143,13 +144,44 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 		if auth == "Bearer "+tokenA {
 			sawAuth.Store(auth)
 		}
-		if method != "server/discover" {
+		if method != "server/discover" && method != "tools/list" {
+			writeInvalid := func() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+			}
+			if method == "tools/call" {
+				writeInvalid()
+				return
+			}
 			t.Errorf("method = %q", method)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || r.Header.Get("Mcp-Method") != "server/discover" {
-			t.Errorf("headers = %v", r.Header)
+		if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || r.Header.Get("Mcp-Method") != method {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+			return
+		}
+		for key, values := range r.Header {
+			if strings.HasPrefix(strings.ToLower(key), "mcp-param-") {
+				valid := len(values) == 1 && strings.HasPrefix(values[0], "=?base64?") && strings.HasSuffix(values[0], "?=")
+				if valid {
+					_, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(values[0], "=?base64?"), "?="))
+					valid = err == nil
+				}
+				if !valid {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+					return
+				}
+			}
+		}
+		if method == "tools/list" {
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+			return
 		}
 		writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
 	})
