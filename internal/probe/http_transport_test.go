@@ -1,0 +1,600 @@
+package probe
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/rawprobe"
+)
+
+type httpTransportServerOptions struct {
+	Era                   model.ProtocolEra
+	PrimaryPath           string
+	AuthToken             string
+	RejectMissingOrigin   bool
+	NaiveOriginEqualsHost bool
+	DisableOriginChecks   bool
+	DisableHostChecks     bool
+	RejectionBody         string
+	StatelessDrift        bool
+	SessionEcho           bool
+	SessionReject         bool
+	SiblingStatus         map[string]int
+	SiblingContentType    map[string]string
+}
+
+func newHTTPTransportServer(t *testing.T, opts httpTransportServerOptions) *httptest.Server {
+	t.Helper()
+	if opts.PrimaryPath == "" {
+		opts.PrimaryPath = "/mcp"
+	}
+	if opts.Era == "" {
+		opts.Era = model.Era20260728
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expectedHost := strings.TrimPrefix(srv.URL, "http://")
+		if r.URL.Path != opts.PrimaryPath {
+			if status, ok := opts.SiblingStatus[r.URL.Path]; ok {
+				ct := opts.SiblingContentType[r.URL.Path]
+				if ct != "" {
+					w.Header().Set("Content-Type", ct)
+				}
+				w.WriteHeader(status)
+				if strings.Contains(strings.ToLower(ct), "text/event-stream") {
+					_, _ = io.WriteString(w, "event: endpoint\ndata: /messages\n\n")
+				}
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		reject := func(status int) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			if opts.RejectionBody != "" {
+				_, _ = io.WriteString(w, opts.RejectionBody)
+				return
+			}
+			_, _ = io.WriteString(w, `{"error":"rejected"}`)
+		}
+		if !opts.DisableHostChecks && r.Host != expectedHost {
+			reject(http.StatusMisdirectedRequest)
+			return
+		}
+		if r.Method != http.MethodPost {
+			if opts.StatelessDrift {
+				switch r.Method {
+				case http.MethodGet:
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, "event: endpoint\ndata: /messages\n\n")
+					return
+				case http.MethodDelete:
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+			}
+			w.Header().Set("Allow", http.MethodPost)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			reject(http.StatusBadRequest)
+			return
+		}
+		var envelope struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			reject(http.StatusBadRequest)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		switch {
+		case opts.NaiveOriginEqualsHost:
+			if origin != "" && origin != "http://"+r.Host {
+				reject(http.StatusForbidden)
+				return
+			}
+		case !opts.DisableOriginChecks:
+			if origin == "" {
+				if opts.RejectMissingOrigin {
+					reject(http.StatusForbidden)
+					return
+				}
+			} else if origin != "http://"+expectedHost {
+				reject(http.StatusForbidden)
+				return
+			}
+		}
+		if opts.AuthToken != "" && r.Header.Get("Authorization") != "Bearer "+opts.AuthToken {
+			reject(http.StatusUnauthorized)
+			return
+		}
+		if opts.Era == model.Era20251125 && envelope.Method == "server/discover" {
+			reject(http.StatusNotFound)
+			return
+		}
+		if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
+			if opts.SessionReject {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"unknown session id"}}`)
+				return
+			}
+			if opts.SessionEcho {
+				w.Header().Set("Mcp-Session-Id", sid)
+			}
+		}
+		if opts.Era == model.Era20251125 {
+			if envelope.Method != "initialize" {
+				reject(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Mcp-Session-Id", "legacy-session")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{}}}`)
+			return
+		}
+		if envelope.Method != "server/discover" {
+			reject(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newHTTPTransportContext(t *testing.T, targetURL string, era model.ProtocolEra, tokenA string) *CheckContext {
+	t.Helper()
+	client, err := rawprobe.NewClient(rawprobe.Config{
+		TargetURL:          targetURL,
+		AllowPrivateTarget: true,
+		RequestTimeout:     2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("rawprobe.NewClient: %v", err)
+	}
+	if tokenA != "" {
+		client.SetBearerToken(tokenA)
+	}
+	return &CheckContext{
+		Context:   context.Background(),
+		Client:    client,
+		Era:       era,
+		Endpoint:  targetURL,
+		TargetURL: targetURL,
+		TokenA:    tokenA,
+	}
+}
+
+func runHTTPDefaultProbe(t *testing.T, targetURL string) *Result {
+	t.Helper()
+	result, err := Run(context.Background(), Config{
+		TargetURL:          targetURL,
+		Endpoint:           targetURL,
+		Era:                "auto",
+		AllowPrivateTarget: true,
+		RequestTimeout:     2 * time.Second,
+		ProbeBudget:        5 * time.Second,
+		Policy:             model.Policy{FailOn: "high"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return result
+}
+
+func findingsByID(findings []model.Finding, id string) []model.Finding {
+	var out []model.Finding
+	for _, finding := range findings {
+		if finding.ID == id {
+			out = append(out, finding)
+		}
+	}
+	return out
+}
+
+func TestHTTPDNSRebindingCompliantServer(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{})
+	result := runHTTPDefaultProbe(t, srv.URL+"/mcp")
+	if len(result.Report.Findings) != 0 {
+		t.Fatalf("compliant server findings = %+v", result.Report.Findings)
+	}
+	if result.Report.Summary.AnalysisExitCode != 0 || !result.Report.Summary.CoverageComplete ||
+		result.Report.Target.ProtocolEra != model.Era20260728 {
+		t.Fatalf("unexpected report summary/target: %+v %+v", result.Report.Summary, result.Report.Target)
+	}
+	if len(result.Checks) != 3 {
+		t.Fatalf("checks = %d, want 3", len(result.Checks))
+	}
+	for _, check := range result.Checks {
+		if check.Status != StatusCompleted {
+			t.Fatalf("check %q status = %s, want completed", check.Name, check.Status)
+		}
+	}
+}
+
+func TestHTTPDNSRebindingNaiveOriginEqualsHost(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		NaiveOriginEqualsHost: true,
+		DisableHostChecks:     true,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDNSRebinding(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q, want completed", result.Status, result.Detail)
+	}
+	if got := findingsByID(result.Findings, findingHTTPDNSRebindingOrigin); len(got) != 0 {
+		t.Fatalf("naive server unexpectedly flagged bad Origin: %+v", got)
+	}
+	hostFindings := findingsByID(result.Findings, findingHTTPDNSRebindingHost)
+	if len(hostFindings) == 0 {
+		t.Fatalf("naive Origin==Host server not flagged: %+v", result.Findings)
+	}
+	foundBypassNote := false
+	for _, finding := range hostFindings {
+		if finding.Severity != model.High || finding.Family != model.FamilyHTTPConformance ||
+			finding.Mappings.CheckID != "HTTP-01" || finding.NormativeLevel != model.NormativeMUST ||
+			finding.SurfaceID != "server/discover" || len(finding.Evidence) != 1 ||
+			finding.Evidence[0].Source != model.SourceRawProbe {
+			t.Fatalf("unexpected host finding metadata: %+v", finding)
+		}
+		if strings.Contains(finding.Evidence[0].Detail, "naive_origin_equals_host_bypass") {
+			foundBypassNote = true
+		}
+	}
+	if !foundBypassNote {
+		t.Fatalf("missing naive_origin_equals_host_bypass note: %+v", hostFindings)
+	}
+	if got := findingsByID(result.Findings, findingHTTPOriginRequiredNonBrowser); len(got) != 0 {
+		t.Fatalf("unexpected origin-required finding: %+v", got)
+	}
+
+	report := (&ProbeReportBuilder{
+		Endpoint:    srv.URL + "/mcp",
+		ProtocolEra: model.Era20260728,
+		Results:     []CheckResult{result},
+	}).Build(model.Policy{FailOn: "high"})
+	if report.Summary.AnalysisExitCode != 1 || len(report.Findings) != len(result.Findings) {
+		t.Fatalf("unexpected built report: summary=%+v findings=%+v", report.Summary, report.Findings)
+	}
+	for _, finding := range report.Findings {
+		if finding.Origin != model.OriginRuntime || finding.DynamicStatus != model.Confirmed ||
+			finding.StaticStatus != model.None || finding.Era != model.Era20260728 || !finding.Gating {
+			t.Fatalf("probe finding not normalized/gating: %+v", finding)
+		}
+	}
+}
+
+func TestHTTPDNSRebindingAllowedHostsLeak(t *testing.T) {
+	const leak = `{"error":"invalid origin","allowed_hosts":["localhost","127.0.0.1","internal.mcp.local"]}`
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		RejectionBody: leak,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDNSRebinding(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	for _, id := range []string{findingHTTPDNSRebindingOrigin, findingHTTPDNSRebindingHost} {
+		if got := findingsByID(result.Findings, id); len(got) != 0 {
+			t.Fatalf("leaking server falsely flagged %s: %+v", id, got)
+		}
+	}
+	leaks := findingsByID(result.Findings, findingHTTPAllowedHostsLeak)
+	if len(leaks) != 1 {
+		t.Fatalf("leak findings = %+v, want 1", leaks)
+	}
+	finding := leaks[0]
+	if finding.Severity != model.Low || finding.Family != model.FamilyHTTPConformance ||
+		finding.Mappings.CheckID != "HTTP-01" || !slices.Equal(finding.Mappings.CWE, []string{"CWE-200"}) ||
+		!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+		!slices.Equal(finding.Mappings.SpecRefs, []string{"SEP-3609"}) ||
+		finding.NormativeLevel != model.NormativeSHOULD {
+		t.Fatalf("unexpected leak finding metadata: %+v", finding)
+	}
+	if want := model.ProbeFingerprint(findingHTTPAllowedHostsLeak, cc.Endpoint, "server/discover", "leak:allowed_hosts"); finding.Fingerprint != want {
+		t.Fatalf("fingerprint = %q, want %q", finding.Fingerprint, want)
+	}
+}
+
+func TestHTTPDNSRebindingOriginRequiredForNonBrowser(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		RejectMissingOrigin: true,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDNSRebinding(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPOriginRequiredNonBrowser)
+	if len(findings) != 1 {
+		t.Fatalf("origin-required findings = %+v, want 1", findings)
+	}
+	finding := findings[0]
+	if finding.Severity != model.Low || finding.Mappings.CheckID != "HTTP-01" ||
+		!slices.Equal(finding.Mappings.CWE, []string{"CWE-757"}) ||
+		finding.NormativeLevel != model.NormativeMUST {
+		t.Fatalf("unexpected origin-required metadata: %+v", finding)
+	}
+}
+
+func TestHTTPDNSRebindingAttachesPrincipalToken(t *testing.T) {
+	const token = "token-alpha-123"
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		AuthToken:           token,
+		DisableOriginChecks: true,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, token)
+	result := CheckDNSRebinding(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	origins := findingsByID(result.Findings, findingHTTPDNSRebindingOrigin)
+	if len(origins) != 3 {
+		t.Fatalf("origin findings = %+v, want 3 (auth must not mask probes behind 401)", origins)
+	}
+	for _, finding := range origins {
+		if strings.Contains(finding.Evidence[0].Detail, token) {
+			t.Fatalf("finding evidence leaked token: %+v", finding)
+		}
+	}
+}
+
+func TestHTTPDNSRebinding400JSONRPCResultCountsAsExecution(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expectedHost := strings.TrimPrefix(srv.URL, "http://")
+		if r.Host != expectedHost {
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var envelope struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		origin := r.Header.Get("Origin")
+		if origin != "" && origin != "http://"+expectedHost {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDNSRebinding(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	if origins := findingsByID(result.Findings, findingHTTPDNSRebindingOrigin); len(origins) != 3 {
+		t.Fatalf("origin findings = %+v, want 3 for 400 JSON-RPC execution results", origins)
+	}
+}
+
+func TestHTTPStatelessHygieneCompliantServer(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckStatelessHygiene(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("compliant stateless server result = %+v", result)
+	}
+}
+
+func TestHTTPStatelessHygieneDrift(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		StatelessDrift: true,
+		SessionEcho:    true,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckStatelessHygiene(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	methodFindings := findingsByID(result.Findings, findingHTTPStatelessMethodDrift)
+	if len(methodFindings) != 2 {
+		t.Fatalf("method drift findings = %+v, want 2", methodFindings)
+	}
+	surfaces := []string{methodFindings[0].SurfaceID, methodFindings[1].SurfaceID}
+	slices.Sort(surfaces)
+	if !slices.Equal(surfaces, []string{"DELETE", "GET"}) {
+		t.Fatalf("method drift surfaces = %v", surfaces)
+	}
+	for _, finding := range methodFindings {
+		if finding.Severity != model.Medium || finding.Family != model.FamilyHTTPConformance ||
+			finding.Mappings.CheckID != "HTTP-02" || !slices.Equal(finding.Mappings.CWE, []string{"CWE-650"}) ||
+			!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+			!slices.Equal(finding.Mappings.SpecRefs, []string{"2026-07-28"}) ||
+			finding.NormativeLevel != model.NormativeMUST {
+			t.Fatalf("unexpected method drift metadata: %+v", finding)
+		}
+	}
+	sessionFindings := findingsByID(result.Findings, findingHTTPStatelessSessionHonored)
+	if len(sessionFindings) != 1 {
+		t.Fatalf("session findings = %+v, want 1", sessionFindings)
+	}
+	session := sessionFindings[0]
+	if session.Severity != model.Medium || session.Family != model.FamilyHTTPConformance ||
+		session.Mappings.CheckID != "HTTP-03" || !slices.Equal(session.Mappings.CWE, []string{"CWE-384"}) ||
+		!slices.Equal(session.Mappings.OWASP, []string{"MCP07"}) ||
+		!slices.Equal(session.Mappings.SpecRefs, []string{"2026-07-28"}) ||
+		session.NormativeLevel != model.NormativeMUST ||
+		!strings.Contains(session.Evidence[0].Detail, "echoed") {
+		t.Fatalf("unexpected session finding: %+v", session)
+	}
+}
+
+func TestHTTPStatelessHygieneSessionRejected(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		SessionReject: true,
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckStatelessHygiene(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	sessionFindings := findingsByID(result.Findings, findingHTTPStatelessSessionHonored)
+	if len(sessionFindings) != 1 || !strings.Contains(sessionFindings[0].Evidence[0].Detail, "unknown or invalid") {
+		t.Fatalf("session rejected findings = %+v", sessionFindings)
+	}
+}
+
+func TestHTTPStatelessHygieneLegacyEraSkipped(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, "")
+	result := CheckStatelessHygiene(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("legacy era stateless result = %+v", result)
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("legacy era stateless check sent %d requests", requests.Load())
+	}
+}
+
+func TestHTTPDualEraDriftCompliantServer(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDualEraDrift(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("compliant dual-era drift result = %+v", result)
+	}
+}
+
+func TestHTTPDualEraDriftLegacySSE(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		SiblingStatus: map[string]int{
+			"/sse":       http.StatusOK,
+			"/messages/": http.StatusAccepted,
+		},
+		SiblingContentType: map[string]string{
+			"/sse": "text/event-stream",
+		},
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDualEraDrift(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPLegacyEndpointDrift)
+	if len(findings) != 2 {
+		t.Fatalf("legacy drift findings = %+v, want 2", findings)
+	}
+	surfaces := []string{findings[0].SurfaceID, findings[1].SurfaceID}
+	slices.Sort(surfaces)
+	if !slices.Equal(surfaces, []string{"/messages/", "/sse"}) {
+		t.Fatalf("legacy drift surfaces = %v", surfaces)
+	}
+	for _, finding := range findings {
+		if finding.Severity != model.High || finding.Family != model.FamilyHTTPConformance ||
+			finding.Mappings.CheckID != "HTTP-07" ||
+			!slices.Equal(finding.Mappings.CWE, []string{"CWE-306", "CWE-346"}) ||
+			!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+			!slices.Equal(finding.Mappings.SpecRefs, []string{"SEP-2596"}) ||
+			finding.NormativeLevel != model.NormativeMUST {
+			t.Fatalf("unexpected legacy drift metadata: %+v", finding)
+		}
+	}
+}
+
+func TestHTTPDualEraDriftPrefixedBaseDir(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		PrimaryPath: "/api/mcp",
+		SiblingStatus: map[string]int{
+			"/api/sse": http.StatusOK,
+		},
+		SiblingContentType: map[string]string{
+			"/api/sse": "text/event-stream",
+		},
+	})
+	target := srv.URL + "/api/mcp"
+	cc := newHTTPTransportContext(t, target, model.Era20260728, "")
+	result := CheckDualEraDrift(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPLegacyEndpointDrift)
+	if len(findings) != 1 || findings[0].SurfaceID != "/api/sse" {
+		t.Fatalf("prefixed legacy drift findings = %+v", findings)
+	}
+}
+
+func TestHTTPDualEraDriftAuthRequiredPrimary(t *testing.T) {
+	const token = "token-alpha-123"
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		AuthToken:           token,
+		DisableOriginChecks: true,
+		SiblingStatus: map[string]int{
+			"/sse": http.StatusOK,
+		},
+		SiblingContentType: map[string]string{
+			"/sse": "text/event-stream",
+		},
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, token)
+	result := CheckDualEraDrift(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingHTTPLegacyEndpointDrift)
+	if len(findings) != 1 || findings[0].SurfaceID != "/sse" {
+		t.Fatalf("auth-required legacy drift findings = %+v", findings)
+	}
+	if !strings.Contains(findings[0].Evidence[0].Detail, "auth_required=true") {
+		t.Fatalf("finding detail missing auth_required note: %+v", findings[0].Evidence[0])
+	}
+}
+
+func TestHTTPDualEraDriftLegacy2025Server(t *testing.T) {
+	srv := newHTTPTransportServer(t, httpTransportServerOptions{
+		Era: model.Era20251125,
+	})
+	result := runHTTPDefaultProbe(t, srv.URL+"/mcp")
+	if result.Negotiation.Era != model.Era20251125 || !result.Negotiation.FallbackUsed ||
+		result.Negotiation.SessionID != "legacy-session" {
+		t.Fatalf("unexpected legacy negotiation: %+v", result.Negotiation)
+	}
+	if len(result.Report.Findings) != 0 {
+		t.Fatalf("compliant legacy server findings = %+v", result.Report.Findings)
+	}
+	if result.Report.Target.ProtocolEra != model.Era20251125 ||
+		result.Report.Summary.AnalysisExitCode != 0 || !result.Report.Summary.CoverageComplete {
+		t.Fatalf("unexpected legacy report: target=%+v summary=%+v", result.Report.Target, result.Report.Summary)
+	}
+	for _, check := range result.Checks {
+		if check.Status != StatusCompleted {
+			t.Fatalf("legacy check %q status = %s detail=%q", check.Name, check.Status, check.Detail)
+		}
+	}
+}

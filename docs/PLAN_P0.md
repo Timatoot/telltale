@@ -104,10 +104,10 @@ flowchart TD
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 1–4
 - **Parallelizable with:** Slice 2, Slice 4, Slice 5, Slice 6
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/http_transport.go` — checks `CheckDNSRebinding`, `CheckStatelessHygiene`, `CheckDualEraDrift`.
-  - [ ] `[CREATE]` `internal/probe/http_transport_test.go` — offline `httptest` suites covering compliant `2026-07-28`, naive `Origin==Host` vulnerable server, `allowed_hosts`-leaking server, legacy `/sse` drift server, and `2025-11-25` server.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go` — register `HTTP-*` catalog entries from the table above.
-  - [ ] `[MODIFY]` `internal/probe/runner.go` — register these read-only checks in default probe schedule.
+  - [x] `[CREATE]` `internal/probe/http_transport.go` — checks `CheckDNSRebinding`, `CheckStatelessHygiene`, `CheckDualEraDrift`.
+  - [x] `[CREATE]` `internal/probe/http_transport_test.go` — offline `httptest` suites covering compliant `2026-07-28`, naive `Origin==Host` vulnerable server, `allowed_hosts`-leaking server, legacy `/sse` drift server, and `2025-11-25` server.
+  - [x] `[MODIFY]` `internal/probe/catalog.go` — register `HTTP-*` catalog entries from the table above.
+  - [x] `[MODIFY]` `internal/probe/runner.go` — register these read-only checks in default probe schedule.
 
 #### Exact Probe Matrix (`internal/probe/http_transport.go`)
 

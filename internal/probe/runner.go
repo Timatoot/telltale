@@ -44,7 +44,24 @@ type Result struct {
 // DefaultChecks returns the built-in read-only probe schedule in deterministic
 // execution order. Feature check files register their checks here.
 func DefaultChecks() []Check {
-	return nil
+	return []Check{
+		{
+			Name:    "http-dns-rebinding",
+			CheckID: "HTTP-01",
+			Run:     CheckDNSRebinding,
+		},
+		{
+			Name:              "http-stateless-hygiene",
+			CheckID:           "HTTP-02",
+			RequiresDiscovery: true,
+			Run:               CheckStatelessHygiene,
+		},
+		{
+			Name:    "http-dual-era-drift",
+			CheckID: "HTTP-07",
+			Run:     CheckDualEraDrift,
+		},
+	}
 }
 
 // Run negotiates the protocol era and executes the budget-bounded probe

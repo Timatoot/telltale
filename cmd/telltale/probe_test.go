@@ -19,9 +19,35 @@ import (
 	"github.com/Timatoot/telltale/internal/probe"
 )
 
-func newProbeServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, method string, auth string)) *httptest.Server {
+func newProbeServer(t *testing.T, primaryPath string, handler func(w http.ResponseWriter, r *http.Request, method string, auth string)) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	if primaryPath == "" {
+		primaryPath = "/"
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != primaryPath {
+			http.NotFound(w, r)
+			return
+		}
+		expectedHost := strings.TrimPrefix(srv.URL, "http://")
+		if r.Host != expectedHost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			_, _ = io.WriteString(w, `{"error":"misdirected host"}`)
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+expectedHost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"forbidden origin"}`)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "read", http.StatusBadRequest)
@@ -113,8 +139,10 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 	t.Parallel()
 	const tokenA = "token-alpha-123"
 	var sawAuth atomic.Value
-	srv := newProbeServer(t, func(w http.ResponseWriter, r *http.Request, method, auth string) {
-		sawAuth.Store(auth)
+	srv := newProbeServer(t, "/mcp", func(w http.ResponseWriter, r *http.Request, method, auth string) {
+		if auth == "Bearer "+tokenA {
+			sawAuth.Store(auth)
+		}
 		if method != "server/discover" {
 			t.Errorf("method = %q", method)
 			w.WriteHeader(http.StatusNotFound)
@@ -175,7 +203,7 @@ func TestProbeCLILegacyFallbackAndStrictInconclusive(t *testing.T) {
 	t.Parallel()
 	t.Run("legacy fallback", func(t *testing.T) {
 		t.Parallel()
-		srv := newProbeServer(t, func(w http.ResponseWriter, r *http.Request, method, auth string) {
+		srv := newProbeServer(t, "/", func(w http.ResponseWriter, r *http.Request, method, auth string) {
 			switch method {
 			case "server/discover":
 				w.WriteHeader(http.StatusNotFound)
@@ -206,7 +234,7 @@ func TestProbeCLILegacyFallbackAndStrictInconclusive(t *testing.T) {
 
 	t.Run("strict exits 3 on malformed response", func(t *testing.T) {
 		t.Parallel()
-		srv := newProbeServer(t, func(w http.ResponseWriter, r *http.Request, method, auth string) {
+		srv := newProbeServer(t, "/", func(w http.ResponseWriter, r *http.Request, method, auth string) {
 			writeProbeRPC(w, `not-json`)
 		})
 		for _, strict := range []bool{false, true} {
