@@ -132,6 +132,22 @@ func DefaultChecks() []Check {
 			Run:     CheckOAuthDCR,
 		},
 		{
+			Name:          "oauth-dpop-matrix",
+			CheckID:       "AUTH-06",
+			RequiresOptIn: true,
+			Run:           CheckDPoP,
+		},
+		{
+			Name:    "oauth-idjag",
+			CheckID: "AUTH-07",
+			Run:     CheckIDJAG,
+		},
+		{
+			Name:    "oauth-wif-spiffe",
+			CheckID: "AUTH-08",
+			Run:     CheckWIF,
+		},
+		{
 			Name:              "mcp-apps",
 			CheckID:           "EXT-05",
 			RequiresDiscovery: true,

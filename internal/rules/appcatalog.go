@@ -28,6 +28,9 @@ func lookupRule(id string) (rule, bool) {
 	if r, ok := skillCatalog[id]; ok {
 		return r, true
 	}
-	r, ok := appCatalog[id]
+	if r, ok := appCatalog[id]; ok {
+		return r, true
+	}
+	r, ok := wifCatalog[id]
 	return r, ok
 }

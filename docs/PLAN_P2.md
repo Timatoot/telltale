@@ -188,10 +188,10 @@ golangci-lint run ./internal/h2stdio/... ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md`, `PLAN_P0.md` (`internal/probe/oauth.go`)
 - **Parallelizable with:** Slice 1, Slice 2, Slice 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/dpop.go` & `internal/probe/dpop_test.go` — pure-Go stdlib `crypto/ecdsa` (P-256) + `crypto/sha256` (RFC 7638 JWK thumbprint) DPoP proof generator and 7-probe negative matrix (`--active-conformance`).
-  - [ ] `[CREATE]` `internal/probe/idjag_wif.go` & `internal/probe/idjag_wif_test.go` — ID-JAG leaked-IdP-allowlist & refresh-token checks (`[P2-RISK-04]`) + SPIFFE URI validator (`ValidateSPIFFEURI(uri string) error`).
-  - [ ] `[MODIFY]` `internal/extract/python/oauth.go`, `internal/extract/typescript/oauth.go`, `internal/rules/transport.go` — wire `ValidateSPIFFEURI` and static WIF hardcoded-client-secret sprawl detection (`TRANSPORT-WIF-STATIC-SECRET`) into offline `telltale audit` (scoped cleanly to repos with OAuth/WIF/MCP transport context so zero v1–v7 FPs!).
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `AUTH-DPOP-*`, `AUTH-IDJAG-*`, `AUTH-WIF-*`, and `TRANSPORT-WIF-STATIC-SECRET`.
+  - [x] `[CREATE]` `internal/probe/dpop.go` & `internal/probe/dpop_test.go` — pure-Go stdlib `crypto/ecdsa` (P-256) + `crypto/sha256` (RFC 7638 JWK thumbprint) DPoP proof generator and 7-probe negative matrix (`--active-conformance`).
+  - [x] `[CREATE]` `internal/probe/idjag_wif.go` & `internal/probe/idjag_wif_test.go` — ID-JAG leaked-IdP-allowlist & refresh-token checks (`[P2-RISK-04]`) + SPIFFE URI validator (`ValidateSPIFFEURI(uri string) error`).
+  - [x] `[MODIFY]` `internal/extract/python/oauth.go`, `internal/extract/typescript/oauth.go`, `internal/rules/transport.go` — wire `ValidateSPIFFEURI` and static WIF hardcoded-client-secret sprawl detection (`TRANSPORT-WIF-STATIC-SECRET`) into offline `telltale audit` (scoped cleanly to repos with OAuth/WIF/MCP transport context so zero v1–v7 FPs!).
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `AUTH-DPOP-*`, `AUTH-IDJAG-*`, `AUTH-WIF-*`, and `TRANSPORT-WIF-STATIC-SECRET`.
 
 #### Exact DPoP 7-Probe Negative Matrix (`internal/probe/dpop.go`, `--active-conformance`, requires DPoP advertised in AS/PRM metadata + `--token-a`)
 

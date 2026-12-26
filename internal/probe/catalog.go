@@ -50,6 +50,11 @@ const (
 	findingAuthTokenValidationBypass    = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthCIMDNoncompliant         = "AUTH-CIMD-NONCOMPLIANT"
 	findingAuthDCRDeprecated            = "AUTH-DCR-DEPRECATED"
+	findingAuthDPOPValidationBypass     = "AUTH-DPOP-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthIDJAGLeakedIDPList       = "AUTH-IDJAG-LEAKED-IDP-LIST"
+	findingAuthIDJAGRefreshIssued       = "AUTH-IDJAG-REFRESH-ISSUED" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthWIFSPIFFEInvalid         = "AUTH-WIF-SPIFFE-INVALID"
+	findingTransportWIFStaticSecret     = "TRANSPORT-WIF-STATIC-SECRET" //nolint:gosec // Fixed finding ID, not a credential.
 
 	findingAppUnsafeInlineCSP        = "APP-UNSAFE-INLINE-CSP"
 	findingAppDestructiveToolVisible = "APP-DESTRUCTIVE-TOOL-VISIBLE"
@@ -386,6 +391,66 @@ var findingCatalog = map[string]catalogEntry{
 		Title:                "Deprecated dynamic client registration endpoint advertised",
 		Summary:              "Authorization server metadata advertised a registration_endpoint for deprecated dynamic client registration instead of SEP-991 Client ID Metadata Documents.",
 		Remediation:          "Remove dynamic client registration in favor of SEP-991 Client ID Metadata Documents and advertise client_id_metadata_document_supported: true.",
+	},
+	findingAuthDPOPValidationBypass: {
+		CheckID:        "AUTH-06",
+		Severity:       model.Critical,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-287", "CWE-347"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-1932", "RFC-9449"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "DPoP negative proof accepted by resource server",
+		Summary:        "The MCP endpoint accepted a malformed, downgraded, expired, unassociated, or alg=none DPoP negative-matrix request instead of rejecting it with HTTP 401.",
+		Remediation:    "Require DPoP-bound access tokens, verify ES256 signatures and both htm/htu/ath/iat claims, match the proof JWK thumbprint to the token cnf.jkt, reject alg=none and Bearer downgrades, and return HTTP 401 with a DPoP WWW-Authenticate challenge.",
+	},
+	findingAuthIDJAGLeakedIDPList: {
+		CheckID:        "AUTH-07",
+		Severity:       model.Medium,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-200", "CWE-209"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-990"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "ID-JAG token exchange error leaked IdP allowlist",
+		Summary:        "An ID-JAG token exchange error response enumerated allowed issuers, trusted identity providers, or multiple internal IdP domains instead of returning a generic error.",
+		Remediation:    "Return uniform generic OAuth error responses for untrusted ID-JAG issuers without echoing allowed_issuers, trusted_idps, tenant identifiers, or internal IdP URLs.",
+	},
+	findingAuthIDJAGRefreshIssued: {
+		CheckID:        "AUTH-07",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-287", "CWE-613"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-990"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "ID-JAG token exchange issued a refresh token",
+		Summary:        "An ID-JAG token exchange response included a non-empty refresh_token field, issuing long-lived delegated credentials beyond the short-lived ID-JAG grant.",
+		Remediation:    "Do not issue refresh tokens from ID-JAG token exchanges; require the client to obtain a fresh ID-JAG assertion for each delegated access token.",
+	},
+	findingAuthWIFSPIFFEInvalid: {
+		CheckID:        "AUTH-08",
+		Severity:       model.Medium,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-20", "CWE-287"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-1933"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Invalid SPIFFE workload identity URI",
+		Summary:        "A SPIFFE workload identity URI in live metadata or static configuration violated SEP-1933 syntax, including non-lowercase scheme or trust domain, forbidden userinfo, port, query, fragment, wildcard, or invalid path segments.",
+		Remediation:    "Use a canonical spiffe:// URI with a lowercase trust domain of at most 255 characters and an optional workload path that starts with /, has no empty, . or .. segments, no wildcards, and only [A-Za-z0-9._/-] characters.",
+	},
+	findingTransportWIFStaticSecret: {
+		CheckID:        "AUTH-08",
+		Severity:       model.High,
+		Family:         model.FamilyTransportSecurity,
+		CWE:            []string{"CWE-798"},
+		OWASP:          []string{"MCP01", "MCP07"},
+		SpecRefs:       []string{"SEP-1933"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Hardcoded WIF or OAuth static secret in configuration",
+		Summary:        "An OAuth or workload identity configuration block embeds a hardcoded literal client_secret, workload_secret, or private_key value instead of reading credentials from the environment or workload identity.",
+		Remediation:    "Remove hardcoded secrets from source and configuration, load credentials from environment variables or SPIFFE workload identity federation, and rotate any exposed secret.",
 	},
 	findingAppUnsafeInlineCSP: {
 		CheckID:        "EXT-05",

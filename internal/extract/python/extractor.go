@@ -454,6 +454,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		f.setServerField(left, env, binding{})
 	case "assignment":
+		f.inspectWIFAssignment(n, env)
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
 		if left.Kind() == "attribute" {
 			f.setServerField(left, env, f.fieldAssignment(n, env))
@@ -651,6 +652,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.inspectOAuthDict(n, env)
 	case "string":
 		f.recordDispatchLiteral(n)
+		f.inspectWIFString(n)
 		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
 			f.oauthScope = true
 		}

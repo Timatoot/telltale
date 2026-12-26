@@ -1153,6 +1153,7 @@ func (f *sourceFile) inspectOAuthObject(n *sitter.Node) {
 		return
 	}
 	oauthContext := false
+	wifContext := false
 	for key := range obj.values {
 		switch key {
 		case "issuerUrl", "issuer_url", "authorizationEndpoint", "authorization_endpoint", "authorizationUrl",
@@ -1165,12 +1166,17 @@ func (f *sourceFile) inspectOAuthObject(n *sitter.Node) {
 			"endpoints", "provider":
 			oauthContext = true
 		}
+		if f.wifContextKey(key) {
+			wifContext = true
+		}
 	}
+	blockContext := oauthContext || wifContext
 	for _, key := range slices.Sorted(maps.Keys(obj.values)) {
 		val := obj.values[key]
 		if val == nil {
 			continue
 		}
+		f.checkWIFObjectEntry(key, val, val, blockContext)
 		switch key {
 		case "redirect_uris", "redirectUris", "allowed_redirect_uris", "allowedRedirectUris":
 			f.checkOAuthRedirectURIs(val)

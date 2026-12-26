@@ -125,7 +125,7 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 
 	var items []oauthItem
 	for _, issue := range configIssues {
-		if _, ok := catalog[issue.RuleID]; !ok {
+		if _, ok := lookupRule(issue.RuleID); !ok {
 			continue
 		}
 		lang := issue.Lang
@@ -205,7 +205,7 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 	surfaceOrdinals := make(map[string]int)
 	var findings []model.Finding
 	for _, item := range items {
-		if _, ok := catalog[item.ruleID]; !ok {
+		if _, ok := lookupRule(item.ruleID); !ok {
 			continue
 		}
 		okey := ordinalKey{item.loc.Path, item.ruleID, item.trigger}
@@ -241,6 +241,54 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 		findings = append(findings, f)
 	}
 	return findings
+}
+
+const (
+	wifSPIFFEInvalid = "AUTH-WIF-SPIFFE-INVALID"
+	wifStaticSecret  = "TRANSPORT-WIF-STATIC-SECRET" //nolint:gosec // Static finding rule ID, not a credential.
+)
+
+// wifCatalog holds P2 static workload-identity findings separately from the
+// frozen Schema 1.2/v7 rule catalog.
+var wifCatalog = map[string]rule{
+	wifSPIFFEInvalid: {
+		model.FamilyAuthSecurity,
+		model.Medium,
+		"Invalid SPIFFE workload identity URI",
+		"A SPIFFE workload identity URI in static configuration violated SEP-1933 syntax, including non-lowercase scheme or trust domain, forbidden userinfo, port, query, fragment, wildcard, or invalid path segments.",
+		"Use a canonical spiffe:// URI with a lowercase trust domain of at most 255 characters and an optional workload path that starts with /, has no empty, . or .. segments, no wildcards, and only [A-Za-z0-9._/-] characters.",
+		[]string{"CWE-20", "CWE-287"},
+	},
+	wifStaticSecret: {
+		model.FamilyTransportSecurity,
+		model.High,
+		"Hardcoded WIF or OAuth static secret in configuration",
+		"An OAuth or workload identity configuration block embeds a hardcoded literal client_secret, workload_secret, or private_key value instead of reading credentials from the environment or workload identity.",
+		"Remove hardcoded secrets from source and configuration, load credentials from environment variables or SPIFFE workload identity federation, and rotate any exposed secret.",
+		[]string{"CWE-798"},
+	},
+}
+
+type staticV13Metadata struct {
+	checkID        string
+	owasp          []string
+	specRefs       []string
+	normativeLevel model.NormativeLevel
+}
+
+var staticRuleV13Metadata = map[string]staticV13Metadata{
+	wifSPIFFEInvalid: {
+		checkID:        "AUTH-08",
+		owasp:          []string{"MCP07"},
+		specRefs:       []string{"SEP-1933"},
+		normativeLevel: model.NormativeMUST,
+	},
+	wifStaticSecret: {
+		checkID:        "AUTH-08",
+		owasp:          []string{"MCP01", "MCP07"},
+		specRefs:       []string{"SEP-1933"},
+		normativeLevel: model.NormativeSHOULD,
+	},
 }
 
 func oauthLangForPath(file string) string {

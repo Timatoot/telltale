@@ -839,6 +839,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.scanClassFields(n, n.ChildByFieldName("body"), env)
 	case "variable_declarator":
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
+		f.inspectWIFBinding(name, value, env)
 		b := f.value(value, env)
 		if owner != nil && value != nil && b.graphOwner == 0 && b.reqArgsOwner == 0 && b.reqURIOwner == 0 && b.reqParamsOwner == 0 && b.paramOwner == 0 && b.srcOwner == 0 {
 			if slot, _, ok := f.tsResolveOwnerSlotExpr(value, env, owner); ok {
@@ -906,6 +907,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "assignment_expression", "augmented_assignment_expression":
 		f.commonJSExport(n, env)
 		left := unwrapExpr(n.ChildByFieldName("left"))
+		if n.Kind() == "assignment_expression" {
+			f.inspectWIFBinding(left, n.ChildByFieldName("right"), env)
+		}
 		f.recordWrite(left)
 		isField := kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this"
 		if !isField && kind(left) != "identifier" {
@@ -961,6 +965,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.headerGuard(n, owner, key, env)
 		}
 	case "new_expression":
+		f.inspectWIFCallee(n.ChildByFieldName("constructor"))
 		f.transportCall(n, env, owner)
 		ctor := f.reference(n.ChildByFieldName("constructor"), env)
 		if ctor.role == resourceTemplate {
@@ -986,6 +991,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		})
 	case "string", "template_string":
 		f.recordDispatchLiteral(n)
+		f.inspectWIFString(n)
 		if value := f.literal(n); value != nil && facts.IsOAuthDiscoveryRoute(*value) {
 			f.result.OAuthScopeDetected = true
 		}
@@ -993,6 +999,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "call_expression":
 		f.transportCall(n, env, owner)
 		fn := n.ChildByFieldName("function")
+		f.inspectWIFCallee(fn)
 		fnExpr := unwrapExpr(fn)
 		f.recordCallTarget(n, fnExpr, env)
 		f.observeBoundMethodCall(n, env)
