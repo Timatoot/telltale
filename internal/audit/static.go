@@ -18,6 +18,7 @@ import (
 	"github.com/Timatoot/telltale/internal/opengrep"
 	"github.com/Timatoot/telltale/internal/rules"
 	"github.com/Timatoot/telltale/internal/version"
+	"github.com/Timatoot/telltale/pkg/skillaudit"
 )
 
 type Analyzer interface {
@@ -105,11 +106,16 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 	if err != nil {
 		return Result{}, err
 	}
+	skillFindings, err := evaluateSkills(snap)
+	if err != nil {
+		return Result{}, err
+	}
 	findings := slices.Concat(
 		eval.Findings,
 		rules.EvaluateTransports(result.Transports, cfg.Verify),
 		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
 		uiFindings,
+		skillFindings,
 	)
 	scan := model.ScanReport{
 		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},
@@ -147,6 +153,43 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 
 func isScriptsPath(p string) bool {
 	return strings.HasPrefix(p, "scripts/") || strings.Contains(p, "/scripts/")
+}
+
+// evaluateSkills runs pkg/skillaudit over every SKILL.md file copied into the
+// snapshot, adapting findings with the pinned skill surface and location.
+func evaluateSkills(snap *ingest.Snapshot) ([]model.Finding, error) {
+	if snap == nil || snap.Root() == nil || len(snap.SkillFiles) == 0 {
+		return nil, nil
+	}
+	var findings []model.Finding
+	for _, rel := range snap.SkillFiles {
+		content, err := snap.Root().ReadFile(rel)
+		if err != nil {
+			return nil, fmt.Errorf("read snapshot skill %q: %w", rel, err)
+		}
+		result := skillaudit.AuditSkill(rel, content, skillaudit.Options{})
+		opts := rules.PkgAdaptOptions{
+			Path:      rel,
+			SurfaceID: "skill:" + rel,
+			Family:    model.FamilySkillSecurity,
+		}
+		for _, lintFinding := range result.Findings {
+			finding := rules.AdaptPkgFinding(lintFinding, opts)
+			if finding.Location == nil {
+				line := lintFinding.Line
+				if line <= 0 {
+					line = 1
+				}
+				finding.Location = &model.Location{
+					Path: rel, StartLine: line, StartColumn: 1, EndLine: line, EndColumn: 1,
+				}
+			}
+			findings = append(findings, finding)
+		}
+	}
+	report := model.ScanReport{Findings: findings}
+	report.Sort()
+	return report.Findings, nil
 }
 
 func promoteZeroSurfaceCoverage(result *facts.Result) {

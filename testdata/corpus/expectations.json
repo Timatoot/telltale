@@ -153,6 +153,18 @@
     "unresolved_registrations": 2,
     "findings": [
       {
+        "rule_id": "SKILL-FRONTMATTER-PRIVILEGE-TRAP",
+        "fingerprint": "1329b77cc52eeaacab1c13903a6b24ab001f32e5dc95916b49c385bc1d7c3d5e",
+        "disposition": "true_positive",
+        "rationale": "Pinned .claude/skills/mcp-research/SKILL.md grants the broad WebFetch network tool in allowed-tools, which the deterministic SEP-2640 frontmatter privilege-trap rule reports as a broad allowed-tools grant."
+      },
+      {
+        "rule_id": "SKILL-FRONTMATTER-PRIVILEGE-TRAP",
+        "fingerprint": "a6201cced923092534ea37fcba386e2f4465b68c9948a74123f77f878a837bbb",
+        "disposition": "true_positive",
+        "rationale": "Pinned .claude/skills/gcal-api-research/SKILL.md grants the broad WebFetch network tool in allowed-tools, which the deterministic SEP-2640 frontmatter privilege-trap rule reports as a broad allowed-tools grant."
+      },
+      {
         "rule_id": "TRANSPORT-MISSING-AUTH",
         "fingerprint": "47fc2904ef29d1a2add009d2fc9e18bd215c685c88e0609321e8e514a3073883",
         "disposition": "true_positive",

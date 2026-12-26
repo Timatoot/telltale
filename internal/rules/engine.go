@@ -85,6 +85,15 @@ var catalog = map[string]rule{
 	traversal:             {model.FamilyFilesystemEscape, model.High, "Input reaches a filesystem read", "An MCP parameter flows into a filesystem read operation.", "Confine the resolved path to the intended workspace before reading.", []string{"CWE-22"}},
 }
 
+// skillCatalog registers the public pkg/skillaudit findings separately from
+// the frozen Schema 1.2 static rule catalog.
+var skillCatalog = map[string]rule{
+	"SKILL-FRONTMATTER-PRIVILEGE-TRAP": {model.FamilySkillSecurity, model.High, "Privilege trap in SKILL.md frontmatter", "A SKILL.md frontmatter field grants broad tool access, render-time shell execution, session-persistent hooks, a model override, or uses YAML anchors/aliases that bypass bounded parsing.", "Remove wildcard allowed-tools entries, render-time !`cmd` interpolation, hooks, model overrides, and YAML anchors/aliases; restrict frontmatter to the six SEP-2640 fields with narrow read-only tool allowances.", []string{"CWE-269", "CWE-78"}},
+	"SKILL-NONPORTABLE-HARNESS-KEY":    {model.FamilySkillSecurity, model.Low, "Non-portable harness frontmatter key", "A SKILL.md frontmatter key is outside the six SEP-2640 standard fields (name, description, license, compatibility, metadata, allowed-tools) and may depend on non-portable harness behavior.", "Remove harness-specific keys from SKILL.md frontmatter or express the behavior through the six SEP-2640 fields with least privilege.", []string{"CWE-757"}},
+	"SKILL-LETHAL-TRIFECTA":            {model.FamilySkillSecurity, model.Critical, "Lethal Trifecta: private data, untrusted input, and external egress", "The skill combines private data access, untrusted input ingestion, and an external network egress path, enabling prompt-injection-driven data exfiltration.", "Split the workflow into least-privilege skills, remove private data access or external egress, require explicit confirmation, and constrain allowed-tools; pin reviewed skills with SHA-256 hashes and pair with behavioral review.", []string{"CWE-200", "CWE-74"}},
+	"SKILL-MALICIOUS-PRIMITIVE":        {model.FamilySkillSecurity, model.High, "Malicious skill primitive detected", "SKILL.md contains a command execution, privilege escalation, hidden HTML comment, encoded blob, or persistence-file tampering primitive commonly abused by malicious skills.", "Remove the primitive and review any encoded payload without executing it; pin the reviewed skill with a SHA-256 digest and pair this deterministic gate with behavioral review.", []string{"CWE-78", "CWE-506"}},
+}
+
 type VerificationHypothesis struct {
 	RuleID, SurfaceID, ToolID, Fingerprint string
 	TaintedParameter                       string // Present for tainted filesystem and command inputs.

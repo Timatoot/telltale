@@ -168,10 +168,10 @@ golangci-lint run ./pkg/skillaudit/...
 - **Depends on:** Slice 1 (`pkg/skillaudit`)
 - **Parallelizable with:** Slice 3, Slice 4, Slice 5
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/ingest/snapshot.go` — add `SkillFiles []string` to `Snapshot`; during `os.Root` walk, copy regular `SKILL.md` files (≤ 512 KiB each, max 256 skill files, non-following symlinks) from repo root, `skills/**`, and `.claude/skills/**` (while keeping all non-`skills/` `.claude/` content silently excluded — `[P1-RISK-03]`).
-  - [ ] `[MODIFY]` `internal/audit/static.go` & `internal/rules/engine.go` — run `skillaudit.AuditSkill` on `snap.SkillFiles` via `pkg_adapter.go` (assigning `SurfaceID: "skill:" + relPath`, `Location` pointing to the `SKILL.md` path and line).
-  - [ ] `[CREATE]` `internal/probe/skills.go` & `internal/probe/skills_test.go` — live `skills/list` + `resources/read` parity check (`SKL-01`) + invoking `skillaudit.AuditSkill` on every fetched `SKILL.md`.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `SKILL-*` catalog entries and schedule read-only `CheckSkills`.
+  - [x] `[MODIFY]` `internal/ingest/snapshot.go` — add `SkillFiles []string` to `Snapshot`; during `os.Root` walk, copy regular `SKILL.md` files (≤ 512 KiB each, max 256 skill files, non-following symlinks) from repo root, `skills/**`, and `.claude/skills/**` (while keeping all non-`skills/` `.claude/` content silently excluded — `[P1-RISK-03]`).
+  - [x] `[MODIFY]` `internal/audit/static.go` & `internal/rules/engine.go` — run `skillaudit.AuditSkill` on `snap.SkillFiles` via `pkg_adapter.go` (assigning `SurfaceID: "skill:" + relPath`, `Location` pointing to the `SKILL.md` path and line).
+  - [x] `[CREATE]` `internal/probe/skills.go` & `internal/probe/skills_test.go` — live `skills/list` + `resources/read` parity check (`SKL-01`) + invoking `skillaudit.AuditSkill` on every fetched `SKILL.md`.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `SKILL-*` catalog entries and schedule read-only `CheckSkills`.
 
 #### Exact Live Wire Checks (`internal/probe/skills.go`, read-only)
 1. Call `skills/list` (walking `nextCursor` up to 50 pages; if server returns `-32601`, mark `not_applicable` and return cleanly).

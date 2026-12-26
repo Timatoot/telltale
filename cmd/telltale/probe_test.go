@@ -145,7 +145,8 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 			sawAuth.Store(auth)
 		}
 		if method != "server/discover" && method != "tools/list" &&
-			method != "prompts/list" && method != "resources/list" && method != "resources/templates/list" {
+			method != "prompts/list" && method != "resources/list" && method != "resources/templates/list" &&
+			method != "skills/list" {
 			writeInvalid := func() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
@@ -189,6 +190,8 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resources":[]}}`)
 		case "resources/templates/list":
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
+		case "skills/list":
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"skills":[]}}`)
 		default:
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
 		}
@@ -254,6 +257,8 @@ func TestProbeCLILegacyFallbackAndStrictInconclusive(t *testing.T) {
 				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
 			case "resources/templates/list":
 				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
+			case "skills/list":
+				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`)
 			default:
 				t.Errorf("unexpected method %q", method)
 			}

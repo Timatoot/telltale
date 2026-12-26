@@ -20,12 +20,14 @@ import (
 )
 
 const (
-	maxFiles      = 10_000
-	maxFileBytes  = 1 << 20
-	maxTotalBytes = 64 << 20
-	maxEntries    = 1_000_000
-	maxDepth      = 256
-	walkTimeout   = 2 * time.Minute
+	maxFiles          = 10_000
+	maxFileBytes      = 1 << 20
+	maxTotalBytes     = 64 << 20
+	maxEntries        = 1_000_000
+	maxDepth          = 256
+	walkTimeout       = 2 * time.Minute
+	maxSkillFileBytes = 512 << 10
+	maxSkillFiles     = 256
 	// Linux/amd64 O_PATH pins an inode without opening it for I/O. The
 	// frozen syscall package omits this flag on amd64.
 	oPath = 0x200000
@@ -74,6 +76,7 @@ type Snapshot struct {
 	assetMu      sync.Mutex
 	htmlFiles    int
 	Files        []string          // sorted repo-relative POSIX paths
+	SkillFiles   []string          // sorted repo-relative POSIX paths of copied SKILL.md bundles
 	Languages    []string          // sorted canonical languages of copied files
 	TSConfigs    []TSConfigAliases // sorted by snapshot-relative config directory
 	FilesSkipped []model.SkippedFile
@@ -99,6 +102,9 @@ func (s *Snapshot) RepoRelPath(snapshotPath string) (string, bool) {
 		}
 	}
 	if _, ok := slices.BinarySearch(s.Files, cleaned); ok {
+		return cleaned, true
+	}
+	if _, ok := slices.BinarySearch(s.SkillFiles, cleaned); ok {
 		return cleaned, true
 	}
 	return "", false
@@ -207,6 +213,7 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 		return nil, fmt.Errorf("ingest referenced UI HTML: %w", err)
 	}
 	slices.Sort(s.Files)
+	slices.Sort(s.SkillFiles)
 	slices.Sort(s.Languages)
 	slices.SortFunc(s.TSConfigs, func(a, b TSConfigAliases) int { return cmp.Compare(a.Dir, b.Dir) })
 	slices.SortFunc(s.FilesSkipped, func(a, b model.SkippedFile) int { return cmp.Compare(a.Path, b.Path) })
@@ -318,6 +325,30 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 		if !info.IsDir() && (name == ".gitignore" || name == ".semgrepignore") {
 			continue
 		}
+		if prefix == "" && name == ".claude" {
+			// Keep all non-skills .claude content silently excluded while
+			// allowing regular SKILL.md files below .claude/skills.
+			if info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
+				if dir == nil {
+					dir, err = root.Open(".")
+					if err != nil {
+						return fmt.Errorf("reopen directory %q: %w", prefix, err)
+					}
+				}
+				child, _, err := w.openOrCopy(dir, name, name, info)
+				if err != nil {
+					return err
+				}
+				if child != nil {
+					walkErr := w.walkClaudeSkillsRoot(ctx, child, depth+1)
+					_ = child.Close()
+					if walkErr != nil {
+						return walkErr
+					}
+				}
+			}
+			continue
+		}
 		if info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 			switch name {
 			case "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache", "tests", "test", "__tests__",
@@ -348,6 +379,155 @@ func (w *walker) walk(ctx context.Context, root *os.Root, prefix string, depth i
 	return nil
 }
 
+func (w *walker) walkClaudeSkillsRoot(ctx context.Context, claude *os.Root, depth int) error {
+	if depth > maxDepth {
+		return fmt.Errorf("repository exceeds directory depth limit at %q", ".claude")
+	}
+	info, err := claude.Lstat("skills")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("classify %q: %w", ".claude/skills", err)
+	}
+	if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+		return nil
+	}
+	dir, err := claude.Open(".")
+	if err != nil {
+		return fmt.Errorf("open directory %q: %w", ".claude", err)
+	}
+	child, _, openErr := w.openOrCopy(dir, "skills", ".claude/skills", info)
+	_ = dir.Close()
+	if openErr != nil {
+		return openErr
+	}
+	if child == nil {
+		return nil
+	}
+	defer func() { _ = child.Close() }()
+	return w.walkClaudeSkillsDir(ctx, child, ".claude/skills", depth+1)
+}
+
+// walkClaudeSkillsDir scans the allowed .claude/skills subtree for regular
+// SKILL.md files. Every other entry is ignored silently.
+func (w *walker) walkClaudeSkillsDir(ctx context.Context, root *os.Root, prefix string, depth int) error {
+	if depth > maxDepth {
+		return fmt.Errorf("repository exceeds directory depth limit at %q", prefix)
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open directory %q: %w", prefix, err)
+	}
+	defer func() {
+		if dir != nil {
+			_ = dir.Close()
+		}
+	}()
+	var names []string
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, readErr := dir.Readdirnames(512)
+		w.entries += len(batch)
+		if w.entries > maxEntries {
+			return errors.New("repository exceeds entry limit")
+		}
+		names = append(names, batch...)
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return fmt.Errorf("list directory %q: %w", prefix, readErr)
+		}
+	}
+	slices.Sort(names)
+	visit := func(info fs.FileInfo, recordReason bool) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := info.Name()
+		if dir == nil {
+			dir, err = root.Open(".")
+			if err != nil {
+				return fmt.Errorf("reopen directory %q: %w", prefix, err)
+			}
+		}
+		rel := filepath.Join(prefix, name)
+		child, reason, err := w.openOrCopy(dir, name, rel, info)
+		if err != nil {
+			return err
+		}
+		if child != nil {
+			_ = dir.Close()
+			dir = nil
+			walkErr := w.walkClaudeSkillsDir(ctx, child, rel, depth+1)
+			_ = child.Close()
+			return walkErr
+		}
+		if reason != "" && recordReason {
+			w.snap.FilesSkipped = append(w.snap.FilesSkipped, model.SkippedFile{Path: rel, Reason: reason})
+		}
+		return nil
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if name == ".git" {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			return fmt.Errorf("classify %q: %w", filepath.Join(prefix, name), err)
+		}
+		rel := filepath.Join(prefix, name)
+		if info.IsDir() {
+			if isExcludedClaudeSkillDir(name) {
+				continue
+			}
+			if err := visit(info, false); err != nil {
+				return err
+			}
+			continue
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if name == "SKILL.md" {
+				if err := visit(info, true); err != nil {
+					return err
+				}
+			} else if filepath.Ext(name) == "" {
+				w.snap.FilesSkipped = append(w.snap.FilesSkipped, model.SkippedFile{Path: rel, Reason: model.Symlink})
+			}
+			continue
+		}
+		if name == "SKILL.md" {
+			if err := visit(info, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func isExcludedClaudeSkillDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".pytest_cache":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSkillCandidatePath(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	if filepath.Base(rel) != "SKILL.md" {
+		return false
+	}
+	return rel == "SKILL.md" || strings.HasPrefix(rel, "skills/") || strings.HasPrefix(rel, ".claude/skills/")
+}
+
 func typeReason(mode fs.FileMode) model.SkipReason {
 	switch {
 	case mode&fs.ModeSymlink != 0:
@@ -360,9 +540,10 @@ func typeReason(mode fs.FileMode) model.SkipReason {
 }
 
 func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*os.Root, model.SkipReason, error) {
+	skill := isSkillCandidatePath(rel)
 	if reason := typeReason(info.Mode()); reason != "" {
 		// Extensionless links may hide directories. Classify by name alone.
-		if reason == model.Symlink && name != "tsconfig.json" && filepath.Ext(name) != "" {
+		if reason == model.Symlink && name != "tsconfig.json" && filepath.Ext(name) != "" && !skill {
 			if lang, ok := LanguageForPath(name); !ok || !w.opts.includes(lang) {
 				return nil, "", nil
 			}
@@ -383,6 +564,13 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 		w.configsSeen++
 		if info.Size() > maxTSConfigBytes {
 			return nil, "", nil
+		}
+	case skill:
+		if len(w.snap.SkillFiles) >= maxSkillFiles {
+			return nil, model.CountCap, nil
+		}
+		if info.Size() > maxSkillFileBytes {
+			return nil, model.SizeCap, nil
 		}
 	default:
 		lang, ok := LanguageForPath(name)
@@ -426,7 +614,11 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 	if config && actual.Size() > maxTSConfigBytes {
 		return nil, "", nil
 	}
-	if reason := w.sizeReason(actual.Size()); !config && reason != "" {
+	if skill {
+		if actual.Size() > maxSkillFileBytes {
+			return nil, model.SizeCap, nil
+		}
+	} else if reason := w.sizeReason(actual.Size()); !config && reason != "" {
 		return nil, reason, nil
 	}
 	file, err := os.OpenFile(fdPath(pin), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: kernel link to the verified regular inode.
@@ -444,6 +636,10 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 		}
 		return nil, "", nil
 	}
+	if skill {
+		reason, err := w.copySkillFile(file, rel)
+		return nil, reason, err
+	}
 	reason, err := w.copyFile(file, rel)
 	return nil, reason, err
 }
@@ -457,6 +653,25 @@ func (w *walker) sizeReason(size int64) model.SkipReason {
 	default:
 		return ""
 	}
+}
+
+func (w *walker) copySkillFile(file io.Reader, rel string) (model.SkipReason, error) {
+	limit := int64(maxSkillFileBytes)
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return "", fmt.Errorf("read pinned skill %q: %w", rel, err)
+	}
+	if int64(len(data)) > limit {
+		return model.SizeCap, nil
+	}
+	if err := w.snap.root.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
+		return "", fmt.Errorf("create snapshot subdirectory: %w", err)
+	}
+	if err := w.snap.root.WriteFile(rel, data, 0o600); err != nil {
+		return "", fmt.Errorf("write snapshot skill: %w", err)
+	}
+	w.snap.SkillFiles = append(w.snap.SkillFiles, rel)
+	return "", nil
 }
 
 func (w *walker) copyFile(file io.Reader, rel string) (model.SkipReason, error) {

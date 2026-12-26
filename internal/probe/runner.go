@@ -116,6 +116,12 @@ func DefaultChecks() []Check {
 			RequiresDiscovery: true,
 			Run:               CheckMCPApps,
 		},
+		{
+			Name:              "agent-skills",
+			CheckID:           "SKL-01",
+			RequiresDiscovery: true,
+			Run:               CheckSkills,
+		},
 	}
 }
 
