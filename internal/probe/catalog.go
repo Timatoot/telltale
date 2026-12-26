@@ -55,6 +55,13 @@ const (
 	findingAppCSPOriginInvalid       = "APP-CSP-ORIGIN-INVALID"
 	findingAppMisplacedPermissions   = "APP-MISPLACED-PERMISSIONS"
 	findingAppDOMXSSOrPostMessage    = "APP-DOM-XSS-OR-POSTMESSAGE"
+
+	findingSkillIntegrityMismatch        = "SKILL-INTEGRITY-MISMATCH"
+	findingSkillDynamicResources         = "SKILL-DYNAMIC-RESOURCES"
+	findingSkillFrontmatterPrivilegeTrap = "SKILL-FRONTMATTER-PRIVILEGE-TRAP"
+	findingSkillNonPortableHarnessKey    = "SKILL-NONPORTABLE-HARNESS-KEY"
+	findingSkillLethalTrifecta           = "SKILL-LETHAL-TRIFECTA"
+	findingSkillMaliciousPrimitive       = "SKILL-MALICIOUS-PRIMITIVE"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -418,6 +425,78 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "DOM XSS sink or wildcard postMessage in MCP App HTML",
 		Summary:        "An MCP App HTML resource contains an inline event handler, javascript: URL, dangerous DOM XSS sink in inline script, or wildcard postMessage target origin that can execute injected script in the app iframe.",
 		Remediation:    "Remove inline event handlers and javascript: URLs, avoid innerHTML/outerHTML/document.write/eval/string timer sinks, and pass an explicit target origin to postMessage instead of \"*\".",
+	},
+	findingSkillIntegrityMismatch: {
+		CheckID:        "SKL-01",
+		Severity:       model.High,
+		Family:         model.FamilySkillSecurity,
+		CWE:            []string{"CWE-354", "CWE-22"},
+		OWASP:          []string{"AST02", "MCP04"},
+		SpecRefs:       []string{"SEP-2640"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Agent skill integrity or path parity mismatch",
+		Summary:        "A declared Agent Skill entry disagrees with its fetched SKILL.md bytes, size, URI/path segment parity, or contains path traversal or confusable name segments.",
+		Remediation:    "Advertise accurate SHA-256 digests and byte sizes in skills/list, keep skill names ASCII/NFKC-portable and exactly matching their URI/path segment, and reject traversal segments in declared skill resources.",
+	},
+	findingSkillDynamicResources: {
+		CheckID:        "SKL-01",
+		Severity:       model.Medium,
+		Family:         model.FamilySkillSecurity,
+		CWE:            []string{"CWE-494"},
+		OWASP:          []string{"AST02", "MCP04"},
+		SpecRefs:       []string{"SEP-2640"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Dynamic skill resources bypass integrity pinning",
+		Summary:        "A declared skill uses \"resources\": \"dynamic\", allowing its referenced resources to change outside static SHA-256 pinning or review.",
+		Remediation:    "Declare static skill resources or pin every dynamic resource by digest so reviewed skill bundles cannot change after approval.",
+	},
+	findingSkillFrontmatterPrivilegeTrap: {
+		CheckID:        "SKL-02",
+		Severity:       model.High,
+		Family:         model.FamilySkillSecurity,
+		CWE:            []string{"CWE-269", "CWE-78"},
+		OWASP:          []string{"AST01", "AST03"},
+		SpecRefs:       []string{"SEP-2640"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Privilege trap in SKILL.md frontmatter",
+		Summary:        "A SKILL.md frontmatter field grants broad tool access, render-time shell execution, session-persistent hooks, a model override, or uses YAML anchors/aliases that bypass bounded parsing.",
+		Remediation:    "Remove wildcard allowed-tools entries, render-time !`cmd` interpolation, hooks, model overrides, and YAML anchors/aliases; restrict frontmatter to the six SEP-2640 fields with narrow read-only tool allowances.",
+	},
+	findingSkillNonPortableHarnessKey: {
+		CheckID:        "SKL-02",
+		Severity:       model.Low,
+		Family:         model.FamilySkillSecurity,
+		CWE:            []string{"CWE-757"},
+		OWASP:          []string{"AST06"},
+		SpecRefs:       []string{"SEP-2640"},
+		NormativeLevel: model.NormativeSHOULD,
+		Title:          "Non-portable harness frontmatter key",
+		Summary:        "A SKILL.md frontmatter key is outside the six SEP-2640 standard fields (name, description, license, compatibility, metadata, allowed-tools) and may depend on non-portable harness behavior.",
+		Remediation:    "Remove harness-specific keys from SKILL.md frontmatter or express the behavior through the six SEP-2640 fields with least privilege.",
+	},
+	findingSkillLethalTrifecta: {
+		CheckID:        "SKL-03",
+		Severity:       model.Critical,
+		Family:         model.FamilySkillSecurity,
+		CWE:            []string{"CWE-200", "CWE-74"},
+		OWASP:          []string{"AST01", "MCP01"},
+		SpecRefs:       []string{"SEP-2640"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Lethal Trifecta: private data, untrusted input, and external egress",
+		Summary:        "The skill combines private data access, untrusted input ingestion, and an external network egress path, enabling prompt-injection-driven data exfiltration.",
+		Remediation:    "Split the workflow into least-privilege skills, remove private data access or external egress, require explicit confirmation, and constrain allowed-tools; pin reviewed skills with SHA-256 hashes and pair with behavioral review.",
+	},
+	findingSkillMaliciousPrimitive: {
+		CheckID:        "SKL-03",
+		Severity:       model.High,
+		Family:         model.FamilySkillSecurity,
+		CWE:            []string{"CWE-78", "CWE-506"},
+		OWASP:          []string{"AST02", "MCP06"},
+		SpecRefs:       []string{"SEP-2640"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Malicious skill primitive detected",
+		Summary:        "SKILL.md contains a command execution, privilege escalation, hidden HTML comment, encoded blob, or persistence-file tampering primitive commonly abused by malicious skills.",
+		Remediation:    "Remove the primitive and review any encoded payload without executing it; pin the reviewed skill with a SHA-256 digest and pair this deterministic gate with behavioral review.",
 	},
 }
 
