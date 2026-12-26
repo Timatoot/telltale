@@ -79,6 +79,31 @@ func DefaultChecks() []Check {
 			CheckID: "HTTP-07",
 			Run:     CheckDualEraDrift,
 		},
+		{
+			Name:    "oauth-prm",
+			CheckID: "AUTH-01",
+			Run:     CheckOAuthPRM,
+		},
+		{
+			Name:    "oauth-as-metadata",
+			CheckID: "AUTH-02",
+			Run:     CheckOAuthASMetadata,
+		},
+		{
+			Name:    "oauth-token-validation",
+			CheckID: "AUTH-03",
+			Run:     CheckOAuthTokenValidation,
+		},
+		{
+			Name:    "oauth-cimd",
+			CheckID: "AUTH-04",
+			Run:     CheckOAuthCIMD,
+		},
+		{
+			Name:    "oauth-dcr",
+			CheckID: "AUTH-05",
+			Run:     CheckOAuthDCR,
+		},
 	}
 }
 

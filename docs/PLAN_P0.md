@@ -254,8 +254,8 @@ golangci-lint run ./internal/probe/...
 - **Depends on:** `PLAN_FOUNDATION.md` Slices 1–4
 - **Parallelizable with:** Slice 1, Slice 2, Slice 3, Slice 4, Slice 6
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/oauth.go` & `internal/probe/oauth_test.go` — RFC 9728 PRM, RFC 8414/9207 AS metadata, synthetic invalid Bearer/query probes, CIMD compliance & SSRF guardrails, and deprecated DCR detection.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `AUTH-*` findings and schedule read-only OAuth/CIMD checks (plus active CIMD SSRF negative probe when `--active-conformance`).
+  - [x] `[CREATE]` `internal/probe/oauth.go` & `internal/probe/oauth_test.go` — RFC 9728 PRM, RFC 8414/9207 AS metadata, synthetic invalid Bearer/query probes, CIMD compliance & SSRF guardrails, and deprecated DCR detection.
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go` — register `AUTH-*` findings and schedule read-only OAuth/CIMD checks (plus active CIMD SSRF negative probe when `--active-conformance`).
 
 #### Exact Checks (`internal/probe/oauth.go`)
 

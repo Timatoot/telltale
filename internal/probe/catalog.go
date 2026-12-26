@@ -10,16 +10,17 @@ import (
 // Severity, family, mappings, and normative level are stable contracts from
 // docs/PLAN_P0.md; presentation text is fixed per finding ID as well.
 type catalogEntry struct {
-	CheckID        string
-	Severity       model.Severity
-	Family         model.Family
-	CWE            []string
-	OWASP          []string
-	SpecRefs       []string
-	NormativeLevel model.NormativeLevel
-	Title          string
-	Summary        string
-	Remediation    string
+	CheckID              string
+	Severity             model.Severity
+	Family               model.Family
+	CWE                  []string
+	OWASP                []string
+	SpecRefs             []string
+	NormativeLevel       model.NormativeLevel
+	DeprecationMilestone string
+	Title                string
+	Summary              string
+	Remediation          string
 }
 
 const (
@@ -38,6 +39,11 @@ const (
 	findingHTTPCacheHeaderMismatch      = "HTTP-CACHE-HEADER-MISMATCH"
 	findingSchemaXMCPHeaderInvalid      = "SCHEMA-XMCP-HEADER-INVALID"
 	findingSchemaXMCPHeaderSensitive    = "SCHEMA-XMCP-HEADER-SENSITIVE"
+	findingAuthPRMInvalid               = "AUTH-PRM-INVALID"
+	findingAuthASMetadataInsecure       = "AUTH-AS-METADATA-INSECURE"
+	findingAuthTokenValidationBypass    = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthCIMDNoncompliant         = "AUTH-CIMD-NONCOMPLIANT"
+	findingAuthDCRDeprecated            = "AUTH-DCR-DEPRECATED"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -221,6 +227,67 @@ var findingCatalog = map[string]catalogEntry{
 		Summary:        "A tool parameter whose name or x-mcp-header annotation indicates credentials, secrets, or PII is mirrored into an HTTP request header.",
 		Remediation:    "Do not mirror credentials, secrets, or PII into HTTP headers; pass them only in the authorized request body or omit the x-mcp-header annotation.",
 	},
+	findingAuthPRMInvalid: {
+		CheckID:        "AUTH-01",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-306", "CWE-345"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"RFC-9728", "SEP-2207"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Invalid OAuth protected resource metadata",
+		Summary:        "The MCP endpoint's 401 challenge lacked a valid Bearer resource_metadata parameter, the protected resource metadata was unreachable, redirected, or targeted a private address, or the metadata mismatched the target resource or advertised offline_access.",
+		Remediation:    "Return WWW-Authenticate: Bearer resource_metadata=\"...\" pointing to an HTTPS protected resource metadata document whose resource matches the canonical MCP endpoint URL and that does not advertise offline_access.",
+	},
+	findingAuthASMetadataInsecure: {
+		CheckID:        "AUTH-02",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-319", "CWE-345", "CWE-79"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"RFC-8414", "RFC-9207", "SEP-2468"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Insecure OAuth authorization server metadata",
+		Summary:        "The authorization server metadata failed RFC 8414, RFC 9207, or SEP-2468 checks: issuer mismatch, missing S256 PKCE or plain PKCE allowed, non-HTTPS/dangerous endpoint URLs, or missing authorization_response_iss_parameter_supported.",
+		Remediation:    "Publish accurate authorization server metadata whose issuer exactly matches the authorization server URL, supports only S256 PKCE, uses HTTPS endpoints (no javascript:/file:/data: or non-loopback http://), and sets authorization_response_iss_parameter_supported to true.",
+	},
+	findingAuthTokenValidationBypass: {
+		CheckID:        "AUTH-03",
+		Severity:       model.Critical,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-287", "CWE-347", "CWE-598"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"RFC-8707", "RFC-6750"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "OAuth access token validation bypassed",
+		Summary:        "The MCP endpoint accepted a syntactically invalid, alg=none, expired, or wrong-audience synthetic bearer token or a query-string access_token instead of rejecting it with HTTP 401.",
+		Remediation:    "Validate JWT signatures, algorithms, expiration, issuer, and audience on every request, reject alg=none and malformed tokens, and accept bearer credentials only in the Authorization header (never query parameters).",
+	},
+	findingAuthCIMDNoncompliant: {
+		CheckID:        "AUTH-04",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-918", "CWE-345"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"SEP-991"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Authorization server failed CIMD client_id validation guardrails",
+		Summary:        "An authorization server advertising client_id_metadata_document_supported accepted an invalid synthetic Client ID Metadata Document URL (non-HTTPS, link-local metadata IP, root path, or userinfo) instead of rejecting it with HTTP 400/403.",
+		Remediation:    "Reject CIMD client_id URLs unless they use HTTPS, include a non-root path, omit userinfo and fragments, contain no '..' segments, and never dereference URLs resolving to private or link-local addresses.",
+	},
+	findingAuthDCRDeprecated: {
+		CheckID:              "AUTH-05",
+		Severity:             model.Medium,
+		Family:               model.FamilyAuthSecurity,
+		CWE:                  []string{"CWE-287", "CWE-757"},
+		OWASP:                []string{"MCP07"},
+		SpecRefs:             []string{"SEP-991", "PR-2858"},
+		NormativeLevel:       model.NormativeDeprecated,
+		DeprecationMilestone: "PR-2858/SEP-991",
+		Title:                "Deprecated dynamic client registration endpoint advertised",
+		Summary:              "Authorization server metadata advertised a registration_endpoint for deprecated dynamic client registration instead of SEP-991 Client ID Metadata Documents.",
+		Remediation:          "Remove dynamic client registration in favor of SEP-991 Client ID Metadata Documents and advertise client_id_metadata_document_supported: true.",
+	},
 }
 
 // buildProbeFinding constructs a runtime probe finding with fixed catalog
@@ -252,5 +319,6 @@ func buildProbeFinding(id, endpoint, surface, anchor, detail string) model.Findi
 		CheckID:  entry.CheckID,
 	}
 	finding.NormativeLevel = entry.NormativeLevel
+	finding.DeprecationMilestone = entry.DeprecationMilestone
 	return finding
 }
