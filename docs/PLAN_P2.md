@@ -234,17 +234,17 @@ golangci-lint run ./internal/probe/... ./internal/rules/...
 
 - **Depends on:** Slices 1–4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/probe/p2_e2e_test.go` — offline `httptest.NewTLSServer` + `io.Pipe` E2E tests covering Server Cards, Events/Webhooks + ephemeral TLS callback harness, HTTP/2-over-stdio, and DPoP/ID-JAG/SPIFFE, verifying Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`.
-  - [ ] `[CREATE]` `testdata/fixtures/p2_wif/` — positive (invalid SPIFFE URI + hardcoded WIF `client_secret`) and negative (valid `spiffe://prod.example.org/ns/mcp/sa/server` + env-loaded credentials) static fixtures.
-  - [ ] `[CREATE]` `internal/h2stdio/integration_test.go` (`//go:build integration`) — Rootless Podman integration test running a disposable offline H2-over-stdio server image (`--network=none`) to prove sandbox isolation fidelity.
-  - [ ] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — sync all P2 finding IDs, CLI flags, and release-gate evidence.
+  - [x] `[CREATE]` `internal/probe/p2_e2e_test.go` — offline `httptest.NewTLSServer` + `io.Pipe` E2E tests covering Server Cards, Events/Webhooks + ephemeral TLS callback harness, HTTP/2-over-stdio, and DPoP/ID-JAG/SPIFFE, verifying Canonical JSON `1.3` and SARIF `2.1.0` via `check-jsonschema`.
+  - [x] `[CREATE]` `testdata/fixtures/p2_wif/` — positive (invalid SPIFFE URI + hardcoded WIF `client_secret`) and negative (valid `spiffe://prod.example.org/ns/mcp/sa/server` + env-loaded credentials) static fixtures.
+  - [x] `[CREATE]` `internal/h2stdio/integration_test.go` (`//go:build integration`) — Rootless Podman integration test running a disposable offline H2-over-stdio server image (`--network=none`) to prove sandbox isolation fidelity.
+  - [x] `[MODIFY]` `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md` — sync all P2 finding IDs, CLI flags, and release-gate evidence.
 
 #### P2 Release Gate
-- [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-- [ ] `CGO_ENABLED=1 go test -race -count=1 ./...`
-- [ ] `golangci-lint fmt ./... && golangci-lint run ./...`
-- [ ] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
-- [ ] `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-- [ ] `bash scripts/check-test-diff.sh`
+- [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./...`
+- [x] `golangci-lint fmt ./... && golangci-lint run ./...`
+- [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+- [ ] `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...` — blocked on this host's Podman 4.9.3 (sandbox requires ≥ 5.0); integration-tagged packages compile and `TestP2PodmanH2StdioIsolationFidelity` is present for Rootless Podman ≥ 5.0 with preloaded images.
+- [x] `bash scripts/check-test-diff.sh`
