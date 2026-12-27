@@ -30,6 +30,7 @@ var (
 type mockNotifOps struct {
 	mu           sync.Mutex
 	recvFn       func(fd int) (NotifRequest, error)
+	sendFn       func(fd int, resp NotifResponse) error
 	sends        []NotifResponse
 	sendErr      error
 	idValidFn    func(fd int, id uint64) error
@@ -48,14 +49,24 @@ func (m *mockNotifOps) NotifRecv(fd int) (NotifRequest, error) {
 	return NotifRequest{}, unix.EAGAIN
 }
 
-func (m *mockNotifOps) NotifSend(_ int, resp NotifResponse) error {
+func (m *mockNotifOps) NotifSend(fd int, resp NotifResponse) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.sendErr != nil {
-		return m.sendErr
+	fn := m.sendFn
+	sendErr := m.sendErr
+	if fn == nil && sendErr == nil {
+		m.sends = append(m.sends, resp)
 	}
-	m.sends = append(m.sends, resp)
-	return nil
+	m.mu.Unlock()
+	if fn != nil {
+		if err := fn(fd, resp); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		m.sends = append(m.sends, resp)
+		m.mu.Unlock()
+		return nil
+	}
+	return sendErr
 }
 
 func (m *mockNotifOps) NotifIDValid(_ int, id uint64) error {
@@ -558,10 +569,15 @@ func TestReadStringArrayBoundsAndLimits(t *testing.T) {
 		t.Fatalf("ReadStringArray(max length) = (%d entries, %v), err=%v", len(got), got, err)
 	}
 
-	tooLongAddr := mem.putString(strings.Repeat("c", MaxArgvBytes))
+	tooLongValue := strings.Repeat("c", MaxArgvBytes+128)
+	tooLongAddr := mem.putString(tooLongValue)
 	tooLongArray := mem.putPointers(tooLongAddr, 0)
-	if _, err := reader.ReadStringArray(7, 103, 1234, tooLongArray, MaxArgvEntries, MaxArgvBytes); !errors.Is(err, ErrRemoteMemory) {
-		t.Fatalf("ReadStringArray(too long) err = %v, want ErrRemoteMemory", err)
+	got, err = reader.ReadStringArray(7, 103, 1234, tooLongArray, MaxArgvEntries, MaxArgvBytes)
+	if err != nil {
+		t.Fatalf("ReadStringArray(over-length arg) err = %v, want truncated arg", err)
+	}
+	if len(got) != 1 || got[0] != strings.Repeat("c", MaxArgvBytes) {
+		t.Fatalf("ReadStringArray(over-length arg) = %d entries (len=%d), want 1 entry truncated to %d", len(got), len(got[0]), MaxArgvBytes)
 	}
 
 	unterminated := mem.putUnterminated(MaxPathBytes)
@@ -992,13 +1008,19 @@ func TestSupervisorGraftDecision(t *testing.T) {
 		sup.handleNotification(13, &req)
 
 		addfds := ops.addFDRequests()
-		wantFlags := uint32(unix.SECCOMP_ADDFD_FLAG_SETFD | unix.SECCOMP_ADDFD_FLAG_SEND)
-		want := AddFDRequest{ID: 400, Flags: wantFlags, SrcFD: 55, NewFD: 9, NewFDFlags: uint32(unix.O_CLOEXEC)}
+		want := AddFDRequest{
+			ID:         400,
+			Flags:      uint32(unix.SECCOMP_ADDFD_FLAG_SETFD),
+			SrcFD:      55,
+			NewFD:      9,
+			NewFDFlags: uint32(unix.O_CLOEXEC),
+		}
 		if len(addfds) != 1 || addfds[0] != want {
 			t.Fatalf("addfd requests = %+v, want %+v", addfds, want)
 		}
-		if sends := ops.sentResponses(); len(sends) != 0 {
-			t.Fatalf("graft sends = %+v, want none", sends)
+		wantResp := NotifResponse{ID: 400, Val: 0, Error: 0, Flags: 0}
+		if sends := ops.sentResponses(); len(sends) != 1 || sends[0] != wantResp {
+			t.Fatalf("graft sends = %+v, want [%+v]", sends, wantResp)
 		}
 		if !slices.Equal(closed, []int{55}) {
 			t.Fatalf("closed host fds = %v, want [55]", closed)
@@ -1006,6 +1028,34 @@ func TestSupervisorGraftDecision(t *testing.T) {
 		events := sup.EndWindow(window)
 		if len(events) != 1 || !events[0].Grafted || events[0].GraftTag != "ssrf-redirect-302" {
 			t.Fatalf("graft events = %+v", events)
+		}
+	})
+
+	t.Run("send-error-after-addfd", func(t *testing.T) {
+		ops := &mockNotifOps{sendErr: unix.ENOENT}
+		mem := newFakeMemory(4096)
+		req := requestFor(SyscallConnect, 404, 804, [6]uint64{13, mem.putSockaddrIn([4]byte{198, 51, 100, 42}, 8080), 16})
+		sup := newTestSupervisor(ops, mem)
+		var closed []int
+		sup.closeFD = func(fd int) error {
+			closed = append(closed, fd)
+			return nil
+		}
+		sup.Arm()
+		sup.SetConnectHandler(func(uint32, int, netip.Addr, uint16) ConnectDecision {
+			return ConnectDecision{Graft: true, HostFD: 58, GraftTag: "ssrf-redirect-302"}
+		})
+		window := sup.BeginWindow("send-err")
+		sup.handleNotification(13, &req)
+
+		if !slices.Equal(closed, []int{58}) {
+			t.Fatalf("closed host fds = %v, want [58]", closed)
+		}
+		if len(ops.addFDRequests()) != 1 {
+			t.Fatalf("addfd requests = %d, want 1", len(ops.addFDRequests()))
+		}
+		if events := sup.EndWindow(window); len(events) != 0 {
+			t.Fatalf("send-error events = %+v, want none", events)
 		}
 	})
 
@@ -1288,5 +1338,58 @@ func TestSupervisorRecvENOENTRetries(t *testing.T) {
 	sends := ops.sentResponses()
 	if len(sends) != 1 || sends[0].ID != 44 || sends[0].Flags != uint32(unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE) {
 		t.Fatalf("sends after ENOENT retry = %+v, want one CONTINUE id 44", sends)
+	}
+}
+
+func TestSupervisorEndWindowWaitsForInFlightDispatch(t *testing.T) {
+	ops := &mockNotifOps{}
+	unblocked := make(chan struct{})
+	ops.sendFn = func(_ int, _ NotifResponse) error {
+		close(unblocked)
+		// Simulate scheduler delay between kernel unblocking the container
+		// and supervisor reaching recordEvent.
+		time.Sleep(25 * time.Millisecond)
+		return nil
+	}
+	mem := newFakeMemory(4096)
+	req := buildOpenatRequest(mem, 600, 900, "/restricted/race-check", uint64(unix.O_RDONLY))
+	sup := newTestSupervisor(ops, mem)
+	sup.Arm()
+	window := sup.BeginWindow("race-check")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sup.handleNotification(15, &req)
+	}()
+
+	<-unblocked
+	events := sup.EndWindow(window)
+	<-done
+
+	if len(events) != 1 || events[0].Path != "/restricted/race-check" {
+		t.Fatalf("EndWindow lost in-flight syscall event: %+v", events)
+	}
+}
+
+func TestSupervisorExecveTruncatesLongArgvWithoutDropping(t *testing.T) {
+	ops := &mockNotifOps{}
+	mem := newFakeMemory(8192)
+	longScript := "marker-prefix-" + strings.Repeat("x", MaxArgvBytes+200)
+	req := buildExecveRequest(mem, 601, 901, "/usr/bin/node", []string{"node", "-e", longScript})
+	sup := newTestSupervisor(ops, mem)
+	sup.Arm()
+	window := sup.BeginWindow("long-argv")
+
+	sup.handleNotification(15, &req)
+	events := sup.EndWindow(window)
+	if len(events) != 1 {
+		t.Fatalf("long-argv execve events = %d, want 1", len(events))
+	}
+	if events[0].Path != "/usr/bin/node" || len(events[0].Argv) != 3 {
+		t.Fatalf("long-argv execve event = %+v", events[0])
+	}
+	if len(events[0].Argv[2]) != MaxArgvBytes || !strings.HasPrefix(events[0].Argv[2], "marker-prefix-") {
+		t.Fatalf("truncated argv[2] len=%d prefix=%q", len(events[0].Argv[2]), events[0].Argv[2][:min(20, len(events[0].Argv[2]))])
 	}
 }

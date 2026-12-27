@@ -75,11 +75,16 @@ func startLiveIntegrationSession(t *testing.T, info RuntimeInfo, argv []string, 
 	})
 	spec := fixtures.SessionSpec(info, runID, 30*time.Second, argv)
 	spec.EnableSeccomp = enableSeccomp
-	s, err := runtime.CreateSession(t.Context(), spec)
+	// Use a dedicated session context instead of t.Context(): Go cancels
+	// t.Context() before t.Cleanup runs, which would abort the container before
+	// stream.Close() can perform graceful shutdown.
+	sessionCtx, cancelSession := context.WithCancel(context.Background())
+	t.Cleanup(cancelSession)
+	s, err := runtime.CreateSession(sessionCtx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := s.Start(t.Context())
+	stream, err := s.Start(sessionCtx)
 	if err != nil {
 		t.Fatal(err)
 	}

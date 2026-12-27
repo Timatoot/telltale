@@ -76,6 +76,10 @@ func (r *memReader) validate(notifyFD int, id uint64) error {
 // hard byte cap and mandatory SECCOMP_IOCTL_NOTIF_ID_VALID checks both before
 // and after process_vm_readv.
 func (r *memReader) ReadCString(notifyFD int, id uint64, pid uint32, addr uint64, maxLen int) (string, error) {
+	return r.readCString(notifyFD, id, pid, addr, maxLen, false)
+}
+
+func (r *memReader) readCString(notifyFD int, id uint64, pid uint32, addr uint64, maxLen int, truncate bool) (string, error) {
 	if addr == 0 {
 		return "", errors.New("seccomp: null string pointer")
 	}
@@ -102,6 +106,9 @@ func (r *memReader) ReadCString(notifyFD int, id uint64, pid uint32, addr uint64
 	idx := bytes.IndexByte(buf[:n], 0)
 	if idx < 0 {
 		if n == len(buf) {
+			if truncate {
+				return string(buf[:n]), nil
+			}
 			return "", fmt.Errorf("%w: string exceeds %d bytes", ErrRemoteMemory, maxLen)
 		}
 		return "", fmt.Errorf("%w: unterminated string", ErrRemoteMemory)
@@ -143,7 +150,7 @@ func (r *memReader) ReadStringArray(notifyFD int, id uint64, pid uint32, addr ui
 			terminated = true
 			break
 		}
-		str, err := r.ReadCString(notifyFD, id, pid, ptr, maxLen)
+		str, err := r.readCString(notifyFD, id, pid, ptr, maxLen, true)
 		if err != nil {
 			return nil, err
 		}

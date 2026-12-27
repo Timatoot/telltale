@@ -81,6 +81,7 @@ type Session struct {
 	supervisor  *seccomp.Supervisor
 	grafter     *seccomp.LoopbackGrafter
 	profilePath string
+	profileDir  string
 	watcher     *FSWatcher
 	cleanupOnce sync.Once
 	cleanupErr  error
@@ -99,8 +100,8 @@ type CallTelemetry struct {
 }
 
 // closeSeccompResources closes the supervisor before the grafter and removes
-// the per-run seccomp profile file.
-func closeSeccompResources(supervisor *seccomp.Supervisor, grafter *seccomp.LoopbackGrafter, profilePath string) error {
+// the per-session seccomp profile file and its private directory.
+func closeSeccompResources(supervisor *seccomp.Supervisor, grafter *seccomp.LoopbackGrafter, profilePath, profileDir string) error {
 	var errs []error
 	if supervisor != nil {
 		if err := supervisor.Close(); err != nil {
@@ -117,6 +118,11 @@ func closeSeccompResources(supervisor *seccomp.Supervisor, grafter *seccomp.Loop
 			errs = append(errs, fmt.Errorf("remove seccomp profile: %w", err))
 		}
 	}
+	if profileDir != "" {
+		if err := os.Remove(profileDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove seccomp profile directory: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -131,7 +137,7 @@ func (s *Session) cleanupTelemetry() error {
 				errs = append(errs, fmt.Errorf("close fs watcher: %w", err))
 			}
 		}
-		if err := closeSeccompResources(s.supervisor, s.grafter, s.profilePath); err != nil {
+		if err := closeSeccompResources(s.supervisor, s.grafter, s.profilePath, s.profileDir); err != nil {
 			errs = append(errs, err)
 		}
 		s.cleanupErr = errors.Join(errs...)
@@ -149,8 +155,9 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 	var supervisor *seccomp.Supervisor
 	var grafter *seccomp.LoopbackGrafter
 	var profilePath string
+	var profileDir string
 	cleanupSeccomp := func() error {
-		return closeSeccompResources(supervisor, grafter, profilePath)
+		return closeSeccompResources(supervisor, grafter, profilePath, profileDir)
 	}
 	if spec.EnableSeccomp && s.image.Seccomp.Available {
 		var err error
@@ -163,7 +170,11 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 			return nil, errors.Join(&FatalError{fmt.Errorf("create seccomp grafter: %w", err)}, cleanupSeccomp())
 		}
 		supervisor.SetConnectHandler(grafter.HandleConnect)
-		profilePath, _, err = seccomp.WriteProfile(filepath.Dir(s.workspace))
+		profileDir, err = os.MkdirTemp(filepath.Dir(s.workspace), "seccomp-")
+		if err != nil {
+			return nil, errors.Join(&FatalError{fmt.Errorf("create seccomp profile directory: %w", err)}, cleanupSeccomp())
+		}
+		profilePath, _, err = seccomp.WriteProfile(profileDir)
 		if err != nil {
 			return nil, errors.Join(&FatalError{fmt.Errorf("write seccomp profile: %w", err)}, cleanupSeccomp())
 		}
@@ -202,6 +213,7 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 		supervisor:  supervisor,
 		grafter:     grafter,
 		profilePath: profilePath,
+		profileDir:  profileDir,
 	}
 	if err := s.inspectCreated(ctx, id); err != nil {
 		return nil, errors.Join(err, removeSession(ctx, id), session.cleanupTelemetry())
@@ -323,6 +335,9 @@ func (s *StdioSession) BeginCallWindow(label string) uint64 {
 		return 0
 	}
 	session := s.session
+	if session.watcher != nil {
+		session.watcher.MarkSettled()
+	}
 	if session.grafter != nil {
 		session.grafter.ResetHits()
 	}

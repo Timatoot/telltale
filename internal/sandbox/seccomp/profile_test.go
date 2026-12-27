@@ -101,6 +101,27 @@ func TestBuildProfile(t *testing.T) {
 		t.Fatal("missing conditional sendto allow rule")
 	}
 
+	if allowNames["clone"] != 0 {
+		t.Fatal("clone remained unconditionally allowed without namespace mask")
+	}
+	foundCloneAllow := false
+	for _, rule := range built.Syscalls {
+		if rule.Action != actionAllow || !slices.Contains(rule.Names, "clone") {
+			continue
+		}
+		foundCloneAllow = true
+		wantArgs := []syscallArg{{Index: 0, Value: 2114060288, ValueTwo: 0, Op: "SCMP_CMP_MASKED_EQ"}}
+		if !slices.Equal(rule.Names, []string{"clone"}) || !slices.Equal(rule.Args, wantArgs) {
+			t.Fatalf("clone allow rule = %+v, want masked namespace deny", rule)
+		}
+	}
+	if !foundCloneAllow {
+		t.Fatal("missing conditional clone allow rule")
+	}
+	if errnoRet, ok := errnoNames["clone3"]; !ok || errnoRet == nil || *errnoRet != 38 {
+		t.Fatalf("clone3 errnoRet = %v (present=%v), want ENOSYS (38)", errnoRet, ok)
+	}
+
 	for _, denied := range []string{
 		"ptrace", "mount", "umount", "umount2", "pivot_root", "bpf", "kexec_load",
 		"kexec_file_load", "reboot", "unshare", "setns", "clone3", "open", "creat",
@@ -110,7 +131,7 @@ func TestBuildProfile(t *testing.T) {
 			t.Fatalf("denied syscall %q is allowed by the baseline", denied)
 		}
 	}
-	for _, safe := range []string{"read", "write", "mmap", "clone", "futex", "socket", "fcntl", "statx", "getrandom"} {
+	for _, safe := range []string{"read", "write", "mmap", "futex", "socket", "fcntl", "statx", "getrandom"} {
 		if allowNames[safe] == 0 {
 			t.Fatalf("baseline missing safe syscall %q", safe)
 		}

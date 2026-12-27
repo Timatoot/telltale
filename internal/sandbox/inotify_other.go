@@ -34,6 +34,8 @@ func NewFSWatcher(map[string]string) (*FSWatcher, error) {
 	return nil, errFSWatcherUnsupported
 }
 
+func (w *FSWatcher) MarkSettled() {}
+
 func (w *FSWatcher) Drain() []FSEvent { return nil }
 
 func (w *FSWatcher) WaitSettle(ctx context.Context, _, _ time.Duration) ([]FSEvent, error) {

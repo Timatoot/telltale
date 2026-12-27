@@ -376,6 +376,18 @@ func (w *FSWatcher) signalLocked() {
 	}
 }
 
+// MarkSettled advances the WaitSettle cursor to the current event sequence
+// without discarding buffered events needed by EventsSince.
+func (w *FSWatcher) MarkSettled() {
+	w.mu.Lock()
+	w.deliveredSeq = w.seq
+	select {
+	case <-w.notifyCh:
+	default:
+	}
+	w.mu.Unlock()
+}
+
 // Drain returns and removes all buffered filesystem events.
 func (w *FSWatcher) Drain() []FSEvent {
 	w.mu.Lock()

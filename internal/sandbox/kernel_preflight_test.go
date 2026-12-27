@@ -109,6 +109,15 @@ func TestProbeSeccompCapability(t *testing.T) {
 			reasonParts: []string{"crun seccomp receiver unsupported"},
 		},
 		{
+			name:        "other runtime with plus seccomp rejected",
+			osRelease:   "6.8.12",
+			ptraceScope: "0",
+			crunVersion: "runc version 1.2.0\n+SECCOMP",
+			available:   false,
+			kernel:      "6.8.12",
+			reasonParts: []string{"crun seccomp receiver unsupported"},
+		},
+		{
 			name:        "missing crun version",
 			osRelease:   "6.8.12",
 			ptraceScope: "0",

@@ -100,12 +100,12 @@ func crunSupportsSeccompReceiver(raw string) (bool, string) {
 	if trimmed == "" {
 		return false, "crun version unavailable"
 	}
-	if strings.Contains(trimmed, "+SECCOMP") {
-		return true, ""
-	}
 	lower := strings.ToLower(trimmed)
 	if strings.Contains(lower, "runc") && !strings.Contains(lower, "crun") {
 		return false, "crun seccomp receiver unsupported"
+	}
+	if strings.Contains(trimmed, "+SECCOMP") {
+		return true, ""
 	}
 	match := crunVersionPattern.FindStringSubmatch(trimmed)
 	if match == nil {

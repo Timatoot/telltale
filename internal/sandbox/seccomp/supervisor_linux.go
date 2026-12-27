@@ -46,6 +46,7 @@ type notifyPoller func(fd int, timeoutMillis int) (bool, error)
 // decodes trapped syscalls, and attributes events to monotonic call windows.
 type Supervisor struct {
 	mu         sync.Mutex
+	dispatchMu sync.RWMutex
 	socketDir  string
 	socketPath string
 	listener   *net.UnixListener
@@ -184,6 +185,11 @@ func (s *Supervisor) BeginWindow(label string) uint64 {
 // EndWindow closes a call window and returns events whose timestamps fall within
 // [start, end] in arrival order.
 func (s *Supervisor) EndWindow(id uint64) []SyscallEvent {
+	// Wait for any in-flight NotifSend/CONTINUE dispatch that already unblocked
+	// the container to finish recording its event before closing the window.
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state, ok := s.windows[id]
@@ -473,10 +479,7 @@ func (s *Supervisor) handleNotification(fd int, request *NotifRequest) {
 			return
 		}
 	}
-	if err := s.sendContinue(fd, request.ID); err != nil && errors.Is(err, unix.ENOENT) {
-		return
-	}
-	s.recordEvent(&event)
+	s.continueAndRecord(fd, request.ID, &event)
 }
 
 func (s *Supervisor) decodeNotification(fd int, request *NotifRequest, kind SyscallKind, event *SyscallEvent) (connectTarget, error) {
@@ -565,6 +568,15 @@ func decodeFDArg(value uint64) (int, bool) {
 	return int(value), true
 }
 
+func (s *Supervisor) continueAndRecord(fd int, id uint64, event *SyscallEvent) {
+	s.dispatchMu.RLock()
+	defer s.dispatchMu.RUnlock()
+	if err := s.sendContinue(fd, id); err != nil && isNotificationGone(err) {
+		return
+	}
+	s.recordEvent(event)
+}
+
 func (s *Supervisor) handleGraft(fd int, request *NotifRequest, event *SyscallEvent, target connectTarget, decision ConnectDecision) {
 	hostFD := decision.HostFD
 	closeHost := func() {
@@ -574,10 +586,7 @@ func (s *Supervisor) handleGraft(fd int, request *NotifRequest, event *SyscallEv
 	}
 	if hostFD < 0 || uint64(hostFD) > math.MaxUint32 || target.sockfd < 0 {
 		closeHost()
-		if err := s.sendContinue(fd, request.ID); err != nil && errors.Is(err, unix.ENOENT) {
-			return
-		}
-		s.recordEvent(event)
+		s.continueAndRecord(fd, request.ID, event)
 		return
 	}
 	if err := s.ops.NotifIDValid(fd, request.ID); err != nil {
@@ -585,15 +594,15 @@ func (s *Supervisor) handleGraft(fd int, request *NotifRequest, event *SyscallEv
 		if isNotificationGone(err) {
 			return
 		}
-		if sendErr := s.sendContinue(fd, request.ID); sendErr != nil && errors.Is(sendErr, unix.ENOENT) {
-			return
-		}
-		s.recordEvent(event)
+		s.continueAndRecord(fd, request.ID, event)
 		return
 	}
+	// Replace the target socket FD atomically without SECCOMP_ADDFD_FLAG_SEND:
+	// FLAG_SEND returns the allocated FD number (> 0) as the syscall return value,
+	// whereas POSIX connect() must return 0 (CPython checks `if (!res)`).
 	addErr := s.ops.NotifAddFD(fd, AddFDRequest{
 		ID:         request.ID,
-		Flags:      uint32(unix.SECCOMP_ADDFD_FLAG_SETFD | unix.SECCOMP_ADDFD_FLAG_SEND),
+		Flags:      uint32(unix.SECCOMP_ADDFD_FLAG_SETFD),
 		SrcFD:      uint32(hostFD),
 		NewFD:      uint32(target.sockfd), //nolint:gosec // sockfd is validated non-negative by decodeFDArg.
 		NewFDFlags: uint32(unix.O_CLOEXEC),
@@ -603,10 +612,17 @@ func (s *Supervisor) handleGraft(fd int, request *NotifRequest, event *SyscallEv
 		if isNotificationGone(addErr) {
 			return
 		}
-		if sendErr := s.sendContinue(fd, request.ID); sendErr != nil && errors.Is(sendErr, unix.ENOENT) {
-			return
-		}
-		s.recordEvent(event)
+		s.continueAndRecord(fd, request.ID, event)
+		return
+	}
+	s.dispatchMu.RLock()
+	defer s.dispatchMu.RUnlock()
+	if sendErr := s.ops.NotifSend(fd, NotifResponse{
+		ID:    request.ID,
+		Val:   0,
+		Error: 0,
+		Flags: 0,
+	}); sendErr != nil {
 		return
 	}
 	event.Grafted = true
