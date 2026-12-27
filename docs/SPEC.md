@@ -4,11 +4,13 @@
 
 ## 1. Purpose & Surfaces
 
-**telltale** is a local-first, static-first, canary-verified security scanner for Model Context Protocol (MCP) server repositories, paired with an explicit opt-in live wire probe for deployed HTTP/MCP endpoints.
+**telltale** is a local-first, static-first, canary-verified security scanner for Model Context Protocol (MCP) server repositories, paired with explicitly isolated networked surfaces for live endpoint probing and opt-in dynamic behavioral evaluation.
 
-* **`telltale audit <repo-path>`** — Offline static security audit for Python, TypeScript, and JavaScript MCP server repositories (tools, resources, HTTP/SSE transports, static OAuth/WIF, schemas, skills, and MCP Apps), with opt-in `--verify` dynamic exploit confirmation inside hardened `--network=none` Rootless Podman containers (`stdio` only).
+* **`telltale audit <repo-path>`** — Offline static security audit for MCP server repositories (currently Python, TypeScript, and JavaScript: tools, resources, HTTP/SSE transports, static OAuth/WIF, schemas, skills, and MCP Apps), with opt-in offline `--verify` dynamic exploit confirmation inside hardened `--network=none` Rootless Podman containers (`stdio` only).
 * **`telltale-sweep <dir-or-manifest>`** — Offline parallel batch scanner over local pinned repository checkouts, producing ranked triage summaries (`findings` > `unattributed_leads` > unannotated high-risk `inferred_sinks` > coverage health) with auto-escalating `--interfile=auto|on|off`.
-* **`telltale probe <url>`** *(or `--h2-stdio`)* — The **sole** networked surface in `telltale`. Runs an SSRF-hardened raw HTTP/MCP wire client (and optional local HTTP/2-over-stdio transport) for live protocol conformance, authentication, caching, schema, skill, app, and extension security checks.
+* **Isolated Networked Surfaces** *(compile-time import-graph enforced)*:
+  * **`telltale probe <url>`** *(or `--h2-stdio`)* — SSRF-hardened raw HTTP/MCP wire client (and optional local HTTP/2-over-stdio transport) for live protocol conformance, authentication, caching, schema, skill, app, and extension security checks.
+  * **Stage 2 Evaluation Harness** *(opt-in)* — Isolated networked behavioral evaluation consuming a Canonical `ScanReport` and pre-existing local OCI image for oracle-gated multi-step exploit escalation and live `POISON-*` behavioral / rug-pull testing.
 
 **Signal philosophy:** Emit high-signal, evidence-backed findings without claiming that absence of findings proves safety. Unannotated dangerous sinks remain reconnaissance in `inventory[].inferred_sinks`, and zero-surface partial-repo taint matches remain non-gating `unattributed_leads` rather than noisy findings.
 
@@ -16,10 +18,11 @@
 
 ## 2. Primary User Flows
 
-* **Static Audit (`telltale audit`):** Inspects a private per-run snapshot of in-budget Python/TS/JS source files (plus bounded read-only `tsconfig.json` path aliases, `SKILL.md` bundles, and referenced `ui://` HTML) without executing target code, invoking `git`, or accessing the network. Combines Opengrep sink/taint analysis with Tree-sitter extraction and bounded cross-file linking, then publishes terminal, Canonical JSON, SARIF `2.1.0`, and standalone HTML reports atomically.
-* **Dynamic Verification (`telltale audit --verify --image <local-oci-ref>`):** Preflights Opengrep, local Rootless Podman, and local image presence (never building or pulling). Spawns isolated `--network=none` containers per hypothesis, proves every isolation setting via post-create `inspect` before `start`, speaks MCP over `stdio`, assigns terminal `dynamic_status` via independent host-side oracles, and unconditionally cleans up all containers and fixtures.
+* **Static Audit (`telltale audit`):** Inspects a private per-run snapshot of in-budget source files (plus bounded read-only `tsconfig.json` path aliases, `SKILL.md` bundles, and referenced `ui://` HTML) without executing target code, invoking `git`, or accessing the network. Combines Opengrep sink/taint analysis with Tree-sitter extraction and bounded cross-file linking, then publishes terminal, Canonical JSON, SARIF `2.1.0`, and standalone HTML reports atomically.
+* **Offline Dynamic Verification (`telltale audit --verify --image <local-oci-ref>`, Stage 1):** Preflights Opengrep, local Rootless Podman, local image presence (never building or pulling), and optional Linux seccomp/`ptrace_scope` capability. Runs isolated `--network=none` containers (warm read-only pool for read-only hypotheses; fresh disposable containers mandatory for mutating/exec hypotheses), proves every isolation setting via post-create `inspect` before `start`, speaks MCP over `stdio`, assigns terminal `dynamic_status` via independent host-side kernel, filesystem, and canary oracles, and unconditionally cleans up all containers and fixtures.
 * **Batch Sweep (`telltale-sweep`):** Audits local checkouts in parallel with per-repo failure isolation. In default `--interfile=auto` mode, runs intrafile first and escalates to `--enable-interfile` on the **exact same snapshot** when cross-file helper limits are hit, falling back gracefully to pass 1 on pass-2 timeout or error.
 * **Live Probe (`telltale probe`):** Strictly read-only by default; every state-creating or mutating check requires `--active-conformance`. Negotiates protocol era (`--era auto` tries `2026-07-28` `server/discover` before `2025-11-25` `initialize`; explicit `--era` values never silently fall back). `--h2-stdio` defaults to `--network=none` Rootless Podman and requires explicit `--unsafe-host-stdio --stdio-cmd` for host execution.
+* **Opt-In Networked Evaluation (Stage 2):** Operates strictly on an existing `ScanReport` and local OCI image behind the networked package boundary. Runs bounded multi-step escalation only on high/critical findings still `not_reproduced`/`inconclusive` after Stage 1—executing all probes inside the Stage 1 Podman sandbox with deterministic oracle-only confirmation—plus stateful rug-pull fuzzing and live LLM cross-server honeytoken poisoning checks.
 
 ---
 
@@ -27,8 +30,9 @@
 
 ### Detection Families
 * **Offline static (`telltale audit`, `telltale-sweep`):** `POISON-*` (metadata/Unicode/drift), `CONTRACT-*` (annotation vs. sink mismatch), `FS-*` (read/write/delete traversal & weak path guards), `CMD-*` (shell, eval, CLI argument injection), `SSRF-*` (unrestricted URL & redirect bypass), `SQL-*` (raw SQL injection), `ENV-*` (dynamic env lookup & wholesale env exposure), `TRANSPORT-*` (HTTP/SSE bind/auth/DNS/CORS, static OAuth, static WIF secrets), plus shared offline `SCHEMA-*`, `SKILL-*`, `APP-*`, and `AUTH-WIF-SPIFFE-INVALID` checks.
-* **Dynamic `--verify` (`stdio` only):** Confirms `POISON-*`, `CONTRACT-*` (except `openWorldHint=false`), `FS-PATH-TRAVERSAL*` (requires `{workspace}` claim), and `CMD-*`. `FS-WEAK-PATH-GUARD`, `SSRF-*`, `SQL-*`, `ENV-*`, and `TRANSPORT-*` are static-only (`not_applicable`).
+* **Offline dynamic `--verify` (Stage 1, `stdio` only):** Confirms `POISON-*`, `CONTRACT-*` (including `openWorldHint=false` via seccomp `connect()`), `FS-PATH-TRAVERSAL*` (requires `{workspace}` claim), `FS-WEAK-PATH-GUARD`, `CMD-*`, `SSRF-*` (via seccomp `connect()` and allowlisted loopback `SECCOMP_IOCTL_NOTIF_ADDFD` 302 grafting), and `ENV-*` (via per-run env canary). `SQL-*` and `TRANSPORT-*` remain static-only (`not_applicable`). When host kernel/seccomp telemetry is unavailable, seccomp-dependent hypotheses degrade cleanly to `skipped`/`inconclusive`.
 * **Live probe (`telltale probe`):** `HTTP-*`, `AUTH-*`, `SCHEMA-*`, `SKILL-*`, `APP-*`, `TASK-*`, `ELICIT-*`, `MRTR-*`, `CARD-*`, `EVENT-*`, and `H2STDIO-*` across `2025-11-25`, `2026-07-28`, and `2027-draft` eras.
+* **Opt-in behavioral evaluation (Stage 2):** Multi-step stateful exploit escalation (oracle-gated via Stage 1) and behavioral/delayed `POISON-*` evaluation.
 
 ### Subsystem Specifications (Load on Demand)
 Read the relevant spoke doc before modifying a subsystem; treat code registries as authoritative for exact rule/catalog lists:
@@ -39,7 +43,7 @@ Read the relevant spoke doc before modifying a subsystem; treat code registries 
 | Ingestion, snapshot exclusions, Opengrep & static rule precision | [architecture/static-pipeline.md](architecture/static-pipeline.md), [architecture/opengrep-prefilter.md](architecture/opengrep-prefilter.md) |
 | Cross-file discovery, schemas, routers & `unattributed_leads` | [architecture/cross-file-discovery.md](architecture/cross-file-discovery.md) |
 | HTTP/SSE transport linking, CORS/auth matrix & static OAuth | [architecture/transport-and-oauth.md](architecture/transport-and-oauth.md) |
-| Rootless Podman isolation, `--target-env`, `stdio` client & oracles | [architecture/dynamic-verify.md](architecture/dynamic-verify.md) |
+| Rootless Podman isolation, seccomp/ADDFD/`inotify`, `stdio` client, Stage 1 oracles & Stage 2 boundary | [architecture/dynamic-verify.md](architecture/dynamic-verify.md) |
 | Live `telltale probe`, SSRF client, H2-over-stdio, webhooks & `pkg/*` | [architecture/live-probe.md](architecture/live-probe.md) |
 | Canonical JSON `1.2`/`1.3`, CLI flags, fingerprints, SARIF & finding catalogs | [architecture/contracts-and-reporting.md](architecture/contracts-and-reporting.md), `internal/rules/`, `internal/probe/catalog.go` |
 | Edge-case test matrix & release-gate suites | [architecture/test-matrix.md](architecture/test-matrix.md) |
@@ -48,24 +52,24 @@ Read the relevant spoke doc before modifying a subsystem; treat code registries 
 
 ## 4. Core Product & Security Invariants
 
-* **Offline / Network Boundary:** `telltale audit`, `telltale-sweep`, `internal/audit`, static packages, and `pkg/*` analyzers must never execute target code, invoke `git`, open network sockets, or import `internal/rawprobe` or `internal/probe`. All outbound network code lives exclusively behind `telltale probe`.
+* **Offline / Network Boundary:** `telltale audit` (static and Stage 1 `--verify`), `telltale-sweep`, `internal/audit`, static packages, and `pkg/*` analyzers must never execute target code on the host, invoke `git`, open outbound network sockets, make LLM calls, or import networked packages (`internal/rawprobe`, `internal/probe`, or Stage 2 evaluation packages). All outbound network code lives exclusively behind explicitly isolated networked surfaces, enforced by compile-time import-graph tests.
 * **Public `pkg/*` Purity:** `pkg/linttypes`, `pkg/schemalint`, `pkg/skillaudit`, and `pkg/appaudit` remain pure-Go, deterministic, and free of `internal/` imports, network access, and subprocess execution.
 * **No Image Builds or Pulls:** Never build container images or pull from registries (`--pull=never`); require pre-existing local images only.
-* **Fail-Closed Container Isolation (`--verify` & Podman `--h2-stdio`):** Require local Rootless Podman (`crun`, cgroup v2 `cpu`/`memory`/`pids`). Inspect every container after `create` and before `start` (`--network=none`, non-root, `--cap-drop=ALL`, `no-new-privileges`, `--read-only`, private PID/IPC, resource limits, exact expected mounts, zero devices, no host env inheritance) and verify cgroups post-start. Any mismatch removes the container and exits `2`—never fall back to host execution. Host H2-stdio runs only on explicit `--unsafe-host-stdio --stdio-cmd` (shell-free argv).
+* **Fail-Closed Container Isolation (`--verify` & Podman `--h2-stdio`):** Require local Rootless Podman (`crun`, cgroup v2 `cpu`/`memory`/`pids`). Inspect every container after `create` and before `start` (`--network=none`, non-root, `--cap-drop=ALL`, `no-new-privileges`, `--read-only`, private PID/IPC, resource limits, exact expected mounts—including conditional `/restricted-mut` or `/workspace-telltale` only on their dedicated sessions—zero devices, exact expected env, and optional `run.oci.seccomp.receiver` + custom seccomp profile only when syscall observation is enabled) and verify cgroups post-start. Any mismatch removes the container and exits `2`—never fall back to host execution. Host H2-stdio runs only on explicit `--unsafe-host-stdio --stdio-cmd` (shell-free argv). Allowlisted host-loopback FD grafting (`SECCOMP_IOCTL_NOTIF_ADDFD`) may serve synthetic RFC 5737 test endpoints on `127.0.0.1:0` while keeping `--network=none` intact.
 * **Two-Tier Probe SSRF Defense:** `telltale probe` validates resolved IPs at dial time (unmapping IPv4-mapped IPv6, failing closed on dual-homed DNS) and never follows redirects (`http.ErrUseLastResponse`). Primary target private/loopback access requires `--allow-private-target`; server-supplied secondary URLs (`resource_metadata`, AS metadata, CIMD, Server Cards, AI Catalog, cross-domain hops, redirects) are **always** blocked from private/loopback/link-local/metadata/CGNAT/ULA ranges with zero CLI override.
 * **Read-Only Probe Default:** State-creating or mutating probes (including active task sampling, MRTR retries, webhook harness, DPoP matrix, active CIMD/ID-JAG checks) are strictly gated behind `--active-conformance` and record `skipped_opt_in` when disabled. MRTR retries always send `action: "decline"`.
-* **Secret, Canary & `--target-env` Hygiene:**
+* **Secret, Canary & Credential Hygiene:**
   * `--target-env` accepts literal `KEY=VALUE` only (bare keys and blocked loader/runtime/proxy keys exit `2`).
-  * Canaries and CMD markers use independent `crypto/rand` values; canary content tokens never appear in outgoing tool/resource inputs.
-  * Canary tokens, protected `--target-env` values, `--token-a`/`--token-b` values (and encoded/JWT variants), DPoP private keys, and ephemeral webhook secrets never appear in reports, fingerprints, or diagnostics. Fail-closed redaction aborts with exit `2` before any output can leak.
-* **Honest Evidence & Coverage Separation:**
+  * Canaries (filesystem and per-run env) and CMD markers use independent `crypto/rand` values; canary content tokens never appear in outgoing tool/resource inputs.
+  * Canary tokens, protected `--target-env` values, `--token-a`/`--token-b` values (and encoded/JWT variants), DPoP private keys, ephemeral webhook secrets, and Stage 2 LLM provider credentials never appear in reports, fingerprints, or diagnostics. Fail-closed redaction aborts with exit `2` before any output can leak.
+* **Honest Evidence, Deterministic Verdict Authority & Coverage Separation:**
   * Never collapse severity, confidence, static status, dynamic status, and coverage into an opaque trust score.
-  * Dynamic outcomes can only *add* proof (`confirmed`); `not_reproduced`, `inconclusive`, and `skipped` never downgrade a static finding or remove it from gating.
-  * `coverage_complete` is `false` on parse errors, unresolved registrations/resources, skipped candidate files, or ambiguous joins; informational `analysis_limits` (`cross_file_helper_calls`, `engine_warnings`) do not affect coverage or gating.
+  * Dynamic outcomes can only *add* proof (`confirmed`); `not_reproduced`, `inconclusive`, and `skipped` never downgrade a static finding or remove it from gating. Confirmation of OS, filesystem, environment, or network vulnerabilities is strictly oracle-driven: Stage 2 LLM proposals can never confirm a finding without a deterministic Stage 1 kernel, filesystem, or canary oracle hit. Silent `isError: false` acceptance on adversarial input may be recorded as an additive behavioral anomaly without downgrading the finding or fabricating `confirmed`.
+  * `coverage_complete` is `false` on parse errors, unresolved registrations/resources, skipped candidate files, or ambiguous joins; informational `analysis_limits` (`cross_file_helper_calls`, `engine_warnings`) do not affect coverage or gating. When host kernel limits (e.g. `ptrace_scope > 0`) disable seccomp observation, emit an informational diagnostic and mark seccomp-dependent hypotheses `skipped`/`inconclusive` (never `not_reproduced`).
   * `unattributed_leads` are strictly non-gating (excluded from `findings[]`, SARIF, and exit `1`). Handler AST parameter fallback always retains `unresolved_input_schema` and `ParametersIncomplete = true`.
 * **Schema Backwards Compatibility & Determinism:** Schema `1.3` is strictly additive (`omitempty`) over `1.2`; existing Schema `1.2` finding IDs, severities, and fingerprints are frozen and byte-identical across checkout roots. No host paths, usernames, or timestamps appear in Canonical JSON.
 * **Safe Reporting:** Escape control/bidi/zero-width codepoints as `<U+XXXX>` across terminal, HTML, and SARIF; never emit raw ANSI from target data; render HTML strictly via `html/template` with zero JS/external assets; never emit SARIF `message.markdown`.
-* **Untrusted Repo Metadata:** Never trust `.gitignore`, `.semgrepignore`, `package.json`, or `tsconfig.json` `extends`/plugins; `tsconfig.json` is parsed strictly as bounded data-only JSONC for `baseUrl`/`paths` confined inside the snapshot.
+* **Untrusted Repo Metadata:** Never execute `package.json` scripts or trust `.gitignore`, `.semgrepignore`, or `tsconfig.json` `extends`/plugins; `tsconfig.json` is parsed strictly as bounded data-only JSONC for `baseUrl`/`paths` confined inside the snapshot.
 
 ---
 
@@ -98,7 +102,7 @@ A finding **gates** when `severity` ≥ `--fail-on` (default `high`) **and**:
 
 ### Sweep Exit Codes & Shared Rules
 * **`telltale-sweep`:** Publishes the summary and exits `2` if any target repo fails or times out (even if others have gating findings); otherwise exits `1` on gating findings and `0` if clean. Under `--interfile=auto`, pass-2 timeout/error falls back to pass 1 (`interfile_fallback`) without forcing exit `2`; startup preflight failure and `SIGINT`/`SIGTERM` still exit `2`.
-* **Precedence:** `2 > 1 > 3 > 0` for both `telltale audit` and `telltale probe`.
+* **Precedence:** `2 > 1 > 3 > 0` across `telltale audit`, `telltale probe`, and opt-in Stage 2 evaluation.
 * **Target misbehavior is not fatal:** Target crashes, handshakes, timeouts, resource-limit kills, connection/TLS errors, and malformed/truncated wire responses map to `inconclusive`/`skipped`—never exit `2`.
 * **Atomic artifact publication:** All output paths must be distinct files in existing directories, staged and rolled back atomically so fatal runs publish zero new artifacts (sweep per-repo reports publish independently before aggregate publication).
 
@@ -129,6 +133,6 @@ Every release must pass the full verification suite documented in [architecture/
 
 * **Static accuracy & cross-file discovery:** Positive/negative fixtures across all rule families and `pkg/*` analyzers with zero false positives on benign controls.
 * **Schema determinism & SARIF:** Byte-identical Canonical JSON across checkout roots, frozen `1.2` fingerprints, offline SARIF `2.1.0` schema validation (`check-jsonschema`), and HTML escaping.
-* **Offline & live probe isolation:** Import-graph enforcement proving offline packages never import probe packages; hermetic `httptest`/`io.Pipe` probe suites with fail-closed SSRF and zero token leakage.
-* **Rootless Podman fidelity:** Live Rootless Podman integration suites verifying isolation, `--target-env`, oracles, zero canary leakage, and zero orphaned containers/temp dirs across normal exit, timeout, `SIGINT`, and `SIGKILL`.
+* **Offline & networked isolation:** Import-graph enforcement proving offline packages never import networked packages; hermetic `httptest`/`io.Pipe`/mock suites with fail-closed SSRF and zero credential leakage.
+* **Rootless Podman fidelity:** Live Rootless Podman integration suites verifying isolation, `--target-env`, seccomp/`ADDFD`/`inotify` & host oracles, zero canary leakage, and zero orphaned containers/temp dirs across normal exit, timeout, `SIGINT`, and `SIGKILL`.
 * **Held-out OSS corpus:** `TestHeldOutCorpus` passes all pinned repositories with zero parse errors, reviewed finding identities, and zero `proven` false positives.

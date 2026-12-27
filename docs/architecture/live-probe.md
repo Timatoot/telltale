@@ -2,14 +2,14 @@
 
 This document specifies the networked `telltale probe` boundary: the raw HTTP/MCP wire client (`internal/rawprobe`), two-tier dial-time SSRF defense, finalized `2026-07-28` error codes, protocol era negotiation, read-only vs. `--active-conformance` gating, multi-tenant token redaction, HTTP/2-over-stdio, live checks, and shared public offline analyzers (`pkg/*`).
 
-> **Boundary:** Outbound network access exists **only** behind `telltale probe` (`cmd/telltale/probe.go`, `internal/config/probe.go`, `internal/rawprobe`, `internal/probe`, `internal/h2stdio`). All offline audit/sweep packages and `pkg/*` analyzers remain strictly offline with zero network sockets and zero target code execution. All probe tests run 100% offline against `httptest` and `io.Pipe`.
+> **Boundary:** Outbound network access exists **only** behind explicitly isolated networked surfaces: `telltale probe` (`cmd/telltale/probe.go`, `internal/config/probe.go`, `internal/rawprobe`, `internal/probe`, `internal/h2stdio`) and the opt-in Stage 2 evaluation harness (see [dynamic-verify.md §5](dynamic-verify.md#5-stage-2-opt-in-networked-evaluation-boundary)). All offline audit/sweep/Stage-1-verify packages and `pkg/*` analyzers remain strictly offline with zero network sockets and zero target code execution. All probe tests run 100% offline against `httptest` and `io.Pipe`.
 
 ---
 
 ## 1. Offline vs. Networked Boundary
 
-* **Offline surface:** `cmd/telltale` audit flow, `cmd/telltale-sweep`, `internal/audit`, `internal/ingest`, `internal/extract`, `internal/opengrep`, `internal/rules`, `internal/model`, `internal/report`, and `pkg/*` must never open network sockets, execute target code, or import `internal/rawprobe` or `internal/probe`. `telltale audit --verify` stays `stdio`-only inside `--network=none` Rootless Podman containers.
-* **Enforced isolation:** `TestOfflinePackagesDoNotImportRawProbe` parses package imports to prove offline packages never import `internal/rawprobe` or `internal/probe`.
+* **Offline surface:** `cmd/telltale` audit/Stage-1-verify flow, `cmd/telltale-sweep`, `internal/audit`, `internal/ingest`, `internal/extract`, `internal/opengrep`, `internal/rules`, `internal/model`, `internal/report`, `internal/sandbox`, `internal/verify`, and `pkg/*` must never open outbound network sockets, execute target code on the host, or import networked packages (`internal/rawprobe`, `internal/probe`, or Stage 2 evaluation packages). `telltale audit --verify` stays `stdio`-only inside `--network=none` Rootless Podman containers.
+* **Enforced isolation:** Compile-time import-graph tests (`TestOfflinePackagesDoNotImportRawProbe` and Stage 2 equivalents) parse package imports to prove offline packages never import networked packages.
 * **Public analyzers (`pkg/*`):** `pkg/linttypes`, `pkg/schemalint`, `pkg/skillaudit`, and `pkg/appaudit` are pure-Go, deterministic, and free of `internal/` imports, network access, and subprocess execution. They run on both offline snapshots and live probe wire payloads via deterministic adapters (`internal/rules/pkg_adapter.go`, `internal/probe/`).
 
 ---

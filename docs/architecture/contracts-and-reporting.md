@@ -46,7 +46,7 @@ Top-level object fields:
   * Optional `1.3` metadata (`omitempty`): `era`, `normative_level` (`"MUST"` | `"SHOULD"` | `"Deprecated"`), `deprecation_milestone`
   * `tool_id` & `surface_id` (`omitempty`): static tool findings populate both with the tool ID; runtime findings omit `surface_id`; resource and transport/OAuth findings serialize `"tool_id": ""` alongside `surface_id` (`resource_id` or `transport_id`).
   * `location` (one-based lines, byte columns, exclusive end; null for runtime/probe findings)
-  * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"` | `"raw-probe"` | `"schemalint"` | `"skillaudit"` | `"appaudit"` | `"h2-stdio"`; `detail`, `redacted_excerpt`)
+  * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"` | `"raw-probe"` | `"schemalint"` | `"skillaudit"` | `"appaudit"` | `"h2-stdio"`, plus additive `1.3` Stage 1 seccomp/graft telemetry and Stage 2 evaluation sources; `detail`, `redacted_excerpt`)
   * `mappings`: `cwe` (`[]string`), plus optional `1.3` `owasp`, `spec_refs`, `check_id`
 * **`unattributed_leads`** (`omitempty` array of `UnattributedLead`):
   * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from high-severity Opengrep taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
@@ -129,7 +129,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, web
 * **Formats:** Terminal summary, Canonical JSON (`1.2`/`1.3`), SARIF `2.1.0` (`message.text` only; UTF-8 byte columns converted to Unicode code-point columns using the snapshot), and standalone HTML (auto-escaped plain strings via `html/template`, embedded CSS, zero JS/external assets, badges for severity/gating/`Static:`/`Dynamic:` statuses, structured observed telemetry, `engine_warnings`, and non-gating `Unattributed Leads`).
 * **Sanitization & fail-closed redaction:**
   * Control, bidi, and zero-width codepoints render as visible `<U+XXXX>` across terminal, HTML, and SARIF; raw ANSI from target data is never emitted.
-  * Exact secret scrubbing (canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b` variants, ephemeral webhook secrets, and labeled credentials) runs across **all** fields before the heuristic high-entropy pass.
+  * Exact secret scrubbing (filesystem and env canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b` variants, ephemeral webhook secrets, Stage 2 LLM provider credentials, and labeled credentials) runs across **all** fields before the heuristic high-entropy pass.
   * Heuristic high-entropy scrubbing runs on free-text fields, `live-res:` URIs, static surface-ID suffixes, and `unattributed_leads` callee/parameter fields, while preserving non-secret fixture path tokens (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`). Structured identifiers and paths skip heuristic scrubbing via `SanitizeIdentifier` so identifiers aren't mangled, while still enforcing exact secret scrubbing and the fail-closed guard.
   * If any protected secret survives into rendered output bytes, reporting aborts with exit `2` before publication.
 * **Atomic publication state machine (`internal/report/publish.go`):**
