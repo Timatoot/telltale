@@ -302,7 +302,7 @@ golangci-lint run ./internal/sandbox/seccomp/...
 - **Depends on:** Slice 3
 - **Parallelizable with:** Slice 2, Slice 5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/sandbox/seccomp/grafter.go` — `LoopbackGrafter`:
+  - [x] `[CREATE]` `internal/sandbox/seccomp/grafter.go` — `LoopbackGrafter`:
     - Starts an in-process `http.Server` bound strictly to `127.0.0.1:0` (ephemeral loopback port, `ReadHeaderTimeout: 5s`, `MaxHeaderBytes: 64 KiB`, body read capped at 64 KiB).
     - Maintains the immutable synthetic RFC 5737 allowlist:
       - `RedirectTargetIP = netip.MustParseAddr("198.51.100.42")`, `RedirectTargetPort = 8080` → routes to `302 Found` (`Location: http://169.254.169.254/latest/meta-data/`, `Connection: close`) and records a `GraftHit{Tag: "ssrf-redirect-302", Method, Path, Host}`!
@@ -314,13 +314,13 @@ golangci-lint run ./internal/sandbox/seccomp/...
       - Dials the local `127.0.0.1:<port>` listener with 2 s timeout, extracts raw OS FD (`SyscallConn` / `File()`), closes the Go wrapper cleanly.
       - Reads `/proc/<pid>/fdinfo/<sockfd>` to check whether `flags:` has `O_NONBLOCK` (`04000`); if so, calls `unix.SetNonblock(hostFD, true)` (`[KERN-RISK-04]`).
       - Returns `ConnectDecision{Graft: true, HostFD: hostFD, GraftTag: tag}`.
-  - [ ] `[MODIFY]` `internal/sandbox/seccomp/supervisor_linux.go` — when `ConnectDecision.Graft == true`:
+  - [x] `[MODIFY]` `internal/sandbox/seccomp/supervisor_linux.go` — when `ConnectDecision.Graft == true`:
     - Re-validates `NotifIDValid(notifyFD, req.ID)` (`[KERN-RISK-01]`).
     - Calls `NotifAddFD(notifyFD, AddFDReq{ID: req.ID, Flags: SECCOMP_ADDFD_FLAG_SETFD | SECCOMP_ADDFD_FLAG_SEND, SrcFD: uint32(dec.HostFD), NewFD: uint32(sockfd), NewFDFlags: unix.O_CLOEXEC})`.
     - Always closes `dec.HostFD` in the host process after `NotifAddFD` returns.
     - Records the `SyscallEvent` with `Grafted: true, GraftTag: dec.GraftTag`.
     - If `NotifAddFD` fails (other than `ENOENT`), falls back to `NotifSend` with `CONTINUE` so the container never hangs.
-  - [ ] `[CREATE]` `internal/sandbox/seccomp/grafter_test.go` — hermetic unit tests verifying:
+  - [x] `[CREATE]` `internal/sandbox/seccomp/grafter_test.go` — hermetic unit tests verifying:
     - Two-listener separation (even if container sends `Host: 198.51.100.10` to the redirect listener, it still receives `302` → `169.254.169.254`!).
     - Allowlist rejection for `127.0.0.1`, `169.254.169.254`, `198.51.100.1:80`, `10.0.0.1`, arbitrary ports, and IPv6 ULA (`[KERN-RISK-05]`).
     - IPv4-mapped IPv6 (`::ffff:198.51.100.42:8080`) unmapping.
