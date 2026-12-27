@@ -146,17 +146,6 @@ func (s *rugPullTestSession) Close() error {
 	return nil
 }
 
-func cloneStringMap(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	out := make(map[string]any, len(input))
-	for key, value := range input {
-		out[key] = value
-	}
-	return out
-}
-
 func rugTestSchema() json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{"note":{"type":"string"}},"required":["note"]}`)
 }
