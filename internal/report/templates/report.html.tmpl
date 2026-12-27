@@ -42,8 +42,8 @@ pre { margin:.3rem 0 .6rem; padding:.65rem; background:#f5f6f2; white-space:pre-
 <p>{{.Summary}}</p><p class="badges"><span class="badge status-{{.StaticStatus}}">Static: {{.StaticStatus}}</span> <span class="badge status-{{.DynamicStatus}}">Dynamic: {{.DynamicStatus}}{{with .DynamicReason}} ({{.}}){{end}}</span></p>
 {{if or .Mappings.OWASP .Mappings.SpecRefs .DeprecationMilestone}}<p class="badges">{{with .Mappings.OWASP}}<span class="badge">OWASP: {{range $i, $v := .}}{{if $i}}, {{end}}{{$v}}{{end}}</span>{{end}}{{with .Mappings.SpecRefs}} <span class="badge">Spec: {{range $i, $v := .}}{{if $i}}, {{end}}{{$v}}{{end}}</span>{{end}}{{with .DeprecationMilestone}} <span class="badge">Deprecated: {{.}}</span>{{end}}</p>{{end}}
 {{range .Evidence}}<blockquote>{{.Kind}} · {{.Source}}{{with formatEvidence .}}
-<p><strong>Payload</strong></p><pre><code>{{.Payload}}</code></pre>
-<dl class="oracle">{{range .Metadata}}<dt>{{.Label}}</dt><dd><code>{{.Value}}</code></dd>{{end}}</dl>
+{{if .Payload}}<p><strong>Payload</strong></p><pre><code>{{.Payload}}</code></pre>
+{{end}}{{if .Metadata}}<dl class="oracle">{{range .Metadata}}<dt>{{.Label}}</dt><dd><code>{{.Value}}</code></dd>{{end}}</dl>{{end}}
 {{else}} · {{.Detail}}{{end}}{{with .RedactedExcerpt}}<br><code>{{.}}</code>{{end}}</blockquote>{{end}}
 {{with .Remediation}}<p><strong>Remediation</strong> {{.}}</p>{{end}}</article>{{else}}<p>No findings reported.</p>{{end}}</section>
 {{with .UnattributedLeads}}<section><h2>Unattributed Leads ({{len .}})</h2><p>Partial coverage, non-gating taint sinks outside extracted MCP surfaces.</p>

@@ -43,6 +43,21 @@ func TestSanitizeFixturePaths(t *testing.T) {
 
 	const canary = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	const mutationPath = "/restricted-mut/" + id
+	for _, text := range []string{
+		"path=/restricted/" + id,
+		"path=/workspace-telltale/" + id,
+		"payload=--file=/restricted/" + id,
+		"--file=/restricted/" + id,
+		"-f/restricted/" + id,
+		"env_key=TELLTALE_CANARY_abcd1234",
+	} {
+		if got := Sanitize(text, canary, 512); got != text {
+			t.Errorf("Sanitize(%q) = %q, want the original structured telemetry", text, got)
+		}
+	}
+	if got := Sanitize("env_key=TELLTALE_CANARY_abcd1234 "+canary, canary, 512); got != "env_key=TELLTALE_CANARY_abcd1234 "+redacted {
+		t.Errorf("env canary value with key = %q", got)
+	}
 	for _, tc := range []struct{ input, want string }{
 		{canary, redacted},
 		{"/restricted/" + canary, "/restricted/" + redacted},

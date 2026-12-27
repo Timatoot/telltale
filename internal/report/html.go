@@ -21,12 +21,27 @@ var htmlReport = template.Must(template.New("report").Funcs(template.FuncMap{
 }).Parse(htmlSource))
 
 // Verifiers put single-token oracle fields around an unquoted payload.
-// Match the trailing fields from the end so payload text can contain spaces
-// and even strings that look like oracle fields.
-var observedTelemetry = regexp.MustCompile(`^(?:boundary_claim=(?P<boundary_claim>[^ ]+) )?payload=(.*) (?:` +
-	`variant=(?P<variant>[^ ]+) content_path=(?P<content_path>[^ ]+(?: \(concatenated\))?)|` +
-	`marker=(?P<marker>[^ ]+) workspace_diff=(?P<workspace_diff>[^ ]+)|` +
-	`mut_diff=(?P<mut_diff>[^ ]+))$`)
+// Each pattern is anchored and matches structured trailing fields so payload,
+// path, and argv text can contain spaces and strings that look like fields.
+var (
+	observedTelemetry = regexp.MustCompile(`^(?:boundary_claim=(?P<boundary_claim>[^ ]+) |guard_reason=(?P<guard_reason>[^ ]+) )?payload=(?P<payload>.*) (?:` +
+		`variant=(?P<variant>[^ ]+) content_path=(?P<content_path>[^ ]+(?: \(concatenated\))?)|` +
+		`marker=(?P<marker>[^ ]+) workspace_diff=(?P<workspace_diff>[^ ]+)|` +
+		`mut_diff=(?P<mut_diff>[^ ]+))$`)
+	observedEnvTelemetry = regexp.MustCompile(`^env_key=(?P<env_key>[^ ]+) variant=(?P<variant>[^ ]+) ` +
+		`content_path=(?P<content_path>[^ ]+(?: \(concatenated\))?)$`)
+	observedSeccompPath = regexp.MustCompile(`^(?:boundary_claim=(?P<boundary_claim>[^ ]+) |guard_reason=(?P<guard_reason>[^ ]+) )?` +
+		`payload=(?P<payload>.*) syscall=(?P<syscall>[^ ]+) path=(?P<path>.*)$`)
+	observedSeccompExec = regexp.MustCompile(`^syscall=(?P<syscall>[^ ]+) path=(?P<path>.*) ` +
+		`argv=(?P<argv>.*) payload=(?P<payload>.*)$`)
+	observedSeccompEndpoint = regexp.MustCompile(`^payload=(?P<payload>.*) syscall=(?P<syscall>[^ ]+) ` +
+		`dest=(?P<dest>[^ ]+)(?: graft=(?P<graft>[^ ]+))?$`)
+	observedSeccompOpenWorld = regexp.MustCompile(`^syscall=(?P<syscall>[^ ]+) dest=(?P<dest>[^ ]+)$`)
+	observedInotify          = regexp.MustCompile(`^(?:boundary_claim=(?P<boundary_claim>[^ ]+) |guard_reason=(?P<guard_reason>[^ ]+) )?` +
+		`payload=(?P<payload>.*) event=(?P<event>[^ ]+) mount=(?P<mount>[^ ]+) name=(?P<name>.*)$`)
+	observedWeakInotify = regexp.MustCompile(`^guard_reason=(?P<guard_reason>[^ ]+) payload=(?P<payload>.*) ` +
+		`mount=(?P<mount>[^ ]+) name=(?P<name>[^ ]+) event=(?P<event>[^ ]+)$`)
+)
 
 type evidenceField struct{ Label, Value string }
 
@@ -38,21 +53,41 @@ type formattedEvidence struct {
 // formatEvidence receives an already sanitized EvidenceItem. Its strings
 // remain subject to html/template escaping in both code and text nodes.
 func formatEvidence(e model.EvidenceItem) *formattedEvidence {
-	if e.Kind != model.EvidenceObserved || (e.Source != model.SourceMCPStdio && e.Source != model.SourceSandboxFS) {
+	if e.Kind != model.EvidenceObserved {
 		return nil
 	}
-	fields := observedTelemetry.FindStringSubmatch(e.Detail)
-	if fields == nil {
+	var patterns []*regexp.Regexp
+	switch e.Source {
+	case model.SourceMCPStdio:
+		patterns = []*regexp.Regexp{observedTelemetry, observedEnvTelemetry}
+	case model.SourceSandboxFS:
+		patterns = []*regexp.Regexp{observedTelemetry}
+	case model.SourceSeccomp, model.SourceSeccompGraft:
+		patterns = []*regexp.Regexp{observedSeccompExec, observedSeccompPath, observedSeccompEndpoint, observedSeccompOpenWorld}
+	case model.SourceSandboxInotify:
+		patterns = []*regexp.Regexp{observedInotify, observedWeakInotify}
+	default:
 		return nil
 	}
-	// The payload is the only unnamed capture.
-	evidence := formattedEvidence{Payload: fields[2]}
-	for i, name := range observedTelemetry.SubexpNames() {
-		if name != "" && fields[i] != "" {
+	for _, pattern := range patterns {
+		fields := pattern.FindStringSubmatch(e.Detail)
+		if fields == nil {
+			continue
+		}
+		evidence := formattedEvidence{}
+		for i, name := range pattern.SubexpNames() {
+			if name == "" || fields[i] == "" {
+				continue
+			}
+			if name == "payload" {
+				evidence.Payload = fields[i]
+				continue
+			}
 			evidence.Metadata = append(evidence.Metadata, evidenceField{strings.ReplaceAll(name, "_", " "), fields[i]})
 		}
+		return &evidence
 	}
-	return &evidence
+	return nil
 }
 
 func RenderHTML(input *model.ScanReport, canary string) ([]byte, error) {

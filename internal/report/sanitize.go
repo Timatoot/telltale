@@ -40,13 +40,17 @@ func (s RedactionSecrets) Sanitize(text string, maxBytes int) string {
 var (
 	credential  = regexp.MustCompile(`(?i)(\bbearer\s+|\b(?:api[_-]?key|access[_-]?token|api[_-]?token|secret|password)["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=%-]+)`)
 	token       = regexp.MustCompile(`[A-Za-z0-9_+/=-]{24,}`)
-	fixturePath = regexp.MustCompile(`^(?:payload=)?/(?:restricted(?:-mut)?|workspace-telltale)/[0-9a-f]{32}$`)
+	fixturePath = regexp.MustCompile(`^(?:payload=)?(?:(?:path|marker|name|file|output)=|-{1,2}[A-Za-z][A-Za-z0-9_-]*=?)?` +
+		`/(?:restricted(?:-mut)?|workspace-telltale)/[0-9a-f]{32}$`)
+	envCanaryKey = regexp.MustCompile(`^(?:env_key=)?TELLTALE_CANARY_[0-9a-f]{8}$`)
 )
 
 func redactToken(s string) string {
 	// The token starts at the last slash of a traversal prefix because dots
-	// split tokens. For absolute paths, it can include the oracle's payload= label.
-	if fixturePath.MatchString(s) {
+	// split tokens. For absolute paths, it can include the oracle's payload=
+	// or structured telemetry label/option prefix. The per-run env canary key
+	// name is a non-secret identifier, while its 64-hex value stays redacted.
+	if fixturePath.MatchString(s) || envCanaryKey.MatchString(s) {
 		return s
 	}
 	var counts [128]int

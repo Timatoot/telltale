@@ -108,6 +108,35 @@ func TestSARIFSchema(t *testing.T) {
 	if out, err := validate(probeSARIF); err != nil {
 		t.Fatalf("probe SARIF validation failed: %v\n%s", err, out)
 	}
+	telemetry, telemetrySnapshot := reporterFixture()
+	reason := model.SeccompUnavailable
+	telemetry.Findings[0].DynamicStatus = model.Skipped
+	telemetry.Findings[0].DynamicReason = &reason
+	telemetry.Findings[0].Evidence = []model.EvidenceItem{
+		{Kind: model.EvidenceObserved, Source: model.SourceSeccomp, Detail: "payload=http://198.51.100.1/ syscall=connect dest=198.51.100.1:80"},
+		{Kind: model.EvidenceObserved, Source: model.SourceSeccompGraft, Detail: "payload=http://198.51.100.42:8080/redirect syscall=connect dest=198.51.100.42:8080 graft=ssrf-redirect-302"},
+		{Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify, Detail: "boundary_claim=run_cmd_workspace_placeholder payload=../restricted/0123456789abcdef0123456789abcdef event=IN_OPEN mount=restricted name=0123456789abcdef0123456789abcdef"},
+	}
+	telemetrySARIF, err := RenderSARIF(&telemetry, testCanary, telemetrySnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := validate(telemetrySARIF); err != nil {
+		t.Fatalf("telemetry SARIF validation failed: %v\n%s", err, out)
+	}
+	var telemetryLog sarifLog
+	if err := json.Unmarshal(telemetrySARIF, &telemetryLog); err != nil {
+		t.Fatal(err)
+	}
+	var checked bool
+	for _, result := range telemetryLog.Runs[0].Results {
+		if result.RuleID == "FS-PATH-TRAVERSAL" && result.Properties["dynamic_reason"] == "seccomp_unavailable" {
+			checked = true
+		}
+	}
+	if !checked {
+		t.Fatalf("telemetry SARIF missing seccomp_unavailable dynamic reason: %s", telemetrySARIF)
+	}
 }
 
 // Exercise the real CLI and engine across v3, v6, v7, and wave4 fixtures

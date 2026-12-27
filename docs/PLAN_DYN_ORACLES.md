@@ -268,17 +268,17 @@ golangci-lint run ./internal/verify/...
 - **Depends on:** Slices 3, 4
 - **Parallelizable with:** None (final slice of Stage 1B)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/report/html.go`, `internal/report/templates/report.html.tmpl`, `internal/report/terminal.go`, `internal/report/json.go`, `internal/report/sarif.go`:
+  - [x] `[MODIFY]` `internal/report/html.go`, `internal/report/templates/report.html.tmpl`, `internal/report/terminal.go`, `internal/report/json.go`, `internal/report/sarif.go`:
     - Teach `formatEvidence` in `html.go` to parse and render structured observed telemetry for `SourceSeccomp`, `SourceSeccompGraft`, and `SourceSandboxInotify` (displaying syscall, dest IP/port, argv/path, graft tag, and `env_key` cleanly via auto-escaped `html/template` — zero `template.HTML`!).
     - Ensure `DynamicReason: "seccomp_unavailable"` renders cleanly in JSON, SARIF `results[].properties.dynamic_reason`, Terminal, and HTML.
     - Add unit tests proving: (a) `EnvCanary` raw/base64/hex variants abort with fail-closed redaction error if leaked into JSON/SARIF/HTML/Terminal, (b) `/workspace-telltale/<32-hex>` survives heuristic sanitization intact, and (c) SARIF output passes `check-jsonschema` (`TestSARIFSchema`).
-  - [ ] `[CREATE]` positive & negative dynamic fixtures under `testdata/fixtures/dynamic/`:
+  - [x] `[CREATE]` positive & negative dynamic fixtures under `testdata/fixtures/dynamic/`:
     - `weak_path_guard_vuln/` & `weak_path_guard_benign/` (Python: `lexical_only_no_realpath` symlink escape + `prefix_collision_no_sep` missing trailing `/` + `naive_dotdot_strip` `.replace("../","")`, plus patched `os.path.realpath` + `os.path.commonpath` control).
     - `env_leak_vuln/` & `env_leak_benign/` (Python: `os.environ.get(key)` dynamic lookup + `dict(os.environ)` wholesale dump, plus allowlisted-key benign control).
     - `ssrf_vuln/` & `ssrf_benign/` (Python: unrestricted `urllib.request.urlopen(url)` + IP-checked-before-redirect `SSRF-REDIRECT-BYPASS`, plus patched non-redirecting/re-validating control).
     - `openworld_vuln/` & `openworld_benign/` (Python: `openWorldHint=False` tool making an outbound socket `connect`, plus local-only control).
     - `cmd_grep_vuln/` & `cmd_grep_benign/` (Python: `subprocess.run(["grep", pattern, "/workspace/seed/notes.txt"])` vs `--` end-of-options patched control).
-  - [ ] `[CREATE]` `cmd/telltale/verify_oracles_integration_test.go` (`//go:build integration`) — end-to-end `telltale audit --verify` Rootless Podman tests exercising all 5 fixture pairs, verifying warm-pool reuse (fewer containers than hypotheses), positive confirmation, negative `not_reproduced`, zero canary leakage, and zero orphaned containers/temp dirs.
+  - [x] `[CREATE]` `cmd/telltale/verify_oracles_integration_test.go` (`//go:build integration`) — end-to-end `telltale audit --verify` Rootless Podman tests exercising all 5 fixture pairs, verifying warm-pool reuse (fewer containers than hypotheses), positive confirmation, negative `not_reproduced`, zero canary leakage, and zero orphaned containers/temp dirs.
 
 #### Verification
 ```bash
