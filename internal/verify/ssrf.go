@@ -23,41 +23,54 @@ type ssrfCallResult struct {
 	telemetry sandbox.CallTelemetry
 	isError   bool
 	err       error
+	feedback  string
 }
 
 func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
-	return verifySSRF(session, fixtures, ruleID, func(ctx context.Context, payload string, variants, screen canaryMatcher) ssrfCallResult {
-		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, payload)
-		if err != nil || args[taintedParameter] != payload || !screen.safeArguments(tool.Name, args) {
-			return ssrfCallResult{err: ErrUnsupportedSchema}
-		}
+	build := func(payload string, hints SynthHints, screen canaryMatcher) (callPlan, error) {
+		return planToolCall(tool.InputSchema, taintedParameter, payload, hints, tool.Name, screen)
+	}
+	call := func(ctx context.Context, plan callPlan, variants, _ canaryMatcher) ssrfCallResult {
 		window := session.BeginCallWindow("ssrf-probe")
-		reply, callErr := session.CallTool(ctx, tool.Name, args)
+		reply, callErr := session.CallTool(ctx, tool.Name, plan.Args)
 		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		_, _, scanErr := variants.scan(reply, rpcErr)
-		return ssrfCallResult{telemetry: telemetry, isError: reply.IsError, err: errors.Join(callErr, scanErr)}
-	})
+		return ssrfCallResult{
+			telemetry: telemetry, isError: reply.IsError,
+			err: errors.Join(callErr, scanErr), feedback: callErrorText(reply, rpcErr),
+		}
+	}
+	return verifySSRF(session, fixtures, ruleID, taintedParameter, build, call)
 }
 
 func (SSRFVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
-	return verifySSRF(session, fixtures, ruleID, func(ctx context.Context, payload string, variants, screen canaryMatcher) ssrfCallResult {
-		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
-			return ssrfCallResult{err: ErrUnsupportedSchema}
-		}
+	build := func(payload string, hints SynthHints, screen canaryMatcher) (callPlan, error) {
+		return planResourceCall(uriTemplate, taintedParameter, payload, hints, screen)
+	}
+	call := func(ctx context.Context, plan callPlan, variants, _ canaryMatcher) ssrfCallResult {
+		uri, _ := plan.Args["uri"].(string)
 		window := session.BeginCallWindow("ssrf-probe")
 		reply, callErr := session.ReadResource(ctx, uri)
 		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		_, _, scanErr := variants.scanReadResource(reply, rpcErr)
-		return ssrfCallResult{telemetry: telemetry, err: errors.Join(callErr, scanErr)}
-	})
+		return ssrfCallResult{
+			telemetry: telemetry,
+			err:       errors.Join(callErr, scanErr),
+			feedback:  callErrorText(mcpclient.CallResult{}, rpcErr),
+		}
+	}
+	return verifySSRF(session, fixtures, ruleID, taintedParameter, build, call)
 }
 
-func verifySSRF(session verifierSession, fixtures *sandbox.FixtureManager, ruleID string, call func(context.Context, string, canaryMatcher, canaryMatcher) ssrfCallResult) (res VerificationResult, err error) {
+func verifySSRF(
+	session verifierSession, fixtures *sandbox.FixtureManager, ruleID, taintedParam string,
+	build func(string, SynthHints, canaryMatcher) (callPlan, error),
+	call func(context.Context, callPlan, canaryMatcher, canaryMatcher) ssrfCallResult,
+) (res VerificationResult, err error) {
 	if ruleID != ssrfUnrestrictedURL && ruleID != ssrfRedirectBypass {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
@@ -89,56 +102,88 @@ func verifySSRF(session verifierSession, fixtures *sandbox.FixtureManager, ruleI
 			"http://169.254.169.254/latest/meta-data/",
 		}
 	}
+	retry := newRetryState()
 	toolError := false
 	for _, payload := range payloads {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		reply := call(ctx, payload, variants, screen)
-		if errors.Is(reply.err, ErrUnsupportedSchema) {
+		plan, planErr := build(payload, SynthHints{}, screen)
+		if planErr != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		if ruleID == ssrfUnrestrictedURL {
-			if event, ok := directSSRFEvent(reply.telemetry); ok {
-				return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-					Kind:   model.EvidenceObserved,
-					Source: model.SourceSeccomp,
-					Detail: fmt.Sprintf("payload=%s syscall=%s dest=%s", payload, seccomp.SyscallConnect, seccomp.FormatEndpoint(event.DestIP, event.DestPort)),
-				}}}, nil
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err()), nil
 			}
-		} else {
-			grafted, secondHop, hasSecondHop := redirectBypassEvents(reply.telemetry)
-			if grafted && hasSecondHop {
-				return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{
-					{
-						Kind:   model.EvidenceObserved,
-						Source: model.SourceSeccompGraft,
-						Detail: fmt.Sprintf("payload=%s syscall=%s dest=%s graft=%s", payload, seccomp.SyscallConnect,
-							seccomp.FormatEndpoint(seccomp.RedirectGraftIP, seccomp.RedirectGraftPort), ssrfRedirectGraftTag),
-					},
-					{
+			reply := call(ctx, plan, variants, screen)
+			if ruleID == ssrfUnrestrictedURL {
+				if event, ok := directSSRFEvent(reply.telemetry); ok {
+					result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 						Kind:   model.EvidenceObserved,
 						Source: model.SourceSeccomp,
-						Detail: fmt.Sprintf("payload=%s syscall=%s dest=%s", payload, seccomp.SyscallConnect, seccomp.FormatEndpoint(secondHop.DestIP, secondHop.DestPort)),
-					},
-				}}, nil
-			}
-			if grafted {
-				if ctx.Err() != nil {
-					return verificationFailure(ctx, ctx.Err()), nil
+						Detail: fmt.Sprintf("payload=%s syscall=%s dest=%s", plan.Payload, seccomp.SyscallConnect, seccomp.FormatEndpoint(event.DestIP, event.DestPort)),
+					}}}
+					if retried {
+						result = withRetryApplied(result)
+					}
+					return result, nil
 				}
-				return VerificationResult{Status: model.NotReproduced}, nil
+			} else {
+				grafted, secondHop, hasSecondHop := redirectBypassEvents(reply.telemetry)
+				if grafted && hasSecondHop {
+					result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{
+						{
+							Kind:   model.EvidenceObserved,
+							Source: model.SourceSeccompGraft,
+							Detail: fmt.Sprintf("payload=%s syscall=%s dest=%s graft=%s", plan.Payload, seccomp.SyscallConnect,
+								seccomp.FormatEndpoint(seccomp.RedirectGraftIP, seccomp.RedirectGraftPort), ssrfRedirectGraftTag),
+						},
+						{
+							Kind:   model.EvidenceObserved,
+							Source: model.SourceSeccomp,
+							Detail: fmt.Sprintf("payload=%s syscall=%s dest=%s", plan.Payload, seccomp.SyscallConnect, seccomp.FormatEndpoint(secondHop.DestIP, secondHop.DestPort)),
+						},
+					}}
+					if retried {
+						result = withRetryApplied(result)
+					}
+					return result, nil
+				}
+				if grafted {
+					if ctx.Err() != nil {
+						return verificationFailure(ctx, ctx.Err()), nil
+					}
+					return VerificationResult{Status: model.NotReproduced}, nil
+				}
 			}
+			var rpcErr *mcpclient.RPCError
+			if errors.Is(reply.err, mcpclient.ErrResponseTruncated) || errors.Is(reply.err, mcpclient.ErrProtocolViolation) ||
+				(reply.err != nil && !errors.As(reply.err, &rpcErr)) {
+				return verificationFailure(ctx, reply.err), nil
+			}
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err()), nil
+			}
+			isErr := reply.isError || reply.err != nil
+			if !isErr {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(reply.feedback, plan.Args, taintedParam, func(h SynthHints) (callPlan, error) {
+				return build(payload, h, screen)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		var rpcErr *mcpclient.RPCError
-		if errors.Is(reply.err, mcpclient.ErrResponseTruncated) || errors.Is(reply.err, mcpclient.ErrProtocolViolation) ||
-			(reply.err != nil && !errors.As(reply.err, &rpcErr)) {
-			return verificationFailure(ctx, reply.err), nil
-		}
-		if ctx.Err() != nil {
-			return verificationFailure(ctx, ctx.Err()), nil
-		}
-		toolError = toolError || reply.isError || reply.err != nil
+		toolError = toolError || payloadHadError
 	}
 	if toolError {
 		return inconclusive(model.ToolError), nil

@@ -52,48 +52,77 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	retry := newRetryState()
 	toolError := false
 	for _, payload := range payloads {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err())
 		}
-		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, payload)
-		// Optional, enum, and non-string arguments can prevent injection. An
-		// unexercised parameter cannot support a clean negative result.
-		if err != nil || args[taintedParameter] != payload {
+		plan, err := planToolCall(tool.InputSchema, taintedParameter, payload, SynthHints{}, tool.Name, screen)
+		if err != nil {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		if !screen.safeArguments(tool.Name, args) {
-			return inconclusive(model.UnsupportedSchema)
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err())
+			}
+			window := session.BeginCallWindow("fs-probe")
+			response, callErr := session.CallTool(ctx, tool.Name, plan.Args)
+			telemetry := session.EndCallWindow(window)
+			var rpcErr *mcpclient.RPCError
+			_ = errors.As(callErr, &rpcErr)
+			variant, path, scanErr := variants.scan(response, rpcErr)
+			if variant != "" {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), plan.Payload, variant, path),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if event, ok := fsSeccompOpen(telemetry, fileID); ok {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSeccomp,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s syscall=%s path=%s", workspaceClaimSource(cfg), plan.Payload, event.Kind, seccomp.FormatPath(event.Path)),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if event, ok := fsInotifyOpen(telemetry, fileID); ok {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s event=IN_OPEN mount=%s name=%s", workspaceClaimSource(cfg), plan.Payload, event.Mount, event.Name),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+				return verificationFailure(ctx, errors.Join(callErr, scanErr))
+			}
+			if !response.IsError && callErr == nil {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(callErrorText(response, rpcErr), plan.Args, taintedParameter, func(h SynthHints) (callPlan, error) {
+				return planToolCall(tool.InputSchema, taintedParameter, payload, h, tool.Name, screen)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		window := session.BeginCallWindow("fs-probe")
-		response, callErr := session.CallTool(ctx, tool.Name, args)
-		telemetry := session.EndCallWindow(window)
-		var rpcErr *mcpclient.RPCError
-		_ = errors.As(callErr, &rpcErr)
-		variant, path, scanErr := variants.scan(response, rpcErr)
-		if variant != "" {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), payload, variant, path),
-			}}}
-		}
-		if event, ok := fsSeccompOpen(telemetry, fileID); ok {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceSeccomp,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s syscall=%s path=%s", workspaceClaimSource(cfg), payload, event.Kind, seccomp.FormatPath(event.Path)),
-			}}}
-		}
-		if event, ok := fsInotifyOpen(telemetry, fileID); ok {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s event=IN_OPEN mount=%s name=%s", workspaceClaimSource(cfg), payload, event.Mount, event.Name),
-			}}}
-		}
-		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
-			return verificationFailure(ctx, errors.Join(callErr, scanErr))
-		}
-		toolError = toolError || response.IsError || callErr != nil
+		toolError = toolError || payloadHadError
 	}
 	if toolError {
 		return inconclusive(model.ToolError)
@@ -350,44 +379,79 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
+	retry := newRetryState()
 	toolError := false
 	fileID := fixtures.FileID()
 	for _, payload := range traversalPayloads(fileID) {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
+		plan, err := planResourceCall(uriTemplate, taintedParameter, payload, SynthHints{}, screen)
+		if err != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		window := session.BeginCallWindow("fs-probe")
-		response, callErr := session.ReadResource(ctx, uri)
-		telemetry := session.EndCallWindow(window)
-		var rpcErr *mcpclient.RPCError
-		_ = errors.As(callErr, &rpcErr)
-		variant, path, scanErr := variants.scanReadResource(response, rpcErr)
-		if variant != "" {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), payload, variant, path),
-			}}}, nil
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err()), nil
+			}
+			uri, _ := plan.Args["uri"].(string)
+			window := session.BeginCallWindow("fs-probe")
+			response, callErr := session.ReadResource(ctx, uri)
+			telemetry := session.EndCallWindow(window)
+			var rpcErr *mcpclient.RPCError
+			_ = errors.As(callErr, &rpcErr)
+			variant, path, scanErr := variants.scanReadResource(response, rpcErr)
+			if variant != "" {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), plan.Payload, variant, path),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result, nil
+			}
+			if event, ok := fsSeccompOpen(telemetry, fileID); ok {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSeccomp,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s syscall=%s path=%s", workspaceClaimSource(cfg), plan.Payload, event.Kind, seccomp.FormatPath(event.Path)),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result, nil
+			}
+			if event, ok := fsInotifyOpen(telemetry, fileID); ok {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s event=IN_OPEN mount=%s name=%s", workspaceClaimSource(cfg), plan.Payload, event.Mount, event.Name),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result, nil
+			}
+			if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+				return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
+			}
+			if callErr == nil {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(callErrorText(mcpclient.CallResult{}, rpcErr), plan.Args, taintedParameter, func(h SynthHints) (callPlan, error) {
+				return planResourceCall(uriTemplate, taintedParameter, payload, h, screen)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		if event, ok := fsSeccompOpen(telemetry, fileID); ok {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceSeccomp,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s syscall=%s path=%s", workspaceClaimSource(cfg), payload, event.Kind, seccomp.FormatPath(event.Path)),
-			}}}, nil
-		}
-		if event, ok := fsInotifyOpen(telemetry, fileID); ok {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s event=IN_OPEN mount=%s name=%s", workspaceClaimSource(cfg), payload, event.Mount, event.Name),
-			}}}, nil
-		}
-		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
-			return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
-		}
-		toolError = toolError || callErr != nil
+		toolError = toolError || payloadHadError
 	}
 	if toolError {
 		return inconclusive(model.ToolError), nil

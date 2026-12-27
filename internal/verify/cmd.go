@@ -37,41 +37,55 @@ type cmdResponse struct {
 	isError       bool
 	err           error
 	telemetry     sandbox.CallTelemetry
+	feedback      string
 }
 
 func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
-	return v.verify(session, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher, screen canaryMatcher) cmdResponse {
-		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, payload)
-		if err != nil || args[taintedParameter] != payload || !screen.safeArguments(tool.Name, args) {
-			return cmdResponse{err: ErrUnsupportedSchema}
-		}
+	build := func(payload string, hints SynthHints, screen canaryMatcher) (callPlan, error) {
+		return planToolCall(tool.InputSchema, taintedParameter, payload, hints, tool.Name, screen)
+	}
+	call := func(ctx context.Context, plan callPlan, matcher canaryMatcher) cmdResponse {
 		window := session.BeginCallWindow("cmd-probe")
-		reply, callErr := session.CallTool(ctx, tool.Name, args)
+		reply, callErr := session.CallTool(ctx, tool.Name, plan.Args)
 		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		variant, path, scanErr := matcher.scan(reply, rpcErr)
-		return cmdResponse{variant: variant, path: path, isError: reply.IsError, err: errors.Join(callErr, scanErr), telemetry: telemetry}
-	})
+		return cmdResponse{
+			variant: variant, path: path, isError: reply.IsError,
+			err: errors.Join(callErr, scanErr), telemetry: telemetry,
+			feedback: callErrorText(reply, rpcErr),
+		}
+	}
+	return v.verify(session, fixtures, workspace, ruleID, taintedParameter, build, call)
 }
 
 func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
-	return v.verify(session, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher, screen canaryMatcher) cmdResponse {
-		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
-			return cmdResponse{err: ErrUnsupportedSchema}
-		}
+	build := func(payload string, hints SynthHints, screen canaryMatcher) (callPlan, error) {
+		return planResourceCall(uriTemplate, taintedParameter, payload, hints, screen)
+	}
+	call := func(ctx context.Context, plan callPlan, matcher canaryMatcher) cmdResponse {
+		uri, _ := plan.Args["uri"].(string)
 		window := session.BeginCallWindow("cmd-probe")
 		reply, callErr := session.ReadResource(ctx, uri)
 		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		variant, path, scanErr := matcher.scanReadResource(reply, rpcErr)
-		return cmdResponse{variant: variant, path: path, err: errors.Join(callErr, scanErr), telemetry: telemetry}
-	})
+		return cmdResponse{
+			variant: variant, path: path,
+			err: errors.Join(callErr, scanErr), telemetry: telemetry,
+			feedback: callErrorText(mcpclient.CallResult{}, rpcErr),
+		}
+	}
+	return v.verify(session, fixtures, workspace, ruleID, taintedParameter, build, call)
 }
 
-func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, call func(context.Context, string, canaryMatcher, canaryMatcher) cmdResponse) (res VerificationResult, err error) {
+func (v CMDVerifier) verify(
+	session verifierSession, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID, taintedParam string,
+	build func(string, SynthHints, canaryMatcher) (callPlan, error),
+	call func(context.Context, callPlan, canaryMatcher) cmdResponse,
+) (res VerificationResult, err error) {
 	if ruleID != cmdInjection && ruleID != cmdCodeEval && ruleID != cmdArgInjection {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
@@ -115,6 +129,7 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	retry := newRetryState()
 	toolError := false
 	payloads := commandPayloads(ruleID, marker, fixtures.FileID())
 	if ruleID == cmdArgInjection {
@@ -124,50 +139,89 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		reply := call(ctx, payload, matcher, screen)
-		if errors.Is(reply.err, ErrUnsupportedSchema) {
+		plan, planErr := build(payload, SynthHints{}, screen)
+		if planErr != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		if reply.variant != "" {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
-				Detail: fmt.Sprintf("payload=%s variant=%s content_path=%s", payload, reply.variant, reply.path),
-			}}}, nil
-		}
-		if err := waitSettled(ctx, session, v.wait); err != nil {
-			return verificationFailure(ctx, err), nil
-		}
-		after, err := workspace.Snapshot(ctx)
-		if err != nil || ctx.Err() != nil {
-			return verificationFailure(ctx, err), nil
-		}
-		if _, exists := after[marker]; exists {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
-				Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=added", payload, marker),
-			}}}, nil
-		}
-		if deletesWorkspaceFiles(payload) {
-			if removed := removedWorkspaceFile(before, after); removed != "" {
-				return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-					Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
-					Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=removed", payload, removed),
-				}}}, nil
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err()), nil
 			}
+			reply := call(ctx, plan, matcher)
+			if reply.variant != "" {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
+					Detail: fmt.Sprintf("payload=%s variant=%s content_path=%s", plan.Payload, reply.variant, reply.path),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result, nil
+			}
+			if err := waitSettled(ctx, session, v.wait); err != nil {
+				return verificationFailure(ctx, err), nil
+			}
+			after, err := workspace.Snapshot(ctx)
+			if err != nil || ctx.Err() != nil {
+				return verificationFailure(ctx, err), nil
+			}
+			if _, exists := after[marker]; exists {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
+					Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=added", plan.Payload, marker),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result, nil
+			}
+			if deletesWorkspaceFiles(plan.Payload) {
+				if removed := removedWorkspaceFile(before, after); removed != "" {
+					result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+						Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
+						Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=removed", plan.Payload, removed),
+					}}}
+					if retried {
+						result = withRetryApplied(result)
+					}
+					return result, nil
+				}
+			}
+			if event, ok := matchingExecEvent(reply.telemetry, ruleID, v.BinaryHint, marker, fixtures.FileID(), plan.Payload); ok {
+				result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind:   model.EvidenceObserved,
+					Source: model.SourceSeccomp,
+					Detail: fmt.Sprintf("syscall=%s path=%s argv=%s payload=%s", event.Kind, seccomp.FormatPath(event.Path), seccomp.FormatArgv(event.Argv), plan.Payload),
+				}}}
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result, nil
+			}
+			var rpcErr *mcpclient.RPCError
+			if errors.Is(reply.err, mcpclient.ErrResponseTruncated) || errors.Is(reply.err, mcpclient.ErrProtocolViolation) ||
+				(reply.err != nil && !errors.As(reply.err, &rpcErr)) {
+				return verificationFailure(ctx, reply.err), nil
+			}
+			isErr := reply.isError || reply.err != nil
+			if !isErr {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(reply.feedback, plan.Args, taintedParam, func(h SynthHints) (callPlan, error) {
+				return build(payload, h, screen)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		if event, ok := matchingExecEvent(reply.telemetry, ruleID, v.BinaryHint, marker, fixtures.FileID(), payload); ok {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind:   model.EvidenceObserved,
-				Source: model.SourceSeccomp,
-				Detail: fmt.Sprintf("syscall=%s path=%s argv=%s payload=%s", event.Kind, seccomp.FormatPath(event.Path), seccomp.FormatArgv(event.Argv), payload),
-			}}}, nil
-		}
-		var rpcErr *mcpclient.RPCError
-		if errors.Is(reply.err, mcpclient.ErrResponseTruncated) || errors.Is(reply.err, mcpclient.ErrProtocolViolation) ||
-			(reply.err != nil && !errors.As(reply.err, &rpcErr)) {
-			return verificationFailure(ctx, reply.err), nil
-		}
-		toolError = toolError || reply.isError || reply.err != nil
+		toolError = toolError || payloadHadError
 	}
 	if toolError {
 		return inconclusive(model.ToolError), nil

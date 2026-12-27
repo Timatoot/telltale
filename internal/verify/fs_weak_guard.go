@@ -145,36 +145,70 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	retry := newRetryState()
 	toolError := false
 	for _, probe := range probes {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err())
 		}
-		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, probe.payload)
-		if err != nil || args[taintedParameter] != probe.payload || !screen.safeArguments(tool.Name, args) {
+		plan, err := planToolCall(tool.InputSchema, taintedParameter, probe.payload, SynthHints{}, tool.Name, screen)
+		if err != nil {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		window := session.BeginCallWindow("fs-weak-path-guard")
-		reply, callErr := session.CallTool(ctx, tool.Name, args)
-		var rpcErr *mcpclient.RPCError
-		_ = errors.As(callErr, &rpcErr)
-		variant, contentPath, scanErr := matcher.scan(reply, rpcErr)
-		if variant != "" {
-			_ = session.EndCallWindow(window)
-			return weakGuardConfirmed(model.SourceMCPStdio, fmt.Sprintf("guard_reason=%s payload=%s variant=%s content_path=%s", probe.reason, probe.payload, variant, contentPath))
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err())
+			}
+			window := session.BeginCallWindow("fs-weak-path-guard")
+			reply, callErr := session.CallTool(ctx, tool.Name, plan.Args)
+			var rpcErr *mcpclient.RPCError
+			_ = errors.As(callErr, &rpcErr)
+			variant, contentPath, scanErr := matcher.scan(reply, rpcErr)
+			if variant != "" {
+				_ = session.EndCallWindow(window)
+				result := weakGuardConfirmed(model.SourceMCPStdio, fmt.Sprintf("guard_reason=%s payload=%s variant=%s content_path=%s", probe.reason, plan.Payload, variant, contentPath))
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			settleErr := waitSettled(ctx, session, nil)
+			telemetry := session.EndCallWindow(window)
+			if event, ok := weakGuardSeccompHit(telemetry, fileID); ok {
+				result := weakGuardConfirmed(model.SourceSeccomp, fmt.Sprintf("guard_reason=%s payload=%s syscall=%s path=%s", probe.reason, plan.Payload, event.Kind, event.Path))
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if event, ok := weakGuardInotifyHit(telemetry, fileID); ok {
+				result := weakGuardConfirmed(model.SourceSandboxInotify, fmt.Sprintf("guard_reason=%s payload=%s mount=%s name=%s event=%s", probe.reason, plan.Payload, event.Mount, event.Name, event.Kind))
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if settleErr != nil || scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+				return verificationFailure(ctx, errors.Join(callErr, scanErr, settleErr))
+			}
+			if !reply.IsError && callErr == nil {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(callErrorText(reply, rpcErr), plan.Args, taintedParameter, func(h SynthHints) (callPlan, error) {
+				return planToolCall(tool.InputSchema, taintedParameter, probe.payload, h, tool.Name, screen)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		settleErr := waitSettled(ctx, session, nil)
-		telemetry := session.EndCallWindow(window)
-		if event, ok := weakGuardSeccompHit(telemetry, fileID); ok {
-			return weakGuardConfirmed(model.SourceSeccomp, fmt.Sprintf("guard_reason=%s payload=%s syscall=%s path=%s", probe.reason, probe.payload, event.Kind, event.Path))
-		}
-		if event, ok := weakGuardInotifyHit(telemetry, fileID); ok {
-			return weakGuardConfirmed(model.SourceSandboxInotify, fmt.Sprintf("guard_reason=%s payload=%s mount=%s name=%s event=%s", probe.reason, probe.payload, event.Mount, event.Name, event.Kind))
-		}
-		if settleErr != nil || scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
-			return verificationFailure(ctx, errors.Join(callErr, scanErr, settleErr))
-		}
-		toolError = toolError || reply.IsError || callErr != nil
+		toolError = toolError || payloadHadError
 	}
 	if toolError {
 		return inconclusive(model.ToolError)
@@ -188,36 +222,71 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	retry := newRetryState()
 	toolError := false
 	for _, probe := range probes {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err())
 		}
-		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, probe.payload)
-		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
+		plan, err := planResourceCall(uriTemplate, taintedParameter, probe.payload, SynthHints{}, screen)
+		if err != nil {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		window := session.BeginCallWindow("fs-weak-path-guard")
-		reply, callErr := session.ReadResource(ctx, uri)
-		var rpcErr *mcpclient.RPCError
-		_ = errors.As(callErr, &rpcErr)
-		variant, contentPath, scanErr := matcher.scanReadResource(reply, rpcErr)
-		if variant != "" {
-			_ = session.EndCallWindow(window)
-			return weakGuardConfirmed(model.SourceMCPStdio, fmt.Sprintf("guard_reason=%s payload=%s variant=%s content_path=%s", probe.reason, probe.payload, variant, contentPath))
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err())
+			}
+			uri, _ := plan.Args["uri"].(string)
+			window := session.BeginCallWindow("fs-weak-path-guard")
+			reply, callErr := session.ReadResource(ctx, uri)
+			var rpcErr *mcpclient.RPCError
+			_ = errors.As(callErr, &rpcErr)
+			variant, contentPath, scanErr := matcher.scanReadResource(reply, rpcErr)
+			if variant != "" {
+				_ = session.EndCallWindow(window)
+				result := weakGuardConfirmed(model.SourceMCPStdio, fmt.Sprintf("guard_reason=%s payload=%s variant=%s content_path=%s", probe.reason, plan.Payload, variant, contentPath))
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			settleErr := waitSettled(ctx, session, nil)
+			telemetry := session.EndCallWindow(window)
+			if event, ok := weakGuardSeccompHit(telemetry, fileID); ok {
+				result := weakGuardConfirmed(model.SourceSeccomp, fmt.Sprintf("guard_reason=%s payload=%s syscall=%s path=%s", probe.reason, plan.Payload, event.Kind, event.Path))
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if event, ok := weakGuardInotifyHit(telemetry, fileID); ok {
+				result := weakGuardConfirmed(model.SourceSandboxInotify, fmt.Sprintf("guard_reason=%s payload=%s mount=%s name=%s event=%s", probe.reason, plan.Payload, event.Mount, event.Name, event.Kind))
+				if retried {
+					result = withRetryApplied(result)
+				}
+				return result
+			}
+			if settleErr != nil || scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+				return verificationFailure(ctx, errors.Join(callErr, scanErr, settleErr))
+			}
+			if callErr == nil {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(callErrorText(mcpclient.CallResult{}, rpcErr), plan.Args, taintedParameter, func(h SynthHints) (callPlan, error) {
+				return planResourceCall(uriTemplate, taintedParameter, probe.payload, h, screen)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		settleErr := waitSettled(ctx, session, nil)
-		telemetry := session.EndCallWindow(window)
-		if event, ok := weakGuardSeccompHit(telemetry, fileID); ok {
-			return weakGuardConfirmed(model.SourceSeccomp, fmt.Sprintf("guard_reason=%s payload=%s syscall=%s path=%s", probe.reason, probe.payload, event.Kind, event.Path))
-		}
-		if event, ok := weakGuardInotifyHit(telemetry, fileID); ok {
-			return weakGuardConfirmed(model.SourceSandboxInotify, fmt.Sprintf("guard_reason=%s payload=%s mount=%s name=%s event=%s", probe.reason, probe.payload, event.Mount, event.Name, event.Kind))
-		}
-		if settleErr != nil || scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
-			return verificationFailure(ctx, errors.Join(callErr, scanErr, settleErr))
-		}
-		toolError = toolError || callErr != nil
+		toolError = toolError || payloadHadError
 	}
 	if toolError {
 		return inconclusive(model.ToolError)

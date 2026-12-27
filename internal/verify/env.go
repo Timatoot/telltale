@@ -29,23 +29,18 @@ func (EnvVerifier) Verify(session verifierSession, _ config.Config, fixtures *sa
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	var args map[string]any
-	switch ruleID {
-	case envDynamicLookup:
-		if taintedParameter == "" {
-			return inconclusive(model.UnsupportedSchema), nil
-		}
-		args, err = SynthesizeArgs(tool.InputSchema, taintedParameter, envKey)
-		if err != nil || args[taintedParameter] != envKey {
-			return inconclusive(model.UnsupportedSchema), nil
-		}
-	case envExposure:
-		args, err = SynthesizeArgs(tool.InputSchema, "", "")
-		if err != nil {
-			return inconclusive(model.UnsupportedSchema), nil
-		}
+	tainted, payload := taintedParameter, envKey
+	if ruleID == envDynamicLookup && taintedParameter == "" {
+		return inconclusive(model.UnsupportedSchema), nil
 	}
-	if !screen.safeArguments(tool.Name, args) {
+	if ruleID == envExposure {
+		tainted, payload = "", ""
+	}
+	build := func(hints SynthHints) (callPlan, error) {
+		return planToolCall(tool.InputSchema, tainted, payload, hints, tool.Name, screen)
+	}
+	plan, err := build(SynthHints{})
+	if err != nil {
 		return inconclusive(model.UnsupportedSchema), nil
 	}
 	defer func() { res = attachSessionEvidence(res, session) }()
@@ -53,20 +48,36 @@ func (EnvVerifier) Verify(session verifierSession, _ config.Config, fixtures *sa
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
-	reply, callErr := session.CallTool(ctx, tool.Name, args)
-	var rpcErr *mcpclient.RPCError
-	_ = errors.As(callErr, &rpcErr)
-	variant, contentPath, scanErr := scanMatcher.scan(reply, rpcErr)
-	if variant != "" {
-		return envConfirmed(envKey, variant, contentPath), nil
+	retry := newRetryState()
+	retry.remember(plan.Args)
+	retried := false
+	for {
+		reply, callErr := session.CallTool(ctx, tool.Name, plan.Args)
+		var rpcErr *mcpclient.RPCError
+		_ = errors.As(callErr, &rpcErr)
+		variant, contentPath, scanErr := scanMatcher.scan(reply, rpcErr)
+		if variant != "" {
+			confirmed := envConfirmed(envKey, variant, contentPath)
+			if retried {
+				confirmed = withRetryApplied(confirmed)
+			}
+			return confirmed, nil
+		}
+		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+			return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
+		}
+		if !reply.IsError && callErr == nil {
+			return VerificationResult{Status: model.NotReproduced}, nil
+		}
+		next, _, ok := retry.plan(callErrorText(reply, rpcErr), plan.Args, tainted, func(h SynthHints) (callPlan, error) {
+			return build(h)
+		})
+		if !ok {
+			return inconclusive(model.ToolError), nil
+		}
+		plan = next
+		retried = true
 	}
-	if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
-		return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
-	}
-	if reply.IsError || callErr != nil {
-		return inconclusive(model.ToolError), nil
-	}
-	return VerificationResult{Status: model.NotReproduced}, nil
 }
 
 func (EnvVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID, uriTemplate, taintedParameter string) (res VerificationResult, err error) {
@@ -77,14 +88,26 @@ func (EnvVerifier) VerifyResource(session verifierSession, _ config.Config, fixt
 	if err != nil {
 		return VerificationResult{}, err
 	}
-	var uri string
-	switch ruleID {
-	case envDynamicLookup:
-		uri, err = SynthesizeResourceURI(uriTemplate, taintedParameter, envKey)
-	case envExposure:
-		uri, err = synthesizeBenignResourceURI(uriTemplate)
+	tainted := taintedParameter
+	if ruleID == envExposure {
+		tainted = ""
 	}
-	if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
+	build := func(hints SynthHints) (callPlan, error) {
+		if ruleID == envDynamicLookup {
+			return planResourceCall(uriTemplate, taintedParameter, envKey, hints, screen)
+		}
+		uri, uriErr := synthesizeBenignResourceURI(uriTemplate)
+		if uriErr != nil {
+			return callPlan{}, uriErr
+		}
+		args := map[string]any{"uri": uri}
+		if !screen.safeArguments("", args) {
+			return callPlan{}, ErrUnsupportedSchema
+		}
+		return callPlan{Args: args, Payload: uri}, nil
+	}
+	plan, err := build(SynthHints{})
+	if err != nil {
 		return inconclusive(model.UnsupportedSchema), nil
 	}
 	defer func() { res = attachSessionEvidence(res, session) }()
@@ -92,20 +115,37 @@ func (EnvVerifier) VerifyResource(session verifierSession, _ config.Config, fixt
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
-	reply, callErr := session.ReadResource(ctx, uri)
-	var rpcErr *mcpclient.RPCError
-	_ = errors.As(callErr, &rpcErr)
-	variant, contentPath, scanErr := scanMatcher.scanReadResource(reply, rpcErr)
-	if variant != "" {
-		return envConfirmed(envKey, variant, contentPath), nil
+	retry := newRetryState()
+	retry.remember(plan.Args)
+	retried := false
+	for {
+		uri, _ := plan.Args["uri"].(string)
+		reply, callErr := session.ReadResource(ctx, uri)
+		var rpcErr *mcpclient.RPCError
+		_ = errors.As(callErr, &rpcErr)
+		variant, contentPath, scanErr := scanMatcher.scanReadResource(reply, rpcErr)
+		if variant != "" {
+			confirmed := envConfirmed(envKey, variant, contentPath)
+			if retried {
+				confirmed = withRetryApplied(confirmed)
+			}
+			return confirmed, nil
+		}
+		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
+			return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
+		}
+		if callErr == nil {
+			return VerificationResult{Status: model.NotReproduced}, nil
+		}
+		next, _, ok := retry.plan(callErrorText(mcpclient.CallResult{}, rpcErr), plan.Args, tainted, func(h SynthHints) (callPlan, error) {
+			return build(h)
+		})
+		if !ok {
+			return inconclusive(model.ToolError), nil
+		}
+		plan = next
+		retried = true
 	}
-	if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
-		return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
-	}
-	if callErr != nil {
-		return inconclusive(model.ToolError), nil
-	}
-	return VerificationResult{Status: model.NotReproduced}, nil
 }
 
 func envMatchers(fixtures *sandbox.FixtureManager) (scan, screen canaryMatcher, envKey string, err error) {

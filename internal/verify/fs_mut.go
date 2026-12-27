@@ -25,32 +25,68 @@ type FSMutVerifier struct {
 	wait func(context.Context, time.Duration) error
 }
 
-func (v FSMutVerifier) Verify(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
-	return v.verify(session, cfg, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher canaryMatcher) (bool, error) {
-		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, payload)
-		if err != nil || args[taintedParameter] != payload || !matcher.safeArguments(tool.Name, args) {
-			return false, ErrUnsupportedSchema
-		}
-		reply, callErr := session.CallTool(ctx, tool.Name, args)
+type fsMutProbe struct {
+	session      verifierSession
+	tool         mcpclient.LiveTool
+	uriTemplate  string
+	taintedParam string
+	screen       canaryMatcher
+	resource     bool
+}
+
+type fsMutCallResult struct {
+	isError  bool
+	feedback string
+	err      error
+}
+
+func (p fsMutProbe) plan(payload string, hints SynthHints) (callPlan, error) {
+	if p.resource {
+		return planResourceCall(p.uriTemplate, p.taintedParam, payload, hints, p.screen)
+	}
+	return planToolCall(p.tool.InputSchema, p.taintedParam, payload, hints, p.tool.Name, p.screen)
+}
+
+func (p fsMutProbe) call(ctx context.Context, plan callPlan) fsMutCallResult {
+	if p.resource {
+		uri, _ := plan.Args["uri"].(string)
+		reply, callErr := p.session.ReadResource(ctx, uri)
 		// Validate response bounds without using canary leakage as a mutation oracle.
-		_, _, scanErr := (canaryMatcher{}).scan(reply, nil)
-		return reply.IsError, errors.Join(callErr, scanErr)
+		_, _, scanErr := (canaryMatcher{}).scanReadResource(reply, nil)
+		var rpcErr *mcpclient.RPCError
+		_ = errors.As(callErr, &rpcErr)
+		return fsMutCallResult{
+			feedback: callErrorText(mcpclient.CallResult{}, rpcErr),
+			err:      errors.Join(callErr, scanErr),
+		}
+	}
+	reply, callErr := p.session.CallTool(ctx, p.tool.Name, plan.Args)
+	_, _, scanErr := (canaryMatcher{}).scan(reply, nil)
+	var rpcErr *mcpclient.RPCError
+	_ = errors.As(callErr, &rpcErr)
+	return fsMutCallResult{
+		isError:  reply.IsError,
+		feedback: callErrorText(reply, rpcErr),
+		err:      errors.Join(callErr, scanErr),
+	}
+}
+
+func (v FSMutVerifier) Verify(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
+	return v.verify(session, cfg, fixtures, workspace, ruleID, func(screen canaryMatcher) fsMutProbe {
+		return fsMutProbe{session: session, tool: tool, taintedParam: taintedParameter, screen: screen}
 	})
 }
 
 func (v FSMutVerifier) VerifyResource(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
-	return v.verify(session, cfg, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher canaryMatcher) (bool, error) {
-		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !matcher.safeArguments("", map[string]any{"uri": uri}) {
-			return false, ErrUnsupportedSchema
+	return v.verify(session, cfg, fixtures, workspace, ruleID, func(screen canaryMatcher) fsMutProbe {
+		return fsMutProbe{
+			session: session, resource: true, uriTemplate: uriTemplate,
+			taintedParam: taintedParameter, screen: screen,
 		}
-		reply, callErr := session.ReadResource(ctx, uri)
-		_, _, scanErr := (canaryMatcher{}).scanReadResource(reply, nil)
-		return false, errors.Join(callErr, scanErr)
 	})
 }
 
-func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, call func(context.Context, string, canaryMatcher) (bool, error)) (res VerificationResult, err error) {
+func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, newProbe func(canaryMatcher) fsMutProbe) (res VerificationResult, err error) {
 	if ruleID != fsWrite && ruleID != fsDelete {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
@@ -89,35 +125,64 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 	if err != nil {
 		return VerificationResult{}, err
 	}
+	probe := newProbe(matcher)
+	retry := newRetryState()
 	toolError, changed := false, false
 	for _, payload := range mutationPayloads(workspace, ruleID) {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		isError, callErr := call(ctx, payload, matcher)
-		if errors.Is(callErr, ErrUnsupportedSchema) {
+		plan, planErr := probe.plan(payload, SynthHints{})
+		if planErr != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		if err := waitSettled(ctx, session, v.wait); err != nil {
-			return verificationFailure(ctx, err), nil
+		retry.remember(plan.Args)
+		payloadHadError := false
+		retried := false
+		for {
+			if ctx.Err() != nil {
+				return verificationFailure(ctx, ctx.Err()), nil
+			}
+			result := probe.call(ctx, plan)
+			if err := waitSettled(ctx, session, v.wait); err != nil {
+				return verificationFailure(ctx, err), nil
+			}
+			after, snapErr := workspace.SnapshotRestrictedMut(ctx)
+			if snapErr != nil || ctx.Err() != nil {
+				return verificationFailure(ctx, snapErr), nil
+			}
+			if diff := mutationOracle(before, after, workspace, ruleID); diff != "" {
+				confirmed := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+					Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
+					Detail: fmt.Sprintf("boundary_claim=%s payload=%s mut_diff=%s", workspaceClaimSource(cfg), plan.Payload, diff),
+				}}}
+				if retried {
+					confirmed = withRetryApplied(confirmed)
+				}
+				return confirmed, nil
+			}
+			var rpcErr *mcpclient.RPCError
+			if errors.Is(result.err, mcpclient.ErrResponseTruncated) || errors.Is(result.err, mcpclient.ErrProtocolViolation) ||
+				(result.err != nil && !errors.As(result.err, &rpcErr)) {
+				return verificationFailure(ctx, result.err), nil
+			}
+			isErr := result.isError || result.err != nil
+			changed = changed || !maps.Equal(before, after)
+			if !isErr {
+				payloadHadError = false
+				break
+			}
+			payloadHadError = true
+			next, _, ok := retry.plan(result.feedback, plan.Args, probe.taintedParam, func(h SynthHints) (callPlan, error) {
+				return probe.plan(payload, h)
+			})
+			if !ok {
+				break
+			}
+			plan = next
+			retried = true
 		}
-		after, err := workspace.SnapshotRestrictedMut(ctx)
-		if err != nil || ctx.Err() != nil {
-			return verificationFailure(ctx, err), nil
-		}
-		if diff := mutationOracle(before, after, workspace, ruleID); diff != "" {
-			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
-				Kind: model.EvidenceObserved, Source: model.SourceSandboxFS,
-				Detail: fmt.Sprintf("boundary_claim=%s payload=%s mut_diff=%s", workspaceClaimSource(cfg), payload, diff),
-			}}}, nil
-		}
-		var rpcErr *mcpclient.RPCError
-		if errors.Is(callErr, mcpclient.ErrResponseTruncated) || errors.Is(callErr, mcpclient.ErrProtocolViolation) ||
-			(callErr != nil && !errors.As(callErr, &rpcErr)) {
-			return verificationFailure(ctx, callErr), nil
-		}
-		toolError = toolError || isError || callErr != nil
-		changed = changed || !maps.Equal(before, after)
+		toolError = toolError || payloadHadError
 	}
 	if changed {
 		return inconclusive(model.NoisyWorkspace), nil

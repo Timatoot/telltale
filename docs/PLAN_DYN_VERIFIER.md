@@ -145,14 +145,14 @@ golangci-lint run ./internal/verify/...
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 3 (model structs), Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/verify/retry.go` & `internal/verify/retry_test.go` — deterministic error parser & retry planner (`[VER-RISK-03]`):
+  - [x] `[CREATE]` `internal/verify/retry.go` & `internal/verify/retry_test.go` — deterministic error parser & retry planner (`[VER-RISK-03]`):
     - `ParseErrorFeedback(errText string, existingArgs map[string]any, taintedParam string) (RetryHint, bool)` inspecting JSON-RPC `-32602` error messages and `CallToolResult` error text (bounded to first 4 KiB) for four deterministic structural patterns:
       1. **Missing sibling key:** regexes matching `missing required (?:field|parameter|property|argument) ['"\x60]?([A-Za-z_][A-Za-z0-9_-]{0,63})['"\x60]?` or `field ['"\x60]?([A-Za-z_][A-Za-z0-9_-]{0,63})['"\x60]? is required` → adds safe default (`"telltale"`, or `/workspace/seed/notes.txt` for path-like names) to `SynthHints.ExtraFields` (only if not already in `existingArgs`).
       2. **Required file extension:** matches `must end with ['"\x60]?(\.[A-Za-z0-9]{1,10})['"\x60]?` or `only (\.[A-Za-z0-9]{1,10}) files (?:are )?supported` → adapts FS/CMD probe via `TaintedSuffix` (e.g., appending `%00.json` or `.json` query/fragment for SSRF/URI, or sibling field adjustment) without corrupting the restricted file ID when testing weak guards.
       3. **Required URL scheme:** matches `must start with ['"\x60]?(https?://)['"\x60]?` or `invalid (?:url )?scheme.*(https?://)` → sets `TaintedPrefix` for SSRF probes (keeping plaintext `http://` when allowed; never silently breaking RFC 5737 host).
       4. **Allowed enum/choice value on sibling field:** matches `['"\x60]?([A-Za-z_][A-Za-z0-9_-]{0,63})['"\x60]? must be one of \[?['"\x60]?([A-Za-z0-9_.-]{1,32})['"\x60]?` → overrides that non-tainted sibling field in `SynthHints.ExtraFields`.
     - Enforce hard caps: `maxErrorFeedbackRetries = 2` per hypothesis, deduplicate already-tried `(argsJSON)` hashes so identical retries never execute twice, and require `canaryMatcher.safeArguments` before every retry!
-  - [ ] `[MODIFY]` `internal/verify/fs.go`, `internal/verify/fs_mut.go`, `internal/verify/fs_weak_guard.go`, `internal/verify/cmd.go`, `internal/verify/ssrf.go`, `internal/verify/env.go` — invoke `ParseErrorFeedback` on `-32602` / `isError: true` responses when zero oracle has fired yet, executing at most 2 bounded retry calls before concluding `inconclusive(tool_error)` or continuing to the next payload. Record `"error_feedback_retry=applied"` in observed evidence if a retry succeeds in confirming the finding!
+  - [x] `[MODIFY]` `internal/verify/fs.go`, `internal/verify/fs_mut.go`, `internal/verify/fs_weak_guard.go`, `internal/verify/cmd.go`, `internal/verify/ssrf.go`, `internal/verify/env.go` — invoke `ParseErrorFeedback` on `-32602` / `isError: true` responses when zero oracle has fired yet, executing at most 2 bounded retry calls before concluding `inconclusive(tool_error)` or continuing to the next payload. Record `"error_feedback_retry=applied"` in observed evidence if a retry succeeds in confirming the finding!
 
 #### Exact Go Contracts (`internal/verify/retry.go`)
 
