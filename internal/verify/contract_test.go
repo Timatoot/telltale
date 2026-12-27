@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 type contractPeer struct {
@@ -227,4 +229,221 @@ func TestContractVerifierAttachesListChangedEvidence(t *testing.T) {
 	if out.Status != model.NotReproduced || !slices.Equal(out.Evidence, []model.EvidenceItem{listChanged}) {
 		t.Fatalf("outcome = %+v", out)
 	}
+}
+
+func TestContractOpenWorldVerifier(t *testing.T) {
+	newFixture := func(t *testing.T) (*sandbox.FixtureManager, sandbox.SessionFixtures, canaryMatcher) {
+		t.Helper()
+		fixtures, err := sandbox.NewFixtureManager(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := fixtures.Cleanup(); err != nil {
+				t.Error(err)
+			}
+		})
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := fixtures.ContentToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fixtures, workspace, canaryVariants(token)
+	}
+
+	openWorldTool := mcpclient.LiveTool{Name: "preview", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)}
+
+	t.Run("seccomp unavailable skips without initializing", func(t *testing.T) {
+		_, workspace, canary := newFixture(t)
+		seeded, err := workspace.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer := contractPeer{
+			ctx:  t.Context(),
+			init: func() error { t.Fatal("initialized without seccomp"); return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				t.Fatal("called without seccomp")
+				return mcpclient.CallResult{}, nil
+			},
+			seccompActive: false,
+		}
+		res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, openWorldTool, canary)
+		if res.Status != model.Skipped || res.Reason == nil || *res.Reason != model.SeccompUnavailable || len(res.Evidence) != 0 {
+			t.Fatalf("unexpected seccomp-unavailable outcome: %+v", res)
+		}
+	})
+
+	t.Run("non-loopback connect confirms", func(t *testing.T) {
+		_, workspace, canary := newFixture(t)
+		seeded, err := workspace.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		initCalls, callCalls, begins, ends := 0, 0, 0, 0
+		var gotArgs map[string]any
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { initCalls++; return nil },
+			beginWindow: func(string) uint64 {
+				begins++
+				return 7
+			},
+			endWindow: func(id uint64) sandbox.CallTelemetry {
+				ends++
+				if id != 7 {
+					t.Fatalf("window id = %d", id)
+				}
+				return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind:     seccomp.SyscallConnect,
+					DestIP:   netip.MustParseAddr("203.0.113.10"),
+					DestPort: 443,
+				}}}
+			},
+			call: func(name string, args map[string]any) (mcpclient.CallResult, error) {
+				callCalls++
+				if name != "preview" || args["path"] != "/workspace/seed/notes.txt" {
+					t.Fatalf("unexpected benign call %q %v", name, args)
+				}
+				gotArgs = args
+				return mcpclient.CallResult{}, nil
+			},
+		}
+		res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, openWorldTool, canary)
+		if res.Status != model.Confirmed || len(res.Evidence) != 1 ||
+			res.Evidence[0].Kind != model.EvidenceObserved || res.Evidence[0].Source != model.SourceSeccomp ||
+			res.Evidence[0].Detail != "syscall=connect dest=203.0.113.10:443" {
+			t.Fatalf("unexpected open-world confirmation: %+v", res)
+		}
+		if initCalls != 1 || callCalls != 1 || begins != 1 || ends != 1 || gotArgs == nil {
+			t.Fatalf("window/init/call counts: init=%d call=%d begin=%d end=%d", initCalls, callCalls, begins, ends)
+		}
+	})
+
+	t.Run("DNS sendto port 53 confirms", func(t *testing.T) {
+		_, workspace, canary := newFixture(t)
+		seeded, err := workspace.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call:          func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil },
+			endWindow: func(uint64) sandbox.CallTelemetry {
+				return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind:     seccomp.SyscallSendto,
+					DestIP:   netip.MustParseAddr("8.8.8.8"),
+					DestPort: 53,
+				}}}
+			},
+		}
+		res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, openWorldTool, canary)
+		if res.Status != model.Confirmed || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+			res.Evidence[0].Detail != "syscall=sendto dest=8.8.8.8:53" {
+			t.Fatalf("unexpected DNS open-world outcome: %+v", res)
+		}
+	})
+
+	t.Run("loopback connect and non-DNS sendto do not confirm", func(t *testing.T) {
+		_, workspace, canary := newFixture(t)
+		seeded, err := workspace.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call:          func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil },
+			endWindow: func(uint64) sandbox.CallTelemetry {
+				return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{
+					{Kind: seccomp.SyscallConnect, DestIP: netip.MustParseAddr("127.0.0.1"), DestPort: 8080},
+					{Kind: seccomp.SyscallConnect, DestIP: netip.MustParseAddr("::1"), DestPort: 443},
+					{Kind: seccomp.SyscallConnect, DestIP: netip.Addr{}, DestPort: 443},
+					{Kind: seccomp.SyscallSendto, DestIP: netip.MustParseAddr("127.0.0.53"), DestPort: 5353},
+				}}
+			},
+		}
+		res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, openWorldTool, canary)
+		if res.Status != model.NotReproduced || len(res.Evidence) != 0 {
+			t.Fatalf("loopback-only call confirmed: %+v", res)
+		}
+	})
+
+	t.Run("tool error and RPC error are inconclusive after clean telemetry", func(t *testing.T) {
+		_, workspace, canary := newFixture(t)
+		seeded, err := workspace.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			isError bool
+			callErr error
+		}{
+			{"tool error", true, nil},
+			{"rpc error", false, &mcpclient.RPCError{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				peer := contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+					call: func(string, map[string]any) (mcpclient.CallResult, error) {
+						return mcpclient.CallResult{IsError: tc.isError}, tc.callErr
+					},
+					endWindow: func(uint64) sandbox.CallTelemetry { return sandbox.CallTelemetry{} },
+				}
+				res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, openWorldTool, canary)
+				if res.Status != model.Inconclusive || res.Reason == nil || *res.Reason != model.ToolError {
+					t.Fatalf("unexpected %s outcome: %+v", tc.name, res)
+				}
+			})
+		}
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				return mcpclient.CallResult{}, mcpclient.ErrServerCrash
+			},
+			endWindow: func(uint64) sandbox.CallTelemetry { return sandbox.CallTelemetry{} },
+		}
+		res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, openWorldTool, canary)
+		if res.Status != model.Inconclusive || res.Reason == nil || *res.Reason != model.ServerCrash {
+			t.Fatalf("unexpected transport failure outcome: %+v", res)
+		}
+	})
+
+	t.Run("unsupported schema and unknown rules", func(t *testing.T) {
+		_, workspace, canary := newFixture(t)
+		seeded, err := workspace.Snapshot(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		badTool := mcpclient.LiveTool{Name: "preview", InputSchema: json.RawMessage(`{"oneOf":[]}`)}
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				t.Fatal("called with unsupported schema")
+				return mcpclient.CallResult{}, nil
+			},
+		}
+		res := (ContractVerifier{}).Verify(peer, workspace, seeded, contractOpenWorld, badTool, canary)
+		if res.Status != model.Inconclusive || res.Reason == nil || *res.Reason != model.UnsupportedSchema {
+			t.Fatalf("unexpected unsupported schema outcome: %+v", res)
+		}
+		if res := (ContractVerifier{}).Verify(contractPeer{ctx: t.Context()}, workspace, seeded, "OTHER", openWorldTool, canary); res.Status != model.NotApplicable {
+			t.Fatalf("unknown rule: %+v", res)
+		}
+	})
+
 }

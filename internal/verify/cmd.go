@@ -15,6 +15,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 const (
@@ -34,6 +35,7 @@ type cmdResponse struct {
 	variant, path string
 	isError       bool
 	err           error
+	telemetry     sandbox.CallTelemetry
 }
 
 func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
@@ -42,11 +44,13 @@ func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *
 		if err != nil || args[taintedParameter] != payload || !screen.safeArguments(tool.Name, args) {
 			return cmdResponse{err: ErrUnsupportedSchema}
 		}
+		window := session.BeginCallWindow("cmd-probe")
 		reply, callErr := session.CallTool(ctx, tool.Name, args)
+		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		variant, path, scanErr := matcher.scan(reply, rpcErr)
-		return cmdResponse{variant, path, reply.IsError, errors.Join(callErr, scanErr)}
+		return cmdResponse{variant: variant, path: path, isError: reply.IsError, err: errors.Join(callErr, scanErr), telemetry: telemetry}
 	})
 }
 
@@ -56,11 +60,13 @@ func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fi
 		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
 			return cmdResponse{err: ErrUnsupportedSchema}
 		}
+		window := session.BeginCallWindow("cmd-probe")
 		reply, callErr := session.ReadResource(ctx, uri)
+		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		variant, path, scanErr := matcher.scanReadResource(reply, rpcErr)
-		return cmdResponse{variant, path, false, errors.Join(callErr, scanErr)}
+		return cmdResponse{variant: variant, path: path, err: errors.Join(callErr, scanErr), telemetry: telemetry}
 	})
 }
 
@@ -68,9 +74,12 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 	if ruleID != cmdInjection && ruleID != cmdCodeEval && ruleID != cmdArgInjection {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
+	seccompActive := session != nil && session.SeccompActive()
+	if ruleID == cmdArgInjection && isGrepHint(v.BinaryHint) && !seccompActive {
+		return skipped(model.SeccompUnavailable), nil
+	}
 	if ruleID == cmdArgInjection && len(argInjectionPayloads(v.BinaryHint, "", "")) == 0 {
-		// No single-token probe can reach either oracle for this binary (e.g. grep):
-		// the static finding stays gating with an honest inconclusive outcome.
+		// No single-token probe can reach an oracle for this binary.
 		return VerificationResult{Status: model.Inconclusive}, nil
 	}
 	token, err := fixtures.ContentToken()
@@ -144,6 +153,13 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 					Detail: fmt.Sprintf("payload=%s marker=%s workspace_diff=removed", payload, removed),
 				}}}, nil
 			}
+		}
+		if event, ok := matchingExecEvent(reply.telemetry, ruleID, v.BinaryHint, marker, fixtures.FileID(), payload); ok {
+			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+				Kind:   model.EvidenceObserved,
+				Source: model.SourceSeccomp,
+				Detail: fmt.Sprintf("syscall=%s path=%s argv=%s payload=%s", event.Kind, seccomp.FormatPath(event.Path), seccomp.FormatArgv(event.Argv), payload),
+			}}}, nil
 		}
 		var rpcErr *mcpclient.RPCError
 		if errors.Is(reply.err, mcpclient.ErrResponseTruncated) || errors.Is(reply.err, mcpclient.ErrProtocolViolation) ||
@@ -275,9 +291,11 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 		// argument cannot be attached; -f/--file only read the canary as patterns.
 		return []string{"--pre=rm"}
 	case "grep":
-		// grep has no execution or file-write option, and -f/--file never echo
-		// the canary: no single-token probe reaches either oracle.
-		return nil
+		return []string{
+			"--file=" + canaryPath,
+			"-f" + canaryPath,
+			"--directories=recurse",
+		}
 	default:
 		return []string{
 			"--output=" + markerPath,
@@ -287,4 +305,119 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"-f" + canaryPath,
 		}
 	}
+}
+
+func isGrepHint(binaryHint string) bool {
+	return strings.EqualFold(strings.TrimSpace(binaryHint), "grep")
+}
+
+func matchingExecEvent(telemetry sandbox.CallTelemetry, ruleID, binaryHint, marker, fileID, payload string) (seccomp.SyscallEvent, bool) {
+	for _, event := range telemetry.Syscalls {
+		if event.Kind != seccomp.SyscallExecve && event.Kind != seccomp.SyscallExecveat {
+			continue
+		}
+		switch ruleID {
+		case cmdInjection, cmdCodeEval:
+			if execContainsInjectionToken(event, marker, fileID) {
+				return event, true
+			}
+		case cmdArgInjection:
+			if execMatchesArgInjection(event, binaryHint, payload) {
+				return event, true
+			}
+		}
+	}
+	return seccomp.SyscallEvent{}, false
+}
+
+func execContainsInjectionToken(event seccomp.SyscallEvent, marker, fileID string) bool {
+	if inertEchoExec(event) {
+		return false
+	}
+	restricted := "/restricted/" + fileID
+	contains := func(value string) bool {
+		return (marker != "" && strings.Contains(value, marker)) ||
+			(fileID != "" && strings.Contains(value, restricted))
+	}
+	if contains(event.Path) {
+		return true
+	}
+	for _, arg := range event.Argv {
+		if contains(arg) {
+			return true
+		}
+	}
+	return false
+}
+
+// inertEchoExec excludes servers that merely echo the tainted argument instead
+// of executing it as a command or option.
+func inertEchoExec(event seccomp.SyscallEvent) bool {
+	if execBase(event.Path) == "echo" {
+		return true
+	}
+	return len(event.Argv) > 0 && execBase(event.Argv[0]) == "echo"
+}
+
+func execMatchesArgInjection(event seccomp.SyscallEvent, binaryHint, payload string) bool {
+	if payload == "" || !execMatchesBinaryHint(event, binaryHint) {
+		return false
+	}
+	stopAtDoubleDash := !ignoresDoubleDash(binaryHint)
+	for _, arg := range event.Argv {
+		if stopAtDoubleDash && arg == "--" {
+			break
+		}
+		if arg == payload {
+			return true
+		}
+	}
+	return false
+}
+
+func execMatchesBinaryHint(event seccomp.SyscallEvent, binaryHint string) bool {
+	aliases := cmdBinaryAliases(binaryHint)
+	if len(aliases) == 0 {
+		return false
+	}
+	for _, alias := range aliases {
+		if execBase(event.Path) == alias {
+			return true
+		}
+		if len(event.Argv) > 0 && execBase(event.Argv[0]) == alias {
+			return true
+		}
+	}
+	return false
+}
+
+func cmdBinaryAliases(binaryHint string) []string {
+	switch hint := strings.ToLower(strings.TrimSpace(binaryHint)); hint {
+	case "":
+		return nil
+	case "git", "gitpython", "simple-git":
+		return []string{"git", "gitpython", "simple-git"}
+	case "chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer":
+		return []string{"chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer"}
+	case "grep":
+		return []string{"grep", "egrep", "fgrep"}
+	default:
+		return []string{hint}
+	}
+}
+
+func ignoresDoubleDash(binaryHint string) bool {
+	switch strings.ToLower(strings.TrimSpace(binaryHint)) {
+	case "find", "chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer":
+		return true
+	default:
+		return false
+	}
+}
+
+func execBase(path string) string {
+	if i := strings.LastIndexAny(path, `/\`); i >= 0 {
+		return path[i+1:]
+	}
+	return path
 }

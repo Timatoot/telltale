@@ -202,17 +202,17 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 				if f.StaticStatus != model.Suspected {
 					t.Fatal("static status changed")
 				}
-				want := tc.status
+				want, wantReason := tc.status, tc.reason
 				if f.ID == "CONTRACT-OPENWORLD-NETWORK" {
 					switch tc.name {
 					case "negative", "no claim", "crash", "timeout":
-						want = model.NotApplicable
+						want, wantReason = model.Skipped, model.SeccompUnavailable
 					}
 				}
 				if f.DynamicStatus != want {
 					t.Fatalf("%s: want %s, got %+v", tc.name, want, f)
 				}
-				if f.ID == "FS-PATH-TRAVERSAL" && tc.reason != "" && (f.DynamicReason == nil || *f.DynamicReason != tc.reason) {
+				if wantReason != "" && (f.DynamicReason == nil || *f.DynamicReason != wantReason) {
 					t.Fatalf("reason: %+v", f)
 				}
 			}

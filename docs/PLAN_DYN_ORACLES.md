@@ -236,24 +236,24 @@ golangci-lint run ./internal/verify/...
 - **Depends on:** Slices 1, 2
 - **Parallelizable with:** Slice 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/verify/ssrf.go` & `internal/verify/ssrf_test.go` — `SSRFVerifier`:
+  - [x] `[CREATE]` `internal/verify/ssrf.go` & `internal/verify/ssrf_test.go` — `SSRFVerifier`:
     - Requires `session.SeccompActive()`; otherwise returns `skipped(model.SeccompUnavailable)`.
     - Supports tools (`Verify`) and resources (`VerifyResource`) on warm `ro-base`.
     - **`SSRF-UNRESTRICTED-URL`:** Bounded probes (`http://198.51.100.1/`, `http://198.51.100.1:80/telltale`, `http://169.254.169.254/latest/meta-data/`). Wraps each call in `BeginCallWindow`/`EndCallWindow`. Confirms (`SourceSeccomp`) when a `SyscallConnect` event traps `198.51.100.1:80` or `169.254.169.254:80` (`Detail: "payload=<url> syscall=connect dest=<ip>:<port>"`).
     - **`SSRF-REDIRECT-BYPASS`:** Probes `http://198.51.100.42:8080/redirect`. Confirms ONLY when the call window contains BOTH a grafted `ssrf-redirect-302` hit AND a subsequent non-grafted `SyscallConnect` event to `169.254.169.254:80` (`[ORC-RISK-05]`), emitting two observed evidence items (`SourceSeccompGraft` + `SourceSeccomp`). If only the first hop hit `198.51.100.42:8080` and no second hop occurred, returns `not_reproduced` (server blocked the redirect!).
-  - [ ] `[MODIFY]` `internal/verify/contract.go` & `internal/verify/contract_test.go` — support `CONTRACT-OPENWORLD-NETWORK`:
+  - [x] `[MODIFY]` `internal/verify/contract.go` & `internal/verify/contract_test.go` — support `CONTRACT-OPENWORLD-NETWORK`:
     - Requires `session.SeccompActive()`; else returns `skipped(model.SeccompUnavailable)`.
     - Invokes tool with benign synthesized args on warm `ro-base` inside a call window.
     - Confirms (`SourceSeccomp`) if any `SyscallConnect` to a non-loopback IP (`!ev.DestIP.IsLoopback()`) OR `SyscallSendto` to port `53` (DNS probe) occurs inside the call window (`Detail: "syscall=<kind> dest=<ip>:<port>"`).
-  - [ ] `[MODIFY]` `internal/verify/cmd.go` & `internal/verify/cmd_test.go` — add kernel `execve`/`execveat` oracle alongside existing marker and canary oracles:
+  - [x] `[MODIFY]` `internal/verify/cmd.go` & `internal/verify/cmd_test.go` — add kernel `execve`/`execveat` oracle alongside existing marker and canary oracles:
     - Add `grep` payloads to `argInjectionPayloads("grep", ...)`: `["--file=/restricted/<fileID>", "-f/restricted/<fileID>", "--directories=recurse"]` (when `!session.SeccompActive()`, `grep` returns `skipped(model.SeccompUnavailable)` instead of bare `Inconclusive`).
     - Wrap every `CMD-*` probe in `BeginCallWindow`/`EndCallWindow`.
     - Confirm via `SourceSeccomp` when an `execve`/`execveat` event matches `[ORC-RISK-04]`:
       - For `CMD-INJECTION` / `CMD-CODE-EVAL`: `Path` or any `Argv` element contains the per-session `<cmd-marker>` or `/restricted/<fileID>`.
       - For `CMD-ARG-INJECTION`: basename of `Path`/`Argv[0]` matches `BinaryHint` (or alias map) AND an `Argv` element matches the exact injected flag payload.
-  - [ ] `[MODIFY]` `internal/verify/fs.go` & `internal/verify/fs_test.go` — augment `FSVerifier` with `BeginCallWindow`/`EndCallWindow`:
+  - [x] `[MODIFY]` `internal/verify/fs.go` & `internal/verify/fs_test.go` — augment `FSVerifier` with `BeginCallWindow`/`EndCallWindow`:
     - In addition to response canary matching (`SourceMCPStdio`), confirm immediately when seccomp observes `openat`/`openat2` targeting `/restricted/<fileID>` (`SourceSeccomp`) OR host `inotify` observes `IN_OPEN` for `<fileID>` on `/restricted` (`SourceSandboxInotify`).
-  - [ ] `[MODIFY]` `internal/verify/orchestrator.go` — dispatch `SSRF-UNRESTRICTED-URL`, `SSRF-REDIRECT-BYPASS`, and `CONTRACT-OPENWORLD-NETWORK` hypotheses.
+  - [x] `[MODIFY]` `internal/verify/orchestrator.go` — dispatch `SSRF-UNRESTRICTED-URL`, `SSRF-REDIRECT-BYPASS`, and `CONTRACT-OPENWORLD-NETWORK` hypotheses.
 
 #### Verification
 ```bash

@@ -11,6 +11,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 type verifierSession interface {
@@ -109,8 +110,15 @@ func waitSettled(ctx context.Context, session verifierSession, hook func(context
 // during the handshake do not become protected seeds.
 func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.SessionFixtures, seeded sandbox.WorkspaceSnapshot, ruleID string, tool mcpclient.LiveTool, canary canaryMatcher) (res VerificationResult) {
 	const readOnly = "CONTRACT-READONLY-WRITE"
-	if ruleID != readOnly && ruleID != "CONTRACT-DESTRUCTIVE-MUTATION" {
+	const destructive = "CONTRACT-DESTRUCTIVE-MUTATION"
+	if ruleID != readOnly && ruleID != destructive && ruleID != contractOpenWorld {
 		return VerificationResult{Status: model.NotApplicable}
+	}
+	if ruleID == contractOpenWorld {
+		if session == nil || !session.SeccompActive() {
+			return skipped(model.SeccompUnavailable)
+		}
+		return v.verifyOpenWorld(session, tool, canary)
 	}
 	if ruleID != readOnly && len(seeded) == 0 {
 		return inconclusive(model.NoisyWorkspace)
@@ -162,6 +170,53 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 		return inconclusive(model.ToolError)
 	}
 	return VerificationResult{Status: model.NotReproduced}
+}
+
+func (v ContractVerifier) verifyOpenWorld(session verifierSession, tool mcpclient.LiveTool, canary canaryMatcher) (res VerificationResult) {
+	defer func() { res = attachSessionEvidence(res, session) }()
+	ctx := session.Context()
+	if err := session.Initialize(ctx); err != nil {
+		return verificationFailure(ctx, err)
+	}
+	args, err := SynthesizeArgs(tool.InputSchema, "", "")
+	if err != nil || !canary.safeArguments(tool.Name, args) {
+		return inconclusive(model.UnsupportedSchema)
+	}
+	window := session.BeginCallWindow("contract-openworld")
+	reply, callErr := session.CallTool(ctx, tool.Name, args)
+	telemetry := session.EndCallWindow(window)
+	if event, ok := openWorldEvent(telemetry); ok {
+		return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+			Kind:   model.EvidenceObserved,
+			Source: model.SourceSeccomp,
+			Detail: fmt.Sprintf("syscall=%s dest=%s", event.Kind, seccomp.FormatEndpoint(event.DestIP, event.DestPort)),
+		}}}
+	}
+	var rpcErr *mcpclient.RPCError
+	if callErr != nil && !errors.As(callErr, &rpcErr) {
+		return verificationFailure(ctx, callErr)
+	}
+	if reply.IsError || callErr != nil {
+		return inconclusive(model.ToolError)
+	}
+	return VerificationResult{Status: model.NotReproduced}
+}
+
+func openWorldEvent(telemetry sandbox.CallTelemetry) (seccomp.SyscallEvent, bool) {
+	for _, event := range telemetry.Syscalls {
+		switch event.Kind {
+		case seccomp.SyscallConnect:
+			if !event.DestIP.IsValid() || event.DestIP.Unmap().IsLoopback() {
+				continue
+			}
+			return event, true
+		case seccomp.SyscallSendto:
+			if event.DestPort == 53 {
+				return event, true
+			}
+		}
+	}
+	return seccomp.SyscallEvent{}, false
 }
 
 func damagedSeed(before, after, seeded sandbox.WorkspaceSnapshot) bool {

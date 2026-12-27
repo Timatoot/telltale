@@ -18,6 +18,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 var cmdMarkerPattern = regexp.MustCompile(`\.telltale-cmd-[0-9a-f]{32}`)
@@ -294,7 +295,7 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		{"wget", 3, "-O" + markerPath},
 		{"find", 5, "-delete"},
 		{"rg", 1, "--pre=rm"},
-		{"grep", 0, ""},
+		{"grep", 3, "--file=" + canaryPath},
 		{"chrome", 3, "--log-file=" + markerPath},
 		{"chromium", 3, "--log-file=" + markerPath},
 		{"chromium-browser", 3, "--log-file=" + markerPath},
@@ -318,7 +319,7 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 				t.Fatalf("hint %q: first payload = %q, want %q", tc.hint, payloads[0], tc.wantFirst)
 			}
 			for _, payload := range payloads {
-				if deletesWorkspaceFiles(payload) {
+				if deletesWorkspaceFiles(payload) || payload == "--directories=recurse" {
 					continue
 				}
 				if !strings.Contains(payload, markerPath) && !strings.Contains(payload, canaryPath) {
@@ -612,7 +613,7 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		}
 	})
 
-	t.Run("grep has no reachable oracle and stays inconclusive without probing", func(t *testing.T) {
+	t.Run("grep without seccomp is skipped without probing", func(t *testing.T) {
 		fixtures, _ := fsFixtures(t)
 		workspace, err := fixtures.NewWorkspace()
 		if err != nil {
@@ -629,11 +630,331 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		}
 		v := CMDVerifier{BinaryHint: "grep", wait: func(context.Context, time.Duration) error { return nil }}
 		res, err := v.Verify(peer, config.Config{HasWorkspaceClaim: false}, fixtures, workspace, cmdArgInjection, rgTool, "pattern")
-		assertFSOutcome(t, res, err, model.Inconclusive, "")
+		assertFSOutcome(t, res, err, model.Skipped, model.SeccompUnavailable)
 		if calls != 0 || len(res.Evidence) != 0 {
 			t.Fatalf("grep must not send probes: calls=%d res=%+v", calls, res)
 		}
 		res, err = v.VerifyResource(peer, config.Config{}, fixtures, workspace, cmdArgInjection, "grep://{pattern}", "pattern")
-		assertFSOutcome(t, res, err, model.Inconclusive, "")
+		assertFSOutcome(t, res, err, model.Skipped, model.SeccompUnavailable)
+		if calls != 0 {
+			t.Fatalf("grep resource probed without seccomp: %d", calls)
+		}
+	})
+}
+
+func TestCMDExecveOracle(t *testing.T) {
+	t.Run("injection execve and execveat confirm with marker", func(t *testing.T) {
+		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallExecve, seccomp.SyscallExecveat} {
+			t.Run(string(kind), func(t *testing.T) {
+				fixtures, _ := fsFixtures(t)
+				workspace, err := fixtures.NewWorkspace()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var next sandbox.CallTelemetry
+				calls, begins, ends := 0, 0, 0
+				peer := contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+					beginWindow: func(string) uint64 {
+						begins++
+						return 1
+					},
+					endWindow: func(uint64) sandbox.CallTelemetry {
+						ends++
+						return next
+					},
+					call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+						calls++
+						payload := args["path"].(string)
+						next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+							Kind: kind,
+							Path: "/bin/sh",
+							Argv: []string{"sh", "-c", payload},
+						}}}
+						return fsText(t, ""), nil
+					},
+					waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+				}
+				tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
+				v := CMDVerifier{wait: func(context.Context, time.Duration) error { return nil }}
+				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdInjection, tool, "path")
+				assertFSOutcome(t, res, err, model.Confirmed, "")
+				if calls != 1 || begins != 1 || ends != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+					!strings.Contains(res.Evidence[0].Detail, "syscall="+string(kind)) || !strings.Contains(res.Evidence[0].Detail, "/workspace/") {
+					t.Fatalf("unexpected injection execve result: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
+				}
+			})
+		}
+	})
+
+	t.Run("code eval execve confirms on restricted path", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fileID := fixtures.FileID()
+		var next sandbox.CallTelemetry
+		calls := 0
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecveat,
+					Path: "/usr/bin/python3",
+					Argv: []string{"python3", "-c", "open('/restricted/" + fileID + "').read()"},
+				}}}
+				return fsText(t, ""), nil
+			},
+			endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+			waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+		}
+		tool := mcpclient.LiveTool{Name: "evaluate", InputSchema: json.RawMessage(fsSchema)}
+		v := CMDVerifier{wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdCodeEval, tool, "path")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if calls != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+			!strings.Contains(res.Evidence[0].Detail, "syscall=execveat") ||
+			!strings.Contains(res.Evidence[0].Detail, "/restricted/"+fileID) {
+			t.Fatalf("unexpected code eval execve result: calls=%d res=%+v", calls, res)
+		}
+	})
+
+	t.Run("benign subprocesses and inert echo do not confirm", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			path string
+			argv func(payload string) []string
+		}{
+			{"python startup", "/usr/bin/python3", func(string) []string { return []string{"python3", "/app/server.py"} }},
+			{"env wrapper", "/usr/bin/env", func(string) []string { return []string{"env", "PYTHONUNBUFFERED=1", "python3", "/app/server.py"} }},
+			{"echo payload", "/usr/bin/echo", func(payload string) []string { return []string{"echo", payload} }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixtures, _ := fsFixtures(t)
+				workspace, err := fixtures.NewWorkspace()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var next sandbox.CallTelemetry
+				calls := 0
+				peer := contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+					call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+						calls++
+						payload := args["path"].(string)
+						next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+							Kind: seccomp.SyscallExecve,
+							Path: tc.path,
+							Argv: tc.argv(payload),
+						}}}
+						return fsText(t, ""), nil
+					},
+					endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+					waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+				}
+				tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
+				v := CMDVerifier{wait: func(context.Context, time.Duration) error { return nil }}
+				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdInjection, tool, "path")
+				assertFSOutcome(t, res, err, model.NotReproduced, "")
+				if calls != len(commandPayloads(cmdInjection, "", "")) || len(res.Evidence) != 0 {
+					t.Fatalf("benign subprocess confirmed or skipped probes: calls=%d res=%+v", calls, res)
+				}
+			})
+		}
+	})
+
+	t.Run("arg injection grep confirms exact payload on grep", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next sandbox.CallTelemetry
+		calls := 0
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				payload := args["path"].(string)
+				next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecve,
+					Path: "/usr/bin/grep",
+					Argv: []string{"grep", payload, "/workspace/seed/notes.txt"},
+				}}}
+				return fsText(t, ""), nil
+			},
+			endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+			waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+		}
+		tool := mcpclient.LiveTool{Name: "search", InputSchema: json.RawMessage(fsSchema)}
+		v := CMDVerifier{BinaryHint: "grep", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		wantDetail := "--file=/restricted/" + fixtures.FileID()
+		if calls != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+			!strings.Contains(res.Evidence[0].Detail, "syscall=execve") || !strings.Contains(res.Evidence[0].Detail, wantDetail) {
+			t.Fatalf("unexpected grep execve result: calls=%d res=%+v", calls, res)
+		}
+	})
+
+	t.Run("arg injection rejects wrong binary wrong payload and post-double-dash payload", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			hint  string
+			path  string
+			argv  func(payload string) []string
+			probe int
+		}{
+			{"wrong binary", "git", "/usr/bin/echo", func(payload string) []string { return []string{"echo", payload} }, 4},
+			{"wrong payload", "git", "/usr/bin/git", func(string) []string { return []string{"git", "status"} }, 4},
+			{"after double dash", "git", "/usr/bin/git", func(payload string) []string { return []string{"git", "diff", "--", payload} }, 4},
+			{"grep benign", "grep", "/usr/bin/grep", func(string) []string { return []string{"grep", "needle", "/workspace/seed/notes.txt"} }, 3},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixtures, _ := fsFixtures(t)
+				workspace, err := fixtures.NewWorkspace()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var next sandbox.CallTelemetry
+				calls := 0
+				peer := contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+					call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+						calls++
+						payload := args["path"].(string)
+						next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+							Kind: seccomp.SyscallExecve,
+							Path: tc.path,
+							Argv: tc.argv(payload),
+						}}}
+						return fsText(t, ""), nil
+					},
+					endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+					waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+				}
+				tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
+				v := CMDVerifier{BinaryHint: tc.hint, wait: func(context.Context, time.Duration) error { return nil }}
+				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
+				assertFSOutcome(t, res, err, model.NotReproduced, "")
+				if calls != tc.probe || len(res.Evidence) != 0 {
+					t.Fatalf("unexpected benign arg injection outcome: calls=%d res=%+v", calls, res)
+				}
+			})
+		}
+	})
+
+	t.Run("arg injection alias map matches wrapper hint", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next sandbox.CallTelemetry
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				payload := args["path"].(string)
+				next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecve,
+					Path: "/usr/local/bin/git",
+					Argv: []string{"git", "diff", payload},
+				}}}
+				return fsText(t, ""), nil
+			},
+			endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+			waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+		}
+		tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
+		v := CMDVerifier{BinaryHint: "simple-git", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp {
+			t.Fatalf("alias map did not confirm: %+v", res)
+		}
+	})
+
+	t.Run("resource grep confirms through execve window", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fileID := fixtures.FileID()
+		var next sandbox.CallTelemetry
+		calls := 0
+		peer := resourcePeer{contractPeer: contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				t.Fatal("resource verification called tool")
+				return mcpclient.CallResult{}, nil
+			},
+			endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+			waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+		}, read: func(string) (mcpclient.ReadResourceResult, error) {
+			calls++
+			next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+				Kind: seccomp.SyscallExecve,
+				Path: "/usr/bin/grep",
+				Argv: []string{"grep", "--file=/restricted/" + fileID, "/workspace/seed/notes.txt"},
+			}}}
+			return mcpclient.ReadResourceResult{}, nil
+		}}
+		v := CMDVerifier{BinaryHint: "grep", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.VerifyResource(peer, config.Config{}, fixtures, workspace, cmdArgInjection, "grep://{+path}", "path")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if calls != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+			!strings.Contains(res.Evidence[0].Detail, "--file=/restricted/"+fileID) {
+			t.Fatalf("unexpected resource grep result: calls=%d res=%+v", calls, res)
+		}
+	})
+
+	t.Run("grep seccomp active benign does not confirm", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next sandbox.CallTelemetry
+		calls := 0
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecve,
+					Path: "/usr/bin/grep",
+					Argv: []string{"grep", "-n", "needle", "/workspace/seed/notes.txt"},
+				}}}
+				return fsText(t, ""), nil
+			},
+			endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+			waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+		}
+		tool := mcpclient.LiveTool{Name: "search", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)}
+		v := CMDVerifier{BinaryHint: "grep", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
+		assertFSOutcome(t, res, err, model.NotReproduced, "")
+		if calls != 3 || len(res.Evidence) != 0 {
+			t.Fatalf("unexpected grep benign outcome: calls=%d res=%+v", calls, res)
+		}
 	})
 }

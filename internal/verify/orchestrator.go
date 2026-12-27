@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/mcpclient"
@@ -371,6 +372,12 @@ func locationContains(outer, inner model.Location) bool {
 	return true
 }
 
+func newVerificationSpec(cfg config.Config, info sandbox.RuntimeInfo, workspace sandbox.SessionFixtures, runID string, timeout time.Duration, argv []string) sandbox.SessionSpec {
+	spec := workspace.SessionSpec(info, runID, timeout, argv, cfg.TargetEnv...)
+	spec.EnableSeccomp = cfg.SeccompMode != config.SeccompOff
+	return spec
+}
+
 // A failed start may already own a container. Leave its workspace to the
 // run-wide reconciler whenever removal cannot be established.
 func (o Orchestrator) finishSession(s Session, workspace sandbox.SessionFixtures, prior error) error {
@@ -482,8 +489,7 @@ func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtu
 // startupSpec enables kernel telemetry when the preflighted runtime supports
 // it and injects the per-run env canary only on ENV-* hypothesis sessions.
 func (o Orchestrator) startupSpec(workspace sandbox.SessionFixtures, cfg config.Config, envCanary *config.EnvVar) sandbox.SessionSpec {
-	spec := workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...)
-	spec.EnableSeccomp = true
+	spec := newVerificationSpec(cfg, o.Info, workspace, o.RunID, cfg.Timeout, cfg.RunCmdArgv)
 	if envCanary != nil {
 		spec = spec.WithEnvCanary(*envCanary)
 	}
@@ -618,6 +624,13 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			return verifier.VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
 		}
 		return verifier.Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
+	case ssrfUnrestrictedURL, ssrfRedirectBypass:
+		if uriTemplate != "" {
+			return (SSRFVerifier{}).VerifyResource(s, cfg, fixtures, h.RuleID, uriTemplate, h.TaintedParameter)
+		}
+		return (SSRFVerifier{}).Verify(s, cfg, fixtures, h.RuleID, tool, h.TaintedParameter)
+	case contractOpenWorld, "CONTRACT-READONLY-WRITE", "CONTRACT-DESTRUCTIVE-MUTATION":
+		return (ContractVerifier{}).Verify(s, workspace, seeded, h.RuleID, tool, canary), nil
 	default:
 		return (ContractVerifier{}).Verify(s, workspace, seeded, h.RuleID, tool, canary), nil
 	}

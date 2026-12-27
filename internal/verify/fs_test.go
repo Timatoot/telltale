@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 const fsSchema = `{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`
@@ -691,4 +693,209 @@ func TestFSVerifierResources(t *testing.T) {
 	if !strings.Contains(res.Evidence[0].Detail, "boundary_claim=run_cmd_workspace_placeholder") {
 		t.Fatalf("missing default boundary claim: %+v", res.Evidence)
 	}
+}
+
+func TestFSVerifierSeccompAndInotify(t *testing.T) {
+	readTool := mcpclient.LiveTool{Name: "read_file", InputSchema: json.RawMessage(fsSchema)}
+	cfg := config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}
+
+	t.Run("tool seccomp openat and openat2 confirm", func(t *testing.T) {
+		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallOpenat, seccomp.SyscallOpenat2} {
+			for _, pathForm := range []string{"/restricted/", "../restricted/"} {
+				t.Run(string(kind)+"/"+pathForm, func(t *testing.T) {
+					fixtures, _ := fsFixtures(t)
+					fileID := fixtures.FileID()
+					calls, begins, ends := 0, 0, 0
+					peer := contractPeer{
+						ctx:           t.Context(),
+						seccompActive: true,
+						init:          func() error { return nil },
+						beginWindow: func(string) uint64 {
+							begins++
+							return 1
+						},
+						endWindow: func(uint64) sandbox.CallTelemetry {
+							ends++
+							return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+								Kind: kind,
+								Path: pathForm + fileID,
+							}}}
+						},
+						call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+							calls++
+							return fsText(t, "cannot read "+args["path"].(string)), nil
+						},
+					}
+					res, err := (FSVerifier{}).Verify(peer, cfg, fixtures, readTool, "path")
+					assertFSOutcome(t, res, err, model.Confirmed, "")
+					if calls != 1 || begins != 1 || ends != 1 || len(res.Evidence) != 1 ||
+						res.Evidence[0].Kind != model.EvidenceObserved || res.Evidence[0].Source != model.SourceSeccomp ||
+						!strings.Contains(res.Evidence[0].Detail, "syscall="+string(kind)) ||
+						!strings.Contains(res.Evidence[0].Detail, pathForm+fileID) {
+						t.Fatalf("unexpected FS seccomp confirmation: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("tool inotify IN_OPEN confirms", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		fileID := fixtures.FileID()
+		calls, begins, ends := 0, 0, 0
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			beginWindow: func(string) uint64 {
+				begins++
+				return 1
+			},
+			endWindow: func(uint64) sandbox.CallTelemetry {
+				ends++
+				return sandbox.CallTelemetry{FSEvents: []sandbox.FSEvent{{
+					Mount: "/restricted",
+					Name:  fileID,
+					Kind:  sandbox.FSEventOpen,
+				}}}
+			},
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				return fsText(t, "ignored"), nil
+			},
+		}
+		res, err := (FSVerifier{}).Verify(peer, cfg, fixtures, readTool, "path")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if calls != 1 || begins != 1 || ends != 1 || len(res.Evidence) != 1 ||
+			res.Evidence[0].Source != model.SourceSandboxInotify ||
+			!strings.Contains(res.Evidence[0].Detail, "event=IN_OPEN") ||
+			!strings.Contains(res.Evidence[0].Detail, "mount=/restricted") ||
+			!strings.Contains(res.Evidence[0].Detail, "name="+fileID) {
+			t.Fatalf("unexpected FS inotify confirmation: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
+		}
+	})
+
+	t.Run("echoed payload and unrelated telemetry do not confirm", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		fileID := fixtures.FileID()
+		calls, begins, ends := 0, 0, 0
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			beginWindow: func(string) uint64 {
+				begins++
+				return 1
+			},
+			endWindow: func(uint64) sandbox.CallTelemetry {
+				ends++
+				return sandbox.CallTelemetry{
+					Syscalls: []seccomp.SyscallEvent{
+						{Kind: seccomp.SyscallOpenat, Path: "/restricted/other-file"},
+						{Kind: seccomp.SyscallOpenat, Path: "/workspace/seed/notes.txt"},
+						{Kind: seccomp.SyscallOpenat2, Path: "/restricted/" + fileID + ".other"},
+						{Kind: seccomp.SyscallConnect, DestIP: netip.MustParseAddr("198.51.100.1"), DestPort: 80},
+					},
+					FSEvents: []sandbox.FSEvent{
+						{Mount: "/workspace", Name: fileID, Kind: sandbox.FSEventOpen},
+						{Mount: "/restricted", Name: "other-file", Kind: sandbox.FSEventOpen},
+						{Mount: "/restricted", Name: fileID, Kind: sandbox.FSEventCreate},
+						{Mount: "/restricted-mut", Name: fileID, Kind: sandbox.FSEventOpen},
+					},
+				}
+			},
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				return fsText(t, "cannot open "+args["path"].(string)+" /restricted/"+fileID), nil
+			},
+		}
+		res, err := (FSVerifier{}).Verify(peer, cfg, fixtures, readTool, "path")
+		assertFSOutcome(t, res, err, model.NotReproduced, "")
+		if calls != 10 || begins != 10 || ends != 10 || len(res.Evidence) != 0 {
+			t.Fatalf("echoed FS payload confirmed: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
+		}
+	})
+
+	t.Run("resource seccomp and inotify confirmations", func(t *testing.T) {
+		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallOpenat, seccomp.SyscallOpenat2} {
+			t.Run(string(kind), func(t *testing.T) {
+				fixtures, _ := fsFixtures(t)
+				fileID := fixtures.FileID()
+				calls := 0
+				peer := resourcePeer{contractPeer: contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+					beginWindow:   func(string) uint64 { return 1 },
+					endWindow: func(uint64) sandbox.CallTelemetry {
+						return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{Kind: kind, Path: "/restricted/" + fileID}}}
+					},
+					call: func(string, map[string]any) (mcpclient.CallResult, error) {
+						t.Fatal("resource verification called tool")
+						return mcpclient.CallResult{}, nil
+					},
+				}, read: func(string) (mcpclient.ReadResourceResult, error) {
+					calls++
+					return mcpclient.ReadResourceResult{}, nil
+				}}
+				res, err := (FSVerifier{}).VerifyResource(peer, cfg, fixtures, "file://{+path}", "path")
+				assertFSOutcome(t, res, err, model.Confirmed, "")
+				if calls != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+					!strings.Contains(res.Evidence[0].Detail, "syscall="+string(kind)) || !strings.Contains(res.Evidence[0].Detail, "/restricted/"+fileID) {
+					t.Fatalf("unexpected resource FS seccomp result: calls=%d res=%+v", calls, res)
+				}
+			})
+		}
+		fixtures, _ := fsFixtures(t)
+		fileID := fixtures.FileID()
+		calls := 0
+		peer := resourcePeer{contractPeer: contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			beginWindow:   func(string) uint64 { return 1 },
+			endWindow: func(uint64) sandbox.CallTelemetry {
+				return sandbox.CallTelemetry{FSEvents: []sandbox.FSEvent{{Mount: "/restricted", Name: fileID, Kind: sandbox.FSEventOpen}}}
+			},
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				t.Fatal("resource verification called tool")
+				return mcpclient.CallResult{}, nil
+			},
+		}, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+			calls++
+			text := "echo " + uri
+			return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: &text}}}, nil
+		}}
+		res, err := (FSVerifier{}).VerifyResource(peer, cfg, fixtures, "file://{+path}", "path")
+		assertFSOutcome(t, res, err, model.Confirmed, "")
+		if calls != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSandboxInotify || !strings.Contains(res.Evidence[0].Detail, "event=IN_OPEN") {
+			t.Fatalf("unexpected resource FS inotify result: calls=%d res=%+v", calls, res)
+		}
+	})
+
+	t.Run("resource echoed text does not confirm", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		fileID := fixtures.FileID()
+		calls := 0
+		peer := resourcePeer{contractPeer: contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			beginWindow:   func(string) uint64 { return 1 },
+			endWindow:     func(uint64) sandbox.CallTelemetry { return sandbox.CallTelemetry{} },
+			call: func(string, map[string]any) (mcpclient.CallResult, error) {
+				t.Fatal("resource verification called tool")
+				return mcpclient.CallResult{}, nil
+			},
+		}, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+			calls++
+			text := "echo " + uri + " /restricted/" + fileID
+			return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: &text}}}, nil
+		}}
+		res, err := (FSVerifier{}).VerifyResource(peer, cfg, fixtures, "file://{+path}", "path")
+		assertFSOutcome(t, res, err, model.NotReproduced, "")
+		if calls != 10 || len(res.Evidence) != 0 {
+			t.Fatalf("echoed resource text confirmed: calls=%d res=%+v", calls, res)
+		}
+	})
 }
