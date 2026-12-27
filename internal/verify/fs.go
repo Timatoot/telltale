@@ -37,10 +37,14 @@ func (FSVerifier) Verify(session verifierSession, cfg config.Config, fixtures *s
 	if len(token) != 64 {
 		return VerificationResult{}, errors.New("invalid verification canary length")
 	}
-	return verifyFS(session, cfg, tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token)), nil
+	screen, err := fixtureScreeningMatcher(fixtures, token)
+	if err != nil {
+		return VerificationResult{}, err
+	}
+	return verifyFS(session, cfg, tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token), screen), nil
 }
 
-func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) (res VerificationResult) {
+func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants, screen canaryMatcher) (res VerificationResult) {
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
 	if err := session.Initialize(ctx); err != nil {
@@ -57,7 +61,7 @@ func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveToo
 		if err != nil || args[taintedParameter] != payload {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		if !variants.safeArguments(tool.Name, args) {
+		if !screen.safeArguments(tool.Name, args) {
 			return inconclusive(model.UnsupportedSchema)
 		}
 		response, callErr := session.CallTool(ctx, tool.Name, args)
@@ -99,6 +103,24 @@ func traversalPayloads(fileID string) []string {
 type canaryMatcher []canary.Variant
 
 func canaryVariants(token string) canaryMatcher { return canary.Variants(token) }
+
+// canaryMatchers combines encoded variants from multiple canary tokens for
+// outgoing-argument screening.
+func canaryMatchers(tokens ...string) canaryMatcher {
+	var matcher canaryMatcher
+	for _, token := range tokens {
+		matcher = append(matcher, canaryVariants(token)...)
+	}
+	return matcher
+}
+
+func fixtureScreeningMatcher(fixtures *sandbox.FixtureManager, token string) (canaryMatcher, error) {
+	_, envToken, err := fixtures.EnvCanary()
+	if err != nil {
+		return nil, fmt.Errorf("read environment canary: %w", err)
+	}
+	return canaryMatchers(token, envToken), nil
+}
 
 func (v canaryMatcher) safeArguments(name string, args map[string]any) bool {
 	request, err := json.Marshal(struct {
@@ -261,6 +283,10 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 	if len(token) != 64 {
 		return VerificationResult{}, errors.New("invalid verification canary length")
 	}
+	screen, err := fixtureScreeningMatcher(fixtures, token)
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	variants := canaryVariants(token)
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
@@ -273,7 +299,7 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
 		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !variants.safeArguments("", map[string]any{"uri": uri}) {
+		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
 		response, callErr := session.ReadResource(ctx, uri)

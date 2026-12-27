@@ -25,7 +25,7 @@ func isWarmPoolEligible(h rules.VerificationHypothesis) bool {
 	case fsTraversal, ssrfUnrestrictedURL, ssrfRedirectBypass, contractOpenWorld:
 		return true
 	case fsWeakPathGuard:
-		return h.GuardReason != "lexical_only_no_realpath" && h.GuardReason != "prefix_collision_no_sep"
+		return !weakGuardUsesFreshWorkspace(h.GuardReason)
 	default:
 		return false
 	}
@@ -105,7 +105,7 @@ func (p *warmReadOnlyPool) Acquire(ctx context.Context) (Session, sandbox.Sessio
 		return nil, sandbox.SessionFixtures{}, err
 	}
 	startCtx, startCancel := context.WithTimeout(p.ctx, p.cfg.Timeout)
-	s, err := p.o.Runtime.StartSession(startCtx, workspace.SessionSpec(p.o.Info, p.o.RunID, p.cfg.Timeout, p.cfg.RunCmdArgv, p.cfg.TargetEnv...))
+	s, err := p.o.Runtime.StartSession(startCtx, p.o.startupSpec(workspace, p.cfg, nil))
 	if err != nil {
 		closeErr := p.o.finishSession(s, workspace, err)
 		startCancel()

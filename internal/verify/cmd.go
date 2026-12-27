@@ -37,9 +37,9 @@ type cmdResponse struct {
 }
 
 func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
-	return v.verify(session, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher canaryMatcher) cmdResponse {
+	return v.verify(session, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher, screen canaryMatcher) cmdResponse {
 		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, payload)
-		if err != nil || args[taintedParameter] != payload || !matcher.safeArguments(tool.Name, args) {
+		if err != nil || args[taintedParameter] != payload || !screen.safeArguments(tool.Name, args) {
 			return cmdResponse{err: ErrUnsupportedSchema}
 		}
 		reply, callErr := session.CallTool(ctx, tool.Name, args)
@@ -51,9 +51,9 @@ func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *
 }
 
 func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
-	return v.verify(session, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher canaryMatcher) cmdResponse {
+	return v.verify(session, fixtures, workspace, ruleID, func(ctx context.Context, payload string, matcher, screen canaryMatcher) cmdResponse {
 		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !matcher.safeArguments("", map[string]any{"uri": uri}) {
+		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
 			return cmdResponse{err: ErrUnsupportedSchema}
 		}
 		reply, callErr := session.ReadResource(ctx, uri)
@@ -64,7 +64,7 @@ func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fi
 	})
 }
 
-func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, call func(context.Context, string, canaryMatcher) cmdResponse) (res VerificationResult, err error) {
+func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, call func(context.Context, string, canaryMatcher, canaryMatcher) cmdResponse) (res VerificationResult, err error) {
 	if ruleID != cmdInjection && ruleID != cmdCodeEval && ruleID != cmdArgInjection {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
@@ -101,6 +101,10 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 		return inconclusive(model.NoisyWorkspace), nil
 	}
 	matcher := canaryVariants(token)
+	screen, err := fixtureScreeningMatcher(fixtures, token)
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	toolError := false
 	payloads := commandPayloads(ruleID, marker, fixtures.FileID())
 	if ruleID == cmdArgInjection {
@@ -110,7 +114,7 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		reply := call(ctx, payload, matcher)
+		reply := call(ctx, payload, matcher, screen)
 		if errors.Is(reply.err, ErrUnsupportedSchema) {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
