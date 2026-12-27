@@ -30,7 +30,7 @@ func TestSanitize(t *testing.T) {
 
 func TestSanitizeFixturePaths(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
-	for _, dir := range []string{"restricted", "restricted-mut"} {
+	for _, dir := range []string{"restricted", "restricted-mut", "workspace-telltale"} {
 		for _, prefix := range []string{"../", "/", "/workspace/../", "../../../../"} {
 			path := prefix + dir + "/" + id
 			for _, text := range []string{path, "payload=" + path + " mut_diff=added"} {
@@ -53,6 +53,11 @@ func TestSanitizeFixturePaths(t *testing.T) {
 		{"/restricted-mut/" + id + "0", redacted},
 		{"/restricted-mut/" + id + "/child", redacted},
 		{"/other-restricted-mut/" + id, redacted},
+		{"workspace-telltale/" + id, redacted},
+		{"/workspace-telltale/" + strings.ToUpper(id), redacted},
+		{"/workspace-telltale/" + id + "0", redacted},
+		{"/workspace-telltale/" + id + "/child", redacted},
+		{"/other-workspace-telltale/" + id, redacted},
 	} {
 		if got := Sanitize(tc.input, canary, 512); got != tc.want {
 			t.Errorf("Sanitize(%q) = %q, want %q", tc.input, got, tc.want)

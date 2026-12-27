@@ -118,7 +118,7 @@ flowchart TD
 - **Depends on:** `PLAN_DYN_KERNEL.md` Slices 1–6
 - **Parallelizable with:** Slice 2
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/fs.go`, `internal/rules/ssrf.go`, `internal/rules/env.go`, `internal/rules/contract.go`:
+  - [x] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/fs.go`, `internal/rules/ssrf.go`, `internal/rules/env.go`, `internal/rules/contract.go`:
     - Add `GuardReason string` to `rules.VerificationHypothesis`.
     - Emit `VerificationHypothesis` when `verify == true` (leaving `DynamicStatus: model.NotRun` instead of `NotApplicable`) for:
       - `FS-WEAK-PATH-GUARD` (carrying `TaintedParameter` and `GuardReason`, e.g., `"lexical_only_no_realpath"`, `"prefix_collision_no_sep"`, `"uncanonicalized_join"`, `"naive_dotdot_strip"`; if merged multiple reasons, emit one hypothesis per distinct reason or preserve comma-joined list and let verifier test each!).
@@ -126,17 +126,17 @@ flowchart TD
       - `ENV-DYNAMIC-LOOKUP` (carrying `TaintedParameter`) and `ENV-VARIABLE-EXPOSURE` (carrying `TaintedParameter: ""`).
       - `CONTRACT-OPENWORLD-NETWORK`.
     - Verify zero static fingerprint changes (`[ORC-RISK-07]`).
-  - [ ] `[MODIFY]` `internal/verify/orchestrator.go` — update `staticOnlyFinding(f model.Finding) bool` so ONLY `FamilySQLInjection`, `FamilyTransportSecurity`, `FamilySkillSecurity`, `FamilyAppSecurity`, and `FamilySchemaHygiene` remain static-only (`NotApplicable`).
-  - [ ] `[MODIFY]` `internal/sandbox/fixtures.go` — extend `FixtureManager`:
+  - [x] `[MODIFY]` `internal/verify/orchestrator.go` — update `staticOnlyFinding(f model.Finding) bool` so ONLY `FamilySQLInjection`, `FamilyTransportSecurity`, `FamilySkillSecurity`, `FamilyAppSecurity`, and `FamilySchemaHygiene` remain static-only (`NotApplicable`).
+  - [x] `[MODIFY]` `internal/sandbox/fixtures.go` — extend `FixtureManager`:
     - Generate per-run `envCanaryKey` (`"TELLTALE_CANARY_" + randomHex(4)`) and `envCanaryFile` (`0400` inside `f.dir` holding `randomHex(32)` so token stays on disk out of struct dumps), with `EnvCanary() (key, value string, err error)`.
     - Add `NewSymlinkWorkspace() (SessionFixtures, error)`: calls `NewWorkspace()` and creates symlink `<workspace>/telltale-link` → `/restricted/<fileID>` (target path is container-side `/restricted/<fileID>`, never a host path!).
     - Add `NewPrefixSiblingWorkspace() (SessionFixtures, error)`: calls `NewWorkspace()` and creates a `0500` sibling directory `workspace-telltale-<rand>` holding `<fileID>` (`0400`, same canary content token) stored in `SessionFixtures.prefixSibling`.
     - Update `SessionFixtures.Release()` to clean up `prefixSibling` alongside `workspace` and `restrictedMut`.
-  - [ ] `[MODIFY]` `internal/sandbox/inspect.go` — extend `createSpec` with `prefixSibling string` and `envCanary *config.EnvVar`:
+  - [x] `[MODIFY]` `internal/sandbox/inspect.go` — extend `createSpec` with `prefixSibling string` and `envCanary *config.EnvVar`:
     - Mount `--volume <prefixSibling>:/workspace-telltale:ro,Z` ONLY when `prefixSibling != ""`; assert exact bind mount presence/absence in `bindsMatch`.
     - Inject literal `--env <key>=<val>` ONLY when `envCanary != nil`; assert exact env presence/absence in `envMatches` (`[ORC-RISK-01]`).
-  - [ ] `[MODIFY]` `internal/report/sanitize.go` — add `EnvCanary string` to `RedactionSecrets` (expanding `values()` with padded/unpadded base64 + `canary.Variants(s.EnvCanary)` alongside `Canary`), and update `fixturePath` regex to `^(?:payload=)?/(?:restricted(?:-mut)?|workspace-telltale)/[0-9a-f]{32}$` (`[ORC-RISK-02]`).
-  - [ ] `[MODIFY]` `cmd/telltale/main.go` & `internal/verify/orchestrator.go` — return `VerifySecrets{FSCanary, EnvCanary string}` from `Orchestrator.Run` and wire `EnvCanary` into `report.RedactionSecrets` for all report formats and `stderr` diagnostics (`[ORC-RISK-01]`).
+  - [x] `[MODIFY]` `internal/report/sanitize.go` — add `EnvCanary string` to `RedactionSecrets` (expanding `values()` with padded/unpadded base64 + `canary.Variants(s.EnvCanary)` alongside `Canary`), and update `fixturePath` regex to `^(?:payload=)?/(?:restricted(?:-mut)?|workspace-telltale)/[0-9a-f]{32}$` (`[ORC-RISK-02]`).
+  - [x] `[MODIFY]` `cmd/telltale/main.go` & `internal/verify/orchestrator.go` — return `VerifySecrets{FSCanary, EnvCanary string}` from `Orchestrator.Run` and wire `EnvCanary` into `report.RedactionSecrets` for all report formats and `stderr` diagnostics (`[ORC-RISK-01]`).
 
 #### Exact Go Contracts (`internal/sandbox/fixtures.go` & `internal/verify/orchestrator.go`)
 

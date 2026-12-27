@@ -41,10 +41,6 @@ func TestEnvLeakFindingEmission(t *testing.T) {
 	}
 
 	for _, verify := range []bool{false, true} {
-		wantDyn := model.NotRun
-		if verify {
-			wantDyn = model.NotApplicable
-		}
 		matches := []opengrep.SinkMatch{
 			{
 				ToolID:           lookupTool.ToolID,
@@ -92,8 +88,25 @@ func TestEnvLeakFindingEmission(t *testing.T) {
 		}
 
 		res := EvaluateSurfaces([]model.ToolFact{lookupTool, scalarLookupTool, dumpTool}, []model.ResourceFact{envResource}, matches, verify)
-		if len(res.Hypotheses) != 0 {
-			t.Fatalf("verify=%v: env rules are static-only and must emit 0 hypotheses, got %+v", verify, res.Hypotheses)
+		if verify {
+			if len(res.Hypotheses) != 3 {
+				t.Fatalf("verify=%v: got %d hypotheses (%+v), want 3", verify, len(res.Hypotheses), res.Hypotheses)
+			}
+			byHypothesis := make(map[string]VerificationHypothesis, len(res.Hypotheses))
+			for _, h := range res.Hypotheses {
+				byHypothesis[h.SurfaceID] = h
+			}
+			if h := byHypothesis[lookupTool.ToolID]; h.RuleID != envDynamicLookup || h.TaintedParameter != "key" || h.ToolID != lookupTool.ToolID {
+				t.Fatalf("unexpected lookup hypothesis: %+v", h)
+			}
+			if h := byHypothesis[dumpTool.ToolID]; h.RuleID != envExposure || h.TaintedParameter != "" || h.ToolID != dumpTool.ToolID {
+				t.Fatalf("unexpected dump hypothesis: %+v", h)
+			}
+			if h := byHypothesis[envResource.ResourceID]; h.RuleID != envDynamicLookup || h.TaintedParameter != "key" || h.ToolID != "" {
+				t.Fatalf("unexpected resource hypothesis: %+v", h)
+			}
+		} else if len(res.Hypotheses) != 0 {
+			t.Fatalf("verify=%v: static mode must emit 0 env hypotheses, got %+v", verify, res.Hypotheses)
 		}
 		if len(res.Findings) != 3 {
 			t.Fatalf("verify=%v: got %d findings (%+v), want 3", verify, len(res.Findings), res.Findings)
@@ -103,7 +116,7 @@ func TestEnvLeakFindingEmission(t *testing.T) {
 		for _, f := range res.Findings {
 			bySurface[f.SurfaceID] = f
 			if f.Family != model.FamilyEnvLeak || f.Severity != model.High ||
-				f.StaticStatus != model.Suspected || f.DynamicStatus != wantDyn ||
+				f.StaticStatus != model.Suspected || f.DynamicStatus != model.NotRun ||
 				f.Origin != model.OriginStatic || f.Confidence != model.ConfidenceMedium ||
 				f.Fingerprint == "" || !slices.Equal(f.Mappings.CWE, []string{"CWE-200"}) {
 				t.Fatalf("verify=%v: unexpected env finding metadata: %+v", verify, f)

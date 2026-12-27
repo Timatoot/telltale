@@ -68,9 +68,15 @@ func skipped(reason model.DynamicReason) VerificationResult {
 
 var errSessionAborted = errors.New("verification aborted")
 
-// Run returns the canary only for the reporting redaction guard. Fixtures
+// VerifySecrets carries per-run canary values solely for reporting redaction.
+type VerifySecrets struct {
+	FSCanary  string
+	EnvCanary string
+}
+
+// Run returns the canaries only for the reporting redaction guard. Fixtures
 // are released after container removal, and pending findings receive one outcome.
-func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.ScanReport, hypotheses []rules.VerificationHypothesis) (token string, err error) {
+func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.ScanReport, hypotheses []rules.VerificationHypothesis) (secrets VerifySecrets, err error) {
 	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, cfg.VerifyBudget)
 	defer cancel()
@@ -102,12 +108,18 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	}
 	fixtures, err = sandbox.NewFixtureManager(o.RunDir)
 	if err != nil {
-		return "", err
+		return VerifySecrets{}, err
 	}
-	token, err = fixtures.ContentToken()
+	token, err := fixtures.ContentToken()
 	if err != nil {
-		return "", err
+		return VerifySecrets{FSCanary: token}, err
 	}
+	secrets.FSCanary = token
+	_, envToken, err := fixtures.EnvCanary()
+	if err != nil {
+		return secrets, err
+	}
+	secrets.EnvCanary = envToken
 	needsResources := slices.ContainsFunc(hypotheses, func(h rules.VerificationHypothesis) bool {
 		return strings.HasPrefix(h.SurfaceID, "res:")
 	})
@@ -120,7 +132,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		var local *fixtureError
 		if errors.As(inventoryErr, &fatal) || errors.As(inventoryErr, &local) ||
 			errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(inventoryErr, errSessionAborted) {
-			return token, errors.Join(inventoryErr, parentCtx.Err())
+			return secrets, errors.Join(inventoryErr, parentCtx.Err())
 		}
 		outcome := verificationFailure(ctx, inventoryErr)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -131,7 +143,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 		// Even an empty static report must retain failed inventory coverage.
 		scan.Coverage.ParseErrors = append(scan.Coverage.ParseErrors, model.ParseError{Engine: "mcp", Reason: string(*outcome.Reason)})
-		return token, nil
+		return secrets, nil
 	}
 	var toolInvEvidence, resourceInvEvidence []model.EvidenceItem
 	for _, ev := range invEvidence {
@@ -207,7 +219,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 		switch {
 		case errors.Is(parentCtx.Err(), context.Canceled):
-			return token, parentCtx.Err()
+			return secrets, parentCtx.Err()
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			outcome = skipped(model.BudgetExhausted)
 		case ctx.Err() != nil:
@@ -228,10 +240,10 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		default:
 			outcome, err = o.hypothesis(ctx, cfg, fixtures, h, tool, uriTemplate, canary)
 			if err != nil {
-				return token, err
+				return secrets, err
 			}
 			if errors.Is(parentCtx.Err(), context.Canceled) {
-				return token, parentCtx.Err()
+				return secrets, parentCtx.Err()
 			}
 		}
 		for _, i := range indices {
@@ -254,18 +266,18 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 			scan.Sort()
 		}
 	}
-	return token, nil
+	return secrets, nil
 }
 
 // Classify static-only rules before inventory or budget failures can turn them
 // into strict verification coverage gaps.
 func staticOnlyFinding(f model.Finding) bool {
 	switch f.Family {
-	case model.FamilySSRF, model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilyEnvLeak,
+	case model.FamilySQLInjection, model.FamilyTransportSecurity,
 		model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene:
 		return true
 	default:
-		return f.ID == "CONTRACT-OPENWORLD-NETWORK" || f.ID == "FS-WEAK-PATH-GUARD"
+		return false
 	}
 }
 

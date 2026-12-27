@@ -118,7 +118,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 			if len(result.Findings) != 2 || len(result.Inventory[0].InferredSinks) != 1 || len(result.Resources[0].InferredSinks) != 1 {
 				t.Fatal(result)
 			}
-			staticOnly := tc.sink == "ssrf-url" || tc.sink == "ssrf-redirect-bypass" || tc.sink == "sql-query" || tc.sink == "fs-weak-guard" || tc.sink == "env-dynamic-lookup"
+			staticOnly := tc.sink == "sql-query"
 			for _, f := range result.Findings {
 				name, status := resource.ResourceID, model.NotRun
 				if staticOnly {
@@ -148,7 +148,11 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 					t.Fatal(result.Hypotheses)
 				}
 				for _, h := range result.Hypotheses {
-					if h.RuleID != tc.rule || h.TaintedParameter != "path" || h.BinaryHint != hit.BinaryHint ||
+					wantGuardReason := ""
+					if tc.rule == weakPathGuard {
+						wantGuardReason = "lexical_only_no_realpath"
+					}
+					if h.RuleID != tc.rule || h.TaintedParameter != "path" || h.GuardReason != wantGuardReason || h.BinaryHint != hit.BinaryHint ||
 						(h.SurfaceID != tool.ToolID && h.SurfaceID != resource.ResourceID) ||
 						(h.SurfaceID == tool.ToolID && h.ToolID != tool.ToolID) ||
 						(h.SurfaceID == resource.ResourceID && h.ToolID != "") {
@@ -246,10 +250,10 @@ func TestScalarParameterTaintFiltering(t *testing.T) {
 		tool.Parameters = []model.Parameter{arg}
 		got := Evaluate([]model.ToolFact{tool}, hits, true)
 		wantFindings := []string{readOnly, ssrf, ssrfRedirectBypass, envExposure}
-		wantHypotheses := []string{readOnly}
+		wantHypotheses := []string{readOnly, ssrf, ssrfRedirectBypass, envExposure}
 		if !tc.suppress {
 			wantFindings = append(wantFindings, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection, sqlInjection, envDynamicLookup)
-			wantHypotheses = append(wantHypotheses, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection)
+			wantHypotheses = append(wantHypotheses, traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval, cmdArgInjection, envDynamicLookup)
 		}
 		var findings, hypotheses []string
 		for _, f := range got.Findings {
@@ -313,20 +317,21 @@ func TestContractHypothesisSurfaceIDs(t *testing.T) {
 	}
 	for _, verify := range []bool{false, true} {
 		r := Evaluate([]model.ToolFact{tool}, hits, verify)
-		if len(r.Hypotheses) != 2 || len(r.Findings) != 3 {
+		wantHypotheses := 2
+		if verify {
+			wantHypotheses = 3
+		}
+		if len(r.Hypotheses) != wantHypotheses || len(r.Findings) != 3 {
 			t.Fatal(r)
 		}
 		for _, h := range r.Hypotheses {
-			if h.SurfaceID != tool.ToolID || h.ToolID != tool.ToolID || h.TaintedParameter != "" || (h.RuleID != readOnly && h.RuleID != destructive) {
+			allowed := h.RuleID == readOnly || h.RuleID == destructive || (verify && h.RuleID == openWorld)
+			if !allowed || h.SurfaceID != tool.ToolID || h.ToolID != tool.ToolID || h.TaintedParameter != "" {
 				t.Fatal(h)
 			}
 		}
 		for _, f := range r.Findings {
-			want := model.NotRun
-			if verify && f.ID == openWorld {
-				want = model.NotApplicable
-			}
-			if f.DynamicStatus != want {
+			if f.DynamicStatus != model.NotRun {
 				t.Fatal(f)
 			}
 		}
@@ -387,8 +392,19 @@ func TestWeakPathGuardOverlapDeduplication(t *testing.T) {
 	if len(got.Findings) != 4 {
 		t.Fatalf("expected 4 findings, got %d: %+v", len(got.Findings), got.Findings)
 	}
-	if len(got.Hypotheses) != 3 {
-		t.Fatalf("expected 3 verification hypotheses (none for FS-WEAK-PATH-GUARD), got %+v", got.Hypotheses)
+	if len(got.Hypotheses) != 4 {
+		t.Fatalf("expected 4 verification hypotheses (including standalone FS-WEAK-PATH-GUARD), got %+v", got.Hypotheses)
+	}
+	var weakGuardHypotheses []VerificationHypothesis
+	for _, h := range got.Hypotheses {
+		if h.RuleID == weakPathGuard {
+			weakGuardHypotheses = append(weakGuardHypotheses, h)
+		}
+	}
+	if len(weakGuardHypotheses) != 1 || weakGuardHypotheses[0].TaintedParameter != "other" ||
+		weakGuardHypotheses[0].GuardReason != "lexical_only_no_realpath,uncanonicalized_join" ||
+		weakGuardHypotheses[0].SurfaceID != tool.ToolID || weakGuardHypotheses[0].ToolID != tool.ToolID {
+		t.Fatalf("unexpected weak-guard hypotheses: %+v", weakGuardHypotheses)
 	}
 	wantToolWeakEv := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=prefix_collision_no_sep", RedactedExcerpt: "string.startsWith"}
 	wantResWeakEv := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=uncanonicalized_join", RedactedExcerpt: "node:path.join"}
@@ -407,7 +423,7 @@ func TestWeakPathGuardOverlapDeduplication(t *testing.T) {
 			}
 		case f.SurfaceID == tool.ToolID && f.ID == weakPathGuard:
 			sawStandalone = true
-			if f.Severity != model.Medium || f.DynamicStatus != model.NotApplicable || !slices.Equal(f.Mappings.CWE, []string{"CWE-22", "CWE-59"}) {
+			if f.Severity != model.Medium || f.DynamicStatus != model.NotRun || !slices.Equal(f.Mappings.CWE, []string{"CWE-22", "CWE-59"}) {
 				t.Errorf("unexpected standalone FS-WEAK-PATH-GUARD: %+v", f)
 			}
 			wantEv := model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "weak_guard=lexical_only_no_realpath", RedactedExcerpt: "node:path.relative"}
@@ -465,13 +481,13 @@ func TestSSRFRedirectBypassDeduplication(t *testing.T) {
 	if len(got.Findings) != 3 {
 		t.Fatalf("expected 3 findings, got %d: %+v", len(got.Findings), got.Findings)
 	}
-	if len(got.Hypotheses) != 0 {
-		t.Fatalf("expected 0 hypotheses for static-only SSRF findings, got %+v", got.Hypotheses)
+	if len(got.Hypotheses) != 3 {
+		t.Fatalf("expected 3 SSRF verification hypotheses, got %+v", got.Hypotheses)
 	}
 	wantOtherFP := model.TaintSinkFingerprint(ssrf, "server.py", tool.Name, "other", "requests.get", 1)
 	var sawToolRedirect, sawToolUnrestricted, sawResRedirect bool
 	for _, f := range got.Findings {
-		if f.DynamicStatus != model.NotApplicable || f.Severity != model.High || !slices.Equal(f.Mappings.CWE, []string{"CWE-918"}) {
+		if f.DynamicStatus != model.NotRun || f.Severity != model.High || !slices.Equal(f.Mappings.CWE, []string{"CWE-918"}) {
 			t.Errorf("unexpected SSRF finding metadata: %+v", f)
 		}
 		switch {

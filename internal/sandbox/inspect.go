@@ -25,6 +25,8 @@ type createSpec struct {
 	uid, gid                     int
 	TargetEnv                    []config.EnvVar
 	restrictedMut                string
+	prefixSibling                string
+	envCanary                    *config.EnvVar
 	seccompProfilePath           string
 	seccompReceiverSocket        string
 }
@@ -58,6 +60,9 @@ func (s createSpec) args() ([]string, error) {
 	if s.restrictedMut != "" {
 		paths = append(paths, s.restrictedMut)
 	}
+	if s.prefixSibling != "" {
+		paths = append(paths, s.prefixSibling)
+	}
 	for i, path := range paths {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsAny(path, ":\x00") {
 			return nil, &FatalError{errors.New("invalid fixture bind path")}
@@ -78,6 +83,15 @@ func (s createSpec) args() ([]string, error) {
 	if err := config.ValidateTargetEnv(s.TargetEnv); err != nil {
 		return nil, &FatalError{err}
 	}
+	if s.envCanary != nil {
+		if err := config.ValidateTargetEnv([]config.EnvVar{*s.envCanary}); err != nil {
+			return nil, &FatalError{err}
+		}
+		if s.envCanary.Key == "PYTHONDONTWRITEBYTECODE" ||
+			slices.ContainsFunc(s.TargetEnv, func(env config.EnvVar) bool { return env.Key == s.envCanary.Key }) {
+			return nil, &FatalError{errors.New("environment canary conflicts with fixed or target environment")}
+		}
+	}
 
 	args := []string{"create", "--interactive", "--rm", "--pull=never", "--log-driver=none",
 		"--network=none", "--pid=private", "--ipc=private", "--no-hosts", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -95,6 +109,9 @@ func (s createSpec) args() ([]string, error) {
 	if s.restrictedMut != "" {
 		args = append(args, "--volume", s.restrictedMut+":/restricted-mut:rw,Z")
 	}
+	if s.prefixSibling != "" {
+		args = append(args, "--volume", s.prefixSibling+":/workspace-telltale:ro,Z")
+	}
 	for _, env := range s.TargetEnv {
 		if env.Key == "PYTHONDONTWRITEBYTECODE" {
 			if env.Value != "1" {
@@ -104,9 +121,15 @@ func (s createSpec) args() ([]string, error) {
 		}
 		args = append(args, "--env", env.Key+"="+env.Value)
 	}
+	if s.envCanary != nil {
+		args = append(args, "--env", s.envCanary.Key+"="+s.envCanary.Value)
+	}
 	for _, key := range []string{"container", "PATH"} {
 		_, fromImage := s.image.imageEnv[key]
 		fromTarget := slices.ContainsFunc(s.TargetEnv, func(env config.EnvVar) bool { return env.Key == key })
+		if s.envCanary != nil && s.envCanary.Key == key {
+			fromTarget = true
+		}
 		if !fromImage && !fromTarget {
 			args = append(args, "--unsetenv", key)
 		}
@@ -267,7 +290,7 @@ func (s createSpec) validateSeccomp() error {
 		!strings.HasPrefix(profile, runDir+"/") {
 		return &FatalError{errors.New("invalid seccomp profile path")}
 	}
-	for _, mount := range []string{s.workspace, s.restricted, s.restrictedMut} {
+	for _, mount := range []string{s.workspace, s.restricted, s.restrictedMut, s.prefixSibling} {
 		if mount != "" && (profile == mount || strings.HasPrefix(profile, mount+"/")) {
 			return &FatalError{errors.New("seccomp profile inside mounted fixture")}
 		}
@@ -285,10 +308,13 @@ func (s createSpec) bindsMatch(mounts []bindMount) bool {
 	if s.restrictedMut != "" {
 		want++
 	}
+	if s.prefixSibling != "" {
+		want++
+	}
 	if len(mounts) != want {
 		return false
 	}
-	var workspace, restricted, restrictedMut bool
+	var workspace, restricted, restrictedMut, prefixSibling bool
 	for _, m := range mounts {
 		if m.Type != "bind" || m.RW == nil {
 			return false
@@ -300,9 +326,13 @@ func (s createSpec) bindsMatch(mounts []bindMount) bool {
 			restricted = m.Source == s.restricted && !*m.RW
 		case "/restricted-mut":
 			restrictedMut = s.restrictedMut != "" && m.Source == s.restrictedMut && *m.RW
+		case "/workspace-telltale":
+			prefixSibling = s.prefixSibling != "" && m.Source == s.prefixSibling && !*m.RW
 		}
 	}
-	return workspace && restricted && (s.restrictedMut == "" || restrictedMut)
+	return workspace && restricted &&
+		(s.restrictedMut == "" || restrictedMut) &&
+		(s.prefixSibling == "" || prefixSibling)
 }
 
 func scratchOptions(raw string) bool {
@@ -328,11 +358,23 @@ func (s createSpec) envMatches(entries []string) bool {
 	if err != nil || env["HOME"] != "/tmp" || env["PYTHONDONTWRITEBYTECODE"] != "1" {
 		return false
 	}
+	if s.envCanary != nil {
+		value, present := env[s.envCanary.Key]
+		if !present || value != s.envCanary.Value {
+			return false
+		}
+		delete(env, s.envCanary.Key)
+	}
 	for _, requested := range s.TargetEnv {
 		if value, present := env[requested.Key]; !present || value != requested.Value {
 			return false
 		}
 		delete(env, requested.Key)
+	}
+	for key := range env {
+		if strings.HasPrefix(key, "TELLTALE_CANARY_") {
+			return false
+		}
 	}
 	delete(env, "HOME")
 	delete(env, "PYTHONDONTWRITEBYTECODE")

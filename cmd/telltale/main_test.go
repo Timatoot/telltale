@@ -783,6 +783,13 @@ func (inventoryFixtureSession) CallTool(context.Context, string, map[string]any)
 func (inventoryFixtureSession) Evidence() []model.EvidenceItem { return nil }
 func (inventoryFixtureSession) Close() error                   { return nil }
 
+type closingInventoryFixtureSession struct {
+	inventoryFixtureSession
+	closeErr error
+}
+
+func (s closingInventoryFixtureSession) Close() error { return s.closeErr }
+
 func TestVerifyNoWorkspacePolicyAndPrecedence(t *testing.T) {
 	repo := t.TempDir()
 	source := "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.tool()\ndef read(path: str):\n    return open(path).read()\n"
@@ -1476,6 +1483,56 @@ func TestVerifyResourceCLI(t *testing.T) {
 	}
 }
 
+func TestVerifyStderrRedactsEnvCanary(t *testing.T) {
+	repo := t.TempDir()
+	source := "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.tool()\ndef read(path: str):\n    return open(path).read()\n"
+	if err := os.WriteFile(filepath.Join(repo, "s.py"), []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := fixtureAnalyzer{result: opengrep.Result{Matches: []opengrep.SinkMatch{{
+		RuleID: "fs-read", TaintedParameter: "path",
+		Span: model.Location{Path: "s.py", StartLine: 5, StartColumn: 17, EndLine: 5, EndColumn: 21},
+	}}}}
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
+	starts := 0
+	var envCanary string
+	runtime := fixtureRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (verify.Session, error) {
+		starts++
+		files, err := filepath.Glob(filepath.Join(scratch, "telltale-run-*", "fixtures-*", "env-canary"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("env canary fixture glob: %v %v", files, err)
+		}
+		root, err := os.OpenRoot(filepath.Dir(files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		data, err := root.ReadFile(filepath.Base(files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		envCanary = string(data)
+		var closeErr error
+		if starts == 2 {
+			closeErr = errors.New("synthetic close failure " + envCanary)
+		}
+		return closingInventoryFixtureSession{
+			inventoryFixtureSession: inventoryFixtureSession{ctx: ctx},
+			closeErr:                closeErr,
+		}, nil
+	}}
+	var stdout, stderr bytes.Buffer
+	code := runAudit([]string{"audit", repo, "--verify", "--image", "fixture", "--target-env", "ALLOWED_DIR={workspace}",
+		"--json", filepath.Join(t.TempDir(), "r.json")}, &stdout, &stderr, engine, runtime)
+	if code != exitFatalError || starts != 2 || len(envCanary) != 64 {
+		t.Fatalf("exit=%d starts=%d canary_len=%d stderr=%q", code, starts, len(envCanary), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "REDACTED") || strings.Contains(stderr.String(), envCanary) {
+		t.Fatalf("stderr diagnostic did not redact env canary: %q", stderr.String())
+	}
+}
+
 func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 	repo := t.TempDir()
 	source := "from mcp.server.fastmcp import FastMCP\napp = FastMCP()\n@app.resource('lookup://{path}')\ndef lookup(path: str):\n    return sink(path)\n"
@@ -1487,13 +1544,25 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 			engine := fixtureAnalyzer{result: opengrep.Result{Matches: []opengrep.SinkMatch{{RuleID: sink, TaintedParameter: "path", Span: model.Location{Path: "s.py", StartLine: 5, EndLine: 5, StartColumn: 17, EndColumn: 21}}}}}
 			out := filepath.Join(t.TempDir(), "r.json")
 			starts := 0
+			staticOnly := sink == "sql-query"
 			runtime := fixtureRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (verify.Session, error) {
 				starts++
-				return inventoryFixtureSession{ctx: ctx, tools: []mcpclient.LiveTool{}}, nil
+				session := inventoryFixtureSession{ctx: ctx, tools: []mcpclient.LiveTool{}}
+				if staticOnly {
+					return session, nil
+				}
+				return resourceCLISession{inventoryFixtureSession: session,
+					templates: []mcpclient.LiveResourceTemplate{{URITemplate: "lookup://{path}"}},
+					read:      func(string) (mcpclient.ReadResourceResult, error) { return mcpclient.ReadResourceResult{}, nil },
+				}, nil
 			}}
 			var stdout, stderr bytes.Buffer
 			code := runAudit([]string{"audit", repo, "--verify", "--image", "fixture", "--strict", "--verified-only", "--json", out}, &stdout, &stderr, engine, runtime)
-			if code != 0 || starts != 1 || stderr.Len() != 0 {
+			wantStarts := 2
+			if staticOnly {
+				wantStarts = 1
+			}
+			if code != 0 || starts != wantStarts || stderr.Len() != 0 {
 				t.Fatalf("exit=%d starts=%d stderr=%s", code, starts, &stderr)
 			}
 			data, err := os.ReadFile(out) //nolint:gosec // Private test report.

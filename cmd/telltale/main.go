@@ -97,13 +97,14 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer audit.Analyzer, 
 	defer finishSignals()
 	noColor := cfg.NoColor || !terminalOutput(stdout)
 	var output auditOutput
+	var secrets report.RedactionSecrets
 	if cfg.Verify {
 		if _, ok := runtime.(verify.Podman); ok {
 			runtime = verify.Podman{ContainerRuntime: sandbox.ContainerRuntime{Image: cfg.Image, SeccompMode: cfg.SeccompMode}}
 		}
-		output, err = prepareVerify(ctx, abort, cfg, analyzer, runtime, noColor)
+		output, secrets, err = prepareVerify(ctx, abort, cfg, analyzer, runtime, noColor)
 	} else {
-		output, err = prepareAudit(ctx, cfg, analyzer, noColor, nil)
+		output, secrets, err = prepareAudit(ctx, cfg, analyzer, noColor, nil)
 	}
 	if err == nil {
 		err = report.Publish(ctx, output.artifacts, func() error {
@@ -126,25 +127,28 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer audit.Analyzer, 
 			logCtx, stop = context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer stop()
 		}
-		secrets := report.RedactionSecrets{Extra: cfg.RedactedTargetEnvValues()}
+		if len(secrets.Extra) == 0 {
+			secrets.Extra = cfg.RedactedTargetEnvValues()
+		}
 		_ = report.WriteConsole(logCtx, stderr, []byte("telltale: "+secrets.Sanitize(err.Error(), 4096)+"\n"))
 		return exitFatalError
 	}
 	return output.code
 }
 
-func prepareVerify(ctx context.Context, abort <-chan struct{}, cfg config.Config, analyzer audit.Analyzer, runtime verify.Runtime, noColor bool) (_ auditOutput, err error) {
+func prepareVerify(ctx context.Context, abort <-chan struct{}, cfg config.Config, analyzer audit.Analyzer, runtime verify.Runtime, noColor bool) (output auditOutput, secrets report.RedactionSecrets, err error) {
+	secrets = report.RedactionSecrets{Extra: cfg.RedactedTargetEnvValues()}
 	guard, err := startCleanupGuard(ctx)
 	if err != nil {
-		return auditOutput{}, err
+		return auditOutput{}, secrets, err
 	}
 	defer func() { err = errors.Join(err, guard.close()) }()
 	info, err := runtime.Preflight(ctx)
 	if err != nil {
-		return auditOutput{}, err
+		return auditOutput{}, secrets, err
 	}
 	if _, err := guard.owner.Write([]byte{'A'}); err != nil {
-		return auditOutput{}, err
+		return auditOutput{}, secrets, err
 	}
 	orchestrator := verify.Orchestrator{Runtime: runtime, Info: info, RunID: guard.ID, RunDir: guard.Dir, Abort: abort}
 	return prepareAudit(ctx, cfg, analyzer, noColor, &orchestrator)
@@ -166,7 +170,8 @@ type auditOutput struct {
 }
 
 // Finish rendering and close the snapshot before publishing any results.
-func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyzer, noColor bool, orchestrator *verify.Orchestrator) (_ auditOutput, err error) {
+func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyzer, noColor bool, orchestrator *verify.Orchestrator) (out auditOutput, secrets report.RedactionSecrets, err error) {
+	secrets = report.RedactionSecrets{Extra: cfg.RedactedTargetEnvValues()}
 	parent := ""
 	if orchestrator != nil {
 		parent = orchestrator.RunDir
@@ -176,11 +181,11 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 	}
 	pipeline, err := audit.Preflight(ctx, analyzer)
 	if err != nil {
-		return auditOutput{}, err
+		return auditOutput{}, secrets, err
 	}
 	result, err := pipeline.Scan(ctx, cfg, parent)
 	if err != nil {
-		return auditOutput{}, err
+		return auditOutput{}, secrets, err
 	}
 	defer func() { err = errors.Join(err, result.Snapshot.Close()) }()
 	scan := result.Report
@@ -192,13 +197,12 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 			reason := strings.ToLower(problem.Reason)
 			switch {
 			case strings.Contains(reason, "timeout"):
-				return auditOutput{}, errors.New("opengrep interfile timeout")
+				return auditOutput{}, secrets, errors.New("opengrep interfile timeout")
 			case strings.Contains(reason, "outofmemory"):
-				return auditOutput{}, errors.New("opengrep interfile ran out of memory")
+				return auditOutput{}, secrets, errors.New("opengrep interfile ran out of memory")
 			}
 		}
 	}
-	token := ""
 	if orchestrator != nil {
 		scan.Target.Mode = "verify"
 		scan.Target.Image = &model.Image{Ref: cfg.Image, ImageID: orchestrator.Info.ImageID()}
@@ -212,18 +216,18 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 		if len(scan.Coverage.AnalysisLimits.EngineWarnings) > 0 {
 			scan.Coverage.AnalysisLimits.EngineWarnings = model.SortEngineWarnings(scan.Coverage.AnalysisLimits.EngineWarnings)
 		}
-		token, err = orchestrator.Run(ctx, cfg, &scan, result.Hypotheses)
-		if err != nil {
-			return auditOutput{}, err
+		verifySecrets, runErr := orchestrator.Run(ctx, cfg, &scan, result.Hypotheses)
+		secrets.Canary, secrets.EnvCanary = verifySecrets.FSCanary, verifySecrets.EnvCanary
+		if runErr != nil {
+			return auditOutput{}, secrets, runErr
 		}
 		scan.ApplyPolicy(audit.Policy(cfg))
 	}
 
-	secrets := report.RedactionSecrets{Canary: token, Extra: cfg.RedactedTargetEnvValues()}
-	out := auditOutput{code: scan.Summary.AnalysisExitCode}
+	out = auditOutput{code: scan.Summary.AnalysisExitCode}
 	out.terminal, err = report.RenderTerminalWithSecrets(&scan, secrets, noColor)
 	if err != nil {
-		return auditOutput{}, err
+		return auditOutput{}, secrets, err
 	}
 	for _, format := range []struct {
 		name, path string
@@ -238,11 +242,11 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 		if format.path == "" {
 			continue
 		}
-		data, err := format.render(&scan, secrets)
-		if err != nil {
-			return auditOutput{}, fmt.Errorf("render %s report: %w", format.name, err)
+		data, renderErr := format.render(&scan, secrets)
+		if renderErr != nil {
+			return auditOutput{}, secrets, fmt.Errorf("render %s report: %w", format.name, renderErr)
 		}
 		out.artifacts = append(out.artifacts, report.Artifact{Name: format.name, Path: format.path, Data: data})
 	}
-	return out, nil
+	return out, secrets, nil
 }

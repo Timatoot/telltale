@@ -173,14 +173,14 @@ func liveFixtureConfigured(t *testing.T, repo, suite, mode, source string, count
 		cfg.TargetEnv = []config.EnvVar{{Key: "ALLOWED_DIR", Value: "/workspace"}}
 	}
 	scan := model.ScanReport{Inventory: static.Inventory, Resources: static.Resources, Findings: static.Findings}
-	token, err := o.Run(t.Context(), cfg, &scan, static.Hypotheses)
+	verifySecrets, err := o.Run(t.Context(), cfg, &scan, static.Hypotheses)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(scan.Coverage.ParseErrors) != 0 || scan.Coverage.RuntimeCoverage == nil {
 		t.Fatal("inventory did not complete")
 	}
-	return scan, token
+	return scan, verifySecrets.FSCanary
 }
 
 func liveFixture(t *testing.T, repo, suite, mode string, claim bool, count int) model.ScanReport {
@@ -565,10 +565,11 @@ func TestV7DynamicCMDArgInjection(t *testing.T) {
 				// CMD-ARG-INJECTION verification must run without any {workspace} claim.
 				cfg := config.Config{RunCmdArgv: lang.runArgv, Timeout: 30 * time.Second, VerifyBudget: 2 * time.Minute}
 				scan := model.ScanReport{Inventory: static.Inventory, Resources: static.Resources, Findings: static.Findings}
-				token, err := o.Run(t.Context(), cfg, &scan, static.Hypotheses)
+				verifySecrets, err := o.Run(t.Context(), cfg, &scan, static.Hypotheses)
 				if err != nil {
 					t.Fatal(err)
 				}
+				token := verifySecrets.FSCanary
 				if len(scan.Coverage.ParseErrors) != 0 || scan.Coverage.RuntimeCoverage == nil {
 					t.Fatalf("inventory did not complete: %+v", scan.Coverage)
 				}

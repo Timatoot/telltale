@@ -68,9 +68,7 @@ func orchestrationReport(ids ...string) (model.ScanReport, []rules.VerificationH
 		f.ToolID, f.Fingerprint, f.Origin = "tool", id, model.OriginStatic
 		f.StaticStatus, f.DynamicStatus = model.Suspected, model.NotRun
 		scan.Findings = append(scan.Findings, f)
-		if id != "CONTRACT-OPENWORLD-NETWORK" {
-			hypotheses = append(hypotheses, rules.VerificationHypothesis{RuleID: id, ToolID: "tool", Fingerprint: id, TaintedParameter: "path"})
-		}
+		hypotheses = append(hypotheses, rules.VerificationHypothesis{RuleID: id, ToolID: "tool", Fingerprint: id, TaintedParameter: "path"})
 	}
 	return scan, hypotheses
 }
@@ -154,7 +152,7 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 					return nil
 				},
 			}
-			token, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(ctx, cfg, &scan, hypotheses)
+			secrets, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(ctx, cfg, &scan, hypotheses)
 			if tc.name == "cancel" {
 				if !errors.Is(err, context.Canceled) || cleanups != 1 || closes != starts {
 					t.Fatalf("cancel run: err=%v starts=%d closes=%d cleanups=%d", err, starts, closes, cleanups)
@@ -165,8 +163,8 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(token) != 64 || cleanups != 1 || closes != starts && tc.name != "inventory crash" {
-				t.Fatalf("run: %v, starts=%d closes=%d cleanups=%d", err, starts, closes, cleanups)
+			if err != nil || len(secrets.FSCanary) != 64 || len(secrets.EnvCanary) != 64 || secrets.FSCanary == secrets.EnvCanary || cleanups != 1 || closes != starts && tc.name != "inventory crash" {
+				t.Fatalf("run: %v, starts=%d closes=%d cleanups=%d secrets=%+v", err, starts, closes, cleanups, secrets)
 			}
 			for _, f := range scan.Findings {
 				if f.StaticStatus != model.Suspected {
@@ -174,16 +172,19 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 				}
 				want := tc.status
 				if f.ID == "CONTRACT-OPENWORLD-NETWORK" {
-					want = model.NotApplicable
+					switch tc.name {
+					case "negative", "no claim", "crash", "timeout", "watchdog on close":
+						want = model.NotApplicable
+					}
 				}
 				if f.DynamicStatus != want {
-					t.Fatalf("%s: %+v", tc.name, f)
+					t.Fatalf("%s: want %s, got %+v", tc.name, want, f)
 				}
 				if f.ID == "FS-PATH-TRAVERSAL" && tc.reason != "" && (f.DynamicReason == nil || *f.DynamicReason != tc.reason) {
 					t.Fatalf("reason: %+v", f)
 				}
 			}
-			if tc.name == "negative" && (calls != 10 || starts != 2) {
+			if tc.name == "negative" && (calls != 10 || starts != 3) {
 				t.Fatalf("duplicate execution: calls=%d starts=%d", calls, starts)
 			}
 			scan.ApplyPolicy(model.Policy{Verify: true, Strict: true})
@@ -246,7 +247,7 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 			return nil
 		},
 	}
-	token, err := (Orchestrator{Runtime: runtime, RunDir: dir, RunID: "run"}).Run(t.Context(), cfg, &scan, h)
+	secrets, err := (Orchestrator{Runtime: runtime, RunDir: dir, RunID: "run"}).Run(t.Context(), cfg, &scan, h)
 	if err != nil || len(workspaces) != 3 {
 		t.Fatalf("run: %v, workspaces=%v", err, workspaces)
 	}
@@ -255,9 +256,71 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 			t.Fatalf("missing oracle: %+v", f)
 		}
 		raw, _ := json.Marshal(f)
-		if strings.Contains(string(raw), token) {
+		if strings.Contains(string(raw), secrets.FSCanary) || strings.Contains(string(raw), secrets.EnvCanary) {
 			t.Fatal("canary in evidence")
 		}
+	}
+}
+
+func TestOrchestratorReturnsEnvCanarySecret(t *testing.T) {
+	dir := t.TempDir()
+	scan, h := orchestrationReport("FS-PATH-TRAVERSAL")
+	var fsCanary, envCanary string
+	readFixture := func(pattern string) string {
+		files, err := filepath.Glob(filepath.Join(dir, "fixtures-*", pattern))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("fixture %s glob: %v %v", pattern, files, err)
+		}
+		root, err := os.OpenRoot(filepath.Dir(files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		data, err := root.ReadFile(filepath.Base(files[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	runtime := orchestrationRuntime{
+		start: func(ctx context.Context, spec sandbox.SessionSpec) (Session, error) {
+			if slices.ContainsFunc(spec.TargetEnv, func(env config.EnvVar) bool {
+				return strings.HasPrefix(env.Key, "TELLTALE_CANARY_")
+			}) {
+				t.Fatal("env canary injected into a non-ENV verification session")
+			}
+			if envCanary == "" {
+				envCanary = readFixture("env-canary")
+				restricted, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "restricted", "*"))
+				if err != nil || len(restricted) != 1 {
+					t.Fatalf("restricted fixture glob: %v %v", restricted, err)
+				}
+				fsCanary = readFixture(filepath.Join("restricted", filepath.Base(restricted[0])))
+			}
+			return orchestrationSession{
+				ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()},
+				call: func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil },
+			}, nil
+		},
+		cleanup: func(context.Context, string) error { return nil },
+	}
+	secrets, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), orchestrationConfig(), &scan, h)
+	if err != nil || len(secrets.FSCanary) != 64 || len(secrets.EnvCanary) != 64 || secrets.FSCanary == secrets.EnvCanary {
+		t.Fatalf("unexpected secrets: %+v, %v", secrets, err)
+	}
+	if secrets.FSCanary != fsCanary || secrets.EnvCanary != envCanary {
+		t.Fatalf("secrets do not match on-disk fixtures: %+v vs fs=%q env=%q", secrets, fsCanary, envCanary)
+	}
+
+	badDir := t.TempDir()
+	badScan, badHypotheses := orchestrationReport("FS-PATH-TRAVERSAL")
+	badRuntime := orchestrationRuntime{
+		start:   func(context.Context, sandbox.SessionSpec) (Session, error) { return nil, mcpclient.ErrServerCrash },
+		cleanup: func(context.Context, string) error { return nil },
+	}
+	badSecrets, err := (Orchestrator{Runtime: badRuntime, RunID: "run", RunDir: badDir}).Run(t.Context(), orchestrationConfig(), &badScan, badHypotheses)
+	if err != nil || len(badSecrets.FSCanary) != 64 || len(badSecrets.EnvCanary) != 64 {
+		t.Fatalf("inventory failure dropped secrets: %+v, %v", badSecrets, err)
 	}
 }
 
@@ -723,13 +786,7 @@ func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
 
 func TestOrchestratorStaticOnly(t *testing.T) {
 	staticOnlyIDs := []string{
-		"CONTRACT-OPENWORLD-NETWORK",
-		"FS-WEAK-PATH-GUARD",
 		"SQL-INJECTION",
-		"SSRF-UNRESTRICTED-URL",
-		"SSRF-REDIRECT-BYPASS",
-		"ENV-DYNAMIC-LOOKUP",
-		"ENV-VARIABLE-EXPOSURE",
 		"TRANSPORT-UNAUTH-EXPOSED",
 		"TRANSPORT-MISSING-AUTH",
 		"TRANSPORT-DNS-REBINDING",
@@ -740,6 +797,12 @@ func TestOrchestratorStaticOnly(t *testing.T) {
 		"TRANSPORT-OAUTH-TOKEN-PASSTHROUGH",
 	}
 	dynamicIDs := []string{
+		"CONTRACT-OPENWORLD-NETWORK",
+		"FS-WEAK-PATH-GUARD",
+		"SSRF-UNRESTRICTED-URL",
+		"SSRF-REDIRECT-BYPASS",
+		"ENV-DYNAMIC-LOOKUP",
+		"ENV-VARIABLE-EXPOSURE",
 		"POISON-INVISIBLE-UNICODE",
 		"POISON-PROMPT-OVERRIDE",
 		"POISON-HIDDEN-EXFIL",
@@ -766,9 +829,14 @@ func TestOrchestratorStaticOnly(t *testing.T) {
 			t.Fatalf("staticOnlyFinding(%s) = true (ok=%v), want false", id, ok)
 		}
 	}
-	for _, family := range []model.Family{model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene} {
+	for _, family := range []model.Family{model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene} {
 		if !staticOnlyFinding(model.Finding{Family: family}) {
 			t.Fatalf("staticOnlyFinding(family=%s) = false, want true", family)
+		}
+	}
+	for _, family := range []model.Family{model.FamilySSRF, model.FamilyEnvLeak, model.FamilyFilesystemEscape, model.FamilyContractMismatch, model.FamilyCommandInjection, model.FamilyPoisoning} {
+		if staticOnlyFinding(model.Finding{Family: family}) {
+			t.Fatalf("staticOnlyFinding(family=%s) = true, want false", family)
 		}
 	}
 
@@ -938,7 +1006,7 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 							}}, nil
 					}, cleanup: func(context.Context, string) error { return nil },
 				}
-				token, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, hypotheses)
+				secrets, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, hypotheses)
 				if err != nil || starts != 2 || closes != 2 || calls != 1 || resource && lists != 2 {
 					t.Fatalf("err=%v starts=%d closes=%d calls=%d lists=%d", err, starts, closes, calls, lists)
 				}
@@ -960,7 +1028,7 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 					t.Fatal(f.Evidence)
 				}
 				raw, err := json.Marshal(scan)
-				if err != nil || strings.Contains(string(raw), token) {
+				if err != nil || strings.Contains(string(raw), secrets.FSCanary) || strings.Contains(string(raw), secrets.EnvCanary) {
 					t.Fatal("canary leaked or report failed")
 				}
 				entries, err := os.ReadDir(dir)

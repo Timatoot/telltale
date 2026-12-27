@@ -52,8 +52,8 @@ func exitedWithin(ctx context.Context, exited <-chan struct{}, d time.Duration) 
 // SessionFixtures carries bind sources allocated by FixtureManager.
 // Callers cannot supply arbitrary paths for Podman's private SELinux relabel.
 type SessionFixtures struct {
-	workspace, restricted, restrictedMut string
-	mutFileID, writeTargetID             string
+	workspace, restricted, restrictedMut, prefixSibling string
+	mutFileID, writeTargetID                            string
 }
 
 func (f SessionFixtures) Workspace() string { return f.workspace }
@@ -70,7 +70,15 @@ func (f SessionFixtures) SessionSpec(image RuntimeInfo, runID string, timeout ti
 	spec := newCreateSpec(image, f.workspace, f.restricted, runID, timeout, argv)
 	spec.TargetEnv = slices.Clone(targetEnv)
 	spec.restrictedMut = f.restrictedMut
+	spec.prefixSibling = f.prefixSibling
 	return SessionSpec{createSpec: spec}
+}
+
+// WithEnvCanary injects the per-run literal environment canary. Only ENV-*
+// verification sessions should opt into this.
+func (s SessionSpec) WithEnvCanary(env config.EnvVar) SessionSpec {
+	s.envCanary = &env
+	return s
 }
 
 type Session struct {
@@ -500,6 +508,9 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 	}
 	if s.spec.restrictedMut != "" {
 		mounts["/restricted-mut"] = s.spec.restrictedMut
+	}
+	if s.spec.prefixSibling != "" {
+		mounts["/workspace-telltale"] = s.spec.prefixSibling
 	}
 	watcher, err := NewFSWatcher(mounts)
 	if err != nil {

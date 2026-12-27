@@ -395,6 +395,121 @@ func TestInspection(t *testing.T) {
 	requireFatal(t, s.inspectCreated(t.Context(), "--latest"))
 }
 
+func TestPrefixSiblingMountInspection(t *testing.T) {
+	s := fixtureSpec(t)
+	s.prefixSibling = "/run-fixture/sibling"
+	spec := SessionFixtures{workspace: s.workspace, restricted: s.restricted, prefixSibling: s.prefixSibling}.
+		SessionSpec(s.image, s.runID, s.timeout, nil)
+	args, err := spec.args()
+	wantMount := "/run-fixture/sibling:/workspace-telltale:ro,Z"
+	separator := slices.Index(args, "--")
+	mountIndex := slices.Index(args, wantMount)
+	if err != nil || countArg(args, wantMount) != 1 || separator < 0 || mountIndex < 0 || mountIndex > separator {
+		t.Fatalf("missing prefix sibling mount: %q, %v", args, err)
+	}
+	const mountFields = `{"Type":"bind","Source":"/run-fixture/sibling","Destination":"/workspace-telltale","RW":false}`
+	data := replace(t, inspectJSON, `"Mounts":[`, `"Mounts":[`+mountFields+`,`)
+	if err := s.checkInspection(containerID, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, mount string }{
+		{"missing", ""},
+		{"wrong source", `{"Type":"bind","Source":"/elsewhere","Destination":"/workspace-telltale","RW":false}`},
+		{"writable", `{"Type":"bind","Source":"/run-fixture/sibling","Destination":"/workspace-telltale","RW":true}`},
+		{"missing mode", `{"Type":"bind","Source":"/run-fixture/sibling","Destination":"/workspace-telltale"}`},
+		{"wrong destination", `{"Type":"bind","Source":"/run-fixture/sibling","Destination":"/workspace-telltale-other","RW":false}`},
+		{"wrong type", `{"Type":"volume","Source":"/run-fixture/sibling","Destination":"/workspace-telltale","RW":false}`},
+		{"duplicate", mountFields + `,` + mountFields},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mutated string
+			if tc.mount == "" {
+				mutated = inspectJSON
+			} else {
+				mutated = replace(t, data, mountFields, tc.mount)
+			}
+			requireFatal(t, s.checkInspection(containerID, []byte(mutated)))
+		})
+	}
+	unconfigured := fixtureSpec(t)
+	requireFatal(t, unconfigured.checkInspection(containerID, []byte(data)))
+	requireFatal(t, s.checkInspection(containerID, []byte(inspectJSON)))
+	for _, path := range []string{"relative", "/", "/unclean/../path", "/bad:rw", "/bad\x00path", s.workspace, s.restricted, s.workspace + "/child", s.restricted + "/child", "/run-fixture"} {
+		t.Run(path, func(t *testing.T) {
+			invalid := fixtureSpec(t)
+			invalid.prefixSibling = path
+			_, err := invalid.args()
+			requireFatal(t, err)
+		})
+	}
+}
+
+func TestEnvCanaryInspection(t *testing.T) {
+	const key = "TELLTALE_CANARY_0123abcd"
+	const value = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	baseSpec := fixtureSpec(t)
+	baseArgs, err := baseSpec.args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(baseArgs, func(arg string) bool { return strings.Contains(arg, "TELLTALE_CANARY_") }) {
+		t.Fatal("env canary injected without opt-in")
+	}
+	s := fixtureSpec(t)
+	s.envCanary = &config.EnvVar{Key: key, Value: value}
+	args, err := s.args()
+	if err != nil || countArg(args, key+"="+value) != 1 {
+		t.Fatalf("missing env canary create argument: %q, %v", args, err)
+	}
+	data := replace(t, inspectJSON, `"PATH=/app"`, `"PATH=/app","`+key+`=`+value+`"`)
+	if err := s.checkInspection(containerID, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"missing env", `,"` + key + `=` + value + `"`, ""},
+		{"wrong value", value, "different-env-value"},
+		{"duplicate env", `"PATH=/app"`, `"PATH=/app","` + key + `=` + value + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := s.checkInspection(containerID, []byte(replace(t, data, tc.from, tc.to)))
+			requireFatal(t, err)
+			if strings.Contains(err.Error(), value) || strings.Contains(err.Error(), "different-env-value") {
+				t.Fatal("inspection error disclosed environment data")
+			}
+		})
+	}
+	injected := replace(t, inspectJSON, `"PATH=/app"`, `"PATH=/app","`+key+`=`+value+`"`)
+	err = baseSpec.checkInspection(containerID, []byte(injected))
+	requireFatal(t, err)
+	if strings.Contains(err.Error(), value) {
+		t.Fatal("inspection error disclosed environment data")
+	}
+	conflictValue := "synthetic-conflict-value"
+	for _, tc := range []struct {
+		name  string
+		env   config.EnvVar
+		other []config.EnvVar
+	}{
+		{"target conflict", config.EnvVar{Key: "API_KEY", Value: value}, []config.EnvVar{{Key: "API_KEY", Value: conflictValue}}},
+		{"invalid key", config.EnvVar{Key: "BAD=KEY", Value: value}, nil},
+		{"blocked key", config.EnvVar{Key: "LD_PRELOAD", Value: value}, nil},
+		{"fixed key", config.EnvVar{Key: "PYTHONDONTWRITEBYTECODE", Value: "1"}, nil},
+		{"NUL value", config.EnvVar{Key: key, Value: value + "\x00"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := fixtureSpec(t)
+			invalid.TargetEnv = tc.other
+			env := tc.env
+			invalid.envCanary = &env
+			_, err := invalid.args()
+			requireFatal(t, err)
+			if strings.Contains(err.Error(), value) || strings.Contains(err.Error(), conflictValue) {
+				t.Fatal("invalid env canary disclosed a value")
+			}
+		})
+	}
+}
+
 func TestEntrypointInspection(t *testing.T) {
 	s := fixtureSpec(t)
 	s.override = []string{"python3", "/other.py"}
@@ -516,6 +631,10 @@ func TestSeccompInvalidSpecs(t *testing.T) {
 		{"profile equals run dir", func(s *createSpec) { s.seccompProfilePath = "/run-fixture" }},
 		{"profile inside workspace", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/work/seccomp-profile.json" }},
 		{"profile inside restricted", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/private/seccomp-profile.json" }},
+		{"profile inside prefix sibling", func(s *createSpec) {
+			s.prefixSibling = "/run-fixture/prefix"
+			s.seccompProfilePath = "/run-fixture/prefix/seccomp-profile.json"
+		}},
 		{"profile with colon", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/seccomp:profile.json" }},
 		{"profile with NUL", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/seccomp\x00.json" }},
 		{"profile root", func(s *createSpec) { s.seccompProfilePath = "/" }},

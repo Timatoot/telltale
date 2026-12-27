@@ -64,15 +64,19 @@ func TestContractProvenanceFlags(t *testing.T) {
 					t.Fatalf("verify=%v counts=%v, want readOnly=%d destructive=%d openWorld=%d",
 						verify, counts, tc.readOnly, tc.destructive, tc.openWorld)
 				}
-				if len(got.Hypotheses) != tc.wantHypotheses {
-					t.Fatalf("verify=%v hypotheses=%d, want %d", verify, len(got.Hypotheses), tc.wantHypotheses)
+				wantHypotheses := tc.wantHypotheses
+				if verify && tc.openWorld > 0 {
+					wantHypotheses++
+				}
+				if len(got.Hypotheses) != wantHypotheses {
+					t.Fatalf("verify=%v hypotheses=%d, want %d (%+v)", verify, len(got.Hypotheses), wantHypotheses, got.Hypotheses)
 				}
 				for _, f := range got.Findings {
 					if f.Fingerprint == "" || len(f.Evidence) == 0 {
 						t.Fatalf("missing fingerprint or evidence: %+v", f)
 					}
-					if f.ID == openWorld && verify && f.DynamicStatus != model.NotApplicable {
-						t.Fatalf("openWorld in verify mode must be NotApplicable: %+v", f)
+					if f.ID == openWorld && f.DynamicStatus != model.NotRun {
+						t.Fatalf("openWorld must remain not_run for verifier execution: %+v", f)
 					}
 				}
 			}

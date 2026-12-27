@@ -23,10 +23,11 @@ const (
 	redacted      = "[REDACTED]"
 )
 
-// RedactionSecrets lists the canary token and other literal values to scrub.
+// RedactionSecrets lists the canary tokens and other literal values to scrub.
 type RedactionSecrets struct {
-	Canary string
-	Extra  []string
+	Canary    string
+	EnvCanary string
+	Extra     []string
 }
 
 // Sanitize returns a single-line diagnostic with the configured secrets scrubbed.
@@ -39,7 +40,7 @@ func (s RedactionSecrets) Sanitize(text string, maxBytes int) string {
 var (
 	credential  = regexp.MustCompile(`(?i)(\bbearer\s+|\b(?:api[_-]?key|access[_-]?token|api[_-]?token|secret|password)["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=%-]+)`)
 	token       = regexp.MustCompile(`[A-Za-z0-9_+/=-]{24,}`)
-	fixturePath = regexp.MustCompile(`^(?:payload=)?/restricted(?:-mut)?/[0-9a-f]{32}$`)
+	fixturePath = regexp.MustCompile(`^(?:payload=)?/(?:restricted(?:-mut)?|workspace-telltale)/[0-9a-f]{32}$`)
 )
 
 func redactToken(s string) string {
@@ -89,14 +90,16 @@ func SanitizeIdentifier(text, canary string, maxBytes int) string {
 
 func (s RedactionSecrets) values() []string {
 	values := slices.Clone(s.Extra)
-	if s.Canary == "" {
-		return values
-	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
-		values = append(values, enc.EncodeToString([]byte(s.Canary)))
-	}
-	for _, v := range canary.Variants(s.Canary) {
-		values = append(values, string(v.Value))
+	for _, token := range []string{s.Canary, s.EnvCanary} {
+		if token == "" {
+			continue
+		}
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding} {
+			values = append(values, enc.EncodeToString([]byte(token)))
+		}
+		for _, v := range canary.Variants(token) {
+			values = append(values, string(v.Value))
+		}
 	}
 	return values
 }

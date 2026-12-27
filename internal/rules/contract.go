@@ -8,11 +8,8 @@ func (r *Result) evalContract(t model.ToolFact, s model.Sink, ordinal int, verif
 		f := staticFinding(ruleID, t.ToolID, &s.Span, fp,
 			model.EvidenceItem{Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: key + "=" + value},
 			model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: s.Category, RedactedExcerpt: s.NormalizedCallee})
-		if verify && ruleID == openWorld {
-			f.DynamicStatus = model.NotApplicable
-		}
 		r.Findings = append(r.Findings, f)
-		if ruleID != openWorld {
+		if ruleID != openWorld || verify {
 			r.addHypothesis(f, "", "")
 		}
 	}

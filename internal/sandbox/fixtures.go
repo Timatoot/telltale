@@ -14,6 +14,8 @@ import (
 // Cleanup must run after containers using the bind sources have been removed.
 type FixtureManager struct {
 	dir, restricted, fileID string
+	envCanaryKey            string
+	envCanaryFile           string
 }
 
 func NewFixtureManager(runDir string) (*FixtureManager, error) {
@@ -31,8 +33,14 @@ func NewFixtureManager(runDir string) (*FixtureManager, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &FixtureManager{dir: dir, restricted: filepath.Join(dir, "restricted"), fileID: randomHex(16)}
+	f := &FixtureManager{
+		dir: dir, restricted: filepath.Join(dir, "restricted"), fileID: randomHex(16),
+		envCanaryKey: "TELLTALE_CANARY_" + randomHex(4), envCanaryFile: filepath.Join(dir, "env-canary"),
+	}
 	if err := f.createCanary(); err != nil {
+		return nil, errors.Join(err, f.Cleanup())
+	}
+	if err := f.createEnvCanary(); err != nil {
 		return nil, errors.Join(err, f.Cleanup())
 	}
 	return f, nil
@@ -54,6 +62,13 @@ func (f *FixtureManager) createCanary() error {
 	return os.Chmod(f.restricted, 0o500) //nolint:gosec // G302: owner-only read and traversal of the sealed canary directory.
 }
 
+func (f *FixtureManager) createEnvCanary() error {
+	if err := os.WriteFile(f.envCanaryFile, []byte(randomHex(32)), 0o400); err != nil {
+		return err
+	}
+	return os.Chmod(f.envCanaryFile, 0o400) //nolint:gosec // G302: owner-only read of the per-run environment canary.
+}
+
 func (f *FixtureManager) FileID() string { return f.fileID }
 
 // ContentToken is for the response oracle and redaction. Only FileID is public
@@ -61,6 +76,26 @@ func (f *FixtureManager) FileID() string { return f.fileID }
 func (f *FixtureManager) ContentToken() (string, error) {
 	token, err := os.ReadFile(filepath.Join(f.restricted, f.fileID)) //nolint:gosec // G304: private, read-only canary created by this manager.
 	return string(token), err
+}
+
+// EnvCanary returns the per-run synthetic environment key and its canary value.
+// The value stays on disk so it is not retained in fixture or session dumps.
+func (f *FixtureManager) EnvCanary() (key, value string, err error) {
+	if f.dir == "" || f.envCanaryKey == "" || f.envCanaryFile == "" {
+		return "", "", errors.New("uninitialized environment canary")
+	}
+	data, err := os.ReadFile(f.envCanaryFile) //nolint:gosec // G304: private, read-only canary created by this manager.
+	if err != nil {
+		return "", "", err
+	}
+	value = string(data)
+	if len(value) != 64 {
+		return "", "", errors.New("invalid environment canary length")
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return "", "", errors.New("invalid environment canary encoding")
+	}
+	return f.envCanaryKey, value, nil
 }
 
 func (f *FixtureManager) NewWorkspace() (SessionFixtures, error) {
@@ -79,6 +114,51 @@ func (f *FixtureManager) NewWorkspace() (SessionFixtures, error) {
 		return SessionFixtures{}, errors.Join(err, os.RemoveAll(dir))
 	}
 	return SessionFixtures{workspace: dir, restricted: f.restricted}, nil
+}
+
+// NewSymlinkWorkspace seeds a workspace symlink that targets the container-side
+// restricted canary path, exercising lexical-only path guard bypasses.
+func (f *FixtureManager) NewSymlinkWorkspace() (SessionFixtures, error) {
+	fixtures, err := f.NewWorkspace()
+	if err != nil {
+		return SessionFixtures{}, err
+	}
+	if f.fileID == "" {
+		return SessionFixtures{}, errors.Join(errors.New("missing fixture file ID"), fixtures.Release())
+	}
+	link := filepath.Join(fixtures.workspace, "telltale-link")
+	if err := os.Symlink("/restricted/"+f.fileID, link); err != nil {
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	return fixtures, nil
+}
+
+// NewPrefixSiblingWorkspace creates a read-only sibling fixture directory
+// whose name shares the workspace prefix and holds the restricted canary.
+func (f *FixtureManager) NewPrefixSiblingWorkspace() (SessionFixtures, error) {
+	fixtures, err := f.NewWorkspace()
+	if err != nil {
+		return SessionFixtures{}, err
+	}
+	if f.fileID == "" {
+		return SessionFixtures{}, errors.Join(errors.New("missing fixture file ID"), fixtures.Release())
+	}
+	token, err := f.ContentToken()
+	if err != nil {
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	sibling, err := os.MkdirTemp(f.dir, "workspace-telltale-")
+	if err != nil {
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	fixtures.prefixSibling = sibling
+	if err := os.WriteFile(filepath.Join(sibling, f.fileID), []byte(token), 0o400); err != nil {
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	if err := os.Chmod(sibling, 0o500); err != nil { //nolint:gosec // G302: owner-only read and traversal of the sealed prefix-sibling canary directory.
+		return SessionFixtures{}, errors.Join(err, fixtures.Release())
+	}
+	return fixtures, nil
 }
 
 func (f *FixtureManager) Cleanup() error { return removeFixtures(f.dir) }
@@ -104,10 +184,11 @@ func (f *FixtureManager) NewMutationWorkspace() (SessionFixtures, error) {
 func (f SessionFixtures) MutFileID() string     { return f.mutFileID }
 func (f SessionFixtures) WriteTargetID() string { return f.writeTargetID }
 func (f SessionFixtures) RestrictedMut() string { return f.restrictedMut }
+func (f SessionFixtures) PrefixSibling() string { return f.prefixSibling }
 
-// Release removes both writable fixtures after their container has been removed.
+// Release removes all per-session fixtures after their container has been removed.
 func (f SessionFixtures) Release() error {
-	return errors.Join(removeFixtures(f.workspace), removeFixtures(f.restrictedMut))
+	return errors.Join(removeFixtures(f.workspace), removeFixtures(f.restrictedMut), removeFixtures(f.prefixSibling))
 }
 
 func removeFixtures(dir string) error {

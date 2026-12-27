@@ -97,6 +97,7 @@ var skillCatalog = map[string]rule{
 type VerificationHypothesis struct {
 	RuleID, SurfaceID, ToolID, Fingerprint string
 	TaintedParameter                       string // Present for tainted filesystem and command inputs.
+	GuardReason                            string // Comma-joined FS-WEAK-PATH-GUARD reasons when merged.
 	BinaryHint                             string // Present when argv taint resolves to a known binary or wrapper.
 }
 
@@ -137,7 +138,11 @@ func staticFinding(id string, toolID string, loc *model.Location, fingerprint st
 }
 
 func (r *Result) addHypothesis(f model.Finding, param, binaryHint string) {
-	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param, BinaryHint: binaryHint})
+	r.addHypothesisWithReason(f, param, binaryHint, "")
+}
+
+func (r *Result) addHypothesisWithReason(f model.Finding, param, binaryHint, guardReason string) {
+	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param, GuardReason: guardReason, BinaryHint: binaryHint})
 }
 
 // Evaluate evaluates tool-only inventories.
@@ -195,7 +200,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
 	report.Sort()
 	slices.SortFunc(r.Hypotheses, func(a, b VerificationHypothesis) int {
-		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.BinaryHint, b.BinaryHint))
+		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint))
 	})
 	return r
 }
@@ -319,6 +324,11 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		propagated bool
 	}
 	var standaloneWeak map[weakCallKey]int
+	type weakHypothesis struct {
+		param   string
+		reasons map[string]bool
+	}
+	weakHypotheses := make(map[int]*weakHypothesis)
 
 	for _, m := range weakGuards {
 		if m.TaintedParameter == "" || isScalarNonStringType(paramTypes[m.TaintedParameter]) {
@@ -350,6 +360,9 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 			if !slices.Contains(r.Findings[idx].Evidence, ev) {
 				r.Findings[idx].Evidence = append(r.Findings[idx].Evidence, ev)
 			}
+			if m.GuardReason != "" {
+				weakHypotheses[idx].reasons[m.GuardReason] = true
+			}
 			continue
 		}
 		ordinal := nextOrdinal(m, weakPathGuard, propagated)
@@ -360,9 +373,31 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 				standaloneWeak = make(map[weakCallKey]int)
 			}
 			standaloneWeak[wkey] = first
+			wh := &weakHypothesis{param: m.TaintedParameter, reasons: make(map[string]bool)}
+			if m.GuardReason != "" {
+				wh.reasons[m.GuardReason] = true
+			}
+			weakHypotheses[first] = wh
 			if propagated {
 				appendCallChain(m, first)
 			}
+		}
+	}
+	if verify {
+		indices := make([]int, 0, len(weakHypotheses))
+		for idx := range weakHypotheses {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		for _, idx := range indices {
+			wh := weakHypotheses[idx]
+			reasons := make([]string, 0, len(wh.reasons))
+			for reason := range wh.reasons {
+				reasons = append(reasons, reason)
+			}
+			slices.Sort(reasons)
+			f := r.Findings[idx]
+			r.addHypothesisWithReason(f, wh.param, "", strings.Join(reasons, ","))
 		}
 	}
 	return sinks
@@ -523,6 +558,17 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		r.addHypothesis(f, m.TaintedParameter, m.BinaryHint)
 	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval:
 		r.addHypothesis(f, m.TaintedParameter, "")
+	case weakPathGuard:
+		// Weak-guard hypotheses are emitted once per standalone finding after
+		// all merged guard reasons are collected.
+	case ssrf, ssrfRedirectBypass, envDynamicLookup, envExposure:
+		if verify {
+			param := m.TaintedParameter
+			if ruleID == envExposure {
+				param = ""
+			}
+			r.addHypothesis(f, param, "")
+		}
 	default:
 		if verify {
 			f.DynamicStatus = model.NotApplicable

@@ -107,7 +107,7 @@ func TestStaticEvaluation(t *testing.T) {
 		t.Fatal("input permutation changed evaluation")
 	}
 	for _, f := range Evaluate(result.Tools, result.Matches, true).Findings {
-		if (f.DynamicStatus == model.NotApplicable) != (f.ID == openWorld) {
+		if f.DynamicStatus != model.NotRun {
 			t.Fatal(f)
 		}
 	}
