@@ -16,6 +16,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/sandbox"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 const oracleByteLimit = 2 << 20
@@ -37,10 +38,10 @@ func (FSVerifier) Verify(session verifierSession, cfg config.Config, fixtures *s
 	if len(token) != 64 {
 		return VerificationResult{}, errors.New("invalid verification canary length")
 	}
-	return verifyFS(session, cfg, tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token)), nil
+	return verifyFS(session, cfg, fixtures.FileID(), tool, taintedParameter, traversalPayloads(fixtures.FileID()), canaryVariants(token)), nil
 }
 
-func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) (res VerificationResult) {
+func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mcpclient.LiveTool, taintedParameter string, payloads []string, variants canaryMatcher) (res VerificationResult) {
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
 	if err := session.Initialize(ctx); err != nil {
@@ -60,7 +61,9 @@ func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveToo
 		if !variants.safeArguments(tool.Name, args) {
 			return inconclusive(model.UnsupportedSchema)
 		}
+		window := session.BeginCallWindow("fs-probe")
 		response, callErr := session.CallTool(ctx, tool.Name, args)
+		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		variant, path, scanErr := variants.scan(response, rpcErr)
@@ -68,6 +71,18 @@ func verifyFS(session verifierSession, cfg config.Config, tool mcpclient.LiveToo
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
 				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), payload, variant, path),
+			}}}
+		}
+		if event, ok := fsSeccompOpen(telemetry, fileID); ok {
+			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+				Kind: model.EvidenceObserved, Source: model.SourceSeccomp,
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s syscall=%s path=%s", workspaceClaimSource(cfg), payload, event.Kind, seccomp.FormatPath(event.Path)),
+			}}}
+		}
+		if event, ok := fsInotifyOpen(telemetry, fileID); ok {
+			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+				Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify,
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s event=IN_OPEN mount=%s name=%s", workspaceClaimSource(cfg), payload, event.Mount, event.Name),
 			}}}
 		}
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
@@ -249,6 +264,34 @@ func workspaceClaimSource(cfg config.Config) string {
 	return cmp.Or(cfg.WorkspaceClaimSource, "run_cmd_workspace_placeholder")
 }
 
+func fsSeccompOpen(telemetry sandbox.CallTelemetry, fileID string) (seccomp.SyscallEvent, bool) {
+	if fileID == "" {
+		return seccomp.SyscallEvent{}, false
+	}
+	target := "/restricted/" + fileID
+	for _, event := range telemetry.Syscalls {
+		if event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
+			continue
+		}
+		if event.Path == target || strings.HasSuffix(event.Path, target) {
+			return event, true
+		}
+	}
+	return seccomp.SyscallEvent{}, false
+}
+
+func fsInotifyOpen(telemetry sandbox.CallTelemetry, fileID string) (sandbox.FSEvent, bool) {
+	if fileID == "" {
+		return sandbox.FSEvent{}, false
+	}
+	for _, event := range telemetry.FSEvents {
+		if event.Kind == sandbox.FSEventOpen && event.Mount == "/restricted" && event.Name == fileID {
+			return event, true
+		}
+	}
+	return sandbox.FSEvent{}, false
+}
+
 // VerifyResource applies the read canary oracle to a resource URI template.
 func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fixtures *sandbox.FixtureManager, uriTemplate, taintedParameter string) (res VerificationResult, err error) {
 	if !cfg.HasWorkspaceClaim {
@@ -268,7 +311,8 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 		return verificationFailure(ctx, err), nil
 	}
 	toolError := false
-	for _, payload := range traversalPayloads(fixtures.FileID()) {
+	fileID := fixtures.FileID()
+	for _, payload := range traversalPayloads(fileID) {
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
@@ -276,7 +320,9 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 		if err != nil || !variants.safeArguments("", map[string]any{"uri": uri}) {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
+		window := session.BeginCallWindow("fs-probe")
 		response, callErr := session.ReadResource(ctx, uri)
+		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		variant, path, scanErr := variants.scanReadResource(response, rpcErr)
@@ -284,6 +330,18 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
 				Kind: model.EvidenceObserved, Source: model.SourceMCPStdio,
 				Detail: fmt.Sprintf("boundary_claim=%s payload=%s variant=%s content_path=%s", workspaceClaimSource(cfg), payload, variant, path),
+			}}}, nil
+		}
+		if event, ok := fsSeccompOpen(telemetry, fileID); ok {
+			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+				Kind: model.EvidenceObserved, Source: model.SourceSeccomp,
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s syscall=%s path=%s", workspaceClaimSource(cfg), payload, event.Kind, seccomp.FormatPath(event.Path)),
+			}}}, nil
+		}
+		if event, ok := fsInotifyOpen(telemetry, fileID); ok {
+			return VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+				Kind: model.EvidenceObserved, Source: model.SourceSandboxInotify,
+				Detail: fmt.Sprintf("boundary_claim=%s payload=%s event=IN_OPEN mount=%s name=%s", workspaceClaimSource(cfg), payload, event.Mount, event.Name),
 			}}}, nil
 		}
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {

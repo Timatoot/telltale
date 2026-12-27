@@ -105,7 +105,7 @@ func (p *warmReadOnlyPool) Acquire(ctx context.Context) (Session, sandbox.Sessio
 		return nil, sandbox.SessionFixtures{}, err
 	}
 	startCtx, startCancel := context.WithTimeout(p.ctx, p.cfg.Timeout)
-	s, err := p.o.Runtime.StartSession(startCtx, workspace.SessionSpec(p.o.Info, p.o.RunID, p.cfg.Timeout, p.cfg.RunCmdArgv, p.cfg.TargetEnv...))
+	s, err := p.o.Runtime.StartSession(startCtx, newVerificationSpec(p.cfg, p.o.Info, workspace, p.o.RunID, p.cfg.Timeout, p.cfg.RunCmdArgv))
 	if err != nil {
 		closeErr := p.o.finishSession(s, workspace, err)
 		startCancel()

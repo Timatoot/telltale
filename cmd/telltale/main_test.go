@@ -1545,6 +1545,7 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "r.json")
 			starts := 0
 			staticOnly := sink == "sql-query"
+			seccompOnly := sink == "ssrf-url"
 			runtime := fixtureRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (verify.Session, error) {
 				starts++
 				session := inventoryFixtureSession{ctx: ctx, tools: []mcpclient.LiveTool{}}
@@ -1559,10 +1560,14 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := runAudit([]string{"audit", repo, "--verify", "--image", "fixture", "--strict", "--verified-only", "--json", out}, &stdout, &stderr, engine, runtime)
 			wantStarts := 2
-			if staticOnly || sink == "ssrf-url" {
+			if staticOnly || seccompOnly {
 				wantStarts = 1
 			}
-			if code != 0 || starts != wantStarts || stderr.Len() != 0 {
+			wantCode := 0
+			if seccompOnly {
+				wantCode = 3
+			}
+			if code != wantCode || starts != wantStarts || stderr.Len() != 0 {
 				t.Fatalf("exit=%d starts=%d stderr=%s", code, starts, &stderr)
 			}
 			data, err := os.ReadFile(out) //nolint:gosec // Private test report.
@@ -1573,7 +1578,15 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 			if err := json.Unmarshal(data, &scan); err != nil {
 				t.Fatal(err)
 			}
-			if len(scan.Findings) != 1 || scan.Findings[0].DynamicStatus != model.NotApplicable || !scan.Summary.CoverageComplete {
+			if len(scan.Findings) != 1 || !scan.Summary.CoverageComplete {
+				t.Fatal(string(data))
+			}
+			f := scan.Findings[0]
+			if seccompOnly {
+				if f.DynamicStatus != model.Skipped || f.DynamicReason == nil || *f.DynamicReason != model.SeccompUnavailable {
+					t.Fatal(string(data))
+				}
+			} else if f.DynamicStatus != model.NotApplicable {
 				t.Fatal(string(data))
 			}
 		})
