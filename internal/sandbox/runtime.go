@@ -12,11 +12,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/mcpclient"
+	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 )
 
 const cleanupTimeout = 10 * time.Second
@@ -57,19 +59,84 @@ type SessionFixtures struct {
 func (f SessionFixtures) Workspace() string { return f.workspace }
 
 // SessionSpec binds a preflighted image to manager-owned fixtures.
-type SessionSpec struct{ createSpec }
+// EnableSeccomp requests kernel seccomp telemetry when the preflighted image
+// reports Seccomp.Available.
+type SessionSpec struct {
+	createSpec
+	EnableSeccomp bool
+}
 
 func (f SessionFixtures) SessionSpec(image RuntimeInfo, runID string, timeout time.Duration, argv []string, targetEnv ...config.EnvVar) SessionSpec {
 	spec := newCreateSpec(image, f.workspace, f.restricted, runID, timeout, argv)
 	spec.TargetEnv = slices.Clone(targetEnv)
 	spec.restrictedMut = f.restrictedMut
-	return SessionSpec{spec}
+	return SessionSpec{createSpec: spec}
 }
 
 type Session struct {
 	id      string
 	spec    createSpec
 	started atomic.Bool
+
+	supervisor  *seccomp.Supervisor
+	grafter     *seccomp.LoopbackGrafter
+	profilePath string
+	watcher     *FSWatcher
+	cleanupOnce sync.Once
+	cleanupErr  error
+
+	windowMu        sync.Mutex
+	windows         map[uint64]time.Time
+	nextLocalWindow uint64
+}
+
+// CallTelemetry carries the seccomp, synthetic graft, and host inotify
+// observations attributed to a single call window.
+type CallTelemetry struct {
+	Syscalls  []seccomp.SyscallEvent
+	GraftHits []seccomp.GraftHit
+	FSEvents  []FSEvent
+}
+
+// closeSeccompResources closes the supervisor before the grafter and removes
+// the per-run seccomp profile file.
+func closeSeccompResources(supervisor *seccomp.Supervisor, grafter *seccomp.LoopbackGrafter, profilePath string) error {
+	var errs []error
+	if supervisor != nil {
+		if err := supervisor.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close seccomp supervisor: %w", err))
+		}
+	}
+	if grafter != nil {
+		if err := grafter.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close seccomp grafter: %w", err))
+		}
+	}
+	if profilePath != "" {
+		if err := os.Remove(profilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove seccomp profile: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Session) cleanupTelemetry() error {
+	if s == nil {
+		return nil
+	}
+	s.cleanupOnce.Do(func() {
+		var errs []error
+		if s.watcher != nil {
+			if err := s.watcher.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close fs watcher: %w", err))
+			}
+		}
+		if err := closeSeccompResources(s.supervisor, s.grafter, s.profilePath); err != nil {
+			errs = append(errs, err)
+		}
+		s.cleanupErr = errors.Join(errs...)
+	})
+	return s.cleanupErr
 }
 
 var runLabel = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -79,8 +146,35 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 	if !runLabel.MatchString(s.runID) {
 		return nil, &FatalError{errors.New("invalid run label")}
 	}
+	var supervisor *seccomp.Supervisor
+	var grafter *seccomp.LoopbackGrafter
+	var profilePath string
+	cleanupSeccomp := func() error {
+		return closeSeccompResources(supervisor, grafter, profilePath)
+	}
+	if spec.EnableSeccomp && s.image.Seccomp.Available {
+		var err error
+		supervisor, err = seccomp.NewSupervisor()
+		if err != nil {
+			return nil, &FatalError{fmt.Errorf("create seccomp supervisor: %w", err)}
+		}
+		grafter, err = seccomp.NewLoopbackGrafter()
+		if err != nil {
+			return nil, errors.Join(&FatalError{fmt.Errorf("create seccomp grafter: %w", err)}, cleanupSeccomp())
+		}
+		supervisor.SetConnectHandler(grafter.HandleConnect)
+		profilePath, _, err = seccomp.WriteProfile(filepath.Dir(s.workspace))
+		if err != nil {
+			return nil, errors.Join(&FatalError{fmt.Errorf("write seccomp profile: %w", err)}, cleanupSeccomp())
+		}
+		s.seccompProfilePath = profilePath
+		s.seccompReceiverSocket = supervisor.SocketPath()
+	}
 	args, err := s.args()
 	if err != nil {
+		if cleanupErr := cleanupSeccomp(); cleanupErr != nil {
+			return nil, errors.Join(err, cleanupErr)
+		}
 		return nil, err
 	}
 	data, err := podmanOutput(ctx, args...)
@@ -96,15 +190,23 @@ func (r ContainerRuntime) CreateSession(ctx context.Context, spec SessionSpec) (
 			time.Sleep(250 * time.Millisecond)
 			cleanupErr = r.ForceCleanup(ctx, s.runID)
 		}
-		if cleanupErr != nil {
-			return nil, errors.Join(failure, &FatalError{cleanupErr})
+		seccompErr := cleanupSeccomp()
+		if cleanupErr != nil || seccompErr != nil {
+			return nil, errors.Join(failure, &FatalError{errors.Join(cleanupErr, seccompErr)})
 		}
 		return nil, failure
 	}
-	if err := s.inspectCreated(ctx, id); err != nil {
-		return nil, errors.Join(err, removeSession(ctx, id))
+	session := &Session{
+		id:          id,
+		spec:        s,
+		supervisor:  supervisor,
+		grafter:     grafter,
+		profilePath: profilePath,
 	}
-	return &Session{id: id, spec: s}, nil
+	if err := s.inspectCreated(ctx, id); err != nil {
+		return nil, errors.Join(err, removeSession(ctx, id), session.cleanupTelemetry())
+	}
+	return session, nil
 }
 
 func removeSession(ctx context.Context, id string) error {
@@ -152,6 +254,7 @@ type stdioProcess struct {
 	exited   chan struct{}
 	done     chan struct{}
 	closing  atomic.Bool
+	owner    *Session
 	err      error // published by closing done
 }
 
@@ -164,9 +267,12 @@ func (p *stdioProcess) Context() context.Context { return p.lifetime }
 type StdioSession struct {
 	*stdioProcess
 	*mcpclient.Client
+	session *Session
 }
 
 // Close closes stdin, gives the target a bounded grace period, and joins teardown.
+// Container removal completes before the host watcher and seccomp resources are
+// released in strict order.
 func (s *StdioSession) Close() error {
 	s.closing.Store(true)
 	_ = s.stdin.Close()
@@ -178,8 +284,105 @@ func (s *StdioSession) Close() error {
 	}
 	timer.Stop()
 	<-s.done
+	cleanupErr := s.owner.cleanupTelemetry()
 	_ = s.Client.Close()
+	if cleanupErr != nil {
+		return errors.Join(s.err, cleanupErr)
+	}
 	return s.err
+}
+
+// SeccompActive reports whether this session was created with seccomp
+// user-notification telemetry wired into the container.
+func (s *StdioSession) SeccompActive() bool {
+	return s != nil && s.session != nil && s.session.supervisor != nil
+}
+
+// ArmTelemetry discards pre-arm startup seccomp notifications, clears pending
+// synthetic graft hits, and drains startup filesystem events. It is called
+// after inventory initialize/tools-list completes.
+func (s *StdioSession) ArmTelemetry() {
+	if s == nil || s.session == nil {
+		return
+	}
+	session := s.session
+	if session.watcher != nil {
+		session.watcher.Drain()
+	}
+	if session.grafter != nil {
+		session.grafter.ResetHits()
+	}
+	if session.supervisor != nil {
+		session.supervisor.Arm()
+	}
+}
+
+// BeginCallWindow opens a monotonic observation window for one MCP call.
+func (s *StdioSession) BeginCallWindow(label string) uint64 {
+	if s == nil || s.session == nil {
+		return 0
+	}
+	session := s.session
+	if session.grafter != nil {
+		session.grafter.ResetHits()
+	}
+	start := time.Now()
+	var id uint64
+	if session.supervisor != nil {
+		id = session.supervisor.BeginWindow(label)
+	} else {
+		session.windowMu.Lock()
+		session.nextLocalWindow++
+		id = session.nextLocalWindow
+		session.windowMu.Unlock()
+	}
+	session.windowMu.Lock()
+	if session.windows == nil {
+		session.windows = make(map[uint64]time.Time)
+	}
+	session.windows[id] = start
+	session.windowMu.Unlock()
+	return id
+}
+
+// EndCallWindow closes a call window and returns all telemetry attributed to it.
+func (s *StdioSession) EndCallWindow(id uint64) CallTelemetry {
+	if s == nil || s.session == nil {
+		return CallTelemetry{}
+	}
+	session := s.session
+	session.windowMu.Lock()
+	start, ok := session.windows[id]
+	if ok {
+		delete(session.windows, id)
+	}
+	session.windowMu.Unlock()
+	if !ok {
+		return CallTelemetry{}
+	}
+	var telemetry CallTelemetry
+	if session.supervisor != nil {
+		telemetry.Syscalls = session.supervisor.EndWindow(id)
+	}
+	if session.grafter != nil {
+		telemetry.GraftHits = session.grafter.Hits()
+	}
+	if session.watcher != nil {
+		telemetry.FSEvents = session.watcher.EventsSince(start)
+	}
+	return telemetry
+}
+
+// WaitFSSettle waits briefly for host filesystem activity without paying a
+// fixed sleep per payload. Authoritative state remains the os.Root snapshot.
+func (s *StdioSession) WaitFSSettle(ctx context.Context, quietWindow, maxWait time.Duration) ([]FSEvent, error) {
+	if s == nil || s.session == nil || s.session.watcher == nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	return s.session.watcher.WaitSettle(ctx, quietWindow, maxWait)
 }
 
 func (s *Session) Start(ctx context.Context) (*StdioSession, error) {
@@ -223,8 +426,12 @@ func (s *RawStdioSession) Close() error {
 	}
 	timer.Stop()
 	<-s.done
+	cleanupErr := s.owner.cleanupTelemetry()
 	_ = s.stdout.Close()
 	_ = s.stderr.Close()
+	if cleanupErr != nil {
+		return errors.Join(s.err, cleanupErr)
+	}
 	return s.err
 }
 
@@ -236,6 +443,7 @@ func (s *Session) start(parent context.Context, cgroupRoot string) (*StdioSessio
 	return &StdioSession{
 		stdioProcess: p,
 		Client:       mcpclient.New(p.lifetime, p.stdin, p.stdout, p.stderr),
+		session:      s,
 	}, nil
 }
 
@@ -252,7 +460,7 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 	if err != nil {
 		stop(err)
 		release()
-		return nil, errors.Join(err, removeSession(ctx, s.id))
+		return nil, errors.Join(err, removeSession(ctx, s.id), s.cleanupTelemetry())
 	}
 	defer func() { _ = out.Close() }()
 	stderr, diag, err := os.Pipe()
@@ -260,7 +468,7 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 		_ = stdout.Close()
 		stop(err)
 		release()
-		return nil, errors.Join(err, removeSession(ctx, s.id))
+		return nil, errors.Join(err, removeSession(ctx, s.id), s.cleanupTelemetry())
 	}
 	defer func() { _ = diag.Close() }()
 	stdin, err := cmd.StdinPipe()
@@ -269,8 +477,25 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 		_ = stderr.Close()
 		stop(err)
 		release()
-		return nil, errors.Join(err, removeSession(ctx, s.id))
+		return nil, errors.Join(err, removeSession(ctx, s.id), s.cleanupTelemetry())
 	}
+	mounts := map[string]string{
+		"/workspace":  s.spec.workspace,
+		"/restricted": s.spec.restricted,
+	}
+	if s.spec.restrictedMut != "" {
+		mounts["/restricted-mut"] = s.spec.restrictedMut
+	}
+	watcher, err := NewFSWatcher(mounts)
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		stop(err)
+		release()
+		return nil, errors.Join(err, removeSession(ctx, s.id), s.cleanupTelemetry())
+	}
+	s.watcher = watcher
 	cmd.Stdout, cmd.Stderr = out, diag
 	joinWatch := armWatchdog(ctx, s.spec.workspace, stop, s.spec.restrictedMut)
 	err = cmd.Start()
@@ -279,10 +504,10 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 		_ = stderr.Close()
 		stop(err)
 		release()
-		return nil, errors.Join(err, removeSession(ctx, s.id), joinWatch())
+		return nil, errors.Join(err, removeSession(ctx, s.id), joinWatch(), s.cleanupTelemetry())
 	}
 
-	stream := &stdioProcess{lifetime: ctx, stdin: stdin, stdout: stdout, stderr: stderr, stop: stop, done: make(chan struct{}), exited: make(chan struct{})}
+	stream := &stdioProcess{lifetime: ctx, stdin: stdin, stdout: stdout, stderr: stderr, stop: stop, done: make(chan struct{}), exited: make(chan struct{}), owner: s}
 	var waitErr error
 	go func() {
 		waitErr = cmd.Wait()
@@ -326,7 +551,7 @@ func (s *Session) startProcess(parent context.Context, cgroupRoot string) (*stdi
 		_ = stdout.Close()
 		_ = stderr.Close()
 		<-stream.done
-		return nil, errors.Join(err, stream.err)
+		return nil, errors.Join(err, stream.err, s.cleanupTelemetry())
 	}
 	return stream, nil
 }

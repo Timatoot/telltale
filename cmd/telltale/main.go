@@ -99,7 +99,7 @@ func runAudit(args []string, stdout, stderr io.Writer, analyzer audit.Analyzer, 
 	var output auditOutput
 	if cfg.Verify {
 		if _, ok := runtime.(verify.Podman); ok {
-			runtime = verify.Podman{ContainerRuntime: sandbox.ContainerRuntime{Image: cfg.Image}}
+			runtime = verify.Podman{ContainerRuntime: sandbox.ContainerRuntime{Image: cfg.Image, SeccompMode: cfg.SeccompMode}}
 		}
 		output, err = prepareVerify(ctx, abort, cfg, analyzer, runtime, noColor)
 	} else {
@@ -204,6 +204,14 @@ func prepareAudit(ctx context.Context, cfg config.Config, analyzer audit.Analyze
 		scan.Target.Image = &model.Image{Ref: cfg.Image, ImageID: orchestrator.Info.ImageID()}
 		scan.Tool.RuntimeBackend = "podman"
 		scan.Tool.RuntimeVersion = &orchestrator.Info.Version
+		for _, warning := range orchestrator.Info.EngineWarnings {
+			if warning.Engine == "sandbox" {
+				scan.Coverage.AnalysisLimits.EngineWarnings = append(scan.Coverage.AnalysisLimits.EngineWarnings, warning)
+			}
+		}
+		if len(scan.Coverage.AnalysisLimits.EngineWarnings) > 0 {
+			scan.Coverage.AnalysisLimits.EngineWarnings = model.SortEngineWarnings(scan.Coverage.AnalysisLimits.EngineWarnings)
+		}
 		token, err = orchestrator.Run(ctx, cfg, &scan, result.Hypotheses)
 		if err != nil {
 			return auditOutput{}, err

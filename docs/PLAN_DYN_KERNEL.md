@@ -440,7 +440,7 @@ golangci-lint run ./internal/sandbox/...
 - **Depends on:** Slices 2, 4, 5
 - **Parallelizable with:** None (final integration slice of Stage 1A)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/sandbox/runtime.go` — extend `SessionSpec` / `SessionFixtures.SessionSpec(...)` with optional `EnableSeccomp bool` (only honored when `image.Seccomp.Available` is true):
+  - [x] `[MODIFY]` `internal/sandbox/runtime.go` — extend `SessionSpec` / `SessionFixtures.SessionSpec(...)` with optional `EnableSeccomp bool` (only honored when `image.Seccomp.Available` is true):
     - In `CreateSession`: when `EnableSeccomp` is true, create the `seccomp.Supervisor` + `seccomp.LoopbackGrafter`, write the embedded seccomp profile via `seccomp.WriteProfile`, attach `seccompProfilePath` + `seccompReceiverSocket` to `createSpec`, run `podman create` + `inspectCreated`. On any failure, clean up supervisor, grafter, socket dir, profile file, and container.
     - In `Session.Start`: attach host `FSWatcher` (`NewFSWatcher`) on `/workspace`, `/restricted`, and optional `/restricted-mut` before `podman start`, expose telemetry methods on `StdioSession`:
       - `ArmTelemetry()` (drains startup seccomp + `inotify` noise after `initialize` + `tools/list`)
@@ -449,8 +449,8 @@ golangci-lint run ./internal/sandbox/...
       - `WaitFSSettle(ctx context.Context, quietWindow, maxWait time.Duration) ([]FSEvent, error)`
       - `SeccompActive() bool`
     - In `StdioSession.Close()`: guarantee strict teardown order — close stdin → wait container exit / `removeSession` → close `FSWatcher` → close `seccomp.Supervisor` → close `seccomp.LoopbackGrafter` → remove seccomp profile & short socket dir (`[KERN-RISK-06]`).
-  - [ ] `[MODIFY]` `cmd/telltale/main.go` — pass `cfg.SeccompMode` into `sandbox.ContainerRuntime` preflight, append any `sandbox` `EngineWarning` to `scan.Coverage.AnalysisLimits.EngineWarnings` when `auto` degrades, and fail closed with exit `2` when `--seccomp=require` fails preflight.
-  - [ ] `[CREATE]` `internal/sandbox/seccomp_integration_test.go` (`//go:build integration`) — live Rootless Podman (`crun`, `--network=none`) tests (skipping cleanly with diagnostic log ONLY when host `ptrace_scope > 0` blocks `process_vm_readv` in `auto` mode, while testing `require` exit-2 behavior unconditionally!):
+  - [x] `[MODIFY]` `cmd/telltale/main.go` — pass `cfg.SeccompMode` into `sandbox.ContainerRuntime` preflight, append any `sandbox` `EngineWarning` to `scan.Coverage.AnalysisLimits.EngineWarnings` when `auto` degrades, and fail closed with exit `2` when `--seccomp=require` fails preflight.
+  - [x] `[CREATE]` `internal/sandbox/seccomp_integration_test.go` (`//go:build integration`) — live Rootless Podman (`crun`, `--network=none`) tests (skipping cleanly with diagnostic log ONLY when host `ptrace_scope > 0` blocks `process_vm_readv` in `auto` mode, while testing `require` exit-2 behavior unconditionally!):
     - `TestSeccompExecveOpenatConnectIntegration`: runs Python 3.12 container that executes `/bin/echo`, opens `/restricted/<id>`, and attempts `connect(198.51.100.1:80)`; asserts supervisor captures exact `argv`, path, and IP:port while `--network=none` returns `ENETUNREACH`.
     - `TestSeccompIOUringBlockedIntegration`: asserts `io_uring_setup` inside the container fails with `EPERM`.
     - `TestSeccompADDFDRedirectIntegration`: runs Python + Node.js (`urllib` and `fetch`/libuv non-blocking!) requests to `http://198.51.100.42:8080/start`; asserts `ADDFD` delivers the `302` redirect cleanly (verifying `O_NONBLOCK` preservation on Node.js!) AND supervisor traps the second-hop `connect(169.254.169.254:80)` which fails in-kernel with `ENETUNREACH`.
@@ -486,9 +486,9 @@ go test -tags=integration -race -count=1 ./internal/sandbox/...
 ## Stage 1A Release Gate
 
 Before starting [PLAN_DYN_ORACLES.md](PLAN_DYN_ORACLES.md), every gate below must be green:
-- [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-- [ ] `CGO_ENABLED=1 go test -race -count=1 ./...`
-- [ ] `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...`
-- [ ] `go test -race -count=1 -run 'TestOfflinePackagesDoNotImportRawProbe|TestAllOfflinePackagesDoNotImportRawProbe' ./internal/probe`
+- [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./...`
+- [x] `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...`
+- [x] `go test -race -count=1 -run 'TestOfflinePackagesDoNotImportRawProbe|TestAllOfflinePackagesDoNotImportRawProbe' ./internal/probe`
 - [ ] `go test -tags=integration -race -count=1 ./internal/sandbox/...` (on Rootless Podman >= 5.0 host)
-- [ ] `bash scripts/check-test-diff.sh`
+- [x] `bash scripts/check-test-diff.sh`
