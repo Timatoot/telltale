@@ -66,10 +66,6 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 	}
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
-	wait := v.wait
-	if wait == nil {
-		wait = waitWindow
-	}
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
@@ -77,7 +73,7 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 	if err != nil {
 		return verificationFailure(ctx, err), nil
 	}
-	if err := wait(ctx, 500*time.Millisecond); err != nil {
+	if err := waitQuiescence(ctx, session, v.wait); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
 	before, err := workspace.SnapshotRestrictedMut(ctx)
@@ -99,7 +95,7 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 		if errors.Is(callErr, ErrUnsupportedSchema) {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		if err := wait(ctx, time.Second); err != nil {
+		if err := waitSettled(ctx, session, v.wait); err != nil {
 			return verificationFailure(ctx, err), nil
 		}
 		after, err := workspace.SnapshotRestrictedMut(ctx)

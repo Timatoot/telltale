@@ -15,10 +15,14 @@ import (
 )
 
 type contractPeer struct {
-	ctx      context.Context
-	init     func() error
-	call     func(string, map[string]any) (mcpclient.CallResult, error)
-	evidence func() []model.EvidenceItem
+	ctx           context.Context
+	init          func() error
+	call          func(string, map[string]any) (mcpclient.CallResult, error)
+	evidence      func() []model.EvidenceItem
+	waitFSSettle  func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error)
+	beginWindow   func(string) uint64
+	endWindow     func(uint64) sandbox.CallTelemetry
+	seccompActive bool
 }
 
 func (p contractPeer) Context() context.Context         { return p.ctx }
@@ -32,6 +36,26 @@ func (p contractPeer) Evidence() []model.EvidenceItem {
 	}
 	return nil
 }
+func (p contractPeer) ArmTelemetry() {}
+func (p contractPeer) BeginCallWindow(label string) uint64 {
+	if p.beginWindow != nil {
+		return p.beginWindow(label)
+	}
+	return 1
+}
+func (p contractPeer) EndCallWindow(id uint64) sandbox.CallTelemetry {
+	if p.endWindow != nil {
+		return p.endWindow(id)
+	}
+	return sandbox.CallTelemetry{}
+}
+func (p contractPeer) WaitFSSettle(ctx context.Context, quietWindow, maxWait time.Duration) ([]sandbox.FSEvent, error) {
+	if p.waitFSSettle != nil {
+		return p.waitFSSettle(ctx, quietWindow, maxWait)
+	}
+	return nil, nil
+}
+func (p contractPeer) SeccompActive() bool { return p.seccompActive }
 
 func TestContractVerifier(t *testing.T) {
 	const readOnly = "CONTRACT-READONLY-WRITE"

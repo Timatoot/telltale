@@ -35,13 +35,18 @@ func (r orchestrationRuntime) ForceCleanup(ctx context.Context, id string) error
 }
 
 type orchestrationSession struct {
-	ctx      context.Context
-	tools    []mcpclient.LiveTool
-	initErr  error
-	listErr  error
-	call     func(string, map[string]any) (mcpclient.CallResult, error)
-	evidence []model.EvidenceItem
-	close    func() error
+	ctx          context.Context
+	tools        []mcpclient.LiveTool
+	initErr      error
+	listErr      error
+	call         func(string, map[string]any) (mcpclient.CallResult, error)
+	evidence     []model.EvidenceItem
+	close        func() error
+	armTelemetry func()
+	beginWindow  func(string) uint64
+	endWindow    func(uint64) sandbox.CallTelemetry
+	waitFSSettle func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error)
+	seccomp      bool
 }
 
 func (s orchestrationSession) Context() context.Context         { return s.ctx }
@@ -50,6 +55,9 @@ func (s orchestrationSession) ListTools(context.Context) ([]mcpclient.LiveTool, 
 	return s.tools, s.listErr
 }
 func (s orchestrationSession) CallTool(_ context.Context, name string, args map[string]any) (mcpclient.CallResult, error) {
+	if s.call == nil {
+		return mcpclient.CallResult{}, nil
+	}
 	return s.call(name, args)
 }
 func (s orchestrationSession) Evidence() []model.EvidenceItem { return s.evidence }
@@ -59,6 +67,30 @@ func (s orchestrationSession) Close() error {
 	}
 	return nil
 }
+func (s orchestrationSession) ArmTelemetry() {
+	if s.armTelemetry != nil {
+		s.armTelemetry()
+	}
+}
+func (s orchestrationSession) BeginCallWindow(label string) uint64 {
+	if s.beginWindow != nil {
+		return s.beginWindow(label)
+	}
+	return 1
+}
+func (s orchestrationSession) EndCallWindow(id uint64) sandbox.CallTelemetry {
+	if s.endWindow != nil {
+		return s.endWindow(id)
+	}
+	return sandbox.CallTelemetry{}
+}
+func (s orchestrationSession) WaitFSSettle(ctx context.Context, quietWindow, maxWait time.Duration) ([]sandbox.FSEvent, error) {
+	if s.waitFSSettle != nil {
+		return s.waitFSSettle(ctx, quietWindow, maxWait)
+	}
+	return nil, nil
+}
+func (s orchestrationSession) SeccompActive() bool { return s.seccomp }
 
 func orchestrationReport(ids ...string) (model.ScanReport, []rules.VerificationHypothesis) {
 	scan := model.ScanReport{Inventory: []model.ToolFact{{ToolID: "tool", Name: "read", Parameters: []model.Parameter{{Name: "path", DescriptionResolved: true}}, SourceLocation: &model.Location{Path: "s.py", StartLine: 1}, DescriptionResolved: true}}}
@@ -134,7 +166,7 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 						return mcpclient.CallResult{}, nil
 					}, close: func() error {
 						closes++
-						if tc.name == "watchdog on close" && starts == 2 {
+						if tc.name == "watchdog on close" && starts == 1 {
 							return sandbox.ErrResourceLimit
 						}
 						return nil
@@ -173,7 +205,7 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 				want := tc.status
 				if f.ID == "CONTRACT-OPENWORLD-NETWORK" {
 					switch tc.name {
-					case "negative", "no claim", "crash", "timeout", "watchdog on close":
+					case "negative", "no claim", "crash", "timeout":
 						want = model.NotApplicable
 					}
 				}
@@ -184,7 +216,7 @@ func TestOrchestratorOutcomesAndCleanup(t *testing.T) {
 					t.Fatalf("reason: %+v", f)
 				}
 			}
-			if tc.name == "negative" && (calls != 10 || starts != 3) {
+			if tc.name == "negative" && (calls != 10 || starts != 1) {
 				t.Fatalf("duplicate execution: calls=%d starts=%d", calls, starts)
 			}
 			scan.ApplyPolicy(model.Policy{Verify: true, Strict: true})
@@ -205,13 +237,10 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 	cfg := orchestrationConfig()
 	cfg.Timeout = 3 * time.Second
 	var workspaces []string
-	var active bool
+	var active int
+	closes := 0
 	runtime := orchestrationRuntime{
 		start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
-			if active {
-				t.Fatal("sessions overlap")
-			}
-			active = true
 			fixtures, err := filepath.Glob(filepath.Join(dir, "fixtures-*"))
 			if err != nil || len(fixtures) != 1 {
 				t.Fatal(fixtures, err)
@@ -220,16 +249,25 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(dirs) != 1 {
-				t.Fatalf("expected one active workspace, found %v", dirs)
+			var workspace string
+			for _, candidate := range dirs {
+				if !slices.Contains(workspaces, candidate) {
+					workspace = candidate
+					break
+				}
 			}
-			workspace := dirs[0]
-			if slices.Contains(workspaces, workspace) {
-				t.Fatal("workspace reused")
+			if workspace == "" {
+				t.Fatalf("no fresh workspace among %v", dirs)
 			}
+			sessionIndex := len(workspaces) + 1
 			workspaces = append(workspaces, workspace)
-			return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, close: func() error { active = false; return nil }, call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
-				if len(workspaces) == 2 {
+			active++
+			return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, close: func() error {
+				active--
+				closes++
+				return nil
+			}, call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				if sessionIndex == 2 {
 					return mcpclient.CallResult{}, os.WriteFile(filepath.Join(workspace, "changed"), []byte("mutation"), 0o600)
 				}
 				canaries, err := filepath.Glob(filepath.Join(fixtures[0], "restricted", "*"))
@@ -241,15 +279,15 @@ func TestOrchestratorFreshSessionsAndPositiveOracle(t *testing.T) {
 			}}, nil
 		},
 		cleanup: func(context.Context, string) error {
-			if active {
+			if active != 0 {
 				t.Fatal("session still active")
 			}
 			return nil
 		},
 	}
 	secrets, err := (Orchestrator{Runtime: runtime, RunDir: dir, RunID: "run"}).Run(t.Context(), cfg, &scan, h)
-	if err != nil || len(workspaces) != 3 {
-		t.Fatalf("run: %v, workspaces=%v", err, workspaces)
+	if err != nil || len(workspaces) != 2 || closes != 2 {
+		t.Fatalf("run: %v, workspaces=%v closes=%d", err, workspaces, closes)
 	}
 	for _, f := range scan.Findings {
 		if f.DynamicStatus != model.Confirmed || len(f.Evidence) == 0 {
@@ -325,23 +363,32 @@ func TestOrchestratorReturnsEnvCanarySecret(t *testing.T) {
 }
 
 func TestSessionCloseFailureStopsVerification(t *testing.T) {
-	for _, failAt := range []int{1, 2} {
-		scan, hypotheses := orchestrationReport("FS-PATH-TRAVERSAL", "CONTRACT-READONLY-WRITE")
-		failure := errors.New("session teardown failure")
-		var starts int
-		runtime := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
-			starts++
-			return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, call: func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil }, close: func() error {
-				if starts == failAt {
-					return failure
-				}
-				return nil
-			}}, nil
-		}, cleanup: func(context.Context, string) error { return nil }}
-		_, err := (Orchestrator{RunDir: t.TempDir(), RunID: "run", Runtime: runtime}).Run(t.Context(), orchestrationConfig(), &scan, hypotheses)
-		if !errors.Is(err, failure) || starts != failAt {
-			t.Fatalf("close at %d: starts %d, error %v", failAt, starts, err)
-		}
+	for _, tc := range []struct {
+		name   string
+		rule   string
+		failAt int
+	}{
+		{name: "warm", rule: fsTraversal, failAt: 1},
+		{name: "fresh", rule: "CONTRACT-READONLY-WRITE", failAt: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scan, hypotheses := orchestrationReport(tc.rule)
+			failure := errors.New("session teardown failure")
+			var starts int
+			runtime := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+				starts++
+				return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, call: func(string, map[string]any) (mcpclient.CallResult, error) { return mcpclient.CallResult{}, nil }, close: func() error {
+					if starts == tc.failAt {
+						return failure
+					}
+					return nil
+				}}, nil
+			}, cleanup: func(context.Context, string) error { return nil }}
+			_, err := (Orchestrator{RunDir: t.TempDir(), RunID: "run", Runtime: runtime}).Run(t.Context(), orchestrationConfig(), &scan, hypotheses)
+			if !errors.Is(err, failure) || starts != tc.failAt {
+				t.Fatalf("close at %d: starts %d, error %v", tc.failAt, starts, err)
+			}
+		})
 	}
 }
 
@@ -377,6 +424,7 @@ func TestOrchestratorBudgetAfterInventory(t *testing.T) {
 	runtime := orchestrationRuntime{
 		start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
 			starts++
+			<-ctx.Done()
 			return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, close: func() error { <-ctx.Done(); return nil }}, nil
 		},
 		cleanup: func(context.Context, string) error { return nil },
@@ -461,25 +509,23 @@ func TestOrchestratorPreservesConfirmationWhenBudgetExpires(t *testing.T) {
 	runtime := orchestrationRuntime{
 		start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
 			starts++
-			inventory := starts == 1
 			return orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, call: func(string, map[string]any) (mcpclient.CallResult, error) {
 				files, err := filepath.Glob(filepath.Join(dir, "fixtures-*", "restricted", "*"))
 				if err != nil || len(files) != 1 {
 					t.Fatal(files, err)
 				}
 				token, err := os.ReadFile(files[0]) //nolint:gosec // Private fixture canary under the test directory.
-				return mcpclient.CallResult{RawFrame: token}, err
-			}, close: func() error {
-				if !inventory {
-					<-ctx.Done()
+				if err != nil {
+					return mcpclient.CallResult{}, err
 				}
-				return nil
+				<-ctx.Done()
+				return mcpclient.CallResult{RawFrame: token}, nil
 			}}, nil
 		},
 		cleanup: func(context.Context, string) error { return nil },
 	}
 	_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, h)
-	if err != nil || starts != 2 {
+	if err != nil || starts != 1 {
 		t.Fatalf("run: %v, starts=%d", err, starts)
 	}
 	for _, f := range scan.Findings {
@@ -540,7 +586,7 @@ func TestOrchestratorInventoryPreservedOnCloseCrashOrTimeout(t *testing.T) {
 			cfg := orchestrationConfig()
 			cfg.Timeout = 3 * time.Second
 			_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), cfg, &scan, h)
-			if err != nil || starts != 2 || len(scan.Coverage.ParseErrors) != 0 {
+			if err != nil || starts != 1 || len(scan.Coverage.ParseErrors) != 0 {
 				t.Fatalf("unexpected inventory failure: err=%v starts=%d parse_errors=%+v", err, starts, scan.Coverage.ParseErrors)
 			}
 			for _, f := range scan.Findings {
@@ -692,7 +738,7 @@ func TestOrchestratorConfirmedSurvivesTeardownWatchdog(t *testing.T) {
 							return mcpclient.CallResult{RawFrame: token}, err
 						},
 						close: func() error {
-							if starts == 2 {
+							if starts == 1 {
 								return watchErr
 							}
 							return nil
@@ -759,7 +805,7 @@ func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
 							return mcpclient.CallResult{}, nil
 						},
 						close: func() error {
-							if starts == 2 {
+							if (tc.ruleID == fsTraversal && starts == 1) || (tc.ruleID != fsTraversal && starts == 2) {
 								return tc.closeErr
 							}
 							return nil
@@ -770,8 +816,12 @@ func TestOrchestratorHypothesisPreservedOnCloseCrashOrTimeout(t *testing.T) {
 			}
 			cfg := orchestrationConfig()
 			cfg.Timeout = 3 * time.Second
+			wantStarts := 1
+			if tc.ruleID != fsTraversal {
+				wantStarts = 2
+			}
 			_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: t.TempDir()}).Run(t.Context(), cfg, &scan, h)
-			if err != nil || len(scan.Findings) != 1 || starts != 2 {
+			if err != nil || len(scan.Findings) != 1 || starts != wantStarts {
 				t.Fatalf("run: err=%v starts=%d findings=%+v", err, starts, scan.Findings)
 			}
 			f := scan.Findings[0]
@@ -933,6 +983,7 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 				cfg.HasWorkspaceClaim = rule != cmdInjection && rule != cmdCodeEval && rule != cmdArgInjection
 				cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
 				cfg.TargetEnv = []config.EnvVar{{Key: "API_KEY", Value: "synthetic credential"}, {Key: "ALLOWED_DIR", Value: "/workspace"}}
+				warm := rule == fsTraversal
 				var starts, closes, calls, lists int
 				var previous []string
 				runtime := orchestrationRuntime{
@@ -958,7 +1009,8 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 						previous = slices.Concat(workspaces, mutations)
 						action := func(payload string) ([]byte, error) {
 							calls++
-							if starts != 2 {
+							validSession := starts == 2 || warm && starts == 1
+							if !validSession {
 								t.Fatal("payload sent in inventory session")
 							}
 							if rule == cmdArgInjection && !strings.Contains(payload, "--output=/workspace/") {
@@ -1007,7 +1059,11 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 					}, cleanup: func(context.Context, string) error { return nil },
 				}
 				secrets, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, hypotheses)
-				if err != nil || starts != 2 || closes != 2 || calls != 1 || resource && lists != 2 {
+				wantStarts := 2
+				if warm {
+					wantStarts = 1
+				}
+				if err != nil || starts != wantStarts || closes != wantStarts || calls != 1 || resource && lists != 2 {
 					t.Fatalf("err=%v starts=%d closes=%d calls=%d lists=%d", err, starts, closes, calls, lists)
 				}
 				if len(scan.Findings) != 1 {
@@ -1104,10 +1160,7 @@ func TestOrchestratorResourceJoins(t *testing.T) {
 			assertFSOutcome(t, VerificationResult{Status: f.DynamicStatus, Reason: f.DynamicReason}, nil, want, reason)
 			wantStarts, wantCalls := 1, 0
 			if want == model.NotReproduced {
-				wantStarts, wantCalls = 2, 10
-			}
-			if reason == model.UnsupportedSchema {
-				wantStarts = 2
+				wantCalls = 10
 			}
 			if starts != wantStarts || calls != wantCalls {
 				t.Fatalf("sessions=%d calls=%d", starts, calls)
@@ -1143,7 +1196,7 @@ func TestOrchestratorStage2PendingOutcomes(t *testing.T) {
 				cfg := orchestrationConfig()
 				cfg.HasWorkspaceClaim = false
 				if kind == "budget" {
-					cfg.VerifyBudget = 200 * time.Millisecond
+					cfg.VerifyBudget = 50 * time.Millisecond
 				}
 				starts := 0
 				rt := orchestrationRuntime{start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
@@ -1153,7 +1206,8 @@ func TestOrchestratorStage2PendingOutcomes(t *testing.T) {
 						session.initErr = mcpclient.ErrHandshakeFailed
 					}
 					if kind == "budget" {
-						session.close = func() error { <-ctx.Done(); return nil }
+						<-ctx.Done()
+						session.close = func() error { return nil }
 					}
 					return resourceOrchestrationSession{orchestrationSession: session, templates: []mcpclient.LiveResourceTemplate{{URITemplate: "file://{+path}"}}}, nil
 				}, cleanup: func(context.Context, string) error { return nil }}

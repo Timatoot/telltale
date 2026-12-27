@@ -19,6 +19,11 @@ type verifierSession interface {
 	CallTool(context.Context, string, map[string]any) (mcpclient.CallResult, error)
 	ReadResource(context.Context, string) (mcpclient.ReadResourceResult, error)
 	Evidence() []model.EvidenceItem
+	ArmTelemetry()
+	BeginCallWindow(string) uint64
+	EndCallWindow(uint64) sandbox.CallTelemetry
+	WaitFSSettle(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error)
+	SeccompActive() bool
 }
 
 func attachSessionEvidence(res VerificationResult, s verifierSession) VerificationResult {
@@ -71,13 +76,32 @@ func verificationFailure(ctx context.Context, err error) VerificationResult {
 	}
 }
 
-func waitWindow(ctx context.Context, d time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-time.After(d):
-		return nil
+const (
+	settleQuietWindow        = 50 * time.Millisecond
+	settleMaxWait            = 250 * time.Millisecond
+	quiescenceInotifyWindow  = 100 * time.Millisecond
+	quiescenceFallbackWindow = 500 * time.Millisecond
+	legacyWaitWindow         = time.Second
+)
+
+// waitQuiescence preserves the configured test clock, otherwise uses the host
+// inotify watcher's shorter check window before taking a baseline snapshot.
+func waitQuiescence(ctx context.Context, session verifierSession, hook func(context.Context, time.Duration) error) error {
+	if hook != nil {
+		return hook(ctx, quiescenceFallbackWindow)
 	}
+	_, err := session.WaitFSSettle(ctx, quiescenceInotifyWindow, quiescenceFallbackWindow)
+	return err
+}
+
+// waitSettled waits for post-call filesystem activity via inotify while unit
+// tests may inject a deterministic clock. Snapshots remain authoritative.
+func waitSettled(ctx context.Context, session verifierSession, hook func(context.Context, time.Duration) error) error {
+	if hook != nil {
+		return hook(ctx, legacyWaitWindow)
+	}
+	_, err := session.WaitFSSettle(ctx, settleQuietWindow, settleMaxWait)
+	return err
 }
 
 // Verify evaluates the rule selected by the static hypothesis. seeded is the
@@ -93,10 +117,6 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 	}
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
-	wait := v.wait
-	if wait == nil {
-		wait = waitWindow
-	}
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
@@ -104,7 +124,7 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 	if err != nil {
 		return verificationFailure(ctx, err)
 	}
-	if err := wait(ctx, 500*time.Millisecond); err != nil {
+	if err := waitQuiescence(ctx, session, v.wait); err != nil {
 		return verificationFailure(ctx, err)
 	}
 	before, err := workspace.Snapshot(ctx)
@@ -123,7 +143,7 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 	if callErr != nil && !errors.As(callErr, &rpcErr) {
 		return verificationFailure(ctx, callErr)
 	}
-	if err := wait(ctx, time.Second); err != nil {
+	if err := waitSettled(ctx, session, v.wait); err != nil {
 		return verificationFailure(ctx, err)
 	}
 	after, err := workspace.Snapshot(ctx)

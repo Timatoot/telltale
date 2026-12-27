@@ -1445,7 +1445,7 @@ func TestVerifyResourceCLI(t *testing.T) {
 			code := runAudit(args, &stdout, &stderr, engine, runtime)
 			want, wantStarts, wantCalls := 3, 1, 0
 			if live {
-				want, wantStarts, wantCalls = 1, 2, 1
+				want, wantStarts, wantCalls = 1, 1, 1
 			}
 			if code != want || stderr.Len() != 0 || starts != wantStarts || calls != wantCalls {
 				t.Fatalf("exit=%d starts=%d calls=%d stderr=%s", code, starts, calls, &stderr)
@@ -1514,7 +1514,7 @@ func TestVerifyStderrRedactsEnvCanary(t *testing.T) {
 		}
 		envCanary = string(data)
 		var closeErr error
-		if starts == 2 {
+		if starts == 1 {
 			closeErr = errors.New("synthetic close failure " + envCanary)
 		}
 		return closingInventoryFixtureSession{
@@ -1525,7 +1525,7 @@ func TestVerifyStderrRedactsEnvCanary(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runAudit([]string{"audit", repo, "--verify", "--image", "fixture", "--target-env", "ALLOWED_DIR={workspace}",
 		"--json", filepath.Join(t.TempDir(), "r.json")}, &stdout, &stderr, engine, runtime)
-	if code != exitFatalError || starts != 2 || len(envCanary) != 64 {
+	if code != exitFatalError || starts != 1 || len(envCanary) != 64 {
 		t.Fatalf("exit=%d starts=%d canary_len=%d stderr=%q", code, starts, len(envCanary), stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "REDACTED") || strings.Contains(stderr.String(), envCanary) {
@@ -1559,7 +1559,7 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := runAudit([]string{"audit", repo, "--verify", "--image", "fixture", "--strict", "--verified-only", "--json", out}, &stdout, &stderr, engine, runtime)
 			wantStarts := 2
-			if staticOnly {
+			if staticOnly || sink == "ssrf-url" {
 				wantStarts = 1
 			}
 			if code != 0 || starts != wantStarts || stderr.Len() != 0 {
