@@ -1438,7 +1438,7 @@ func TestVerifyResourceCLI(t *testing.T) {
 			code := runAudit(args, &stdout, &stderr, engine, runtime)
 			want, wantStarts, wantCalls := 3, 1, 0
 			if live {
-				want, wantStarts, wantCalls = 1, 2, 1
+				want, wantStarts, wantCalls = 1, 1, 1
 			}
 			if code != want || stderr.Len() != 0 || starts != wantStarts || calls != wantCalls {
 				t.Fatalf("exit=%d starts=%d calls=%d stderr=%s", code, starts, calls, &stderr)

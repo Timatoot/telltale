@@ -98,6 +98,7 @@ type VerificationHypothesis struct {
 	RuleID, SurfaceID, ToolID, Fingerprint string
 	TaintedParameter                       string // Present for tainted filesystem and command inputs.
 	BinaryHint                             string // Present when argv taint resolves to a known binary or wrapper.
+	GuardReason                            string // Present for FS-WEAK-PATH-GUARD hypotheses.
 }
 
 type Result struct {

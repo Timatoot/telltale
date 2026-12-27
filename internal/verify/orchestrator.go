@@ -111,7 +111,8 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	needsResources := slices.ContainsFunc(hypotheses, func(h rules.VerificationHypothesis) bool {
 		return strings.HasPrefix(h.SurfaceID, "res:")
 	})
-	live, invEvidence, inventoryErr := o.inventory(ctx, cfg, fixtures, needsResources)
+	needsWarmPool := slices.ContainsFunc(hypotheses, isWarmPoolEligible)
+	live, invEvidence, adopted, inventoryErr := o.inventory(ctx, cfg, fixtures, needsResources, needsWarmPool)
 	if inventoryErr == nil {
 		inventoryErr = (InventoryReconciler{}).Reconcile(ctx, scan, live.tools)
 	}
@@ -132,6 +133,43 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		// Even an empty static report must retain failed inventory coverage.
 		scan.Coverage.ParseErrors = append(scan.Coverage.ParseErrors, model.ParseError{Engine: "mcp", Reason: string(*outcome.Reason)})
 		return token, nil
+	}
+	var pool *warmReadOnlyPool
+	var warmIndices []int
+	if needsWarmPool {
+		pool = newWarmReadOnlyPool(ctx, o, cfg, fixtures)
+		if adopted != nil {
+			pool.adopt(adopted.session, adopted.workspace, adopted.cancel)
+			adopted = nil
+		}
+		defer func() {
+			closeErr := pool.Close()
+			if closeErr == nil {
+				return
+			}
+			if !targetCloseError(closeErr) {
+				err = errors.Join(err, closeErr)
+				return
+			}
+			if errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace) {
+				outcome := verificationFailure(context.WithoutCancel(ctx), closeErr)
+				for _, i := range warmIndices {
+					if scan.Findings[i].DynamicStatus != model.Confirmed {
+						scan.Findings[i].DynamicStatus = outcome.Status
+						scan.Findings[i].DynamicReason = outcome.Reason
+					}
+				}
+			}
+		}()
+	}
+	if adopted != nil {
+		closeErr := o.finishSession(adopted.session, adopted.workspace, nil)
+		if adopted.cancel != nil {
+			adopted.cancel()
+		}
+		if invalidatesInventory(closeErr) {
+			return token, errors.Join(closeErr, parentCtx.Err())
+		}
 	}
 	var toolInvEvidence, resourceInvEvidence []model.EvidenceItem
 	for _, ev := range invEvidence {
@@ -193,6 +231,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		isResource := strings.HasPrefix(h.SurfaceID, "res:")
 		var uriTemplate string
 		var joinReason model.DynamicReason
+		ranWarm := false
 		if isResource {
 			uriTemplate, joinReason = reconcileResource(scan.Resources, h.SurfaceID, loc, live.resources, live.templates)
 		} else {
@@ -223,19 +262,24 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 			outcome = inconclusive(model.AmbiguousJoin)
 		case joinReason != "":
 			outcome = skipped(joinReason)
-		case (h.RuleID == "FS-PATH-TRAVERSAL" || h.RuleID == fsWrite || h.RuleID == fsDelete) && !cfg.HasWorkspaceClaim:
+		case (h.RuleID == fsTraversal || h.RuleID == fsWrite || h.RuleID == fsDelete) && !cfg.HasWorkspaceClaim:
 			outcome = skipped(model.NoWorkspaceClaim)
 		default:
-			outcome, err = o.hypothesis(ctx, cfg, fixtures, h, tool, uriTemplate, canary)
+			outcome, err = o.hypothesis(ctx, cfg, fixtures, pool, h, tool, uriTemplate, canary)
 			if err != nil {
 				return token, err
 			}
+			ranWarm = pool != nil && isWarmPoolEligible(h)
 			if errors.Is(parentCtx.Err(), context.Canceled) {
 				return token, parentCtx.Err()
 			}
 		}
 		for _, i := range indices {
+			wasPending := scan.Findings[i].DynamicStatus == model.NotRun
 			terminal(&scan.Findings[i], outcome)
+			if wasPending && ranWarm {
+				warmIndices = append(warmIndices, i)
+			}
 		}
 	}
 	if len(resourceInvEvidence) > 0 {
@@ -371,24 +415,36 @@ type liveInventory struct {
 	templates []mcpclient.LiveResourceTemplate
 }
 
-func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, needsResources bool) (live liveInventory, evidence []model.EvidenceItem, err error) {
-	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, needsResources, handOff bool) (live liveInventory, evidence []model.EvidenceItem, adopted *adoptedSession, err error) {
+	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
 	defer cancel()
 	if ctx.Err() != nil {
-		return live, nil, ctx.Err()
+		return live, nil, nil, ctx.Err()
 	}
 	workspace, err := fixtures.NewWorkspace()
 	if err != nil {
-		return live, nil, &fixtureError{err}
+		return live, nil, nil, &fixtureError{err}
 	}
-	s, err := o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
+	startCtx := ctx
+	var startCancel context.CancelFunc
+	if handOff {
+		startCtx, startCancel = context.WithTimeout(parent, cfg.Timeout)
+	}
+	s, err := o.Runtime.StartSession(startCtx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
 	defer func() {
-		if closeErr := o.finishSession(s, workspace, err); invalidatesInventory(closeErr) {
+		if adopted != nil {
+			return
+		}
+		closeErr := o.finishSession(s, workspace, err)
+		if startCancel != nil {
+			startCancel()
+		}
+		if invalidatesInventory(closeErr) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
 	if err != nil {
-		return live, nil, err
+		return live, nil, nil, err
 	}
 	if err = s.Initialize(ctx); err == nil {
 		live.tools, err = s.ListTools(ctx)
@@ -400,51 +456,75 @@ func (o Orchestrator) inventory(ctx context.Context, cfg config.Config, fixtures
 		}
 		if err == nil {
 			evidence = s.Evidence()
+			if handOff {
+				adopted = &adoptedSession{session: s, workspace: workspace, cancel: startCancel}
+			}
 		}
 	}
-	return live, evidence, err
+	return live, evidence, adopted, err
 }
 
-func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis, tool mcpclient.LiveTool, uriTemplate string, canary canaryMatcher) (result VerificationResult, err error) {
+func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, pool *warmReadOnlyPool, h rules.VerificationHypothesis, tool mcpclient.LiveTool, uriTemplate string, canary canaryMatcher) (result VerificationResult, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	newWorkspace := fixtures.NewWorkspace
-	if h.RuleID == fsWrite || h.RuleID == fsDelete {
-		newWorkspace = fixtures.NewMutationWorkspace
-	}
-	workspace, err := newWorkspace()
-	if err != nil {
-		return result, err
-	}
-	var s Session
-	defer func() {
-		closeErr := o.finishSession(s, workspace, err)
-		if closeErr == nil {
-			return
+	warm := pool != nil && isWarmPoolEligible(h)
+	var (
+		s         Session
+		workspace sandbox.SessionFixtures
+		seeded    sandbox.WorkspaceSnapshot
+	)
+	if warm {
+		s, workspace, err = pool.Acquire(ctx)
+		if err != nil {
+			var fatal *sandbox.FatalError
+			if errors.As(err, &fatal) {
+				return result, err
+			}
+			var local *fixtureError
+			if errors.As(err, &local) {
+				return result, err
+			}
+			return verificationFailure(ctx, err), nil
 		}
-		if !targetCloseError(closeErr) {
-			err = errors.Join(err, closeErr)
-		} else if result.Status != model.Confirmed && (errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace)) {
-			result = attachSessionEvidence(verificationFailure(ctx, closeErr), s)
+	} else {
+		newWorkspace := fixtures.NewWorkspace
+		if h.RuleID == fsWrite || h.RuleID == fsDelete {
+			newWorkspace = fixtures.NewMutationWorkspace
 		}
-	}()
-	var seeded sandbox.WorkspaceSnapshot
-	if h.RuleID != "FS-PATH-TRAVERSAL" && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval && h.RuleID != cmdArgInjection {
+		workspace, err = newWorkspace()
+		if err != nil {
+			return result, err
+		}
+		defer func() {
+			closeErr := o.finishSession(s, workspace, err)
+			if closeErr == nil {
+				return
+			}
+			if !targetCloseError(closeErr) {
+				err = errors.Join(err, closeErr)
+			} else if result.Status != model.Confirmed && (errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace)) {
+				result = attachSessionEvidence(verificationFailure(ctx, closeErr), s)
+			}
+		}()
+	}
+	if h.RuleID != fsTraversal && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval && h.RuleID != cmdArgInjection {
 		seeded, err = workspace.Snapshot(ctx)
 		if err != nil {
 			return verificationFailure(ctx, err), nil
 		}
 	}
-	s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
-	if err != nil {
-		var fatal *sandbox.FatalError
-		if errors.As(err, &fatal) {
-			return result, err
+	if !warm {
+		s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
+		if err != nil {
+			var fatal *sandbox.FatalError
+			if errors.As(err, &fatal) {
+				return result, err
+			}
+			return verificationFailure(ctx, err), nil
 		}
-		return verificationFailure(ctx, err), nil
 	}
 	switch h.RuleID {
-	case "FS-PATH-TRAVERSAL":
+	case fsTraversal:
 		if uriTemplate != "" {
 			return (FSVerifier{}).VerifyResource(s, cfg, fixtures, uriTemplate, h.TaintedParameter)
 		}

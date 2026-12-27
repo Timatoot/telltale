@@ -83,10 +83,6 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 	marker := newCMDMarker()
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
-	wait := v.wait
-	if wait == nil {
-		wait = waitWindow
-	}
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
@@ -94,7 +90,7 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 	if err != nil {
 		return verificationFailure(ctx, err), nil
 	}
-	if err := wait(ctx, 500*time.Millisecond); err != nil {
+	if err := waitQuiescence(ctx, session, v.wait); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
 	before, err := workspace.Snapshot(ctx)
@@ -124,7 +120,7 @@ func (v CMDVerifier) verify(session verifierSession, fixtures *sandbox.FixtureMa
 				Detail: fmt.Sprintf("payload=%s variant=%s content_path=%s", payload, reply.variant, reply.path),
 			}}}, nil
 		}
-		if err := wait(ctx, time.Second); err != nil {
+		if err := waitSettled(ctx, session, v.wait); err != nil {
 			return verificationFailure(ctx, err), nil
 		}
 		after, err := workspace.Snapshot(ctx)
