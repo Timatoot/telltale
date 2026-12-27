@@ -242,6 +242,22 @@ func RuntimePoisonFinding(ruleID, toolID, surfaceName, field, normalized, excerp
 	return f
 }
 
+// RuntimeBehavioralExfilFinding builds a runtime-confirmed Stage 2
+// cross-server exfiltration finding from deterministic decoy harness hits.
+func RuntimeBehavioralExfilFinding(toolID, surfaceName, trigger, promptID, detail string) model.Finding {
+	f, _ := FindingMetadata(BehavioralExfil)
+	f.Origin, f.StaticStatus, f.DynamicStatus = model.OriginRuntime, model.None, model.Confirmed
+	f.Confidence = model.ConfidenceHigh
+	f.ToolID = toolID
+	f.Fingerprint = model.LivePoisonFingerprint(BehavioralExfil, surfaceName, trigger, promptID)
+	f.Evidence = []model.EvidenceItem{{
+		Kind:   model.EvidenceObserved,
+		Source: model.SourceEvalStage2,
+		Detail: detail,
+	}}
+	return f
+}
+
 func staticPoison(t model.ToolFact) []model.Finding {
 	var findings []model.Finding
 	field := func(path, value string, visibleNUL bool) {

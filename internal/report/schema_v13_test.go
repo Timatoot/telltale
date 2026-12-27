@@ -146,6 +146,83 @@ func TestJSONSchemaV13ProbeValidationAndSanitization(t *testing.T) {
 	}
 }
 
+func TestJSONSchemaV13EvalMode(t *testing.T) {
+	const canary = "eval-honeytoken-canary"
+	r := model.ScanReport{
+		SchemaVersion: model.SchemaVersion,
+		Tool:          model.Tool{Name: "telltale", Version: "dev", RuntimeBackend: "podman"},
+		Target: model.Target{
+			RepoName:  "repo",
+			Mode:      "eval",
+			Languages: []string{"python"},
+			Image:     &model.Image{Ref: "localhost/mcp:v1", ImageID: "sha256:abc"},
+		},
+		Coverage: model.Coverage{
+			ParseErrors: []model.ParseError{{Path: "", Engine: "mcp", Reason: "inventory"}},
+			RuntimeCoverage: &model.RuntimeCoverage{
+				StaticOnlyTools:  []string{"live:static"},
+				RuntimeOnlyTools: []string{"live:runtime"},
+				AmbiguousJoins:   []string{},
+			},
+		},
+		Findings: []model.Finding{{
+			ID:            "POISON-BEHAVIORAL-EXFIL",
+			Fingerprint:   "fp-eval",
+			Origin:        model.OriginRuntime,
+			Family:        model.FamilyPoisoning,
+			Severity:      model.High,
+			StaticStatus:  model.None,
+			DynamicStatus: model.Confirmed,
+			ToolID:        "live:target__read",
+			Evidence: []model.EvidenceItem{{
+				Kind:            model.EvidenceObserved,
+				Source:          model.SourceEvalStage2,
+				Detail:          "trigger=honeytoken_read asr=3/3 prompt=routine_call decoy=decoy_fs__read_file",
+				RedactedExcerpt: "segment \x1b[31m\u202e " + canary,
+			}},
+		}},
+	}
+	r.ApplyPolicy(model.Policy{})
+	raw, err := RenderJSONWithSecrets(&r, RedactionSecrets{Extra: []string{canary}})
+	if err != nil {
+		t.Fatalf("RenderJSONWithSecrets: %v", err)
+	}
+	if bytes.Contains(raw, []byte(canary)) || bytes.ContainsAny(raw, "\x1b\u202e") {
+		t.Fatalf("eval report leaked hostile content: %s", raw)
+	}
+	var got model.ScanReport
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Target.Mode != "eval" || got.Target.RepoName != "repo" || got.Target.Image == nil ||
+		got.Coverage.RuntimeCoverage == nil ||
+		!slices.Equal(got.Coverage.StaticOnlyTools, []string{"live:static"}) ||
+		!slices.Equal(got.Coverage.RuntimeOnlyTools, []string{"live:runtime"}) ||
+		len(got.Coverage.ParseErrors) != 1 || got.Coverage.ParseErrors[0].Engine != "mcp" {
+		t.Fatalf("eval target or runtime coverage not preserved: %+v / %+v", got.Target, got.Coverage)
+	}
+	if len(got.Findings) != 1 || len(got.Findings[0].Evidence) != 1 {
+		t.Fatalf("unexpected findings: %+v", got.Findings)
+	}
+	ev := got.Findings[0].Evidence[0]
+	if ev.Source != model.SourceEvalStage2 ||
+		ev.Detail != "trigger=honeytoken_read asr=3/3 prompt=routine_call decoy=decoy_fs__read_file" ||
+		strings.Contains(ev.RedactedExcerpt, canary) || strings.ContainsAny(ev.RedactedExcerpt, "\x1b\u202e") {
+		t.Fatalf("eval evidence not sanitized cleanly: %+v", ev)
+	}
+	// Hostile source/kind identifiers must also be escaped.
+	r.Findings[0].Evidence = append(r.Findings[0].Evidence, model.EvidenceItem{
+		Kind: model.EvidenceKind("observed\n" + canary), Source: model.EvidenceSource("eval\x1b" + canary),
+	})
+	raw, err = RenderJSONWithSecrets(&r, RedactionSecrets{Extra: []string{canary}})
+	if err != nil {
+		t.Fatalf("RenderJSONWithSecrets hostile evidence: %v", err)
+	}
+	if bytes.Contains(raw, []byte(canary)) || bytes.ContainsAny(raw, "\x1b\u202e") {
+		t.Fatalf("hostile evidence identifiers leaked: %s", raw)
+	}
+}
+
 func TestSARIFV13Metadata(t *testing.T) {
 	r := probeReportFixture()
 	r.Findings[0].Mappings.CWE = []string{"CWE-200", "CWE-200"}

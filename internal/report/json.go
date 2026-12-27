@@ -46,7 +46,7 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	if code := input.Summary.AnalysisExitCode; code != 0 && code != 1 && code != 3 {
 		return nil, errors.New("invalid analysis exit code")
 	}
-	if input.Target.Mode != "static" && input.Target.Mode != "verify" && input.Target.Mode != "probe" {
+	if input.Target.Mode != "static" && input.Target.Mode != "verify" && input.Target.Mode != "probe" && input.Target.Mode != "eval" {
 		return nil, errors.New("invalid target mode")
 	}
 	r := *input
@@ -230,8 +230,8 @@ func (p *presentation) coverage(c model.Coverage, mode string) model.Coverage {
 		return v
 	})
 	c.ParseErrors = project(c.ParseErrors, func(v model.ParseError) model.ParseError {
-		// Opengrep, scan-wide Tree-sitter resource limits, and verify-mode MCP inventory errors can cover the entire scan.
-		if v.Path != "" || (v.Engine != string(model.SourceOpengrep) && v.Engine != string(model.SourceTreeSitter) && (v.Engine != "mcp" || mode != "verify")) {
+		// Opengrep, scan-wide Tree-sitter resource limits, and runtime-mode MCP inventory errors can cover the entire scan.
+		if v.Path != "" || (v.Engine != string(model.SourceOpengrep) && v.Engine != string(model.SourceTreeSitter) && (v.Engine != "mcp" || (mode != "verify" && mode != "eval"))) {
 			v.Path = p.path(v.Path)
 		}
 		v.Engine = p.ident(v.Engine)
@@ -260,7 +260,7 @@ func (p *presentation) coverage(c model.Coverage, mode string) model.Coverage {
 		v.Detail = p.text(v.Detail)
 		return v
 	})
-	if mode == "verify" {
+	if mode == "verify" || mode == "eval" {
 		var runtime model.RuntimeCoverage
 		if c.RuntimeCoverage != nil {
 			runtime = *c.RuntimeCoverage
@@ -330,6 +330,8 @@ func (p *presentation) finding(f model.Finding) model.Finding {
 	f.Summary = p.multiline(f.Summary)
 	f.Remediation = p.multiline(f.Remediation)
 	f.Evidence = project(f.Evidence, func(e model.EvidenceItem) model.EvidenceItem {
+		e.Kind = model.EvidenceKind(p.ident(string(e.Kind)))
+		e.Source = model.EvidenceSource(p.ident(string(e.Source)))
 		e.Detail = p.text(e.Detail)
 		e.RedactedExcerpt = p.prose(e.RedactedExcerpt, excerptBytes)
 		return e

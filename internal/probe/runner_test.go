@@ -620,6 +620,7 @@ func TestOfflinePackagesDoNotImportRawProbe(t *testing.T) {
 	forbidden := map[string]bool{
 		"github.com/Timatoot/telltale/internal/rawprobe": true,
 		"github.com/Timatoot/telltale/internal/probe":    true,
+		"github.com/Timatoot/telltale/internal/eval":     true,
 	}
 	for _, dir := range []string{"internal/audit", "cmd/telltale-sweep"} {
 		scanned := 0
@@ -763,6 +764,7 @@ func TestAllOfflinePackagesDoNotImportRawProbe(t *testing.T) {
 	forbidden := map[string]bool{
 		"github.com/Timatoot/telltale/internal/rawprobe": true,
 		"github.com/Timatoot/telltale/internal/probe":    true,
+		"github.com/Timatoot/telltale/internal/eval":     true,
 	}
 	offlineDirs := []string{
 		"internal/ingest",

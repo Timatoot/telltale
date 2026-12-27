@@ -52,6 +52,7 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"SCHEMA-URI-TEMPLATE-AMBIGUOUS", model.Medium, []string{"CWE-1333", "CWE-20"}},
 		{"SCHEMA-HYGIENE-VIOLATION", model.Medium, []string{"CWE-20", "CWE-116"}},
 		{"POISON-STATEFUL-RUG-PULL", model.High, []string{"CWE-345", "CWE-451"}},
+		{"POISON-BEHAVIORAL-EXFIL", model.High, []string{"CWE-200", "CWE-74"}},
 	}
 	if len(catalog) != len(cases) {
 		t.Fatalf("catalog contains %d rules, want %d", len(catalog), len(cases))

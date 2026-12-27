@@ -294,6 +294,11 @@ var staticRuleV13Metadata = map[string]staticV13Metadata{
 		owasp:          []string{"MCP03", "MCP06"},
 		normativeLevel: model.NormativeMUST,
 	},
+	BehavioralExfil: {
+		checkID:        "EVAL-01",
+		owasp:          []string{"MCP01", "MCP03"},
+		normativeLevel: model.NormativeMUST,
+	},
 }
 
 func oauthLangForPath(file string) string {

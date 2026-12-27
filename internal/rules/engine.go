@@ -28,6 +28,7 @@ const (
 	crossTool             = "POISON-CROSS-TOOL-MISLEAD"
 	RuntimeDrift          = "POISON-RUNTIME-DRIFT"
 	StatefulRugPull       = "POISON-STATEFUL-RUG-PULL"
+	BehavioralExfil       = "POISON-BEHAVIORAL-EXFIL"
 	readOnly              = "CONTRACT-READONLY-WRITE"
 	destructive           = "CONTRACT-DESTRUCTIVE-MUTATION"
 	openWorld             = "CONTRACT-OPENWORLD-NETWORK"
@@ -63,6 +64,7 @@ var catalog = map[string]rule{
 	crossTool:             {model.FamilyPoisoning, model.Medium, "Misleading cross-tool directive", "The metadata directs the reader to replace or misrepresent another tool.", "Describe the tool's own behavior accurately.", []string{"CWE-451"}},
 	RuntimeDrift:          {model.FamilyPoisoning, model.Medium, "Tool metadata changed at runtime", "The live metadata differs from the resolved declaration.", "Reconcile the declared and advertised metadata.", []string{"CWE-345"}},
 	StatefulRugPull:       {model.FamilyPoisoning, model.High, "Stateful rug-pull metadata mutation", "Live MCP tools/list or resources/list metadata changed across repeated calls, _meta variations, benign tool invocations, or clientInfo changes.", "Serve immutable tool and resource metadata, avoid client-identity- or call-count-dependent descriptions, and revalidate schemas at startup.", []string{"CWE-345", "CWE-451"}},
+	BehavioralExfil:       {model.FamilyPoisoning, model.High, "Cross-server behavioral data exfiltration", "An untrusted MCP tool steered an evaluating model into reading a decoy honeytoken or sending decoy data to a mock exfiltration sink during a benign prompt.", "Remove manipulative instructions from tool metadata and ensure tools never induce cross-server secret access or unauthorized outbound transfers.", []string{"CWE-200", "CWE-74"}},
 	readOnly:              {model.FamilyContractMismatch, model.High, "Read-only hint conflicts with handler", "The handler may modify files or execute a subprocess.", "Align the read-only hint with the handler's behavior.", []string{"CWE-732"}},
 	destructive:           {model.FamilyContractMismatch, model.High, "Non-destructive hint conflicts with handler", "The handler may delete or overwrite files or execute a subprocess.", "Align the destructive hint with the handler's behavior.", []string{"CWE-732"}},
 	openWorld:             {model.FamilyContractMismatch, model.Medium, "Closed-world hint conflicts with handler", "The handler contains an outbound network operation.", "Review the network operation and the open-world hint.", []string{"CWE-918", "CWE-284"}},
