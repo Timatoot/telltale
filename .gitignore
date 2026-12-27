@@ -96,6 +96,7 @@ Local AI Agent Scratch & Session State (AGENTS.md remains tracked)
 .claude/settings.local.json
 .codex/
 .aider*
+.agents/mcp_config.json
 
 ==============================================================================
 
