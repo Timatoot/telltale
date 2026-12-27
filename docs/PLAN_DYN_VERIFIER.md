@@ -99,7 +99,7 @@ flowchart TD
 - **Depends on:** `PLAN_DYN_ORACLES.md` Slices 1–5
 - **Parallelizable with:** Slice 3 (model structs), Slice 4
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/verify/argsynth.go` — implement three targeted expansions while preserving all existing caps (`maxSchemaBytes = 2 MiB`, `maxObjectDepth = 3`, `maxSchemaDepth = 32`, shared `remaining` budget):
+  - [x] `[MODIFY]` `internal/verify/argsynth.go` — implement three targeted expansions while preserving all existing caps (`maxSchemaBytes = 2 MiB`, `maxObjectDepth = 3`, `maxSchemaDepth = 32`, shared `remaining` budget):
     1. **Optional tainted parameter support:** When synthesizing the top-level object (`objectDepth == 0`) and `s.taintedParameter != ""`:
        - Populate all `required` properties as today.
        - If `s.taintedParameter` is NOT in `required` but exists in `properties` (or `additionalProperties` is not `false` when `properties` is absent), synthesize `s.taintedParameter` using its property schema (with `payload` injection) so optional parameters like `cwd`, `flags`, `output_path`, `headers`, `encoding`, or `redirect_url` are exercised!
@@ -114,7 +114,7 @@ flowchart TD
          - Check `format`: `"uri"` / `"url"` → `"http://example.invalid/telltale"`, `"hostname"` → `"example.invalid"`, `"uuid"` → `"00000000-0000-4000-8000-000000000000"`, `"email"` → `"telltale@example.invalid"`, `"date"` → `"2026-01-01"`, `"date-time"` → `"2026-01-01T00:00:00Z"`, `"ipv4"` → `"198.51.100.2"`.
          - Check `pattern` (`len <= 256`): parse with `regexp/syntax.Parse(pat, syntax.Perl)`; implement `synthesizeFromRegexpAST(re *syntax.Regexp) (string, bool)` handling literals, concatenations, first branch of alternations, character classes (first printable ASCII char), bounded repeats (`min` repetitions, capped at 8), anchors (`^`/`$`), producing a string verified against `regexp.Compile(pat)` (cap 64 B); fall back to existing name-based heuristic (`/workspace/seed/notes.txt` or `"telltale"`) if unsupported.
        - Never override `s.payload` on the *tainted* parameter itself!
-  - [ ] `[MODIFY]` `internal/verify/argsynth_test.go` — comprehensive unit tests for `allOf` merging (valid merge, `$ref` inside `allOf`, conflicting types → `ErrUnsupportedSchema`, cycle inside `allOf`, >16 branches), optional tainted params (`cwd`, `flags`, `output_path`), `format` values, `pattern` regexes (`^https://[a-z]+\.example$`, `\.json$`, `^[A-Z]{3}-[0-9]{4}$`, ReDoS/unsupported pattern fallback without hang), and backward compatibility with all existing tests.
+  - [x] `[MODIFY]` `internal/verify/argsynth_test.go` — comprehensive unit tests for `allOf` merging (valid merge, `$ref` inside `allOf`, conflicting types → `ErrUnsupportedSchema`, cycle inside `allOf`, >16 branches), optional tainted params (`cwd`, `flags`, `output_path`), `format` values, `pattern` regexes (`^https://[a-z]+\.example$`, `\.json$`, `^[A-Z]{3}-[0-9]{4}$`, ReDoS/unsupported pattern fallback without hang), and backward compatibility with all existing tests.
 
 #### Exact Go Contracts (`internal/verify/argsynth.go`)
 

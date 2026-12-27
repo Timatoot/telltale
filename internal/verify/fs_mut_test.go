@@ -146,7 +146,7 @@ func TestFSMutVerifier(t *testing.T) {
 				template := "file://{+path}"
 				tool := mcpclient.LiveTool{Name: "mutate", InputSchema: json.RawMessage(fsSchema)}
 				if action == "unsupported" {
-					template, tool.InputSchema = "file://{?path}", json.RawMessage("{}")
+					template, tool.InputSchema = "file://{?path}", json.RawMessage(`{"type":"object","additionalProperties":false}`)
 				}
 				if action == "unsafe" {
 					template, tool.Name = "file://"+token+"/{+path}", token

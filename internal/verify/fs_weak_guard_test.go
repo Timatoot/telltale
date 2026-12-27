@@ -408,7 +408,7 @@ func TestWeakGuardVerifierNegativeOutcomes(t *testing.T) {
 		{name: "protocol", callErr: mcpclient.ErrProtocolViolation, response: fsText(t, "denied"), wantStatus: model.Inconclusive, wantReason: model.ProtocolViolation, wantCalls: 1},
 		{name: "handshake", initErr: mcpclient.ErrHandshakeFailed, wantStatus: model.Inconclusive, wantReason: model.HandshakeFailed, wantCalls: 0},
 		{name: "wrong seccomp type", telemetry: sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{Kind: seccomp.SyscallExecve, Path: "/restricted/FILE"}}}, response: fsText(t, "denied"), wantStatus: model.NotReproduced, wantCalls: 4},
-		{name: "unsupported schema", schema: `{"type":"object","properties":{"path":{"type":"string"}}}`, wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
+		{name: "unsupported schema", schema: `{"type":"object","additionalProperties":false}`, wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
 		{name: "missing tainted parameter", schema: `{"type":"object","required":["other"],"properties":{"other":{"type":"string"}}}`, wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

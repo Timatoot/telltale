@@ -186,7 +186,7 @@ func TestCMDVerifier(t *testing.T) {
 					tool := mcpclient.LiveTool{Name: "execute", InputSchema: json.RawMessage(fsSchema)}
 					template := "cmd://{+path}"
 					if action == "unsupported" {
-						tool.InputSchema, template = json.RawMessage("{}"), "cmd://{?path}"
+						tool.InputSchema, template = json.RawMessage(`{"type":"object","additionalProperties":false}`), "cmd://{?path}"
 					}
 					if action == "unsafe" {
 						tool.Name, template = token, "cmd://"+token+"/{+path}"

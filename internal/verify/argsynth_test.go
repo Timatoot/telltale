@@ -3,9 +3,11 @@ package verify
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSynthesizeArgs(t *testing.T) {
@@ -163,7 +165,7 @@ func TestSynthesizeArgsFSPayload(t *testing.T) {
 		{"path-like parameter", "inputPath", payload, payload, "telltale"},
 		{"ordinary string parameter", "query", payload, "/workspace/seed/notes.txt", payload},
 		{"exact name required", "InputPath", payload, "/workspace/seed/notes.txt", "telltale"},
-		{"optional parameter omitted", "optional", payload, "/workspace/seed/notes.txt", "telltale"},
+		{"optional parameter injected", "optional", payload, "/workspace/seed/notes.txt", "telltale"},
 		{"missing parameter omitted", "missing", payload, "/workspace/seed/notes.txt", "telltale"},
 		{"numeric parameter retains type", "count", payload, "/workspace/seed/notes.txt", "telltale"},
 		{"enum retains first item", "choice", payload, "/workspace/seed/notes.txt", "telltale"},
@@ -180,6 +182,9 @@ func TestSynthesizeArgsFSPayload(t *testing.T) {
 			want := map[string]any{
 				"inputPath": tc.path, "query": tc.query, "count": 0, "choice": "first",
 				"nested": map[string]any{"inputPath": "/workspace/seed/notes.txt", "query": "telltale"},
+			}
+			if tc.parameter == "optional" {
+				want["optional"] = tc.payload
 			}
 			gotJSON, err := json.Marshal(args)
 			if err != nil {
@@ -228,7 +233,7 @@ func TestSynthesizeArgsFSAlternatives(t *testing.T) {
 		{"type array string preference", `{"type":["number","null","string"]}`, "0", `"` + payload + `"`},
 		{"nested union ref preference", `{"anyOf":[{"type":"integer"},{"oneOf":[{"type":"boolean"},{"$ref":"#/$defs/a~1b"}]}]}`, "0", `"` + payload + `"`},
 		{"ref to union", `{"$ref":"#/definitions/a~0b"}`, "0", `"` + payload + `"`},
-		{"unsupported string branch", `{"oneOf":[{"type":"string","allOf":[]},{"type":"boolean"},{"type":"string"}]}`, "false", `"` + payload + `"`},
+		{"unsupported allOf branch", `{"oneOf":[{"type":"string","allOf":[{"type":"integer"}]},{"type":"boolean"},{"type":"string"}]}`, "false", `"` + payload + `"`},
 		{"failed cycle then string", `{"anyOf":[{"$ref":"#/$defs/cycle"},{"type":"string"}]}`, `"/workspace/seed/notes.txt"`, `"` + payload + `"`},
 		{"numeric fallback", `{"anyOf":[{"type":"null"},{"type":"integer"},{"type":"boolean"}]}`, "0", "0"},
 		{"enum preserved through ref", `{"$ref":"#/$defs/choice"}`, `"fixed"`, `"fixed"`},
@@ -296,5 +301,419 @@ func TestSynthesizeArgsReferenceDepth(t *testing.T) {
 		} else if args != nil || !errors.Is(err, ErrUnsupportedSchema) {
 			t.Fatalf("depth %d: arguments = %v, error = %v", count, args, err)
 		}
+	}
+}
+
+func assertSynthesized(t *testing.T, schema, parameter, payload, want string) {
+	t.Helper()
+	args, err := SynthesizeArgs(json.RawMessage(schema), parameter, payload)
+	if err != nil {
+		t.Fatalf("synthesize(%s): %v", schema, err)
+	}
+	got, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("arguments = %s; want %s", got, want)
+	}
+}
+
+func TestSynthesizeArgsAllOf(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema, parameter, payload, want string
+	}{
+		{
+			name:   "valid merge",
+			schema: `{"allOf":[{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}},{"type":"object","required":["b"],"properties":{"b":{"type":"integer"}}}]}`,
+			want:   `{"a":"telltale","b":0}`,
+		},
+		{
+			name:   "ref inside allOf",
+			schema: `{"$defs":{"base":{"type":"object","required":["label"],"properties":{"label":{"type":"string"}}},"extra":{"type":"object","required":["count"],"properties":{"count":{"type":"integer"}}}},"allOf":[{"$ref":"#/$defs/base"},{"$ref":"#/$defs/extra"}]}`,
+			want:   `{"count":0,"label":"telltale"}`,
+		},
+		{
+			name:   "metadata siblings",
+			schema: `{"title":"T","description":"D","default":{"a":"x"},"allOf":[{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}},{"required":["b"],"properties":{"b":{"type":"boolean"}}}]}`,
+			want:   `{"a":"telltale","b":false}`,
+		},
+		{
+			name:   "wrapper assertion siblings",
+			schema: `{"type":"object","allOf":[{"required":["x"],"properties":{"x":{"type":"string"}}}]}`,
+			want:   `{"x":"telltale"}`,
+		},
+		{
+			name:   "recursive duplicate property merge",
+			schema: `{"allOf":[{"type":"object","required":["options"],"properties":{"options":{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}}}},{"type":"object","properties":{"options":{"type":"object","required":["b"],"properties":{"b":{"type":"integer"}}}}}]}`,
+			want:   `{"options":{"a":"telltale","b":0}}`,
+		},
+		{
+			name:   "enum intersection",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string","enum":["a","b"]},{"enum":["b","c"]}]}}}`,
+			want:   `{"x":"b"}`,
+		},
+		{
+			name:   "required union deduplicates",
+			schema: `{"allOf":[{"type":"object","required":["a"],"properties":{"a":{"type":"string"}}},{"required":["a"],"properties":{"a":{"type":"string"}}}]}`,
+			want:   `{"a":"telltale"}`,
+		},
+		{
+			name:   "type array intersection",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"type":["string","null"]},{"type":"string"}]}}}`,
+			want:   `{"x":"telltale"}`,
+		},
+		{
+			name:   "format carried",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string"},{"format":"uri"}]}}}`,
+			want:   `{"x":"http://example.invalid/telltale"}`,
+		},
+		{
+			name:   "pattern carried",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string"},{"pattern":"^[A-Z]{3}$"}]}}}`,
+			want:   `{"x":"AAA"}`,
+		},
+		{
+			name:   "default carried",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string"},{"default":"carried"}]}}}`,
+			want:   `{"x":"carried"}`,
+		},
+		{
+			name:   "const carried",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string"},{"const":"fixed"}]}}}`,
+			want:   `{"x":"fixed"}`,
+		},
+		{
+			name:      "optional tainted through allOf",
+			schema:    `{"allOf":[{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}},{"properties":{"cwd":{"type":"string"}}}]}`,
+			parameter: "cwd",
+			payload:   "../restricted/x",
+			want:      `{"command":"telltale","cwd":"../restricted/x"}`,
+		},
+		{
+			name:   "nested allOf",
+			schema: `{"required":["x"],"properties":{"x":{"allOf":[{"allOf":[{"type":"string"}]},{"default":"nested"}]}}}`,
+			want:   `{"x":"nested"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSynthesized(t, tc.schema, tc.parameter, tc.payload, tc.want)
+		})
+	}
+}
+
+func TestSynthesizeArgsAllOfLimits(t *testing.T) {
+	allOfProperty := func(count int) string {
+		branches := make([]string, count)
+		for i := range branches {
+			branches[i] = `{"type":"string"}`
+		}
+		return `{"required":["x"],"properties":{"x":{"allOf":[` + strings.Join(branches, ",") + `]}}}`
+	}
+	args, err := SynthesizeArgs(json.RawMessage(allOfProperty(16)), "", "")
+	if err != nil || args == nil {
+		t.Fatalf("16 branches: arguments = %v, error = %v", args, err)
+	}
+	args, err = SynthesizeArgs(json.RawMessage(allOfProperty(17)), "", "")
+	if args != nil || !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("17 branches: arguments = %v, error = %v", args, err)
+	}
+
+	large := strings.Repeat("x", maxSchemaBytes/2)
+	budget := `{"$defs":{"large":{"type":"object","required":["seed"],"properties":{"seed":{"enum":["` + large + `"]}}}},"allOf":[{"$ref":"#/$defs/large"},{"$ref":"#/$defs/large"}]}`
+	args, err = SynthesizeArgs(json.RawMessage(budget), "", "")
+	if args != nil || !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("shared allOf budget: arguments = %v, error = %v", args, err)
+	}
+}
+
+func TestSynthesizeArgsAllOfUnsupported(t *testing.T) {
+	for name, raw := range map[string]string{
+		"conflicting root types":         `{"allOf":[{"type":"string"},{"type":"integer"}]}`,
+		"conflicting property types":     `{"allOf":[{"type":"object","required":["x"],"properties":{"x":{"type":"string"}}},{"required":["x"],"properties":{"x":{"type":"integer"}}}]}`,
+		"disjoint enum intersection":     `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string","enum":["a"]},{"enum":["b"]}]}}}`,
+		"empty enum branch":              `{"required":["x"],"properties":{"x":{"allOf":[{"type":"string"},{"enum":[]}]}}}`,
+		"cycle inside allOf":             `{"allOf":[{"$ref":"#/$defs/a"}],"$defs":{"a":{"allOf":[{"$ref":"#/$defs/a"}]}}}`,
+		"cycle through root ref allOf":   `{"$ref":"#/$defs/a","$defs":{"a":{"allOf":[{"$ref":"#/$defs/a"}]}}}`,
+		"non-array allOf":                `{"allOf":{}}`,
+		"non-object allOf branch":        `{"allOf":[true]}`,
+		"anyOf inside allOf branch":      `{"allOf":[{"anyOf":[{"type":"string"}]}]}`,
+		"conflicting format siblings":    `{"allOf":[{"type":"string","format":"uri"},{"format":"uuid"}]}`,
+		"conflicting pattern siblings":   `{"allOf":[{"type":"string","pattern":"^a$"},{"pattern":"^b$"}]}`,
+		"conflicting const siblings":     `{"allOf":[{"type":"string","const":"a"},{"const":"b"}]}`,
+		"ref sibling assertion rejected": `{"allOf":[{"$ref":"#/$defs/a","type":"object"}],"$defs":{"a":{"type":"object"}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			args, err := SynthesizeArgs(json.RawMessage(raw), "", "")
+			if args != nil || !errors.Is(err, ErrUnsupportedSchema) {
+				t.Fatalf("arguments = %v, error = %v", args, err)
+			}
+		})
+	}
+}
+
+func TestSynthesizeArgsOptionalTainted(t *testing.T) {
+	const schema = `{
+		"type":"object",
+		"required":["command"],
+		"properties":{
+			"command":{"type":"string"},
+			"cwd":{"type":"string"},
+			"flags":{"type":"string"},
+			"output_path":{"type":"string"}
+		}
+	}`
+	for _, tc := range []struct{ name, schema, parameter, payload, want string }{
+		{"optional cwd", schema, "cwd", "../restricted/x", `{"command":"telltale","cwd":"../restricted/x"}`},
+		{"optional flags", schema, "flags", "-x", `{"command":"telltale","flags":"-x"}`},
+		{"optional output_path", schema, "output_path", "/tmp/out", `{"command":"telltale","output_path":"/tmp/out"}`},
+		{"missing property omitted", schema, "missing", "../x", `{"command":"telltale"}`},
+		{"additionalProperties allowed", `{"type":"object","additionalProperties":true}`, "extra", "../x", `{"extra":"../x"}`},
+		{"additionalProperties default", `{"type":"object"}`, "extra", "../x", `{"extra":"../x"}`},
+		{"additionalProperties false", `{"type":"object","additionalProperties":false}`, "extra", "../x", `{}`},
+		{"properties present missing param", `{"type":"object","properties":{"other":{"type":"string"}},"additionalProperties":true}`, "extra", "../x", `{}`},
+		{"additionalProperties schema type", `{"type":"object","additionalProperties":{"type":"integer"}}`, "extra", "../x", `{"extra":0}`},
+		{"optional non-string retains type", `{"type":"object","properties":{"count":{"type":"integer"}}}`, "count", "../x", `{"count":0}`},
+		{
+			name:      "nested dotted path",
+			schema:    `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"type":"object","required":["timeout"],"properties":{"cwd":{"type":"string"},"timeout":{"type":"integer"}}}}}`,
+			parameter: "options.cwd",
+			payload:   "../restricted/x",
+			want:      `{"command":"telltale","options":{"cwd":"../restricted/x","timeout":0}}`,
+		},
+		{
+			name:      "nested simple name",
+			schema:    `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"type":"object","required":["timeout"],"properties":{"cwd":{"type":"string"},"timeout":{"type":"integer"}}}}}`,
+			parameter: "cwd",
+			payload:   "../restricted/x",
+			want:      `{"command":"telltale","options":{"cwd":"../restricted/x","timeout":0}}`,
+		},
+		{
+			name:      "top-level name wins over nested",
+			schema:    `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"},"options":{"type":"object","properties":{"cwd":{"type":"string"}}}}}`,
+			parameter: "cwd",
+			payload:   "../restricted/x",
+			want:      `{"command":"telltale","cwd":"../restricted/x"}`,
+		},
+		{
+			name:      "nested required parent with optional child",
+			schema:    `{"type":"object","required":["options"],"properties":{"options":{"type":"object","properties":{"cwd":{"type":"string"}}}}}`,
+			parameter: "options.cwd",
+			payload:   "../restricted/x",
+			want:      `{"options":{"cwd":"../restricted/x"}}`,
+		},
+		{
+			name:      "nested through reference",
+			schema:    `{"$defs":{"opts":{"type":"object","required":["limit"],"properties":{"cwd":{"type":"string"},"limit":{"type":"integer"}}}},"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"$ref":"#/$defs/opts"}}}`,
+			parameter: "cwd",
+			payload:   "../restricted/x",
+			want:      `{"command":"telltale","options":{"cwd":"../restricted/x","limit":0}}`,
+		},
+		{
+			name:      "unknown nested child omits parent",
+			schema:    `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"type":"object","properties":{"cwd":{"type":"string"}}}}}`,
+			parameter: "options.other",
+			payload:   "../restricted/x",
+			want:      `{"command":"telltale"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSynthesized(t, tc.schema, tc.parameter, tc.payload, tc.want)
+		})
+	}
+}
+
+func TestSynthesizeArgsStringFormats(t *testing.T) {
+	for _, tc := range []struct{ name, property, format, want string }{
+		{"uri", "value", "uri", "http://example.invalid/telltale"},
+		{"url", "value", "url", "http://example.invalid/telltale"},
+		{"hostname", "value", "hostname", "example.invalid"},
+		{"uuid", "value", "uuid", "00000000-0000-4000-8000-000000000000"},
+		{"email", "value", "email", "telltale@example.invalid"},
+		{"date", "value", "date", "2026-01-01"},
+		{"date-time", "value", "date-time", "2026-01-01T00:00:00Z"},
+		{"ipv4", "value", "ipv4", "198.51.100.2"},
+		{"unknown format fallback", "value", "custom-format", "telltale"},
+		{"format before path heuristic", "inputPath", "uuid", "00000000-0000-4000-8000-000000000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := `{"required":["` + tc.property + `"],"properties":{"` + tc.property + `":{"type":"string","format":"` + tc.format + `"}}}`
+			want := `{"` + tc.property + `":"` + tc.want + `"}`
+			assertSynthesized(t, schema, "", "", want)
+		})
+	}
+}
+
+func TestSynthesizeArgsStringConstAndDefault(t *testing.T) {
+	for _, tc := range []struct{ name, schema, want string }{
+		{"const string", `{"required":["x"],"properties":{"x":{"type":"string","const":"fixed"}}}`, `{"x":"fixed"}`},
+		{"default string", `{"required":["x"],"properties":{"x":{"type":"string","default":"fallback"}}}`, `{"x":"fallback"}`},
+		{"non-string const ignored", `{"required":["x"],"properties":{"x":{"type":"string","const":5}}}`, `{"x":"telltale"}`},
+		{"non-string default ignored", `{"required":["x"],"properties":{"x":{"type":"string","default":5}}}`, `{"x":"telltale"}`},
+		{"invalid default falls through to pattern", `{"required":["x"],"properties":{"x":{"type":"string","default":"bad","pattern":"^good$"}}}`, `{"x":"good"}`},
+		{"invalid default falls through to format", `{"required":["x"],"properties":{"x":{"type":"string","default":"not-a-uuid","format":"uuid","pattern":"^[0-9a-f-]+$"}}}`, `{"x":"00000000-0000-4000-8000-000000000000"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSynthesized(t, tc.schema, "", "", tc.want)
+		})
+	}
+}
+
+func TestSynthesizeArgsStringPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern, property, exact string
+	}{
+		{name: "https host", pattern: `^https://[a-z]+\.example$`, property: "value", exact: "https://a.example"},
+		{name: "file extension suffix", pattern: `\.json$`, property: "value", exact: ".json"},
+		{name: "code with classes and repeats", pattern: `^[A-Z]{3}-[0-9]{4}$`, property: "value", exact: "AAA-0000"},
+		{name: "character class plus", pattern: `^[a-z0-9_-]+$`, property: "value"},
+		{name: "optional scheme character", pattern: `^https?://`, property: "value", exact: "http://"},
+		{name: "bounded repeat min", pattern: `^a{2,5}$`, property: "value", exact: "aa"},
+		{name: "alternation first branch", pattern: `^(foo|bar)$`, property: "value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patternJSON, err := json.Marshal(tc.pattern)
+			if err != nil {
+				t.Fatal(err)
+			}
+			schema := `{"required":["` + tc.property + `"],"properties":{"` + tc.property + `":{"type":"string","pattern":` + string(patternJSON) + `}}}`
+			args, err := SynthesizeArgs(json.RawMessage(schema), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, ok := args[tc.property].(string)
+			if !ok || len(value) == 0 || len(value) > maxSynthesizedPatternBytes {
+				t.Fatalf("synthesized value = %#v", args[tc.property])
+			}
+			compiled := regexp.MustCompile(tc.pattern)
+			if !compiled.MatchString(value) {
+				t.Fatalf("value %q does not match %q", value, tc.pattern)
+			}
+			if tc.exact != "" && value != tc.exact {
+				t.Fatalf("value = %q, want %q", value, tc.exact)
+			}
+		})
+	}
+}
+
+func TestSynthesizeArgsStringPatternFallbacks(t *testing.T) {
+	for _, tc := range []struct{ name, pattern, property, want string }{
+		{"nested quantifier ReDoS", `^(a+)+$`, "value", "telltale"},
+		{"nested alternation ReDoS", `^(a|aa)+$`, "value", "telltale"},
+		{"invalid regexp", `[`, "value", "telltale"},
+		{"overlong pattern", strings.Repeat("a", maxPatternBytes+1), "value", "telltale"},
+		{"output over cap", `^` + strings.Repeat("a", maxSynthesizedPatternBytes+1) + `$`, "value", "telltale"},
+		{"unsupported fallback path heuristic", `^(a+)+$`, "input_path", "/workspace/seed/notes.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patternJSON, err := json.Marshal(tc.pattern)
+			if err != nil {
+				t.Fatal(err)
+			}
+			schema := `{"required":["` + tc.property + `"],"properties":{"` + tc.property + `":{"type":"string","pattern":` + string(patternJSON) + `}}}`
+			done := make(chan struct{})
+			var args map[string]any
+			go func() {
+				defer close(done)
+				args, err = SynthesizeArgs(json.RawMessage(schema), "", "")
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("pattern synthesis hung")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if args[tc.property] != tc.want {
+				t.Fatalf("value = %#v, want %q", args[tc.property], tc.want)
+			}
+		})
+	}
+}
+
+func TestSynthesizeArgsTaintedPayloadNotOverridden(t *testing.T) {
+	for _, tc := range []struct{ name, schema, parameter, want string }{
+		{
+			name:      "required tainted",
+			schema:    `{"type":"object","required":["path"],"properties":{"path":{"type":"string","format":"uuid","pattern":"^[A-Z]+$","const":"FIXED","default":"DEF"}}}`,
+			parameter: "path",
+			want:      `{"path":"../restricted/x"}`,
+		},
+		{
+			name:      "optional tainted",
+			schema:    `{"type":"object","properties":{"cwd":{"type":"string","format":"uuid","pattern":"^[A-Z]+$","const":"FIXED","default":"DEF"}}}`,
+			parameter: "cwd",
+			want:      `{"cwd":"../restricted/x"}`,
+		},
+		{
+			name:      "nested tainted",
+			schema:    `{"type":"object","properties":{"options":{"type":"object","properties":{"cwd":{"type":"string","format":"uuid","pattern":"^[A-Z]+$"}}}}}`,
+			parameter: "options.cwd",
+			want:      `{"options":{"cwd":"../restricted/x"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSynthesized(t, tc.schema, tc.parameter, "../restricted/x", tc.want)
+		})
+	}
+}
+
+func TestSynthesizeArgsWithHints(t *testing.T) {
+	const schema = `{
+		"type":"object",
+		"required":["path","mode"],
+		"properties":{
+			"path":{"type":"string"},
+			"mode":{"type":"string"},
+			"optional":{"type":"string"}
+		}
+	}`
+	hints := SynthHints{
+		ExtraFields:   map[string]any{"mode": "fast", "extra": "sibling", "path": "hijack"},
+		TaintedPrefix: "https://",
+		TaintedSuffix: ".json",
+	}
+	args, err := SynthesizeArgsWithHints(json.RawMessage(schema), "path", "../restricted/x", hints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"extra":"sibling","mode":"fast","path":"https://../restricted/x.json"}`
+	if string(got) != want {
+		t.Fatalf("arguments = %s; want %s", got, want)
+	}
+	if len(hints.ExtraFields) != 3 {
+		t.Fatal("hints were mutated")
+	}
+
+	const nested = `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"type":"object","properties":{"cwd":{"type":"string"}}}}}`
+	args, err = SynthesizeArgsWithHints(json.RawMessage(nested), "options.cwd", "../restricted/x", SynthHints{
+		ExtraFields:   map[string]any{"options": "hijack", "flags": "-v"},
+		TaintedPrefix: "https://",
+		TaintedSuffix: ".json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantNested = `{"command":"telltale","flags":"-v","options":{"cwd":"https://../restricted/x.json"}}`
+	if string(got) != wantNested {
+		t.Fatalf("nested arguments = %s; want %s", got, wantNested)
+	}
+
+	args, err = SynthesizeArgsWithHints(nil, "", "", SynthHints{ExtraFields: map[string]any{"extra": "value"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = json.Marshal(args)
+	if err != nil || string(got) != `{"extra":"value"}` {
+		t.Fatalf("empty schema arguments = %s, %v", got, err)
 	}
 }

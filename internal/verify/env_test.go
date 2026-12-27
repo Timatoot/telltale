@@ -415,7 +415,7 @@ func TestEnvVerifierNegativeOutcomes(t *testing.T) {
 		{name: "crash", rule: envExposure, schema: `{"type":"object"}`, callErr: mcpclient.ErrServerCrash, wantStatus: model.Inconclusive, wantReason: model.ServerCrash, wantCalls: 1},
 		{name: "timeout", rule: envExposure, schema: `{"type":"object"}`, callErr: mcpclient.ErrTimeout, wantStatus: model.Inconclusive, wantReason: model.Timeout, wantCalls: 1},
 		{name: "handshake", rule: envExposure, schema: `{"type":"object"}`, initErr: mcpclient.ErrHandshakeFailed, wantStatus: model.Inconclusive, wantReason: model.HandshakeFailed, wantCalls: 0},
-		{name: "lookup missing required parameter", rule: envDynamicLookup, schema: `{"type":"object","properties":{"key":{"type":"string"}}}`, tainted: "key", wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
+		{name: "lookup missing parameter", rule: envDynamicLookup, schema: `{"type":"object","properties":{"other":{"type":"string"}}}`, tainted: "key", wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
 		{name: "lookup empty parameter", rule: envDynamicLookup, schema: envLookupSchema, tainted: "", wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
 		{name: "unsupported schema", rule: envExposure, schema: `{"oneOf":[]}`, wantStatus: model.Inconclusive, wantReason: model.UnsupportedSchema, wantCalls: 0},
 	} {

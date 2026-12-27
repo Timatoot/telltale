@@ -252,11 +252,11 @@ func TestFSVerifierSkipsWithoutWorkspace(t *testing.T) {
 func TestFSVerifierUnsupportedArguments(t *testing.T) {
 	fixtures, token := fsFixtures(t)
 	for _, schema := range []string{
-		`{}`, `{"oneOf":[]}`, `{"required":["path"],"properties":{"path":{"enum":["fixed"]}}}`,
+		`{"type":"object","additionalProperties":false}`, `{"oneOf":[]}`, `{"required":["path"],"properties":{"path":{"enum":["fixed"]}}}`,
 		`{"$ref":"#/$defs/tool","$defs":{"tool":{"$ref":"#/$defs/tool"}}}`,
 		`{"required":["path"],"properties":{"path":{"$ref":"file:///fixture.json"}}}`,
 		`{"required":["path"],"properties":{"path":{"$ref":"http://schema.invalid/path"}}}`,
-		`{"required":["path"],"properties":{"path":{"allOf":[{"type":"string"}]}}}`,
+		`{"required":["path"],"properties":{"path":{"allOf":[{"type":"string"},{"type":"integer"}]}}}`,
 		`{"required":["path"],"properties":{"path":{"type":"integer"}}}`,
 		`{"required":["path"],"properties":{"path":{"type":"object"}}}`,
 		`{"required":["path","echo"],"properties":{"path":{"type":"string"},"echo":{"enum":["` + token + `"]}}}`,
