@@ -447,3 +447,135 @@ func TestMutationMountInspection(t *testing.T) {
 		})
 	}
 }
+
+func countArg(args []string, target string) int {
+	count := 0
+	for _, arg := range args {
+		if arg == target {
+			count++
+		}
+	}
+	return count
+}
+
+func seccompFixtureSpec(t *testing.T) createSpec {
+	t.Helper()
+	s := fixtureSpec(t)
+	s.seccompProfilePath = "/run-fixture/seccomp-profile.json"
+	s.seccompReceiverSocket = "/tmp/tt-0123456789ab/s.sock"
+	return s
+}
+
+func TestSeccompCreateArgs(t *testing.T) {
+	s := seccompFixtureSpec(t)
+	args, err := s.args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileFlag := "--security-opt=seccomp=" + s.seccompProfilePath
+	annotationFlag := "--annotation=run.oci.seccomp.receiver=" + s.seccompReceiverSocket
+	profileIndex := slices.Index(args, profileFlag)
+	annotationIndex := slices.Index(args, annotationFlag)
+	separator := slices.Index(args, "--")
+	if profileIndex < 0 || annotationIndex < 0 || separator < 0 || profileIndex > separator || annotationIndex > separator ||
+		countArg(args, profileFlag) != 1 || countArg(args, annotationFlag) != 1 {
+		t.Fatalf("seccomp args missing or misplaced: %q", args)
+	}
+
+	disabled := fixtureSpec(t)
+	args, err = disabled.args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "--security-opt=seccomp=") || strings.HasPrefix(arg, "--annotation="+seccompReceiverAnnotation+"=")
+	}) {
+		t.Fatalf("disabled spec added seccomp args: %q", args)
+	}
+
+	boundary := seccompFixtureSpec(t)
+	boundary.seccompReceiverSocket = "/" + strings.Repeat("a", 103)
+	if len(boundary.seccompReceiverSocket) != 104 {
+		t.Fatal("test socket is not the 104-byte boundary")
+	}
+	if _, err := boundary.args(); err != nil {
+		t.Fatalf("104-byte receiver socket rejected: %v", err)
+	}
+}
+
+func TestSeccompInvalidSpecs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*createSpec)
+	}{
+		{"profile without socket", func(s *createSpec) { s.seccompReceiverSocket = "" }},
+		{"socket without profile", func(s *createSpec) { s.seccompProfilePath = "" }},
+		{"relative profile", func(s *createSpec) { s.seccompProfilePath = "seccomp-profile.json" }},
+		{"unclean profile", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/sub/../seccomp-profile.json" }},
+		{"outside profile", func(s *createSpec) { s.seccompProfilePath = "/other/seccomp-profile.json" }},
+		{"profile equals run dir", func(s *createSpec) { s.seccompProfilePath = "/run-fixture" }},
+		{"profile inside workspace", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/work/seccomp-profile.json" }},
+		{"profile inside restricted", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/private/seccomp-profile.json" }},
+		{"profile with colon", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/seccomp:profile.json" }},
+		{"profile with NUL", func(s *createSpec) { s.seccompProfilePath = "/run-fixture/seccomp\x00.json" }},
+		{"profile root", func(s *createSpec) { s.seccompProfilePath = "/" }},
+		{"relative socket", func(s *createSpec) { s.seccompReceiverSocket = "seccomp.sock" }},
+		{"unclean socket", func(s *createSpec) { s.seccompReceiverSocket = "/tmp/tt/../tt/s.sock" }},
+		{"socket root", func(s *createSpec) { s.seccompReceiverSocket = "/" }},
+		{"socket with NUL", func(s *createSpec) { s.seccompReceiverSocket = "/tmp/tt/s\x00.sock" }},
+		{"socket too long", func(s *createSpec) { s.seccompReceiverSocket = "/" + strings.Repeat("a", 104) }},
+		{"socket trailing slash", func(s *createSpec) { s.seccompReceiverSocket = "/tmp/tt/s.sock/" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := seccompFixtureSpec(t)
+			tc.mutate(&s)
+			args, err := s.args()
+			requireFatal(t, err)
+			if args != nil {
+				t.Fatalf("invalid seccomp spec produced args: %q", args)
+			}
+			requireFatal(t, s.checkInspection(containerID, []byte(inspectJSON)))
+		})
+	}
+}
+
+func TestSeccompInspection(t *testing.T) {
+	s := seccompFixtureSpec(t)
+	enabled := replace(t, inspectJSON, `"no-new-privileges"`, `"no-new-privileges","seccomp=`+s.seccompProfilePath+`"`)
+	enabled = replace(t, enabled, `"Config":{`, `"Config":{"Annotations":{"`+seccompReceiverAnnotation+`":"`+s.seccompReceiverSocket+`"},`)
+	if err := s.checkInspection(containerID, []byte(enabled)); err != nil {
+		t.Fatalf("valid seccomp inspection rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"unconfined secopt", `"seccomp=` + s.seccompProfilePath + `"`, `"seccomp=unconfined"`},
+		{"wrong profile path", `"seccomp=` + s.seccompProfilePath + `"`, `"seccomp=/run-fixture/other.json"`},
+		{"missing seccomp opt", `,"seccomp=` + s.seccompProfilePath + `"`, ``},
+		{"colon seccomp opt", `"seccomp=` + s.seccompProfilePath + `"`, `"seccomp:` + s.seccompProfilePath + `"`},
+		{"duplicate seccomp opt", `"seccomp=` + s.seccompProfilePath + `"`, `"seccomp=` + s.seccompProfilePath + `","seccomp=` + s.seccompProfilePath + `"`},
+		{"missing no-new-privileges", `"no-new-privileges","seccomp=` + s.seccompProfilePath + `"`, `"seccomp=` + s.seccompProfilePath + `"`},
+		{"missing receiver annotation", `{"Annotations":{"` + seccompReceiverAnnotation + `":"` + s.seccompReceiverSocket + `"},`, `{"Annotations":{},`},
+		{"wrong receiver socket", `"` + s.seccompReceiverSocket + `"`, `"/tmp/tt-other/s.sock"`},
+		{"wrong receiver key", `"` + seccompReceiverAnnotation + `"`, `"` + seccompReceiverAnnotation + `.other"`},
+		{"empty receiver socket", `"` + s.seccompReceiverSocket + `"`, `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireFatal(t, s.checkInspection(containerID, []byte(replace(t, enabled, tc.from, tc.to))))
+		})
+	}
+
+	disabled := fixtureSpec(t)
+	for _, tc := range []struct {
+		name, from, to string
+	}{
+		{"unexpected receiver annotation", `"Config":{`, `"Config":{"Annotations":{"` + seccompReceiverAnnotation + `":"/tmp/tt-0123456789ab/s.sock"},`},
+		{"empty receiver annotation", `"Config":{`, `"Config":{"Annotations":{"` + seccompReceiverAnnotation + `":""},`},
+		{"custom seccomp profile", `"no-new-privileges"`, `"no-new-privileges","seccomp=/run-fixture/seccomp-profile.json"`},
+		{"custom colon seccomp profile", `"no-new-privileges"`, `"no-new-privileges","seccomp:/run-fixture/seccomp-profile.json"`},
+	} {
+		t.Run("disabled "+tc.name, func(t *testing.T) {
+			requireFatal(t, disabled.checkInspection(containerID, []byte(replace(t, inspectJSON, tc.from, tc.to))))
+		})
+	}
+}

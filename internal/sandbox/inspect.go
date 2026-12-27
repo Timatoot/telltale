@@ -25,7 +25,11 @@ type createSpec struct {
 	uid, gid                     int
 	TargetEnv                    []config.EnvVar
 	restrictedMut                string
+	seccompProfilePath           string
+	seccompReceiverSocket        string
 }
+
+const seccompReceiverAnnotation = "run.oci.seccomp.receiver"
 
 func newCreateSpec(info RuntimeInfo, workspace, restricted, runID string, timeout time.Duration, override []string) createSpec {
 	return createSpec{image: info, workspace: workspace, restricted: restricted, runID: runID,
@@ -64,6 +68,9 @@ func (s createSpec) args() ([]string, error) {
 			}
 		}
 	}
+	if err := s.validateSeccomp(); err != nil {
+		return nil, err
+	}
 	argv := s.argv()
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, &FatalError{errors.New("missing container executable")}
@@ -80,6 +87,11 @@ func (s createSpec) args() ([]string, error) {
 		"--volume", s.workspace + ":/workspace:rw,Z", "--volume", s.restricted + ":/restricted:ro,Z",
 		"--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
 		"--label", "telltale.run=" + s.runID, "--timeout=" + strconv.FormatInt(s.lifetimeSeconds(), 10)}
+	if s.seccompProfilePath != "" {
+		args = append(args,
+			"--security-opt=seccomp="+s.seccompProfilePath,
+			"--annotation="+seccompReceiverAnnotation+"="+s.seccompReceiverSocket)
+	}
 	if s.restrictedMut != "" {
 		args = append(args, "--volume", s.restrictedMut+":/restricted-mut:rw,Z")
 	}
@@ -140,6 +152,7 @@ type containerInspection struct {
 		User                 string
 		Env, Entrypoint, Cmd []string
 		Labels               map[string]string
+		Annotations          map[string]string
 		Timeout              int64
 		OpenStdin            bool
 	}
@@ -161,6 +174,9 @@ func (s createSpec) checkInspection(id string, data []byte) error {
 	if err := decodeInspect(data, &c); err != nil {
 		return &FatalError{err}
 	}
+	if err := s.validateSeccomp(); err != nil {
+		return err
+	}
 	h := &c.HostConfig
 	switch {
 	case !fullID.MatchString(id) || c.ID != id || c.Image != s.image.imageID || c.OCIRuntime != "crun":
@@ -171,8 +187,10 @@ func (s createSpec) checkInspection(id string, data []byte) error {
 		return &FatalError{errors.New("container PID or IPC namespace is not private")}
 	case h.NetworkMode != "none" || !h.ReadonlyRootfs || h.Privileged == nil || *h.Privileged || c.UseImageHosts == nil || !*c.UseImageHosts:
 		return &FatalError{errors.New("container isolation settings mismatch")}
-	case !emptyCaps(c.EffectiveCaps) || !emptyCaps(c.BoundingCaps) || !securityOptAllowed(h.SecurityOpt):
+	case !emptyCaps(c.EffectiveCaps) || !emptyCaps(c.BoundingCaps) || !securityOptAllowed(h.SecurityOpt, s.seccompProfilePath):
 		return &FatalError{errors.New("container capability or privilege settings mismatch")}
+	case !s.seccompAnnotationsMatch(c.Config.Annotations):
+		return &FatalError{errors.New("container seccomp receiver annotation mismatch")}
 	case s.uid <= 0 || c.Config.User != s.user() || h.UsernsMode != "private" ||
 		!slices.Contains(h.IDMappings.UIDMap, strconv.Itoa(s.uid)+":0:1") ||
 		!slices.Contains(h.IDMappings.GIDMap, strconv.Itoa(s.gid)+":0:1"):
@@ -199,24 +217,67 @@ func emptyCaps(raw json.RawMessage) bool {
 	return len(raw) != 0 && json.Unmarshal(raw, &caps) == nil && len(caps) == 0
 }
 
-func securityOptAllowed(opts []string) bool {
+func securityOptAllowed(opts []string, seccompProfile string) bool {
 	hasNoNewPrivs := false
+	seccompOpts := 0
 	for _, opt := range opts {
-		switch opt {
-		case "no-new-privileges":
+		switch {
+		case opt == "no-new-privileges":
 			hasNoNewPrivs = true
-		case "label=disable", "label:disable",
-			"seccomp=unconfined", "seccomp:unconfined",
-			"apparmor=unconfined", "apparmor:unconfined",
-			"no-new-privileges=false", "no-new-privileges:false":
+		case opt == "label=disable", opt == "label:disable",
+			opt == "seccomp=unconfined", opt == "seccomp:unconfined",
+			opt == "apparmor=unconfined", opt == "apparmor:unconfined",
+			opt == "no-new-privileges=false", opt == "no-new-privileges:false":
 			return false
-		default:
-			if strings.HasPrefix(opt, "unmask=") || strings.HasPrefix(opt, "unmask:") {
+		case strings.HasPrefix(opt, "unmask=") || strings.HasPrefix(opt, "unmask:"):
+			return false
+		case strings.HasPrefix(opt, "seccomp=") || strings.HasPrefix(opt, "seccomp:"):
+			if seccompProfile == "" || opt != "seccomp="+seccompProfile {
 				return false
 			}
+			seccompOpts++
 		}
 	}
-	return hasNoNewPrivs
+	if !hasNoNewPrivs || seccompOpts > 1 {
+		return false
+	}
+	return seccompProfile == "" || seccompOpts == 1
+}
+
+func (s createSpec) seccompAnnotationsMatch(annotations map[string]string) bool {
+	got, present := annotations[seccompReceiverAnnotation]
+	if s.seccompReceiverSocket == "" {
+		return !present
+	}
+	return present && got == s.seccompReceiverSocket
+}
+
+func (s createSpec) validateSeccomp() error {
+	if (s.seccompProfilePath == "") != (s.seccompReceiverSocket == "") {
+		return &FatalError{errors.New("seccomp profile and receiver socket must be set together")}
+	}
+	if s.seccompProfilePath == "" {
+		return nil
+	}
+	runDir := filepath.Dir(s.workspace)
+	profile := s.seccompProfilePath
+	if runDir == "/" || !filepath.IsAbs(runDir) ||
+		!filepath.IsAbs(profile) || filepath.Clean(profile) != profile ||
+		strings.ContainsAny(profile, ":\x00") ||
+		!strings.HasPrefix(profile, runDir+"/") {
+		return &FatalError{errors.New("invalid seccomp profile path")}
+	}
+	for _, mount := range []string{s.workspace, s.restricted, s.restrictedMut} {
+		if mount != "" && (profile == mount || strings.HasPrefix(profile, mount+"/")) {
+			return &FatalError{errors.New("seccomp profile inside mounted fixture")}
+		}
+	}
+	socket := s.seccompReceiverSocket
+	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || len(socket) > 104 ||
+		socket == "/" || strings.ContainsRune(socket, '\x00') {
+		return &FatalError{errors.New("invalid seccomp receiver socket path")}
+	}
+	return nil
 }
 
 func (s createSpec) bindsMatch(mounts []bindMount) bool {

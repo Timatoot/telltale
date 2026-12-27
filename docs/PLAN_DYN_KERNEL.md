@@ -186,20 +186,20 @@ golangci-lint run ./...
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 3, Slice 5
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/sandbox/seccomp/default_profile.json` — pinned minimal-privilege OCI seccomp JSON baseline (`defaultAction: "SCMP_ACT_ERRNO"`, `defaultErrnoRet: 1`, `architectures: ["SCMP_ARCH_X86_64", "SCMP_ARCH_AARCH64"]`, standard containers/common safe allowlist covering Python 3.12 + Node 22 + Go runtimes, excluding `io_uring_*`, `ptrace`, `mount`, `bpf`, `kexec_load`, `reboot`, `unshare`, `clone3` namespaces, etc.).
-  - [ ] `[CREATE]` `internal/sandbox/seccomp/profile.go` & `internal/sandbox/seccomp/profile_test.go` — `go:embed default_profile.json`, `BuildProfile() ([]byte, error)` that strips the 6 notified syscalls and 3 `io_uring_*` syscalls from any allow rule and appends:
+  - [x] `[CREATE]` `internal/sandbox/seccomp/default_profile.json` — pinned minimal-privilege OCI seccomp JSON baseline (`defaultAction: "SCMP_ACT_ERRNO"`, `defaultErrnoRet: 1`, `architectures: ["SCMP_ARCH_X86_64", "SCMP_ARCH_AARCH64"]`, standard containers/common safe allowlist covering Python 3.12 + Node 22 + Go runtimes, excluding `io_uring_*`, `ptrace`, `mount`, `bpf`, `kexec_load`, `reboot`, `unshare`, `clone3` namespaces, etc.).
+  - [x] `[CREATE]` `internal/sandbox/seccomp/profile.go` & `internal/sandbox/seccomp/profile_test.go` — `go:embed default_profile.json`, `BuildProfile() ([]byte, error)` that strips the 6 notified syscalls and 3 `io_uring_*` syscalls from any allow rule and appends:
     - `SCMP_ACT_ERRNO` (`errnoRet: 1` = `EPERM`) for `io_uring_setup`, `io_uring_enter`, `io_uring_register`.
     - `SCMP_ACT_NOTIFY` for `execve`, `execveat`, `openat`, `openat2`, `connect`.
     - `SCMP_ACT_NOTIFY` for `sendto` with `args: [{"index": 4, "value": 0, "op": "SCMP_CMP_NE"}]` (and `SCMP_ACT_ALLOW` for `sendto` when `arg[4] == 0` so connected stream sends have zero notify overhead!).
     - `WriteProfile(dir string) (path string, sha256Hex string, err error)` writing `seccomp-profile.json` (`0400`) inside the caller's private dir.
-  - [ ] `[MODIFY]` `internal/sandbox/inspect.go` — extend `createSpec` with `seccompProfilePath string` and `seccompReceiverSocket string`:
+  - [x] `[MODIFY]` `internal/sandbox/inspect.go` — extend `createSpec` with `seccompProfilePath string` and `seccompReceiverSocket string`:
     - Validate both are set together or both empty (mismatch → `*FatalError`).
     - Validate `seccompProfilePath` is absolute, clean, inside the run temp dir, no `:`/NUL; validate `seccompReceiverSocket` is absolute, clean, `len <= 104` (`[KERN-RISK-03]`).
     - When set, append `--security-opt=seccomp=<seccompProfilePath>` and `--annotation=run.oci.seccomp.receiver=<seccompReceiverSocket>` to `createSpec.args()`.
     - Extend `containerInspection.Config.Annotations map[string]string` and `securityOptAllowed`:
       - When seccomp observation is enabled: assert `HostConfig.SecurityOpt` contains exact `"seccomp=" + s.seccompProfilePath` (still rejecting `seccomp=unconfined`!) AND `Config.Annotations["run.oci.seccomp.receiver"] == s.seccompReceiverSocket`.
       - When seccomp observation is disabled: assert `run.oci.seccomp.receiver` annotation is **absent** and no custom `seccomp=` opt was injected.
-  - [ ] `[MODIFY]` `internal/sandbox/preflight_inspect_test.go` — unit-test `args()` and `checkInspection()` for seccomp enabled, seccomp disabled, tampered `seccomp=unconfined`, mismatched receiver socket annotation, and unexpected receiver annotation when disabled.
+  - [x] `[MODIFY]` `internal/sandbox/preflight_inspect_test.go` — unit-test `args()` and `checkInspection()` for seccomp enabled, seccomp disabled, tampered `seccomp=unconfined`, mismatched receiver socket annotation, and unexpected receiver annotation when disabled.
 
 #### Exact Go Contracts (`internal/sandbox/seccomp/profile.go`)
 
