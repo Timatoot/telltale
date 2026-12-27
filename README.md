@@ -154,5 +154,4 @@ See [docs/architecture/test-matrix.md](docs/architecture/test-matrix.md) for the
 
 ## License
 
-<!-- TODO: add a LICENSE file and name it here (e.g. Apache-2.0 or MIT). -->
-No license has been chosen yet.
+Licensed under the [Apache License 2.0](LICENSE).
