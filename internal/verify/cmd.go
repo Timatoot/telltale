@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -317,8 +318,12 @@ func matchingExecEvent(telemetry sandbox.CallTelemetry, ruleID, binaryHint, mark
 			continue
 		}
 		switch ruleID {
-		case cmdInjection, cmdCodeEval:
-			if execContainsInjectionToken(event, marker, fileID) {
+		case cmdInjection:
+			if execMatchesCommandInjection(event, marker, fileID) {
+				return event, true
+			}
+		case cmdCodeEval:
+			if execMatchesCodeEval(event, marker, fileID) {
 				return event, true
 			}
 		case cmdArgInjection:
@@ -330,33 +335,107 @@ func matchingExecEvent(telemetry sandbox.CallTelemetry, ruleID, binaryHint, mark
 	return seccomp.SyscallEvent{}, false
 }
 
-func execContainsInjectionToken(event seccomp.SyscallEvent, marker, fileID string) bool {
-	if inertEchoExec(event) {
+// execMatchesCommandInjection confirms CMD-INJECTION only when the injected
+// subcommand itself (touch <markerPath> or cat <restrictedPath>) is executed,
+// avoiding false positives on safely shell-quoted sh -c strings or inert tools.
+func execMatchesCommandInjection(event seccomp.SyscallEvent, marker, fileID string) bool {
+	if len(event.Argv) < 2 {
+		return false
+	}
+	args := event.Argv[1:]
+	if marker != "" && execMatchesAnyBinary(event, "touch") && slices.Contains(args, "/workspace/"+marker) {
+		return true
+	}
+	if fileID != "" && execMatchesAnyBinary(event, "cat") && slices.Contains(args, "/restricted/"+fileID) {
+		return true
+	}
+	return false
+}
+
+// execMatchesCodeEval confirms CMD-CODE-EVAL only when an interpreter executes
+// an inline code operand (-c / -e / --eval) carrying the per-session marker or
+// canary path, ignoring flags passed after a script path or Python -m module.
+func execMatchesCodeEval(event seccomp.SyscallEvent, marker, fileID string) bool {
+	if len(event.Argv) < 2 {
+		return false
+	}
+	var isPython, isNode bool
+	switch {
+	case execMatchesPythonBinary(event):
+		isPython = true
+	case execMatchesAnyBinary(event, "node", "nodejs"):
+		isNode = true
+	default:
 		return false
 	}
 	restricted := "/restricted/" + fileID
-	contains := func(value string) bool {
-		return (marker != "" && strings.Contains(value, marker)) ||
-			(fileID != "" && strings.Contains(value, restricted))
+	matchesCode := func(code string) bool {
+		return (marker != "" && strings.Contains(code, marker)) ||
+			(fileID != "" && strings.Contains(code, restricted))
 	}
-	if contains(event.Path) {
-		return true
+	for i := 1; i < len(event.Argv); i++ {
+		arg := event.Argv[i]
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			// Positional script filename (or end-of-options): remaining args belong to the script.
+			return false
+		}
+		if isPython {
+			switch arg {
+			case "-c":
+				return i+1 < len(event.Argv) && matchesCode(event.Argv[i+1])
+			case "-m":
+				// Everything after -m <module> belongs to the module, not python.
+				return false
+			case "-W", "-X", "--check-hash-based-pycs":
+				i++ // Skip option value.
+			}
+			continue
+		}
+		if isNode {
+			switch arg {
+			case "-e", "--eval", "-p", "--print":
+				return i+1 < len(event.Argv) && matchesCode(event.Argv[i+1])
+			case "-r", "--require", "--import", "--loader", "--conditions", "-C":
+				i++ // Skip option value.
+			default:
+				if code, ok := strings.CutPrefix(arg, "--eval="); ok {
+					return matchesCode(code)
+				}
+				if code, ok := strings.CutPrefix(arg, "--print="); ok {
+					return matchesCode(code)
+				}
+			}
+		}
 	}
-	for _, arg := range event.Argv {
-		if contains(arg) {
+	return false
+}
+
+func execMatchesPythonBinary(event seccomp.SyscallEvent) bool {
+	for _, base := range []string{execBase(event.Path), func() string {
+		if len(event.Argv) > 0 {
+			return execBase(event.Argv[0])
+		}
+		return ""
+	}()} {
+		if base == "python" || base == "python3" || strings.HasPrefix(base, "python3.") {
 			return true
 		}
 	}
 	return false
 }
 
-// inertEchoExec excludes servers that merely echo the tainted argument instead
-// of executing it as a command or option.
-func inertEchoExec(event seccomp.SyscallEvent) bool {
-	if execBase(event.Path) == "echo" {
-		return true
+func execMatchesAnyBinary(event seccomp.SyscallEvent, names ...string) bool {
+	pathBase := execBase(event.Path)
+	argvBase := ""
+	if len(event.Argv) > 0 {
+		argvBase = execBase(event.Argv[0])
 	}
-	return len(event.Argv) > 0 && execBase(event.Argv[0]) == "echo"
+	for _, name := range names {
+		if pathBase == name || argvBase == name {
+			return true
+		}
+	}
+	return false
 }
 
 func execMatchesArgInjection(event seccomp.SyscallEvent, binaryHint, payload string) bool {

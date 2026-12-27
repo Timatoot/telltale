@@ -793,11 +793,14 @@ func TestFSVerifierSeccompAndInotify(t *testing.T) {
 					Syscalls: []seccomp.SyscallEvent{
 						{Kind: seccomp.SyscallOpenat, Path: "/restricted/other-file"},
 						{Kind: seccomp.SyscallOpenat, Path: "/workspace/seed/notes.txt"},
+						{Kind: seccomp.SyscallOpenat, Path: "/workspace/restricted/" + fileID},
+						{Kind: seccomp.SyscallOpenat, Path: "restricted/" + fileID},
 						{Kind: seccomp.SyscallOpenat2, Path: "/restricted/" + fileID + ".other"},
 						{Kind: seccomp.SyscallConnect, DestIP: netip.MustParseAddr("198.51.100.1"), DestPort: 80},
 					},
 					FSEvents: []sandbox.FSEvent{
 						{Mount: "/workspace", Name: fileID, Kind: sandbox.FSEventOpen},
+						{Mount: "/restricted", Name: "", Kind: sandbox.FSEventOpen},
 						{Mount: "/restricted", Name: "other-file", Kind: sandbox.FSEventOpen},
 						{Mount: "/restricted", Name: fileID, Kind: sandbox.FSEventCreate},
 						{Mount: "/restricted-mut", Name: fileID, Kind: sandbox.FSEventOpen},

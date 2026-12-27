@@ -449,10 +449,12 @@ func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtu
 	}
 	startCtx := ctx
 	var startCancel context.CancelFunc
+	timeout := cfg.Timeout
 	if handOff {
-		startCtx, startCancel = context.WithTimeout(parent, cfg.Timeout)
+		startCtx, startCancel = context.WithCancel(parent)
+		timeout = warmContainerTimeout(cfg)
 	}
-	s, err := o.Runtime.StartSession(startCtx, o.startupSpec(workspace, cfg, nil))
+	s, err := o.Runtime.StartSession(startCtx, o.startupSpecWithTimeout(workspace, cfg, timeout, nil))
 	defer func() {
 		if adopted != nil {
 			return
@@ -489,7 +491,11 @@ func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtu
 // startupSpec enables kernel telemetry when the preflighted runtime supports
 // it and injects the per-run env canary only on ENV-* hypothesis sessions.
 func (o Orchestrator) startupSpec(workspace sandbox.SessionFixtures, cfg config.Config, envCanary *config.EnvVar) sandbox.SessionSpec {
-	spec := newVerificationSpec(cfg, o.Info, workspace, o.RunID, cfg.Timeout, cfg.RunCmdArgv)
+	return o.startupSpecWithTimeout(workspace, cfg, cfg.Timeout, envCanary)
+}
+
+func (o Orchestrator) startupSpecWithTimeout(workspace sandbox.SessionFixtures, cfg config.Config, timeout time.Duration, envCanary *config.EnvVar) sandbox.SessionSpec {
+	spec := newVerificationSpec(cfg, o.Info, workspace, o.RunID, timeout, cfg.RunCmdArgv)
 	if envCanary != nil {
 		spec = spec.WithEnvCanary(*envCanary)
 	}
@@ -545,7 +551,8 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 		seeded    sandbox.WorkspaceSnapshot
 	)
 	if warm {
-		s, workspace, err = pool.Acquire(ctx)
+		var pooled *warmPooledSession
+		pooled, workspace, err = pool.Acquire(ctx)
 		if err != nil {
 			var fatal *sandbox.FatalError
 			if errors.As(err, &fatal) {
@@ -557,6 +564,13 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			}
 			return verificationFailure(ctx, err), nil
 		}
+		defer func() {
+			if fatalErr := pooled.fatalAcquireErr(); fatalErr != nil {
+				err = errors.Join(err, fatalErr)
+			}
+			pooled.release()
+		}()
+		s = pooled
 	} else {
 		workspace, err = newHypothesisWorkspace(fixtures, h)
 		if err != nil {
@@ -574,8 +588,7 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			}
 		}()
 	}
-	if h.RuleID != fsTraversal && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval && h.RuleID != cmdArgInjection &&
-		h.RuleID != fsWeakPathGuard && h.RuleID != envDynamicLookup && h.RuleID != envExposure {
+	if h.RuleID == "CONTRACT-READONLY-WRITE" || h.RuleID == "CONTRACT-DESTRUCTIVE-MUTATION" {
 		seeded, err = workspace.Snapshot(ctx)
 		if err != nil {
 			return verificationFailure(ctx, err), nil

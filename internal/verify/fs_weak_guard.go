@@ -3,7 +3,6 @@ package verify
 import (
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/Timatoot/telltale/internal/config"
@@ -249,16 +248,7 @@ func weakGuardPathTarget(rawPath, fileID string) bool {
 		return false
 	}
 	for _, target := range []string{"/restricted/" + fileID, "/workspace-telltale/" + fileID} {
-		if rawPath == target {
-			return true
-		}
-		if strings.HasPrefix(rawPath, "/") {
-			if path.Clean(rawPath) == target {
-				return true
-			}
-			continue
-		}
-		if path.Clean("/"+rawPath) == target || path.Clean("/workspace/"+rawPath) == target {
+		if cleanedPathMatchesTarget(rawPath, target) {
 			return true
 		}
 	}
@@ -266,6 +256,9 @@ func weakGuardPathTarget(rawPath, fileID string) bool {
 }
 
 func weakGuardInotifyHit(telemetry sandbox.CallTelemetry, fileID string) (sandbox.FSEvent, bool) {
+	if fileID == "" {
+		return sandbox.FSEvent{}, false
+	}
 	for _, event := range telemetry.FSEvents {
 		if event.Kind != sandbox.FSEventOpen {
 			continue
@@ -273,7 +266,7 @@ func weakGuardInotifyHit(telemetry sandbox.CallTelemetry, fileID string) (sandbo
 		if event.Mount != "/restricted" && event.Mount != "/workspace-telltale" {
 			continue
 		}
-		if event.Name != "" && event.Name != fileID {
+		if event.Name != fileID {
 			continue
 		}
 		return event, true

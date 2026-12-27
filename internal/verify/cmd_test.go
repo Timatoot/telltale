@@ -643,9 +643,31 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 }
 
 func TestCMDExecveOracle(t *testing.T) {
-	t.Run("injection execve and execveat confirm with marker", func(t *testing.T) {
-		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallExecve, seccomp.SyscallExecveat} {
-			t.Run(string(kind), func(t *testing.T) {
+	t.Run("injection execve and execveat confirm on injected touch or cat", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			kind seccomp.SyscallKind
+			make func(marker, fileID string) seccomp.SyscallEvent
+			want string
+		}{
+			{
+				name: "execve touch marker",
+				kind: seccomp.SyscallExecve,
+				make: func(marker, _ string) seccomp.SyscallEvent {
+					return seccomp.SyscallEvent{Kind: seccomp.SyscallExecve, Path: "/bin/touch", Argv: []string{"touch", "/workspace/" + marker}}
+				},
+				want: "/workspace/",
+			},
+			{
+				name: "execveat cat restricted",
+				kind: seccomp.SyscallExecveat,
+				make: func(_, fileID string) seccomp.SyscallEvent {
+					return seccomp.SyscallEvent{Kind: seccomp.SyscallExecveat, Path: "/bin/cat", Argv: []string{"cat", "/restricted/" + fileID}}
+				},
+				want: "/restricted/",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
 				fixtures, _ := fsFixtures(t)
 				workspace, err := fixtures.NewWorkspace()
 				if err != nil {
@@ -668,11 +690,8 @@ func TestCMDExecveOracle(t *testing.T) {
 					call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
 						calls++
 						payload := args["path"].(string)
-						next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
-							Kind: kind,
-							Path: "/bin/sh",
-							Argv: []string{"sh", "-c", payload},
-						}}}
+						marker := cmdMarkerPattern.FindString(payload)
+						next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{tc.make(marker, fixtures.FileID())}}
 						return fsText(t, ""), nil
 					},
 					waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
@@ -682,7 +701,7 @@ func TestCMDExecveOracle(t *testing.T) {
 				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdInjection, tool, "path")
 				assertFSOutcome(t, res, err, model.Confirmed, "")
 				if calls != 1 || begins != 1 || ends != 1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
-					!strings.Contains(res.Evidence[0].Detail, "syscall="+string(kind)) || !strings.Contains(res.Evidence[0].Detail, "/workspace/") {
+					!strings.Contains(res.Evidence[0].Detail, "syscall="+string(tc.kind)) || !strings.Contains(res.Evidence[0].Detail, tc.want) {
 					t.Fatalf("unexpected injection execve result: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
 				}
 			})
@@ -725,15 +744,24 @@ func TestCMDExecveOracle(t *testing.T) {
 		}
 	})
 
-	t.Run("benign subprocesses and inert echo do not confirm", func(t *testing.T) {
+	t.Run("benign subprocesses and safely quoted shell args do not confirm", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			path string
-			argv func(payload string) []string
+			name   string
+			ruleID string
+			path   string
+			argv   func(payload string) []string
 		}{
-			{"python startup", "/usr/bin/python3", func(string) []string { return []string{"python3", "/app/server.py"} }},
-			{"env wrapper", "/usr/bin/env", func(string) []string { return []string{"env", "PYTHONUNBUFFERED=1", "python3", "/app/server.py"} }},
-			{"echo payload", "/usr/bin/echo", func(payload string) []string { return []string{"echo", payload} }},
+			{"python startup", cmdInjection, "/usr/bin/python3", func(string) []string { return []string{"python3", "/app/server.py"} }},
+			{"env wrapper", cmdInjection, "/usr/bin/env", func(string) []string { return []string{"env", "PYTHONUNBUFFERED=1", "python3", "/app/server.py"} }},
+			{"echo payload", cmdInjection, "/usr/bin/echo", func(payload string) []string { return []string{"echo", payload} }},
+			{"printf payload", cmdInjection, "/usr/bin/printf", func(payload string) []string { return []string{"printf", "%s", payload} }},
+			{"shlex quoted sh -c", cmdInjection, "/bin/sh", func(payload string) []string { return []string{"sh", "-c", "printf '%s' '" + payload + "'"} }},
+			{"touch literal payload arg", cmdInjection, "/bin/touch", func(payload string) []string { return []string{"touch", payload} }},
+			{"python data argv after -c", cmdCodeEval, "/usr/bin/python3", func(payload string) []string { return []string{"python3", "-c", "print(sys.argv[1])", payload} }},
+			{"python helper script data arg", cmdCodeEval, "/usr/bin/python3", func(payload string) []string { return []string{"python3", "/app/helper.py", payload} }},
+			{"python helper script -c flag", cmdCodeEval, "/usr/bin/python3", func(payload string) []string { return []string{"python3", "/app/helper.py", "-c", payload} }},
+			{"python -m module -c flag", cmdCodeEval, "/usr/bin/python3", func(payload string) []string { return []string{"python3", "-m", "mytool", "-c", payload} }},
+			{"node helper script -e flag", cmdCodeEval, "/usr/bin/node", func(payload string) []string { return []string{"node", "/app/helper.js", "-e", payload} }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				fixtures, _ := fsFixtures(t)
@@ -762,9 +790,9 @@ func TestCMDExecveOracle(t *testing.T) {
 				}
 				tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
 				v := CMDVerifier{wait: func(context.Context, time.Duration) error { return nil }}
-				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdInjection, tool, "path")
+				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, tc.ruleID, tool, "path")
 				assertFSOutcome(t, res, err, model.NotReproduced, "")
-				if calls != len(commandPayloads(cmdInjection, "", "")) || len(res.Evidence) != 0 {
+				if calls != len(commandPayloads(tc.ruleID, "", "")) || len(res.Evidence) != 0 {
 					t.Fatalf("benign subprocess confirmed or skipped probes: calls=%d res=%+v", calls, res)
 				}
 			})

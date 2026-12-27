@@ -21,6 +21,12 @@ linters:
         linters:
           - gosec
         text: "G204"
+      # The Stage 1B CLI integration harness writes a test-owned executable
+      # podman observer shim and invokes go build, podman, and the built CLI.
+      - path: cmd/telltale/verify_oracles_integration_test\.go
+        linters:
+          - gosec
+        text: "G204|G306"
 
 formatters:
   enable:

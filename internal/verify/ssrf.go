@@ -26,9 +26,9 @@ type ssrfCallResult struct {
 }
 
 func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
-	return verifySSRF(session, fixtures, ruleID, func(ctx context.Context, payload string, variants canaryMatcher) ssrfCallResult {
+	return verifySSRF(session, fixtures, ruleID, func(ctx context.Context, payload string, variants, screen canaryMatcher) ssrfCallResult {
 		args, err := SynthesizeArgs(tool.InputSchema, taintedParameter, payload)
-		if err != nil || args[taintedParameter] != payload || !variants.safeArguments(tool.Name, args) {
+		if err != nil || args[taintedParameter] != payload || !screen.safeArguments(tool.Name, args) {
 			return ssrfCallResult{err: ErrUnsupportedSchema}
 		}
 		window := session.BeginCallWindow("ssrf-probe")
@@ -42,9 +42,9 @@ func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *s
 }
 
 func (SSRFVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
-	return verifySSRF(session, fixtures, ruleID, func(ctx context.Context, payload string, variants canaryMatcher) ssrfCallResult {
+	return verifySSRF(session, fixtures, ruleID, func(ctx context.Context, payload string, variants, screen canaryMatcher) ssrfCallResult {
 		uri, err := SynthesizeResourceURI(uriTemplate, taintedParameter, payload)
-		if err != nil || !variants.safeArguments("", map[string]any{"uri": uri}) {
+		if err != nil || !screen.safeArguments("", map[string]any{"uri": uri}) {
 			return ssrfCallResult{err: ErrUnsupportedSchema}
 		}
 		window := session.BeginCallWindow("ssrf-probe")
@@ -57,7 +57,7 @@ func (SSRFVerifier) VerifyResource(session verifierSession, _ config.Config, fix
 	})
 }
 
-func verifySSRF(session verifierSession, fixtures *sandbox.FixtureManager, ruleID string, call func(context.Context, string, canaryMatcher) ssrfCallResult) (res VerificationResult, err error) {
+func verifySSRF(session verifierSession, fixtures *sandbox.FixtureManager, ruleID string, call func(context.Context, string, canaryMatcher, canaryMatcher) ssrfCallResult) (res VerificationResult, err error) {
 	if ruleID != ssrfUnrestrictedURL && ruleID != ssrfRedirectBypass {
 		return VerificationResult{Status: model.NotApplicable}, nil
 	}
@@ -70,6 +70,10 @@ func verifySSRF(session verifierSession, fixtures *sandbox.FixtureManager, ruleI
 	}
 	if len(token) != 64 {
 		return VerificationResult{}, errors.New("invalid verification canary length")
+	}
+	screen, err := fixtureScreeningMatcher(fixtures, token)
+	if err != nil {
+		return VerificationResult{}, err
 	}
 	defer func() { res = attachSessionEvidence(res, session) }()
 	ctx := session.Context()
@@ -90,7 +94,7 @@ func verifySSRF(session verifierSession, fixtures *sandbox.FixtureManager, ruleI
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		reply := call(ctx, payload, variants)
+		reply := call(ctx, payload, variants, screen)
 		if errors.Is(reply.err, ErrUnsupportedSchema) {
 			return inconclusive(model.UnsupportedSchema), nil
 		}

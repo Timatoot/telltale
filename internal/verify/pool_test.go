@@ -577,3 +577,159 @@ func TestWaitFSSettleAdoption(t *testing.T) {
 		}
 	})
 }
+
+func TestWarmPoolLifetimeUsesBudgetWhileHypothesisUsesTimeout(t *testing.T) {
+	fixtures, _ := newPoolFixture(t)
+	var seenSpecs []sandbox.SessionSpec
+	runtime := orchestrationRuntime{
+		start: func(ctx context.Context, spec sandbox.SessionSpec) (Session, error) {
+			seenSpecs = append(seenSpecs, spec)
+			return newPoolTestSession(ctx), nil
+		},
+		cleanup: func(context.Context, string) error { return nil },
+	}
+	cfg := config.Config{Timeout: 80 * time.Millisecond, VerifyBudget: 5 * time.Second}
+	budgetCtx, budgetCancel := context.WithTimeout(t.Context(), cfg.VerifyBudget)
+	defer budgetCancel()
+	pool := newWarmReadOnlyPool(budgetCtx, Orchestrator{Runtime: runtime, RunID: "run"}, cfg, fixtures)
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	hypCtx, hypCancel := context.WithTimeout(budgetCtx, cfg.Timeout)
+	defer hypCancel()
+	session, _, err := pool.Acquire(hypCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.release()
+
+	// The warm pooled session's Context() must respect the per-hypothesis
+	// timeout while the underlying container remains alive across the budget.
+	hypDeadline, ok := session.Context().Deadline()
+	if !ok {
+		t.Fatal("pooled session context missing hypothesis deadline")
+	}
+	budgetDeadline, _ := budgetCtx.Deadline()
+	if !hypDeadline.Before(budgetDeadline.Add(-time.Second)) {
+		t.Fatalf("pooled session deadline %v not bounded by hypothesis timeout (budget %v)", hypDeadline, budgetDeadline)
+	}
+	if len(seenSpecs) != 1 {
+		t.Fatalf("starts = %d, want 1", len(seenSpecs))
+	}
+	// After the first hypothesis deadline expires, the underlying warm
+	// container must still be alive and reusable by a second hypothesis.
+	<-hypCtx.Done()
+	hypCtx2, hypCancel2 := context.WithTimeout(budgetCtx, cfg.Timeout)
+	defer hypCancel2()
+	session2, _, err := pool.Acquire(hypCtx2)
+	if err != nil {
+		t.Fatalf("second hypothesis acquire failed: %v", err)
+	}
+	defer session2.release()
+	if len(seenSpecs) != 1 {
+		t.Fatalf("warm container was unnecessarily restarted after first hypothesis expired: starts=%d", len(seenSpecs))
+	}
+}
+
+func TestWarmPooledSessionMidLoopMutationPreservesTelemetryAndReacquires(t *testing.T) {
+	fixtures, workspace := newPoolFixture(t)
+	fileID := fixtures.FileID()
+	runtime := &poolRuntime{}
+	pool := newWarmReadOnlyPool(t.Context(), Orchestrator{Runtime: runtime, RunID: "run"}, config.Config{Timeout: time.Second, VerifyBudget: 5 * time.Second}, fixtures)
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	initial := newPoolTestSession(t.Context())
+	// Probe 1 mutates /workspace without confirming; Probe 2 runs on a fresh
+	// replacement container and confirms via /restricted open.
+	initial.endTelemetry = sandbox.CallTelemetry{
+		FSEvents: []sandbox.FSEvent{{Mount: "/workspace", Name: "scratch", Kind: sandbox.FSEventCreate}},
+	}
+	initial.waitErr = errors.New("watcher closed")
+	pool.adopt(initial, workspace, nil)
+
+	session, _, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.release()
+
+	w1 := session.BeginCallWindow("probe-1")
+	if _, err := session.CallTool(t.Context(), "read", map[string]any{"path": "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	if initial.closeCalls != 1 {
+		t.Fatalf("mutating probe 1 did not evict warm container: closeCalls=%d", initial.closeCalls)
+	}
+	// WaitFSSettle and EndCallWindow after mid-loop eviction must succeed cleanly.
+	if _, err := session.WaitFSSettle(t.Context(), 10*time.Millisecond, 50*time.Millisecond); err != nil {
+		t.Fatalf("WaitFSSettle after mid-loop eviction failed: %v", err)
+	}
+	tel1 := session.EndCallWindow(w1)
+	if len(tel1.FSEvents) != 1 || tel1.FSEvents[0].Mount != "/workspace" {
+		t.Fatalf("probe 1 outer window lost telemetry: %+v", tel1)
+	}
+	if session.Context().Err() != nil {
+		t.Fatalf("hypothesis context canceled on clean workspace-mutation eviction: %v", session.Context().Err())
+	}
+
+	// Probe 2 lazily acquires a fresh clean container from the pool.
+	w2 := session.BeginCallWindow("probe-2")
+	if runtime.starts != 1 || len(runtime.created) != 1 {
+		t.Fatalf("probe 2 did not reacquire clean container: starts=%d", runtime.starts)
+	}
+	runtime.created[0].endTelemetry = sandbox.CallTelemetry{
+		FSEvents: []sandbox.FSEvent{{Mount: "/restricted", Name: fileID, Kind: sandbox.FSEventOpen}},
+	}
+	if _, err := session.CallTool(t.Context(), "read", map[string]any{"path": "p2"}); err != nil {
+		t.Fatal(err)
+	}
+	tel2 := session.EndCallWindow(w2)
+	if len(tel2.FSEvents) != 1 || tel2.FSEvents[0].Mount != "/restricted" || tel2.FSEvents[0].Name != fileID {
+		t.Fatalf("probe 2 telemetry = %+v", tel2)
+	}
+}
+
+func TestWarmPoolMidHypothesisFatalReacquireFailsClosed(t *testing.T) {
+	_, fatalErr := (sandbox.ContainerRuntime{}).Preflight(t.Context())
+	var wantFatal *sandbox.FatalError
+	if !errors.As(fatalErr, &wantFatal) {
+		t.Fatalf("expected sandbox FatalError from invalid preflight, got %v", fatalErr)
+	}
+	dir := t.TempDir()
+	scan, hypotheses := orchestrationReport(fsTraversal)
+	cfg := orchestrationConfig()
+	cfg.HasWorkspaceClaim = true
+	cfg.Timeout = time.Second
+	cfg.VerifyBudget = 5 * time.Second
+	starts := 0
+	runtime := orchestrationRuntime{
+		start: func(ctx context.Context, _ sandbox.SessionSpec) (Session, error) {
+			starts++
+			if starts == 2 {
+				return nil, fatalErr
+			}
+			session := newPoolTestSession(ctx)
+			session.tools = []mcpclient.LiveTool{orchestrationTool()}
+			session.endTelemetry = sandbox.CallTelemetry{
+				FSEvents: []sandbox.FSEvent{{Mount: "/workspace", Name: "scratch", Kind: sandbox.FSEventCreate}},
+			}
+			return session, nil
+		},
+		cleanup: func(context.Context, string) error { return nil },
+	}
+	_, err := (Orchestrator{Runtime: runtime, RunID: "run", RunDir: dir}).Run(t.Context(), cfg, &scan, hypotheses)
+	var fatal *sandbox.FatalError
+	if !errors.As(err, &fatal) {
+		t.Fatalf("expected fail-closed FatalError on mid-hypothesis reacquire, got err=%v", err)
+	}
+	if starts != 2 {
+		t.Fatalf("starts = %d, want 2", starts)
+	}
+}

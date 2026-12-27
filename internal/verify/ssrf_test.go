@@ -396,3 +396,38 @@ func TestSSRFRedirectBypassVerifier(t *testing.T) {
 		}
 	})
 }
+
+func TestSSRFVerifierScreensFSAndEnvCanaries(t *testing.T) {
+	fixtures, fsToken := fsFixtures(t)
+	_, envToken, err := fixtures.EnvCanary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noCalls := contractPeer{
+		ctx:           t.Context(),
+		seccompActive: true,
+		init:          func() error { return nil },
+		call: func(string, map[string]any) (mcpclient.CallResult, error) {
+			t.Fatal("unsafe SSRF arguments were sent")
+			return mcpclient.CallResult{}, nil
+		},
+	}
+	for _, token := range []string{fsToken, envToken} {
+		tool := mcpclient.LiveTool{
+			Name:        "fetch",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"extra":{"type":"string","enum":["` + token + `"]}},"required":["url","extra"]}`),
+		}
+		res, err := (SSRFVerifier{}).Verify(noCalls, config.Config{}, fixtures, ssrfUnrestrictedURL, tool, "url")
+		assertFSOutcome(t, res, err, model.Inconclusive, model.UnsupportedSchema)
+
+		rp := resourcePeer{
+			contractPeer: noCalls,
+			read: func(string) (mcpclient.ReadResourceResult, error) {
+				t.Fatal("unsafe SSRF resource URI was sent")
+				return mcpclient.ReadResourceResult{}, nil
+			},
+		}
+		res, err = (SSRFVerifier{}).VerifyResource(rp, config.Config{}, fixtures, ssrfUnrestrictedURL, "fetch://"+token+"/{+url}", "url")
+		assertFSOutcome(t, res, err, model.Inconclusive, model.UnsupportedSchema)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	"github.com/Timatoot/telltale/internal/canary"
@@ -295,11 +296,24 @@ func fsSeccompOpen(telemetry sandbox.CallTelemetry, fileID string) (seccomp.Sysc
 		if event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
 			continue
 		}
-		if event.Path == target || strings.HasSuffix(event.Path, target) {
+		if cleanedPathMatchesTarget(event.Path, target) {
 			return event, true
 		}
 	}
 	return seccomp.SyscallEvent{}, false
+}
+
+func cleanedPathMatchesTarget(rawPath, target string) bool {
+	if rawPath == "" || target == "" {
+		return false
+	}
+	if rawPath == target {
+		return true
+	}
+	if strings.HasPrefix(rawPath, "/") {
+		return path.Clean(rawPath) == target
+	}
+	return path.Clean("/workspace/"+rawPath) == target
 }
 
 func fsInotifyOpen(telemetry sandbox.CallTelemetry, fileID string) (sandbox.FSEvent, bool) {

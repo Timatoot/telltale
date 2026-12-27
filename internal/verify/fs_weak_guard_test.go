@@ -339,10 +339,13 @@ func TestWeakGuardVerifierIgnoresEchoAndWrongTelemetry(t *testing.T) {
 				Syscalls: []seccomp.SyscallEvent{
 					{Kind: seccomp.SyscallConnect, Path: "/restricted/" + fileID},
 					{Kind: seccomp.SyscallOpenat, Path: "/workspace/restricted/" + fileID},
+					{Kind: seccomp.SyscallOpenat, Path: "restricted/" + fileID},
 					{Kind: seccomp.SyscallOpenat, Path: "/restricted/other"},
 				},
 				FSEvents: []sandbox.FSEvent{
 					{Mount: "/workspace", Name: "telltale-link", Kind: sandbox.FSEventOpen},
+					{Mount: "/restricted", Name: "", Kind: sandbox.FSEventOpen},
+					{Mount: "/workspace-telltale", Name: "", Kind: sandbox.FSEventOpen},
 					{Mount: "/restricted", Name: fileID, Kind: sandbox.FSEventCreate},
 					{Mount: "/restricted-mut", Name: fileID, Kind: sandbox.FSEventOpen},
 				},

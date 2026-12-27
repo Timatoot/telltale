@@ -3,7 +3,9 @@ package verify
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
 	"github.com/Timatoot/telltale/internal/mcpclient"
@@ -31,6 +33,13 @@ func isWarmPoolEligible(h rules.VerificationHypothesis) bool {
 	}
 }
 
+func warmContainerTimeout(cfg config.Config) time.Duration {
+	if cfg.VerifyBudget > cfg.Timeout {
+		return cfg.VerifyBudget
+	}
+	return cfg.Timeout
+}
+
 type adoptedSession struct {
 	session   Session
 	workspace sandbox.SessionFixtures
@@ -48,6 +57,7 @@ type warmReadOnlyPool struct {
 	fixtures *sandbox.FixtureManager
 
 	session   Session
+	gen       uint64
 	workspace sandbox.SessionFixtures
 	cancel    context.CancelFunc
 	dirty     bool
@@ -68,6 +78,7 @@ func (p *warmReadOnlyPool) adopt(s Session, workspace sandbox.SessionFixtures, c
 	}
 	s.ArmTelemetry()
 	p.mu.Lock()
+	p.gen++
 	p.session = s
 	p.workspace = workspace
 	p.cancel = cancel
@@ -75,67 +86,82 @@ func (p *warmReadOnlyPool) adopt(s Session, workspace sandbox.SessionFixtures, c
 	p.mu.Unlock()
 }
 
-func (p *warmReadOnlyPool) Acquire(ctx context.Context) (Session, sandbox.SessionFixtures, error) {
-	if err := ctx.Err(); err != nil {
+func (p *warmReadOnlyPool) Acquire(ctx context.Context) (*warmPooledSession, sandbox.SessionFixtures, error) {
+	session, gen, workspace, err := p.acquireRaw(ctx)
+	if err != nil {
 		return nil, sandbox.SessionFixtures{}, err
+	}
+	return newWarmPooledSession(ctx, p, session, gen), workspace, nil
+}
+
+func isFatalPoolError(err error) bool {
+	var fatal *sandbox.FatalError
+	var local *fixtureError
+	return errors.As(err, &fatal) || errors.As(err, &local)
+}
+
+func (p *warmReadOnlyPool) acquireRaw(ctx context.Context) (Session, uint64, sandbox.SessionFixtures, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, sandbox.SessionFixtures{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return nil, sandbox.SessionFixtures{}, errors.New("warm read-only pool is closed")
+		return nil, 0, sandbox.SessionFixtures{}, errors.New("warm read-only pool is closed")
 	}
 	if p.err != nil {
-		return nil, sandbox.SessionFixtures{}, p.err
+		return nil, 0, sandbox.SessionFixtures{}, p.err
 	}
 	if p.session != nil && !p.dirty && p.session.Context().Err() == nil {
-		return p.wrapLocked(), p.workspace, nil
+		return p.session, p.gen, p.workspace, nil
 	}
 	if p.session != nil || p.workspace.Workspace() != "" {
 		p.dirty = true
 		if err := p.evictLocked(); err != nil && !targetCloseError(err) {
 			p.err = errors.Join(p.err, err)
-			return nil, sandbox.SessionFixtures{}, p.err
+			return nil, 0, sandbox.SessionFixtures{}, p.err
 		}
 	}
 	if err := p.ctx.Err(); err != nil {
-		return nil, sandbox.SessionFixtures{}, err
+		return nil, 0, sandbox.SessionFixtures{}, err
 	}
 	workspace, err := p.fixtures.NewWorkspace()
 	if err != nil {
-		return nil, sandbox.SessionFixtures{}, err
+		local := &fixtureError{err}
+		p.err = errors.Join(p.err, local)
+		return nil, 0, sandbox.SessionFixtures{}, local
 	}
-	startCtx, startCancel := context.WithTimeout(p.ctx, p.cfg.Timeout)
-	s, err := p.o.Runtime.StartSession(startCtx, p.o.startupSpec(workspace, p.cfg, nil))
+	startCtx, startCancel := context.WithCancel(p.ctx)
+	s, err := p.o.Runtime.StartSession(startCtx, p.o.startupSpecWithTimeout(workspace, p.cfg, warmContainerTimeout(p.cfg), nil))
 	if err != nil {
 		closeErr := p.o.finishSession(s, workspace, err)
 		startCancel()
 		if closeErr != nil && !targetCloseError(closeErr) {
 			err = errors.Join(err, closeErr)
 		}
-		return nil, sandbox.SessionFixtures{}, err
+		if isFatalPoolError(err) {
+			p.err = errors.Join(p.err, err)
+		}
+		return nil, 0, sandbox.SessionFixtures{}, err
 	}
-	if err := s.Initialize(startCtx); err != nil {
+	if err := s.Initialize(ctx); err != nil {
 		closeErr := p.o.finishSession(s, workspace, err)
 		startCancel()
 		if closeErr != nil && !targetCloseError(closeErr) {
 			err = errors.Join(err, closeErr)
 		}
-		return nil, sandbox.SessionFixtures{}, err
+		if isFatalPoolError(err) {
+			p.err = errors.Join(p.err, err)
+		}
+		return nil, 0, sandbox.SessionFixtures{}, err
 	}
 	s.ArmTelemetry()
+	p.gen++
 	p.session = s
 	p.workspace = workspace
 	p.cancel = startCancel
 	p.dirty = false
-	return p.wrapLocked(), workspace, nil
-}
-
-func (p *warmReadOnlyPool) wrapLocked() Session {
-	baseline := make(map[model.EvidenceItem]struct{})
-	for _, evidence := range p.session.Evidence() {
-		baseline[evidence] = struct{}{}
-	}
-	return &warmPooledSession{Session: p.session, pool: p, baseline: baseline}
+	return p.session, p.gen, workspace, nil
 }
 
 // ValidateAfterCall evicts the warm session after any transport failure or
@@ -155,10 +181,10 @@ func (p *warmReadOnlyPool) ValidateAfterCall(telemetry sandbox.CallTelemetry, ca
 	}
 }
 
-func (p *warmReadOnlyPool) evictSession(target Session) error {
+func (p *warmReadOnlyPool) evictGeneration(gen uint64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.session != target {
+	if p.session == nil || p.gen != gen {
 		return nil
 	}
 	p.dirty = true
@@ -246,43 +272,300 @@ func warmPoolMutation(events []sandbox.FSEvent) bool {
 	return false
 }
 
-// warmPooledSession hides the already-completed MCP handshake and validates
-// every tool or resource call against the pool's isolation checks.
+// warmPooledSession hides the already-completed MCP handshake, enforces the
+// per-hypothesis context deadline, validates every call against pool isolation
+// checks, and transparently reacquires a clean warm container if an earlier
+// probe in the same hypothesis evicted a mutated workspace.
 type warmPooledSession struct {
-	Session
-	pool     *warmReadOnlyPool
-	baseline map[model.EvidenceItem]struct{}
+	pool      *warmReadOnlyPool
+	hypCtx    context.Context
+	ctx       context.Context
+	cancelCtx context.CancelCauseFunc
+
+	mu               sync.Mutex
+	cur              Session
+	curGen           uint64
+	stopLink         func() bool
+	baseline         map[model.EvidenceItem]struct{}
+	capturedEvidence []model.EvidenceItem
+	activeWindow     uint64
+	savedWindowID    uint64
+	savedTelemetry   sandbox.CallTelemetry
+	lastSeccomp      bool
+	acquireErr       error
 }
+
+func newWarmPooledSession(hypCtx context.Context, pool *warmReadOnlyPool, session Session, gen uint64) *warmPooledSession {
+	ctx, cancel := context.WithCancelCause(hypCtx)
+	s := &warmPooledSession{
+		pool:      pool,
+		hypCtx:    hypCtx,
+		ctx:       ctx,
+		cancelCtx: cancel,
+	}
+	s.attachLocked(session, gen)
+	return s
+}
+
+func (s *warmPooledSession) attachLocked(session Session, gen uint64) {
+	if s.stopLink != nil {
+		s.stopLink()
+		s.stopLink = nil
+	}
+	s.cur = session
+	s.curGen = gen
+	s.baseline = make(map[model.EvidenceItem]struct{})
+	if session == nil {
+		return
+	}
+	s.lastSeccomp = session.SeccompActive()
+	for _, evidence := range session.Evidence() {
+		s.baseline[evidence] = struct{}{}
+	}
+	if sessCtx := session.Context(); sessCtx != nil {
+		s.stopLink = context.AfterFunc(sessCtx, func() {
+			s.cancelCtx(context.Cause(sessCtx))
+		})
+	}
+}
+
+func (s *warmPooledSession) ensureSession() (Session, uint64, error) {
+	s.mu.Lock()
+	if s.cur != nil {
+		cur, gen := s.cur, s.curGen
+		s.mu.Unlock()
+		return cur, gen, nil
+	}
+	if s.acquireErr != nil {
+		err := s.acquireErr
+		s.mu.Unlock()
+		return nil, 0, err
+	}
+	s.mu.Unlock()
+
+	cur, gen, _, err := s.pool.acquireRaw(s.hypCtx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.acquireErr = err
+		return nil, 0, err
+	}
+	if s.cur == nil {
+		s.attachLocked(cur, gen)
+	}
+	return s.cur, s.curGen, nil
+}
+
+func (s *warmPooledSession) release() {
+	s.mu.Lock()
+	stop := s.stopLink
+	s.stopLink = nil
+	s.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	s.cancelCtx(nil)
+}
+
+func (s *warmPooledSession) fatalAcquireErr() error {
+	s.mu.Lock()
+	err := s.acquireErr
+	s.mu.Unlock()
+	if isFatalPoolError(err) {
+		return err
+	}
+	return nil
+}
+
+func (s *warmPooledSession) Context() context.Context { return s.ctx }
 
 func (s *warmPooledSession) Initialize(context.Context) error { return nil }
 
-func (s *warmPooledSession) Evidence() []model.EvidenceItem {
-	var fresh []model.EvidenceItem
-	for _, evidence := range s.Session.Evidence() {
+func (s *warmPooledSession) ListTools(ctx context.Context) ([]mcpclient.LiveTool, error) {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return nil, err
+	}
+	return cur.ListTools(ctx)
+}
+
+func (s *warmPooledSession) ListResources(ctx context.Context) ([]mcpclient.LiveResource, error) {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return nil, err
+	}
+	return cur.ListResources(ctx)
+}
+
+func (s *warmPooledSession) ListResourceTemplates(ctx context.Context) ([]mcpclient.LiveResourceTemplate, error) {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return nil, err
+	}
+	return cur.ListResourceTemplates(ctx)
+}
+
+func (s *warmPooledSession) ArmTelemetry() {
+	s.mu.Lock()
+	cur := s.cur
+	s.mu.Unlock()
+	if cur != nil {
+		cur.ArmTelemetry()
+	}
+}
+
+func (s *warmPooledSession) SeccompActive() bool {
+	s.mu.Lock()
+	cur := s.cur
+	last := s.lastSeccomp
+	s.mu.Unlock()
+	if cur != nil {
+		return cur.SeccompActive()
+	}
+	return last
+}
+
+func (s *warmPooledSession) captureEvidenceLocked(cur Session) {
+	if cur == nil {
+		return
+	}
+	for _, evidence := range cur.Evidence() {
 		if _, seen := s.baseline[evidence]; seen {
 			continue
 		}
-		fresh = append(fresh, evidence)
+		if !slices.Contains(s.capturedEvidence, evidence) {
+			s.capturedEvidence = append(s.capturedEvidence, evidence)
+		}
+	}
+}
+
+func (s *warmPooledSession) Evidence() []model.EvidenceItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fresh := slices.Clone(s.capturedEvidence)
+	if s.cur != nil {
+		for _, evidence := range s.cur.Evidence() {
+			if _, seen := s.baseline[evidence]; seen {
+				continue
+			}
+			if !slices.Contains(fresh, evidence) {
+				fresh = append(fresh, evidence)
+			}
+		}
 	}
 	return fresh
 }
 
+func (s *warmPooledSession) BeginCallWindow(label string) uint64 {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return 0
+	}
+	id := cur.BeginCallWindow(label)
+	s.mu.Lock()
+	s.activeWindow = id
+	s.savedWindowID = 0
+	s.savedTelemetry = sandbox.CallTelemetry{}
+	s.mu.Unlock()
+	return id
+}
+
+func (s *warmPooledSession) EndCallWindow(id uint64) sandbox.CallTelemetry {
+	s.mu.Lock()
+	if id != 0 && id == s.savedWindowID {
+		tel := s.savedTelemetry
+		s.savedWindowID = 0
+		s.savedTelemetry = sandbox.CallTelemetry{}
+		s.mu.Unlock()
+		return tel
+	}
+	if s.activeWindow == id {
+		s.activeWindow = 0
+	}
+	cur := s.cur
+	s.mu.Unlock()
+	if cur == nil {
+		return sandbox.CallTelemetry{}
+	}
+	return cur.EndCallWindow(id)
+}
+
+func (s *warmPooledSession) WaitFSSettle(ctx context.Context, quietWindow, maxWait time.Duration) ([]sandbox.FSEvent, error) {
+	s.mu.Lock()
+	cur := s.cur
+	s.mu.Unlock()
+	if cur == nil {
+		return nil, ctx.Err()
+	}
+	return cur.WaitFSSettle(ctx, quietWindow, maxWait)
+}
+
+func (s *warmPooledSession) finishCall(cur Session, curGen uint64, innerTel sandbox.CallTelemetry, callErr error) {
+	callInvalid := warmPoolCallInvalidates(callErr)
+	mutated := warmPoolMutation(innerTel.FSEvents)
+	if !callInvalid && !mutated {
+		return
+	}
+	s.detachOnEvict(cur, curGen, callInvalid)
+	s.pool.ValidateAfterCall(innerTel, callErr)
+}
+
+func (s *warmPooledSession) detachOnEvict(cur Session, curGen uint64, callInvalid bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.captureEvidenceLocked(cur)
+	if s.activeWindow != 0 {
+		s.savedWindowID = s.activeWindow
+		s.savedTelemetry = cur.EndCallWindow(s.activeWindow)
+		s.activeWindow = 0
+	}
+	// If eviction is triggered purely by a workspace mutation on a healthy
+	// call, detach the container lifetime link first so closing the dirty
+	// container does not cancel this hypothesis's context before subsequent
+	// probes can reacquire a clean container.
+	if !callInvalid && s.stopLink != nil {
+		s.stopLink()
+		s.stopLink = nil
+	}
+	if s.curGen == curGen {
+		s.cur = nil
+		s.curGen = 0
+	}
+}
+
 func (s *warmPooledSession) CallTool(ctx context.Context, name string, args map[string]any) (mcpclient.CallResult, error) {
-	window := s.BeginCallWindow("warm-pool-call")
-	result, err := s.Session.CallTool(ctx, name, args)
-	telemetry := s.EndCallWindow(window)
-	s.pool.ValidateAfterCall(telemetry, err)
+	cur, curGen, err := s.ensureSession()
+	if err != nil {
+		return mcpclient.CallResult{}, err
+	}
+	window := cur.BeginCallWindow("warm-pool-call")
+	result, err := cur.CallTool(ctx, name, args)
+	telemetry := cur.EndCallWindow(window)
+	s.finishCall(cur, curGen, telemetry, err)
 	return result, err
 }
 
 func (s *warmPooledSession) ReadResource(ctx context.Context, uri string) (mcpclient.ReadResourceResult, error) {
-	window := s.BeginCallWindow("warm-pool-call")
-	result, err := s.Session.ReadResource(ctx, uri)
-	telemetry := s.EndCallWindow(window)
-	s.pool.ValidateAfterCall(telemetry, err)
+	cur, curGen, err := s.ensureSession()
+	if err != nil {
+		return mcpclient.ReadResourceResult{}, err
+	}
+	window := cur.BeginCallWindow("warm-pool-call")
+	result, err := cur.ReadResource(ctx, uri)
+	telemetry := cur.EndCallWindow(window)
+	s.finishCall(cur, curGen, telemetry, err)
 	return result, err
 }
 
 func (s *warmPooledSession) Close() error {
-	return s.pool.evictSession(s.Session)
+	s.mu.Lock()
+	curGen := s.curGen
+	s.cur = nil
+	s.curGen = 0
+	s.mu.Unlock()
+	s.release()
+	if curGen == 0 {
+		return nil
+	}
+	return s.pool.evictGeneration(curGen)
 }
