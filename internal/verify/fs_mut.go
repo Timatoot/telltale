@@ -85,7 +85,10 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 	if !maps.Equal(initial, before) || !seeded || !seed.Mode.IsRegular() || created {
 		return inconclusive(model.NoisyWorkspace), nil
 	}
-	matcher := canaryVariants(token)
+	matcher, err := fixtureScreeningMatcher(fixtures, token)
+	if err != nil {
+		return VerificationResult{}, err
+	}
 	toolError, changed := false, false
 	for _, payload := range mutationPayloads(workspace, ruleID) {
 		if ctx.Err() != nil {

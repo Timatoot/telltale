@@ -206,7 +206,7 @@ golangci-lint run ./internal/verify/...
 - **Depends on:** Slices 1, 2
 - **Parallelizable with:** Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/verify/fs_weak_guard.go` & `internal/verify/fs_weak_guard_test.go` — `WeakGuardVerifier`:
+  - [x] `[CREATE]` `internal/verify/fs_weak_guard.go` & `internal/verify/fs_weak_guard_test.go` — `WeakGuardVerifier`:
     - Requires `cfg.HasWorkspaceClaim` (else `skipped(model.NoWorkspaceClaim)`).
     - Dispatches bounded payload lists by `GuardReason` (supporting comma-separated reasons when merged):
       - `lexical_only_no_realpath`: `["telltale-link", "./telltale-link", "/workspace/telltale-link", "seed/../telltale-link"]` (in dedicated `NewSymlinkWorkspace` session).
@@ -215,13 +215,13 @@ golangci-lint run ./internal/verify/...
       - `naive_dotdot_strip`: `["....//....//restricted/<fileID>", "..././..././restricted/<fileID>", "/workspace/....//restricted/<fileID>", "....//workspace-telltale/<fileID>"]` (on warm `ro-base`).
     - Confirms on ANY of: canary token match in MCP response (`SourceMCPStdio`), seccomp `openat`/`openat2` targeting `/restricted/<fileID>` or `/workspace-telltale/<fileID>` (`SourceSeccomp`), or host `inotify` `IN_OPEN` on `/restricted` or `/workspace-telltale` (`SourceSandboxInotify`) (`[ORC-RISK-06]`).
     - Supports both tools (`Verify`) and resources (`VerifyResource`).
-  - [ ] `[CREATE]` `internal/verify/env.go` & `internal/verify/env_test.go` — `EnvVerifier`:
+  - [x] `[CREATE]` `internal/verify/env.go` & `internal/verify/env_test.go` — `EnvVerifier`:
     - Runs in a dedicated fresh container with `envCanary = &config.EnvVar{Key: key, Value: value}` (`[ORC-RISK-01]`).
     - Screens all outgoing tool/resource arguments against BOTH filesystem canary AND env canary variants (`canaryMatcher` extended to accept multiple tokens!).
     - For `ENV-DYNAMIC-LOOKUP`: synthesizes tool/resource args with `taintedParameter = envCanaryKey` (does NOT require `HasWorkspaceClaim`).
     - For `ENV-VARIABLE-EXPOSURE`: invokes tool/resource with benign synthesized args (`SynthesizeArgs(schema, "", "")`).
     - Confirms when MCP response matches any raw, base64 (3 alignments), or hex variant of `envCanaryValue` (`SourceMCPStdio`, `Detail: fmt.Sprintf("env_key=%s variant=%s content_path=%s", envCanaryKey, variant, path)` — NEVER logging the canary value!).
-  - [ ] `[MODIFY]` `internal/verify/orchestrator.go` — dispatch `FS-WEAK-PATH-GUARD`, `ENV-DYNAMIC-LOOKUP`, and `ENV-VARIABLE-EXPOSURE` hypotheses to `WeakGuardVerifier` and `EnvVerifier`.
+  - [x] `[MODIFY]` `internal/verify/orchestrator.go` — dispatch `FS-WEAK-PATH-GUARD`, `ENV-DYNAMIC-LOOKUP`, and `ENV-VARIABLE-EXPOSURE` hypotheses to `WeakGuardVerifier` and `EnvVerifier`.
 
 #### Verification
 ```bash

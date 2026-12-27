@@ -1573,7 +1573,11 @@ func TestVerifyStaticOnlyTaintCLI(t *testing.T) {
 			if err := json.Unmarshal(data, &scan); err != nil {
 				t.Fatal(err)
 			}
-			if len(scan.Findings) != 1 || scan.Findings[0].DynamicStatus != model.NotApplicable || !scan.Summary.CoverageComplete {
+			wantStatus := model.NotApplicable
+			if sink == "env-dynamic-lookup" || sink == "env-exposure" {
+				wantStatus = model.NotReproduced
+			}
+			if len(scan.Findings) != 1 || scan.Findings[0].DynamicStatus != wantStatus || !scan.Summary.CoverageComplete {
 				t.Fatal(string(data))
 			}
 		})

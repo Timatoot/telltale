@@ -4,6 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -223,7 +226,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		k := key{f.ID, cmp.Or(f.SurfaceID, f.ToolID), f.Fingerprint}
 		findings[k] = append(findings[k], i)
 	}
-	canary := canaryVariants(token)
+	canary := canaryMatchers(token, envToken)
 	for _, h := range hypotheses {
 		indices := findings[key{h.RuleID, cmp.Or(h.SurfaceID, h.ToolID), h.Fingerprint}]
 		pending := false
@@ -274,7 +277,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 			outcome = inconclusive(model.AmbiguousJoin)
 		case joinReason != "":
 			outcome = skipped(joinReason)
-		case (h.RuleID == fsTraversal || h.RuleID == fsWrite || h.RuleID == fsDelete) && !cfg.HasWorkspaceClaim:
+		case (h.RuleID == fsTraversal || h.RuleID == fsWrite || h.RuleID == fsDelete || h.RuleID == fsWeakPathGuard) && !cfg.HasWorkspaceClaim:
 			outcome = skipped(model.NoWorkspaceClaim)
 		default:
 			outcome, err = o.hypothesis(ctx, cfg, fixtures, pool, h, tool, uriTemplate, canary)
@@ -442,7 +445,7 @@ func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtu
 	if handOff {
 		startCtx, startCancel = context.WithTimeout(parent, cfg.Timeout)
 	}
-	s, err := o.Runtime.StartSession(startCtx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
+	s, err := o.Runtime.StartSession(startCtx, o.startupSpec(workspace, cfg, nil))
 	defer func() {
 		if adopted != nil {
 			return
@@ -476,6 +479,56 @@ func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtu
 	return live, evidence, adopted, err
 }
 
+// startupSpec enables kernel telemetry when the preflighted runtime supports
+// it and injects the per-run env canary only on ENV-* hypothesis sessions.
+func (o Orchestrator) startupSpec(workspace sandbox.SessionFixtures, cfg config.Config, envCanary *config.EnvVar) sandbox.SessionSpec {
+	spec := workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...)
+	spec.EnableSeccomp = true
+	if envCanary != nil {
+		spec = spec.WithEnvCanary(*envCanary)
+	}
+	return spec
+}
+
+func envCanaryForHypothesis(fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis) (*config.EnvVar, error) {
+	if h.RuleID != envDynamicLookup && h.RuleID != envExposure {
+		return nil, nil
+	}
+	key, value, err := fixtures.EnvCanary()
+	if err != nil {
+		return nil, fmt.Errorf("read environment canary: %w", err)
+	}
+	return &config.EnvVar{Key: key, Value: value}, nil
+}
+
+func newHypothesisWorkspace(fixtures *sandbox.FixtureManager, h rules.VerificationHypothesis) (sandbox.SessionFixtures, error) {
+	switch h.RuleID {
+	case fsWrite, fsDelete:
+		return fixtures.NewMutationWorkspace()
+	case fsWeakPathGuard:
+		reasons := weakGuardReasons(h.GuardReason)
+		lexical := slices.Contains(reasons, lexicalOnlyNoRealpath)
+		prefix := slices.Contains(reasons, prefixCollisionNoSep)
+		switch {
+		case lexical && prefix:
+			workspace, err := fixtures.NewPrefixSiblingWorkspace()
+			if err != nil {
+				return sandbox.SessionFixtures{}, err
+			}
+			link := filepath.Join(workspace.Workspace(), "telltale-link")
+			if err := os.Symlink("/restricted/"+fixtures.FileID(), link); err != nil {
+				return sandbox.SessionFixtures{}, errors.Join(fmt.Errorf("seed symlink workspace: %w", err), workspace.Release())
+			}
+			return workspace, nil
+		case lexical:
+			return fixtures.NewSymlinkWorkspace()
+		case prefix:
+			return fixtures.NewPrefixSiblingWorkspace()
+		}
+	}
+	return fixtures.NewWorkspace()
+}
+
 func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, pool *warmReadOnlyPool, h rules.VerificationHypothesis, tool mcpclient.LiveTool, uriTemplate string, canary canaryMatcher) (result VerificationResult, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
@@ -499,11 +552,7 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			return verificationFailure(ctx, err), nil
 		}
 	} else {
-		newWorkspace := fixtures.NewWorkspace
-		if h.RuleID == fsWrite || h.RuleID == fsDelete {
-			newWorkspace = fixtures.NewMutationWorkspace
-		}
-		workspace, err = newWorkspace()
+		workspace, err = newHypothesisWorkspace(fixtures, h)
 		if err != nil {
 			return result, err
 		}
@@ -519,14 +568,19 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			}
 		}()
 	}
-	if h.RuleID != fsTraversal && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval && h.RuleID != cmdArgInjection {
+	if h.RuleID != fsTraversal && h.RuleID != fsWrite && h.RuleID != fsDelete && h.RuleID != cmdInjection && h.RuleID != cmdCodeEval && h.RuleID != cmdArgInjection &&
+		h.RuleID != fsWeakPathGuard && h.RuleID != envDynamicLookup && h.RuleID != envExposure {
 		seeded, err = workspace.Snapshot(ctx)
 		if err != nil {
 			return verificationFailure(ctx, err), nil
 		}
 	}
 	if !warm {
-		s, err = o.Runtime.StartSession(ctx, workspace.SessionSpec(o.Info, o.RunID, cfg.Timeout, cfg.RunCmdArgv, cfg.TargetEnv...))
+		envCanary, canaryErr := envCanaryForHypothesis(fixtures, h)
+		if canaryErr != nil {
+			return result, canaryErr
+		}
+		s, err = o.Runtime.StartSession(ctx, o.startupSpec(workspace, cfg, envCanary))
 		if err != nil {
 			var fatal *sandbox.FatalError
 			if errors.As(err, &fatal) {
@@ -541,6 +595,18 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 			return (FSVerifier{}).VerifyResource(s, cfg, fixtures, uriTemplate, h.TaintedParameter)
 		}
 		return (FSVerifier{}).Verify(s, cfg, fixtures, tool, h.TaintedParameter)
+	case fsWeakPathGuard:
+		verifier := WeakGuardVerifier{GuardReason: h.GuardReason}
+		if uriTemplate != "" {
+			return verifier.VerifyResource(s, cfg, fixtures, uriTemplate, h.TaintedParameter)
+		}
+		return verifier.Verify(s, cfg, fixtures, tool, h.TaintedParameter)
+	case envDynamicLookup, envExposure:
+		verifier := EnvVerifier{}
+		if uriTemplate != "" {
+			return verifier.VerifyResource(s, cfg, fixtures, h.RuleID, uriTemplate, h.TaintedParameter)
+		}
+		return verifier.Verify(s, cfg, fixtures, h.RuleID, tool, h.TaintedParameter)
 	case fsWrite, fsDelete:
 		if uriTemplate != "" {
 			return (FSMutVerifier{}).VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
