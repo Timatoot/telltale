@@ -110,18 +110,16 @@ The following are deliberately out of scope and must not be implemented without 
 
 * Building or pulling container images (`Dockerfile`/auto-containerization, entrypoint guessing).
 * Docker, rootful Podman, remote Podman services, or any container runtime other than local Rootless Podman.
-* Dynamic `--verify` over HTTP/SSE, or relaxing `--network=none` for mock SSRF networks.
-* Invoking `git`, reading VCS metadata, or accessing the network outside `telltale probe`; trusting `package.json`, `.gitignore`, `.semgrepignore`, or `tsconfig.json` plugins/external `extends`.
-* Persistent web GUI or HTTP API servers (the standalone offline HTML report and bounded opt-in probe webhook callback listener remain in scope).
+* Dynamic `--verify` over HTTP/SSE, or relaxing `--network=none` on untrusted target containers (allowlisted host-loopback FD grafting via `SECCOMP_IOCTL_NOTIF_ADDFD` while keeping `--network=none` intact is permitted).
+* Invoking `git`, reading VCS metadata, or accessing the network outside explicitly isolated networked surfaces (`telltale probe` and opt-in Stage 2 evaluation); executing `package.json` scripts or trusting `.gitignore`, `.semgrepignore`, or `tsconfig.json` plugins/external `extends`.
+* Persistent web GUI or HTTP API servers (the standalone offline HTML report, bounded opt-in probe webhook callback listener, and ephemeral loopback socket-grafting responder remain in scope).
 * SQLite, databases, persistence layers, or cross-run scan history in `telltale` core.
-* Local YAML/TOML config or suppression files (runtime overrides remain strictly CLI flags).
+* Auto-loaded repository config files or inline suppression directives (any future baseline/policy input must be explicitly passed via CLI flags, never discovered inside the scanned target).
 * Non-Go verifier subprocesses or third-party plugin loaders.
-* Static extractors beyond Python, TypeScript, and JavaScript.
-* Auditing MCP Prompts (`prompts/list`) or serving client capabilities (`roots`, `sampling`, `elicitation`) beyond server-side Tasks/MRTR/elicitation probing.
-* Consumer client-config (`mcp.json`) inventory, `mcp-lock.json` tracking, or cross-tool exposure graphs.
-* Live OAuth/Token Passthrough probing from `telltale audit` or `--verify`; dependency CVE / SCA / SBOM scanning; LLM-as-a-judge or LLM payload generation.
-* Taxonomies beyond CWE (`1.2`) and CWE + OWASP MCP/AST + SEP/RFC (`1.3`).
-* Third-party Go dependencies beyond stdlib, existing `go-tree-sitter` grammars, and `golang.org/x/net` (`x/net/html` and `x/net/http2` only)—no third-party YAML, JWT, HTTP, or MCP SDK packages.
+* Serving interactive client capabilities (`roots`, `sampling`, `elicitation`) inside `internal/mcpclient` beyond explicit server-side probing (auditing MCP Prompts and static/live prompt surfaces is in scope).
+* Consumer client-config (`mcp.json`) inventory or `mcp-lock.json` workstation tracking (intra-server cross-tool exposure analysis is in scope).
+* Dependency CVE / SCA / SBOM scanning, or LLM-as-a-judge / LLM payload generation in default deterministic `audit`, `sweep`, and `probe` runs.
+* Unapproved third-party Go dependencies: prefer Go stdlib, never use an auto-normalizing MCP SDK for wire probing, and do not add new third-party modules without explicit approval.
 
 ---
 
