@@ -24,7 +24,7 @@ def cross_entry_limit():
         sub = many / f"d{d:02d}"
         sub.mkdir(exist_ok=True)
         for f in range(1000):
-            (sub / f"f{f:03d}").open("wb").close()
+            Path(sub, f"f{f:03d}").open("wb").close()
 
 
 @app.tool(readOnlyHint=True)

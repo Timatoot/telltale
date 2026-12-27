@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Timatoot/telltale/internal/mcpclient"
@@ -57,7 +58,7 @@ func ParseErrorFeedback(errText string, existingArgs map[string]any, taintedPara
 	for _, pattern := range retryMissingFieldPatterns {
 		for _, match := range pattern.FindAllStringSubmatchIndex(errText, -1) {
 			key, ok := retrySubmatch(errText, match, 1)
-			if !ok || !retryQuotedSpanValid(errText, match[2], match[3]) || !validRetryKey(key) || retryTargetsTainted(key, taintedParam) {
+			if !ok || !retryQuotedSpanValid(errText, match[2], match[3]) || !validRetryKey(key) || retryTargetsTainted(key, taintedParam, existingArgs) {
 				continue
 			}
 			if _, exists := existingArgs[key]; exists {
@@ -118,7 +119,7 @@ func ParseErrorFeedback(errText string, existingArgs map[string]any, taintedPara
 		if !keyOK || !valueOK || !retryQuotedSpanValid(errText, match[2], match[3]) || !retryQuotedSpanValid(errText, match[4], match[5]) {
 			continue
 		}
-		if validRetryKey(key) && validRetryToken(value, maxRetryEnumValueBytes) && !retryTargetsTainted(key, taintedParam) {
+		if validRetryKey(key) && validRetryToken(value, maxRetryEnumValueBytes) && !retryTargetsTainted(key, taintedParam, existingArgs) {
 			return RetryHint{
 				Reason: "allowed_enum",
 				Hints:  SynthHints{ExtraFields: map[string]any{key: value}},
@@ -192,15 +193,24 @@ func validRetryExtension(ext string) bool {
 	return true
 }
 
-func retryTargetsTainted(key, taintedParam string) bool {
+func retryTargetsTainted(key, taintedParam string, existingArgs map[string]any) bool {
 	if taintedParam == "" {
 		return false
 	}
 	if key == taintedParam {
 		return true
 	}
-	parent, _, ok := strings.Cut(taintedParam, ".")
-	return ok && key == parent
+	if parent, _, ok := strings.Cut(taintedParam, "."); ok {
+		return key == parent
+	}
+	if existingArgs != nil {
+		if nested, ok := existingArgs[key].(map[string]any); ok {
+			if _, exists := nested[taintedParam]; exists {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func pathLikeRetryKey(key string) bool {
@@ -230,19 +240,38 @@ func taintedArgValue(args map[string]any, param string) (string, bool) {
 		value, ok := raw.(string)
 		return value, ok
 	}
-	var current any = args
-	for part := range strings.SplitSeq(param, ".") {
-		node, ok := current.(map[string]any)
-		if !ok {
-			return "", false
+	if strings.Contains(param, ".") {
+		var current any = args
+		for part := range strings.SplitSeq(param, ".") {
+			node, ok := current.(map[string]any)
+			if !ok {
+				return "", false
+			}
+			current, ok = node[part]
+			if !ok {
+				return "", false
+			}
 		}
-		current, ok = node[part]
+		value, ok := current.(string)
+		return value, ok
+	}
+	// Match resolveRootTarget's deterministic one-level nested object lookup.
+	parents := make([]string, 0, len(args))
+	for key := range args {
+		parents = append(parents, key)
+	}
+	slices.Sort(parents)
+	for _, parent := range parents {
+		nested, ok := args[parent].(map[string]any)
 		if !ok {
-			return "", false
+			continue
+		}
+		if raw, exists := nested[param]; exists {
+			value, ok := raw.(string)
+			return value, ok
 		}
 	}
-	value, ok := current.(string)
-	return value, ok
+	return "", false
 }
 
 // callPlan is a synthesized tool or resource invocation plus the effective
@@ -311,16 +340,54 @@ func applyRetryPayload(payload string, hints SynthHints) string {
 	return adapted
 }
 
-// retryState enforces the per-hypothesis retry cap and deduplicates identical
-// outgoing argument sets across the whole hypothesis.
+// retryState enforces the per-hypothesis retry cap, deduplicates identical
+// outgoing argument sets across the whole hypothesis, and carries forward only
+// hints that resolved an error on an earlier payload.
 type retryState struct {
 	remaining int
 	seen      map[[sha256.Size]byte]struct{}
 	hints     SynthHints
+	adopted   SynthHints
 }
 
 func newRetryState() *retryState {
 	return &retryState{remaining: maxErrorFeedbackRetries, seen: make(map[[sha256.Size]byte]struct{})}
+}
+
+func hasSynthHints(h SynthHints) bool {
+	return len(h.ExtraFields) > 0 || h.TaintedPrefix != "" || h.TaintedSuffix != ""
+}
+
+func (r *retryState) startPayload() (SynthHints, bool) {
+	if r == nil {
+		return SynthHints{}, false
+	}
+	r.hints = mergeSynthHints(SynthHints{}, r.adopted)
+	return r.hints, hasSynthHints(r.hints)
+}
+
+func (r *retryState) accept() {
+	if r == nil {
+		return
+	}
+	r.adopted = mergeSynthHints(r.adopted, r.hints)
+}
+
+func (r *retryState) initialPlan(build func(SynthHints) (callPlan, error)) (plan callPlan, retried bool, err error) {
+	hints, adopted := r.startPayload()
+	plan, err = build(hints)
+	if err != nil && adopted {
+		adopted = false
+		if r != nil {
+			r.hints = SynthHints{}
+		}
+		plan, err = build(SynthHints{})
+	}
+	if err != nil {
+		return callPlan{}, false, err
+	}
+	r.remember(plan.Args)
+	return plan, adopted, nil
 }
 
 func (r *retryState) remember(args map[string]any) {

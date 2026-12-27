@@ -56,6 +56,12 @@ func formatEvidence(e model.EvidenceItem) *formattedEvidence {
 	if e.Kind != model.EvidenceObserved {
 		return nil
 	}
+	detail := e.Detail
+	retryApplied := false
+	if trimmed, ok := strings.CutSuffix(detail, " error_feedback_retry=applied"); ok {
+		detail = trimmed
+		retryApplied = true
+	}
 	var patterns []*regexp.Regexp
 	switch e.Source {
 	case model.SourceMCPStdio:
@@ -70,7 +76,7 @@ func formatEvidence(e model.EvidenceItem) *formattedEvidence {
 		return nil
 	}
 	for _, pattern := range patterns {
-		fields := pattern.FindStringSubmatch(e.Detail)
+		fields := pattern.FindStringSubmatch(detail)
 		if fields == nil {
 			continue
 		}
@@ -84,6 +90,9 @@ func formatEvidence(e model.EvidenceItem) *formattedEvidence {
 				continue
 			}
 			evidence.Metadata = append(evidence.Metadata, evidenceField{strings.ReplaceAll(name, "_", " "), fields[i]})
+		}
+		if retryApplied {
+			evidence.Metadata = append(evidence.Metadata, evidenceField{"error feedback retry", "applied"})
 		}
 		return &evidence
 	}

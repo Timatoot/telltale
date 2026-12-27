@@ -526,3 +526,76 @@ func TestEnvVerifierErrorFeedbackRetry(t *testing.T) {
 	}
 	assertNoCanaryInEvidence(t, result.Evidence, envValue, fsToken)
 }
+
+func TestPlanToolCallUndottedNestedTaintedParam(t *testing.T) {
+	fixtures, token := fsFixtures(t)
+	screen, err := fixtureScreeningMatcher(fixtures, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := json.RawMessage(`{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"type":"object","properties":{"cwd":{"type":"string"}}}}}`)
+	payload := traversalPayloads(fixtures.FileID())[0]
+
+	plan, err := planToolCall(schema, "cwd", payload, SynthHints{}, "run", screen)
+	if err != nil {
+		t.Fatalf("planToolCall failed for undotted nested tainted param: %v", err)
+	}
+	nested, ok := plan.Args["options"].(map[string]any)
+	if !ok || nested["cwd"] != payload {
+		t.Fatalf("unexpected nested args: %#v", plan.Args)
+	}
+	if _, ok := ParseErrorFeedback(`options must be one of [fast]`, plan.Args, "cwd"); ok {
+		t.Fatal("ParseErrorFeedback overwrote parent object holding undotted nested tainted parameter")
+	}
+
+	calls := 0
+	peer := contractPeer{
+		ctx:  t.Context(),
+		init: func() error { return nil },
+		call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+			calls++
+			opts, ok := args["options"].(map[string]any)
+			if !ok || opts["cwd"] != payload {
+				t.Fatalf("verifier call args = %#v", args)
+			}
+			return fsText(t, token), nil
+		},
+	}
+	result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "run", InputSchema: schema}, "cwd")
+	assertFSOutcome(t, result, err, model.Confirmed, "")
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+}
+
+func TestFSVerifierAdoptedRetryHintPersistsAcrossPayloads(t *testing.T) {
+	fixtures, token := fsFixtures(t)
+	schema := json.RawMessage(`{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`)
+	payloads := traversalPayloads(fixtures.FileID())
+	calls := 0
+	peer := contractPeer{
+		ctx:  t.Context(),
+		init: func() error { return nil },
+		call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+			calls++
+			if args["format"] != "telltale" {
+				reply := fsText(t, `missing required field "format"`)
+				reply.IsError = true
+				return reply, nil
+			}
+			if args["path"] == payloads[2] {
+				return fsText(t, token), nil
+			}
+			return fsText(t, "not found"), nil
+		},
+	}
+	result, err := (FSVerifier{}).Verify(peer, config.Config{HasWorkspaceClaim: true}, fixtures, mcpclient.LiveTool{Name: "read_file", InputSchema: schema}, "path")
+	assertFSOutcome(t, result, err, model.Confirmed, "")
+	// Payload 0 (error) -> retry payload 0 (ok, adopts format) -> payload 1 (ok, reuses format) -> payload 2 (confirmed, reuses format).
+	if calls != 4 {
+		t.Fatalf("calls = %d, want 4 (adopted hint should persist across payloads)", calls)
+	}
+	if len(result.Evidence) != 1 || !strings.Contains(result.Evidence[0].Detail, "error_feedback_retry=applied") {
+		t.Fatalf("expected error_feedback_retry=applied on confirmed evidence: %+v", result.Evidence)
+	}
+}

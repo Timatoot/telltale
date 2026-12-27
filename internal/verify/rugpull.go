@@ -656,16 +656,14 @@ func RunRugPullFuzz(
 	}
 
 	if !halt && fuzzCtx.Err() == nil {
-		called := false
 		if tool, args, ok := selectReadOnlyTool(currentTools); ok {
 			_, _ = warmSession.CallTool(fuzzCtx, tool.Name, args)
-			called = true
 		}
 		if fuzzCtx.Err() == nil {
 			tools, listErr := warmSession.ListTools(fuzzCtx)
 			if listErr == nil {
 				compareTools(rugPullTriggerCall, tools)
-				if called && cfg.CheckResources {
+				if cfg.CheckResources {
 					if resources, resourcesErr := warmSession.ListResources(fuzzCtx); resourcesErr == nil {
 						compareResources(rugPullTriggerCall, resources)
 					}

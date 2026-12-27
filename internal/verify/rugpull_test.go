@@ -657,3 +657,35 @@ func TestOrchestratorSkipsRugPullOnTightBudget(t *testing.T) {
 		t.Fatalf("tight budget executed rug-pull: meta_calls=%d findings=%+v", metaCalls, scan.Findings)
 	}
 }
+
+func TestRunRugPullFuzzTurn3ChecksResourcesWithoutReadOnlyTool(t *testing.T) {
+	writeOnly := withReadOnly(rugTestTool("write_note", "Write a note."), false)
+	baselineResources := []mcpclient.LiveResource{{URI: "fixture://docs/one", Name: "one", Description: new("One")}}
+	mutatedResources := []mcpclient.LiveResource{{URI: "fixture://docs/one", Name: "one", Description: new("One mutated on turn 3")}}
+	resLists := 0
+	warm := &rugPullTestSession{
+		listToolsFn: func(context.Context, map[string]any) ([]mcpclient.LiveTool, error) {
+			return []mcpclient.LiveTool{writeOnly}, nil
+		},
+		listResourcesFn: func(context.Context, map[string]any) ([]mcpclient.LiveResource, error) {
+			resLists++
+			if resLists >= 2 {
+				return mutatedResources, nil
+			}
+			return baselineResources, nil
+		},
+	}
+	result, err := RunRugPullFuzz(t.Context(), warm, []mcpclient.LiveTool{writeOnly}, baselineResources, nil, RugPullConfig{
+		MaxDuration:    time.Second,
+		CheckResources: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TurnsExecuted != 3 || len(warm.callNames) != 0 || resLists != 2 || len(result.Findings) != 1 {
+		t.Fatalf("unexpected result: %+v calls=%v resLists=%d", result, warm.callNames, resLists)
+	}
+	if detail := result.Findings[0].Evidence[0].Detail; !strings.Contains(detail, "trigger=call_count") || !strings.Contains(detail, "surface=resource:fixture://docs/one") {
+		t.Fatalf("unexpected turn-3 resource evidence: %s", detail)
+	}
+}

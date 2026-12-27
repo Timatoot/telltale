@@ -59,13 +59,13 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err())
 		}
-		plan, err := planToolCall(tool.InputSchema, taintedParameter, payload, SynthHints{}, tool.Name, screen)
+		plan, retried, err := retry.initialPlan(func(h SynthHints) (callPlan, error) {
+			return planToolCall(tool.InputSchema, taintedParameter, payload, h, tool.Name, screen)
+		})
 		if err != nil {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		retry.remember(plan.Args)
 		payloadHadError := false
-		retried := false
 		for {
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err())
@@ -111,6 +111,9 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 			}
 			adjudicator.ObserveTool(plan.Payload, response, rpcErr, false)
 			if !response.IsError && callErr == nil {
+				if retried {
+					retry.accept()
+				}
 				payloadHadError = false
 				break
 			}
@@ -389,13 +392,13 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		plan, err := planResourceCall(uriTemplate, taintedParameter, payload, SynthHints{}, screen)
+		plan, retried, err := retry.initialPlan(func(h SynthHints) (callPlan, error) {
+			return planResourceCall(uriTemplate, taintedParameter, payload, h, screen)
+		})
 		if err != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		retry.remember(plan.Args)
 		payloadHadError := false
-		retried := false
 		for {
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err()), nil
@@ -442,6 +445,9 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 			}
 			adjudicator.ObserveResource(plan.Payload, response, rpcErr, false)
 			if callErr == nil {
+				if retried {
+					retry.accept()
+				}
 				payloadHadError = false
 				break
 			}

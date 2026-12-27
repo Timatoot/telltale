@@ -116,13 +116,13 @@ func verifySSRF(
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		plan, planErr := build(payload, SynthHints{}, screen)
+		plan, retried, planErr := retry.initialPlan(func(h SynthHints) (callPlan, error) {
+			return build(payload, h, screen)
+		})
 		if planErr != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		retry.remember(plan.Args)
 		payloadHadError := false
-		retried := false
 		for {
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err()), nil
@@ -183,6 +183,9 @@ func verifySSRF(
 			}
 			isErr := reply.isError || reply.err != nil
 			if !isErr {
+				if retried {
+					retry.accept()
+				}
 				payloadHadError = false
 				break
 			}

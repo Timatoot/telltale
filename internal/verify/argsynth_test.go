@@ -717,3 +717,81 @@ func TestSynthesizeArgsWithHints(t *testing.T) {
 		t.Fatalf("empty schema arguments = %s, %v", got, err)
 	}
 }
+
+func TestSynthesizeNestedRefDAGBounded(t *testing.T) {
+	defs := make(map[string]any, 25)
+	for i := range 24 {
+		next := "#/$defs/d" + strconv.Itoa(i+1)
+		defs["d"+strconv.Itoa(i)] = map[string]any{
+			"anyOf": []any{
+				map[string]any{"$ref": next},
+				map[string]any{"$ref": next},
+			},
+		}
+	}
+	defs["d24"] = map[string]any{"type": "object", "properties": map[string]any{}}
+	raw, err := json.Marshal(map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"options": map[string]any{"$ref": "#/$defs/d0"}},
+		"$defs":      defs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ name, param string }{
+		{"undotted nested search", "cwd"},
+		{"dotted nested additionalProperties search", "options.cwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan struct{})
+			var args map[string]any
+			var synthErr error
+			go func() {
+				defer close(done)
+				args, synthErr = SynthesizeArgs(raw, tc.param, "../restricted/x")
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("diamond $ref DAG caused exponential search hang")
+			}
+			if synthErr != nil {
+				t.Fatalf("SynthesizeArgs error: %v", synthErr)
+			}
+			if len(args) != 0 {
+				t.Fatalf("unexpected synthesized args: %#v", args)
+			}
+		})
+	}
+}
+
+func TestSynthesizeArgsWithHintsURLAndNestedProtection(t *testing.T) {
+	const urlSchema = `{"type":"object","required":["url"],"properties":{"url":{"type":"string"}}}`
+	args, err := SynthesizeArgsWithHints(json.RawMessage(urlSchema), "url", "http://198.51.100.1/path?x=1#frag", SynthHints{
+		TaintedPrefix: "https://",
+		TaintedSuffix: ".json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args["url"] != "https://198.51.100.1/path.json?x=1#frag" {
+		t.Fatalf("url = %#v, want https://198.51.100.1/path.json?x=1#frag", args["url"])
+	}
+
+	const undottedNested = `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"options":{"type":"object","properties":{"cwd":{"type":"string"}}}}}`
+	args, err = SynthesizeArgsWithHints(json.RawMessage(undottedNested), "cwd", "../restricted/x", SynthHints{
+		ExtraFields: map[string]any{"options": "hijack", "flags": "-v"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"command":"telltale","flags":"-v","options":{"cwd":"../restricted/x"}}`
+	if string(got) != want {
+		t.Fatalf("undotted nested arguments = %s; want %s", got, want)
+	}
+}

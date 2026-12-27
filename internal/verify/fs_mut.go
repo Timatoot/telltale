@@ -148,13 +148,13 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
-		plan, planErr := probe.plan(payload, SynthHints{})
+		plan, retried, planErr := retry.initialPlan(func(h SynthHints) (callPlan, error) {
+			return probe.plan(payload, h)
+		})
 		if planErr != nil {
 			return inconclusive(model.UnsupportedSchema), nil
 		}
-		retry.remember(plan.Args)
 		payloadHadError := false
-		retried := false
 		for {
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err()), nil
@@ -186,6 +186,9 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 			isErr := result.isError || result.err != nil
 			changed = changed || !maps.Equal(before, after)
 			if !isErr {
+				if retried {
+					retry.accept()
+				}
 				payloadHadError = false
 				break
 			}

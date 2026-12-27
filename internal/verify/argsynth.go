@@ -25,6 +25,7 @@ const (
 	maxPatternBytes            = 256
 	maxSynthesizedPatternBytes = 64
 	maxRegexpSynthOps          = 4096
+	maxTargetSearchNodes       = 4096
 )
 
 // SynthHints carries optional deterministic retry overrides.
@@ -83,12 +84,8 @@ func applyExtraFields(args map[string]any, taintedParameter string, extra map[st
 	if len(extra) == 0 {
 		return
 	}
-	taintedRoot := taintedParameter
-	if parent, _, ok := strings.Cut(taintedParameter, "."); ok {
-		taintedRoot = parent
-	}
 	for key, value := range extra {
-		if taintedParameter != "" && (key == taintedParameter || key == taintedRoot) {
+		if retryTargetsTainted(key, taintedParameter, args) {
 			continue
 		}
 		args[key] = value
@@ -141,10 +138,7 @@ func (st synthState) isTargetPrefix() bool {
 }
 
 func (s *argumentSynthesizer) taintedValue() string {
-	if s.hints.TaintedPrefix == "" && s.hints.TaintedSuffix == "" {
-		return s.payload
-	}
-	return s.hints.TaintedPrefix + s.payload + s.hints.TaintedSuffix
+	return applyRetryPayload(s.payload, s.hints)
 }
 
 func (s *argumentSynthesizer) synthesize(raw any, name string, objectDepth, schemaDepth int, state synthState) (any, error) {
@@ -457,7 +451,7 @@ func (s *argumentSynthesizer) resolveRootTarget(schema map[string]any) []string 
 		if !exists {
 			return nil
 		}
-		if s.nestedAcceptsProperty(nested, child, 0, map[string]bool{}) {
+		if s.nestedAcceptsProperty(nested, child) {
 			return []string{parent, child}
 		}
 		return nil
@@ -476,30 +470,51 @@ func (s *argumentSynthesizer) resolveRootTarget(schema map[string]any) []string 
 		parents = append(parents, name)
 	}
 	slices.Sort(parents)
+	search := newTargetSearchState()
 	for _, parent := range parents {
-		if s.nestedHasDeclaredProperty(properties[parent], param, 0, map[string]bool{}) {
+		if s.nestedHasDeclaredProperty(properties[parent], param, 0, search) {
 			return []string{parent, param}
 		}
 	}
 	return nil
 }
 
-func (s *argumentSynthesizer) nestedHasDeclaredProperty(raw any, property string, depth int, seen map[string]bool) bool {
-	if depth > maxSchemaDepth {
+type targetSearchState struct {
+	steps  int
+	active map[string]bool
+	memo   map[string]bool
+}
+
+func newTargetSearchState() *targetSearchState {
+	return &targetSearchState{
+		active: make(map[string]bool),
+		memo:   make(map[string]bool),
+	}
+}
+
+func (s *argumentSynthesizer) nestedHasDeclaredProperty(raw any, property string, depth int, search *targetSearchState) bool {
+	if depth > maxSchemaDepth || search.steps >= maxTargetSearchNodes {
 		return false
 	}
+	search.steps++
 	schema, ok := raw.(map[string]any)
 	if !ok {
 		return false
 	}
 	if ref, ok := schema["$ref"].(string); ok {
 		pointer, target, ok := resolveLocalRef(s.document, ref)
-		if !ok || seen[pointer] {
+		if !ok || search.active[pointer] {
 			return false
 		}
-		seen[pointer] = true
-		found := s.nestedHasDeclaredProperty(target, property, depth+1, seen)
-		delete(seen, pointer)
+		if cached, ok := search.memo[pointer]; ok {
+			return cached
+		}
+		search.active[pointer] = true
+		found := s.nestedHasDeclaredProperty(target, property, depth+1, search)
+		delete(search.active, pointer)
+		if found || (depth < maxSchemaDepth && search.steps < maxTargetSearchNodes) {
+			search.memo[pointer] = found
+		}
 		return found
 	}
 	if properties, ok := schema["properties"].(map[string]any); ok {
@@ -509,7 +524,7 @@ func (s *argumentSynthesizer) nestedHasDeclaredProperty(raw any, property string
 	}
 	if branches, ok := schema["allOf"].([]any); ok {
 		for _, branch := range branches {
-			if s.nestedHasDeclaredProperty(branch, property, depth+1, seen) {
+			if s.nestedHasDeclaredProperty(branch, property, depth+1, search) {
 				return true
 			}
 		}
@@ -517,7 +532,7 @@ func (s *argumentSynthesizer) nestedHasDeclaredProperty(raw any, property string
 	for _, key := range []string{"anyOf", "oneOf"} {
 		if branches, ok := schema[key].([]any); ok {
 			for _, branch := range branches {
-				if s.nestedHasDeclaredProperty(branch, property, depth+1, seen) {
+				if s.nestedHasDeclaredProperty(branch, property, depth+1, search) {
 					return true
 				}
 			}
@@ -526,34 +541,41 @@ func (s *argumentSynthesizer) nestedHasDeclaredProperty(raw any, property string
 	return false
 }
 
-func (s *argumentSynthesizer) nestedAcceptsProperty(raw any, property string, depth int, seen map[string]bool) bool {
-	if s.nestedHasDeclaredProperty(raw, property, depth, seen) {
+func (s *argumentSynthesizer) nestedAcceptsProperty(raw any, property string) bool {
+	if s.nestedHasDeclaredProperty(raw, property, 0, newTargetSearchState()) {
 		return true
 	}
-	return s.nestedAllowsAdditional(raw, depth, seen)
+	return s.nestedAllowsAdditional(raw, 0, newTargetSearchState())
 }
 
-func (s *argumentSynthesizer) nestedAllowsAdditional(raw any, depth int, seen map[string]bool) bool {
-	if depth > maxSchemaDepth {
+func (s *argumentSynthesizer) nestedAllowsAdditional(raw any, depth int, search *targetSearchState) bool {
+	if depth > maxSchemaDepth || search.steps >= maxTargetSearchNodes {
 		return false
 	}
+	search.steps++
 	schema, ok := raw.(map[string]any)
 	if !ok {
 		return false
 	}
 	if ref, ok := schema["$ref"].(string); ok {
 		pointer, target, ok := resolveLocalRef(s.document, ref)
-		if !ok || seen[pointer] {
+		if !ok || search.active[pointer] {
 			return false
 		}
-		seen[pointer] = true
-		allowed := s.nestedAllowsAdditional(target, depth+1, seen)
-		delete(seen, pointer)
+		if cached, ok := search.memo[pointer]; ok {
+			return cached
+		}
+		search.active[pointer] = true
+		allowed := s.nestedAllowsAdditional(target, depth+1, search)
+		delete(search.active, pointer)
+		if allowed || (depth < maxSchemaDepth && search.steps < maxTargetSearchNodes) {
+			search.memo[pointer] = allowed
+		}
 		return allowed
 	}
 	if branches, ok := schema["allOf"].([]any); ok {
 		for _, branch := range branches {
-			if s.nestedAllowsAdditional(branch, depth+1, seen) {
+			if s.nestedAllowsAdditional(branch, depth+1, search) {
 				return true
 			}
 		}

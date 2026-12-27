@@ -133,3 +133,77 @@ func TestBehavioralAnomalyAbsentKeepsReportsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLFormatEvidenceRetryApplied(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		item        model.EvidenceItem
+		wantPayload string
+		wantMeta    []evidenceField
+	}{
+		{
+			name: "mcp stdio telemetry",
+			item: model.EvidenceItem{
+				Kind:   model.EvidenceObserved,
+				Source: model.SourceMCPStdio,
+				Detail: "boundary_claim=run_cmd_workspace_placeholder payload=../restricted/abc%00.json variant=raw content_path=content[0].text error_feedback_retry=applied",
+			},
+			wantPayload: "../restricted/abc%00.json",
+			wantMeta: []evidenceField{
+				{"boundary claim", "run_cmd_workspace_placeholder"},
+				{"variant", "raw"},
+				{"content path", "content[0].text"},
+				{"error feedback retry", "applied"},
+			},
+		},
+		{
+			name: "seccomp openat path",
+			item: model.EvidenceItem{
+				Kind:   model.EvidenceObserved,
+				Source: model.SourceSeccomp,
+				Detail: "boundary_claim=run_cmd_workspace_placeholder payload=../restricted/abc syscall=openat path=/restricted/abc error_feedback_retry=applied",
+			},
+			wantPayload: "../restricted/abc",
+			wantMeta: []evidenceField{
+				{"boundary claim", "run_cmd_workspace_placeholder"},
+				{"syscall", "openat"},
+				{"path", "/restricted/abc"},
+				{"error feedback retry", "applied"},
+			},
+		},
+		{
+			name: "inotify open",
+			item: model.EvidenceItem{
+				Kind:   model.EvidenceObserved,
+				Source: model.SourceSandboxInotify,
+				Detail: "boundary_claim=run_cmd_workspace_placeholder payload=../restricted/abc event=IN_OPEN mount=/restricted name=abc error_feedback_retry=applied",
+			},
+			wantPayload: "../restricted/abc",
+			wantMeta: []evidenceField{
+				{"boundary claim", "run_cmd_workspace_placeholder"},
+				{"event", "IN_OPEN"},
+				{"mount", "/restricted"},
+				{"name", "abc"},
+				{"error feedback retry", "applied"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatEvidence(tc.item)
+			if got == nil {
+				t.Fatalf("formatEvidence returned nil for %q", tc.item.Detail)
+			}
+			if got.Payload != tc.wantPayload {
+				t.Fatalf("payload = %q, want %q", got.Payload, tc.wantPayload)
+			}
+			if len(got.Metadata) != len(tc.wantMeta) {
+				t.Fatalf("metadata = %+v, want %+v", got.Metadata, tc.wantMeta)
+			}
+			for i := range tc.wantMeta {
+				if got.Metadata[i] != tc.wantMeta[i] {
+					t.Fatalf("metadata[%d] = %+v, want %+v", i, got.Metadata[i], tc.wantMeta[i])
+				}
+			}
+		})
+	}
+}

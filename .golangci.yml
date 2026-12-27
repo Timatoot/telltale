@@ -27,6 +27,12 @@ linters:
         linters:
           - gosec
         text: "G204|G306"
+      # The Stage 1C rug-pull CLI integration harness invokes go build for the
+      # local CLI binary with explicit argv.
+      - path: cmd/telltale/verify_rugpull_integration_test\.go
+        linters:
+          - gosec
+        text: "G204"
 
 formatters:
   enable:

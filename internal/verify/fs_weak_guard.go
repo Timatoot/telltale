@@ -152,13 +152,13 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err())
 		}
-		plan, err := planToolCall(tool.InputSchema, taintedParameter, probe.payload, SynthHints{}, tool.Name, screen)
+		plan, retried, err := retry.initialPlan(func(h SynthHints) (callPlan, error) {
+			return planToolCall(tool.InputSchema, taintedParameter, probe.payload, h, tool.Name, screen)
+		})
 		if err != nil {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		retry.remember(plan.Args)
 		payloadHadError := false
-		retried := false
 		for {
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err())
@@ -197,6 +197,9 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 			}
 			adjudicator.ObserveTool(plan.Payload, reply, rpcErr, false)
 			if !reply.IsError && callErr == nil {
+				if retried {
+					retry.accept()
+				}
 				payloadHadError = false
 				break
 			}
@@ -231,13 +234,13 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err())
 		}
-		plan, err := planResourceCall(uriTemplate, taintedParameter, probe.payload, SynthHints{}, screen)
+		plan, retried, err := retry.initialPlan(func(h SynthHints) (callPlan, error) {
+			return planResourceCall(uriTemplate, taintedParameter, probe.payload, h, screen)
+		})
 		if err != nil {
 			return inconclusive(model.UnsupportedSchema)
 		}
-		retry.remember(plan.Args)
 		payloadHadError := false
-		retried := false
 		for {
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err())
@@ -277,6 +280,9 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 			}
 			adjudicator.ObserveResource(plan.Payload, reply, rpcErr, false)
 			if callErr == nil {
+				if retried {
+					retry.accept()
+				}
 				payloadHadError = false
 				break
 			}
