@@ -1089,6 +1089,15 @@ func NewStage1SandboxRunner(cfg Stage1RunnerConfig) (*Stage1SandboxRunner, error
 	}, nil
 }
 
+// Canaries returns the per-run filesystem and environment canary values for
+// fail-closed report redaction.
+func (r *Stage1SandboxRunner) Canaries() (string, string) {
+	if r == nil {
+		return "", ""
+	}
+	return r.fsToken, r.envValue
+}
+
 // Close releases the fixture manager after all attempt containers are removed.
 func (r *Stage1SandboxRunner) Close() error {
 	if r == nil || r.closed {

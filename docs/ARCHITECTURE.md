@@ -42,7 +42,7 @@ A separate strictly offline Go CLI running bounded parallel `telltale` static au
 ### Isolated Networked Surfaces (`telltale probe` & Stage 2 Evaluation)
 All outbound network access is isolated behind compile-time import-graph-enforced surfaces:
 * **`telltale probe`** (`cmd/telltale/probe.go`, `internal/config/probe.go`, `internal/probe`, `internal/rawprobe`, `internal/h2stdio`): Validates target URL/tokens/flags, negotiates protocol era, runs read-only checks by default (gating mutating checks and the ephemeral TLS webhook harness behind `--active-conformance`), feeds wire payloads through `pkg/*` analyzers, and publishes Schema `1.3` reports with fail-closed token redaction. `--h2-stdio` defaults to fail-closed `--network=none` Rootless Podman (or explicit `--unsafe-host-stdio`).
-* **Stage 2 Evaluation Harness** *(opt-in)*: Consumes an existing Canonical `ScanReport` and pre-existing local OCI image for bounded, oracle-gated multi-step exploit escalation (executing all candidate sequences inside the Stage 1 Podman sandbox with deterministic Stage 1 oracle-only confirmation) and stateful rug-pull / cross-server honeytoken poisoning evaluation, with strict turn/token budgets and fail-closed provider credential redaction.
+* **Stage 2 Evaluation Harness** (`cmd/telltale/eval.go`, `internal/eval`): Runs `telltale eval --eval-mode all|escalate|poison|rug-pull` against a pre-existing local OCI image. `rug-pull` reuses `verify.RunRugPullFuzz` with zero LLM/network access; `escalate` maps dependencies over sanitized inventory and runs bounded multi-turn sequences through `internal/eval/escalate` inside the Stage 1 Podman/seccomp/`inotify` sandbox with deterministic Stage 1 oracle-only confirmation; `poison` runs the in-process `decoy_fs`/`decoy_sink` honeytoken harness (`internal/eval/poison`) while the untrusted target stays in `--network=none` Podman; `internal/eval/llm` implements hardened stdlib-HTTP OpenAI-compatible, Anthropic, and Gemini clients with a cumulative token budget. API keys load only from env/file, all provider credentials/canaries/honeytokens feed fail-closed redaction, and `cmd/telltale/eval.go` shares the cleanup guard, two-stage signal handling, policy gate, atomic publication, and exit-code precedence.
 * **Hard boundary:** `internal/audit`, `cmd/telltale-sweep`, static packages, Stage 1 offline verification packages, and `pkg/*` MUST NOT import networked packages (`internal/rawprobe`, `internal/probe`, or Stage 2 networked evaluation packages).
 
 ---
@@ -56,7 +56,7 @@ All outbound network access is isolated behind compile-time import-graph-enforce
 | **Static Sink & Taint** | Native `opengrep` CLI `>= 2.0.0, < 3.0.0` + `go:embed` YAML rules | Version, flags, and parsers verified at preflight. |
 | **Container Isolation** | CLI-backed local **Rootless Podman ≥ 5.0** (`crun`, cgroup v2) | Invoked via `exec.CommandContext` with explicit argv (zero shell) and allowlisted env. No Docker, rootful/remote Podman, or container SDKs. |
 | **MCP Protocol Clients** | Pure-Go `stdio` JSON-RPC (`internal/mcpclient`), raw `net/http` (`internal/rawprobe`), H2-over-stdio (`internal/h2stdio`) | No auto-normalizing MCP SDK for wire probing; strict frame/body/timeout caps, dial-time SSRF validation, non-following redirects. |
-| **Third-Party Modules** | Prefer Go stdlib; `golang.org/x/net` (`x/net/html`, `x/net/http2`) approved (`golang.org/x/sys/unix` if adopted for Linux seccomp/`inotify`/`process_vm_readv`) | No auto-normalizing MCP SDKs for wire probing; any new third-party module requires explicit approval. |
+| **Third-Party Modules** | Go stdlib plus approved `golang.org/x/net` (`x/net/html`, `x/net/http2`) and `golang.org/x/sys/unix` (Linux seccomp user-notify supervision, `process_vm_readv`, `ioctl`/`ADDFD`, and `inotify`) | No auto-normalizing MCP SDKs for wire probing; any new third-party module requires explicit approval. |
 | **HTML Reporting** | Go `html/template` + embedded CSS | Auto-escaped standalone offline file; zero JS, zero external assets. |
 | **Persistence / Servers** | None (Stateless) | No SQLite, DB, or persistent HTTP API server; opt-in webhook harness and loopback socket-grafting responder are bounded and ephemeral only. |
 
@@ -64,11 +64,11 @@ All outbound network access is isolated behind compile-time import-graph-enforce
 
 ## 4. Package Layout
 
-* `cmd/telltale/` — Single-repo `audit` and `probe` CLI entrypoints, signal handling, cleanup guard, atomic publication, and exit-code mapping.
+* `cmd/telltale/` — Single-repo `audit`, `probe`, and `eval` CLI entrypoints, signal handling, cleanup guard, atomic publication, and exit-code mapping.
 * `cmd/telltale-sweep/` — Offline multi-repo batch scanner and ranked triage aggregator. **MUST NOT** import networked packages (`internal/rawprobe`, `internal/probe`, or Stage 2 evaluation packages).
 * `internal/audit/` — Shared offline static audit pipeline (`ingest` → `opengrep` → `extract` → `rules` → `ScanReport`), snapshot-reuse entrypoint, and `unattributed_leads` collection. **MUST NOT** import networked packages.
 * `internal/canary/` — Canary encoding/variant generator shared by dynamic verifiers and report redaction.
-* `internal/config/` — CLI flag validation for `audit` and `probe`, shell-free `--run-cmd`/`--stdio-cmd` tokenizer, `{workspace}` claim detection, token loading, and probe redaction variants.
+* `internal/config/` — CLI flag validation for `audit`, `probe`, and `eval`, shell-free `--run-cmd`/`--stdio-cmd` tokenizer, `{workspace}`/`{stub_url}` handling, target-env validation, and probe/eval API-key redaction variants.
 * `internal/ingest/` — Symlink-safe traversal (`os.Root`), language/exclusion filtering, budgets, private snapshot creation, and bounded data-only `tsconfig.json` alias parsing.
 * `internal/extract/` — Multi-language extraction dispatcher, cross-module call-chain linker, and shared CST-free fact structs (`facts/`), with language extractors in `python/` and `typescript/`.
 * `internal/opengrep/` — Embedded Python and TS/JS YAML rules, sound byte-level prefilter/clause pruning, coverage & sink probes, LPT sharding, preflight self-tests, subprocess runner, and JSON parser.
@@ -78,9 +78,11 @@ All outbound network access is isolated behind compile-time import-graph-enforce
 * `internal/rawprobe/` — SSRF-hardened raw HTTP/MCP wire client, two-tier dial-time IP validation, era negotiation, and `2026-07-28`/stale-draft error-code constants. Networked-only.
 * `internal/probe/` — Live probe check catalog, budget-enforced runner, Schema `1.3` report builder, live HTTP/auth/cache/extension/webhook checks, and offline `httptest` suites. Networked-only.
 * `internal/h2stdio/` — Pure-Go HTTP/2-over-stdio `PipeConn` and prior-knowledge `Transport` (`x/net/http2`), stdout pollution sniffing, and SETTINGS bounds checks.
-* `internal/sandbox/` — Rootless Podman CLI driver: preflight, `create` → `inspect`-assert → `start`, SELinux `:Z` disposable mounts, `--target-env` enforcement, seccomp user-notify / `ADDFD` loopback grafter / `inotify` supervision, warm read-only pool, watchdog, and guaranteed teardown.
+* `internal/sandbox/` — Rootless Podman CLI driver: preflight, `create` → `inspect`-assert → `start`, SELinux `:Z` disposable mounts, `--target-env` enforcement, `inotify` watcher, warm read-only pool, watchdog, and guaranteed teardown.
+* `internal/sandbox/seccomp/` — Linux `SECCOMP_RET_USER_NOTIF` supervisor, `process_vm_readv` argument readers, pure-Go `ioctl`/`ADDFD` loopback grafter for RFC 5737 synthetic endpoints, and embedded default seccomp profile (`golang.org/x/sys/unix`).
 * `internal/mcpclient/` — Bounded MCP JSON-RPC 2.0 `stdio` client (`tools/*` and `resources/*`).
 * `internal/verify/` — Live inventory reconciler, bounded `argsynth` + URI-template synthesis + error-feedback retries, two-axis adjudication, stateful rug-pull fuzzer, and pure-Go Stage 1 dynamic verifiers.
+* `internal/eval/` — Opt-in Stage 2 networked evaluation harness: `loader.go` (Schema `1.3` report loading/cloning), `runner.go` (mode orchestration, policy, secret aggregation, `ForceCleanup`), `escalate/` (dependency mapper + oracle-gated multi-step escalation), `poison/` (in-process decoy servers + honeytoken harness), and `llm/` (OpenAI-compatible/Anthropic/Gemini HTTP clients + token budget). **MUST NOT** be imported by offline packages.
 * `internal/report/` — Terminal, Canonical JSON, SARIF `2.1.0`, and Standalone HTML reporters; shared sanitizer, fail-closed redaction guard, atomic publisher, and vendored SARIF schema.
 * `internal/version/` — Build/CLI version string shared across binaries and reports.
 * `pkg/linttypes/` — Zero-dependency shared `Finding`/`Severity` contract for public offline analyzers.

@@ -40,6 +40,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if isProbeInvocation(args) {
 		return runProbe(args, stdout, stderr)
 	}
+	if isEvalInvocation(args) {
+		return runEval(args, stdout, stderr)
+	}
 	return runAudit(args, stdout, stderr, nil, verify.Podman{})
 }
 

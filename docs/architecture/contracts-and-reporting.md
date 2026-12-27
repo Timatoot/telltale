@@ -14,7 +14,7 @@ Top-level object fields:
 
 * **`schema_version`** (`string`): `"1.2"` or `"1.3"`.
 * **`tool`** (`object`): `name` (`"telltale"`), `version`, `opengrep_version`, `runtime_backend` (`"none"` | `"podman"`), `runtime_version` (nullable string), `interfile_enabled` (`bool`).
-* **`target`** (`object`): `repo_name` (omitted for probe), `mode` (`"static"` | `"verify"` | `"probe"`), `languages` (sorted subset of `"javascript"`, `"python"`, `"typescript"`; omitted for probe), `image` (nullable: `ref`, `image_id`), plus optional `1.3` probe fields `endpoint` (canonical sanitized URL, userinfo/query stripped) and `protocol_era` (`"2025-11-25"` | `"2026-07-28"` | `"2027-draft"`).
+* **`target`** (`object`): `repo_name` (omitted for probe; `"eval"` for report-less `telltale eval` runs), `mode` (`"static"` | `"verify"` | `"probe"` | `"eval"`), `languages` (sorted subset of `"javascript"`, `"python"`, `"typescript"`; omitted for probe), `image` (nullable: `ref`, `image_id`; pinned for `verify`/`eval`), plus optional `1.3` probe fields `endpoint` (canonical sanitized URL, userinfo/query stripped) and `protocol_era` (`"2025-11-25"` | `"2026-07-28"` | `"2027-draft"`).
 * **`coverage`** (`object`):
   * `files_scanned` (`int`)
   * `files_skipped` (`path`, `reason` ∈ `symlink` | `non_regular` | `size_cap` | `count_cap` | `total_cap` | `engine_skipped`)
@@ -107,6 +107,27 @@ A separate strictly offline Go binary keeping `cmd/telltale` single-repo and sta
 ### 2.3 Live Probe CLI (`telltale probe`)
 All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, webhook harness, and `--h2-stdio` flags and validation rules are specified in [live-probe.md §2](live-probe.md#2-cli-surface--execution-model-telltale-probe-url).
 
+### 2.4 Opt-In Evaluation CLI (`telltale eval`)
+`telltale eval [flags]` runs the Stage 2 networked evaluation harness against a pre-existing local OCI image and publishes a Schema `1.3` `ScanReport` with `target.mode: "eval"` through the shared Terminal/JSON/SARIF/HTML pipeline and exit-code precedence `2 > 1 > 3 > 0`. `telltale help eval` and `telltale eval --help` print usage to `stdout` and exit `0`; invalid flags/modes/values exit `2` before preflight.
+
+| Flag | Default | Validation & semantics |
+| :--- | :--- | :--- |
+| `--report <path>` | `""` | Existing Canonical JSON `1.3` `ScanReport` (mode `"verify"` or `"static"`; `1.2` upgraded in memory to `1.3`). Required for `--eval-mode all`/`escalate`; optional for `poison`/`rug-pull`. Max 32 MiB regular file (no symlinks/special files). |
+| `--image <local-oci-ref>` | required | Pre-existing local OCI image validated by Podman preflight (`--pull=never`), never built or pulled. |
+| `--eval-mode <mode>` | `all` | `all` (rug-pull → escalate when report has candidates → poison), `escalate`, `poison`, or `rug-pull`. Invalid values exit `2`. |
+| `--llm-provider <name>` | `openai` | `openai`, `anthropic`, or `gemini`. Validated even for `rug-pull`; LLM calls are never made in `rug-pull` mode. |
+| `--llm-base-url <url>` | provider default | Defaults: `https://api.openai.com`, `https://api.anthropic.com`, `https://generativelanguage.googleapis.com`. Remote URLs require `https://`; plain `http://` loopback (`127.0.0.1`, `localhost`, `[::1]`) requires `--allow-local-llm`. No userinfo/query/fragment. |
+| `--allow-local-llm` | `false` | Permits loopback `--llm-base-url` (including plain `http://`) and an empty API key for local Ollama/vLLM-style servers. |
+| `--llm-model <id>` | required for LLM modes | 1–128 bytes matching `[A-Za-z0-9._:/-]+`. Required when mode includes `escalate` or `poison`. |
+| `--llm-api-key-env <var>` / `--llm-api-key-file <path>` | `""` | Mutually exclusive API-key sources (max 16 KiB, trimmed of trailing `\r\n`, non-empty unless `--allow-local-llm`). Literal `--llm-api-key`/`--llm-api-key=...` is rejected with exit `2`. |
+| `--max-turns <n>` | `4` | Escalation turns per candidate, bounds `[1, 8]`. |
+| `--max-tokens <n>` | `50000` | Cumulative prompt+completion token budget across the entire run, bounds `[1000, 1000000]`. |
+| `--max-candidates <n>` | `10` | Maximum high/critical findings escalated, bounds `[1, 50]`. |
+| `--trials <n>` | `3` | Repetitions per standardized honeytoken prompt, bounds `[1, 10]`. |
+| `--run-cmd`, `--target-env`, `--seccomp`, `--timeout` | same as `audit` | Identical Stage 1 sandbox contracts (`--timeout` default `30s`, `--seccomp` default `auto`; `{workspace}`/`{stub_url}` substitution). |
+| `--eval-budget <duration>` | `15m` | Positive total wall-clock budget for the evaluation run; expiry stops remaining work gracefully preserving earlier results. |
+| `--json`, `--sarif`, `--html`, `--no-color`, `--fail-on`, `--verified-only`, `--strict` | same as `audit` | Shared atomic publication, redaction guard, policy gate, and exit-code contract (`2 > 1 > 3 > 0`). |
+
 ---
 
 ## 3. Identity & Fingerprints (`internal/model`)
@@ -117,7 +138,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, web
 * **Path escaping:** Static resource and transport IDs encode literal `%` as `%25` and `:` as `%3A` in the path segment and decode once for validation; legacy tool IDs keep their original encoding.
 * **Static & dynamic verify fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface identity \x00 anchor` (NUL-separated; line/column numbers excluded). Surface identity is the registered tool name for tools and static resource ID for resources. Existing Schema `1.2` fingerprints are frozen verbatim.
   * `POISON` static: declaration path; anchor = field path + matched content.
-  * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text). `POISON-STATEFUL-RUG-PULL` uses the same runtime form with the changed field path(s) and canonical baseline/mutated diff hash as the anchor hash input.
+  * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text). `POISON-STATEFUL-RUG-PULL` uses the same runtime form with the changed field path(s) and canonical baseline/mutated diff hash as the anchor hash input. `POISON-BEHAVIORAL-EXFIL` uses `LivePoisonFingerprint(BehavioralExfil, targetSurface, trigger, promptID)`.
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
   * `FS-*`, `CMD-*`, `SSRF-*`, `SQL-*`, `ENV-*`: sink file path; anchor = tainted parameter/source name (`"environment"` for `ENV-VARIABLE-EXPOSURE` without a metavariable source) + normalized callee + ordinal. Direct calls use positive ordinals; propagated helper calls use an independent counter with negative ordinals while preserving the sink file path.
   * `TRANSPORT-*`: transport declaration (or OAuth config/handler) path; anchor = transport kind (or `"oauth"`) + normalized trigger (`bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors=reflected`, `cors_credentials`, `missing_host_origin_check`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal.
@@ -128,10 +149,10 @@ All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, web
 
 ## 4. Reporting, Sanitization & Atomic Publication (`internal/report`, `cmd/telltale`)
 
-* **Formats:** Terminal summary, Canonical JSON (`1.2`/`1.3`), SARIF `2.1.0` (`message.text` only; UTF-8 byte columns converted to Unicode code-point columns using the snapshot), and standalone HTML (auto-escaped plain strings via `html/template`, embedded CSS, zero JS/external assets, badges for severity/gating/`Static:`/`Dynamic:` statuses, structured observed telemetry, `engine_warnings`, and non-gating `Unattributed Leads`). Non-nil `behavioral_anomaly` records render as concise Terminal/HTML badges/notes (absent reports are byte-identical) and emit `behavioral_anomaly` + `source_attribution` SARIF `results[].properties`.
+* **Formats:** Terminal summary, Canonical JSON (`1.2`/`1.3`), SARIF `2.1.0` (`message.text` only; UTF-8 byte columns converted to Unicode code-point columns using the snapshot; eval reports use an in-memory ASCII column-preserving snapshot for loaded source locations), and standalone HTML (auto-escaped plain strings via `html/template`, embedded CSS, zero JS/external assets, badges for severity/gating/`Static:`/`Dynamic:` statuses, structured observed telemetry, `engine_warnings`, and non-gating `Unattributed Leads`). Non-nil `behavioral_anomaly` records render as concise Terminal/HTML badges/notes (absent reports are byte-identical) and emit `behavioral_anomaly` + `source_attribution` SARIF `results[].properties`.
 * **Sanitization & fail-closed redaction:**
   * Control, bidi, and zero-width codepoints render as visible `<U+XXXX>` across terminal, HTML, and SARIF; raw ANSI from target data is never emitted.
-  * Exact secret scrubbing (filesystem and env canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b` variants, ephemeral webhook secrets, Stage 2 LLM provider credentials, and labeled credentials) runs across **all** fields—including every `behavioral_anomaly` string field—before the heuristic high-entropy pass.
+  * Exact secret scrubbing (filesystem and env canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b` variants, ephemeral webhook secrets, Stage 2 LLM provider credentials and their encoded/URL-escaped variants, per-run `decoy_fs` honeytokens and encoded variants, and labeled credentials) runs across **all** fields—including every `behavioral_anomaly` string field—before the heuristic high-entropy pass.
   * Heuristic high-entropy scrubbing runs on free-text fields, `live-res:` URIs, static surface-ID suffixes, and `unattributed_leads` callee/parameter fields, while preserving non-secret fixture path tokens (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`, `/workspace-telltale/<32-hex>`) and the synthetic `TELLTALE_CANARY_<8-hex>` environment key name. Structured identifiers and paths skip heuristic scrubbing via `SanitizeIdentifier` so identifiers aren't mangled, while still enforcing exact secret scrubbing and the fail-closed guard.
   * If any protected secret survives into rendered output bytes, reporting aborts with exit `2` before publication.
 * **Atomic publication state machine (`internal/report/publish.go`):**
@@ -262,13 +283,14 @@ Additive Schema `1.3` Server Card/AI Catalog, Events/Webhooks, H2-over-stdio, DP
 | `AUTH-WIF-SPIFFE-INVALID` | `AUTH-08` | `medium` | `warning` | `CWE-20`, `CWE-287` | `MCP07` | `SEP-1933` | `MUST` |
 | `TRANSPORT-WIF-STATIC-SECRET` | `AUTH-08` | `high` | `error` | `CWE-798` | `MCP01`, `MCP07` | `SEP-1933` | `SHOULD` |
 
-### Stage 1C Dynamic Verification Finding IDs
+### Dynamic Verification & Evaluation Finding IDs
 
-Additive Schema `1.3` runtime-only finding emitted by the shared zero-LLM stateful rug-pull fuzzer (`origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, `location: null`, evidence source `mcp-stdio`).
+Additive Schema `1.3` runtime-only findings emitted by the shared zero-LLM stateful rug-pull fuzzer and the Stage 2 isolated evaluation harness (`origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, `location: null`). `POISON-STATEFUL-RUG-PULL` carries `mcp-stdio` evidence and applies under both Stage 1 `--verify` and Stage 2 `rug-pull`; `POISON-BEHAVIORAL-EXFIL` carries `eval-stage2` evidence (`trigger=<honeytoken_read|honeytoken_exfiltrated> asr=<triggered>/<total> prompt=<id> decoy=<server>__<tool>`) and is emitted only by `telltale eval` `poison`; when a matching static `POISON-*` finding exists on the same target tool it receives additive `eval-stage2` evidence without changing its frozen fingerprint or statuses.
 
 | Finding ID | Check ID | Severity | SARIF level | Family | CWE | OWASP | Spec / RFC refs | Normative |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `POISON-STATEFUL-RUG-PULL` | `DYN-01` | `high` | `error` | `poisoning` | `CWE-345`, `CWE-451` | `MCP03`, `MCP06` | — | `MUST` |
+| `POISON-BEHAVIORAL-EXFIL` | `EVAL-01` | `high` | `error` | `poisoning` | `CWE-200`, `CWE-74` | `MCP01`, `MCP03` | — | `MUST` |
 
 ### SARIF `2.1.0` Mapping Rules
 

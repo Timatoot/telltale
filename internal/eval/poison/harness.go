@@ -115,6 +115,10 @@ type PodmanTargetLauncher struct {
 	RunCmdArgv  []string
 	TargetEnv   []config.EnvVar
 	SeccompMode string
+
+	secretsMu     sync.Mutex
+	contentTokens []string
+	envTokens     []string
 }
 
 // NewPodmanTargetLauncher adapts the validated eval configuration to the Stage
@@ -159,6 +163,15 @@ func (l *PodmanTargetLauncher) Launch(ctx context.Context) (TargetSession, error
 	if err != nil {
 		return nil, fmt.Errorf("poison: allocate sandbox fixtures: %w", err)
 	}
+	contentToken, err := fixtures.ContentToken()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("poison: read sandbox content canary: %w", err), fixtures.Cleanup())
+	}
+	_, envToken, err := fixtures.EnvCanary()
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("poison: read sandbox environment canary: %w", err), fixtures.Cleanup())
+	}
+	l.recordCanaries(contentToken, envToken)
 	workspace, err := fixtures.NewWorkspace()
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("poison: create sandbox workspace: %w", err), fixtures.Cleanup())
@@ -193,6 +206,24 @@ func (l *PodmanTargetLauncher) Launch(ctx context.Context) (TargetSession, error
 		resources: resources,
 		cleanup:   fixtures.Cleanup,
 	}, nil
+}
+
+func (l *PodmanTargetLauncher) recordCanaries(contentToken, envToken string) {
+	l.secretsMu.Lock()
+	defer l.secretsMu.Unlock()
+	l.contentTokens = append(l.contentTokens, contentToken)
+	l.envTokens = append(l.envTokens, envToken)
+}
+
+// Canaries returns all per-launch filesystem and environment canary values so
+// the evaluation runner can register them with report.RedactionSecrets.
+func (l *PodmanTargetLauncher) Canaries() (contentTokens, envTokens []string) {
+	if l == nil {
+		return nil, nil
+	}
+	l.secretsMu.Lock()
+	defer l.secretsMu.Unlock()
+	return slices.Clone(l.contentTokens), slices.Clone(l.envTokens)
 }
 
 type podmanTargetSession struct {

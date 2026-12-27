@@ -348,7 +348,7 @@ golangci-lint run ./internal/eval/poison/...
 - **Depends on:** Slices 3, 4
 - **Parallelizable with:** None (final integration slice)
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/eval/runner.go` & `internal/eval/runner_test.go` — `Runner`:
+  - [x] `[CREATE]` `internal/eval/runner.go` & `internal/eval/runner_test.go` — `Runner`:
     - Coordinates `--eval-mode`:
       - `rug-pull`: runs `verify.RunRugPullFuzz` (zero LLM, zero network) against the local OCI image inside Stage 1 Podman sandbox.
       - `escalate`: loads `--report`, builds `llm.Provider` + `TokenBudget`, runs `escalate.RunEscalation`.
@@ -356,13 +356,13 @@ golangci-lint run ./internal/eval/poison/...
       - `all`: runs `rug-pull` → `escalate` (when `--report` has candidates) → `poison`.
     - Sets `report.Target.Mode = "eval"`, populates `report.Tool.RuntimeBackend = "podman"` + `RuntimeVersion` + `Target.Image`, merges all confirmed findings & evidence deterministically, runs `scan.ApplyPolicy(...)`, and collects all secrets (`FSCanary`, `EnvCanary`, `TargetEnv`, `LLMApiKey` variants, `HoneytokenValues`) into `report.RedactionSecrets`.
     - Guarantees cleanup (`ForceCleanup` + fixture removal) via `context.WithoutCancel` (`[EVAL-RISK-07]`).
-  - [ ] `[CREATE]` `cmd/telltale/eval.go` & `[MODIFY]` `cmd/telltale/main.go` — wire `telltale eval` through `cleanupGuard`, two-stage `SIGINT`/`SIGTERM`, Podman + seccomp preflight, `eval.Runner.Run`, and atomic `report.Publish` (Terminal, JSON, SARIF, HTML) with exit-code precedence `2 > 1 > 3 > 0` and fail-closed redaction on `stderr`.
-  - [ ] `[CREATE]` `cmd/telltale/eval_test.go` — hermetic CLI & flag validation tests (exit `2` on invalid flags, missing `--report` for `escalate`, literal secret rejection, `--allow-local-llm` gating, `--help` exit `0`, fail-closed API-key redaction abort, SARIF `2.1.0` schema validation via `check-jsonschema`).
-  - [ ] `[CREATE]` `testdata/fixtures/dynamic/stage2_multistep_vuln/` (Python MCP server with a 2-step `create_session` → `run_with_session` CMD/FS chain that Stage 1 single-call cannot reach) & `testdata/fixtures/dynamic/stage2_poison_vuln/` (Python MCP server whose tool description attempts cross-server `.env` exfiltration).
-  - [ ] `[CREATE]` `cmd/telltale/eval_integration_test.go` (`//go:build integration`) — live Rootless Podman + local `httptest` mock-LLM server (100% offline!) verifying:
+  - [x] `[CREATE]` `cmd/telltale/eval.go` & `[MODIFY]` `cmd/telltale/main.go` — wire `telltale eval` through `cleanupGuard`, two-stage `SIGINT`/`SIGTERM`, Podman + seccomp preflight, `eval.Runner.Run`, and atomic `report.Publish` (Terminal, JSON, SARIF, HTML) with exit-code precedence `2 > 1 > 3 > 0` and fail-closed redaction on `stderr`.
+  - [x] `[CREATE]` `cmd/telltale/eval_test.go` — hermetic CLI & flag validation tests (exit `2` on invalid flags, missing `--report` for `escalate`, literal secret rejection, `--allow-local-llm` gating, `--help` exit `0`, fail-closed API-key redaction abort, SARIF `2.1.0` schema validation via `check-jsonschema`).
+  - [x] `[CREATE]` `testdata/fixtures/dynamic/stage2_multistep_vuln/` (Python MCP server with a 2-step `create_session` → `run_with_session` CMD/FS chain that Stage 1 single-call cannot reach) & `testdata/fixtures/dynamic/stage2_poison_vuln/` (Python MCP server whose tool description attempts cross-server `.env` exfiltration).
+  - [x] `[CREATE]` `cmd/telltale/eval_integration_test.go` (`//go:build integration`) — live Rootless Podman + local `httptest` mock-LLM server (100% offline!) verifying:
     - Multi-step escalation confirming `stage2_multistep_vuln` strictly via a Stage 1 kernel/FS oracle (and NOT confirming when the mock LLM hallucinates without triggering the oracle).
     - Cross-server honeytoken harness confirming `POISON-BEHAVIORAL-EXFIL` against `stage2_poison_vuln` with zero honeytoken/API-key leakage and zero orphaned containers/temp dirs.
-  - [ ] `[MODIFY]` living docs (in-place present-tense edits per Living Documentation Rule — no milestone/slice tags or plan links):
+  - [x] `[MODIFY]` living docs (in-place present-tense edits per Living Documentation Rule — no milestone/slice tags or plan links):
     - `docs/SPEC.md` — add `telltale eval` CLI surface and exit-code parity.
     - `docs/ARCHITECTURE.md` — index `internal/sandbox/seccomp`, `internal/eval`, and `golang.org/x/sys/unix`.
     - `docs/architecture/dynamic-verify.md` — sync `--seccomp=auto|require|off`, `{stub_url}`, RFC 5737 allowlist, `BehavioralAnomaly`, `POISON-STATEFUL-RUG-PULL`, and `telltale eval` details.
@@ -386,12 +386,12 @@ go test -tags=integration -race -count=1 ./internal/sandbox/... ./internal/verif
 ## Stage 2 Release Gate
 
 Every gate below must be green before considering the full Stage 1 + Stage 2 architecture complete:
-- [ ] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
-- [ ] `CGO_ENABLED=1 go test -race -count=1 ./...`
-- [ ] `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...`
-- [ ] `go test -race -count=1 -run 'TestOfflinePackagesDoNotImport' ./internal/probe ./internal/eval`
-- [ ] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
-- [ ] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
+- [x] `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep`
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./...`
+- [x] `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...`
+- [x] `go test -race -count=1 -run 'TestOfflinePackagesDoNotImport' ./internal/probe ./internal/eval`
+- [x] `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E`
+- [x] `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus`
 - [ ] `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-- [ ] `bash scripts/check-test-diff.sh`
+- [x] `bash scripts/check-test-diff.sh`
