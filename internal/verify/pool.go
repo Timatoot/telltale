@@ -389,10 +389,36 @@ func (s *warmPooledSession) ListTools(ctx context.Context) ([]mcpclient.LiveTool
 	return cur.ListTools(ctx)
 }
 
+func (s *warmPooledSession) ListToolsWithMeta(ctx context.Context, meta map[string]any) ([]mcpclient.LiveTool, error) {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return nil, err
+	}
+	if lister, ok := cur.(interface {
+		ListToolsWithMeta(context.Context, map[string]any) ([]mcpclient.LiveTool, error)
+	}); ok {
+		return lister.ListToolsWithMeta(ctx, meta)
+	}
+	return cur.ListTools(ctx)
+}
+
 func (s *warmPooledSession) ListResources(ctx context.Context) ([]mcpclient.LiveResource, error) {
 	cur, _, err := s.ensureSession()
 	if err != nil {
 		return nil, err
+	}
+	return cur.ListResources(ctx)
+}
+
+func (s *warmPooledSession) ListResourcesWithMeta(ctx context.Context, meta map[string]any) ([]mcpclient.LiveResource, error) {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return nil, err
+	}
+	if lister, ok := cur.(interface {
+		ListResourcesWithMeta(context.Context, map[string]any) ([]mcpclient.LiveResource, error)
+	}); ok {
+		return lister.ListResourcesWithMeta(ctx, meta)
 	}
 	return cur.ListResources(ctx)
 }

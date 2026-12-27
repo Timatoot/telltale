@@ -343,13 +343,25 @@ func (c *Client) peerMethod(msg envelope) error {
 
 // Initialize negotiates the pinned revision and completes the MCP handshake.
 func (c *Client) Initialize(ctx context.Context) error {
+	return c.InitializeWithClientInfo(ctx, "telltale", version.Version)
+}
+
+// InitializeWithClientInfo negotiates the pinned revision using the supplied
+// client identity. Empty values fall back to the default telltale identity.
+func (c *Client) InitializeWithClientInfo(ctx context.Context, name, clientVersion string) error {
+	if name == "" {
+		name = "telltale"
+	}
+	if clientVersion == "" {
+		clientVersion = version.Version
+	}
 	return c.operate(ctx, func() error {
 		if c.initialized {
 			return ErrProtocolViolation
 		}
 		r, err := c.exchange("initialize", initializeParams{
 			ProtocolVersion: protocolVersion,
-			ClientInfo:      implementation{Name: "telltale", Version: version.Version},
+			ClientInfo:      implementation{Name: name, Version: clientVersion},
 		})
 		if err != nil {
 			return err
@@ -393,12 +405,17 @@ func appendPage[T any](items []T, raw json.RawMessage, valid func(T) bool) ([]T,
 // ListTools returns only complete inventories. A continuation beyond either
 // bound or a cursor cycle invalidates the session and the whole inventory.
 func (c *Client) ListTools(ctx context.Context) ([]LiveTool, error) {
-	return listInventory(ctx, c, listTools, func(tool LiveTool) bool {
+	return c.ListToolsWithMeta(ctx, nil)
+}
+
+// ListToolsWithMeta sends an optional _meta object on every tools/list page.
+func (c *Client) ListToolsWithMeta(ctx context.Context, meta map[string]any) ([]LiveTool, error) {
+	return listInventory(ctx, c, listTools, meta, func(tool LiveTool) bool {
 		return tool.Name != "" && len(tool.InputSchema) != 0 && tool.InputSchema[0] == '{'
 	})
 }
 
-func listInventory[T any](ctx context.Context, c *Client, method string, valid func(T) bool) ([]T, error) {
+func listInventory[T any](ctx context.Context, c *Client, method string, meta map[string]any, valid func(T) bool) ([]T, error) {
 	var items []T
 	err := c.operate(ctx, func() error {
 		if !c.initialized {
@@ -407,7 +424,7 @@ func listInventory[T any](ctx context.Context, c *Client, method string, valid f
 		var cursor *string
 		seen := make(map[string]bool)
 		for page := 1; ; page++ {
-			r, err := c.exchange(method, listParams{Cursor: cursor})
+			r, err := c.exchange(method, listParams{Cursor: cursor, Meta: meta})
 			if err != nil {
 				return err
 			}

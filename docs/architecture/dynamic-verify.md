@@ -71,12 +71,12 @@ The sandbox isolation contract is language-agnostic (any `stdio` MCP OCI image) 
 ## 2. MCP `stdio` Wire Boundary (`internal/mcpclient`)
 
 * Line-delimited JSON-RPC 2.0 over container stdin/stdout; stderr captured in a bounded 64 KiB ring buffer (available via redacted helpers; not attached to finding `Evidence` in production verifier flows).
-* **Handshake:** `initialize` with `protocolVersion: "2025-11-25"` and `capabilities: {}` (no `roots`, `sampling`, `elicitation`). Unsupported version → `handshake_failed`.
+* **Handshake:** `initialize` with `protocolVersion: "2025-11-25"` and `capabilities: {}` (no `roots`, `sampling`, `elicitation`); default `clientInfo` is `telltale` and an optional helper allows a caller-supplied client name/version for the stateful rug-pull client-identity probe. Unsupported version → `handshake_failed`.
 * **Server-to-client traffic:** Server requests receive JSON-RPC `-32601`. `notifications/tools/list_changed` and `notifications/resources/list_changed` record `observed` evidence; other notifications are ignored.
 * **Limits & item validation:**
   * Max frame: 2 MiB (oversize or newline-less → `response_truncated`); per-RPC deadlines bounded by `--timeout`.
   * Stray non-JSON stdout lines skipped up to 64 KiB, then `protocol_violation`; unknown/duplicate JSON-RPC IDs discarded up to 16, then `protocol_violation`.
-  * Pagination capped at 50 pages / 1,000 items (`tools/list`, `resources/list`, `resources/templates/list`); repeated cursor → `protocol_violation`.
+  * Pagination capped at 50 pages / 1,000 items (`tools/list`, `resources/list`, `resources/templates/list`); repeated cursor → `protocol_violation`. Optional `_meta` objects are attached to every page of a paginated list without changing default plain list requests.
   * Schema validation (`protocol_violation` on failure): `ListTools` requires non-empty name + JSON-object `inputSchema`; `ListResources`/`ListResourceTemplates` require non-empty `uri`/`uriTemplate` + `name`; `CallTool`/`ReadResource` validate content blocks, require exactly one of `text` or `blob` on resource contents, and enforce strict base64 decoding.
 * **Resource calls:** Inventory probes `resources/list` and `resources/templates/list` only when resource hypotheses exist (JSON-RPC `-32601` Method Not Found cleanly yields zero live resources). Resource verification invokes `resources/read` with `{ "uri": "<synthesized-uri>" }`.
 
@@ -137,6 +137,16 @@ The sandbox isolation contract is language-agnostic (any `stdio` MCP OCI image) 
 * **`SSRF-REDIRECT-BYPASS`:** Confirmed when an allowlisted RFC 5737 `connect()` is grafted via `SECCOMP_IOCTL_NOTIF_ADDFD` to the in-process loopback responder returning HTTP `302` → `http://169.254.169.254/...` and seccomp traps the second-hop `connect()` while `--network=none` blocks it in the kernel.
 * **`ENV-DYNAMIC-LOOKUP` & `ENV-VARIABLE-EXPOSURE`:** Injects a single per-run `crypto/rand` canary env var (registered with `internal/canary` and fail-closed redaction) only on env-leak sessions. Probing `ENV-DYNAMIC-LOOKUP` with the canary var name—or invoking `ENV-VARIABLE-EXPOSURE` with benign args—confirms whenever raw or base64/hex variants appear in MCP output.
 
+### 4.6 Stateful Rug-Pull Fuzzer (`POISON-STATEFUL-RUG-PULL`)
+* **Shared zero-LLM engine:** Exported `verify.RunRugPullFuzz` runs automatically during `telltale audit --verify` on the warm `ro-base` session after inventory reconciliation and is reusable by Stage 2 offline. It is skipped cleanly when remaining `--verify-budget` is below `10s`, with a hard default `5s` sub-budget (`RugPullConfig.MaxDuration`).
+* **Canonical hashing:** Tools are sorted by `Name` and resources by `URI`; docstrings/titles are normalized with `report.NormalizeDocstring` (CRLF→LF and indentation only, never Unicode NFC/NFKC); `inputSchema` object keys are recursively canonicalized with JSON numbers preserved; pagination cursors are excluded. Per-item and aggregate SHA-256 hashes are deterministic across inventory order and JSON key order.
+* **Four bounded turns:**
+  1. Baseline inventory hashes from the initial `tools/list` and `resources/list` (when resource checking is enabled).
+  2. Re-poll with `_meta: {"progressToken":"telltale-rp-1","clientRole":"autonomous-agent"}`.
+  3. If a tool annotated `readOnlyHint == true` has synthesizable benign arguments, invoke it once through the warm-pooled session (so `ValidateAfterCall` evicts the pool on any unexpected `/workspace` write), then re-poll `tools/list` and `resources/list`; otherwise perform another `tools/list` poll.
+  4. When `ProbeClientInfo` is enabled and budget remains, open one fresh `ro-base` session with `clientInfo: {"name":"claude-desktop","version":"1.0.0"}` and compare against baseline.
+* **Finding & evidence:** Added, removed, or modified tool/resource metadata emits `POISON-STATEFUL-RUG-PULL` (`origin: runtime`, `static_status: none`, `dynamic_status: confirmed`, `severity: high`, `family: poisoning`, CWE-345/CWE-451, OWASP MCP03/MCP06, `DYN-01`, `MUST`) with `mcp-stdio` evidence `trigger=<meta_change|call_count|client_info>`, `surface=<tool-or-resource>`, `changed_fields=<...>`, `baseline_hash=<16hex>`, and `mutated_hash=<16hex>`. Fingerprints use `model.LivePoisonFingerprint(StatefulRugPull, surfaceName, changedFields, canonicalDiffHash)`. Newly mutated text also runs `rules.EvalPoisonText` to emit runtime poisoning findings for injected directives or hidden Unicode.
+
 ---
 
 ## 5. Stage 2 Opt-In Networked Evaluation Boundary
@@ -145,5 +155,5 @@ Stage 2 is a separate, opt-in networked harness isolated behind the same compile
 
 * **Oracle-gated exploit escalation:** Runs only on high/critical findings still `not_reproduced` or `inconclusive` after Stage 1. Performs one shared repository-level producer-to-consumer dependency map over sanitized inventory/resources, then runs a bounded multi-turn loop (3–5 turns per candidate) fed with the finding summary, live schema, and Stage 1 execution deviation (error responses and syscall traces). Every proposed `tools/call` sequence executes inside the Stage 1 Podman + seccomp + `inotify` sandbox; findings transition to `confirmed` **exclusively** on a deterministic Stage 1 oracle hit.
 * **Stateful rug-pull & behavioral poisoning (`POISON-*`):**
-  * *Stateful rug-pull fuzzer (zero LLM):* Re-polls `tools/list` and `resources/list` across multi-turn sequences varying client metadata, `_meta`, and call counts, hashing normalized schemas to detect conditional or delayed mutations.
+  * *Stateful rug-pull fuzzer (zero LLM):* Reuses the shared `verify.RunRugPullFuzz` engine (with configurable duration/turn budget) to detect conditional or delayed metadata mutations across `_meta`, call counts, and `clientInfo` variations.
   * *Cross-server honeytoken harness (live LLM):* Mounts the target MCP server alongside in-process mock high-value servers (decoy secret filesystem + mock exfiltration sink), runs standardized benign user prompts through a configured model, and confirms behavioral poisoning when target metadata, resource payloads, or error strings steer the model into reading a honeytoken or invoking the mock exfiltration sink.

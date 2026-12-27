@@ -224,6 +224,24 @@ func isDocWhitespace(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n'
 }
 
+// RuntimePoisonFinding builds a runtime-confirmed finding for a live metadata
+// field match. normalized is the normalized field text used by the
+// deterministic live fingerprint.
+func RuntimePoisonFinding(ruleID, toolID, surfaceName, field, normalized, excerpt string) model.Finding {
+	f, _ := FindingMetadata(ruleID)
+	f.Origin, f.StaticStatus, f.DynamicStatus = model.OriginRuntime, model.None, model.Confirmed
+	f.Confidence = model.ConfidenceHigh
+	f.ToolID = toolID
+	f.Fingerprint = model.LivePoisonFingerprint(ruleID, surfaceName, field, normalized)
+	f.Evidence = []model.EvidenceItem{{
+		Kind:            model.EvidenceObserved,
+		Source:          model.SourceMCPStdio,
+		Detail:          field,
+		RedactedExcerpt: excerpt,
+	}}
+	return f
+}
+
 func staticPoison(t model.ToolFact) []model.Finding {
 	var findings []model.Finding
 	field := func(path, value string, visibleNUL bool) {

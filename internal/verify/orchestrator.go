@@ -124,11 +124,15 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		return secrets, err
 	}
 	secrets.EnvCanary = envToken
-	needsResources := slices.ContainsFunc(hypotheses, func(h rules.VerificationHypothesis) bool {
+	rugPullAllowed := false
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) >= rugPullMinBudget {
+		rugPullAllowed = true
+	}
+	resourceHypotheses := slices.ContainsFunc(hypotheses, func(h rules.VerificationHypothesis) bool {
 		return strings.HasPrefix(h.SurfaceID, "res:")
 	})
-	needsWarmPool := slices.ContainsFunc(hypotheses, isWarmPoolEligible)
-	live, invEvidence, adopted, inventoryErr := o.inventory(ctx, cfg, fixtures, needsResources, needsWarmPool)
+	needsWarmPool := slices.ContainsFunc(hypotheses, isWarmPoolEligible) || rugPullAllowed
+	live, invEvidence, adopted, inventoryErr := o.inventory(ctx, cfg, fixtures, resourceHypotheses, needsWarmPool)
 	if inventoryErr == nil {
 		inventoryErr = (InventoryReconciler{}).Reconcile(ctx, scan, live.tools)
 	}
@@ -152,6 +156,22 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 	}
 	var pool *warmReadOnlyPool
 	var warmIndices []int
+	probeClientInfo := false
+	fetchBaselineResources := false
+	if rugPullAllowed && adopted != nil {
+		if _, ok := adopted.session.(interface {
+			InitializeWithClientInfo(context.Context, string, string) error
+		}); ok {
+			probeClientInfo = true
+		}
+		if !resourceHypotheses {
+			if _, ok := adopted.session.(interface {
+				ListResourcesWithMeta(context.Context, map[string]any) ([]mcpclient.LiveResource, error)
+			}); ok {
+				fetchBaselineResources = true
+			}
+		}
+	}
 	if needsWarmPool {
 		pool = newWarmReadOnlyPool(ctx, o, cfg, fixtures)
 		if adopted != nil {
@@ -185,6 +205,13 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 		if invalidatesInventory(closeErr) {
 			return secrets, errors.Join(closeErr, parentCtx.Err())
+		}
+	}
+	if rugPullAllowed {
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) >= rugPullMinBudget {
+			if rugErr := o.runRugPull(ctx, cfg, fixtures, pool, live, scan, resourceHypotheses, fetchBaselineResources, probeClientInfo); rugErr != nil {
+				return secrets, rugErr
+			}
 		}
 	}
 	var toolInvEvidence, resourceInvEvidence []model.EvidenceItem
@@ -315,6 +342,73 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		}
 	}
 	return secrets, nil
+}
+
+func (o Orchestrator) runRugPull(ctx context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, pool *warmReadOnlyPool, live liveInventory, scan *model.ScanReport, resourceHypotheses, fetchBaselineResources, probeClientInfo bool) error {
+	if pool == nil {
+		return nil
+	}
+	rugCtx, cancel := context.WithTimeout(ctx, rugPullDefaultDuration)
+	defer cancel()
+	pooled, _, err := pool.Acquire(rugCtx)
+	if err != nil {
+		if isFatalPoolError(err) {
+			return err
+		}
+		return nil
+	}
+	defer pooled.release()
+	checkResources := resourceHypotheses
+	baselineResources := live.resources
+	if fetchBaselineResources {
+		resources, listErr := pooled.ListResources(rugCtx)
+		if listErr == nil {
+			checkResources = true
+			baselineResources = resources
+		}
+	}
+	var freshErr error
+	openFresh := func(sessionCtx context.Context) (Session, func(), error) {
+		workspace, workspaceErr := fixtures.NewWorkspace()
+		if workspaceErr != nil {
+			local := &fixtureError{workspaceErr}
+			freshErr = errors.Join(freshErr, local)
+			return nil, nil, local
+		}
+		session, startErr := o.Runtime.StartSession(sessionCtx, o.startupSpecWithTimeout(workspace, cfg, warmContainerTimeout(cfg), nil))
+		if startErr != nil {
+			closeErr := o.finishSession(session, workspace, startErr)
+			if closeErr != nil && !targetCloseError(closeErr) {
+				startErr = errors.Join(startErr, closeErr)
+			}
+			if isFatalPoolError(startErr) {
+				freshErr = errors.Join(freshErr, startErr)
+			}
+			return nil, nil, startErr
+		}
+		cleanup := func() {
+			if closeErr := o.finishSession(session, workspace, nil); closeErr != nil && !targetCloseError(closeErr) {
+				freshErr = errors.Join(freshErr, closeErr)
+			}
+		}
+		return session, cleanup, nil
+	}
+	result, runErr := RunRugPullFuzz(rugCtx, pooled, live.tools, baselineResources, openFresh, RugPullConfig{
+		MaxDuration:     rugPullDefaultDuration,
+		CheckResources:  checkResources,
+		ProbeClientInfo: probeClientInfo,
+	})
+	if len(result.Findings) > 0 {
+		scan.Findings = append(scan.Findings, result.Findings...)
+		scan.Sort()
+	}
+	if freshErr != nil {
+		return freshErr
+	}
+	if runErr != nil && !errors.Is(runErr, context.DeadlineExceeded) {
+		return runErr
+	}
+	return nil
 }
 
 // Classify static-only rules before inventory or budget failures can turn them

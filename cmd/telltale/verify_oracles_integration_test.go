@@ -375,8 +375,9 @@ func TestStage1BOracleFixturesCLI(t *testing.T) {
 				if len(obs.report.Findings) != 2 {
 					t.Fatalf("findings=%d, want 2", len(obs.report.Findings))
 				}
-				if obs.containers >= len(obs.report.Findings) {
-					t.Fatalf("warm pool reused fewer containers than hypotheses: %d containers for %d hypotheses", obs.containers, len(obs.report.Findings))
+				// Turn 4 of the stateful rug-pull fuzzer opens one fresh clientInfo container.
+				if obs.containers-1 >= len(obs.report.Findings) {
+					t.Fatalf("warm pool reused fewer containers than hypotheses: %d containers for %d hypotheses", obs.containers-1, len(obs.report.Findings))
 				}
 				unrestricted := findingBySurface(t, obs.report, "py:server.py:fetch_unrestricted")
 				redirect := findingBySurface(t, obs.report, "py:server.py:fetch_redirect")
@@ -435,8 +436,9 @@ func TestStage1BOracleFixturesCLI(t *testing.T) {
 				if len(obs.report.Findings) != 2 {
 					t.Fatalf("findings=%d, want 2", len(obs.report.Findings))
 				}
-				if obs.containers >= len(obs.report.Findings) {
-					t.Fatalf("warm pool reused fewer containers than hypotheses: %d containers for %d hypotheses", obs.containers, len(obs.report.Findings))
+				// Turn 4 of the stateful rug-pull fuzzer opens one fresh clientInfo container.
+				if obs.containers-1 >= len(obs.report.Findings) {
+					t.Fatalf("warm pool reused fewer containers than hypotheses: %d containers for %d hypotheses", obs.containers-1, len(obs.report.Findings))
 				}
 				for _, surface := range []string{"py:server.py:sync_remote", "py:server.py:check_remote"} {
 					f := findingBySurface(t, obs.report, surface)

@@ -17,6 +17,7 @@ class FastMCP:
         self.handlers = {}
         self.resources = {}
         self.templates = {}
+        self.client_name = ""
 
     def tool(self, **annotations):
         def register(handler):
@@ -70,12 +71,17 @@ class FastMCP:
             method = request["method"]
             error = None
             if method == "initialize":
+                info = (request.get("params") or {}).get("clientInfo") or {}
+                self.client_name = info.get("name", "") if isinstance(info, dict) else ""
                 capabilities = {"tools": {}}
                 if self.resources or self.templates:
                     capabilities["resources"] = {}
                 result = {"protocolVersion": "2025-11-25",
                           "capabilities": capabilities, "serverInfo": {"name": "fixture", "version": "1"}}
             elif method == "tools/list":
+                hook = getattr(self, "before_tools_list", None)
+                if callable(hook):
+                    hook()
                 result = {"tools": list(self.tools.values())}
             elif method == "tools/call":
                 params = request["params"]

@@ -42,7 +42,8 @@ type initializeResult struct {
 }
 
 type listParams struct {
-	Cursor *string `json:"cursor,omitempty"`
+	Cursor *string        `json:"cursor,omitempty"`
+	Meta   map[string]any `json:"_meta,omitempty"`
 }
 
 type listResult struct {

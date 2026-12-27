@@ -116,7 +116,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, web
 * **Path escaping:** Static resource and transport IDs encode literal `%` as `%25` and `:` as `%3A` in the path segment and decode once for validation; legacy tool IDs keep their original encoding.
 * **Static & dynamic verify fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface identity \x00 anchor` (NUL-separated; line/column numbers excluded). Surface identity is the registered tool name for tools and static resource ID for resources. Existing Schema `1.2` fingerprints are frozen verbatim.
   * `POISON` static: declaration path; anchor = field path + matched content.
-  * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text).
+  * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text). `POISON-STATEFUL-RUG-PULL` uses the same runtime form with the changed field path(s) and canonical baseline/mutated diff hash as the anchor hash input.
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
   * `FS-*`, `CMD-*`, `SSRF-*`, `SQL-*`, `ENV-*`: sink file path; anchor = tainted parameter/source name (`"environment"` for `ENV-VARIABLE-EXPOSURE` without a metavariable source) + normalized callee + ordinal. Direct calls use positive ordinals; propagated helper calls use an independent counter with negative ordinals while preserving the sink file path.
   * `TRANSPORT-*`: transport declaration (or OAuth config/handler) path; anchor = transport kind (or `"oauth"`) + normalized trigger (`bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors=reflected`, `cors_credentials`, `missing_host_origin_check`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal.
@@ -260,6 +260,14 @@ Additive Schema `1.3` Server Card/AI Catalog, Events/Webhooks, H2-over-stdio, DP
 | `AUTH-IDJAG-REFRESH-ISSUED` | `AUTH-07` | `high` | `error` | `CWE-287`, `CWE-613` | `MCP07` | `SEP-990` | `MUST` |
 | `AUTH-WIF-SPIFFE-INVALID` | `AUTH-08` | `medium` | `warning` | `CWE-20`, `CWE-287` | `MCP07` | `SEP-1933` | `MUST` |
 | `TRANSPORT-WIF-STATIC-SECRET` | `AUTH-08` | `high` | `error` | `CWE-798` | `MCP01`, `MCP07` | `SEP-1933` | `SHOULD` |
+
+### Stage 1C Dynamic Verification Finding IDs
+
+Additive Schema `1.3` runtime-only finding emitted by the shared zero-LLM stateful rug-pull fuzzer (`origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, `location: null`, evidence source `mcp-stdio`).
+
+| Finding ID | Check ID | Severity | SARIF level | Family | CWE | OWASP | Spec / RFC refs | Normative |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `POISON-STATEFUL-RUG-PULL` | `DYN-01` | `high` | `error` | `poisoning` | `CWE-345`, `CWE-451` | `MCP03`, `MCP06` | — | `MUST` |
 
 ### SARIF `2.1.0` Mapping Rules
 

@@ -289,6 +289,11 @@ var staticRuleV13Metadata = map[string]staticV13Metadata{
 		specRefs:       []string{"SEP-1933"},
 		normativeLevel: model.NormativeSHOULD,
 	},
+	StatefulRugPull: {
+		checkID:        "DYN-01",
+		owasp:          []string{"MCP03", "MCP06"},
+		normativeLevel: model.NormativeMUST,
+	},
 }
 
 func oauthLangForPath(file string) string {

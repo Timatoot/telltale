@@ -5,7 +5,12 @@ import "context"
 // ListResources returns a complete resource inventory. Peers without this
 // method are treated as exposing no resources.
 func (c *Client) ListResources(ctx context.Context) ([]LiveResource, error) {
-	return listInventory(ctx, c, listResources, func(resource LiveResource) bool {
+	return c.ListResourcesWithMeta(ctx, nil)
+}
+
+// ListResourcesWithMeta sends an optional _meta object on every resources/list page.
+func (c *Client) ListResourcesWithMeta(ctx context.Context, meta map[string]any) ([]LiveResource, error) {
+	return listInventory(ctx, c, listResources, meta, func(resource LiveResource) bool {
 		return resource.URI != "" && resource.Name != ""
 	})
 }
@@ -13,7 +18,7 @@ func (c *Client) ListResources(ctx context.Context) ([]LiveResource, error) {
 // ListResourceTemplates returns a complete resource template inventory.
 // Peers without this method are treated as exposing no resource templates.
 func (c *Client) ListResourceTemplates(ctx context.Context) ([]LiveResourceTemplate, error) {
-	return listInventory(ctx, c, listTemplates, func(template LiveResourceTemplate) bool {
+	return listInventory(ctx, c, listTemplates, nil, func(template LiveResourceTemplate) bool {
 		return template.URITemplate != "" && template.Name != ""
 	})
 }

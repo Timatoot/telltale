@@ -430,16 +430,19 @@ func TestVerifyCLIOutcomes(t *testing.T) {
 			t.Fatal("fatal audit left artifacts")
 		}
 	})
+	// contract_suite marks preview readOnlyHint=true, so the automatic rug-pull
+	// fuzzer's Turn 3 adds one benign preview call before hypothesis verification.
 	for _, tc := range []struct {
 		suite, repo string
+		findings    int
 		calls       []string
 	}{
-		{"contract_suite", "dynamic/contract_suite", []string{"add_note", "preview", "preview", "preview", "update_note"}},
-		{"fs_suite", "dynamic/fs_suite", []string{"has_sample"}},
+		{"contract_suite", "dynamic/contract_suite", 5, []string{"add_note", "preview", "preview", "preview", "preview", "update_note"}},
+		{"fs_suite", "dynamic/fs_suite", 1, []string{"has_sample"}},
 	} {
 		t.Run(tc.suite, func(t *testing.T) {
 			repo := fixtures + tc.repo
-			baseline := staticFingerprints(t, exe, repo, len(tc.calls))
+			baseline := staticFingerprints(t, exe, repo, tc.findings)
 			tag := dynamicfixture.Build(t, tc.suite, "patched")
 			patched := observeAudit(t, exe, repo, tag, claim, 0, "--verified-only", "--strict")
 			slices.Sort(patched.calls)
@@ -561,7 +564,8 @@ func TestNodeVerifyCLIOutcomes(t *testing.T) {
 		tag := dynamicfixture.BuildNode(t, "contract_suite", "patched")
 		obs := observeAudit(t, exe, contractRepo, tag, run+" {workspace}", 0, "--strict", "--verified-only")
 		slices.Sort(obs.calls)
-		if !slices.Equal(obs.calls, []string{"add_note", "delete_note", "preview"}) {
+		// One preview call comes from rug-pull Turn 3; the rest are contract hypotheses.
+		if !slices.Equal(obs.calls, []string{"add_note", "delete_note", "preview", "preview"}) {
 			t.Fatal("patched Node contract calls did not complete")
 		}
 		for _, f := range obs.report.Findings {

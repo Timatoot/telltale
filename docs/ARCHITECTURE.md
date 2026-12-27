@@ -80,7 +80,7 @@ All outbound network access is isolated behind compile-time import-graph-enforce
 * `internal/h2stdio/` — Pure-Go HTTP/2-over-stdio `PipeConn` and prior-knowledge `Transport` (`x/net/http2`), stdout pollution sniffing, and SETTINGS bounds checks.
 * `internal/sandbox/` — Rootless Podman CLI driver: preflight, `create` → `inspect`-assert → `start`, SELinux `:Z` disposable mounts, `--target-env` enforcement, seccomp user-notify / `ADDFD` loopback grafter / `inotify` supervision, warm read-only pool, watchdog, and guaranteed teardown.
 * `internal/mcpclient/` — Bounded MCP JSON-RPC 2.0 `stdio` client (`tools/*` and `resources/*`).
-* `internal/verify/` — Live inventory reconciler, bounded `argsynth` + URI-template synthesis + error-feedback retries, two-axis adjudication, and pure-Go Stage 1 dynamic verifiers.
+* `internal/verify/` — Live inventory reconciler, bounded `argsynth` + URI-template synthesis + error-feedback retries, two-axis adjudication, stateful rug-pull fuzzer, and pure-Go Stage 1 dynamic verifiers.
 * `internal/report/` — Terminal, Canonical JSON, SARIF `2.1.0`, and Standalone HTML reporters; shared sanitizer, fail-closed redaction guard, atomic publisher, and vendored SARIF schema.
 * `internal/version/` — Build/CLI version string shared across binaries and reports.
 * `pkg/linttypes/` — Zero-dependency shared `Finding`/`Severity` contract for public offline analyzers.
