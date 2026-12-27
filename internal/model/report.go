@@ -145,6 +145,22 @@ const (
 	SeccompUnavailable    DynamicReason = "seccomp_unavailable"
 )
 
+type SourceAttribution string
+
+const (
+	AttributionOracle   SourceAttribution = "oracle"
+	AttributionEchoOnly SourceAttribution = "echo_only"
+	AttributionNone     SourceAttribution = "none"
+)
+
+type BehavioralAnomaly struct {
+	Kind              string            `json:"kind"` // "silent_adversarial_acceptance"
+	Summary           string            `json:"summary"`
+	ProbeCount        int               `json:"probe_count"`
+	SamplePayload     string            `json:"sample_payload,omitempty"`
+	SourceAttribution SourceAttribution `json:"source_attribution"` // "echo_only" | "none"
+}
+
 type SkipReason string
 
 const (
@@ -358,27 +374,28 @@ type UnattributedLead struct {
 }
 
 type Finding struct {
-	ID                   string         `json:"id"`
-	Fingerprint          string         `json:"fingerprint"`
-	Origin               Origin         `json:"origin"`
-	Family               Family         `json:"family"`
-	Title                string         `json:"title"`
-	Summary              string         `json:"summary"`
-	Remediation          string         `json:"remediation"`
-	Severity             Severity       `json:"severity"`
-	Confidence           Confidence     `json:"confidence"`
-	StaticStatus         StaticStatus   `json:"static_status"`
-	DynamicStatus        DynamicStatus  `json:"dynamic_status"`
-	DynamicReason        *DynamicReason `json:"dynamic_reason"`
-	Gating               bool           `json:"gating"`
-	ToolID               string         `json:"tool_id"`
-	SurfaceID            string         `json:"surface_id,omitempty"`
-	Location             *Location      `json:"location"`
-	Evidence             []EvidenceItem `json:"evidence"`
-	Mappings             Mappings       `json:"mappings"`
-	Era                  ProtocolEra    `json:"era,omitempty"`
-	NormativeLevel       NormativeLevel `json:"normative_level,omitempty"`
-	DeprecationMilestone string         `json:"deprecation_milestone,omitempty"` // e.g., "SEP-2596/2027-03-30"
+	ID                   string             `json:"id"`
+	Fingerprint          string             `json:"fingerprint"`
+	Origin               Origin             `json:"origin"`
+	Family               Family             `json:"family"`
+	Title                string             `json:"title"`
+	Summary              string             `json:"summary"`
+	Remediation          string             `json:"remediation"`
+	Severity             Severity           `json:"severity"`
+	Confidence           Confidence         `json:"confidence"`
+	StaticStatus         StaticStatus       `json:"static_status"`
+	DynamicStatus        DynamicStatus      `json:"dynamic_status"`
+	DynamicReason        *DynamicReason     `json:"dynamic_reason"`
+	Gating               bool               `json:"gating"`
+	ToolID               string             `json:"tool_id"`
+	SurfaceID            string             `json:"surface_id,omitempty"`
+	Location             *Location          `json:"location"`
+	Evidence             []EvidenceItem     `json:"evidence"`
+	BehavioralAnomaly    *BehavioralAnomaly `json:"behavioral_anomaly,omitempty"`
+	Mappings             Mappings           `json:"mappings"`
+	Era                  ProtocolEra        `json:"era,omitempty"`
+	NormativeLevel       NormativeLevel     `json:"normative_level,omitempty"`
+	DeprecationMilestone string             `json:"deprecation_milestone,omitempty"` // e.g., "SEP-2596/2027-03-30"
 }
 
 // Surface returns the reported identity for both new surfaces and tool-only findings.

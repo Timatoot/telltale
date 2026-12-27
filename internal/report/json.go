@@ -334,6 +334,14 @@ func (p *presentation) finding(f model.Finding) model.Finding {
 		e.RedactedExcerpt = p.prose(e.RedactedExcerpt, excerptBytes)
 		return e
 	})
+	if f.BehavioralAnomaly != nil {
+		anomaly := *f.BehavioralAnomaly
+		anomaly.Kind = p.ident(anomaly.Kind)
+		anomaly.Summary = p.text(anomaly.Summary)
+		anomaly.SamplePayload = p.text(anomaly.SamplePayload)
+		anomaly.SourceAttribution = model.SourceAttribution(p.ident(string(anomaly.SourceAttribution)))
+		f.BehavioralAnomaly = &anomaly
+	}
 	f.Mappings.CWE = project(f.Mappings.CWE, p.ident)
 	f.Mappings.OWASP = project(f.Mappings.OWASP, p.ident)
 	f.Mappings.SpecRefs = project(f.Mappings.SpecRefs, p.ident)

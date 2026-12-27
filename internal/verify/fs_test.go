@@ -222,7 +222,8 @@ func TestFSVerifierResponses(t *testing.T) {
 			if canaryVariants(token).match(evidence) != "" {
 				t.Fatal("content token leaked in evidence")
 			}
-			if status == model.Confirmed {
+			switch {
+			case status == model.Confirmed:
 				if len(result.Evidence) != 1 || result.Evidence[0].Kind != model.EvidenceObserved || result.Evidence[0].Source != model.SourceMCPStdio {
 					t.Fatal("missing observation")
 				}
@@ -237,7 +238,13 @@ func TestFSVerifierResponses(t *testing.T) {
 						t.Fatalf("missing evidence field %s", expected)
 					}
 				}
-			} else if len(result.Evidence) != 0 {
+			case kind == "clean" || kind == "echo":
+				attribution := model.AttributionNone
+				if kind == "echo" {
+					attribution = model.AttributionEchoOnly
+				}
+				assertOnlyBehavioralAnomaly(t, result, attribution, 10)
+			case len(result.Evidence) != 0:
 				t.Fatal("unexpected positive evidence")
 			}
 		})
@@ -497,7 +504,8 @@ func TestFSVerifierMCPClient(t *testing.T) {
 			}
 			if kind == "list_changed" {
 				wantEv := model.EvidenceItem{Kind: model.EvidenceObserved, Source: model.SourceMCPStdio, Detail: "notifications/tools/list_changed"}
-				if len(result.Evidence) != 1 || result.Evidence[0] != wantEv {
+				other := assertBehavioralAnomaly(t, result, model.AttributionNone, 10)
+				if len(other) != 1 || other[0] != wantEv {
 					t.Fatalf("missing list_changed evidence: %+v", result.Evidence)
 				}
 			}
@@ -814,9 +822,10 @@ func TestFSVerifierSeccompAndInotify(t *testing.T) {
 		}
 		res, err := (FSVerifier{}).Verify(peer, cfg, fixtures, readTool, "path")
 		assertFSOutcome(t, res, err, model.NotReproduced, "")
-		if calls != 10 || begins != 10 || ends != 10 || len(res.Evidence) != 0 {
+		if calls != 10 || begins != 10 || ends != 10 {
 			t.Fatalf("echoed FS payload confirmed: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
 		}
+		assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 10)
 	})
 
 	t.Run("resource seccomp and inotify confirmations", func(t *testing.T) {
@@ -897,8 +906,9 @@ func TestFSVerifierSeccompAndInotify(t *testing.T) {
 		}}
 		res, err := (FSVerifier{}).VerifyResource(peer, cfg, fixtures, "file://{+path}", "path")
 		assertFSOutcome(t, res, err, model.NotReproduced, "")
-		if calls != 10 || len(res.Evidence) != 0 {
+		if calls != 10 {
 			t.Fatalf("echoed resource text confirmed: calls=%d res=%+v", calls, res)
 		}
+		assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 10)
 	})
 }

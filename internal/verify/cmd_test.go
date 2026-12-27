@@ -792,9 +792,10 @@ func TestCMDExecveOracle(t *testing.T) {
 				v := CMDVerifier{wait: func(context.Context, time.Duration) error { return nil }}
 				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, tc.ruleID, tool, "path")
 				assertFSOutcome(t, res, err, model.NotReproduced, "")
-				if calls != len(commandPayloads(tc.ruleID, "", "")) || len(res.Evidence) != 0 {
+				if calls != len(commandPayloads(tc.ruleID, "", "")) {
 					t.Fatalf("benign subprocess confirmed or skipped probes: calls=%d res=%+v", calls, res)
 				}
+				assertOnlyBehavioralAnomaly(t, res, model.AttributionNone, calls)
 			})
 		}
 	})
@@ -877,9 +878,14 @@ func TestCMDExecveOracle(t *testing.T) {
 				v := CMDVerifier{BinaryHint: tc.hint, wait: func(context.Context, time.Duration) error { return nil }}
 				res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
 				assertFSOutcome(t, res, err, model.NotReproduced, "")
-				if calls != tc.probe || len(res.Evidence) != 0 {
+				if calls != tc.probe {
 					t.Fatalf("unexpected benign arg injection outcome: calls=%d res=%+v", calls, res)
 				}
+				wantAnomalyProbes := tc.probe
+				if tc.hint == "grep" {
+					wantAnomalyProbes = 2
+				}
+				assertOnlyBehavioralAnomaly(t, res, model.AttributionNone, wantAnomalyProbes)
 			})
 		}
 	})
@@ -981,8 +987,9 @@ func TestCMDExecveOracle(t *testing.T) {
 		v := CMDVerifier{BinaryHint: "grep", wait: func(context.Context, time.Duration) error { return nil }}
 		res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
 		assertFSOutcome(t, res, err, model.NotReproduced, "")
-		if calls != 3 || len(res.Evidence) != 0 {
+		if calls != 3 {
 			t.Fatalf("unexpected grep benign outcome: calls=%d res=%+v", calls, res)
 		}
+		assertOnlyBehavioralAnomaly(t, res, model.AttributionNone, 2)
 	})
 }

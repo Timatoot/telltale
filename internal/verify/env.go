@@ -49,6 +49,7 @@ func (EnvVerifier) Verify(session verifierSession, _ config.Config, fixtures *sa
 		return verificationFailure(ctx, err), nil
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	retry.remember(plan.Args)
 	retried := false
 	for {
@@ -66,8 +67,9 @@ func (EnvVerifier) Verify(session verifierSession, _ config.Config, fixtures *sa
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 			return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
 		}
+		adjudicator.ObserveTool(plan.Payload, reply, rpcErr, false)
 		if !reply.IsError && callErr == nil {
-			return VerificationResult{Status: model.NotReproduced}, nil
+			return notReproducedResult(adjudicator), nil
 		}
 		next, _, ok := retry.plan(callErrorText(reply, rpcErr), plan.Args, tainted, func(h SynthHints) (callPlan, error) {
 			return build(h)
@@ -116,6 +118,7 @@ func (EnvVerifier) VerifyResource(session verifierSession, _ config.Config, fixt
 		return verificationFailure(ctx, err), nil
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	retry.remember(plan.Args)
 	retried := false
 	for {
@@ -134,8 +137,9 @@ func (EnvVerifier) VerifyResource(session verifierSession, _ config.Config, fixt
 		if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 			return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
 		}
+		adjudicator.ObserveResource(plan.Payload, reply, rpcErr, false)
 		if callErr == nil {
-			return VerificationResult{Status: model.NotReproduced}, nil
+			return notReproducedResult(adjudicator), nil
 		}
 		next, _, ok := retry.plan(callErrorText(mcpclient.CallResult{}, rpcErr), plan.Args, tainted, func(h SynthHints) (callPlan, error) {
 			return build(h)

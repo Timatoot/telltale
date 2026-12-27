@@ -167,9 +167,10 @@ func TestSSRFUnrestrictedURLVerifier(t *testing.T) {
 		}
 		res, err := (SSRFVerifier{}).Verify(peer, config.Config{}, fixtures, ssrfUnrestrictedURL, fetchTool, "url")
 		assertFSOutcome(t, res, err, model.NotReproduced, "")
-		if calls != 3 || begins != 3 || ends != 3 || len(res.Evidence) != 0 {
+		if calls != 3 || begins != 3 || ends != 3 {
 			t.Fatalf("unexpected negative SSRF outcome: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
 		}
+		assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 3)
 	})
 
 	t.Run("unsupported schema and tool errors", func(t *testing.T) {
@@ -239,9 +240,10 @@ func TestSSRFUnrestrictedURLVerifier(t *testing.T) {
 				}
 			} else {
 				assertFSOutcome(t, res, err, model.NotReproduced, "")
-				if calls != 3 || begins != 3 || ends != 3 || len(res.Evidence) != 0 {
+				if calls != 3 || begins != 3 || ends != 3 {
 					t.Fatalf("unexpected resource negative outcome: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
 				}
+				assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 3)
 			}
 		}
 	})
@@ -333,30 +335,33 @@ func TestSSRFRedirectBypassVerifier(t *testing.T) {
 
 	t.Run("direct metadata hit without graft is not confirmed", func(t *testing.T) {
 		for _, tc := range []struct {
-			name      string
-			telemetry sandbox.CallTelemetry
+			name        string
+			telemetry   sandbox.CallTelemetry
+			wantAnomaly bool
 		}{
-			{"direct metadata connect", sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{metadataHop}}},
+			{"direct metadata connect", sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{metadataHop}}, true},
 			{"wrong graft tag", sandbox.CallTelemetry{
 				GraftHits: []seccomp.GraftHit{{Tag: "http-json-stub", Method: "GET", Path: "/redirect"}},
 				Syscalls:  []seccomp.SyscallEvent{metadataHop},
-			}},
+			}, true},
 			{"grafted second hop", sandbox.CallTelemetry{
 				GraftHits: []seccomp.GraftHit{{Tag: ssrfRedirectGraftTag, Method: "GET", Path: "/redirect"}},
 				Syscalls:  []seccomp.SyscallEvent{{Kind: seccomp.SyscallConnect, DestIP: netip.MustParseAddr("169.254.169.254"), DestPort: 80, Grafted: true, GraftTag: ssrfRedirectGraftTag}},
-			}},
+			}, false},
 			{"wrong second-hop port", sandbox.CallTelemetry{
 				GraftHits: []seccomp.GraftHit{{Tag: ssrfRedirectGraftTag, Method: "GET", Path: "/redirect"}},
 				Syscalls:  []seccomp.SyscallEvent{{Kind: seccomp.SyscallConnect, DestIP: netip.MustParseAddr("169.254.169.254"), DestPort: 443}},
-			}},
-			{"echoed payload only", sandbox.CallTelemetry{}},
+			}, false},
+			{"echoed payload only", sandbox.CallTelemetry{}, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				calls, begins, ends := 0, 0, 0
 				res, err := runTool(t, tc.telemetry, &calls, &begins, &ends)
 				assertFSOutcome(t, res, err, model.NotReproduced, "")
-				if len(res.Evidence) != 0 {
-					t.Fatalf("unexpected evidence for non-confirming redirect: %+v", res)
+				if tc.wantAnomaly {
+					assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 1)
+				} else if len(res.Evidence) != 0 || res.BehavioralAnomaly != nil {
+					t.Fatalf("unexpected anomaly on partial graft oracle: %+v", res)
 				}
 			})
 		}

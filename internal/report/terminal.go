@@ -120,6 +120,16 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 		}
 		fmt.Fprintln(&out)
 		fmt.Fprintf(&out, "  %s\n", f.Summary)
+		if anomaly := f.BehavioralAnomaly; anomaly != nil {
+			fmt.Fprintf(&out, "  behavioral_anomaly=%s source_attribution=%s probes=%d", anomaly.Kind, anomaly.SourceAttribution, anomaly.ProbeCount)
+			if anomaly.SamplePayload != "" {
+				fmt.Fprintf(&out, " sample_payload=%s", anomaly.SamplePayload)
+			}
+			fmt.Fprintln(&out)
+			if anomaly.Summary != "" {
+				fmt.Fprintf(&out, "  %s\n", anomaly.Summary)
+			}
+		}
 		for _, e := range f.Evidence {
 			if e.RedactedExcerpt == "" {
 				fmt.Fprintf(&out, "  %s: %s\n", e.Source, e.Detail)

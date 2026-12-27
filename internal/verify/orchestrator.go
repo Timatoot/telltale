@@ -64,6 +64,9 @@ func terminal(f *model.Finding, result VerificationResult) {
 	}
 	f.DynamicStatus, f.DynamicReason = result.Status, result.Reason
 	f.Evidence = slices.Concat(f.Evidence, result.Evidence)
+	if result.Status == model.NotReproduced {
+		f.BehavioralAnomaly = result.BehavioralAnomaly
+	}
 }
 
 func skipped(reason model.DynamicReason) VerificationResult {
@@ -193,6 +196,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 					if scan.Findings[i].DynamicStatus != model.Confirmed {
 						scan.Findings[i].DynamicStatus = outcome.Status
 						scan.Findings[i].DynamicReason = outcome.Reason
+						scan.Findings[i].BehavioralAnomaly = nil
 					}
 				}
 			}

@@ -182,7 +182,7 @@ golangci-lint run ./internal/verify/...
 - **Depends on:** Slice 2
 - **Parallelizable with:** Slice 4
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go` — add strictly additive Schema `1.3` struct & field on `Finding`:
+  - [x] `[MODIFY]` `internal/model/report.go` — add strictly additive Schema `1.3` struct & field on `Finding`:
     ```go
     type SourceAttribution string
 
@@ -201,13 +201,13 @@ golangci-lint run ./internal/verify/...
     }
     ```
     Add `BehavioralAnomaly *BehavioralAnomaly` (`json:"behavioral_anomaly,omitempty"`) to `model.Finding`. Do NOT modify `ApplyPolicy` gating or any fingerprint function (`[VER-RISK-04]`).
-  - [ ] `[CREATE]` `internal/verify/adjudicate.go` & `internal/verify/adjudicate_test.go` — `Adjudicator`:
+  - [x] `[CREATE]` `internal/verify/adjudicate.go` & `internal/verify/adjudicate_test.go` — `Adjudicator`:
     - Evaluates each completed probe (`payload`, `reply`, `rpcErr`, `oracleHit bool`) along both axes:
       - **Axis 1 (Source Attribution):** `AttributionOracle` if a deterministic kernel/`inotify`/FS/canary oracle hit; `AttributionEchoOnly` if no oracle hit AND response text contains the verbatim injected `payload` (indicating simple reflection/echo); `AttributionNone` otherwise.
       - **Axis 2 (Behavioral Expectation):** If `rpcErr != nil || reply.IsError`, classifies as expected validation/auth rejection. If `!reply.IsError && rpcErr == nil && !oracleHit` on a manifestly adversarial payload (traversal path, RFC 5737 / metadata URL, shell injection payload, or env canary key), increments `silentAcceptCount` and records `firstPayload` + attribution (`echo_only` vs `none`).
     - `FinalizeNotReproduced()` produces `*model.BehavioralAnomaly` + an additive `EvidenceItem{Kind: EvidenceObserved, Source: SourceMCPStdio, Detail: "behavioral_anomaly=silent_adversarial_acceptance source_attribution=<...> probes=<n>"}` ONLY when `silentAcceptCount > 0` and the finding ends `not_reproduced` (`[VER-RISK-04]`).
-  - [ ] `[MODIFY]` `internal/verify/orchestrator.go` & verifiers (`fs.go`, `fs_mut.go`, `fs_weak_guard.go`, `cmd.go`, `ssrf.go`, `env.go`) — add `BehavioralAnomaly *model.BehavioralAnomaly` to `VerificationResult`, populate via `Adjudicator` on `not_reproduced` paths, and attach to `model.Finding` inside `terminal(...)`.
-  - [ ] `[MODIFY]` `internal/report/json.go`, `internal/report/sarif.go`, `internal/report/terminal.go`, `internal/report/html.go`, `internal/report/templates/report.html.tmpl` — sanitize all `BehavioralAnomaly` string fields through `RedactionSecrets`, emit `behavioral_anomaly` + `source_attribution` in SARIF `results[].properties` when non-nil, and render a concise auto-escaped badge/note in Terminal and HTML (leaving static reports 100% byte-identical when `BehavioralAnomaly == nil`).
+  - [x] `[MODIFY]` `internal/verify/orchestrator.go` & verifiers (`fs.go`, `fs_mut.go`, `fs_weak_guard.go`, `cmd.go`, `ssrf.go`, `env.go`) — add `BehavioralAnomaly *model.BehavioralAnomaly` to `VerificationResult`, populate via `Adjudicator` on `not_reproduced` paths, and attach to `model.Finding` inside `terminal(...)`.
+  - [x] `[MODIFY]` `internal/report/json.go`, `internal/report/sarif.go`, `internal/report/terminal.go`, `internal/report/html.go`, `internal/report/templates/report.html.tmpl` — sanitize all `BehavioralAnomaly` string fields through `RedactionSecrets`, emit `behavioral_anomaly` + `source_attribution` in SARIF `results[].properties` when non-nil, and render a concise auto-escaped badge/note in Terminal and HTML (leaving static reports 100% byte-identical when `BehavioralAnomaly == nil`).
 
 #### Verification
 ```bash

@@ -20,10 +20,13 @@ const ssrfRedirectGraftTag = "ssrf-redirect-302"
 type SSRFVerifier struct{}
 
 type ssrfCallResult struct {
-	telemetry sandbox.CallTelemetry
-	isError   bool
-	err       error
-	feedback  string
+	telemetry     sandbox.CallTelemetry
+	isError       bool
+	err           error
+	feedback      string
+	toolReply     mcpclient.CallResult
+	resourceReply mcpclient.ReadResourceResult
+	rpcErr        *mcpclient.RPCError
 }
 
 func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
@@ -40,9 +43,10 @@ func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *s
 		return ssrfCallResult{
 			telemetry: telemetry, isError: reply.IsError,
 			err: errors.Join(callErr, scanErr), feedback: callErrorText(reply, rpcErr),
+			toolReply: reply, rpcErr: rpcErr,
 		}
 	}
-	return verifySSRF(session, fixtures, ruleID, taintedParameter, build, call)
+	return verifySSRF(session, fixtures, ruleID, taintedParameter, false, build, call)
 }
 
 func (SSRFVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
@@ -58,16 +62,19 @@ func (SSRFVerifier) VerifyResource(session verifierSession, _ config.Config, fix
 		_ = errors.As(callErr, &rpcErr)
 		_, _, scanErr := variants.scanReadResource(reply, rpcErr)
 		return ssrfCallResult{
-			telemetry: telemetry,
-			err:       errors.Join(callErr, scanErr),
-			feedback:  callErrorText(mcpclient.CallResult{}, rpcErr),
+			telemetry:     telemetry,
+			err:           errors.Join(callErr, scanErr),
+			feedback:      callErrorText(mcpclient.CallResult{}, rpcErr),
+			resourceReply: reply,
+			rpcErr:        rpcErr,
 		}
 	}
-	return verifySSRF(session, fixtures, ruleID, taintedParameter, build, call)
+	return verifySSRF(session, fixtures, ruleID, taintedParameter, true, build, call)
 }
 
 func verifySSRF(
 	session verifierSession, fixtures *sandbox.FixtureManager, ruleID, taintedParam string,
+	resource bool,
 	build func(string, SynthHints, canaryMatcher) (callPlan, error),
 	call func(context.Context, callPlan, canaryMatcher, canaryMatcher) ssrfCallResult,
 ) (res VerificationResult, err error) {
@@ -103,6 +110,7 @@ func verifySSRF(
 		}
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError := false
 	for _, payload := range payloads {
 		if ctx.Err() != nil {
@@ -157,7 +165,7 @@ func verifySSRF(
 					if ctx.Err() != nil {
 						return verificationFailure(ctx, ctx.Err()), nil
 					}
-					return VerificationResult{Status: model.NotReproduced}, nil
+					return notReproducedResult(adjudicator), nil
 				}
 			}
 			var rpcErr *mcpclient.RPCError
@@ -167,6 +175,11 @@ func verifySSRF(
 			}
 			if ctx.Err() != nil {
 				return verificationFailure(ctx, ctx.Err()), nil
+			}
+			if resource {
+				adjudicator.ObserveResource(plan.Payload, reply.resourceReply, reply.rpcErr, false)
+			} else {
+				adjudicator.ObserveTool(plan.Payload, reply.toolReply, reply.rpcErr, false)
 			}
 			isErr := reply.isError || reply.err != nil
 			if !isErr {
@@ -188,7 +201,7 @@ func verifySSRF(
 	if toolError {
 		return inconclusive(model.ToolError), nil
 	}
-	return VerificationResult{Status: model.NotReproduced}, nil
+	return notReproducedResult(adjudicator), nil
 }
 
 func directSSRFEvent(telemetry sandbox.CallTelemetry) (seccomp.SyscallEvent, bool) {

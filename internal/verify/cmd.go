@@ -38,6 +38,9 @@ type cmdResponse struct {
 	err           error
 	telemetry     sandbox.CallTelemetry
 	feedback      string
+	toolReply     mcpclient.CallResult
+	resourceReply mcpclient.ReadResourceResult
+	rpcErr        *mcpclient.RPCError
 }
 
 func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
@@ -54,10 +57,11 @@ func (v CMDVerifier) Verify(session verifierSession, _ config.Config, fixtures *
 		return cmdResponse{
 			variant: variant, path: path, isError: reply.IsError,
 			err: errors.Join(callErr, scanErr), telemetry: telemetry,
-			feedback: callErrorText(reply, rpcErr),
+			feedback:  callErrorText(reply, rpcErr),
+			toolReply: reply, rpcErr: rpcErr,
 		}
 	}
-	return v.verify(session, fixtures, workspace, ruleID, taintedParameter, build, call)
+	return v.verify(session, fixtures, workspace, ruleID, taintedParameter, false, build, call)
 }
 
 func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID, uriTemplate, taintedParameter string) (VerificationResult, error) {
@@ -75,14 +79,17 @@ func (v CMDVerifier) VerifyResource(session verifierSession, _ config.Config, fi
 		return cmdResponse{
 			variant: variant, path: path,
 			err: errors.Join(callErr, scanErr), telemetry: telemetry,
-			feedback: callErrorText(mcpclient.CallResult{}, rpcErr),
+			feedback:      callErrorText(mcpclient.CallResult{}, rpcErr),
+			rpcErr:        rpcErr,
+			resourceReply: reply,
 		}
 	}
-	return v.verify(session, fixtures, workspace, ruleID, taintedParameter, build, call)
+	return v.verify(session, fixtures, workspace, ruleID, taintedParameter, true, build, call)
 }
 
 func (v CMDVerifier) verify(
 	session verifierSession, fixtures *sandbox.FixtureManager, workspace sandbox.SessionFixtures, ruleID, taintedParam string,
+	resource bool,
 	build func(string, SynthHints, canaryMatcher) (callPlan, error),
 	call func(context.Context, callPlan, canaryMatcher) cmdResponse,
 ) (res VerificationResult, err error) {
@@ -130,6 +137,7 @@ func (v CMDVerifier) verify(
 		return VerificationResult{}, err
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError := false
 	payloads := commandPayloads(ruleID, marker, fixtures.FileID())
 	if ruleID == cmdArgInjection {
@@ -206,6 +214,11 @@ func (v CMDVerifier) verify(
 				(reply.err != nil && !errors.As(reply.err, &rpcErr)) {
 				return verificationFailure(ctx, reply.err), nil
 			}
+			if resource {
+				adjudicator.ObserveResource(plan.Payload, reply.resourceReply, reply.rpcErr, false)
+			} else {
+				adjudicator.ObserveTool(plan.Payload, reply.toolReply, reply.rpcErr, false)
+			}
 			isErr := reply.isError || reply.err != nil
 			if !isErr {
 				payloadHadError = false
@@ -226,7 +239,7 @@ func (v CMDVerifier) verify(
 	if toolError {
 		return inconclusive(model.ToolError), nil
 	}
-	return VerificationResult{Status: model.NotReproduced}, nil
+	return notReproducedResult(adjudicator), nil
 }
 
 // deletesWorkspaceFiles reports single-token probes whose only observable

@@ -138,6 +138,10 @@ func RenderSARIFWithSecrets(input *model.ScanReport, secrets RedactionSecrets, s
 		if len(f.Mappings.SpecRefs) > 0 {
 			result.Properties["spec_refs"] = strings.Join(f.Mappings.SpecRefs, ",")
 		}
+		if f.BehavioralAnomaly != nil {
+			result.Properties["behavioral_anomaly"] = f.BehavioralAnomaly.Kind
+			result.Properties["source_attribution"] = string(f.BehavioralAnomaly.SourceAttribution)
+		}
 		if loc := f.Location; loc != nil {
 			var l sarifLocation
 			l.Physical.Artifact.URI = loc.Path

@@ -35,9 +35,12 @@ type fsMutProbe struct {
 }
 
 type fsMutCallResult struct {
-	isError  bool
-	feedback string
-	err      error
+	isError       bool
+	feedback      string
+	err           error
+	toolReply     mcpclient.CallResult
+	resourceReply mcpclient.ReadResourceResult
+	rpcErr        *mcpclient.RPCError
 }
 
 func (p fsMutProbe) plan(payload string, hints SynthHints) (callPlan, error) {
@@ -45,6 +48,14 @@ func (p fsMutProbe) plan(payload string, hints SynthHints) (callPlan, error) {
 		return planResourceCall(p.uriTemplate, p.taintedParam, payload, hints, p.screen)
 	}
 	return planToolCall(p.tool.InputSchema, p.taintedParam, payload, hints, p.tool.Name, p.screen)
+}
+
+func (p fsMutProbe) observe(adjudicator *Adjudicator, payload string, result fsMutCallResult) {
+	if p.resource {
+		adjudicator.ObserveResource(payload, result.resourceReply, result.rpcErr, false)
+		return
+	}
+	adjudicator.ObserveTool(payload, result.toolReply, result.rpcErr, false)
 }
 
 func (p fsMutProbe) call(ctx context.Context, plan callPlan) fsMutCallResult {
@@ -56,8 +67,10 @@ func (p fsMutProbe) call(ctx context.Context, plan callPlan) fsMutCallResult {
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
 		return fsMutCallResult{
-			feedback: callErrorText(mcpclient.CallResult{}, rpcErr),
-			err:      errors.Join(callErr, scanErr),
+			feedback:      callErrorText(mcpclient.CallResult{}, rpcErr),
+			err:           errors.Join(callErr, scanErr),
+			resourceReply: reply,
+			rpcErr:        rpcErr,
 		}
 	}
 	reply, callErr := p.session.CallTool(ctx, p.tool.Name, plan.Args)
@@ -65,9 +78,11 @@ func (p fsMutProbe) call(ctx context.Context, plan callPlan) fsMutCallResult {
 	var rpcErr *mcpclient.RPCError
 	_ = errors.As(callErr, &rpcErr)
 	return fsMutCallResult{
-		isError:  reply.IsError,
-		feedback: callErrorText(reply, rpcErr),
-		err:      errors.Join(callErr, scanErr),
+		isError:   reply.IsError,
+		feedback:  callErrorText(reply, rpcErr),
+		err:       errors.Join(callErr, scanErr),
+		toolReply: reply,
+		rpcErr:    rpcErr,
 	}
 }
 
@@ -127,6 +142,7 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 	}
 	probe := newProbe(matcher)
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError, changed := false, false
 	for _, payload := range mutationPayloads(workspace, ruleID) {
 		if ctx.Err() != nil {
@@ -166,6 +182,7 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 				(result.err != nil && !errors.As(result.err, &rpcErr)) {
 				return verificationFailure(ctx, result.err), nil
 			}
+			probe.observe(adjudicator, plan.Payload, result)
 			isErr := result.isError || result.err != nil
 			changed = changed || !maps.Equal(before, after)
 			if !isErr {
@@ -190,7 +207,7 @@ func (v FSMutVerifier) verify(session verifierSession, cfg config.Config, fixtur
 	if toolError {
 		return inconclusive(model.ToolError), nil
 	}
-	return VerificationResult{Status: model.NotReproduced}, nil
+	return notReproducedResult(adjudicator), nil
 }
 
 func mutationPayloads(workspace sandbox.SessionFixtures, ruleID string) []string {

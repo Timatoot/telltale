@@ -47,9 +47,10 @@ type ContractVerifier struct {
 }
 
 type VerificationResult struct {
-	Status   model.DynamicStatus
-	Reason   *model.DynamicReason
-	Evidence []model.EvidenceItem
+	Status            model.DynamicStatus
+	Reason            *model.DynamicReason
+	Evidence          []model.EvidenceItem
+	BehavioralAnomaly *model.BehavioralAnomaly
 }
 
 func inconclusive(reason model.DynamicReason) VerificationResult {

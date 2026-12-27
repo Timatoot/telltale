@@ -146,6 +146,7 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 		return verificationFailure(ctx, err)
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError := false
 	for _, probe := range probes {
 		if ctx.Err() != nil {
@@ -194,6 +195,7 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 			if settleErr != nil || scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 				return verificationFailure(ctx, errors.Join(callErr, scanErr, settleErr))
 			}
+			adjudicator.ObserveTool(plan.Payload, reply, rpcErr, false)
 			if !reply.IsError && callErr == nil {
 				payloadHadError = false
 				break
@@ -213,7 +215,7 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 	if toolError {
 		return inconclusive(model.ToolError)
 	}
-	return VerificationResult{Status: model.NotReproduced}
+	return notReproducedResult(adjudicator)
 }
 
 func verifyWeakGuardResource(session verifierSession, fileID string, probes []weakGuardProbe, uriTemplate, taintedParameter string, matcher, screen canaryMatcher) (res VerificationResult) {
@@ -223,6 +225,7 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 		return verificationFailure(ctx, err)
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError := false
 	for _, probe := range probes {
 		if ctx.Err() != nil {
@@ -272,6 +275,7 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 			if settleErr != nil || scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 				return verificationFailure(ctx, errors.Join(callErr, scanErr, settleErr))
 			}
+			adjudicator.ObserveResource(plan.Payload, reply, rpcErr, false)
 			if callErr == nil {
 				payloadHadError = false
 				break
@@ -291,7 +295,7 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 	if toolError {
 		return inconclusive(model.ToolError)
 	}
-	return VerificationResult{Status: model.NotReproduced}
+	return notReproducedResult(adjudicator)
 }
 
 func weakGuardConfirmed(source model.EvidenceSource, detail string) VerificationResult {

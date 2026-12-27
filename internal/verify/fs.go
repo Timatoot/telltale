@@ -53,6 +53,7 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 		return verificationFailure(ctx, err)
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError := false
 	for _, payload := range payloads {
 		if ctx.Err() != nil {
@@ -108,6 +109,7 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 			if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 				return verificationFailure(ctx, errors.Join(callErr, scanErr))
 			}
+			adjudicator.ObserveTool(plan.Payload, response, rpcErr, false)
 			if !response.IsError && callErr == nil {
 				payloadHadError = false
 				break
@@ -127,7 +129,7 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 	if toolError {
 		return inconclusive(model.ToolError)
 	}
-	return VerificationResult{Status: model.NotReproduced}
+	return notReproducedResult(adjudicator)
 }
 
 func traversalPayloads(fileID string) []string {
@@ -380,6 +382,7 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 		return verificationFailure(ctx, err), nil
 	}
 	retry := newRetryState()
+	adjudicator := &Adjudicator{}
 	toolError := false
 	fileID := fixtures.FileID()
 	for _, payload := range traversalPayloads(fileID) {
@@ -437,6 +440,7 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 			if scanErr != nil || ctx.Err() != nil || (callErr != nil && rpcErr == nil) {
 				return verificationFailure(ctx, errors.Join(callErr, scanErr)), nil
 			}
+			adjudicator.ObserveResource(plan.Payload, response, rpcErr, false)
 			if callErr == nil {
 				payloadHadError = false
 				break
@@ -456,7 +460,7 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 	if toolError {
 		return inconclusive(model.ToolError), nil
 	}
-	return VerificationResult{Status: model.NotReproduced}, nil
+	return notReproducedResult(adjudicator), nil
 }
 
 func (v canaryMatcher) scanReadResource(res mcpclient.ReadResourceResult, rpcErr *mcpclient.RPCError) (variant, path string, err error) {
