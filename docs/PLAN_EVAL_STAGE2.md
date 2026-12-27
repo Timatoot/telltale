@@ -156,16 +156,16 @@ golangci-lint run ./...
 - **Depends on:** Slice 1
 - **Parallelizable with:** None (prerequisite for Slices 3 & 4)
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/eval/llm/types.go` — provider-agnostic chat & tool-calling types (`Message`, `Role`, `ToolSpec`, `ToolCall`, `ToolResult`, `CompletionRequest`, `CompletionResponse`, `Usage`, `Provider` interface, `ErrTokenBudgetExhausted`).
-  - [ ] `[CREATE]` `internal/eval/llm/budget.go` — concurrency-safe `TokenBudget` enforcing `--max-tokens` (`Reserve`/`Record`/`Remaining`/`Used`), cleanly returning `ErrTokenBudgetExhausted` before sending a request that would exceed the cap.
-  - [ ] `[CREATE]` `internal/eval/llm/client.go` — hardened `net/http.Client` builder reusing `internal/rawprobe` dial-time IP validation:
+  - [x] `[CREATE]` `internal/eval/llm/types.go` — provider-agnostic chat & tool-calling types (`Message`, `Role`, `ToolSpec`, `ToolCall`, `ToolResult`, `CompletionRequest`, `CompletionResponse`, `Usage`, `Provider` interface, `ErrTokenBudgetExhausted`).
+  - [x] `[CREATE]` `internal/eval/llm/budget.go` — concurrency-safe `TokenBudget` enforcing `--max-tokens` (`Reserve`/`Record`/`Remaining`/`Used`), cleanly returning `ErrTokenBudgetExhausted` before sending a request that would exceed the cap.
+  - [x] `[CREATE]` `internal/eval/llm/client.go` — hardened `net/http.Client` builder reusing `internal/rawprobe` dial-time IP validation:
     - Enforces `https://` for remote `--llm-base-url` (`http://` allowed ONLY for loopback when `AllowLocalLLM == true`).
     - Unconditionally blocks link-local/metadata (`169.254.0.0/16`, `fe80::/10`), multicast, and unspecified ranges at dial time; blocks RFC 1918/ULA unless `AllowLocalLLM` is loopback (`[EVAL-RISK-05]`).
     - Disables redirects (`CheckRedirect: func(...) error { return http.ErrUseLastResponse }`), caps response body at 4 MiB, sets per-request timeout (`60s` bounded by parent `ctx`), never logs raw API keys in errors (`[EVAL-RISK-04]`).
-  - [ ] `[CREATE]` `internal/eval/llm/openai.go` — OpenAI-compatible `/v1/chat/completions` dialect (`Authorization: Bearer <key>`, `tools` with `type: "function"`, `tool_calls` parsing, `role: "tool"` responses, `usage.prompt_tokens`/`completion_tokens`).
-  - [ ] `[CREATE]` `internal/eval/llm/anthropic.go` — native Anthropic `/v1/messages` dialect (`x-api-key`, `anthropic-version: 2023-06-01`, `system` top-level field, `tools` with `input_schema`, `content[]` `tool_use` blocks, `tool_result` user messages, `usage.input_tokens`/`output_tokens`).
-  - [ ] `[CREATE]` `internal/eval/llm/gemini.go` — native Gemini `/v1beta/models/<model>:generateContent` dialect (`x-goog-api-key` header — NEVER query-string `?key=` so keys never appear in URLs! — `systemInstruction`, `tools[].functionDeclarations`, `parts[].functionCall`/`functionResponse`, `usageMetadata.promptTokenCount`/`candidatesTokenCount`).
-  - [ ] `[CREATE]` `internal/eval/llm/provider_test.go` — 100% offline `httptest.NewTLSServer` / `httptest.NewServer` unit tests covering all 3 dialects (text + multi-tool-call round-trips, error responses, malformed JSON, `429`/`5xx` handling), SSRF metadata block, redirect rejection, HTTPS enforcement, `--allow-local-llm` loopback behavior, and `TokenBudget` exhaustion.
+  - [x] `[CREATE]` `internal/eval/llm/openai.go` — OpenAI-compatible `/v1/chat/completions` dialect (`Authorization: Bearer <key>`, `tools` with `type: "function"`, `tool_calls` parsing, `role: "tool"` responses, `usage.prompt_tokens`/`completion_tokens`).
+  - [x] `[CREATE]` `internal/eval/llm/anthropic.go` — native Anthropic `/v1/messages` dialect (`x-api-key`, `anthropic-version: 2023-06-01`, `system` top-level field, `tools` with `input_schema`, `content[]` `tool_use` blocks, `tool_result` user messages, `usage.input_tokens`/`output_tokens`).
+  - [x] `[CREATE]` `internal/eval/llm/gemini.go` — native Gemini `/v1beta/models/<model>:generateContent` dialect (`x-goog-api-key` header — NEVER query-string `?key=` so keys never appear in URLs! — `systemInstruction`, `tools[].functionDeclarations`, `parts[].functionCall`/`functionResponse`, `usageMetadata.promptTokenCount`/`candidatesTokenCount`).
+  - [x] `[CREATE]` `internal/eval/llm/provider_test.go` — 100% offline `httptest.NewTLSServer` / `httptest.NewServer` unit tests covering all 3 dialects (text + multi-tool-call round-trips, error responses, malformed JSON, `429`/`5xx` handling), SSRF metadata block, redirect rejection, HTTPS enforcement, `--allow-local-llm` loopback behavior, and `TokenBudget` exhaustion.
 
 #### Exact Go Contracts (`internal/eval/llm/types.go`)
 
