@@ -235,11 +235,11 @@ golangci-lint run ./internal/eval/llm/...
 - **Depends on:** Slice 2
 - **Parallelizable with:** Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/eval/escalate/dep_map.go` & `internal/eval/escalate/dep_map_test.go`:
+  - [x] `[CREATE]` `internal/eval/escalate/dep_map.go` & `internal/eval/escalate/dep_map_test.go`:
     - `BuildDependencyMap(ctx, provider, budget, scan, liveTools, liveResources) (DependencyMap, error)`:
       - Performs ONE shared LLM pass over the sanitized tool/resource names, descriptions (capped at 512 B each), and parameter names/types (max 64 tools/resources) to identify producer-to-consumer dependencies (`Edge{ProducerTool, OutputHint, ConsumerTool, InputParam, Rationale}`).
       - Parses strict JSON response (bounded to 32 KiB, max 64 edges); degrades cleanly to an empty `DependencyMap` if the LLM returns invalid JSON (never fatal).
-  - [ ] `[CREATE]` `internal/eval/escalate/escalate.go` & `internal/eval/escalate/escalate_test.go`:
+  - [x] `[CREATE]` `internal/eval/escalate/escalate.go` & `internal/eval/escalate/escalate_test.go`:
     - `SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate`:
       - Strictly filters to `Severity ∈ {Critical, High}` AND `DynamicStatus ∈ {NotReproduced, Inconclusive, NotRun}` AND verifiable Stage 1 family (`FS-*`, `CMD-*`, `SSRF-*`, `ENV-*`, `CONTRACT-*`).
       - Deterministic ordering (severity desc → finding ID → fingerprint), capped at `maxCandidates`.
@@ -252,7 +252,7 @@ golangci-lint run ./internal/eval/llm/...
         - Executes the entire sequence sequentially inside a **fresh Stage 1 `--network=none` Rootless Podman container** (using the appropriate Stage 1 fixture class: mutation workspace for `FS-WRITE`/`DELETE`, symlink/prefix for `FS-WEAK-PATH-GUARD`, env canary for `ENV-*`, standard workspace + seccomp + `ADDFD` + `inotify` for `FS`/`CMD`/`SSRF`/`CONTRACT`), wrapping each step in `BeginCallWindow`/`EndCallWindow` and running the exact Stage 1 deterministic oracles!
         - **Strict Oracle-Only Confirmation (`[EVAL-RISK-02]`):** Transitions the finding to `DynamicStatus = model.Confirmed` (`DynamicReason = nil`) **ONLY** when a Stage 1 deterministic oracle returns a positive hit! Attaches both the Stage 1 oracle `EvidenceItem` (`SourceSeccomp`/`SourceSeccompGraft`/`SourceSandboxFS`/`SourceSandboxInotify`/`SourceMCPStdio`) AND an additive `EvidenceItem{Kind: EvidenceObserved, Source: SourceEvalStage2, Detail: fmt.Sprintf("stage2_escalation turns=%d steps=%d", turn, len(steps))}`. Never alters frozen `1.2` fingerprints or downgrades any finding.
         - Stops gracefully if `llm.ErrTokenBudgetExhausted` or `ctx.Done()` occurs, recording remaining untouched candidates without losing earlier confirmations.
-  - [ ] Unit tests with mock `llm.Provider` + fake `SandboxRunner` proving: (a) 2-step producer→consumer chain confirms via Stage 1 oracle, (b) LLM claiming success with zero Stage 1 oracle hit NEVER confirms (`[EVAL-RISK-02]`), (c) canary-containing LLM arguments are blocked before execution, (d) `TokenBudget` cutoff stops cleanly, and (e) `DependencyMap` is called exactly once across multiple candidates.
+  - [x] Unit tests with mock `llm.Provider` + fake `SandboxRunner` proving: (a) 2-step producer→consumer chain confirms via Stage 1 oracle, (b) LLM claiming success with zero Stage 1 oracle hit NEVER confirms (`[EVAL-RISK-02]`), (c) canary-containing LLM arguments are blocked before execution, (d) `TokenBudget` cutoff stops cleanly, and (e) `DependencyMap` is called exactly once across multiple candidates.
 
 #### Exact Go Contracts (`internal/eval/escalate/escalate.go`)
 
