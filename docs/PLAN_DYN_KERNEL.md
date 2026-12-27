@@ -378,7 +378,7 @@ golangci-lint run ./internal/sandbox/seccomp/...
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 2, Slice 3, Slice 4
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/sandbox/inotify_linux.go` (`//go:build linux`) & `internal/sandbox/inotify_other.go` (`//go:build !linux`) — `FSWatcher`:
+  - [x] `[CREATE]` `internal/sandbox/inotify_linux.go` (`//go:build linux`) & `internal/sandbox/inotify_other.go` (`//go:build !linux`) — `FSWatcher`:
     - Initializes `unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)` and adds watches (`IN_OPEN | IN_CREATE | IN_MODIFY | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_DELETE_SELF`) on the host bind-mounted directories (`/workspace`, `/workspace/seed`, `/restricted`, and optional `/restricted-mut` or `/workspace-telltale`).
     - Reads events in a dedicated goroutine using `unix.Poll` (100 ms timeout) so `Close()` terminates cleanly without blocking forever on `read()`.
     - Records structured `FSEvent{Timestamp, Mount, RelPath, Mask, Overflow}` in a bounded ring buffer (max 2,048 events) and signals a non-blocking `notifyCh chan struct{}` whenever a mutation or restricted-file open occurs.
@@ -388,7 +388,7 @@ golangci-lint run ./internal/sandbox/seccomp/...
       - If an event arrives immediately, waits a short quiet window (`minQuiet`, e.g., `50ms`) for trailing writes to flush and returns immediately.
       - If zero events arrive within a short check window (e.g., `100ms` after JSON-RPC response returns), returns cleanly so callers still perform the final authoritative `os.Root` diff without paying 1,000 ms per payload!
     - Exposes `Drain() []FSEvent` and `EventsSince(t time.Time) []FSEvent` for call-window correlation.
-  - [ ] `[CREATE]` `internal/sandbox/inotify_test.go` — hermetic tests on `t.TempDir()` verifying `IN_OPEN` detection on a read-only canary file, `IN_CREATE`/`IN_MODIFY`/`IN_DELETE`/`IN_MOVED_TO` detection, fast `WaitSettle` return (`< 250ms` vs 1 s), subdirectory creation flag (`[KERN-RISK-07]`), and clean `Close()` with `-race`.
+  - [x] `[CREATE]` `internal/sandbox/inotify_test.go` — hermetic tests on `t.TempDir()` verifying `IN_OPEN` detection on a read-only canary file, `IN_CREATE`/`IN_MODIFY`/`IN_DELETE`/`IN_MOVED_TO` detection, fast `WaitSettle` return (`< 250ms` vs 1 s), subdirectory creation flag (`[KERN-RISK-07]`), and clean `Close()` with `-race`.
 
 #### Exact Go Contracts (`internal/sandbox/inotify_linux.go`)
 
