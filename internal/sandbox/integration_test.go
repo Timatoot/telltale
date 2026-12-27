@@ -30,7 +30,7 @@ func podman(t *testing.T, args ...string) string {
 func buildFixtures(t *testing.T) (base, hazards string) {
 	t.Helper()
 	info := podman(t, "info", "--format", "json")
-	if _, err := checkHost([]byte(info)); err != nil {
+	if _, err := checkHostInfo([]byte(info)); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := filepath.Abs("../../testdata/fixtures/containers")

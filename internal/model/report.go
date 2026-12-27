@@ -88,17 +88,21 @@ const (
 type EvidenceSource string
 
 const (
-	SourceTreeSitter EvidenceSource = "tree-sitter"
-	SourceOpengrep   EvidenceSource = "opengrep"
-	SourceCallChain  EvidenceSource = "call-chain"
-	SourceMCPStdio   EvidenceSource = "mcp-stdio"
-	SourceSandboxFS  EvidenceSource = "sandbox-fs"
-	SourceCLI        EvidenceSource = "cli"
-	SourceRawProbe   EvidenceSource = "raw-probe"
-	SourceSchemaLint EvidenceSource = "schemalint"
-	SourceSkillAudit EvidenceSource = "skillaudit"
-	SourceAppAudit   EvidenceSource = "appaudit"
-	SourceH2Stdio    EvidenceSource = "h2-stdio"
+	SourceTreeSitter     EvidenceSource = "tree-sitter"
+	SourceOpengrep       EvidenceSource = "opengrep"
+	SourceCallChain      EvidenceSource = "call-chain"
+	SourceMCPStdio       EvidenceSource = "mcp-stdio"
+	SourceSandboxFS      EvidenceSource = "sandbox-fs"
+	SourceCLI            EvidenceSource = "cli"
+	SourceRawProbe       EvidenceSource = "raw-probe"
+	SourceSchemaLint     EvidenceSource = "schemalint"
+	SourceSkillAudit     EvidenceSource = "skillaudit"
+	SourceAppAudit       EvidenceSource = "appaudit"
+	SourceH2Stdio        EvidenceSource = "h2-stdio"
+	SourceSeccomp        EvidenceSource = "seccomp"
+	SourceSeccompGraft   EvidenceSource = "seccomp-graft"
+	SourceSandboxInotify EvidenceSource = "sandbox-inotify"
+	SourceEvalStage2     EvidenceSource = "eval-stage2"
 )
 
 type StaticStatus string
@@ -138,6 +142,7 @@ const (
 	ToolNotLive           DynamicReason = "tool_not_live"
 	ResourceNotLive       DynamicReason = "resource_not_live"
 	DescriptionUnresolved DynamicReason = "description_unresolved"
+	SeccompUnavailable    DynamicReason = "seccomp_unavailable"
 )
 
 type SkipReason string
@@ -225,6 +230,10 @@ type AnalysisLimits struct {
 	CrossFileHelperCalls []HelperCall    `json:"cross_file_helper_calls"`
 	EngineWarnings       []EngineWarning `json:"engine_warnings,omitempty"`
 }
+
+// EngineWarning is an informational, path-free analysis diagnostic. Kind is
+// one of "interfile_depth_limit", "interfile_graph_excluded",
+// "semgrep_warning", or "seccomp_unavailable".
 type EngineWarning struct {
 	Engine string `json:"engine"`
 	Kind   string `json:"kind"`

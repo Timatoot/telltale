@@ -295,6 +295,56 @@ func TestParseTargetEnv(t *testing.T) {
 	})
 }
 
+func TestParseSeccompMode(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{"audit", "./repo", "--verify", "--image", "fixture"})
+	if err != nil || cfg.SeccompMode != SeccompAuto {
+		t.Fatalf("default seccomp mode = %q, %v; want %q", cfg.SeccompMode, err, SeccompAuto)
+	}
+	for _, mode := range []string{SeccompAuto, SeccompRequire, SeccompOff} {
+		cfg, err := Parse([]string{"audit", "./repo", "--verify", "--image", "fixture", "--seccomp=" + mode})
+		if err != nil || cfg.SeccompMode != mode {
+			t.Fatalf("--seccomp=%s: mode=%q err=%v", mode, cfg.SeccompMode, err)
+		}
+	}
+	for _, mode := range []string{"bogus", "AUTO", ""} {
+		if _, err := Parse([]string{"audit", "./repo", "--verify", "--image", "fixture", "--seccomp=" + mode}); err == nil || !strings.Contains(err.Error(), "invalid --seccomp") {
+			t.Fatalf("--seccomp=%q err = %v, want invalid --seccomp error", mode, err)
+		}
+	}
+	if _, err := Parse([]string{"audit", "./repo", "--seccomp=require"}); err == nil || !strings.Contains(err.Error(), "--seccomp requires --verify") {
+		t.Fatalf("--seccomp without --verify err = %v", err)
+	}
+}
+
+func TestParseTargetEnvStubURL(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]string{"audit", "./repo", "--target-env", "STUB={stub_url}", "--target-env", "PLAIN=" + StubLoopbackURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.TargetEnv, []EnvVar{{Key: "STUB", Value: StubLoopbackURL}, {Key: "PLAIN", Value: StubLoopbackURL}}) {
+		t.Fatalf("target env = %+v", cfg.TargetEnv)
+	}
+	if cfg.HasWorkspaceClaim || cfg.WorkspaceClaimSource != "" {
+		t.Fatalf("stub_url must not set workspace claim: %q", cfg.WorkspaceClaimSource)
+	}
+	if got := cfg.RedactedTargetEnvValues(); len(got) != 0 {
+		t.Fatalf("stub_url values must not be protected redactions: %q", got)
+	}
+
+	combined, err := Parse([]string{"audit", "./repo", "--target-env", "ENDPOINTS={stub_url},dir={workspace}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !combined.HasWorkspaceClaim || combined.WorkspaceClaimSource != "target_env_workspace_placeholder" {
+		t.Fatalf("combined placeholders lost workspace claim: %+v", combined)
+	}
+	if want := []EnvVar{{Key: "ENDPOINTS", Value: StubLoopbackURL + ",dir=/workspace"}}; !slices.Equal(combined.TargetEnv, want) {
+		t.Fatalf("combined env = %+v, want %+v", combined.TargetEnv, want)
+	}
+}
+
 func TestParseTargetEnvLimits(t *testing.T) {
 	t.Parallel()
 	args := []string{"audit", "./repo"}

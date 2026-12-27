@@ -138,15 +138,15 @@ flowchart TD
 - **Depends on:** Current committed v8 baseline
 - **Parallelizable with:** None (prerequisite for Slices 2, 3, 5)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `go.mod` & `go.sum` — add `golang.org/x/sys` (pure-Go extended stdlib).
-  - [ ] `[MODIFY]` `internal/model/report.go` — add additive Schema `1.3` constants:
+  - [x] `[MODIFY]` `go.mod` & `go.sum` — add `golang.org/x/sys` (pure-Go extended stdlib).
+  - [x] `[MODIFY]` `internal/model/report.go` — add additive Schema `1.3` constants:
     - `EvidenceSource`: `SourceSeccomp = "seccomp"`, `SourceSeccompGraft = "seccomp-graft"`, `SourceSandboxInotify = "sandbox-inotify"`, `SourceEvalStage2 = "eval-stage2"`.
     - `DynamicReason`: `SeccompUnavailable = "seccomp_unavailable"`.
     - `EngineWarning.Kind` doc comment / sorting support for `"seccomp_unavailable"`.
-  - [ ] `[MODIFY]` `internal/config/config.go` — add `SeccompMode string` (`"auto"` default | `"require"` | `"off"`), parse `--seccomp` (valid only with `--verify`; reject unknown values with exit `2`), add `{stub_url}` expansion helper in `--target-env` (`http://198.51.100.10:8080`, excluded from `RedactedTargetEnvValues` just like `/workspace`, does **not** set `HasWorkspaceClaim`).
-  - [ ] `[MODIFY]` `internal/config/config_test.go` — test `--seccomp=auto|require|off`, invalid values, and `{stub_url}` expansion / non-workspace-claim / redaction behavior.
-  - [ ] `[CREATE]` `internal/sandbox/kernel_preflight.go` & `internal/sandbox/kernel_preflight_test.go` — pure-Go kernel version parser (`uname` / `/proc/sys/kernel/osrelease` `>= 5.14`), `/proc/sys/kernel/yama/ptrace_scope` reader (missing file treated as `0` = unrestricted), `crun` `run.oci.seccomp.receiver` capability check (from `podman info` `host.ociRuntime.package`/`version` >= `crun 1.0` or `crun --version` `+SECCOMP`), returning `KernelCapabilities`.
-  - [ ] `[MODIFY]` `internal/sandbox/preflight.go` — populate `RuntimeInfo.Seccomp` (`SeccompCapability{Supported bool, Reason string, KernelVersion string, PtraceScope int}`) during `Preflight`; enforce `--seccomp=require` fail-closed `*FatalError` (exit `2`) when unsupported, and emit a deterministic `model.EngineWarning` (`Engine: "sandbox"`, `Kind: "seccomp_unavailable"`, `Detail: <sanitized reason>`) when `auto` degrades.
+  - [x] `[MODIFY]` `internal/config/config.go` — add `SeccompMode string` (`"auto"` default | `"require"` | `"off"`), parse `--seccomp` (valid only with `--verify`; reject unknown values with exit `2`), add `{stub_url}` expansion helper in `--target-env` (`http://198.51.100.10:8080`, excluded from `RedactedTargetEnvValues` just like `/workspace`, does **not** set `HasWorkspaceClaim`).
+  - [x] `[MODIFY]` `internal/config/config_test.go` — test `--seccomp=auto|require|off`, invalid values, and `{stub_url}` expansion / non-workspace-claim / redaction behavior.
+  - [x] `[CREATE]` `internal/sandbox/kernel_preflight.go` & `internal/sandbox/kernel_preflight_test.go` — pure-Go kernel version parser (`uname` / `/proc/sys/kernel/osrelease` `>= 5.14`), `/proc/sys/kernel/yama/ptrace_scope` reader (missing file treated as `0` = unrestricted), `crun` `run.oci.seccomp.receiver` capability check (from `podman info` `host.ociRuntime.package`/`version` >= `crun 1.0` or `crun --version` `+SECCOMP`), returning `KernelCapabilities`.
+  - [x] `[MODIFY]` `internal/sandbox/preflight.go` — populate `RuntimeInfo.Seccomp` (`SeccompCapability{Supported bool, Reason string, KernelVersion string, PtraceScope int}`) during `Preflight`; enforce `--seccomp=require` fail-closed `*FatalError` (exit `2`) when unsupported, and emit a deterministic `model.EngineWarning` (`Engine: "sandbox"`, `Kind: "seccomp_unavailable"`, `Detail: <sanitized reason>`) when `auto` degrades.
 
 #### Exact Go Contracts (`internal/sandbox/kernel_preflight.go` & `internal/config/config.go`)
 

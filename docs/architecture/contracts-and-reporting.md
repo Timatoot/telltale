@@ -22,7 +22,7 @@ Top-level object fields:
   * `tools_discovered` (`int`), `resources_discovered` (`int`), `transports_discovered` (`int`)
   * `unresolved_registrations` (`path`, `line`, `reason`), `unresolved_descriptions` (`tool_id`, `field`)
   * `static_only_tools`, `runtime_only_tools`, `ambiguous_joins` (verify mode only; omitted in static reports)
-  * `analysis_limits`: informational only (never affects `coverage_complete` or gating). Holds `cross_file_helper_calls` (`tool_id` — holding a tool or resource ID — and `callee_module`) and optional `engine_warnings` (`omitempty`, deduplicated, path-free records with `engine`, `kind` ∈ `interfile_depth_limit` | `interfile_graph_excluded` | `semgrep_warning`, optional `rule_id`, and `detail`).
+  * `analysis_limits`: informational only (never affects `coverage_complete` or gating). Holds `cross_file_helper_calls` (`tool_id` — holding a tool or resource ID — and `callee_module`) and optional `engine_warnings` (`omitempty`, deduplicated, path-free records with `engine`, `kind` ∈ `interfile_depth_limit` | `interfile_graph_excluded` | `semgrep_warning` | `seccomp_unavailable`, optional `rule_id`, and `detail`).
 * **`inventory`** (`array` of `ToolFact`):
   * `tool_id`, `name`, `source_location` (resolved handler span, declaration span if unresolved, or null for runtime-only tools)
   * `declared_description` (nullable string), `description_resolved`, `live_description` (nullable string, verify mode)
@@ -41,12 +41,12 @@ Top-level object fields:
   * `title`, `summary`, `remediation`
   * `severity` (`"critical"` | `"high"` | `"medium"` | `"low"` | `"info"`), `confidence` (`"high"` | `"medium"` | `"low"`)
   * `static_status` (`"proven"` | `"suspected"` | `"none"`), `dynamic_status` (`"not_run"` | `"confirmed"` | `"not_reproduced"` | `"inconclusive"` | `"skipped"` | `"not_applicable"`)
-  * `dynamic_reason` (nullable enum: `no_workspace_claim`, `server_crash`, `handshake_failed`, `protocol_violation`, `timeout`, `resource_limit`, `unsupported_schema`, `tool_error`, `response_truncated`, `ambiguous_join`, `noisy_workspace`, `budget_exhausted`, `tool_not_live`, `resource_not_live`, `description_unresolved`)
+  * `dynamic_reason` (nullable enum: `no_workspace_claim`, `server_crash`, `handshake_failed`, `protocol_violation`, `timeout`, `resource_limit`, `unsupported_schema`, `tool_error`, `response_truncated`, `ambiguous_join`, `noisy_workspace`, `budget_exhausted`, `tool_not_live`, `resource_not_live`, `description_unresolved`, `seccomp_unavailable`)
   * `gating` (`bool`)
   * Optional `1.3` metadata (`omitempty`): `era`, `normative_level` (`"MUST"` | `"SHOULD"` | `"Deprecated"`), `deprecation_milestone`
   * `tool_id` & `surface_id` (`omitempty`): static tool findings populate both with the tool ID; runtime findings omit `surface_id`; resource and transport/OAuth findings serialize `"tool_id": ""` alongside `surface_id` (`resource_id` or `transport_id`).
   * `location` (one-based lines, byte columns, exclusive end; null for runtime/probe findings)
-  * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"` | `"raw-probe"` | `"schemalint"` | `"skillaudit"` | `"appaudit"` | `"h2-stdio"`, plus additive `1.3` Stage 1 seccomp/graft telemetry and Stage 2 evaluation sources; `detail`, `redacted_excerpt`)
+  * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"` | `"raw-probe"` | `"schemalint"` | `"skillaudit"` | `"appaudit"` | `"h2-stdio"` | `"seccomp"` | `"seccomp-graft"` | `"sandbox-inotify"` | `"eval-stage2"`; `detail`, `redacted_excerpt`)
   * `mappings`: `cwe` (`[]string`), plus optional `1.3` `owasp`, `spec_refs`, `check_id`
 * **`unattributed_leads`** (`omitempty` array of `UnattributedLead`):
   * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from high-severity Opengrep taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
@@ -74,7 +74,8 @@ Primary command: `telltale audit <repo-path> [flags]`. Flags may precede or foll
 * **Verification flags:**
   * `--verify` (requires `--image`), `--image <local-oci-ref>`
   * `--run-cmd <command>` (shell-free tokenizer below; `{workspace}` claims FS boundary)
-  * `--target-env <KEY=VALUE>` (repeatable literal container env pair; rejects bare keys, duplicates, and blocked keys; `{workspace}` claims FS boundary)
+  * `--target-env <KEY=VALUE>` (repeatable literal container env pair; rejects bare keys, duplicates, and blocked keys; `{workspace}` claims FS boundary; `{stub_url}` expands to `http://198.51.100.10:8080` without claiming the workspace boundary)
+  * `--seccomp <auto|require|off>` (default `auto`; valid only with `--verify`; `require` exits `2` when kernel `>= 5.14`, `crun` receiver support, or `ptrace_scope == 0` fails)
   * `--timeout <duration>` (default `30s`, positive Go duration; use `≥ 15s` for patched FS-mutation or CMD targets to cover per-payload 1 s settle windows)
   * `--verify-budget <duration>` (default `10m`, positive Go duration)
 

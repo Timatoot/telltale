@@ -21,8 +21,19 @@ const (
 	// DefaultVerifyBudget is the default total wall-clock budget for dynamic verification.
 	DefaultVerifyBudget = 10 * time.Minute
 
+	// SeccompAuto probes kernel seccomp support and degrades cleanly when unavailable.
+	SeccompAuto = "auto"
+	// SeccompRequire fails closed when host seccomp instrumentation is unavailable.
+	SeccompRequire = "require"
+	// SeccompOff disables seccomp instrumentation.
+	SeccompOff = "off"
+
+	// StubLoopbackURL is the synthetic RFC 5737 HTTP endpoint expanded for {stub_url}.
+	StubLoopbackURL = "http://198.51.100.10:8080"
+
 	workspacePlaceholder = "{workspace}"
 	workspaceMountPath   = "/workspace"
+	stubURLPlaceholder   = "{stub_url}"
 	maxTargetEnvPairs    = 32
 	maxTargetEnvValue    = 4 << 10
 )
@@ -55,6 +66,7 @@ type Config struct {
 	HasWorkspaceClaim    bool
 	WorkspaceClaimSource string
 	TargetEnv            []EnvVar
+	SeccompMode          string
 	Timeout              time.Duration
 	VerifyBudget         time.Duration
 	Probe                *ProbeConfig
@@ -146,6 +158,7 @@ func Parse(args []string) (Config, error) {
 		// FlagSet includes the original value in errors returned by callbacks.
 		return nil
 	})
+	fs.StringVar(&cfg.SeccompMode, "seccomp", SeccompAuto, "Kernel seccomp telemetry mode for --verify (auto|require|off)")
 	fs.DurationVar(&cfg.Timeout, "timeout", DefaultTimeout, "Per-verification-session timeout")
 	fs.DurationVar(&cfg.VerifyBudget, "verify-budget", DefaultVerifyBudget, "Total dynamic verification wall-clock budget")
 
@@ -205,11 +218,18 @@ func (cfg *Config) addTargetEnv(pair string) error {
 	if err := validateTargetEnvEntry(cfg.TargetEnv, EnvVar{Key: key, Value: value}); err != nil {
 		return err
 	}
+	originalValue := value
 	if strings.Contains(value, workspacePlaceholder) {
-		cfg.originalTargetEnvValues = append(cfg.originalTargetEnvValues, value)
+		cfg.originalTargetEnvValues = append(cfg.originalTargetEnvValues, originalValue)
 		value = strings.ReplaceAll(value, workspacePlaceholder, workspaceMountPath)
 		cfg.HasWorkspaceClaim = true
 		cfg.WorkspaceClaimSource = "target_env_workspace_placeholder"
+	}
+	if strings.Contains(value, stubURLPlaceholder) {
+		if !strings.Contains(originalValue, workspacePlaceholder) {
+			cfg.originalTargetEnvValues = append(cfg.originalTargetEnvValues, originalValue)
+		}
+		value = strings.ReplaceAll(value, stubURLPlaceholder, StubLoopbackURL)
 	}
 	cfg.TargetEnv = append(cfg.TargetEnv, EnvVar{Key: key, Value: value})
 	return nil
@@ -289,7 +309,8 @@ func (cfg Config) RedactedTargetEnvValues() []string {
 }
 
 func isProtectedTargetEnvValue(value string) bool {
-	if len(value) < 8 || value == workspaceMountPath || value == workspacePlaceholder {
+	if len(value) < 8 || value == workspaceMountPath || value == workspacePlaceholder ||
+		value == StubLoopbackURL || value == stubURLPlaceholder {
 		return false
 	}
 	if len(value) >= 16 {
@@ -360,6 +381,12 @@ func validateConfig(cfg *Config, seen map[string]bool) error {
 	}
 	if seen["image"] && strings.TrimSpace(cfg.Image) == "" {
 		return errors.New("--image must not be empty")
+	}
+	if !ValidSeccompMode(cfg.SeccompMode) {
+		return fmt.Errorf("invalid --seccomp value %q: must be one of auto, require, off", cfg.SeccompMode)
+	}
+	if seen["seccomp"] && !cfg.Verify {
+		return errors.New("--seccomp requires --verify")
 	}
 
 	if seen["run-cmd"] {
@@ -539,6 +566,16 @@ func isBoolFlag(f *flag.Flag) bool {
 func ValidFailOn(v string) bool {
 	switch v {
 	case "critical", "high", "medium", "low":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidSeccompMode reports whether v is a supported --seccomp mode.
+func ValidSeccompMode(v string) bool {
+	switch v {
+	case SeccompAuto, SeccompRequire, SeccompOff:
 		return true
 	default:
 		return false
