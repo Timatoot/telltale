@@ -129,6 +129,7 @@ func (v ContractVerifier) Verify(session verifierSession, workspace sandbox.Sess
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	session.ArmTelemetry()
 	initial, err := workspace.Snapshot(ctx)
 	if err != nil {
 		return verificationFailure(ctx, err)
@@ -179,6 +180,7 @@ func (v ContractVerifier) verifyOpenWorld(session verifierSession, tool mcpclien
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	session.ArmTelemetry()
 	args, err := SynthesizeArgs(tool.InputSchema, "", "")
 	if err != nil || !canary.safeArguments(tool.Name, args) {
 		return inconclusive(model.UnsupportedSchema)

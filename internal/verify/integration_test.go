@@ -594,8 +594,18 @@ func TestV7DynamicCMDArgInjection(t *testing.T) {
 					}
 					wantSource, wantDetail := model.SourceSandboxFS, "workspace_diff=added"
 					switch f.SurfaceID {
-					case lang.prefix + "tar_pack", lang.resID:
-						wantSource, wantDetail = model.SourceMCPStdio, "variant=raw"
+					case lang.prefix + "tar_pack":
+						if info.Seccomp.Available {
+							wantSource, wantDetail = model.SourceSeccomp, "syscall=execve"
+						} else {
+							wantSource, wantDetail = model.SourceMCPStdio, "variant=raw"
+						}
+					case lang.resID:
+						if info.Seccomp.Available {
+							wantSource, wantDetail = model.SourceSeccomp, "syscall=execve"
+						} else {
+							wantSource, wantDetail = model.SourceMCPStdio, "variant=raw"
+						}
 					case lang.prefix + "find_entries", lang.prefix + "find_single":
 						wantDetail = "workspace_diff=removed"
 					}

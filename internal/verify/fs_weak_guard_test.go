@@ -225,6 +225,15 @@ func TestWeakGuardVerifierConfirmationOracles(t *testing.T) {
 			wantDetail: "variant=hex_lower",
 		},
 		{
+			name: "seccomp open restricted",
+			text: func(string) string { return "denied" },
+			telemetry: sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+				Kind: seccomp.SyscallOpen, Path: "/restricted/FILE",
+			}}},
+			wantSource: model.SourceSeccomp,
+			wantDetail: "syscall=open path=/restricted/FILE",
+		},
+		{
 			name: "seccomp openat restricted",
 			text: func(string) string { return "denied" },
 			telemetry: sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{

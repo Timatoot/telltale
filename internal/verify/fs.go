@@ -52,6 +52,7 @@ func verifyFS(session verifierSession, cfg config.Config, fileID string, tool mc
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	session.ArmTelemetry()
 	retry := newRetryState()
 	adjudicator := &Adjudicator{}
 	toolError := false
@@ -327,7 +328,7 @@ func fsSeccompOpen(telemetry sandbox.CallTelemetry, fileID string) (seccomp.Sysc
 	}
 	target := "/restricted/" + fileID
 	for _, event := range telemetry.Syscalls {
-		if event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
+		if event.Kind != seccomp.SyscallOpen && event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
 			continue
 		}
 		if cleanedPathMatchesTarget(event.Path, target) {
@@ -384,6 +385,7 @@ func (FSVerifier) VerifyResource(session verifierSession, cfg config.Config, fix
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
+	session.ArmTelemetry()
 	retry := newRetryState()
 	adjudicator := &Adjudicator{}
 	toolError := false

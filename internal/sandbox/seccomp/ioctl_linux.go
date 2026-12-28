@@ -132,6 +132,7 @@ var syscallNumberTables = map[string]map[SyscallKind]int32{
 	"amd64": {
 		SyscallExecve:   59,
 		SyscallExecveat: 322,
+		SyscallOpen:     2,
 		SyscallOpenat:   257,
 		SyscallOpenat2:  437,
 		SyscallConnect:  42,
@@ -151,6 +152,9 @@ func syscallKindForNr(nr int32) (SyscallKind, bool) {
 	table, ok := syscallNumberTables[runtime.GOARCH]
 	if !ok {
 		return "", false
+	}
+	if openNr, exists := table[SyscallOpen]; exists && nr == openNr {
+		return SyscallOpen, true
 	}
 	switch nr {
 	case table[SyscallExecve]:

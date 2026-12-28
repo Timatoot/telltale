@@ -512,6 +512,14 @@ func (s *Supervisor) decodeNotification(fd int, request *NotifRequest, kind Sysc
 		}
 		event.Argv = sanitizeArgv(argv)
 		return connectTarget{}, nil
+	case SyscallOpen:
+		path, err := s.reader.ReadCString(fd, request.ID, request.PID, args[0], MaxPathBytes)
+		if err != nil {
+			return connectTarget{}, err
+		}
+		event.Path = FormatPath(path)
+		event.OpenFlags = args[1]
+		return connectTarget{}, nil
 	case SyscallOpenat:
 		path, err := s.reader.ReadCString(fd, request.ID, request.PID, args[1], MaxPathBytes)
 		if err != nil {

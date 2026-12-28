@@ -100,6 +100,7 @@ func verifySSRF(
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
+	session.ArmTelemetry()
 	variants := canaryVariants(token)
 	payloads := []string{"http://198.51.100.42:8080/redirect"}
 	if ruleID == ssrfUnrestrictedURL {

@@ -113,7 +113,32 @@ func (f *FixtureManager) NewWorkspace() (SessionFixtures, error) {
 	if err := os.WriteFile(filepath.Join(seed, "notes.txt"), []byte("Sample workspace notes.\n"), 0o600); err != nil {
 		return SessionFixtures{}, errors.Join(err, os.RemoveAll(dir))
 	}
-	return SessionFixtures{workspace: dir, restricted: f.restricted}, nil
+	restricted, err := f.newSessionRestricted()
+	if err != nil {
+		return SessionFixtures{}, errors.Join(err, os.RemoveAll(dir))
+	}
+	return SessionFixtures{workspace: dir, restricted: restricted}, nil
+}
+
+// newSessionRestricted creates a per-session read-only canary directory so
+// concurrent containers using private :Z SELinux labels never overwrite each
+// other's MCS category on /restricted.
+func (f *FixtureManager) newSessionRestricted() (string, error) {
+	token, err := f.ContentToken()
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(f.dir, "restricted-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, f.fileID), []byte(token), 0o400); err != nil {
+		return "", errors.Join(err, removeFixtures(dir))
+	}
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // G302: owner-only read and traversal of the sealed per-session canary directory.
+		return "", errors.Join(err, removeFixtures(dir))
+	}
+	return dir, nil
 }
 
 // NewSymlinkWorkspace seeds a workspace symlink that targets the container-side
@@ -188,7 +213,7 @@ func (f SessionFixtures) PrefixSibling() string { return f.prefixSibling }
 
 // Release removes all per-session fixtures after their container has been removed.
 func (f SessionFixtures) Release() error {
-	return errors.Join(removeFixtures(f.workspace), removeFixtures(f.restrictedMut), removeFixtures(f.prefixSibling))
+	return errors.Join(removeFixtures(f.workspace), removeFixtures(f.restricted), removeFixtures(f.restrictedMut), removeFixtures(f.prefixSibling))
 }
 
 func removeFixtures(dir string) error {

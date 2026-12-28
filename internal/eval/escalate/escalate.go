@@ -1952,7 +1952,7 @@ func fsSeccompOpen(telemetry sandbox.CallTelemetry, fileID string) (seccomp.Sysc
 	}
 	target := "/restricted/" + fileID
 	for _, event := range telemetry.Syscalls {
-		if event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
+		if event.Kind != seccomp.SyscallOpen && event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
 			continue
 		}
 		if cleanedPathMatchesTarget(event.Path, target) {
@@ -1989,7 +1989,7 @@ func fsInotifyOpen(telemetry sandbox.CallTelemetry, fileID string) (sandbox.FSEv
 
 func weakGuardSeccompHit(telemetry sandbox.CallTelemetry, fileID string) (seccomp.SyscallEvent, bool) {
 	for _, event := range telemetry.Syscalls {
-		if event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
+		if event.Kind != seccomp.SyscallOpen && event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
 			continue
 		}
 		if weakGuardPathTarget(event.Path, fileID) {
@@ -2606,7 +2606,7 @@ func formatSyscallSummary(event seccomp.SyscallEvent) string {
 	switch event.Kind {
 	case seccomp.SyscallExecve, seccomp.SyscallExecveat:
 		return fmt.Sprintf("syscall=%s path=%s argv=%s", event.Kind, seccomp.FormatPath(event.Path), seccomp.FormatArgv(event.Argv))
-	case seccomp.SyscallOpenat, seccomp.SyscallOpenat2:
+	case seccomp.SyscallOpen, seccomp.SyscallOpenat, seccomp.SyscallOpenat2:
 		return fmt.Sprintf("syscall=%s path=%s", event.Kind, seccomp.FormatPath(event.Path))
 	case seccomp.SyscallConnect:
 		return fmt.Sprintf("syscall=%s dest=%s grafted=%t", event.Kind, seccomp.FormatEndpoint(event.DestIP, event.DestPort), event.Grafted)

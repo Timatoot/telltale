@@ -16,6 +16,7 @@ type SyscallKind string
 const (
 	SyscallExecve   SyscallKind = "execve"
 	SyscallExecveat SyscallKind = "execveat"
+	SyscallOpen     SyscallKind = "open"
 	SyscallOpenat   SyscallKind = "openat"
 	SyscallOpenat2  SyscallKind = "openat2"
 	SyscallConnect  SyscallKind = "connect"
@@ -40,7 +41,7 @@ type SyscallEvent struct {
 	// execve / execveat
 	Path string
 	Argv []string
-	// openat / openat2
+	// open / openat / openat2
 	OpenFlags uint64
 	// connect / sendto
 	DestIP   netip.Addr // Unmapped IPv4 or IPv6

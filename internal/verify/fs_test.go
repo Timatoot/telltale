@@ -707,8 +707,8 @@ func TestFSVerifierSeccompAndInotify(t *testing.T) {
 	readTool := mcpclient.LiveTool{Name: "read_file", InputSchema: json.RawMessage(fsSchema)}
 	cfg := config.Config{HasWorkspaceClaim: true, WorkspaceClaimSource: "run_cmd_workspace_placeholder"}
 
-	t.Run("tool seccomp openat and openat2 confirm", func(t *testing.T) {
-		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallOpenat, seccomp.SyscallOpenat2} {
+	t.Run("tool seccomp open, openat and openat2 confirm", func(t *testing.T) {
+		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallOpen, seccomp.SyscallOpenat, seccomp.SyscallOpenat2} {
 			for _, pathForm := range []string{"/restricted/", "../restricted/"} {
 				t.Run(string(kind)+"/"+pathForm, func(t *testing.T) {
 					fixtures, _ := fsFixtures(t)
@@ -829,7 +829,7 @@ func TestFSVerifierSeccompAndInotify(t *testing.T) {
 	})
 
 	t.Run("resource seccomp and inotify confirmations", func(t *testing.T) {
-		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallOpenat, seccomp.SyscallOpenat2} {
+		for _, kind := range []seccomp.SyscallKind{seccomp.SyscallOpen, seccomp.SyscallOpenat, seccomp.SyscallOpenat2} {
 			t.Run(string(kind), func(t *testing.T) {
 				fixtures, _ := fsFixtures(t)
 				fileID := fixtures.FileID()

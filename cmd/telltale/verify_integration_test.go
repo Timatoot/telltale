@@ -271,14 +271,16 @@ func TestStage2VerifyCLI(t *testing.T) {
 		for _, tc := range []struct {
 			name, repo, prefix, lang string
 			count                    int
+			wantStatus               model.DynamicStatus
+			wantReason               model.DynamicReason
 		}{
-			{"v3_ssrf_vuln/python", "v3_ssrf_vuln", "SSRF-", "python", 1},
-			{"v3_ssrf_vuln/typescript", "v3_ssrf_vuln", "SSRF-", "typescript", 1},
-			{"v3_ssrf_vuln/javascript", "v3_ssrf_vuln", "SSRF-", "javascript", 1},
-			{"v3_sql_vuln/python", "v3_sql_vuln", "SQL-", "python", 1},
-			{"v3_sql_vuln/typescript", "v3_sql_vuln", "SQL-", "typescript", 1},
-			{"v3_sql_vuln/javascript", "v3_sql_vuln", "SQL-", "javascript", 1},
-			{"v3_transport_vuln", "v3_transport_vuln", "TRANSPORT-", "", 5},
+			{"v3_ssrf_vuln/python", "v3_ssrf_vuln", "SSRF-", "python", 1, model.Skipped, model.ToolNotLive},
+			{"v3_ssrf_vuln/typescript", "v3_ssrf_vuln", "SSRF-", "typescript", 1, model.Skipped, model.ToolNotLive},
+			{"v3_ssrf_vuln/javascript", "v3_ssrf_vuln", "SSRF-", "javascript", 1, model.Skipped, model.ToolNotLive},
+			{"v3_sql_vuln/python", "v3_sql_vuln", "SQL-", "python", 1, model.NotApplicable, ""},
+			{"v3_sql_vuln/typescript", "v3_sql_vuln", "SQL-", "typescript", 1, model.NotApplicable, ""},
+			{"v3_sql_vuln/javascript", "v3_sql_vuln", "SQL-", "javascript", 1, model.NotApplicable, ""},
+			{"v3_transport_vuln", "v3_transport_vuln", "TRANSPORT-", "", 5, model.NotApplicable, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				flags := []string{"--strict", "--fail-on", "critical"}
@@ -291,6 +293,9 @@ func TestStage2VerifyCLI(t *testing.T) {
 					code = 3
 					wantGaps = []model.UnresolvedRegistration{{Path: "server.py", Line: 6, Reason: "transport_without_surfaces"}}
 				}
+				if tc.wantStatus == model.Skipped {
+					code = 3
+				}
 				obs := observeAudit(t, exe, fixtures+tc.repo, tag, "python3 /app/server.py", code, flags...)
 				if obs.report.Summary.CoverageComplete != (len(wantGaps) == 0) ||
 					!slices.Equal(obs.report.Coverage.UnresolvedRegistrations, wantGaps) || len(obs.report.Findings) != tc.count {
@@ -298,8 +303,12 @@ func TestStage2VerifyCLI(t *testing.T) {
 						tc.count, wantGaps, len(obs.report.Findings), obs.report.Coverage)
 				}
 				for _, f := range obs.report.Findings {
-					if !strings.HasPrefix(f.ID, tc.prefix) || f.DynamicStatus != model.NotApplicable || f.DynamicReason != nil {
-						t.Fatalf("unexpected strict-mode outcome for %s: %s", f.ID, f.DynamicStatus)
+					gotReason := model.DynamicReason("")
+					if f.DynamicReason != nil {
+						gotReason = *f.DynamicReason
+					}
+					if !strings.HasPrefix(f.ID, tc.prefix) || f.DynamicStatus != tc.wantStatus || gotReason != tc.wantReason {
+						t.Fatalf("unexpected strict-mode outcome for %s: %s (%s)", f.ID, f.DynamicStatus, gotReason)
 					}
 				}
 			})
@@ -343,11 +352,15 @@ func checkDynamicOutputs(t *testing.T, r model.ScanReport, rawSARIF []byte, term
 		if reason != "" {
 			status += " (" + reason + ")"
 		}
-		terminalStatus := "dynamic_status=" + status + "\n"
+		terminalStatus := "dynamic_status=" + status
+		hasTerminalStatus := strings.Contains(blocks[i], terminalStatus+"\n") || strings.Contains(blocks[i], terminalStatus+" ")
+		if reason == "" && strings.Contains(blocks[i], terminalStatus+" (") {
+			hasTerminalStatus = false
+		}
 		htmlStatus := `<span class="badge status-` + string(f.DynamicStatus) + `">Dynamic: ` + status + `</span></p>`
 		htmlSurface := strings.ReplaceAll(template.HTMLEscapeString(surface), "+", "&#43;")
 		article, _, closed := strings.Cut(articles[i], "</article>")
-		if !closed || !strings.Contains(article, "<code>"+f.ID+"</code>") || !strings.Contains(article, htmlSurface) || !strings.Contains(article, htmlStatus) || !strings.Contains(blocks[i], f.ID) || !strings.Contains(blocks[i], surface) || !strings.Contains(blocks[i], terminalStatus) {
+		if !closed || !strings.Contains(article, "<code>"+f.ID+"</code>") || !strings.Contains(article, htmlSurface) || !strings.Contains(article, htmlStatus) || !strings.Contains(blocks[i], f.ID) || !strings.Contains(blocks[i], surface) || !hasTerminalStatus {
 			t.Fatalf("terminal/HTML mismatch for %s", surface)
 		}
 	}

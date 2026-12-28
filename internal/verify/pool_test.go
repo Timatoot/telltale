@@ -27,6 +27,7 @@ type poolTestSession struct {
 	tools        []mcpclient.LiveTool
 	evidence     []model.EvidenceItem
 	initErr      error
+	listResErr   error
 	callErr      error
 	readErr      error
 	closeErr     error
@@ -67,7 +68,9 @@ func (s *poolTestSession) ListTools(context.Context) ([]mcpclient.LiveTool, erro
 	return s.tools, nil
 }
 func (s *poolTestSession) ListResources(context.Context) ([]mcpclient.LiveResource, error) {
-	return nil, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return nil, s.listResErr
 }
 func (s *poolTestSession) ListResourceTemplates(context.Context) ([]mcpclient.LiveResourceTemplate, error) {
 	return nil, nil
@@ -731,5 +734,74 @@ func TestWarmPoolMidHypothesisFatalReacquireFailsClosed(t *testing.T) {
 	}
 	if starts != 2 {
 		t.Fatalf("starts = %d, want 2", starts)
+	}
+}
+
+func TestWarmPoolListCrashEvictsAndReacquires(t *testing.T) {
+	fixtures, ws := newPoolFixture(t)
+	runtime := &poolRuntime{}
+	pool := newWarmReadOnlyPool(t.Context(), Orchestrator{Runtime: runtime, RunID: "run"}, config.Config{Timeout: time.Second}, fixtures)
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	initial := newPoolTestSession(t.Context())
+	initial.listResErr = mcpclient.ErrServerCrash
+	pool.adopt(initial, ws, nil)
+
+	pooled, _, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pooled.release()
+
+	if _, err := pooled.ListResources(t.Context()); !errors.Is(err, mcpclient.ErrServerCrash) {
+		t.Fatalf("ListResources err = %v, want ErrServerCrash", err)
+	}
+	if initial.closeCalls != 1 {
+		t.Fatalf("crashed session closeCalls = %d, want 1", initial.closeCalls)
+	}
+
+	next, _, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.release()
+	if runtime.starts != 1 {
+		t.Fatalf("runtime starts after ListResources crash eviction = %d, want 1", runtime.starts)
+	}
+}
+
+func TestWarmPoolCallToolPropagatesResourceLimitOnEvict(t *testing.T) {
+	fixtures, ws := newPoolFixture(t)
+	runtime := &poolRuntime{}
+	pool := newWarmReadOnlyPool(t.Context(), Orchestrator{Runtime: runtime, RunID: "run"}, config.Config{Timeout: time.Second}, fixtures)
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	sessCtx, sessCancel := context.WithCancel(t.Context())
+	defer sessCancel()
+	initial := newPoolTestSession(sessCtx)
+	initial.callErr = mcpclient.ErrServerCrash
+	initial.closeErr = sandbox.ErrResourceLimit
+	pool.adopt(initial, ws, sessCancel)
+
+	pooled, _, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pooled.release()
+
+	_, callErr := pooled.CallTool(t.Context(), "has_sample", map[string]any{"name": "x"})
+	if !errors.Is(callErr, sandbox.ErrResourceLimit) {
+		t.Fatalf("CallTool err = %v, want ErrResourceLimit", callErr)
+	}
+	if !errors.Is(context.Cause(pooled.Context()), sandbox.ErrResourceLimit) {
+		t.Fatalf("pooled context cause = %v, want ErrResourceLimit", context.Cause(pooled.Context()))
 	}
 }

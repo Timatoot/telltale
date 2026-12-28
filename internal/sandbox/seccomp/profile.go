@@ -46,6 +46,7 @@ type syscallArg struct {
 var overlaidSyscalls = map[string]struct{}{
 	"execve":            {},
 	"execveat":          {},
+	"open":              {},
 	"openat":            {},
 	"openat2":           {},
 	"connect":           {},
@@ -57,7 +58,7 @@ var overlaidSyscalls = map[string]struct{}{
 
 // BuildProfile returns deterministic OCI seccomp JSON combining the embedded
 // minimal-privilege allowlist with EPERM on io_uring_* and SCMP_ACT_NOTIFY on
-// execve, execveat, openat, openat2, connect, and sendto (dest_addr != NULL).
+// execve, execveat, open, openat, openat2, connect, and sendto (dest_addr != NULL).
 func BuildProfile() ([]byte, error) {
 	var p profile
 	if err := json.Unmarshal(defaultProfileJSON, &p); err != nil {
@@ -96,7 +97,7 @@ func applyOverlay(profile *profile) {
 			ErrnoRet: &eperm,
 		},
 		syscallRule{
-			Names:  []string{"execve", "execveat", "openat", "openat2", "connect"},
+			Names:  []string{"execve", "execveat", "open", "openat", "openat2", "connect"},
 			Action: actionNotify,
 		},
 		syscallRule{

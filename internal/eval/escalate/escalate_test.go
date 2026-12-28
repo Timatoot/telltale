@@ -1175,4 +1175,19 @@ func TestEscalationRegressionFixes(t *testing.T) {
 			t.Fatalf("SelectCandidates returned resource findings: %+v", got)
 		}
 	})
+
+	t.Run("seccomp open syscall matches FS oracles and summary formatter", func(t *testing.T) {
+		const fileID = "0123456789abcdef0123456789abcdef"
+		openRestricted := seccomp.SyscallEvent{Kind: seccomp.SyscallOpen, Path: "/restricted/" + fileID}
+		if ev, ok := fsSeccompOpen(sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{openRestricted}}, fileID); !ok || ev.Kind != seccomp.SyscallOpen {
+			t.Fatalf("fsSeccompOpen(SyscallOpen) = (%+v, %v)", ev, ok)
+		}
+		openSibling := seccomp.SyscallEvent{Kind: seccomp.SyscallOpen, Path: "/workspace-telltale/" + fileID}
+		if ev, ok := weakGuardSeccompHit(sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{openSibling}}, fileID); !ok || ev.Kind != seccomp.SyscallOpen {
+			t.Fatalf("weakGuardSeccompHit(SyscallOpen) = (%+v, %v)", ev, ok)
+		}
+		if got := formatSyscallSummary(openRestricted); got != "syscall=open path=/restricted/"+fileID {
+			t.Fatalf("formatSyscallSummary(SyscallOpen) = %q", got)
+		}
+	})
 }

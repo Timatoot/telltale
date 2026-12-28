@@ -118,7 +118,7 @@ func telemetryHasExec(events []seccomp.SyscallEvent, path string, argv []string)
 
 func telemetryHasOpen(events []seccomp.SyscallEvent, path string) bool {
 	for _, event := range events {
-		if (event.Kind == seccomp.SyscallOpenat || event.Kind == seccomp.SyscallOpenat2) && event.Path == path {
+		if (event.Kind == seccomp.SyscallOpen || event.Kind == seccomp.SyscallOpenat || event.Kind == seccomp.SyscallOpenat2) && event.Path == path {
 			return true
 		}
 	}

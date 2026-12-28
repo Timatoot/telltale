@@ -117,6 +117,7 @@ func (v CMDVerifier) verify(
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err), nil
 	}
+	session.ArmTelemetry()
 	initial, err := workspace.Snapshot(ctx)
 	if err != nil {
 		return verificationFailure(ctx, err), nil

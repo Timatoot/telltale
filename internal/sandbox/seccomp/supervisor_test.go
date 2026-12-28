@@ -357,6 +357,7 @@ func TestSeccompIoctlConstantsAndSyscallTables(t *testing.T) {
 		"amd64": {
 			SyscallExecve:   59,
 			SyscallExecveat: 322,
+			SyscallOpen:     2,
 			SyscallOpenat:   257,
 			SyscallOpenat2:  437,
 			SyscallConnect:  42,
@@ -394,6 +395,9 @@ func TestSeccompIoctlConstantsAndSyscallTables(t *testing.T) {
 	}
 	if _, ok := syscallKindForNr(-1); ok {
 		t.Error("syscallKindForNr(-1) unexpectedly matched")
+	}
+	if _, ok := syscallKindForNr(0); ok {
+		t.Error("syscallKindForNr(0) unexpectedly matched")
 	}
 }
 
@@ -1391,5 +1395,39 @@ func TestSupervisorExecveTruncatesLongArgvWithoutDropping(t *testing.T) {
 	}
 	if len(events[0].Argv[2]) != MaxArgvBytes || !strings.HasPrefix(events[0].Argv[2], "marker-prefix-") {
 		t.Fatalf("truncated argv[2] len=%d prefix=%q", len(events[0].Argv[2]), events[0].Argv[2][:min(20, len(events[0].Argv[2]))])
+	}
+}
+
+func TestSupervisorDecodeOpenSyscall(t *testing.T) {
+	ops := &mockNotifOps{}
+	mem := newFakeMemory(4096)
+	sup := newTestSupervisor(ops, mem)
+	sup.Arm()
+
+	openPath := mem.putString("/restricted/legacy-open")
+	openFlags := uint64(unix.O_RDONLY | unix.O_CLOEXEC)
+
+	var decoded SyscallEvent
+	req := NotifRequest{ID: 700, PID: 1001, Data: SyscallData{Args: [6]uint64{openPath, openFlags}}}
+	if _, err := sup.decodeNotification(12, &req, SyscallOpen, &decoded); err != nil {
+		t.Fatalf("decodeNotification(open): %v", err)
+	}
+	if decoded.Path != "/restricted/legacy-open" || decoded.OpenFlags != openFlags {
+		t.Fatalf("decoded open event = %+v", decoded)
+	}
+
+	if nr, hasOpen := syscallNumberTables[runtime.GOARCH][SyscallOpen]; hasOpen {
+		window := sup.BeginWindow("open")
+		notifyReq := NotifRequest{
+			ID:   701,
+			PID:  1002,
+			Data: SyscallData{Nr: nr, Args: [6]uint64{openPath, openFlags}},
+		}
+		sup.handleNotification(12, &notifyReq)
+		events := sup.EndWindow(window)
+		if len(events) != 1 || events[0].Kind != SyscallOpen ||
+			events[0].Path != "/restricted/legacy-open" || events[0].OpenFlags != openFlags || events[0].PID != 1002 {
+			t.Fatalf("open notification events = %+v", events)
+		}
 	}
 }

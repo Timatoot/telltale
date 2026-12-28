@@ -145,6 +145,7 @@ func verifyWeakGuardTool(session verifierSession, fileID string, probes []weakGu
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	session.ArmTelemetry()
 	retry := newRetryState()
 	adjudicator := &Adjudicator{}
 	toolError := false
@@ -227,6 +228,7 @@ func verifyWeakGuardResource(session verifierSession, fileID string, probes []we
 	if err := session.Initialize(ctx); err != nil {
 		return verificationFailure(ctx, err)
 	}
+	session.ArmTelemetry()
 	retry := newRetryState()
 	adjudicator := &Adjudicator{}
 	toolError := false
@@ -312,7 +314,7 @@ func weakGuardConfirmed(source model.EvidenceSource, detail string) Verification
 
 func weakGuardSeccompHit(telemetry sandbox.CallTelemetry, fileID string) (seccomp.SyscallEvent, bool) {
 	for _, event := range telemetry.Syscalls {
-		if event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
+		if event.Kind != seccomp.SyscallOpen && event.Kind != seccomp.SyscallOpenat && event.Kind != seccomp.SyscallOpenat2 {
 			continue
 		}
 		if weakGuardPathTarget(event.Path, fileID) {

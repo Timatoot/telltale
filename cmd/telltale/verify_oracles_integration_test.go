@@ -27,11 +27,12 @@ import (
 
 const oracleObserverScript = `#!/bin/sh
 real_podman='@REAL_PODMAN@'
-printf '%s\n' "$*" >> "$TELLTALE_TEST_PODMAN_LOG"
-if [ "$1" = "ps" ] && [ "$2" = "--all" ] && ls "$TELLTALE_TEST_PODMAN_TMP"/telltale-run-*/fixtures-* >/dev/null 2>&1; then
-    : > "$TELLTALE_TEST_PODMAN_READY"
+dir='@TEST_DIR@'
+printf '%s\n' "$*" >> "$dir/podman.log"
+if [ "$1" = "ps" ] && [ "$2" = "--all" ] && ls "$dir/tmp"/telltale-run-*/fixtures-* >/dev/null 2>&1; then
+    : > "$dir/ready"
     deadline=$(( $(date +%s) + 8 ))
-    while [ ! -e "$TELLTALE_TEST_PODMAN_RELEASE" ]; do
+    while [ ! -e "$dir/release" ]; do
         if [ "$(date +%s)" -gt "$deadline" ]; then
             exit 124
         fi
@@ -85,6 +86,7 @@ func observeOracleAudit(t *testing.T, exe, repo, tag, runCmd string, wantExit in
 	releasePath := filepath.Join(dir, "release")
 	shimPath := filepath.Join(dir, "podman")
 	shim := strings.ReplaceAll(oracleObserverScript, "@REAL_PODMAN@", strings.ReplaceAll(realPodman, "'", `'\''`))
+	shim = strings.ReplaceAll(shim, "@TEST_DIR@", strings.ReplaceAll(dir, "'", `'\''`))
 	if err := os.WriteFile(shimPath, []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -97,10 +99,6 @@ func observeOracleAudit(t *testing.T, exe, repo, tag, runCmd string, wantExit in
 	cmd.Env = append(os.Environ(),
 		"TMPDIR="+tmp,
 		"PATH="+dir+":"+os.Getenv("PATH"),
-		"TELLTALE_TEST_PODMAN_LOG="+logPath,
-		"TELLTALE_TEST_PODMAN_READY="+readyPath,
-		"TELLTALE_TEST_PODMAN_RELEASE="+releasePath,
-		"TELLTALE_TEST_PODMAN_TMP="+tmp,
 	)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

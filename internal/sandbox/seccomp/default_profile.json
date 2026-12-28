@@ -148,6 +148,7 @@
         "munmap",
         "nanosleep",
         "newfstatat",
+        "open",
         "openat",
         "openat2",
         "pidfd_open",

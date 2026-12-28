@@ -192,6 +192,9 @@ func (w *workspaceWalk) entry(ctx context.Context, root *os.Root, name, rel stri
 			return err
 		}
 	default:
+		if err := w.charge(info); err != nil {
+			return err
+		}
 		e := FileEntry{Mode: info.Mode(), Size: info.Size()}
 		switch {
 		case info.Mode().IsRegular():

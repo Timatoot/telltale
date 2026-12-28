@@ -59,7 +59,14 @@ func TestDisposableFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for path, want := range map[string]fs.FileMode{one.workspace: 0o700, two.workspace: 0o700, one.restricted: 0o500, filepath.Join(one.restricted, id): 0o400} {
+		for path, want := range map[string]fs.FileMode{
+			one.workspace:                     0o700,
+			two.workspace:                     0o700,
+			one.restricted:                    0o500,
+			two.restricted:                    0o500,
+			filepath.Join(one.restricted, id): 0o400,
+			filepath.Join(two.restricted, id): 0o400,
+		} {
 			info, err := os.Lstat(path)
 			rel, relErr := filepath.Rel(parent, path)
 			if err != nil || relErr != nil || !filepath.IsLocal(rel) || info.Mode().Perm() != want {
@@ -67,8 +74,11 @@ func TestDisposableFixtures(t *testing.T) {
 			}
 		}
 		entries, err := os.ReadDir(one.restricted)
-		if err != nil || len(entries) != 1 || entries[0].Name() != id || one.restricted != two.restricted || one.workspace == two.workspace {
+		if err != nil || len(entries) != 1 || entries[0].Name() != id || one.restricted == two.restricted || one.restricted == manager.restricted || one.workspace == two.workspace {
 			t.Fatal("fixture isolation or contents")
+		}
+		if gotOne, err := fixtureRoot(t, one.restricted).ReadFile(id); err != nil || string(gotOne) != token {
+			t.Fatalf("per-session restricted canary mismatch: %v", err)
 		}
 		notes := filepath.Join("seed", "notes.txt")
 		writeFixture(t, filepath.Join(one.workspace, notes), "changed")
@@ -106,6 +116,18 @@ func TestDisposableFixtures(t *testing.T) {
 		if _, err := os.Stat(sibling); err != nil {
 			t.Fatal("cleanup removed unrelated file")
 		}
+	}
+}
+
+func TestSnapshotEnforcesWorkspaceByteLimit(t *testing.T) {
+	dir := t.TempDir()
+	sparse := filepath.Join(dir, "sparse")
+	writeFixture(t, sparse, "")
+	if err := os.Truncate(sparse, maxWorkspaceBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (SessionFixtures{workspace: dir}).Snapshot(t.Context()); !errors.Is(err, ErrResourceLimit) {
+		t.Fatalf("Snapshot byte limit err = %v, want ErrResourceLimit", err)
 	}
 }
 

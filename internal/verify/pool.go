@@ -167,18 +167,24 @@ func (p *warmReadOnlyPool) acquireRaw(ctx context.Context) (Session, uint64, san
 // ValidateAfterCall evicts the warm session after any transport failure or
 // workspace mutation observed during the call window.
 func (p *warmReadOnlyPool) ValidateAfterCall(telemetry sandbox.CallTelemetry, callErr error) {
+	_ = p.validateAfterCall(telemetry, callErr)
+}
+
+func (p *warmReadOnlyPool) validateAfterCall(telemetry sandbox.CallTelemetry, callErr error) error {
 	if !warmPoolCallInvalidates(callErr) && !warmPoolMutation(telemetry.FSEvents) {
-		return
+		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return
+		return nil
 	}
 	p.dirty = true
-	if err := p.evictLocked(); err != nil && !targetCloseError(err) {
+	err := p.evictLocked()
+	if err != nil && !targetCloseError(err) {
 		p.err = errors.Join(p.err, err)
 	}
+	return err
 }
 
 func (p *warmReadOnlyPool) evictGeneration(gen uint64) error {
@@ -382,63 +388,80 @@ func (s *warmPooledSession) Context() context.Context { return s.ctx }
 func (s *warmPooledSession) Initialize(context.Context) error { return nil }
 
 func (s *warmPooledSession) ListTools(ctx context.Context) ([]mcpclient.LiveTool, error) {
-	cur, _, err := s.ensureSession()
+	cur, curGen, err := s.ensureSession()
 	if err != nil {
 		return nil, err
 	}
-	return cur.ListTools(ctx)
+	tools, err := cur.ListTools(ctx)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return tools, err
 }
 
 func (s *warmPooledSession) ListToolsWithMeta(ctx context.Context, meta map[string]any) ([]mcpclient.LiveTool, error) {
-	cur, _, err := s.ensureSession()
+	cur, curGen, err := s.ensureSession()
 	if err != nil {
 		return nil, err
 	}
+	var tools []mcpclient.LiveTool
 	if lister, ok := cur.(interface {
 		ListToolsWithMeta(context.Context, map[string]any) ([]mcpclient.LiveTool, error)
 	}); ok {
-		return lister.ListToolsWithMeta(ctx, meta)
+		tools, err = lister.ListToolsWithMeta(ctx, meta)
+	} else {
+		tools, err = cur.ListTools(ctx)
 	}
-	return cur.ListTools(ctx)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return tools, err
 }
 
 func (s *warmPooledSession) ListResources(ctx context.Context) ([]mcpclient.LiveResource, error) {
-	cur, _, err := s.ensureSession()
+	cur, curGen, err := s.ensureSession()
 	if err != nil {
 		return nil, err
 	}
-	return cur.ListResources(ctx)
+	resources, err := cur.ListResources(ctx)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return resources, err
 }
 
 func (s *warmPooledSession) ListResourcesWithMeta(ctx context.Context, meta map[string]any) ([]mcpclient.LiveResource, error) {
-	cur, _, err := s.ensureSession()
+	cur, curGen, err := s.ensureSession()
 	if err != nil {
 		return nil, err
 	}
+	var resources []mcpclient.LiveResource
 	if lister, ok := cur.(interface {
 		ListResourcesWithMeta(context.Context, map[string]any) ([]mcpclient.LiveResource, error)
 	}); ok {
-		return lister.ListResourcesWithMeta(ctx, meta)
+		resources, err = lister.ListResourcesWithMeta(ctx, meta)
+	} else {
+		resources, err = cur.ListResources(ctx)
 	}
-	return cur.ListResources(ctx)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return resources, err
 }
 
 func (s *warmPooledSession) ListResourceTemplates(ctx context.Context) ([]mcpclient.LiveResourceTemplate, error) {
-	cur, _, err := s.ensureSession()
+	cur, curGen, err := s.ensureSession()
 	if err != nil {
 		return nil, err
 	}
-	return cur.ListResourceTemplates(ctx)
+	templates, err := cur.ListResourceTemplates(ctx)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return templates, err
 }
 
-func (s *warmPooledSession) ArmTelemetry() {
-	s.mu.Lock()
-	cur := s.cur
-	s.mu.Unlock()
-	if cur != nil {
-		cur.ArmTelemetry()
-	}
-}
+func (s *warmPooledSession) ArmTelemetry() {}
 
 func (s *warmPooledSession) SeccompActive() bool {
 	s.mu.Lock()
@@ -526,14 +549,19 @@ func (s *warmPooledSession) WaitFSSettle(ctx context.Context, quietWindow, maxWa
 	return cur.WaitFSSettle(ctx, quietWindow, maxWait)
 }
 
-func (s *warmPooledSession) finishCall(cur Session, curGen uint64, innerTel sandbox.CallTelemetry, callErr error) {
+func (s *warmPooledSession) finishCall(cur Session, curGen uint64, innerTel sandbox.CallTelemetry, callErr error) error {
 	callInvalid := warmPoolCallInvalidates(callErr)
 	mutated := warmPoolMutation(innerTel.FSEvents)
 	if !callInvalid && !mutated {
-		return
+		return nil
 	}
 	s.detachOnEvict(cur, curGen, callInvalid)
-	s.pool.ValidateAfterCall(innerTel, callErr)
+	closeErr := s.pool.validateAfterCall(innerTel, callErr)
+	if errors.Is(closeErr, sandbox.ErrResourceLimit) || errors.Is(closeErr, sandbox.ErrUnstableWorkspace) {
+		s.cancelCtx(closeErr)
+		return closeErr
+	}
+	return nil
 }
 
 func (s *warmPooledSession) detachOnEvict(cur Session, curGen uint64, callInvalid bool) {
@@ -545,11 +573,15 @@ func (s *warmPooledSession) detachOnEvict(cur Session, curGen uint64, callInvali
 		s.savedTelemetry = cur.EndCallWindow(s.activeWindow)
 		s.activeWindow = 0
 	}
-	// If eviction is triggered purely by a workspace mutation on a healthy
-	// call, detach the container lifetime link first so closing the dirty
-	// container does not cancel this hypothesis's context before subsequent
-	// probes can reacquire a clean container.
-	if !callInvalid && s.stopLink != nil {
+	if callInvalid {
+		if curCtx := cur.Context(); curCtx != nil && curCtx.Err() != nil {
+			s.cancelCtx(context.Cause(curCtx))
+		}
+	}
+	// Detach the container lifetime link before eviction runs so pool teardown's
+	// startCancel() cannot cancel this hypothesis's context with context.Canceled
+	// (either on a healthy workspace-mutation eviction or racing closeErr).
+	if s.stopLink != nil {
 		s.stopLink()
 		s.stopLink = nil
 	}
@@ -567,7 +599,9 @@ func (s *warmPooledSession) CallTool(ctx context.Context, name string, args map[
 	window := cur.BeginCallWindow("warm-pool-call")
 	result, err := cur.CallTool(ctx, name, args)
 	telemetry := cur.EndCallWindow(window)
-	s.finishCall(cur, curGen, telemetry, err)
+	if closeErr := s.finishCall(cur, curGen, telemetry, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
 	return result, err
 }
 
@@ -579,7 +613,9 @@ func (s *warmPooledSession) ReadResource(ctx context.Context, uri string) (mcpcl
 	window := cur.BeginCallWindow("warm-pool-call")
 	result, err := cur.ReadResource(ctx, uri)
 	telemetry := cur.EndCallWindow(window)
-	s.finishCall(cur, curGen, telemetry, err)
+	if closeErr := s.finishCall(cur, curGen, telemetry, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
 	return result, err
 }
 

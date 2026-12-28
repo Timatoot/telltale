@@ -59,7 +59,7 @@ func TestBuildProfile(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"execve", "execveat", "openat", "openat2", "connect"} {
+	for _, name := range []string{"execve", "execveat", "open", "openat", "openat2", "connect"} {
 		if allowNames[name] != 0 {
 			t.Fatalf("%s remained unconditionally allowed", name)
 		}
@@ -124,7 +124,7 @@ func TestBuildProfile(t *testing.T) {
 
 	for _, denied := range []string{
 		"ptrace", "mount", "umount", "umount2", "pivot_root", "bpf", "kexec_load",
-		"kexec_file_load", "reboot", "unshare", "setns", "clone3", "open", "creat",
+		"kexec_file_load", "reboot", "unshare", "setns", "clone3", "creat",
 		"io_uring_setup", "io_uring_enter", "io_uring_register",
 	} {
 		if allowNames[denied] != 0 {
@@ -143,7 +143,7 @@ func TestApplyOverlayStripsAllowRules(t *testing.T) {
 	p := profile{
 		DefaultAction: actionErrno,
 		Syscalls: []syscallRule{
-			{Names: []string{"read", "openat", "write", "io_uring_setup", "sendto", "execve"}, Action: actionAllow, Args: []syscallArg{{Index: 2, Value: 64, Op: "SCMP_CMP_EQ"}}},
+			{Names: []string{"read", "open", "openat", "write", "io_uring_setup", "sendto", "execve"}, Action: actionAllow, Args: []syscallArg{{Index: 2, Value: 64, Op: "SCMP_CMP_EQ"}}},
 			{Names: []string{"connect", "execveat", "openat2", "io_uring_enter", "io_uring_register"}, Action: actionAllow},
 			{Names: []string{"ptrace"}, Action: actionErrno, ErrnoRet: &eperm},
 		},
@@ -163,7 +163,7 @@ func TestApplyOverlayStripsAllowRules(t *testing.T) {
 		p.Syscalls[2].Action != actionErrno || p.Syscalls[2].ErrnoRet == nil || *p.Syscalls[2].ErrnoRet != 1 {
 		t.Fatalf("io_uring overlay rule = %+v", p.Syscalls[2])
 	}
-	if !slices.Equal(p.Syscalls[3].Names, []string{"execve", "execveat", "openat", "openat2", "connect"}) ||
+	if !slices.Equal(p.Syscalls[3].Names, []string{"execve", "execveat", "open", "openat", "openat2", "connect"}) ||
 		p.Syscalls[3].Action != actionNotify {
 		t.Fatalf("notify overlay rule = %+v", p.Syscalls[3])
 	}
