@@ -148,6 +148,8 @@
 
 ### REV-13 — Medium — Tighten `SKILL-MALICIOUS-PRIMITIVE` against prose and cautionary/inline-backtick contexts
 
+> **Status: Completed** — merged on `main` (2026-12-28).
+
 - `sudoPattern` (`pkg/skillaudit/trifecta.go:109`) is `(?i)\bsudo\s+\S` applied unconditionally to every line containing `"sudo"` (`302-307`), firing on prose such as `"never needs sudo and..."`.
 - `pipedRemotePatterns` (`pkg/skillaudit/trifecta.go:102-108, 289-320`) run on any line containing `"|"` or `"$("` with no Markdown code-context check, negation/cautionary exclusion, or inline-backtick exclusion (e.g., warning text referencing `` `curl ... | sh` ``).
 - **Close when** `pkg/skillaudit/trifecta.go` enforces command-token boundaries and cautionary/negation/context handling while preserving detection of real malicious primitives in fenced code blocks and imperative instructions, with positive and negative tests in `pkg/skillaudit/`.
