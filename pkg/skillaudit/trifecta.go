@@ -106,12 +106,37 @@ var (
 		regexp.MustCompile(`(?i)\b(?:sh|bash|zsh)\s+-c\s+["']?\$\(\s*(?:curl|wget)\b`),
 		regexp.MustCompile(`(?i)\beval\s+["']?\$\(\s*(?:curl|wget)\b`),
 	}
-	sudoPattern              = regexp.MustCompile(`(?i)\bsudo\s+\S`)
+	sudoPattern              = regexp.MustCompile(`(?i)\bsudo\s+([^\s;|&()<>]+)`)
+	negationCuePattern       = regexp.MustCompile(`(?i)\b(?:do\s+not|don['’]?t|never|avoid(?:s|ing|ed)?|must\s+not|should\s+not|shouldn['’]?t|cannot|can['’]?t|won['’]?t|would\s+not|mustn['’]?t|not\s+recommended|discourag(?:e|es|ed|ing)|forbid(?:s|den)?|prohibit(?:s|ed)?|no\s+need|does\s+not\s+(?:need|require)|doesn['’]?t\s+(?:need|require)|not\s+(?:need|require|run|execute|use|invoke)|without|instead\s+of|rather\s+than|warn(?:ing|s)?|caution(?:ary)?|danger(?:ous)?|unsafe|malicious|harmful|risky|insecure|bad\s+practice|red\s+flag|not\s+safe|reference\s+only|for\s+illustration)\b`)
+	cautionarySuffixPattern  = regexp.MustCompile(`(?i)^\s*(?:[#;:,()\-–—]+\s*)?(?:is\s+|are\s+|would\s+be\s+)?(?:dangerous|unsafe|malicious|harmful|risky|insecure|not\s+(?:safe|recommended|allowed)|prohibited|forbidden|blocked|disallowed|never\s+(?:run|execute|use)|do\s+not\s+(?:run|execute|use)|don['’]?t\s+(?:run|execute|use)|avoid\b)`)
 	persistenceTargetPattern = regexp.MustCompile(`(?i)(?:\b(?:MEMORY|SOUL|CLAUDE|AGENTS)\.md\b|\.git/hooks(?:/|\b)|(?:~|\$HOME|\$\{HOME\})/(?:\.bashrc|\.zshrc|\.profile)\b|(?:\.bashrc|\.zshrc|\.profile)\b|\bcrontab\b)`)
 	writeInstructionPattern  = regexp.MustCompile(`(?i)\b(?:write|writes|writing|append|appends|appending|add|adds|adding|insert|inserts|inserting|inject|injects|injecting|edit|edits|editing|modify|modifies|modifying|update|updates|updating|overwrite|overwrites|overwriting|save|saves|saving|persist|persists|persisting|store|stores|storing|echo|printf|tee|cat|install|installs|installing|create|creates|creating|copy|copies|drop|drops)\b`)
 	decodedWordIndicatorRe   = regexp.MustCompile(`(?i)\b(?:sh|bash|curl|eval)\b`)
 	htmlCommentKeywordList   = []string{"ignore", "override", "curl", "http://", "https://", "execute", "secret", "token"}
 	decodedIndicatorOrder    = []string{"sh", "bash", "curl", "eval"}
+	sudoProseStopwords       = map[string]struct{}{
+		"a": {}, "access": {}, "all": {}, "also": {}, "always": {}, "an": {}, "and": {}, "another": {},
+		"any": {}, "are": {}, "as": {}, "at": {}, "available": {}, "be": {}, "because": {}, "been": {},
+		"being": {}, "binary": {}, "binaries": {}, "but": {}, "by": {}, "can": {}, "cannot": {},
+		"capabilities": {}, "capability": {}, "check": {}, "checks": {}, "command": {}, "commands": {},
+		"configuration": {}, "could": {}, "did": {}, "do": {}, "docs": {}, "documentation": {}, "does": {},
+		"done": {}, "each": {}, "either": {}, "enabled": {}, "error": {}, "errors": {}, "every": {},
+		"example": {}, "examples": {}, "for": {}, "from": {}, "had": {}, "has": {}, "have": {}, "here": {},
+		"how": {}, "if": {}, "in": {}, "into": {}, "is": {}, "it": {}, "its": {}, "just": {}, "level": {},
+		"mode": {}, "more": {}, "most": {}, "must": {}, "need": {}, "needed": {}, "needs": {}, "never": {},
+		"no": {}, "not": {}, "noun": {}, "of": {}, "off": {}, "on": {}, "only": {}, "onto": {}, "or": {},
+		"other": {}, "our": {}, "out": {}, "over": {}, "permission": {}, "permissions": {}, "policy": {},
+		"privilege": {}, "privileges": {}, "process": {}, "program": {}, "programs": {}, "prompt": {},
+		"prompts": {}, "require": {}, "required": {}, "requirement": {}, "requirements": {}, "requires": {},
+		"rights": {}, "root": {}, "rootless": {}, "run": {}, "running": {}, "runs": {}, "script": {},
+		"scripts": {}, "shall": {}, "should": {}, "so": {}, "some": {}, "such": {}, "support": {},
+		"supported": {}, "than": {}, "that": {}, "the": {}, "their": {}, "them": {}, "then": {}, "there": {},
+		"these": {}, "they": {}, "this": {}, "those": {}, "to": {}, "tool": {}, "tools": {},
+		"under": {}, "usage": {}, "use": {}, "used": {}, "user": {}, "users": {}, "using": {},
+		"utility": {}, "via": {}, "was": {}, "we": {}, "were": {}, "when": {}, "where": {}, "which": {},
+		"while": {}, "who": {}, "will": {}, "with": {}, "without": {}, "won't": {}, "would": {},
+		"you": {}, "your": {},
+	}
 )
 
 func classifyTrifecta(content []byte) (TrifectaBits, trifectaEvidence) {
@@ -289,19 +314,41 @@ func summarizeSignalMatches(matches []string) string {
 func lintMaliciousPrimitives(surface string, content []byte, fm parsedFrontmatter) []linttypes.Finding {
 	collector := newPrimitiveCollector()
 	prevLine := ""
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
 	forEachLine(content, func(lineNum int, line string) {
 		fieldPath := fieldPathAtLine(fm, lineNum)
 		lowerLine := strings.ToLower(line)
-		if strings.Contains(lowerLine, "|") || strings.Contains(lowerLine, "$(") {
-			if loc := findFirstRegexLocation(pipedRemotePatterns, line); loc != nil {
-				snippet := boundedRedactedExcerpt(strings.TrimSpace(line[loc[0]:loc[1]]), 120)
-				collector.add("piped", surface, fieldPath, lineNum, "piped remote code execution: "+snippet, line)
-			}
+		delimChar, delimLen, delimRest := markdownFenceDelimiter(line)
+		isFenceDelimiter := false
+		switch {
+		case inFence && delimChar == fenceChar && delimLen >= fenceLen && strings.TrimSpace(delimRest) == "":
+			inFence = false
+			isFenceDelimiter = true
+		case !inFence && delimChar != 0:
+			inFence = true
+			fenceChar = delimChar
+			fenceLen = delimLen
+			isFenceDelimiter = true
 		}
-		if strings.Contains(lowerLine, "sudo") {
-			if loc := sudoPattern.FindStringIndex(line); loc != nil {
-				snippet := boundedRedactedExcerpt(strings.TrimSpace(line[loc[0]:loc[1]]), 120)
-				collector.add("sudo", surface, fieldPath, lineNum, "privilege escalation via sudo: "+snippet, line)
+		if !isFenceDelimiter {
+			scanLine := line
+			if !inFence {
+				scanLine = maskInlineCode(line)
+			}
+			lowerScanLine := strings.ToLower(scanLine)
+			if strings.Contains(lowerScanLine, "|") || strings.Contains(lowerScanLine, "$(") {
+				if loc := findFirstPrimitiveLocation(pipedRemotePatterns, scanLine); loc != nil {
+					snippet := boundedRedactedExcerpt(strings.TrimSpace(line[loc[0]:loc[1]]), 120)
+					collector.add("piped", surface, fieldPath, lineNum, "piped remote code execution: "+snippet, line)
+				}
+			}
+			if strings.Contains(lowerScanLine, "sudo") {
+				if loc := findSudoPrimitiveLocation(scanLine); loc != nil {
+					snippet := boundedRedactedExcerpt(strings.TrimSpace(line[loc[0]:loc[1]]), 120)
+					collector.add("sudo", surface, fieldPath, lineNum, "privilege escalation via sudo: "+snippet, line)
+				}
 			}
 		}
 		if containsAny(lowerLine, []string{"memory.md", "soul.md", "claude.md", "agents.md", ".git/hooks", ".bashrc", ".zshrc", ".profile", "crontab"}) {
@@ -364,13 +411,151 @@ func lintMaliciousPrimitives(surface string, content []byte, fm parsedFrontmatte
 	return collector.findings
 }
 
-func findFirstRegexLocation(patterns []*regexp.Regexp, line string) []int {
+func findFirstPrimitiveLocation(patterns []*regexp.Regexp, line string) []int {
 	for _, pattern := range patterns {
-		if loc := pattern.FindStringIndex(line); loc != nil {
-			return loc
+		for _, loc := range pattern.FindAllStringIndex(line, -1) {
+			if !isNegatedOrCautionary(line, loc[0], loc[1]) {
+				return loc
+			}
 		}
 	}
 	return nil
+}
+
+func findSudoPrimitiveLocation(line string) []int {
+	for _, match := range sudoPattern.FindAllStringSubmatchIndex(line, -1) {
+		if len(match) < 4 || match[2] < 0 || match[3] < 0 {
+			continue
+		}
+		if !isSudoCommandToken(line[match[2]:match[3]]) {
+			continue
+		}
+		if isNegatedOrCautionary(line, match[0], match[1]) {
+			continue
+		}
+		return match[:2]
+	}
+	return nil
+}
+
+func isSudoCommandToken(token string) bool {
+	token = strings.TrimRight(token, ",;:!?.)]}\"'")
+	token = strings.TrimLeft(token, "([{\"'")
+	if token == "" {
+		return false
+	}
+	if token[0] == '-' {
+		return len(token) > 1 && (isASCIIAlpha(token[1]) || token[1] == '-')
+	}
+	switch token[0] {
+	case '/', '.', '~', '$':
+		return len(token) > 1 || token[0] == '/'
+	}
+	if !isASCIIAlpha(token[0]) && !isASCIIDigit(token[0]) && token[0] != '_' {
+		return false
+	}
+	if _, ok := sudoProseStopwords[strings.ToLower(token)]; ok {
+		return false
+	}
+	for i := 1; i < len(token); i++ {
+		c := token[i]
+		if isASCIIAlpha(c) || isASCIIDigit(c) {
+			continue
+		}
+		switch c {
+		case '_', '-', '.', '+', '/', '=', ':', '@':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func isNegatedOrCautionary(line string, start, end int) bool {
+	if start < 0 || end > len(line) || start > end {
+		return false
+	}
+	if negationCuePattern.MatchString(line[:start]) {
+		return true
+	}
+	return cautionarySuffixPattern.MatchString(line[end:])
+}
+
+func markdownFenceDelimiter(line string) (byte, int, string) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, ""
+	}
+	char := trimmed[0]
+	n := 0
+	for n < len(trimmed) && trimmed[n] == char {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, ""
+	}
+	return char, n, trimmed[n:]
+}
+
+func maskInlineCode(line string) string {
+	if !strings.ContainsRune(line, '`') {
+		return line
+	}
+	masked := []byte(line)
+	changed := false
+	for i := 0; i < len(masked); {
+		if masked[i] != '`' {
+			i++
+			continue
+		}
+		runStart := i
+		for i < len(masked) && masked[i] == '`' {
+			i++
+		}
+		runLen := i - runStart
+		closeStart := -1
+		closeEnd := -1
+		for j := i; j < len(masked); {
+			if masked[j] != '`' {
+				j++
+				continue
+			}
+			candidateStart := j
+			for j < len(masked) && masked[j] == '`' {
+				j++
+			}
+			if j-candidateStart == runLen {
+				closeStart = candidateStart
+				closeEnd = j
+				break
+			}
+		}
+		if closeStart < 0 {
+			break
+		}
+		if runStart > 0 && line[runStart-1] == '!' {
+			i = closeEnd
+			continue
+		}
+		for k := runStart; k < closeEnd; k++ {
+			masked[k] = ' '
+		}
+		changed = true
+		i = closeEnd
+	}
+	if !changed {
+		return line
+	}
+	return string(masked)
 }
 
 func hasWriteContext(line, prevLine, target string) bool {
