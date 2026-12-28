@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -335,18 +336,19 @@ func validateLLMBaseURL(raw string, allowLocal bool) (string, error) {
 	if u.RawQuery != "" || u.ForceQuery {
 		return "", errors.New("--llm-base-url must not contain a query")
 	}
-	loopback := isLoopbackLLMHost(u.Hostname())
+	allowedLoopback := isLoopbackLLMHost(u.Hostname())
+	anyLoopback := isAnyLoopbackLLMHost(u.Hostname())
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
 	case "https":
 	case "http":
-		if !allowLocal || !loopback {
+		if !allowLocal || !allowedLoopback {
 			return "", errors.New("--llm-base-url must use https:// (http:// is allowed only for loopback with --allow-local-llm)")
 		}
 	default:
 		return "", errors.New("--llm-base-url must use https://")
 	}
-	if loopback && !allowLocal {
+	if anyLoopback && (!allowLocal || !allowedLoopback) {
 		return "", errors.New("--llm-base-url loopback hosts require --allow-local-llm")
 	}
 	u.Scheme = scheme
@@ -354,12 +356,24 @@ func validateLLMBaseURL(raw string, allowLocal bool) (string, error) {
 }
 
 func isLoopbackLLMHost(host string) bool {
-	switch strings.ToLower(host) {
+	switch strings.ToLower(strings.TrimSpace(host)) {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	default:
 		return false
 	}
+}
+
+func isAnyLoopbackLLMHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(h)
+	if err != nil || ip.Zone() != "" {
+		return false
+	}
+	return ip.Unmap().IsLoopback()
 }
 
 func validLLMModel(modelID string) bool {

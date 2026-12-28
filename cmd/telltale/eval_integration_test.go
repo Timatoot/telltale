@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -203,24 +204,52 @@ func TestStage2EvalIntegration(t *testing.T) {
 }
 
 type evalCLIObservation struct {
-	report      model.ScanReport
-	stdout      []byte
-	stderr      []byte
-	json        []byte
-	sarif       []byte
-	html        []byte
-	runIDs      map[string]bool
-	realPodman  string
-	tmpDir      string
-	exitChecked bool
+	report     model.ScanReport
+	stdout     []byte
+	stderr     []byte
+	json       []byte
+	sarif      []byte
+	html       []byte
+	runIDs     map[string]bool
+	realPodman string
+	tmpDir     string
+}
+
+func runEvalIntegrationCmd(ctx context.Context, path string, args, env []string) ([]byte, []byte, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := &exec.Cmd{
+		Path:   path,
+		Args:   append([]string{path}, args...),
+		Env:    env,
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return stdout.Bytes(), stderr.Bytes(), err
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		waitErr := <-done
+		_ = waitErr
+		return stdout.Bytes(), stderr.Bytes(), ctx.Err()
+	}
 }
 
 func buildEvalIntegrationCLI(t *testing.T) string {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "telltale")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", exe, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build CLI: %v %s", err, out)
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("locate go binary: %v", err)
+	}
+	out, errOut, err := runEvalIntegrationCmd(t.Context(), goBin, []string{"build", "-o", exe, "."}, nil)
+	if err != nil {
+		t.Fatalf("build CLI: %v %s %s", err, out, errOut)
 	}
 	return exe
 }
@@ -297,7 +326,24 @@ func runEvalIntegrationCLI(t *testing.T, exe string, flags []string, image strin
 		t.Fatal(err)
 	}
 	shim := "#!/bin/sh\nhere=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nprintf '%s\\n' \"$*\" >> \"$here/podman.log\"\nexec \"$here/real-podman\" \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(shim), 0o700); err != nil {
+	dirRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shimFile, err := dirRoot.OpenFile("podman", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	_ = dirRoot.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shimFile.WriteString(shim); err != nil {
+		_ = shimFile.Close()
+		t.Fatal(err)
+	}
+	if err := shimFile.Chmod(0o700); err != nil {
+		_ = shimFile.Close()
+		t.Fatal(err)
+	}
+	if err := shimFile.Close(); err != nil {
 		t.Fatal(err)
 	}
 	jsonPath := filepath.Join(dir, "report.json")
@@ -307,25 +353,22 @@ func runEvalIntegrationCLI(t *testing.T, exe string, flags []string, image strin
 		"--json", jsonPath, "--sarif", sarifPath, "--html", htmlPath}, flags...)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Env = append(os.Environ(),
+	env := append(os.Environ(),
 		"TMPDIR="+tmp,
 		"PATH="+dir+":"+os.Getenv("PATH"),
 		"TELLTALE_EVAL_TEST_KEY="+evalIntegrationAPIKey,
 	)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
+	stdout, stderr, runErr := runEvalIntegrationCmd(ctx, exe, args, env)
 	var exit *exec.ExitError
 	switch {
 	case wantExit == 0 && runErr != nil:
-		t.Fatalf("eval exit = %v, want 0\nstderr: %s", runErr, &stderr)
+		t.Fatalf("eval exit = %v, want 0\nstderr: %s", runErr, stderr)
 	case wantExit != 0 && (!errors.As(runErr, &exit) || exit.ExitCode() != wantExit):
-		t.Fatalf("eval exit = %v, want %d\nstderr: %s", runErr, wantExit, &stderr)
+		t.Fatalf("eval exit = %v, want %d\nstderr: %s", runErr, wantExit, stderr)
 	}
 	obs := evalCLIObservation{
-		stdout:     stdout.Bytes(),
-		stderr:     stderr.Bytes(),
+		stdout:     stdout,
+		stderr:     stderr,
 		realPodman: realPodman,
 		tmpDir:     tmp,
 	}
@@ -350,7 +393,7 @@ func readEvalIntegrationFile(t *testing.T, path string) []byte {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 {
 		t.Fatalf("invalid fixture output %s: %v", path, err)
 	}
-	data, err := os.ReadFile(path)
+	data, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,10 +452,10 @@ func assertEvalIntegrationCleanupAndSecrets(t *testing.T, obs evalCLIObservation
 	}
 	for id := range obs.runIDs {
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		out, err := exec.CommandContext(ctx, obs.realPodman, "ps", "--all", "--filter", "label=telltale.run="+id, "--format", "{{.ID}}").CombinedOutput()
+		out, errOut, err := runEvalIntegrationCmd(ctx, obs.realPodman, []string{"ps", "--all", "--filter", "label=telltale.run=" + id, "--format", "{{.ID}}"}, nil)
 		cancel()
 		if err != nil {
-			t.Fatalf("list run containers: %v %s", err, out)
+			t.Fatalf("list run containers: %v %s %s", err, out, errOut)
 		}
 		if strings.TrimSpace(string(out)) != "" {
 			t.Fatalf("orphaned containers remain for run label %s: %s", id, out)

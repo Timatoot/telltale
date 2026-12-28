@@ -256,9 +256,7 @@ func dependencyParameters(inputSchema json.RawMessage, static any, hasStatic boo
 			for name, raw := range document.Properties {
 				var prop map[string]any
 				if json.Unmarshal(raw, &prop) == nil {
-					if typ := parameterTypeName(prop["type"]); typ != "" {
-						types[name] = typ
-					}
+					types[name] = parameterTypeName(prop["type"])
 				}
 			}
 		}

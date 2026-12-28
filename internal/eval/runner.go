@@ -604,7 +604,7 @@ func addHoneytokenVariants(secrets *report.RedactionSecrets, values []string) {
 	if secrets == nil {
 		return
 	}
-	for _, value := range values {
-		addTokenVariants(secrets, value)
-	}
+	// DecoyFS.HoneytokenSecrets already emits raw, base64, hex, and
+	// URL-escaped variants; register them directly without quadratic re-expansion.
+	addExtra(secrets, values)
 }

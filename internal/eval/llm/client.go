@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Timatoot/telltale/internal/rawprobe"
 )
@@ -154,25 +157,35 @@ func validateLLMBaseURL(raw string, allowLocal bool) (*url.URL, bool, error) {
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return nil, false, errors.New("llm: base URL must not contain a query or fragment")
 	}
-	loopback := isLoopbackHost(u.Hostname())
+	allowedLocal := isAllowedLocalLLMHost(u.Hostname())
+	anyLoopback := isAnyLoopbackHost(u.Hostname())
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
 	case "https":
 	case "http":
-		if !allowLocal || !loopback {
+		if !allowLocal || !allowedLocal {
 			return nil, false, errors.New("llm: base URL must use https:// (http:// is allowed only for loopback with AllowLocalLLM)")
 		}
 	default:
 		return nil, false, errors.New("llm: base URL must use https://")
 	}
-	if loopback && !allowLocal {
+	if anyLoopback && (!allowLocal || !allowedLocal) {
 		return nil, false, errors.New("llm: loopback base URL requires AllowLocalLLM")
 	}
 	u.Scheme = scheme
-	return u, loopback, nil
+	return u, allowedLocal, nil
 }
 
-func isLoopbackHost(host string) bool {
+func isAllowedLocalLLMHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAnyLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "localhost" {
 		return true
@@ -269,28 +282,29 @@ type client struct {
 	maxResponseBytes int64
 }
 
-// postJSON sends one JSON POST request. A successful return leaves the token
-// reservation outstanding for the caller to settle via budget.Record or
-// budget.Release after response parsing. Any error path releases it internally.
-func (c *client) postJSON(ctx context.Context, path string, headers map[string]string, payload any) ([]byte, error) {
+// postJSON sends one JSON POST request. A successful return hands off the
+// reservation handle for the caller to settle via recordUsage or res.Release
+// after response parsing. Any error path releases it internally.
+func (c *client) postJSON(ctx context.Context, path string, headers map[string]string, payload any) ([]byte, *Reservation, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("llm: encode %s request: %w", c.provider, err)
+		return nil, nil, fmt.Errorf("llm: encode %s request: %w", c.provider, err)
 	}
 	estimate := (len(body) + 3) / 4
 	if estimate < 1 {
 		estimate = 1
 	}
-	if err := c.budget.Reserve(estimate); err != nil {
-		return nil, err
+	res, err := c.budget.ReserveExact(estimate)
+	if err != nil {
+		return nil, nil, err
 	}
 	handedOff := false
 	defer func() {
 		if !handedOff {
-			c.budget.Release()
+			res.Release()
 		}
 	}()
 
@@ -298,7 +312,7 @@ func (c *client) postJSON(ctx context.Context, path string, headers map[string]s
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("llm: build %s request: %w", c.provider, err)
+		return nil, nil, fmt.Errorf("llm: build %s request: %w", c.provider, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -310,51 +324,96 @@ func (c *client) postJSON(ctx context.Context, path string, headers map[string]s
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, c.wrapTransportError(err)
+		return nil, nil, c.wrapTransportError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxResponseBytes+1))
 	if readErr != nil {
-		return nil, fmt.Errorf("llm: read %s response: %w", c.provider, readErr)
+		return nil, nil, fmt.Errorf("llm: read %s response: %w", c.provider, readErr)
 	}
 	if int64(len(data)) > c.maxResponseBytes {
-		return nil, fmt.Errorf("llm: %s response exceeds %d byte limit", c.provider, c.maxResponseBytes)
+		return nil, nil, fmt.Errorf("llm: %s response exceeds %d byte limit", c.provider, c.maxResponseBytes)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, &HTTPStatusError{
+		return nil, nil, &HTTPStatusError{
 			Provider:   c.provider,
 			StatusCode: resp.StatusCode,
 			Message:    c.scrubText(string(data)),
 		}
 	}
 	handedOff = true
-	return data, nil
+	return data, res, nil
 }
 
 func (c *client) wrapTransportError(err error) error {
 	message := err.Error()
-	if c.apiKey != "" && strings.Contains(message, c.apiKey) {
-		return fmt.Errorf("llm: %s request failed: %s", c.provider, strings.ReplaceAll(message, c.apiKey, "[REDACTED]"))
+	scrubbed := c.scrubKeyVariants(message)
+	if scrubbed != message {
+		return fmt.Errorf("llm: %s request failed: %s", c.provider, scrubbed)
 	}
 	return fmt.Errorf("llm: %s request failed: %w", c.provider, err)
 }
 
-func (c *client) scrubText(raw string) string {
-	text := strings.TrimSpace(raw)
-	if c.apiKey != "" {
-		text = strings.ReplaceAll(text, c.apiKey, "[REDACTED]")
+func (c *client) scrubKeyVariants(text string) string {
+	if c.apiKey == "" {
+		return text
 	}
-	text = strings.ReplaceAll(text, "\r", " ")
-	text = strings.ReplaceAll(text, "\n", " ")
-	if len(text) > errorSnippetBytes {
-		text = text[:errorSnippetBytes]
+	variants := []string{c.apiKey}
+	if len(c.apiKey) >= 6 {
+		variants = append(variants,
+			base64.StdEncoding.EncodeToString([]byte(c.apiKey)),
+			base64.RawURLEncoding.EncodeToString([]byte(c.apiKey)),
+			url.QueryEscape(c.apiKey),
+		)
+		if encoded, err := json.Marshal(c.apiKey); err == nil && len(encoded) >= 2 {
+			variants = append(variants, string(encoded[1:len(encoded)-1]))
+		}
 	}
-	return strings.TrimSpace(strings.ToValidUTF8(text, "?"))
+	for _, variant := range variants {
+		if variant != "" {
+			text = strings.ReplaceAll(text, variant, "[REDACTED]")
+		}
+	}
+	return text
 }
 
-func (c *client) recordUsage(usage Usage) Usage {
+func (c *client) scrubText(raw string) string {
+	text := strings.TrimSpace(c.scrubKeyVariants(raw))
+	text = strings.ToValidUTF8(text, "?")
+	var b strings.Builder
+	for _, r := range text {
+		var chunk string
+		switch {
+		case r == '\r' || r == '\n' || r == '\t':
+			chunk = " "
+		case unicode.IsControl(r) || r == '\u200b' || r == '\u200c' || r == '\u200d' || r == '\ufeff' ||
+			(r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069'):
+			continue
+		default:
+			chunk = string(r)
+		}
+		if b.Len()+len(chunk) > errorSnippetBytes {
+			break
+		}
+		b.WriteString(chunk)
+	}
+	out := strings.TrimSpace(b.String())
+	if !utf8.ValidString(out) {
+		out = strings.ToValidUTF8(out, "?")
+	}
+	return out
+}
+
+func (c *client) recordUsage(res *Reservation, usage Usage, responseBytes int) Usage {
 	usage = normalizeUsage(usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens)
-	c.budget.Record(usage)
+	if usage.TotalTokens == 0 {
+		// Providers that omit or zero usage must still debit estimated tokens
+		// so --max-tokens cannot be bypassed.
+		promptEst := max(res.Tokens(), 1)
+		compEst := max((responseBytes+3)/4, 1)
+		usage = normalizeUsage(promptEst, compEst, 0)
+	}
+	res.Record(usage)
 	return usage
 }
 
@@ -365,7 +424,10 @@ func normalizeUsage(prompt, completion, total int) Usage {
 	if completion < 0 {
 		completion = 0
 	}
-	sum := prompt + completion
+	if total < 0 {
+		total = 0
+	}
+	sum := saturatingAdd(prompt, completion)
 	if total < sum {
 		total = sum
 	}

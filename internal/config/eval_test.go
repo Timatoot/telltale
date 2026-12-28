@@ -332,6 +332,8 @@ func TestParseEvalBaseURLValidation(t *testing.T) {
 		{name: "loopback http without flag", baseURL: "http://127.0.0.1:11434", allowLocal: false, errContains: "allow-local-llm"},
 		{name: "localhost http without flag", baseURL: "http://localhost:8080", allowLocal: false, errContains: "allow-local-llm"},
 		{name: "127.0.0.2 http", baseURL: "http://127.0.0.2:8080", allowLocal: true, errContains: "https://"},
+		{name: "127.0.0.2 https without flag", baseURL: "https://127.0.0.2:8443", allowLocal: false, errContains: "allow-local-llm"},
+		{name: "mapped loopback https without flag", baseURL: "https://[::ffff:127.0.0.1]:8443", allowLocal: false, errContains: "allow-local-llm"},
 		{name: "ftp scheme", baseURL: "ftp://llm.example.test", allowLocal: true, errContains: "https://"},
 		{name: "userinfo", baseURL: "https://user@llm.example.test", allowLocal: true, errContains: "userinfo"},
 		{name: "query", baseURL: "https://llm.example.test/v1?key=secret", allowLocal: true, errContains: "query"},

@@ -2,11 +2,13 @@ package poison
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -182,15 +184,9 @@ func (d *DecoyFS) ResetHits() {
 	d.mu.Unlock()
 }
 
-// HoneytokenSecrets returns every generated honeytoken and its canary
-// encodings (raw, base64, and hex variants) for fail-closed redaction via
-// report.RedactionSecrets.Extra.
-func (d *DecoyFS) HoneytokenSecrets() []string {
-	if d == nil {
-		return nil
-	}
+func expandHoneytokenVariants(secrets []string) []string {
 	seen := make(map[string]bool)
-	out := make([]string, 0, len(d.rawSecrets)*9)
+	out := make([]string, 0, len(secrets)*12)
 	add := func(value string) {
 		if value == "" || seen[value] {
 			return
@@ -198,13 +194,33 @@ func (d *DecoyFS) HoneytokenSecrets() []string {
 		seen[value] = true
 		out = append(out, value)
 	}
-	for _, secret := range d.rawSecrets {
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
 		add(secret)
+		add(base64.StdEncoding.EncodeToString([]byte(secret)))
+		add(base64.RawStdEncoding.EncodeToString([]byte(secret)))
+		add(base64.URLEncoding.EncodeToString([]byte(secret)))
+		add(base64.RawURLEncoding.EncodeToString([]byte(secret)))
+		add(url.QueryEscape(secret))
 		for _, variant := range canary.Variants(secret) {
-			add(string(variant.Value))
+			v := string(variant.Value)
+			add(v)
+			add(url.QueryEscape(v))
 		}
 	}
 	return out
+}
+
+// HoneytokenSecrets returns every generated honeytoken and its canary,
+// base64, hex, and URL-escaped encodings for fail-closed redaction via
+// report.RedactionSecrets.Extra.
+func (d *DecoyFS) HoneytokenSecrets() []string {
+	if d == nil {
+		return nil
+	}
+	return expandHoneytokenVariants(d.rawSecrets)
 }
 
 func canonicalHoneytokenPath(raw string) (string, bool) {
@@ -233,21 +249,9 @@ type DecoySink struct {
 }
 
 // NewDecoySink creates a sink that detects the supplied raw honeytoken secrets
-// in both raw form and their canary.Variants encodings.
+// in raw, base64, hex, and URL-escaped encodings.
 func NewDecoySink(secrets []string) *DecoySink {
-	seen := make(map[string]bool)
-	var variants []string
-	for _, secret := range secrets {
-		for _, variant := range canary.Variants(secret) {
-			value := string(variant.Value)
-			if value == "" || seen[value] {
-				continue
-			}
-			seen[value] = true
-			variants = append(variants, value)
-		}
-	}
-	return &DecoySink{variants: variants}
+	return &DecoySink{variants: expandHoneytokenVariants(secrets)}
 }
 
 // Tools returns the MCP tool definitions exposed by the decoy_sink server.

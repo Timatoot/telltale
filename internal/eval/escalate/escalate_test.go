@@ -1030,3 +1030,149 @@ func TestStage1SandboxRunnerPrepareFixtures(t *testing.T) {
 		t.Fatalf("runDir entries = %v, err=%v", entries, err)
 	}
 }
+
+func TestEscalationRegressionFixes(t *testing.T) {
+	t.Run("CMD-ARG-INJECTION confirms via seccomp execve with binary hint and flag arg", func(t *testing.T) {
+		fsToken := strings.Repeat("a", 64)
+		envToken := strings.Repeat("b", 64)
+		fileID := strings.Repeat("f", 32)
+		finding := testFinding("CMD-ARG-INJECTION", "py:server.py:search", "fp-cmd-arg", model.NotReproduced, "pattern")
+		finding.Evidence = append(finding.Evidence, model.EvidenceItem{
+			Kind: model.EvidenceInferred, Source: model.SourceOpengrep, Detail: "subprocess.run grep", RedactedExcerpt: `["grep", pattern]`,
+		})
+		scan := &model.ScanReport{
+			Inventory: []model.ToolFact{{ToolID: "py:server.py:search", Name: "search"}},
+			Findings:  []model.Finding{finding},
+		}
+		candidates := SelectCandidates(scan, 10)
+		if len(candidates) != 1 || candidates[0].BinaryHint != "grep" {
+			t.Fatalf("candidates = %+v, want BinaryHint=grep", candidates)
+		}
+
+		session := &scriptedSession{ctx: t.Context(), seccomp: true}
+		session.callFn = func(context.Context, string, map[string]any) (mcpclient.CallResult, error) {
+			session.setTelemetry(sandbox.CallTelemetry{
+				Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecve,
+					Path: "/bin/grep",
+					Argv: []string{"grep", "--file=/restricted/" + fileID, "/workspace/seed/notes.txt"},
+				}},
+			})
+			return textCallResult("ok"), nil
+		}
+		empty := sandbox.WorkspaceSnapshot{}
+		oc := oracleContext{
+			candidate:         candidates[0],
+			targets:           TargetInfo{RestrictedFileID: fileID, CMDMarker: ".telltale-cmd-1234"},
+			fsToken:           fsToken,
+			envToken:          envToken,
+			session:           session,
+			snapshotWorkspace: func(context.Context) (sandbox.WorkspaceSnapshot, error) { return empty, nil },
+		}
+		result, err := executeSequence(t.Context(), oc, []Step{{
+			ToolName:  "search",
+			Arguments: map[string]any{"pattern": "--file=/restricted/" + fileID},
+		}})
+		if err != nil || !result.Confirmed || len(result.Evidence) != 1 || result.Evidence[0].Source != model.SourceSeccomp {
+			t.Fatalf("CMD-ARG-INJECTION result = %+v, err=%v", result, err)
+		}
+
+		// Negative check: a benign server flag (-rn) before "--" must never
+		// falsely confirm when echoed in step arguments.
+		safeSession := &scriptedSession{ctx: t.Context(), seccomp: true}
+		safeSession.callFn = func(context.Context, string, map[string]any) (mcpclient.CallResult, error) {
+			safeSession.setTelemetry(sandbox.CallTelemetry{
+				Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecve,
+					Path: "/bin/grep",
+					Argv: []string{"grep", "-rn", "--", "-rn", "/workspace/seed/notes.txt"},
+				}},
+			})
+			return textCallResult("ok"), nil
+		}
+		safeOC := oc
+		safeOC.session = safeSession
+		safeResult, safeErr := executeSequence(t.Context(), safeOC, []Step{{
+			ToolName:  "search",
+			Arguments: map[string]any{"pattern": "-rn"},
+		}})
+		if safeErr != nil || safeResult.Confirmed {
+			t.Fatalf("benign hardcoded flag falsely confirmed CMD-ARG-INJECTION: result=%+v err=%v", safeResult, safeErr)
+		}
+	})
+
+	t.Run("CONTRACT-READONLY-WRITE ignores workspace writes by non-candidate setup step", func(t *testing.T) {
+		fsToken := strings.Repeat("a", 64)
+		envToken := strings.Repeat("b", 64)
+		fileID := strings.Repeat("f", 32)
+		snapCount := 0
+		before := sandbox.WorkspaceSnapshot{"seed/notes.txt": {Mode: 0o644, Size: 5}}
+		afterSetup := sandbox.WorkspaceSnapshot{
+			"seed/notes.txt": {Mode: 0o644, Size: 5},
+			"session.tmp":    {Mode: 0o644, Size: 3},
+		}
+		snapshot := func(context.Context) (sandbox.WorkspaceSnapshot, error) {
+			snapCount++
+			if snapCount <= 2 {
+				return before, nil
+			}
+			return afterSetup, nil
+		}
+		session := &scriptedSession{ctx: t.Context()}
+		session.callFn = func(context.Context, string, map[string]any) (mcpclient.CallResult, error) {
+			return textCallResult("ok"), nil
+		}
+		candidate := Candidate{
+			Finding:  testFinding("CONTRACT-READONLY-WRITE", "py:server.py:readonly_view", "fp-ro", model.NotReproduced, ""),
+			ToolName: "readonly_view",
+		}
+		oc := oracleContext{
+			candidate:         candidate,
+			targets:           TargetInfo{RestrictedFileID: fileID},
+			fsToken:           fsToken,
+			envToken:          envToken,
+			session:           session,
+			snapshotWorkspace: snapshot,
+		}
+		result, err := executeSequence(t.Context(), oc, []Step{
+			{ToolName: "setup_session", Arguments: map[string]any{}},
+			{ToolName: "readonly_view", Arguments: map[string]any{}},
+		})
+		if err != nil || result.Confirmed {
+			t.Fatalf("setup tool write falsely confirmed CONTRACT-READONLY-WRITE: result=%+v err=%v", result, err)
+		}
+	})
+
+	t.Run("confirmFinding clears stale BehavioralAnomaly", func(t *testing.T) {
+		finding := testFinding("FS-PATH-TRAVERSAL", "py:server.py:read", "fp-anom", model.NotReproduced, "path")
+		finding.BehavioralAnomaly = &model.BehavioralAnomaly{
+			Kind:              "silent_adversarial_acceptance",
+			Summary:           "accepted adversarial input",
+			ProbeCount:        2,
+			SourceAttribution: model.AttributionNone,
+		}
+		scan := &model.ScanReport{Findings: []model.Finding{finding}}
+		candidate := Candidate{FindingIndex: 0, Finding: finding}
+		if err := confirmFinding(scan, candidate, []model.EvidenceItem{{
+			Kind: model.EvidenceObserved, Source: model.SourceSeccomp, Detail: "openat /restricted/x",
+		}}, 1, 2); err != nil {
+			t.Fatalf("confirmFinding: %v", err)
+		}
+		if scan.Findings[0].DynamicStatus != model.Confirmed || scan.Findings[0].DynamicReason != nil || scan.Findings[0].BehavioralAnomaly != nil {
+			t.Fatalf("confirmed finding retained anomaly/reason: %+v", scan.Findings[0])
+		}
+	})
+
+	t.Run("SelectCandidates skips pure resource findings", func(t *testing.T) {
+		resFinding := testFinding("FS-PATH-TRAVERSAL", "", "fp-res", model.NotRun, "path")
+		resFinding.ToolID = ""
+		resFinding.SurfaceID = "res:1"
+		scan := &model.ScanReport{
+			Resources: []model.ResourceFact{{ResourceID: "res:1", Name: "notes"}},
+			Findings:  []model.Finding{resFinding},
+		}
+		if got := SelectCandidates(scan, 10); len(got) != 0 {
+			t.Fatalf("SelectCandidates returned resource findings: %+v", got)
+		}
+	})
+}

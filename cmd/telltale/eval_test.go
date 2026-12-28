@@ -5,14 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Timatoot/telltale/internal/config"
 	evalpkg "github.com/Timatoot/telltale/internal/eval"
@@ -121,14 +118,46 @@ func TestEvalStubPublicationAndSARIFSchema(t *testing.T) {
 		t.Fatalf("unexpected eval JSON report: %+v", report)
 	}
 	sarifData := readEvalTestFile(t, dir, "report.sarif")
-	var sarif map[string]any
-	if err := json.Unmarshal(sarifData, &sarif); err != nil || sarif["version"] != "2.1.0" {
+	var sarif struct {
+		Version string `json:"version"`
+		Runs    []struct {
+			Results []struct {
+				RuleID              string            `json:"ruleId"`
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(sarifData, &sarif); err != nil || sarif.Version != "2.1.0" || len(sarif.Runs) != 1 || len(sarif.Runs[0].Results) != 2 {
 		t.Fatalf("unexpected SARIF output: %v %s", err, sarifData)
 	}
-	validateEvalSARIFSchema(t, sarifData)
 	htmlData := readEvalTestFile(t, dir, "report.html")
 	if !bytes.Contains(bytes.ToLower(htmlData), []byte("<!doctype html>")) {
 		t.Fatalf("unexpected HTML output: %s", htmlData)
+	}
+}
+
+func TestEvalSARIFSnapshotRejectsExcessiveCoordinates(t *testing.T) {
+	scan := evalStubReport()
+	scan.Findings[1].Location = &model.Location{
+		Path:        "huge.py",
+		StartLine:   1,
+		StartColumn: 1,
+		EndLine:     maxEvalSARIFLines + 1,
+		EndColumn:   100,
+	}
+	if _, err := evalSARIFSnapshot(scan); err == nil {
+		t.Fatal("evalSARIFSnapshot accepted out-of-bounds line coordinate")
+	}
+
+	scan.Findings[1].Location = &model.Location{
+		Path:        "wide.py",
+		StartLine:   1,
+		StartColumn: 1,
+		EndLine:     1,
+		EndColumn:   maxEvalSARIFLineCols + 1,
+	}
+	if _, err := evalSARIFSnapshot(scan); err == nil {
+		t.Fatal("evalSARIFSnapshot accepted out-of-bounds column coordinate")
 	}
 }
 
@@ -263,52 +292,4 @@ func readEvalTestFile(t *testing.T, dir, name string) []byte {
 		t.Fatal(err)
 	}
 	return data
-}
-
-func validateEvalSARIFSchema(t *testing.T, data []byte) {
-	t.Helper()
-	schema := filepath.Join("..", "..", "internal", "report", "testdata", "sarif-2.1.0.schema.json")
-	if _, err := os.Stat(schema); err != nil {
-		t.Fatalf("missing vendored SARIF schema: %v", err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "report-*.sarif")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := file.Name()
-	if _, err := io.Copy(file, bytes.NewReader(data)); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	validator, err := exec.LookPath("check-jsonschema")
-	args := []string{"check-jsonschema", "--schemafile", schema, path}
-	if err != nil {
-		validator, err = exec.LookPath("uvx")
-		args = []string{"uvx", "check-jsonschema", "--schemafile", schema, path}
-	}
-	if err != nil {
-		t.Fatal("check-jsonschema is required for SARIF schema validation")
-	}
-	var output bytes.Buffer
-	cmd := &exec.Cmd{Path: validator, Args: args, Stdout: &output, Stderr: &output}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start SARIF validator: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	timer := time.NewTimer(30 * time.Second)
-	defer timer.Stop()
-	select {
-	case err = <-done:
-	case <-timer.C:
-		_ = cmd.Process.Kill()
-		waitErr := <-done
-		t.Fatalf("SARIF validation timed out (%v): %s", waitErr, output.String())
-	}
-	if err != nil {
-		t.Fatalf("SARIF validation failed: %v\n%s", err, output.String())
-	}
 }

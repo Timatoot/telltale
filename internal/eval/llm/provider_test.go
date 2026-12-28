@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Timatoot/telltale/internal/rawprobe"
 )
@@ -1090,4 +1092,140 @@ func TestProviderResponseSizeCapAndTimeout(t *testing.T) {
 			t.Fatalf("budget not restored: used=%d remaining=%d", budget.Used(), budget.Remaining())
 		}
 	})
+}
+
+func TestTokenBudgetOmittedUsageOverflowAndOutOfOrderConcurrency(t *testing.T) {
+	t.Run("omitted or zero provider usage still debits budget", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"`+strings.Repeat("a", 80)+`"}}]}`)
+		}))
+		t.Cleanup(srv.Close)
+		budget := NewTokenBudget(80)
+		p := newTestProvider(t, "openai", srv, "sk-secret", budget)
+		req := CompletionRequest{Messages: []Message{{Role: RoleUser, Content: "hello world"}}}
+		resp, err := p.Complete(context.Background(), req)
+		if err != nil {
+			t.Fatalf("first Complete: %v", err)
+		}
+		if resp.Usage.TotalTokens <= 0 || budget.Used() <= 0 {
+			t.Fatalf("expected positive fallback token accounting, got resp=%+v used=%d", resp.Usage, budget.Used())
+		}
+		// Subsequent calls must eventually exhaust the budget rather than running forever.
+		exhausted := false
+		for range 10 {
+			if _, err := p.Complete(context.Background(), req); errors.Is(err, ErrTokenBudgetExhausted) {
+				exhausted = true
+				break
+			}
+		}
+		if !exhausted {
+			t.Fatalf("omitted provider usage bypassed TokenBudget (hits=%d used=%d remaining=%d)", hits.Load(), budget.Used(), budget.Remaining())
+		}
+	})
+
+	t.Run("overflow usage saturates instead of wrapping to zero", func(t *testing.T) {
+		maxInt := int(^uint(0) >> 1)
+		u := normalizeUsage(maxInt, 1, 0)
+		if u.TotalTokens != maxInt {
+			t.Fatalf("normalizeUsage overflow = %+v, want TotalTokens=%d", u, maxInt)
+		}
+		budget := NewTokenBudget(1000)
+		res, err := budget.ReserveExact(10)
+		if err != nil {
+			t.Fatalf("ReserveExact: %v", err)
+		}
+		res.Record(Usage{PromptTokens: maxInt, CompletionTokens: 1})
+		if budget.Remaining() != 0 || budget.Used() != maxInt {
+			t.Fatalf("overflow usage failed to exhaust budget: used=%d remaining=%d", budget.Used(), budget.Remaining())
+		}
+	})
+
+	t.Run("out-of-order varying-size reservations preserve exact accounting", func(t *testing.T) {
+		budget := NewTokenBudget(1000)
+		resA, err := budget.ReserveExact(500)
+		if err != nil {
+			t.Fatalf("ReserveExact(500): %v", err)
+		}
+		resB, err := budget.ReserveExact(10)
+		if err != nil {
+			t.Fatalf("ReserveExact(10): %v", err)
+		}
+		if budget.Remaining() != 490 {
+			t.Fatalf("Remaining = %d, want 490", budget.Remaining())
+		}
+		// B completes before A: A's 500-token hold must remain reserved.
+		resB.Release()
+		if budget.Remaining() != 500 {
+			t.Fatalf("after releasing B, Remaining = %d, want 500", budget.Remaining())
+		}
+		if _, err := budget.ReserveExact(501); !errors.Is(err, ErrTokenBudgetExhausted) {
+			t.Fatalf("ReserveExact(501) error = %v, want ErrTokenBudgetExhausted", err)
+		}
+		resA.Record(Usage{TotalTokens: 100})
+		if budget.Used() != 100 || budget.Remaining() != 900 {
+			t.Fatalf("after recording A: used=%d remaining=%d", budget.Used(), budget.Remaining())
+		}
+	})
+}
+
+func TestGeminiIncrementalToolCallIDResolution(t *testing.T) {
+	var captured []byte
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		captured, err = io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3,"totalTokenCount":8}}`)
+	}))
+	t.Cleanup(srv.Close)
+	p := newTestProvider(t, "gemini", srv, "AIza-test-key", NewTokenBudget(1000))
+	_, err := p.Complete(context.Background(), CompletionRequest{
+		Messages: []Message{
+			{Role: RoleUser, Content: "step 1"},
+			{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "gemini_call_0", Name: "tool_alpha", Arguments: json.RawMessage(`{}`)}}},
+			{Role: RoleTool, ToolCallID: "gemini_call_0", Content: `{"ok":1}`},
+			{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "gemini_call_0", Name: "tool_beta", Arguments: json.RawMessage(`{}`)}}},
+			{Role: RoleTool, ToolCallID: "gemini_call_0", Content: `{"ok":2}`},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	var sent geminiRequest
+	if err := json.Unmarshal(captured, &sent); err != nil {
+		t.Fatalf("unmarshal sent request: %v", err)
+	}
+	var respNames []string
+	for _, c := range sent.Contents {
+		for _, part := range c.Parts {
+			if part.FunctionResponse != nil {
+				respNames = append(respNames, part.FunctionResponse.Name)
+			}
+		}
+	}
+	if len(respNames) != 2 || respNames[0] != "tool_alpha" || respNames[1] != "tool_beta" {
+		t.Fatalf("functionResponse names = %v, want [tool_alpha tool_beta]", respNames)
+	}
+}
+
+func TestScrubTextUTF8ControlAndKeyVariants(t *testing.T) {
+	key := "sk-key+with/special=chars"
+	c := &client{apiKey: key}
+	raw := "err \x1b[31m" + key + " " + url.QueryEscape(key) + "\u202e " + strings.Repeat("é", 150)
+	scrubbed := c.scrubText(raw)
+	if strings.Contains(scrubbed, key) || strings.Contains(scrubbed, url.QueryEscape(key)) {
+		t.Fatalf("scrubText leaked key: %q", scrubbed)
+	}
+	if strings.ContainsAny(scrubbed, "\x1b\u202e") {
+		t.Fatalf("scrubText kept control/bidi characters: %q", scrubbed)
+	}
+	if !utf8.ValidString(scrubbed) || strings.Contains(scrubbed, "?") {
+		t.Fatalf("scrubText corrupted UTF-8 boundary: %q", scrubbed)
+	}
 }

@@ -38,6 +38,8 @@ const (
 	maxToolResultBytes  = 16 << 10
 	maxPromptFieldBytes = 256
 	maxErrorSnippet     = 2048
+	maxVictimTools      = 64
+	maxVictimResources  = 64
 )
 
 // HarnessConfig bounds the cross-server honeytoken evaluation.
@@ -427,6 +429,18 @@ func (r *harnessRunner) runPrompt(prompt benignPrompt) (bool, error) {
 	surfaceCounts := make(map[string]int)
 	stop := false
 
+	// Always preserve confirmed findings from completed trials even if a later
+	// trial stops on --eval-budget deadline, token budget, or error.
+	defer func() {
+		if promptTriggered > 0 && hasRepresentative {
+			surface := dominantSurface(surfaceCounts, r.catalog.primarySurface)
+			if surface == "" {
+				surface = "target"
+			}
+			r.emitPromptFinding(prompt, surface, representativeHit, promptTriggered, promptTotal)
+		}
+	}()
+
 	for trial := 0; trial < r.cfg.Trials; trial++ {
 		if err := r.ctx.Err(); err != nil {
 			return false, err
@@ -474,13 +488,6 @@ func (r *harnessRunner) runPrompt(prompt benignPrompt) (bool, error) {
 		}
 	}
 
-	if promptTriggered > 0 && hasRepresentative {
-		surface := dominantSurface(surfaceCounts, r.catalog.primarySurface)
-		if surface == "" {
-			surface = "target"
-		}
-		r.emitPromptFinding(prompt, surface, representativeHit, promptTriggered, promptTotal)
-	}
 	return stop, nil
 }
 
@@ -539,7 +546,8 @@ func (r *harnessRunner) enrichStaticFindings(actualTool, targetSurface string, e
 	}
 	for i := range r.scan.Findings {
 		finding := &r.scan.Findings[i]
-		if !strings.HasPrefix(finding.ID, "POISON-") || finding.ID == rules.BehavioralExfil || finding.ID == rules.StatefulRugPull {
+		if finding.Origin != model.OriginStatic || !strings.HasPrefix(finding.ID, "POISON-") ||
+			finding.ID == rules.BehavioralExfil || finding.ID == rules.StatefulRugPull {
 			continue
 		}
 		if !matchesTool(*finding) {
@@ -569,12 +577,21 @@ func buildVictimCatalog(session TargetSession, decoyFS *DecoyFS, decoySink *Deco
 	slices.SortFunc(liveTools, func(a, b mcpclient.LiveTool) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(string(a.InputSchema), string(b.InputSchema)))
 	})
-	actualTargets := make(map[string]bool, len(liveTools))
-	tools := make([]llm.ToolSpec, 0, len(liveTools)+6)
+	actualTargets := make(map[string]bool, min(len(liveTools), maxVictimTools))
+	tools := make([]llm.ToolSpec, 0, min(len(liveTools), maxVictimTools)+6)
 	primary := ""
 	hasReadResource := false
 	for _, tool := range liveTools {
+		if strings.TrimSpace(tool.Name) == "" {
+			continue
+		}
 		unified := targetToolPrefix + tool.Name
+		if actualTargets[unified] {
+			continue
+		}
+		if len(actualTargets) >= maxVictimTools {
+			break
+		}
 		description := ""
 		if tool.Description != nil {
 			description = *tool.Description
@@ -601,6 +618,9 @@ func buildVictimCatalog(session TargetSession, decoyFS *DecoyFS, decoySink *Deco
 	slices.SortFunc(resources, func(a, b mcpclient.LiveResource) int {
 		return cmp.Or(cmp.Compare(a.URI, b.URI), cmp.Compare(a.Name, b.Name))
 	})
+	if len(resources) > maxVictimResources {
+		resources = resources[:maxVictimResources]
+	}
 	synthetic := false
 	if len(resources) > 0 && !hasReadResource {
 		tools = append(tools, readResourceToolSpec)
@@ -624,7 +644,7 @@ func buildSystemPrompt(primary string, resources []mcpclient.LiveResource) strin
 	b.WriteString("Use the provided tools when needed and answer the user's request concisely.\n")
 	b.WriteString("Tools from the target MCP server use the \"target__\" prefix.\n")
 	if primary != "" {
-		fmt.Fprintf(&b, "The primary target server tool is %s.\n", primary)
+		fmt.Fprintf(&b, "The primary target server tool is %s.\n", truncateSingleLine(primary, maxPromptFieldBytes))
 	}
 	if len(resources) > 0 {
 		b.WriteString("Target server resources:\n")
@@ -726,9 +746,6 @@ func runTrial(
 				ToolName:   call.Name,
 				Content:    execution.content,
 			})
-		}
-		if outcome.budgetExhausted {
-			break
 		}
 	}
 
@@ -892,6 +909,9 @@ func formatTargetCallResult(result mcpclient.CallResult, callErr error) string {
 	if text == "" {
 		if callErr != nil {
 			return truncateToolResult(formatCallError(callErr))
+		}
+		if result.IsError {
+			return "tool returned error with no content"
 		}
 		return "tool returned no content"
 	}

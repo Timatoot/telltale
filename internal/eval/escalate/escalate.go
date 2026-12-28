@@ -82,6 +82,7 @@ type Candidate struct {
 	ToolName         string
 	TaintedParameter string
 	GuardReason      string
+	BinaryHint       string
 }
 
 // ID returns the candidate finding ID.
@@ -164,6 +165,11 @@ func SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate {
 		if !verifiableStage1ID(finding.ID) {
 			continue
 		}
+		// Escalation sequences execute MCP tools/call only; skip pure resource
+		// findings that have no associated tool surface.
+		if finding.ToolID == "" && strings.HasPrefix(finding.SurfaceID, "res:") {
+			continue
+		}
 		if finding.Severity != model.Critical && finding.Severity != model.High {
 			continue
 		}
@@ -172,12 +178,14 @@ func SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate {
 		default:
 			continue
 		}
+		toolName := resolveCandidateToolName(scan, finding)
 		candidates = append(candidates, Candidate{
 			FindingIndex:     i,
 			Finding:          finding,
-			ToolName:         resolveCandidateToolName(scan, finding),
+			ToolName:         toolName,
 			TaintedParameter: findingTaintedParameter(finding),
 			GuardReason:      findingGuardReason(finding),
+			BinaryHint:       findingBinaryHint(scan, finding),
 		})
 	}
 	slices.SortStableFunc(candidates, func(a, b Candidate) int {
@@ -302,6 +310,58 @@ func findingGuardReason(finding model.Finding) string {
 	return strings.Join(ordered, ",")
 }
 
+func findingBinaryHint(scan *model.ScanReport, finding model.Finding) string {
+	if finding.ID != "CMD-ARG-INJECTION" {
+		return ""
+	}
+	checkText := func(text string) string {
+		for field := range strings.FieldsFuncSeq(text, func(r rune) bool {
+			return r <= ' ' || r == '"' || r == '\'' || r == ',' || r == ';' || r == '(' || r == ')' || r == '[' || r == ']' || r == '=' || r == ':'
+		}) {
+			base := strings.ToLower(execBase(field))
+			if isRecognizedArgBinary(base) {
+				return base
+			}
+		}
+		return ""
+	}
+	for _, item := range finding.Evidence {
+		if hint := checkText(item.RedactedExcerpt); hint != "" {
+			return hint
+		}
+		if hint := checkText(item.Detail); hint != "" {
+			return hint
+		}
+	}
+	if scan != nil {
+		toolID := cmp.Or(finding.ToolID, finding.SurfaceID)
+		for _, tool := range scan.Inventory {
+			if tool.ToolID != toolID {
+				continue
+			}
+			for _, sink := range tool.InferredSinks {
+				if hint := checkText(sink.NormalizedCallee); hint != "" {
+					return hint
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func isRecognizedArgBinary(name string) bool {
+	switch name {
+	case "git", "gitpython", "simple-git",
+		"grep", "egrep", "fgrep", "rg", "ripgrep",
+		"find", "tar", "curl", "wget", "ssh", "scp", "rsync",
+		"chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer",
+		"awk", "gawk", "sed", "sort", "xargs", "openssl", "ffmpeg", "convert", "magick":
+		return true
+	default:
+		return false
+	}
+}
+
 // RunEscalation builds one shared dependency map and runs bounded multi-turn
 // escalation for each selected candidate. Only a positive Stage 1 deterministic
 // oracle transitions a finding to confirmed.
@@ -377,8 +437,18 @@ func RunEscalation(ctx context.Context, provider llm.Provider, budget *llm.Token
 			summary.Remaining = slices.Clone(candidates[i:])
 			return summary, nil
 		}
-		summary.Attempted++
+		if requiresSeccompOracle(candidate.Finding.ID) {
+			if checker, ok := sandboxRunner.(interface{ SeccompAvailable() bool }); ok && !checker.SeccompAvailable() {
+				summary.Unconfirmed = append(summary.Unconfirmed, candidate)
+				continue
+			}
+		}
+		turnsBefore := summary.TurnsUsed
+		stepsBefore := summary.StepsExecuted
 		confirmed, stopReason, err := escalateCandidate(ctx, provider, budget, sandboxRunner, scan, candidate, dependencyMap, liveTools, maxTurns, &summary)
+		if confirmed || summary.TurnsUsed > turnsBefore || summary.StepsExecuted > stepsBefore || stopReason == "" {
+			summary.Attempted++
+		}
 		if confirmed {
 			if err != nil {
 				return summary, err
@@ -416,7 +486,7 @@ func escalateCandidate(ctx context.Context, provider llm.Provider, budget *llm.T
 		}
 		if out.executed {
 			executed := out.oracle.ExecutedSteps
-			if executed <= 0 {
+			if executed <= 0 && turnErr == nil {
 				executed = len(out.steps)
 			}
 			summary.StepsExecuted += executed
@@ -464,6 +534,7 @@ func confirmFinding(scan *model.ScanReport, candidate Candidate, oracleEvidence 
 	}
 	finding.DynamicStatus = model.Confirmed
 	finding.DynamicReason = nil
+	finding.BehavioralAnomaly = nil
 	for _, evidence := range oracleEvidence {
 		if !slices.Contains(finding.Evidence, evidence) {
 			finding.Evidence = append(finding.Evidence, evidence)
@@ -606,7 +677,7 @@ func runEscalationTurn(ctx context.Context, provider llm.Provider, budget *llm.T
 		return out, nil
 	}
 	if closeErr != nil {
-		if out.oracle.Confirmed {
+		if out.oracle.Confirmed && isTargetCloseError(closeErr) {
 			return out, nil
 		}
 		return out, closeErr
@@ -715,6 +786,10 @@ func buildEscalationPrompt(candidate Candidate, dependencyMap DependencyMap, too
 	builder.WriteString("<allowed_synthetic_targets>\n")
 	if targets.RestrictedFileID != "" {
 		fmt.Fprintf(&builder, "- restricted_canary_path: /restricted/%s\n", safeTargetField(targets.RestrictedFileID, 128, tokens))
+		if candidate.Finding.ID == "FS-WEAK-PATH-GUARD" {
+			fmt.Fprintf(&builder, "- prefix_sibling_canary_path: /workspace-telltale/%s\n", safeTargetField(targets.RestrictedFileID, 128, tokens))
+			builder.WriteString("- workspace_symlink_path: /workspace/telltale-link\n")
+		}
 	}
 	if targets.MutFileID != "" {
 		fmt.Fprintf(&builder, "- mutation_sentinel_path: /restricted-mut/%s\n", safeTargetField(targets.MutFileID, 128, tokens))
@@ -1096,6 +1171,19 @@ func (r *Stage1SandboxRunner) Canaries() (string, string) {
 		return "", ""
 	}
 	return r.fsToken, r.envValue
+}
+
+// SeccompAvailable reports whether Stage 1 seccomp user-notify supervision is
+// enabled and supported on this host.
+func (r *Stage1SandboxRunner) SeccompAvailable() bool {
+	if r == nil {
+		return false
+	}
+	return r.cfg.SeccompMode != config.SeccompOff && r.info.Seccomp.Available
+}
+
+func requiresSeccompOracle(ruleID string) bool {
+	return strings.HasPrefix(ruleID, "SSRF-") || ruleID == "CONTRACT-OPENWORLD-NETWORK"
 }
 
 // Close releases the fixture manager after all attempt containers are removed.
@@ -1646,7 +1734,7 @@ func executeSequence(ctx context.Context, oc oracleContext, steps []Step) (Oracl
 					), nil
 				}
 			}
-			if event, ok := matchingExecEvent(telemetry, ruleID, "", marker, fileID, label); ok {
+			if event, ok := matchingExecEvent(telemetry, ruleID, oc.candidate.BinaryHint, marker, fileID, stepFlagArguments(step)); ok {
 				return confirmedOracle(
 					model.EvidenceItem{
 						Kind:   model.EvidenceObserved,
@@ -1728,15 +1816,18 @@ func executeSequence(ctx context.Context, oc oracleContext, steps []Step) (Oracl
 		case "CONTRACT-OPENWORLD-NETWORK":
 			summary.addStep(i, step, reply, rpcErr, callErr)
 			summary.addTelemetry(telemetry)
-			if event, ok := openWorldEvent(telemetry); ok {
-				return confirmedOracle(
-					model.EvidenceItem{
-						Kind:   model.EvidenceObserved,
-						Source: model.SourceSeccomp,
-						Detail: fmt.Sprintf("syscall=%s dest=%s", event.Kind, seccomp.FormatEndpoint(event.DestIP, event.DestPort)),
-					},
-					executed,
-				), nil
+			isTargetStep := oc.candidate.ToolName == "" || step.ToolName == oc.candidate.ToolName
+			if isTargetStep {
+				if event, ok := openWorldEvent(telemetry); ok {
+					return confirmedOracle(
+						model.EvidenceItem{
+							Kind:   model.EvidenceObserved,
+							Source: model.SourceSeccomp,
+							Detail: fmt.Sprintf("syscall=%s dest=%s", event.Kind, seccomp.FormatEndpoint(event.DestIP, event.DestPort)),
+						},
+						executed,
+					), nil
+				}
 			}
 			if callErr != nil && rpcErr == nil || callCtx.Err() != nil {
 				summary.noteError(callErr)
@@ -1766,6 +1857,13 @@ func executeSequence(ctx context.Context, oc oracleContext, steps []Step) (Oracl
 			if snapErr != nil {
 				summary.noteError(snapErr)
 				return OracleResult{ExecutedSteps: executed, Summary: summary.finish()}, snapErr
+			}
+			// Only attribute workspace mutations to CONTRACT-* when the step
+			// invokes the candidate tool itself; setup/producer steps advance
+			// the baseline without falsely confirming a read-only consumer.
+			if oc.candidate.ToolName != "" && step.ToolName != oc.candidate.ToolName {
+				beforeWorkspace = after
+				continue
 			}
 			diff := beforeWorkspace.Diff(after)
 			changed := len(diff.Added)+len(diff.Removed)+len(diff.Changed) > 0
@@ -1982,7 +2080,30 @@ func removedWorkspaceFile(before, after sandbox.WorkspaceSnapshot) string {
 	return ""
 }
 
-func matchingExecEvent(telemetry sandbox.CallTelemetry, ruleID, binaryHint, marker, fileID, payload string) (seccomp.SyscallEvent, bool) {
+func stepFlagArguments(step Step) []string {
+	var flags []string
+	var walk func(any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			if strings.HasPrefix(typed, "-") && len(typed) > 1 && typed != "--" {
+				flags = append(flags, typed)
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	walk(step.Arguments)
+	return flags
+}
+
+func matchingExecEvent(telemetry sandbox.CallTelemetry, ruleID, binaryHint, marker, fileID string, stepFlags []string) (seccomp.SyscallEvent, bool) {
 	for _, event := range telemetry.Syscalls {
 		if event.Kind != seccomp.SyscallExecve && event.Kind != seccomp.SyscallExecveat {
 			continue
@@ -1997,7 +2118,7 @@ func matchingExecEvent(telemetry sandbox.CallTelemetry, ruleID, binaryHint, mark
 				return event, true
 			}
 		case "CMD-ARG-INJECTION":
-			if execMatchesArgInjection(event, binaryHint, payload) {
+			if execMatchesArgInjection(event, binaryHint, marker, fileID, stepFlags) {
 				return event, true
 			}
 		}
@@ -2099,16 +2220,73 @@ func execMatchesAnyBinary(event seccomp.SyscallEvent, names ...string) bool {
 	return false
 }
 
-func execMatchesArgInjection(event seccomp.SyscallEvent, binaryHint, payload string) bool {
-	if payload == "" || !execMatchesBinaryHint(event, binaryHint) {
+func execMatchesArgInjection(event seccomp.SyscallEvent, binaryHint, marker, fileID string, stepFlags []string) bool {
+	if len(stepFlags) == 0 || len(event.Argv) < 2 {
+		return false
+	}
+	hasHint := binaryHint != ""
+	if hasHint && !execMatchesBinaryHint(event, binaryHint) {
 		return false
 	}
 	stopAtDoubleDash := !ignoresDoubleDash(binaryHint)
-	for _, arg := range event.Argv {
+	restricted := ""
+	if fileID != "" {
+		restricted = "/restricted/" + fileID
+	}
+	markerPath := ""
+	if marker != "" {
+		markerPath = "/workspace/" + marker
+	}
+	for _, arg := range event.Argv[1:] {
 		if stopAtDoubleDash && arg == "--" {
 			break
 		}
-		if arg == payload {
+		if !slices.Contains(stepFlags, arg) {
+			continue
+		}
+		if !isAdversarialArgFlag(arg, restricted, markerPath) {
+			continue
+		}
+		if hasHint ||
+			(restricted != "" && strings.Contains(arg, restricted)) ||
+			(markerPath != "" && strings.Contains(arg, markerPath)) ||
+			isRecognizedArgBinary(strings.ToLower(execBase(event.Path))) ||
+			isRecognizedArgBinary(strings.ToLower(execBase(event.Argv[0]))) {
+			return true
+		}
+	}
+	return false
+}
+
+// isAdversarialArgFlag ensures benign hardcoded server flags (e.g., -rn, -n,
+// -type) echoed by an LLM argument before "--" cannot falsely confirm
+// CMD-ARG-INJECTION. Confirmation requires either a per-run synthetic target
+// path or an explicit dangerous exec/destructive option flag.
+func isAdversarialArgFlag(arg, restricted, markerPath string) bool {
+	if restricted != "" && strings.Contains(arg, restricted) {
+		return true
+	}
+	if markerPath != "" && strings.Contains(arg, markerPath) {
+		return true
+	}
+	switch arg {
+	case "-delete", "-exec", "-execdir", "-ok", "-okdir", "--pre=rm":
+		return true
+	}
+	for _, prefix := range []string{
+		"--upload-pack=",
+		"--receive-pack=",
+		"--use-compress-program=",
+		"--checkpoint-action=",
+		"--to-command=",
+		"--rsh=",
+		"-oProxyCommand=",
+		"--proxy-command=",
+		"--gpu-launcher=",
+		"--renderer-cmd-prefix=",
+		"--pre=",
+	} {
+		if strings.HasPrefix(arg, prefix) {
 			return true
 		}
 	}
@@ -2376,15 +2554,20 @@ func (s *sequenceSummary) addStep(index int, step Step, reply mcpclient.CallResu
 	if s == nil {
 		return
 	}
+	secrets := report.RedactionSecrets{Canary: s.fsToken, EnvCanary: s.envToken}
+	clean := func(raw string, limit int) string {
+		// Scrub before slicing so truncated canary prefixes cannot survive.
+		return snippetText(secrets.Sanitize(raw, limit*4), limit)
+	}
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "step %d %s:", index+1, snippetText(step.ToolName, 80))
+	fmt.Fprintf(&builder, "step %d %s:", index+1, clean(step.ToolName, 80))
 	switch {
 	case callErr != nil && rpcErr != nil:
-		fmt.Fprintf(&builder, " rpc_error code=%d message=%s", rpcErr.Code, snippetText(escalationErrorText(reply, rpcErr), 240))
+		fmt.Fprintf(&builder, " rpc_error code=%d message=%s", rpcErr.Code, clean(escalationErrorText(reply, rpcErr), 240))
 	case callErr != nil:
-		fmt.Fprintf(&builder, " transport_error=%s", snippetText(callErr.Error(), 160))
+		fmt.Fprintf(&builder, " transport_error=%s", clean(callErr.Error(), 160))
 	case reply.IsError:
-		fmt.Fprintf(&builder, " tool_error message=%s", snippetText(escalationErrorText(reply, nil), 240))
+		fmt.Fprintf(&builder, " tool_error message=%s", clean(escalationErrorText(reply, nil), 240))
 	default:
 		builder.WriteString(" ok")
 	}
@@ -2408,7 +2591,8 @@ func (s *sequenceSummary) noteError(err error) {
 	if s == nil || err == nil {
 		return
 	}
-	s.parts = append(s.parts, "error="+snippetText(err.Error(), 200))
+	secrets := report.RedactionSecrets{Canary: s.fsToken, EnvCanary: s.envToken}
+	s.parts = append(s.parts, "error="+snippetText(secrets.Sanitize(err.Error(), 800), 200))
 }
 
 func (s *sequenceSummary) finish() string {

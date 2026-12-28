@@ -205,7 +205,13 @@ func prepareEvalOutput(scan *model.ScanReport, cfg config.Config, secrets report
 	if err != nil {
 		return evalOutput{}, err
 	}
-	snapshot := evalSARIFSnapshot(scan)
+	var snapshot fs.FS
+	if cfg.SARIFPath != "" {
+		snapshot, err = evalSARIFSnapshot(scan)
+		if err != nil {
+			return evalOutput{}, fmt.Errorf("render sarif report: %w", err)
+		}
+	}
 	for _, format := range []struct {
 		name, path string
 		render     func(*model.ScanReport, report.RedactionSecrets) ([]byte, error)
@@ -228,50 +234,73 @@ func prepareEvalOutput(scan *model.ScanReport, cfg config.Config, secrets report
 	return out, nil
 }
 
+const (
+	maxEvalSARIFLines         = 200_000
+	maxEvalSARIFLineCols      = 65_536
+	maxEvalSARIFSnapshotBytes = 8 << 20
+)
+
 // evalSARIFSnapshot supplies ASCII placeholder lines long enough to convert
-// the report's recorded byte columns without reading a host checkout. Runtime
-// findings have no source location and are unaffected.
-func evalSARIFSnapshot(scan *model.ScanReport) fs.FS {
-	type bounds struct{ lines, cols int }
-	required := make(map[string]bounds)
+// the report's recorded byte columns without reading a host checkout. Only
+// referenced lines are padded to their required column width, and hard bounds
+// prevent untrusted report coordinates from causing excessive allocation.
+func evalSARIFSnapshot(scan *model.ScanReport) (fs.FS, error) {
+	type bounds struct {
+		maxLine  int
+		lineCols map[int]int
+	}
+	required := make(map[string]*bounds)
 	for _, finding := range scan.Findings {
 		location := finding.Location
 		if location == nil || !fs.ValidPath(location.Path) {
 			continue
 		}
+		if location.StartLine < 1 || location.EndLine < location.StartLine ||
+			location.StartColumn < 1 || location.EndColumn < 1 ||
+			location.EndLine > maxEvalSARIFLines ||
+			location.StartColumn > maxEvalSARIFLineCols || location.EndColumn > maxEvalSARIFLineCols {
+			return nil, errors.New("SARIF source location exceeds snapshot bounds")
+		}
 		entry := required[location.Path]
-		if location.EndLine > entry.lines {
-			entry.lines = location.EndLine
+		if entry == nil {
+			entry = &bounds{lineCols: make(map[int]int)}
+			required[location.Path] = entry
 		}
-		if location.StartLine > entry.lines {
-			entry.lines = location.StartLine
+		if location.EndLine > entry.maxLine {
+			entry.maxLine = location.EndLine
 		}
-		maxColumn := max(location.StartColumn, location.EndColumn)
-		if maxColumn > entry.cols {
-			entry.cols = maxColumn
+		if location.StartColumn > entry.lineCols[location.StartLine] {
+			entry.lineCols[location.StartLine] = location.StartColumn
 		}
-		required[location.Path] = entry
+		if location.EndColumn > entry.lineCols[location.EndLine] {
+			entry.lineCols[location.EndLine] = location.EndColumn
+		}
 	}
 	snapshot := make(evalSnapshot, len(required))
+	totalBytes := 0
 	for path, entry := range required {
-		if entry.lines < 1 {
-			entry.lines = 1
+		fileBytes := entry.maxLine // one byte per line separator
+		for _, cols := range entry.lineCols {
+			fileBytes += cols
 		}
-		if entry.cols < 2 {
-			entry.cols = 2
+		if fileBytes > maxEvalSARIFSnapshotBytes || totalBytes > maxEvalSARIFSnapshotBytes-fileBytes {
+			return nil, errors.New("SARIF placeholder snapshot exceeds memory budget")
 		}
-		line := bytes.Repeat([]byte(" "), entry.cols)
-		lines := make([][]byte, entry.lines)
-		for i := range lines {
-			if i == entry.lines-1 {
-				lines[i] = slices.Clone(line)
-			} else {
-				lines[i] = append(slices.Clone(line), '\n')
+		totalBytes += fileBytes
+
+		var buf bytes.Buffer
+		buf.Grow(fileBytes)
+		for lineNo := 1; lineNo <= entry.maxLine; lineNo++ {
+			if cols := entry.lineCols[lineNo]; cols > 0 {
+				buf.Write(bytes.Repeat([]byte(" "), cols))
+			}
+			if lineNo < entry.maxLine {
+				buf.WriteByte('\n')
 			}
 		}
-		snapshot[path] = bytes.Join(lines, nil)
+		snapshot[path] = buf.Bytes()
 	}
-	return snapshot
+	return snapshot, nil
 }
 
 type evalSnapshot map[string][]byte

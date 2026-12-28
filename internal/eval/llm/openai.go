@@ -75,16 +75,16 @@ func (p *openAIProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	if p.client.apiKey != "" {
 		headers["Authorization"] = "Bearer " + p.client.apiKey
 	}
-	data, err := p.client.postJSON(ctx, "/v1/chat/completions", headers, payload)
+	data, res, err := p.client.postJSON(ctx, "/v1/chat/completions", headers, payload)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
 	resp, err := p.parseResponse(data)
 	if err != nil {
-		p.client.budget.Release()
+		res.Release()
 		return CompletionResponse{}, err
 	}
-	resp.Usage = p.client.recordUsage(resp.Usage)
+	resp.Usage = p.client.recordUsage(res, resp.Usage, len(data))
 	return resp, nil
 }
 

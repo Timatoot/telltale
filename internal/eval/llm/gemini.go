@@ -96,16 +96,16 @@ func (p *geminiProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		headers["x-goog-api-key"] = p.client.apiKey
 	}
 	path := "/v1beta/models/" + url.PathEscape(p.client.model) + ":generateContent"
-	data, err := p.client.postJSON(ctx, path, headers, payload)
+	data, res, err := p.client.postJSON(ctx, path, headers, payload)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
 	resp, err := p.parseResponse(data)
 	if err != nil {
-		p.client.budget.Release()
+		res.Release()
 		return CompletionResponse{}, err
 	}
-	resp.Usage = p.client.recordUsage(resp.Usage)
+	resp.Usage = p.client.recordUsage(res, resp.Usage, len(data))
 	return resp, nil
 }
 
@@ -115,15 +115,6 @@ func (p *geminiProvider) buildRequest(req CompletionRequest) (*geminiRequest, er
 		systems = append(systems, req.System)
 	}
 	toolNamesByID := make(map[string]string)
-	for _, msg := range req.Messages {
-		if msg.Role == RoleAssistant {
-			for _, call := range msg.ToolCalls {
-				if call.ID != "" && call.Name != "" {
-					toolNamesByID[call.ID] = call.Name
-				}
-			}
-		}
-	}
 
 	var contents []geminiContent
 	appendContent := func(role string, parts []geminiPart) {
@@ -171,6 +162,9 @@ func (p *geminiProvider) buildRequest(req CompletionRequest) (*geminiRequest, er
 				args, err := normalizeToolCallArguments(call.Arguments)
 				if err != nil {
 					return nil, fmt.Errorf("llm: gemini tool call %q: %w", call.Name, err)
+				}
+				if call.ID != "" {
+					toolNamesByID[call.ID] = call.Name
 				}
 				parts = append(parts, geminiPart{FunctionCall: &geminiFunctionCall{Name: call.Name, Args: args}})
 			}
