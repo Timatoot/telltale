@@ -29,3 +29,26 @@ export function vmContextStatic() {
   // ok: code-eval-bridge
   return vm.runInNewContext("1 + 1", {});
 }
+
+export function vmScriptInlineUnsafe(code: string) {
+  // ruleid: code-eval-bridge
+  return new vm.Script(code).runInNewContext({});
+}
+
+export function vmScriptAssignedUnsafe(code: string) {
+  // ruleid: code-eval-bridge
+  const script = new vm.Script(code);
+  return script.runInContext({});
+}
+
+export function vmScriptCompileOnly(code: string) {
+  // ok: code-eval-bridge
+  const script = new vm.Script(code);
+  return script;
+}
+
+export function vmScriptLiteralSafe(code: string) {
+  const script = new vm.Script("1 + 1");
+  // ok: code-eval-bridge
+  return script.runInNewContext({}, { data: code });
+}

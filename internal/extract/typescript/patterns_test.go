@@ -1033,7 +1033,7 @@ s.registerTool("ops", {
   },
 }, ({ cmd, target, path, sql }) => {
   execFile("sh", ["-c", cmd]);
-  new vm.Script(cmd);
+  new vm.Script(cmd).runInNewContext({});
   fs.writeFileSync(path, "");
   fs.unlinkSync(path);
   http.get({ hostname: target, path: "/" });
