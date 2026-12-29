@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**10 open issues** (9 ready to work on, 1 blocked upstream). **12 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**9 open issues** (8 ready to work on, 1 blocked upstream). **13 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -25,11 +25,11 @@
 
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
-| **Ready — High-Priority Gaps & False Positives** | 3 | `REV-6`, `REV-8`, `REV-10` |
+| **Ready — High-Priority Gaps & False Positives** | 2 | `REV-8`, `REV-10` |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 4 | `REV-7`, `REV-14`, `REV-19`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 12 | `REV-3`, `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 13 | `REV-3`, `REV-5`, `REV-6`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -90,6 +90,8 @@
 - **Close when** `serveStdio`, qualified `@modelcontextprotocol/express` (`createMcpExpressApp` with Express-app flags + `requireBearerAuth`), `localhostHostValidation`/`localhostOriginValidation` propagation, `fromJsonSchema(...)`, `z.iso.datetime()`, and Zod v4 `email`/`url` (both `z.*` normalized type and named imports) are covered by positive and negative unit tests in `internal/extract/typescript/`.
 
 ### REV-6 — High — Extract tools from returned registration wrapper objects
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - Factory helpers that return an object of bound registration methods (e.g., `createRegistrationContext(server)` returning `{ ...seed, registerTool, accountTool }`) fail extraction:
   - `analyzeRegWrappers` (`internal/extract/typescript/reg_wrapper.go:433-479`) and `observeWrapperCall` (`349-431`) only handle functions directly containing `server.registerTool`/`server.tool`, and returning wrapper functions inside a non-`module.exports` object literal marks them as escaped (`195-248, 304-347`).
