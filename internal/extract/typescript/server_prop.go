@@ -918,7 +918,7 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 			targetFnID = mod.classCtors[edge.localClsID]
 		}
 		if edge.imported.file != "" {
-			tmod, exp := resolveServerExport(index, edge.imported, &mod.remaining)
+			tmod, exp, seen := resolveServerExportStack(index, edge.imported, nil, &mod.remaining)
 			if tmod == nil {
 				return "", 0
 			}
@@ -927,6 +927,35 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 				targetFnID = exp.ctorFnID
 			} else {
 				targetFnID = exp.fnID
+			}
+			// Follow re-exported functions whose export record carries an
+			// imported origin rather than a direct local function ID.
+			for depth := 0; targetFnID == 0 && !edge.isNew && depth < maxPropDepth && exp.origin.kind != originNone; depth++ {
+				switch exp.origin.kind {
+				case originImport:
+					tmod, exp, seen = resolveServerExportStack(index, exp.origin.ref, seen, &mod.remaining)
+					if tmod == nil {
+						return "", 0
+					}
+					targetFile = tmod.path
+					targetFnID = exp.fnID
+				case originFactoryCall:
+					if exp.origin.localFnID != 0 {
+						return targetFile, exp.origin.localFnID
+					}
+					if exp.origin.ref.file != "" {
+						tmod, exp, seen = resolveServerExportStack(index, exp.origin.ref, seen, &mod.remaining)
+						if tmod == nil {
+							return "", 0
+						}
+						targetFile = tmod.path
+						targetFnID = exp.fnID
+						continue
+					}
+					return "", 0
+				default:
+					return targetFile, targetFnID
+				}
 			}
 		}
 		if edge.resultCall {

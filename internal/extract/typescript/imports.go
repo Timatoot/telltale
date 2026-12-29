@@ -112,10 +112,13 @@ type moduleSummary struct {
 	listings              map[int]dispatchKey
 	dispatchers           map[serverInstanceKey]handlerRef
 	wrapperExports        map[string]wrapperExport
+	wrapperTables         map[uint64]*wrapperTable
+	wrapperTableExports   map[string]wrapperTableExport
 	wrapperInnerRegs      map[uint64]wrapperInnerReg
 	calledLocalWrappers   map[uint64]bool
 	escapedImportWrappers map[importRef]bool
 	importedWrapperCalls  []importedWrapperCall
+	wrapperPropertyCalls  []wrapperPropertyCall
 	taintGaps             map[string]bool
 	transportSummary      facts.TransportModuleSummary
 	result                facts.Result
@@ -441,6 +444,7 @@ func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b bindi
 			f.exportSchemaCandidates[name] = cand
 			f.exportConstCandidates[name] = cand
 		}
+		f.recordTableExportCandidate(name, node, b)
 		if !b.mutable {
 			var fnNode *sitter.Node
 			switch {
@@ -673,6 +677,7 @@ func (f *sourceFile) commonJSExport(n *sitter.Node, env *scope) {
 		clear(f.exportSchemaCandidates)
 		clear(f.exportConstCandidates)
 		clear(f.exportWrapperCandidates)
+		clear(f.tableExportCandidates)
 		clear(f.serverExports)
 		for name, field := range f.object(value).values {
 			f.storeExportWithNode(name, field, f.value(field, env))

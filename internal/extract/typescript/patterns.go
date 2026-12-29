@@ -91,6 +91,7 @@ func roleFromCtor(ctor role) role {
 }
 
 func (f *sourceFile) factoryReturnValue(fn, value *sitter.Node, env *scope) {
+	f.noteFactoryTableReturn(fn, value, env)
 	id := f.fnID(fn)
 	valBinding := f.value(value, env)
 	if !f.fnReturnConflict[id] {
