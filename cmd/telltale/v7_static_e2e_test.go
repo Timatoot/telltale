@@ -432,14 +432,15 @@ func testV7Sweep(t *testing.T, binary string) {
 			t.Fatal(err)
 		}
 		// High-severity findings descend: cmd_arg(12) > ssrf(8) > transport_oauth(6) > weak_path(2) > benign(0).
+		// The loopback+Host/Origin-protected missing-auth finding on transport_oauth is low severity.
 		wantTop := []struct {
-			repo      string
-			high, med int
+			repo           string
+			high, med, low int
 		}{
-			{"v7_cmd_arg_vuln", 12, 0},
-			{"v7_ssrf_v7_vuln", 8, 0},
-			{"v7_transport_oauth_vuln", 6, 7},
-			{"v7_weak_path_vuln", 2, 6},
+			{"v7_cmd_arg_vuln", 12, 0, 0},
+			{"v7_ssrf_v7_vuln", 8, 0, 0},
+			{"v7_transport_oauth_vuln", 6, 6, 1},
+			{"v7_weak_path_vuln", 2, 6, 0},
 		}
 		if len(result.Repositories) != len(fixtures) {
 			t.Fatalf("got %d repositories, want %d", len(result.Repositories), len(fixtures))
@@ -458,10 +459,11 @@ func testV7Sweep(t *testing.T, binary string) {
 				if row.Repository != wantTop[i].repo ||
 					row.CountsBySeverity["high"] != wantTop[i].high ||
 					row.CountsBySeverity["medium"] != wantTop[i].med ||
+					row.CountsBySeverity["low"] != wantTop[i].low ||
 					row.GatingCount != wantTop[i].high {
 					t.Fatalf("rank %d = %+v, want %+v", i, row, wantTop[i])
 				}
-			} else if row.GatingCount != 0 || row.CountsBySeverity["high"] != 0 || row.CountsBySeverity["medium"] != 0 || !strings.HasSuffix(row.Repository, "_benign") {
+			} else if row.GatingCount != 0 || row.CountsBySeverity["high"] != 0 || row.CountsBySeverity["medium"] != 0 || row.CountsBySeverity["low"] != 0 || !strings.HasSuffix(row.Repository, "_benign") {
 				t.Fatalf("expected benign zero-finding row at rank %d, got %+v", i, row)
 			}
 		}

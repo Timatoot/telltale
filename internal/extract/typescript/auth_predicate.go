@@ -11,8 +11,8 @@ func (f *sourceFile) provenAuthPredicate(call, header *sitter.Node, env *scope) 
 	if call == nil || header == nil {
 		return false
 	}
-	helper := f.reference(call.ChildByFieldName("function"), env).handler
-	if helper == nil || f.authFunctionIsAsync(helper) {
+	helper := f.bindingHandler(f.reference(call.ChildByFieldName("function"), env))
+	if helper == nil || (f.authFunctionIsAsync(helper) && !tsCallAwaited(call)) {
 		return false
 	}
 	params := f.authParamNames(helper)

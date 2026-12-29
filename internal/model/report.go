@@ -324,6 +324,7 @@ type TransportFact struct {
 	BindHostUnresolved           bool     `json:"-"`
 	DNSRebindingDisabledExplicit bool     `json:"-"`
 	WildcardAllowedHosts         bool     `json:"-"`
+	UnmountedHelper              bool     `json:"-"`
 	TransportID                  string   `json:"transport_id"`
 	Kind                         string   `json:"kind"`
 	Location                     Location `json:"location"`

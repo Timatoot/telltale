@@ -1,9 +1,12 @@
 package typescript
 
 import (
+	"bytes"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/Timatoot/telltale/internal/extract/facts"
 )
 
 type authValKind uint8
@@ -60,6 +63,18 @@ func keysFromSet(in map[string]bool) map[string]bool {
 	return out
 }
 
+func (f *sourceFile) bindingHandler(b binding) *sitter.Node {
+	if b.handler != nil {
+		return b.handler
+	}
+	if b.constant != nil {
+		if fn := unwrapExpr(b.constant); isFunction(fn) {
+			return fn
+		}
+	}
+	return nil
+}
+
 func (f *sourceFile) authParamName(p *sitter.Node) string {
 	if p == nil {
 		return ""
@@ -104,6 +119,55 @@ func (f *sourceFile) authFunctionIsAsync(fn *sitter.Node) bool {
 	return strings.HasPrefix(strings.TrimSpace(f.text(fn)), "async")
 }
 
+// tsCallAwaited reports whether call is directly awaited (possibly wrapped in
+// parentheses or type/assertion nodes).
+func tsCallAwaited(call *sitter.Node) bool {
+	for p := call.Parent(); p != nil; p = p.Parent() {
+		switch p.Kind() {
+		case "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression":
+			continue
+		case "await_expression":
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// tsUnwrapAwait strips a directly awaited expression wrapper.
+func tsUnwrapAwait(n *sitter.Node) (*sitter.Node, bool) {
+	n = unwrapExpr(n)
+	if kind(n) == "await_expression" {
+		return unwrapExpr(first(n)), true
+	}
+	return n, false
+}
+
+// tsHeaderContainer reports whether node is a request (or Hono context)
+// headers receiver rooted at reqParam.
+func (f *sourceFile) tsHeaderContainer(n *sitter.Node, reqParam string) bool {
+	if reqParam == "" {
+		return false
+	}
+	n = unwrapExpr(n)
+	for depth := 0; depth < 4 && n != nil; depth++ {
+		switch kind(n) {
+		case "identifier":
+			return f.text(n) == reqParam
+		case "member_expression":
+			prop := f.text(n.ChildByFieldName("property"))
+			if prop != "headers" && prop != "req" {
+				return false
+			}
+			n = unwrapExpr(n.ChildByFieldName("object"))
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func (f *sourceFile) tsRequestHeaderRead(n *sitter.Node, reqParam string) (string, bool) {
 	n = unwrapExpr(n)
 	if n == nil || reqParam == "" {
@@ -121,8 +185,11 @@ func (f *sourceFile) tsRequestHeaderRead(n *sitter.Node, reqParam string) (strin
 		if kind(obj) != "member_expression" {
 			return false
 		}
+		if f.text(obj.ChildByFieldName("property")) != "headers" {
+			return false
+		}
 		base := unwrapExpr(obj.ChildByFieldName("object"))
-		return kind(base) == "identifier" && f.text(base) == reqParam && f.text(obj.ChildByFieldName("property")) == "headers"
+		return kind(base) == "identifier" && f.text(base) == reqParam
 	}
 	switch kind(n) {
 	case "call_expression":
@@ -133,8 +200,7 @@ func (f *sourceFile) tsRequestHeaderRead(n *sitter.Node, reqParam string) (strin
 		if method := f.text(fn.ChildByFieldName("property")); method != "get" && method != "header" {
 			return "", false
 		}
-		obj := unwrapExpr(fn.ChildByFieldName("object"))
-		if kind(obj) != "identifier" || f.text(obj) != reqParam {
+		if !f.tsHeaderContainer(fn.ChildByFieldName("object"), reqParam) {
 			return "", false
 		}
 		args := n.ChildByFieldName("arguments")
@@ -172,6 +238,119 @@ func (f *sourceFile) tsRequestHeaderRead(n *sitter.Node, reqParam string) (strin
 	return "", false
 }
 
+// tsStringNormalizationCall returns the receiver of a no-argument string
+// normalization call such as value.trim() or value.toLowerCase().
+func (f *sourceFile) tsStringNormalizationCall(n *sitter.Node) (*sitter.Node, bool) {
+	n = unwrapExpr(n)
+	if kind(n) != "call_expression" {
+		return nil, false
+	}
+	fn := unwrapExpr(n.ChildByFieldName("function"))
+	if kind(fn) != "member_expression" {
+		return nil, false
+	}
+	switch f.text(fn.ChildByFieldName("property")) {
+	case "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toString":
+	default:
+		return nil, false
+	}
+	args := n.ChildByFieldName("arguments")
+	if args != nil && childCount(args) != 0 {
+		return nil, false
+	}
+	return unwrapExpr(fn.ChildByFieldName("object")), true
+}
+
+// tsAuthTokenSplitBase returns the header expression backing a Bearer token
+// extracted by header.split(" ")[1] or header.split(...).at(1).
+func (f *sourceFile) tsAuthTokenSplitBase(n *sitter.Node) (*sitter.Node, bool) {
+	n = unwrapExpr(n)
+	isTokenIndex := func(idx *sitter.Node) bool {
+		idx = unwrapExpr(idx)
+		if idx == nil {
+			return false
+		}
+		switch kind(idx) {
+		case "number":
+			return f.text(idx) == "1"
+		case "string":
+			lit := f.literal(idx)
+			return lit != nil && *lit == "1"
+		}
+		return false
+	}
+	switch kind(n) {
+	case "subscript_expression":
+		if !isTokenIndex(n.ChildByFieldName("index")) {
+			return nil, false
+		}
+		recv, ok := f.tsSplitCallReceiver(n.ChildByFieldName("object"))
+		if !ok {
+			return nil, false
+		}
+		return recv, true
+	case "call_expression":
+		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "at" {
+			return nil, false
+		}
+		args := n.ChildByFieldName("arguments")
+		if args == nil || childCount(args) != 1 {
+			return nil, false
+		}
+		if !isTokenIndex(first(args)) {
+			return nil, false
+		}
+		return f.tsSplitCallReceiver(fn.ChildByFieldName("object"))
+	}
+	return nil, false
+}
+
+func (f *sourceFile) tsSplitCallReceiver(n *sitter.Node) (*sitter.Node, bool) {
+	n = unwrapExpr(n)
+	fn, ok := f.tsStringNormalizationCall(n)
+	if ok {
+		n = fn
+	}
+	if kind(n) != "call_expression" {
+		return nil, false
+	}
+	callee := unwrapExpr(n.ChildByFieldName("function"))
+	if kind(callee) != "member_expression" || f.text(callee.ChildByFieldName("property")) != "split" {
+		return nil, false
+	}
+	args := n.ChildByFieldName("arguments")
+	if args == nil || childCount(args) != 1 || kind(unwrapExpr(first(args))) == "spread_element" {
+		return nil, false
+	}
+	sep := unwrapExpr(first(args))
+	if f.literal(sep) == nil {
+		if kind(sep) != "regex" {
+			return nil, false
+		}
+		raw := f.text(sep)
+		if !strings.Contains(raw, `\s`) && !strings.Contains(raw, " ") {
+			return nil, false
+		}
+	}
+	return unwrapExpr(callee.ChildByFieldName("object")), true
+}
+
+func (f *sourceFile) processEnvKey(n *sitter.Node) string {
+	n = unwrapExpr(n)
+	switch kind(n) {
+	case "member_expression":
+		if prop := f.text(n.ChildByFieldName("property")); prop != "" {
+			return prop
+		}
+	case "subscript_expression":
+		if lit := f.literal(n.ChildByFieldName("index")); lit != nil {
+			return *lit
+		}
+	}
+	return f.text(n)
+}
+
 func (f *sourceFile) tsIsAbsentValue(n *sitter.Node) bool {
 	n = unwrapExpr(n)
 	if n == nil {
@@ -204,6 +383,11 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 		return authVal{}
 	}
 	n = unwrapExpr(n)
+	if kind(n) == "await_expression" {
+		if inner, _ := tsUnwrapAwait(n); inner != nil {
+			n = inner
+		}
+	}
 	if n == nil {
 		return authVal{}
 	}
@@ -303,6 +487,16 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 				if childCount(args) == 0 {
 					return f.classifyAuthValue(object, locals, reqParam, env, depth+1, seen)
 				}
+			case "at":
+				if args != nil && childCount(args) == 1 {
+					if idx := unwrapExpr(first(args)); idx != nil && kind(idx) == "number" && f.text(idx) == "1" {
+						inner := f.classifyAuthValue(object, locals, reqParam, env, depth+1, seen)
+						if inner.isHeader() {
+							inner.kind = authValHeader
+							return inner
+						}
+					}
+				}
 			}
 		}
 		return authVal{}
@@ -328,13 +522,63 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 			if name, ok := f.tsRequestHeaderRead(n, reqParam); ok {
 				return authVal{kind: authValHeader, headerName: name}
 			}
+			if base, ok := f.tsAuthTokenSplitBase(n); ok {
+				inner := f.classifyAuthValue(base, locals, reqParam, env, depth+1, seen)
+				if inner.isHeader() {
+					inner.kind = authValHeader
+					return inner
+				}
+			}
 		}
 		if f.isProcessEnvExpr(n) {
-			return authVal{kind: authValSecret, secretKeys: map[string]bool{f.text(n): true}}
+			return authVal{kind: authValSecret, secretKeys: map[string]bool{f.processEnvKey(n): true}}
 		}
 		return authVal{}
 	case "binary_expression":
 		op := f.text(n.ChildByFieldName("operator"))
+		if op == "+" {
+			left := f.classifyAuthValue(n.ChildByFieldName("left"), locals, reqParam, env, depth+1, seen)
+			right := f.classifyAuthValue(n.ChildByFieldName("right"), locals, reqParam, env, depth+1, seen)
+			if (left.kind == authValSecret || left.kind == authValSecretBytes) &&
+				(right.kind == authValSecret || right.kind == authValSecretBytes) {
+				keys := map[string]bool{}
+				if len(left.secretKeys) > 0 {
+					for k := range left.secretKeys {
+						keys[k] = true
+					}
+				}
+				if len(right.secretKeys) > 0 {
+					for k := range right.secretKeys {
+						keys[k] = true
+					}
+				}
+				if len(keys) == 0 {
+					keys = nil
+				}
+				return authVal{
+					kind:          authValSecret,
+					secretKeys:    keys,
+					secretLiteral: left.secretLiteral && right.secretLiteral,
+					nonEmpty:      left.nonEmpty || right.nonEmpty,
+				}
+			}
+			return authVal{}
+		}
+		if op == "&&" {
+			left := f.classifyAuthValue(n.ChildByFieldName("left"), locals, reqParam, env, depth+1, seen)
+			right := f.classifyAuthValue(n.ChildByFieldName("right"), locals, reqParam, env, depth+1, seen)
+			switch {
+			case left.isHeader() && right.isHeader():
+				if right.headerName == "" {
+					right.headerName = left.headerName
+				}
+				right.kind = authValHeader
+				return right
+			case left.isSecret() && right.isSecret():
+				return right
+			}
+			return authVal{}
+		}
 		if op != "??" && op != "||" {
 			return authVal{}
 		}
@@ -489,6 +733,29 @@ func (p authRejectProof) disj(other authRejectProof) authRejectProof {
 	return out
 }
 
+// include combines independent sequential rejection guards: each guard must
+// not reject for the request to proceed, so credential proofs and secret
+// coverage accumulate across them.
+func (p authRejectProof) include(other authRejectProof) authRejectProof {
+	out := authRejectProof{
+		equalityMismatch: p.equalityMismatch || other.equalityMismatch,
+		lengthMismatch:   p.lengthMismatch || other.lengthMismatch,
+		timingFailure:    p.timingFailure || other.timingFailure,
+		emptySecret:      p.emptySecret || other.emptySecret,
+	}
+	if len(p.needKeys) > 0 || len(other.needKeys) > 0 {
+		out.needKeys = make(map[string]bool)
+		mergeKeySets(out.needKeys, p.needKeys)
+		mergeKeySets(out.needKeys, other.needKeys)
+	}
+	if len(p.coveredKeys) > 0 || len(other.coveredKeys) > 0 {
+		out.coveredKeys = make(map[string]bool)
+		mergeKeySets(out.coveredKeys, p.coveredKeys)
+		mergeKeySets(out.coveredKeys, other.coveredKeys)
+	}
+	return out
+}
+
 func (f *sourceFile) isTimingSafeEqualCall(call *sitter.Node, env *scope) bool {
 	if call == nil || kind(call) != "call_expression" {
 		return false
@@ -540,6 +807,9 @@ func (f *sourceFile) authRejectConditionProof(n *sitter.Node, locals map[string]
 		return authRejectProof{}
 	}
 	n = unwrapExpr(n)
+	for kind(n) == "await_expression" {
+		n = unwrapExpr(first(n))
+	}
 	if n == nil {
 		return authRejectProof{}
 	}
@@ -635,7 +905,7 @@ func (f *sourceFile) authRejectConditionProof(n *sitter.Node, locals map[string]
 				return proof
 			}
 		}
-	case "member_expression":
+	case "member_expression", "subscript_expression":
 		if negated {
 			v := f.classifyAuthValue(n, locals, reqParam, env, 0, nil)
 			if v.isSecret() || v.isSecretLen() {
@@ -715,7 +985,11 @@ func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope, f
 		return false
 	}
 	params := f.authParamNames(fn)
-	if len(params) < 3 || params[0] == "" || params[1] == "" || params[2] == "" {
+	if len(params) == 0 || params[0] == "" {
+		return false
+	}
+	fetchHandler := len(params) == 1
+	if !fetchHandler && (len(params) < 3 || params[1] == "" || params[2] == "") {
 		return false
 	}
 	body := fn.ChildByFieldName("body")
@@ -724,30 +998,49 @@ func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope, f
 	}
 	locals := make(map[string]authVal)
 	f.seedOuterMiddlewareSecrets(locals, fn, env, factoryNonEmptyID)
-	var guard *sitter.Node
+	urlVars := make(map[string]bool)
+	var accumulated authRejectProof
+	var tail *sitter.Node
 	for stmt := range children(body) {
 		if kind(stmt) == "comment" {
 			continue
 		}
+		if kind(stmt) == "lexical_declaration" || kind(stmt) == "variable_declaration" {
+			f.trackRequestURLDecls(stmt, params[0], urlVars)
+			if !f.applyAuthDeclarations(stmt, locals, params[0], env) {
+				return false
+			}
+			continue
+		}
 		if kind(stmt) == "if_statement" {
-			guard = stmt
-			break
+			if len(params) >= 3 && params[2] != "" {
+				if _, _, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars); ok {
+					continue
+				}
+			}
+			if stmt.ChildByFieldName("alternative") != nil {
+				return false
+			}
+			if !f.rejectsAuthentication(stmt.ChildByFieldName("consequence"), fn, env) {
+				if fetchHandler || accumulated.accepts() {
+					return false
+				}
+				return f.provenPositiveMiddlewareAuthBranch(fn, stmt, locals, params, env)
+			}
+			proof := f.authRejectConditionProof(stmt.ChildByFieldName("condition"), locals, params[0], env, false, 0)
+			accumulated = accumulated.include(proof)
+			continue
 		}
-		if !f.applyAuthDeclarations(stmt, locals, params[0], env) {
-			return false
-		}
+		tail = stmt
+		break
 	}
-	if guard == nil || guard.ChildByFieldName("alternative") != nil {
+	if !accumulated.accepts() {
 		return false
 	}
-	proof := f.authRejectConditionProof(guard.ChildByFieldName("condition"), locals, params[0], env, false, 0)
-	if !proof.accepts() {
-		return false
+	if fetchHandler {
+		return true
 	}
-	if !f.rejectsAuthentication(guard.ChildByFieldName("consequence"), fn, env) {
-		return false
-	}
-	for stmt := guard.NextNamedSibling(); stmt != nil; stmt = stmt.NextNamedSibling() {
+	for stmt := tail; stmt != nil; stmt = stmt.NextNamedSibling() {
 		if kind(stmt) == "comment" {
 			continue
 		}
@@ -760,6 +1053,105 @@ func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope, f
 		if f.containsContinuationCall(stmt, fn, params[2], env, 0) {
 			return true
 		}
+	}
+	return false
+}
+
+// provenPositiveMiddlewareAuthBranch recognizes middleware that continues on a
+// proven auth success condition and rejects every other request after the branch.
+func (f *sourceFile) provenPositiveMiddlewareAuthBranch(fn, guard *sitter.Node, locals map[string]authVal, params []string, env *scope) bool {
+	cond := guard.ChildByFieldName("condition")
+	proof, ok := f.authSuccessExprProof(cond, locals, params[0], env, 0)
+	if (!ok || !proof.satisfied()) && !f.positiveAuthPredicateCondition(cond, fn, params[0], env) {
+		return false
+	}
+	if !f.tsContinuationBranch(guard.ChildByFieldName("consequence"), fn, params[2], env) {
+		return false
+	}
+	next := guard.NextNamedSibling()
+	for next != nil && kind(next) == "comment" {
+		next = next.NextNamedSibling()
+	}
+	if next == nil {
+		return false
+	}
+	after := next.NextNamedSibling()
+	for after != nil && kind(after) == "comment" {
+		after = after.NextNamedSibling()
+	}
+	if f.rejectsAuthenticationSequence(next, after, fn, env) {
+		return true
+	}
+	return after == nil && f.rejectsAuthenticationAtEnd(next, fn, env)
+}
+
+func (f *sourceFile) positiveAuthPredicateCondition(cond, fn *sitter.Node, reqParam string, env *scope) bool {
+	cond = unwrapExpr(cond)
+	awaited := false
+	if kind(cond) == "await_expression" {
+		cond = unwrapExpr(first(cond))
+		awaited = true
+	}
+	if kind(cond) != "call_expression" {
+		return false
+	}
+	callee := unwrapExpr(cond.ChildByFieldName("function"))
+	ref := f.reference(callee, env)
+	helper := f.bindingHandler(ref)
+	if helper == nil {
+		return false
+	}
+	args := cond.ChildByFieldName("arguments")
+	firstArg := unwrapExpr(first(args))
+	if firstArg == nil || childCount(args) != 1 || kind(firstArg) != "identifier" {
+		return false
+	}
+	argBinding := f.reference(firstArg, env)
+	if argBinding.paramOwner != fn.Id() || argBinding.public != "" || f.text(firstArg) != reqParam {
+		return false
+	}
+	helperParams := f.authParamNames(helper)
+	if len(helperParams) != 1 || helperParams[0] == "" {
+		return false
+	}
+	return f.provenRequestAuthPredicate(helper, helperParams[0], env, awaited)
+}
+
+func (f *sourceFile) tsContinuationBranch(stmt, fn *sitter.Node, nextParam string, env *scope) bool {
+	if stmt == nil {
+		return false
+	}
+	switch kind(stmt) {
+	case "statement_block":
+		var sawContinuation, sawReturn bool
+		for child := range children(stmt) {
+			if kind(child) == "comment" {
+				continue
+			}
+			switch kind(child) {
+			case "expression_statement":
+				if sawContinuation || sawReturn {
+					return false
+				}
+				if !f.containsContinuationCall(child, fn, nextParam, env, 0) {
+					return false
+				}
+				sawContinuation = true
+			case "return_statement":
+				if child := first(child); child != nil && !f.containsContinuationCall(child, fn, nextParam, env, 0) {
+					return false
+				}
+				sawReturn = true
+			default:
+				return false
+			}
+		}
+		return sawContinuation || sawReturn
+	case "return_statement":
+		expr := first(stmt)
+		return expr != nil && f.containsContinuationCall(expr, fn, nextParam, env, 0)
+	case "expression_statement":
+		return f.containsContinuationCall(stmt, fn, nextParam, env, 0)
 	}
 	return false
 }
@@ -892,6 +1284,9 @@ func (f *sourceFile) authSuccessExprProof(n *sitter.Node, locals map[string]auth
 		return authSuccessProof{}, false
 	}
 	n = unwrapExpr(n)
+	for kind(n) == "await_expression" {
+		n = unwrapExpr(first(n))
+	}
 	if n == nil {
 		return authSuccessProof{}, false
 	}
@@ -921,17 +1316,22 @@ func (f *sourceFile) authSuccessExprProof(n *sitter.Node, locals map[string]auth
 		op := f.text(n.ChildByFieldName("operator"))
 		switch op {
 		case "&&":
+			truthy := func(expr *sitter.Node) (authSuccessProof, bool) {
+				if p, ok := f.secretTruthyProof(expr, locals, reqParam, env); ok {
+					return p, true
+				}
+				if v := f.classifyAuthValue(expr, locals, reqParam, env, 0, nil); v.isHeader() {
+					return authSuccessProof{}, true
+				}
+				return authSuccessProof{}, false
+			}
 			leftProof, leftOK := f.authSuccessExprProof(n.ChildByFieldName("left"), locals, reqParam, env, depth+1)
 			if !leftOK {
-				if p, ok := f.secretTruthyProof(n.ChildByFieldName("left"), locals, reqParam, env); ok {
-					leftProof, leftOK = p, true
-				}
+				leftProof, leftOK = truthy(n.ChildByFieldName("left"))
 			}
 			rightProof, rightOK := f.authSuccessExprProof(n.ChildByFieldName("right"), locals, reqParam, env, depth+1)
 			if !rightOK {
-				if p, ok := f.secretTruthyProof(n.ChildByFieldName("right"), locals, reqParam, env); ok {
-					rightProof, rightOK = p, true
-				}
+				rightProof, rightOK = truthy(n.ChildByFieldName("right"))
 			}
 			if !leftOK || !rightOK {
 				return authSuccessProof{}, false
@@ -1148,7 +1548,7 @@ func (f *sourceFile) earlyFailureToSuccessProof(cond *sitter.Node, locals map[st
 }
 
 func (f *sourceFile) provenAuthSuccessFunction(fn *sitter.Node, initialLocals map[string]authVal, reqParam string, env *scope) bool {
-	if fn == nil || f.authFunctionIsAsync(fn) {
+	if fn == nil {
 		return false
 	}
 	body := fn.ChildByFieldName("body")
@@ -1181,10 +1581,9 @@ func (f *sourceFile) provenAuthSuccessFunction(fn *sitter.Node, initialLocals ma
 				return false
 			}
 			proof, ok := f.earlyFailureToSuccessProof(stmt.ChildByFieldName("condition"), locals, reqParam, env)
-			if !ok {
-				return false
+			if ok {
+				accumulated.merge(proof)
 			}
-			accumulated.merge(proof)
 		case "return_statement":
 			expr := unwrapExpr(first(stmt))
 			if expr == nil {
@@ -1208,91 +1607,311 @@ func (f *sourceFile) provenAuthSuccessFunction(fn *sitter.Node, initialLocals ma
 	return false
 }
 
-func (f *sourceFile) provenRequestAuthPredicate(helper *sitter.Node, reqParam string, env *scope) bool {
-	if helper == nil || f.authFunctionIsAsync(helper) {
+func (f *sourceFile) provenRequestAuthPredicate(helper *sitter.Node, reqParam string, env *scope, awaited bool) bool {
+	if helper == nil || (f.authFunctionIsAsync(helper) && !awaited) {
+		return false
+	}
+	return f.isAuthPredicateFunction(helper, reqParam, env)
+}
+
+func (f *sourceFile) isAuthPredicateFunction(helper *sitter.Node, reqParam string, env *scope) bool {
+	if helper == nil {
 		return false
 	}
 	params := f.authParamNames(helper)
 	if len(params) == 0 || params[0] == "" {
 		return false
 	}
-	return f.provenAuthSuccessFunction(helper, map[string]authVal{}, params[0], env)
-}
-
-func (f *sourceFile) provenInlineRouteAuthGuard(fn *sitter.Node, env *scope) bool {
-	if fn == nil || env == nil {
+	if reqParam == "" {
+		reqParam = params[0]
+	}
+	if f.provenAuthSuccessFunction(helper, map[string]authVal{}, reqParam, env) {
+		return true
+	}
+	if len(params) < 2 || params[1] == "" {
 		return false
 	}
+	// Parameter-role predicate: (header, expected, ...) compares an inbound
+	// header-derived value with a caller-supplied secret.
+	locals := make(map[string]authVal, len(params))
+	for i, name := range params {
+		if name == "" {
+			return false
+		}
+		if i == 0 {
+			locals[name] = authVal{kind: authValHeader, headerName: name}
+		} else {
+			locals[name] = authVal{kind: authValSecret, secretLiteral: true, nonEmpty: true, secretKeys: map[string]bool{name: true}}
+		}
+	}
+	return f.provenAuthSuccessFunction(helper, locals, "", env)
+}
+
+func (f *sourceFile) guardPredicateCall(cond *sitter.Node) (*sitter.Node, bool) {
+	cond = unwrapExpr(cond)
+	if cond == nil {
+		return nil, false
+	}
+	if kind(cond) == "await_expression" {
+		cond = unwrapExpr(first(cond))
+	}
+	if cond == nil {
+		return nil, false
+	}
+	if kind(cond) == "unary_expression" && f.text(cond.ChildByFieldName("operator")) == "!" {
+		arg := unwrapExpr(cond.ChildByFieldName("argument"))
+		awaited := false
+		if kind(arg) == "await_expression" {
+			arg = unwrapExpr(first(arg))
+			awaited = true
+		}
+		if kind(arg) == "call_expression" {
+			return arg, awaited
+		}
+		return nil, false
+	}
+	if kind(cond) == "binary_expression" {
+		op := f.text(cond.ChildByFieldName("operator"))
+		if op != "===" && op != "==" {
+			return nil, false
+		}
+		left, right := unwrapExpr(cond.ChildByFieldName("left")), unwrapExpr(cond.ChildByFieldName("right"))
+		var call *sitter.Node
+		switch {
+		case kind(right) == "false":
+			call = left
+		case kind(left) == "false":
+			call = right
+		default:
+			return nil, false
+		}
+		awaited := false
+		if kind(call) == "await_expression" {
+			call = unwrapExpr(first(call))
+			awaited = true
+		}
+		if kind(call) == "call_expression" {
+			return call, awaited
+		}
+	}
+	return nil, false
+}
+
+type authPredicateVar struct {
+	ok      bool
+	pending *facts.TransportSymbol
+	awaited bool
+}
+
+func (f *sourceFile) provenInlineRouteAuthGuard(fn *sitter.Node, env *scope) (proven bool, pending *facts.TransportSymbol, awaited bool) {
+	if fn == nil || env == nil {
+		return false, nil, false
+	}
 	params := f.authParamNames(fn)
-	if len(params) < 2 || params[0] == "" {
-		return false
+	if len(params) < 1 || params[0] == "" {
+		return false, nil, false
 	}
 	body := fn.ChildByFieldName("body")
 	if kind(body) != "statement_block" {
-		return false
+		return false, nil, false
 	}
+	predVars := make(map[string]authPredicateVar)
 	locals := make(map[string]authVal)
+	urlVars := make(map[string]bool)
 	var guard *sitter.Node
-	var helperCall *sitter.Node
 	for stmt := range children(body) {
 		if kind(stmt) == "comment" {
 			continue
 		}
+		if kind(stmt) == "lexical_declaration" || kind(stmt) == "variable_declaration" {
+			f.trackRequestURLDecls(stmt, params[0], urlVars)
+			if name, call, awaitedCall, ok := f.tsSinglePredicateDecl(stmt); ok {
+				if pv, ok := f.provenPredicateCallArg(call, fn, params[0], env, awaitedCall); ok {
+					predVars[name] = pv
+				}
+			}
+		}
 		if kind(stmt) == "if_statement" {
+			if len(params) >= 3 && params[2] != "" {
+				if _, _, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars); ok {
+					continue
+				}
+			}
 			guard = stmt
 			break
 		}
 		if !f.applyAuthDeclarations(stmt, locals, params[0], env) {
-			return false
+			return false, nil, false
 		}
 	}
 	if guard == nil || guard.ChildByFieldName("alternative") != nil {
-		return false
+		return false, nil, false
 	}
-	cond := unwrapExpr(guard.ChildByFieldName("condition"))
-	if cond == nil {
-		return false
+	var directCall *sitter.Node
+	var directAwaited bool
+	var predicateVar *authPredicateVar
+	if call, awaitedCall := f.guardPredicateCall(guard.ChildByFieldName("condition")); call != nil {
+		directCall, directAwaited = call, awaitedCall
+	} else if name, ok := f.guardPredicateIdentifier(guard.ChildByFieldName("condition")); ok {
+		pv, found := predVars[name]
+		if !found {
+			return false, nil, false
+		}
+		predicateVar = &pv
+	} else {
+		return false, nil, false
 	}
-	if kind(cond) == "unary_expression" && f.text(cond.ChildByFieldName("operator")) == "!" {
-		helperCall = unwrapExpr(cond.ChildByFieldName("argument"))
-	} else if kind(cond) == "binary_expression" {
-		op := f.text(cond.ChildByFieldName("operator"))
-		left, right := unwrapExpr(cond.ChildByFieldName("left")), unwrapExpr(cond.ChildByFieldName("right"))
-		switch {
-		case (op == "===" || op == "==") && kind(right) == "false":
-			helperCall = left
-		case (op == "===" || op == "==") && kind(left) == "false":
-			helperCall = right
+	if !f.rejectsAuthentication(guard.ChildByFieldName("consequence"), fn, env) {
+		return false, nil, false
+	}
+	if len(params) >= 3 && params[2] != "" {
+		continued := false
+		for stmt := guard.NextNamedSibling(); stmt != nil; stmt = stmt.NextNamedSibling() {
+			if kind(stmt) == "comment" {
+				continue
+			}
+			if kind(stmt) == "throw_statement" {
+				return false, nil, false
+			}
+			if f.containsContinuationCall(stmt, fn, params[2], env, 0) {
+				continued = true
+				break
+			}
+		}
+		if !continued {
+			return false, nil, false
 		}
 	}
-	if kind(helperCall) != "call_expression" {
-		return false
+	if predicateVar != nil {
+		return true, predicateVar.pending, predicateVar.awaited
 	}
-	callee := unwrapExpr(helperCall.ChildByFieldName("function"))
-	if kind(callee) != "identifier" {
-		return false
+	callee := unwrapExpr(directCall.ChildByFieldName("function"))
+	if kind(callee) != "identifier" && kind(callee) != "member_expression" {
+		return false, nil, false
 	}
-	helper := f.reference(callee, env).handler
-	if helper == nil {
-		return false
-	}
-	args := helperCall.ChildByFieldName("arguments")
+	ref := f.reference(callee, env)
+	helper := f.bindingHandler(ref)
+	args := directCall.ChildByFieldName("arguments")
 	firstArg := unwrapExpr(first(args))
 	if firstArg == nil || childCount(args) != 1 || kind(firstArg) != "identifier" {
-		return false
+		return false, nil, false
 	}
 	argBinding := f.reference(firstArg, env)
 	if argBinding.paramOwner != fn.Id() || argBinding.public != "" || f.text(firstArg) != params[0] {
-		return false
+		return false, nil, false
 	}
-	helperParams := f.authParamNames(helper)
-	if len(helperParams) != 1 || helperParams[0] == "" {
-		return false
+	if helper != nil {
+		helperParams := f.authParamNames(helper)
+		if len(helperParams) != 1 || helperParams[0] == "" {
+			return false, nil, false
+		}
+		if !f.provenRequestAuthPredicate(helper, helperParams[0], env, directAwaited) {
+			return false, nil, false
+		}
+		return true, nil, false
 	}
-	if !f.provenRequestAuthPredicate(helper, helperParams[0], env) {
-		return false
+	if ref.ref.file != "" && ref.ref.name != "" && ref.ref.name != "*" {
+		target := facts.TransportSymbol{File: ref.ref.file, Name: ref.ref.name}
+		return true, &target, directAwaited
 	}
-	return f.rejectsAuthentication(guard.ChildByFieldName("consequence"), fn, env)
+	return false, nil, false
+}
+
+func (f *sourceFile) tsSinglePredicateDecl(stmt *sitter.Node) (name string, call *sitter.Node, awaited bool, ok bool) {
+	if kind(stmt) != "lexical_declaration" && kind(stmt) != "variable_declaration" {
+		return "", nil, false, false
+	}
+	var decl *sitter.Node
+	for child := range children(stmt) {
+		if kind(child) != "variable_declarator" {
+			return "", nil, false, false
+		}
+		if decl != nil {
+			return "", nil, false, false
+		}
+		decl = child
+	}
+	if decl == nil {
+		return "", nil, false, false
+	}
+	nameNode := decl.ChildByFieldName("name")
+	value := decl.ChildByFieldName("value")
+	if kind(nameNode) != "identifier" || value == nil {
+		return "", nil, false, false
+	}
+	value = unwrapExpr(value)
+	if kind(value) == "await_expression" {
+		value = unwrapExpr(first(value))
+		awaited = true
+	}
+	if kind(value) == "call_expression" {
+		call = value
+	}
+	return f.text(nameNode), call, awaited, call != nil
+}
+
+func (f *sourceFile) provenPredicateCallArg(call, fn *sitter.Node, reqParam string, env *scope, awaited bool) (authPredicateVar, bool) {
+	var out authPredicateVar
+	if call == nil || kind(call) != "call_expression" {
+		return out, false
+	}
+	callee := unwrapExpr(call.ChildByFieldName("function"))
+	if kind(callee) != "identifier" && kind(callee) != "member_expression" {
+		return out, false
+	}
+	args := call.ChildByFieldName("arguments")
+	firstArg := unwrapExpr(first(args))
+	if firstArg == nil || childCount(args) != 1 || kind(firstArg) != "identifier" {
+		return out, false
+	}
+	argBinding := f.reference(firstArg, env)
+	if argBinding.paramOwner != fn.Id() || argBinding.public != "" || f.text(firstArg) != reqParam {
+		return out, false
+	}
+	ref := f.reference(callee, env)
+	if helper := f.bindingHandler(ref); helper != nil {
+		helperParams := f.authParamNames(helper)
+		if len(helperParams) != 1 || helperParams[0] == "" || !f.provenRequestAuthPredicate(helper, helperParams[0], env, awaited) {
+			return out, false
+		}
+		out.ok = true
+		return out, true
+	}
+	if ref.ref.file != "" && ref.ref.name != "" && ref.ref.name != "*" {
+		target := facts.TransportSymbol{File: ref.ref.file, Name: ref.ref.name}
+		out.pending = &target
+		out.awaited = awaited
+		return out, true
+	}
+	return out, false
+}
+
+func (f *sourceFile) guardPredicateIdentifier(cond *sitter.Node) (string, bool) {
+	cond = unwrapExpr(cond)
+	if cond == nil {
+		return "", false
+	}
+	if kind(cond) == "unary_expression" && f.text(cond.ChildByFieldName("operator")) == "!" {
+		arg := unwrapExpr(cond.ChildByFieldName("argument"))
+		if kind(arg) == "identifier" {
+			return f.text(arg), true
+		}
+		return "", false
+	}
+	if kind(cond) == "binary_expression" {
+		op := f.text(cond.ChildByFieldName("operator"))
+		if op != "===" && op != "==" {
+			return "", false
+		}
+		left, right := unwrapExpr(cond.ChildByFieldName("left")), unwrapExpr(cond.ChildByFieldName("right"))
+		if kind(right) == "false" && kind(left) == "identifier" {
+			return f.text(left), true
+		}
+		if kind(left) == "false" && kind(right) == "identifier" {
+			return f.text(right), true
+		}
+	}
+	return "", false
 }
 
 // analyzeTransportAuthFunction records structural auth middleware proofs for a
@@ -1324,14 +1943,99 @@ func (f *sourceFile) analyzeTransportAuthFunction(fn *sitter.Node, env *scope) {
 		f.knownAuthFns[fn.Id()] = true
 		return
 	}
-	if f.provenInlineRouteAuthGuard(fn, env) {
-		f.transports.Options(fn.Id()).Auth = true
+	if proven, pending, awaited := f.provenInlineRouteAuthGuard(fn, env); proven {
+		if pending != nil {
+			f.transports.AuthPredicateImport(fn.Id(), *pending, awaited)
+		} else {
+			f.transports.Options(fn.Id()).Auth = true
+		}
 	}
 	f.knownAuthFns[fn.Id()] = true
 }
 
+// provenLocalhostGuardFunction recognizes a helper that validates a host or
+// origin URL against literal loopback hostnames.
+func (f *sourceFile) provenLocalhostGuardFunction(fn *sitter.Node) bool {
+	if fn == nil || !isFunction(fn) || fn.EndByte()-fn.StartByte() > 4096 || fn.EndByte() > uint(len(f.data)) {
+		return false
+	}
+	segment := f.data[fn.StartByte():fn.EndByte()]
+	mentionsLoopback := bytes.Contains(segment, []byte("localhost")) ||
+		bytes.Contains(segment, []byte("127.0.0.1")) ||
+		bytes.Contains(segment, []byte("::1"))
+	if !mentionsLoopback {
+		return false
+	}
+	hasLoopback, hasHostContext := false, false
+	var scan func(n *sitter.Node, depth int)
+	scan = func(n *sitter.Node, depth int) {
+		if n == nil || depth > 64 || hasLoopback && hasHostContext {
+			return
+		}
+		switch kind(n) {
+		case "string":
+			if lit := f.literal(n); lit != nil && isLoopbackHostLiteral(*lit) {
+				if p := n.Parent(); p != nil && kind(p) == "binary_expression" {
+					switch f.text(p.ChildByFieldName("operator")) {
+					case "===", "!==", "==", "!=":
+						hasLoopback = true
+					}
+				}
+			}
+		case "regex":
+			raw := f.text(n)
+			pattern := raw
+			if pat := n.ChildByFieldName("pattern"); pat != nil {
+				pattern = f.text(pat)
+			}
+			trimmed := strings.TrimSpace(pattern)
+			lower := strings.ToLower(trimmed)
+			wildcard := strings.Contains(trimmed, ".*") || strings.Contains(trimmed, ".+") || strings.Contains(trimmed, "[^")
+			anchoredLoopback := strings.Contains(lower, "localhost") || strings.Contains(lower, "127\\.0\\.0\\.1") || strings.Contains(lower, "::1")
+			if strings.HasPrefix(trimmed, "^") && strings.HasSuffix(trimmed, "$") && !wildcard && anchoredLoopback {
+				hasLoopback = true
+			}
+		case "property_identifier", "identifier":
+			switch strings.ToLower(f.text(n)) {
+			case "hostname", "host", "origin":
+				hasHostContext = true
+			}
+		}
+		for child := range children(n) {
+			scan(child, depth+1)
+		}
+	}
+	scan(fn.ChildByFieldName("body"), 0)
+	return hasLoopback && hasHostContext
+}
+
+func isLoopbackHostLiteral(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	for _, prefix := range []string{"http://", "https://"} {
+		if rest, ok := strings.CutPrefix(s, prefix); ok {
+			s = rest
+			break
+		}
+	}
+	if slash := strings.IndexByte(s, '/'); slash >= 0 {
+		s = s[:slash]
+	}
+	if at := strings.LastIndexByte(s, '@'); at >= 0 {
+		s = s[at+1:]
+	}
+	if strings.HasPrefix(s, "[") {
+		if end := strings.IndexByte(s, ']'); end > 0 {
+			s = s[1:end]
+		}
+	} else if colon := strings.LastIndexByte(s, ':'); colon > 0 {
+		s = s[:colon]
+	}
+	return facts.IsLoopbackHost(s)
+}
+
 type transportGuardedMiddleware struct {
 	prefix string
+	exact  bool
 	scope  uintptr
 }
 
@@ -1382,6 +2086,13 @@ func tsGuardPathCovers(prefix, target string) bool {
 	return strings.HasPrefix(target, prefix)
 }
 
+func tsGuardPathCoversExact(prefix, target string, exact bool) bool {
+	if exact {
+		return prefix == target || strings.TrimSuffix(prefix, "/") == strings.TrimSuffix(target, "/")
+	}
+	return tsGuardPathCovers(prefix, target)
+}
+
 func (f *sourceFile) tsReturnsContinuation(stmt *sitter.Node, nextParam string) bool {
 	if kind(stmt) == "statement_block" {
 		if childCount(stmt) != 1 {
@@ -1424,19 +2135,97 @@ func (f *sourceFile) middlewareFunctionNode(arg *sitter.Node, env *scope) *sitte
 	return nil
 }
 
+func (f *sourceFile) trackRequestURLDecls(stmt *sitter.Node, reqParam string, urlVars map[string]bool) {
+	for decl := range children(stmt) {
+		if kind(decl) != "variable_declarator" {
+			continue
+		}
+		name := decl.ChildByFieldName("name")
+		if kind(name) != "identifier" {
+			continue
+		}
+		value := decl.ChildByFieldName("value")
+		if value != nil && f.tsIsRequestURLExpr(value, reqParam, urlVars) {
+			urlVars[f.text(name)] = true
+		} else {
+			delete(urlVars, f.text(name))
+		}
+	}
+}
+
+func (f *sourceFile) tsPathGuardPrefixIf(stmt *sitter.Node, reqParam, nextParam string, urlVars map[string]bool) (string, bool, bool) {
+	if kind(stmt) != "if_statement" || stmt.ChildByFieldName("alternative") != nil {
+		return "", false, false
+	}
+	if !f.tsReturnsContinuation(stmt.ChildByFieldName("consequence"), nextParam) {
+		return "", false, false
+	}
+	cond := unwrapExpr(stmt.ChildByFieldName("condition"))
+	var prefix string
+	exact := false
+	switch {
+	case kind(cond) == "unary_expression" && f.text(cond.ChildByFieldName("operator")) == "!":
+		call := unwrapExpr(cond.ChildByFieldName("argument"))
+		if kind(call) != "call_expression" {
+			return "", false, false
+		}
+		callee := unwrapExpr(call.ChildByFieldName("function"))
+		if kind(callee) != "member_expression" || f.text(callee.ChildByFieldName("property")) != "startsWith" {
+			return "", false, false
+		}
+		if !f.tsIsRequestURLExpr(callee.ChildByFieldName("object"), reqParam, urlVars) {
+			return "", false, false
+		}
+		args := call.ChildByFieldName("arguments")
+		firstArg := first(args)
+		if firstArg == nil || childCount(args) != 1 || kind(firstArg) == "spread_element" {
+			return "", false, false
+		}
+		lit := f.literal(firstArg)
+		if lit == nil {
+			return "", false, false
+		}
+		prefix = *lit
+	case kind(cond) == "binary_expression":
+		op := f.text(cond.ChildByFieldName("operator"))
+		if op != "!==" && op != "!=" {
+			return "", false, false
+		}
+		left, right := cond.ChildByFieldName("left"), cond.ChildByFieldName("right")
+		if !f.tsIsRequestURLExpr(left, reqParam, urlVars) {
+			left, right = right, left
+		}
+		if !f.tsIsRequestURLExpr(left, reqParam, urlVars) {
+			return "", false, false
+		}
+		lit := f.literal(right)
+		if lit == nil {
+			return "", false, false
+		}
+		prefix = *lit
+		exact = true
+	default:
+		return "", false, false
+	}
+	if prefix == "" || !strings.HasPrefix(prefix, "/") {
+		return "", false, false
+	}
+	return prefix, exact, true
+}
+
 // tsMiddlewareGuardPrefix proves an unconditional top-level early-return path
 // guard for a middleware that bypasses non-matching paths via next().
-func (f *sourceFile) tsMiddlewareGuardPrefix(fn *sitter.Node) (string, bool) {
+func (f *sourceFile) tsMiddlewareGuardPrefix(fn *sitter.Node) (string, bool, bool) {
 	if fn == nil {
-		return "", false
+		return "", false, false
 	}
 	params := f.authParamNames(fn)
 	if len(params) < 3 || params[0] == "" || params[2] == "" {
-		return "", false
+		return "", false, false
 	}
 	body := fn.ChildByFieldName("body")
 	if kind(body) != "statement_block" {
-		return "", false
+		return "", false, false
 	}
 	urlVars := make(map[string]bool)
 	for stmt := range children(body) {
@@ -1444,58 +2233,14 @@ func (f *sourceFile) tsMiddlewareGuardPrefix(fn *sitter.Node) (string, bool) {
 		case "comment":
 			continue
 		case "lexical_declaration", "variable_declaration":
-			for decl := range children(stmt) {
-				if kind(decl) != "variable_declarator" {
-					continue
-				}
-				name := decl.ChildByFieldName("name")
-				if kind(name) != "identifier" {
-					continue
-				}
-				value := decl.ChildByFieldName("value")
-				if value != nil && f.tsIsRequestURLExpr(value, params[0], urlVars) {
-					urlVars[f.text(name)] = true
-				} else {
-					delete(urlVars, f.text(name))
-				}
-			}
+			f.trackRequestURLDecls(stmt, params[0], urlVars)
 		case "if_statement":
-			if stmt.ChildByFieldName("alternative") != nil {
-				return "", false
-			}
-			cond := unwrapExpr(stmt.ChildByFieldName("condition"))
-			if kind(cond) != "unary_expression" || f.text(cond.ChildByFieldName("operator")) != "!" {
-				return "", false
-			}
-			call := unwrapExpr(cond.ChildByFieldName("argument"))
-			if kind(call) != "call_expression" {
-				return "", false
-			}
-			callee := unwrapExpr(call.ChildByFieldName("function"))
-			if kind(callee) != "member_expression" || f.text(callee.ChildByFieldName("property")) != "startsWith" {
-				return "", false
-			}
-			if !f.tsIsRequestURLExpr(callee.ChildByFieldName("object"), params[0], urlVars) {
-				return "", false
-			}
-			args := call.ChildByFieldName("arguments")
-			firstArg := first(args)
-			if firstArg == nil || childCount(args) != 1 || kind(firstArg) == "spread_element" {
-				return "", false
-			}
-			prefix := f.literal(firstArg)
-			if prefix == nil || *prefix == "" || !strings.HasPrefix(*prefix, "/") {
-				return "", false
-			}
-			if !f.tsReturnsContinuation(stmt.ChildByFieldName("consequence"), params[2]) {
-				return "", false
-			}
-			return *prefix, true
+			return f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars)
 		default:
-			return "", false
+			return "", false, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 func (f *sourceFile) authCallArgsLiteral(call *sitter.Node) bool {

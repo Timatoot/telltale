@@ -196,7 +196,7 @@ Schema `1.2` freezes all 28 finding IDs below with one fixed severity per ID. Ru
 | `ENV-DYNAMIC-LOOKUP` | high | suspected | CWE-200 |
 | `ENV-VARIABLE-EXPOSURE` | high | suspected | CWE-200 |
 | `TRANSPORT-UNAUTH-EXPOSED` | high | suspected | CWE-306, CWE-284 |
-| `TRANSPORT-MISSING-AUTH` | medium | suspected | CWE-306 |
+| `TRANSPORT-MISSING-AUTH` | medium (low for loopback with valid Origin/Host protection) | suspected | CWE-306 |
 | `TRANSPORT-DNS-REBINDING` | medium | suspected | CWE-350, CWE-346 |
 | `TRANSPORT-WILDCARD-CORS` | medium | suspected | CWE-942 |
 | `TRANSPORT-CORS-CREDENTIALS` | high | suspected | CWE-942 |
