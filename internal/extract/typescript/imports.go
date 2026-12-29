@@ -66,6 +66,8 @@ type moduleSummary struct {
 	resourceTargets       []resourceTarget
 	resourceReaders       map[serverInstanceKey]handlerRef
 	resourceLists         map[serverInstanceKey]bool
+	identityExports       map[string]identityExport
+	pendingDeclarative    []pendingDeclarativeTool
 	enrichedSinks         map[sinkKey]enrichedSink
 	remaining             int
 	exports               map[string]handlerRef
@@ -411,6 +413,7 @@ func (f *sourceFile) storeExport(name string, b binding) {
 
 func (f *sourceFile) storeExportWithNode(name string, node *sitter.Node, b binding) {
 	f.remaining -= 64 + len(name)
+	f.recordIdentityExport(name, node, b)
 	if f.remaining >= 0 {
 		f.exports[name] = f.handlerReference(b)
 		f.storeServerExport(name, b)

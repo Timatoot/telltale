@@ -31,6 +31,7 @@ type toolDescSummary struct {
 	configComplete bool
 	handlerRef     handlerRef
 	hasHandler     bool
+	identityRefs   []importRef
 	location       model.Location
 	metadataBytes  int
 }
@@ -54,13 +55,14 @@ type toolListElement struct {
 }
 
 type toolListExpr struct {
-	kind     toolListExprKind
-	desc     *toolDescSummary
-	ref      importRef
-	elements []toolListElement
-	parts    []*toolListExpr
-	opaque   bool
-	location model.Location
+	kind         toolListExprKind
+	desc         *toolDescSummary
+	ref          importRef
+	identityRefs []importRef
+	elements     []toolListElement
+	parts        []*toolListExpr
+	opaque       bool
+	location     model.Location
 }
 
 type pendingListing struct {
@@ -220,7 +222,7 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 	if depth > maxConstDepth || f.remaining < 0 {
 		return nil
 	}
-	n = f.unwrapConstObj(n)
+	n, identityRefs := f.unwrapToolValue(n, true, true)
 	if kind(n) != "object" || f.mutated[n.Id()] {
 		return nil
 	}
@@ -231,6 +233,7 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 	}
 	desc := &toolDescSummary{
 		configComplete: obj.complete,
+		identityRefs:   identityRefs,
 		location:       *f.location(n),
 	}
 	if nameNode != nil {
@@ -375,7 +378,7 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 		unwrapped := f.unwrapConstObj(resolved)
 		if kind(unwrapped) == "object" && !f.mutated[unwrapped.Id()] {
 			if desc := f.buildToolDesc(unwrapped, nextTrail, min(depth+1, maxConstDepth-1), forExport); desc != nil {
-				return &toolListExpr{kind: toolListItem, desc: desc, location: loc}
+				return &toolListExpr{kind: toolListItem, desc: desc, location: loc, identityRefs: desc.identityRefs}
 			}
 		}
 		return nil
@@ -427,9 +430,15 @@ func (m *moduleSummary) evalToolList(index moduleIndex, expr *toolListExpr, stac
 	if expr.opaque {
 		return false, true
 	}
+	if len(expr.identityRefs) > 0 && !m.identityRefsValid(index, expr.identityRefs) {
+		return false, false
+	}
 	switch expr.kind {
 	case toolListItem:
 		if requireArray || expr.desc == nil {
+			return false, false
+		}
+		if len(expr.desc.identityRefs) > 0 && !m.identityRefsValid(index, expr.desc.identityRefs) {
 			return false, false
 		}
 		if len(*out) >= maxStaticListItems {
@@ -770,6 +779,31 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 		for _, item := range items {
 			spec := loop.spec
 			m.materializeToolFromDesc(item.desc, loop.site, serverInstanceKey{}, false, &spec)
+		}
+	}
+
+	for _, decl := range m.pendingDeclarative {
+		if m.remaining < 0 {
+			return
+		}
+		var items []evaluatedToolItem
+		ok, overCap := m.evalToolList(index, decl.expr, nil, 0, &items, nil, false)
+		if m.remaining < 0 {
+			return
+		}
+		if !ok || overCap || len(items) > maxStaticListItems {
+			m.remaining -= 64 + len(decl.site.Path)
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+				Path: decl.site.Path, Line: decl.site.StartLine, Reason: "unresolved_registration",
+			})
+			continue
+		}
+		for _, item := range items {
+			site := item.site
+			if site.Path == "" {
+				site = decl.site
+			}
+			m.materializeToolFromDesc(item.desc, site, serverInstanceKey{}, false, nil)
 		}
 	}
 }
@@ -1694,6 +1728,19 @@ func (f *sourceFile) extractLoopPattern(n *sitter.Node) (string, map[string]loop
 		}
 	case "identifier":
 		return f.text(n), nil
+	case "array_pattern":
+		var elems []*sitter.Node
+		for el := range children(n) {
+			elems = append(elems, el)
+		}
+		if len(elems) != 2 || kind(elems[0]) != "identifier" || kind(elems[1]) != "identifier" {
+			return "", nil
+		}
+		keyName, valName := f.text(elems[0]), f.text(elems[1])
+		if keyName == "" || valName == "" {
+			return "", nil
+		}
+		return valName, map[string]loopBodyField{keyName: loopFieldName}
 	case "object_pattern":
 		m := make(map[string]loopBodyField)
 		for field := range children(n) {

@@ -407,6 +407,12 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 	if f.objectFreezeCalls[call.Id()] {
 		return f.buildToolListExprInClass(onlyArgument(call.ChildByFieldName("arguments")), trail, depth+1, forExport, classID)
 	}
+	if target := f.callTargets[call.Id()]; target != nil && f.isIdentityFunction(target) {
+		if arg := onlyArgument(call.ChildByFieldName("arguments")); arg != nil {
+			return f.buildToolListExprInClass(arg, trail, depth+1, forExport, classID)
+		}
+		return nil
+	}
 	if kind(fn) == "member_expression" {
 		prop := f.text(fn.ChildByFieldName("property"))
 		switch prop {
@@ -449,7 +455,7 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 		}
 	}
 	if collKind, ok := f.objectCollectionCalls[call.Id()]; ok {
-		if collKind != objectCollectionValues {
+		if collKind != objectCollectionValues && collKind != objectCollectionEntries {
 			return nil
 		}
 		return f.buildRecordCollectionToolList(call, collKind, nil, trail, depth, forExport, loc)
@@ -459,6 +465,12 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 	}
 	if fn != nil {
 		if iref := f.importRefs[fn.Id()]; iref.file != "" && iref.name != "" && iref.name != "*" {
+			if arg := onlyArgument(call.ChildByFieldName("arguments")); arg != nil {
+				if inner := f.buildToolListExprInClass(arg, trail, depth+1, forExport, classID); inner != nil {
+					inner.identityRefs = append(inner.identityRefs, iref)
+					return inner
+				}
+			}
 			return &toolListExpr{kind: toolListCall, ref: iref, location: loc}
 		}
 	}
@@ -630,11 +642,7 @@ func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKi
 		if f.remaining < 0 {
 			return nil
 		}
-		valResolved := unwrapExpr(f.unwrapConstObj(f.constantValue(obj.values[key])))
-		if kind(valResolved) != "object" || f.mutated[valResolved.Id()] {
-			return nil
-		}
-		desc := f.buildToolDesc(valResolved, trail, min(depth+1, maxConstDepth-1), false)
+		desc := f.buildToolDesc(obj.values[key], trail, min(depth+1, maxConstDepth-1), false)
 		if desc == nil {
 			return nil
 		}
@@ -648,7 +656,7 @@ func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKi
 			desc.nameExpr = nil
 		}
 		subLoc := desc.location
-		sub := &toolListExpr{kind: toolListItem, desc: desc, location: subLoc}
+		sub := &toolListExpr{kind: toolListItem, desc: desc, location: subLoc, identityRefs: desc.identityRefs}
 		elements = append(elements, toolListElement{expr: sub, location: subLoc})
 	}
 	return &toolListExpr{kind: toolListArray, elements: elements, location: loc}

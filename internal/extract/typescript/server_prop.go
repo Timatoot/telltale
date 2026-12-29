@@ -198,14 +198,7 @@ func (f *sourceFile) classID(n *sitter.Node) uint64 {
 }
 
 func (f *sourceFile) unwrapConstObj(n *sitter.Node) *sitter.Node {
-	n = unwrapExpr(n)
-	for depth := 0; depth < maxConstDepth && kind(n) == "call_expression" && f.objectFreezeCalls[n.Id()]; depth++ {
-		arg := onlyArgument(n.ChildByFieldName("arguments"))
-		if arg == nil {
-			break
-		}
-		n = unwrapExpr(arg)
-	}
+	n, _ = f.unwrapToolValue(n, false, false)
 	return n
 }
 

@@ -10,7 +10,7 @@ func (f *sourceFile) ftToolObjectFields(n *sitter.Node) (fields, bool) {
 	if resolved == nil {
 		return fields{}, false
 	}
-	resolved = unwrapExpr(resolved)
+	resolved, _ = f.unwrapToolValue(resolved, false, false)
 	if kind(resolved) != "object" {
 		return fields{}, false
 	}
@@ -174,7 +174,7 @@ func (f *sourceFile) ftFindReturnObject(fn *sitter.Node) *sitter.Node {
 		return nil
 	}
 	if kind(body) != "statement_block" {
-		b := unwrapExpr(body)
+		b, _ := f.unwrapToolValue(body, false, true)
 		if kind(b) == "object" {
 			return b
 		}
@@ -190,7 +190,7 @@ func (f *sourceFile) ftFindReturnObject(fn *sitter.Node) *sitter.Node {
 			return
 		}
 		if kind(n) == "return_statement" {
-			v := unwrapExpr(first(n))
+			v, _ := f.unwrapToolValue(first(n), false, true)
 			if kind(v) == "object" {
 				result = v
 			}
@@ -396,6 +396,12 @@ func (f *sourceFile) ftTryToolElement(elem *sitter.Node, localFns map[string]*si
 		}
 		f.ftAppendNamedTool(u, nameNode, name, obj, true, nil, handlerNode, existing)
 	case "call_expression":
+		if target := f.callTargets[u.Id()]; target != nil && f.isIdentityFunction(target) {
+			if arg := onlyArgument(u.ChildByFieldName("arguments")); arg != nil {
+				f.ftTryToolElement(arg, localFns, existing)
+			}
+			return
+		}
 		callee := unwrapExpr(u.ChildByFieldName("function"))
 		calleeName := ""
 		switch kind(callee) {
@@ -571,7 +577,7 @@ func (f *sourceFile) ftScanLoops(n *sitter.Node, localFns map[string]*sitter.Nod
 	}
 }
 
-func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool) {
+func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, seen map[uintptr]bool) {
 	callee := unwrapExpr(call.ChildByFieldName("function"))
 	if kind(callee) != "identifier" {
 		return
@@ -617,26 +623,34 @@ func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[stri
 		if kind(resolved) != "new_expression" || !f.serverNewExprs[resolved.Id()] {
 			continue
 		}
-		elems, ok := f.ftResolveStaticArray(toolsNode)
-		if !ok || len(elems) == 0 || len(elems) > 8 {
-			continue
+		if elems, ok := f.ftResolveStaticArray(toolsNode); ok {
+			if len(elems) == 0 || len(elems) > 8 {
+				continue
+			}
+			for _, elem := range elems {
+				f.ftTryToolElement(elem, localFns, existing)
+			}
+			return
 		}
-		for _, elem := range elems {
-			f.ftTryToolElement(elem, localFns, existing)
+		if f.ftEnqueueDeclarativeMap(toolsNode, seen) {
+			return
 		}
-		return
 	}
 }
 
-func (f *sourceFile) ftScanCallSites(n *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, depth int) {
+func (f *sourceFile) ftScanCallSites(n *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, seen map[uintptr]bool, depth int) {
 	if n == nil || depth > maxDepth || f.remaining < 0 {
 		return
 	}
-	if kind(n) == "call_expression" {
-		f.ftProcessRegistrarCall(n, localFns, existing)
+	switch kind(n) {
+	case "call_expression":
+		f.ftProcessRegistrarCall(n, localFns, existing, seen)
+		f.ftProcessServerConfigCall(n, seen)
+	case "new_expression":
+		f.ftProcessServerConfigCall(n, seen)
 	}
 	for c := range children(n) {
-		f.ftScanCallSites(c, localFns, existing, depth+1)
+		f.ftScanCallSites(c, localFns, existing, seen, depth+1)
 	}
 }
 
@@ -646,6 +660,7 @@ func (f *sourceFile) ftMaterializeFactoryLoopTools() {
 	}
 	existing := f.ftExistingToolNames()
 	localFns := f.ftCollectLocalFunctions(f.rootNode)
+	seen := make(map[uintptr]bool)
 	f.ftScanLoops(f.rootNode, localFns, existing, 0)
-	f.ftScanCallSites(f.rootNode, localFns, existing, 0)
+	f.ftScanCallSites(f.rootNode, localFns, existing, seen, 0)
 }
