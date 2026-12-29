@@ -1,25 +1,23 @@
 # Telltale Open Review Issues
 
-**14 open issues** (11 ready to work on — 2 with scoped policy sub-decisions noted, 2 needing maintainer decision before implementation, 1 blocked upstream). **9 completed in the current batch** (see per-issue status lines; `REV-11` and `REV-23` completed their ready parts, with gated policy decisions still open).
+**13 open issues** (12 ready to work on, 1 blocked upstream). **9 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
-> - Work through ready items in priority order (High -> Medium -> Low). Do not implement items or sub-parts gated on an **Open Maintainer Decision** below without explicit maintainer sign-off. Resume `REV-4` once upstream grammar releases or the pending source examples become available.
+> - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
 > - After each fix, run:
 >   - `go test -race -count=1 ./...`
 >   - `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...`
 >   - `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules` (for YAML rule changes)
 >   - `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E` (and `TestHeldOutCorpus` / `TestSARIFSchema` / `TestP[012]ProbeSARIFSchema` / `-tags=integration` for final gates).
 >
-> **Locked Maintainer Decisions (Pre-Approved — Do Not Re-Ask):**
+> **Locked Maintainer Decisions (Resolved — Do Not Re-Ask):**
 > 1. **`REV-4` (`go.mod` dependency freeze override):** Upgrading `github.com/tree-sitter/tree-sitter-typescript` (and `github.com/tree-sitter/go-tree-sitter` if required) in `go.mod` is **pre-approved** for `REV-4`.
->
-> **Open Maintainer Decisions (Confirm Before Implementing Affected Parts):**
-> 1. **`REV-10` (`TRANSPORT-MISSING-AUTH` policy calibration):** Decide whether loopback + Origin/Host validation should be downgraded below `medium` (currently fixed `Medium` and asserted in `internal/rules/transport_test.go:26-30, 62-64`) and whether unmounted `createMcpHandler` library helpers should be suppressed or downgraded. Mechanical auth-proof/wrapper/Fetch fixes in `REV-10` are ready independently.
-> 2. **`REV-11` (`CMD-ARG-INJECTION` deduplication granularity):** Current dedup (`internal/rules/engine.go:295-306`) and frozen Schema `1.2` `TaintSinkFingerprint` (`internal/model/identity.go:140-142`) intentionally key on `(CallSpan, TaintedParameter)`. Decide whether to keep per-parameter findings or collapse to one per call. GitPython/`simple-git` sanitizer fixes in `REV-11` are ready independently.
-> 3. **`REV-17` (Duplicate-file dedup layer & timeout short-circuiting):** Confirm Opengrep-layer content grouping with deterministic fan-out (preserves `Snapshot.Files` and hardlink tests in `internal/ingest/snapshot_test.go:455-547`) vs. ingest-layer deduplication (new `SkipReason`, changes snapshot contracts), and confirm whether to skip remaining rule shards for a file after an engine-reported `--timeout 15`.
-> 4. **`REV-18` (Minified/vendored JS exclusion):** Excluding `src/.../*.min.js` contradicts `docs/architecture/static-pipeline.md:13` (anti-evasion contract), `docs/architecture/test-matrix.md:30`, and existing tests. Decide on a deterministic content-only heuristic and explicit skip/coverage semantics before changing ingestion.
-> 5. **`REV-21` (`APP-DOM-XSS-OR-POSTMESSAGE` precision):** Narrowing wildcard `postMessage` (`window.parent.postMessage(..., "*")`) affects paired `APP-UNSAFE-INLINE-CSP` (`pkg/appaudit/audit.go:51-55`), `pkg/appaudit` unit tests, `testdata/fixtures/p1_apps/vuln/ui/main.html`, and live `telltale probe` (`internal/probe/apps.go:262, 278`). Confirm target detection scope (e.g., unvalidated inbound `message` handlers + DOM sinks vs. receiver-filtered outbound `postMessage`).
-> 6. **`REV-23` (`analysis_limits.cross_file_helper_calls` self-calls):** Canonicalizing dotted Python modules to repo paths and compacting duplicates is ready, but suppressing same-file self-calls alters intentional diagnostics tested in `python/callchain_test.go`, `facts/callchain_test.go`, `typescript/callchain_test.go`, and breaks `cmd/telltale-sweep/sweep_test.go:689-760` (`--interfile=auto` Pass-2 escalation trigger). Confirm whether self-calls should stay.
+> 2. **`REV-10` — Decision #1 (`TRANSPORT-MISSING-AUTH` policy calibration):** Downgrade loopback + valid `Origin`/`Host` protection from `medium` to `low`; it is legitimate defense-in-depth, not the same risk tier as unguarded localhost (`medium`) or `0.0.0.0` (`high`). Suppress `TRANSPORT-MISSING-AUTH` on unmounted `createMcpHandler` library helpers: keep extracting the `TransportFact` for inventory/linking, but gate the finding on an actual listener or route mount.
+> 3. **`REV-11` — Decision #2 (`CMD-ARG-INJECTION` deduplication granularity):** Keep per-parameter granularity keyed on `(CallSpan, TaintedParameter)` and the frozen Schema `1.2` `TaintSinkFingerprint`; ship only the sanitizer fixes.
+> 4. **`REV-17` — Decision #3 (duplicate-file dedup & timeout short-circuiting):** Deduplicate at the Opengrep layer, not ingest: group candidate files by content hash when constructing the Opengrep plan, run against one deterministic canonical path (lexicographically first), and fan matches plus parse/timeout diagnostics back out to every duplicate path. Preserve `Snapshot.Files` and snapshot budget/hardlink tests. After a file reports `--timeout 15`, skip remaining rule shards for that file and record one deduplicated timeout diagnostic per path. Optional polish: schedule lighter/high-signal shards earlier in LPT order if not already.
+> 5. **`REV-18` — Decision #4 (minified/vendored JS exclusion):** Closed as won't-fix; keep the anti-evasion contract and 1 MiB minified JS test intact. `REV-17` timeout short-circuiting addresses the practical pain; any future optimization should tighten the byte-level Opengrep prefilter rather than skip minified files at ingest.
+> 6. **`REV-21` — Decision #5 (`APP-DOM-XSS-OR-POSTMESSAGE` policy):** DOM XSS sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, unsafe `srcdoc`/`javascript:` URLs) set `result.sink = true`. Unvalidated inbound `message` handlers (`addEventListener("message", ...)` / `onmessage` without `event.origin` or `event.source` validation) emit a finding and set `result.sink = true` only when paired with a DOM sink or when `event.data` isn't purely JSON-RPC response dispatch. Exempt `window.parent.postMessage`/`parent.postMessage` outbound wildcard sends (or require non-parent targets such as child iframes/popups); outbound-only `postMessage` must not set `result.sink = true` (avoiding cascades into `APP-UNSAFE-INLINE-CSP`).
+> 7. **`REV-23` — Decision #6 (`analysis_limits.cross_file_helper_calls` self-calls):** Keep same-file self-calls; `cross_file_helper_calls` includes same-file interprocedural helper calls that trigger `--interfile=auto` Pass-2 escalation. Ship only path normalization + duplicate compaction (already completed) and the docs note.
 
 ---
 
@@ -28,24 +26,24 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 3 | `REV-6`, `REV-8`, `REV-10` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 5 | `REV-7`, `REV-14`, `REV-17`, `REV-19`, `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 6 | `REV-7`, `REV-14`, `REV-17`, `REV-19`, `REV-21`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 3 | `REV-1`, `REV-2`, `REV-3` |
-| **Needs Maintainer Decision** | 2 | `REV-18`, `REV-21` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
 | **Completed (current batch; kept for reference)** | 9 | `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-20`, `REV-23` |
+| **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
 
 | Subsystem / Package | Related Items |
 | :--- | :--- |
-| **TS/JS Extractor** (`internal/extract/typescript/`) | `REV-1`, `REV-4`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-16` |
-| **Python Extractor & Cross-File Facts** (`internal/extract/python/`, `internal/extract/facts/`, `internal/extract/ui.go`) | `REV-1`, `REV-5`, `REV-10`, `REV-20`, `REV-23` |
-| **Opengrep Rules** (`internal/opengrep/rules/`) | `REV-11`, `REV-12`, `REV-14`, `REV-15`, `REV-16`, `REV-22` |
+| **TS/JS Extractor** (`internal/extract/typescript/`) | `REV-1`, `REV-4`, `REV-6`, `REV-7`, `REV-8`, `REV-10` |
+| **Python Extractor & Cross-File Facts** (`internal/extract/python/`, `internal/extract/facts/`) | `REV-1` |
+| **Opengrep Rules** (`internal/opengrep/rules/`) | `REV-14`, `REV-22` |
 | **Opengrep Runner & Parser** (`internal/opengrep/`) | `REV-2`, `REV-3`, `REV-14`, `REV-17`, `REV-19`, `REV-22` |
-| **Rules Engine & Model** (`internal/rules/`, `internal/model/`) | `REV-10`, `REV-11`, `REV-22`, `REV-23` |
-| **Ingestion & Snapshot** (`internal/ingest/`) | `REV-17`, `REV-18`, `REV-20` |
-| **Public Analyzers & Live Probe** (`pkg/skillaudit/`, `pkg/appaudit/`, `internal/audit/`, `internal/probe/`) | `REV-13`, `REV-20`, `REV-21` |
-| **Sweep runner and reports** (`cmd/telltale-sweep/`, `internal/report/`) | `REV-1`, `REV-2`, `REV-3`, `REV-19`, `REV-23` |
+| **Rules Engine & Model** (`internal/rules/`, `internal/model/`) | `REV-10`, `REV-14`, `REV-22` |
+| **Ingestion & Snapshot** (`internal/ingest/`) | `REV-17` |
+| **Public Analyzers & Live Probe** (`pkg/appaudit/`, `internal/probe/`) | `REV-21` |
+| **Sweep runner and reports** (`cmd/telltale-sweep/`, `internal/report/`) | `REV-1`, `REV-2`, `REV-3`, `REV-19` |
 
 ---
 
@@ -129,22 +127,21 @@
   2. **Express wrapper / imported or async auth helpers:** Direct calls to a `createMcpHandler`/`toNodeHandler`-bound variable inside a wrapper like `handleMcpRequest` are not linked (`transports.go:612-624` only links `.connect`/`.handleRequest`/`.handlePostMessage`), and `provenInlineRouteAuthGuard` / `provenRequestAuthPredicate` (`auth_middleware.go:97-105, 1133-1134, 1209-1296`, `auth_predicate.go:12`, `sinks.go:24-39`) reject imported helpers (`b.ref` without `b.handler`) and `async`/`await` helpers.
   3. **Conditional path-scoped middleware:** While `classifyAuthValue`/`tsRequestHeaderRead` already unwrap `.trim()`, `as` casts, and direct `?.` optional chaining, auth proofs still miss `&&` expressions (`auth_middleware.go:321-349`, `transports.go:407-411, 888-928`), `.split(' ')` + indexing (`auth_middleware.go:255-286`, `transports.go:831-876`), `.trim()`/`as` casts in `headerName`/`headerGuard`/`isOriginHeaderExpr` (`transports.go:397-414, 831-976`), `subscript_expression` (`!process.env["TOKEN"]`) in `authRejectConditionProof` (`auth_middleware.go:632-649`), and order-sensitive `app.use(...)` linking (`transports.go:715-807`).
   4. **Localhost origin/host helper recognition:** `LocalhostOriginMiddleware` / `localhostOriginValidation()` and factory-returned host/origin middleware (`app.use(localhostOriginValidation())`) or helper calls (`isLocalhostOrigin(origin)`) are not recognized/propagated (`transports.go:92, 514, 940-953`).
-- **Gated on Open Maintainer Decision #1 (do not change without sign-off):**
-  - Unmounted `createMcpHandler` library helpers unconditionally declare `streamable_http` sites (`transports.go:445-449, 701-707`, `extract/facts/transports.go:568-781`, `rules/transport.go:47-51`).
-  - Loopback + Origin/Host severity calibration (`rules/transport.go:47-89`, `rules/engine.go:54`, `rules/transport_test.go:26-30, 62-64`).
-- **Close when** positive (unauthenticated) and negative (authenticated) fixtures cover SDK v2 Fetch, Express wrapper + imported/async auth helper, conditional token-splitting middleware, and `localhostOriginValidation`, and any Decision #1 policy changes are synced to `docs/architecture/transport-and-oauth.md` and `internal/rules/transport_test.go`.
+- **Approved policy (Locked Maintainer Decision — REV-10):**
+  - Downgrade loopback + valid `Origin`/`Host` protection from `medium` to `low` (`internal/rules/transport.go:47-89`, `internal/rules/engine.go:54`, `internal/rules/transport_test.go:26-30, 62-64`). Default `--fail-on` is `high` and `--fail-on medium` is the documented CI gate; loopback with Origin/Host validation blocks browser CSRF/DNS-rebinding and only accepts same-host local processes, so keeping it `medium` falsely fails official `modelcontextprotocol/servers` reference servers.
+  - Suppress `TRANSPORT-MISSING-AUTH` on unmounted `createMcpHandler` library helpers (`transports.go:445-449, 701-707`, `extract/facts/transports.go:568-781`, `rules/transport.go:47-51`): keep extracting the `TransportFact` for inventory/linking, but gate the finding on an actual listener or route mount.
+- **Close when** positive (unauthenticated) and negative (authenticated) fixtures cover SDK v2 Fetch, Express wrapper + imported/async auth helper, conditional token-splitting middleware, and `localhostOriginValidation`; loopback + valid Origin/Host reports `low`, unmounted `createMcpHandler` helpers emit no `TRANSPORT-MISSING-AUTH` finding, and `docs/architecture/transport-and-oauth.md` + `internal/rules/transport_test.go` are synced to the approved policy.
 
 ### REV-11 — High — Add GitPython / `simple-git` argument-injection sanitizers (`CMD-ARG-INJECTION`)
 
-> **Status: Completed (ready part)** — merged on `main` (2026-12-29); dedup granularity left unchanged pending Open Maintainer Decision #2.
+> **Status: Completed** — merged on `main` (2026-12-29); Maintainer Decision #2 resolved: keep per-parameter granularity `(CallSpan, TaintedParameter)` and the frozen Schema `1.2` `TaintSinkFingerprint` unchanged.
 
 - **Confirmed sanitizer gaps (ready):**
   - `internal/opengrep/rules/python/cmd_arg_taint.yaml:41-54, 247-352` and `python/cmd_sinks_extra.yaml:584-689` omit all GitPython sinks (`$REPO.git.execute`, `git.Git(...).execute`, `$REPO.git.$METHOD`) from `.startswith("-")` and `re.fullmatch(...)` sanitizer branches, only match bare `if $CHECKED.startswith("-")` (not compound `if x and x.startswith("-")`), and do not model list-mutation filters (`+= [...]`, `.append(...)`).
   - Sanitizers couple the `if` guard to a direct sink in the same matched block (`python/cmd_arg_taint.yaml:247-352`, `python/cmd_sinks_extra.yaml:584-689`, `typescript/cmd_arg_taint.yaml:613-809`), dropping guards when a helper call sits between the check and sink (e.g., `git_show` -> `_resolve_show_revision` -> `repo.git.rev_parse`).
   - `-m`/`--message` safe-value sanitizers target only `subprocess`/`asyncio` (`python/cmd_arg_taint.yaml:101-119`, `cmd_sinks_extra.yaml:498-516`) and `child_process`/`execa` (`typescript/cmd_arg_taint.yaml:376-390`), omitting GitPython and TS `simple-git`; the generic f-string sanitizer (`python/cmd_arg_taint.yaml:232-246`) rejects multiline/quote-containing f-strings and bare variables.
   - Neither Python rule sanitizes non-option `.hexsha` commit-SHA properties (`python/cmd_arg_taint.yaml:71-352`, `cmd_sinks_extra.yaml:472-689`).
-- **Gated on Open Maintainer Decision #2 (do not change without sign-off):**
-  - `internal/rules/engine.go:295-306` deduplicates on `(CallSpan, TaintedParameter)` and `internal/model/identity.go:140-142` includes `param` in frozen Schema `1.2` `TaintSinkFingerprint`, so two tainted params on one call intentionally emit two findings.
+- **Resolved policy (Decision #2):** Keep `internal/rules/engine.go:295-306` per-parameter dedup and `internal/model/identity.go:140-142` `param` in frozen Schema `1.2` `TaintSinkFingerprint`; collapsing to one finding per call would break Schema `1.2` stability and lose precision when one of multiple unguarded parameters is fixed. No code change was needed beyond the completed sanitizer fixes.
 - **Close when** `opengrep validate` and `opengrep test` pass with positive (unguarded) and negative (guarded GitPython/`simple-git` `.startswith("-")`, compound guards, `-m`, `.hexsha`, and cross-function guard) fixtures, plus `TestOpengrepIntegration`.
 
 ### REV-12 — High — Propagate Python FS path confinement across chained `.resolve().relative_to(...)`, `git.Repo(...).git_dir`, and literal joins
@@ -190,8 +187,10 @@
 
 - `copyFile` (`internal/ingest/snapshot.go:670-701`) writes every path independently without content hashing, so duplicate large files (`>= 64 KiB`) each enter `partitionPlanFiles` (`internal/opengrep/runner.go:287-323`) and spawn one `scanTask` per rule shard (`467-480`).
 - When Opengrep hits `--timeout 15` (`runner.go:639`), `scanOutput.result` (`parser.go:500-509`) records a `ParseError` without returning a Go error, so `analyzeShardedPlan` (`runner.go:492-552`) keeps running all remaining shards for that file (and all duplicate copies) instead of skipping them, only deduplicating same-path diagnostics afterwards in `mergeResults` (`parser.go:627-661`).
-- Note: `internal/ingest/snapshot_test.go:455-547` (`TestCandidateCount`, `TestSourceByteBudgets`, plus `205-217`) explicitly assert that hardlinked duplicates are copied independently into `Snapshot.Files`. Confirm **Open Maintainer Decision #3** (Opengrep-layer content grouping with deterministic match/diagnostic fan-out vs. ingest-layer dedup, plus post-timeout shard short-circuiting) before altering snapshot contracts.
-- **Close when** duplicate files execute Opengrep once per unique content hash with deterministic per-path result/diagnostic fan-out, timed-out files avoid redundant remaining shard invocations (per Decision #3), and existing snapshot budget tests remain green.
+- **Approved implementation (Locked Maintainer Decision — REV-17):**
+  - Deduplicate at the Opengrep layer, not ingest: group candidate files by content hash when constructing the Opengrep plan, run against one deterministic canonical path (lexicographically first), and fan matches plus parse/timeout diagnostics back out to every duplicate path. Preserve `Snapshot.Files` and the hardlink assertions in `internal/ingest/snapshot_test.go:455-547` (`TestCandidateCount`, `TestSourceByteBudgets`, plus `205-217`); ingest-layer dedup would break relative import resolution (e.g., `addon.py` vs `src/blender_mcp/bundled/addon.py` resolve siblings differently) and churn snapshot contracts for no gain.
+  - After a file hits an engine-reported `--timeout 15`, short-circuit remaining rule shards for that file and record one deduplicated timeout diagnostic per path. Once timed out, coverage is already incomplete; continuing turns a 15s cap into a 120s+ sweep kill. Optional polish: schedule lighter/high-signal shards earlier in LPT order if not already.
+- **Close when** duplicate files execute Opengrep once per unique content hash with deterministic per-path match/diagnostic fan-out, timed-out files skip remaining shard invocations with one deduplicated timeout diagnostic per path, and existing snapshot budget/hardlink tests remain green.
 
 ### REV-19 — Medium — Cap global Opengrep subprocess concurrency in `telltale-sweep`
 
@@ -212,6 +211,16 @@
 - Add bounded cross-file HTML discovery in `internal/ingest/uihtml.go` (including `importlib.resources` path forms) and cross-file resource-to-helper association via the import/helper graph in `internal/extract/ui.go`.
 - **Close when** cross-file Python and TypeScript `ui://` helper fixtures (including `importlib.resources`) discover, snapshot, associate, and audit referenced HTML assets via `pkg/appaudit`, with docs updated in `docs/architecture/cross-file-discovery.md`.
 
+### REV-21 — Medium — Refine `APP-DOM-XSS-OR-POSTMESSAGE` precision for `postMessage`
+
+- `findWildcardPostMessages` (`pkg/appaudit/html.go:36, 198-219`) flags every `.postMessage(x, '*')` / `.postMessage(x, "*")` call regardless of receiver, causing false positives on legitimate MCP App host messaging such as `window.parent.postMessage({jsonrpc:"2.0",...}, "*")` (under SEP-1865 sandboxed MCP App iframes have opaque origins and cannot know the host origin at build time). There is currently no detection of unvalidated inbound `message` event handlers (`addEventListener("message", ...)` / `onmessage` without `event.origin` or `event.source` validation).
+- **Approved target contract (Locked Maintainer Decision — REV-21):**
+  - DOM XSS sinks (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, unsafe `srcdoc`/`javascript:` URLs) set `result.sink = true`.
+  - Unvalidated inbound `message` handlers (`addEventListener("message", ...)` / `onmessage` without `event.origin` or `event.source` validation) emit a finding; set `result.sink = true` only when paired with a DOM sink or when `event.data` isn't purely JSON-RPC response dispatch.
+  - Outbound `postMessage(..., "*")`: exempt `window.parent.postMessage`/`parent.postMessage` (or require non-parent targets such as child iframes/popups); outbound-only `postMessage` must not set `result.sink = true`, preventing cascades into `APP-UNSAFE-INLINE-CSP`.
+- **Blast radius:** `pkg/appaudit/html.go:79` currently sets `result.sink = true` for every `APP-DOM-XSS-OR-POSTMESSAGE` match, which also triggers `APP-UNSAFE-INLINE-CSP` when `hasUnsafeInline(effectiveMeta)` is true (`pkg/appaudit/audit.go:51-55`, `csp.go:162-183`). Existing tests (`pkg/appaudit/appaudit_test.go:176-177, 391-402`), `testdata/fixtures/p1_apps/vuln/ui/main.html`, and live `telltale probe` (`internal/probe/apps.go:262, 278`, `p1_e2e_test.go:63`) currently assert and share this behavior.
+- **Close when** `pkg/appaudit` implements the approved target contract with positive/negative fixtures (safe `window.parent.postMessage(..., "*")` negative, unvalidated inbound `message` handler with/without DOM sink, outbound-only no `result.sink`, DOM XSS sink positive), and `internal/probe`, `p1_apps` fixtures, tests, and docs are synced.
+
 ### REV-22 — Medium — Add PowerShell / `pwsh` Unicode single-quote escaping command-injection rule
 
 - No PowerShell, `pwsh`, `-EncodedCommand`, or Unicode single-quote (`U+2018`–`U+201B`) command-injection rule or sanitizer exists anywhere in `internal/opengrep/` or `internal/rules/` (only `internal/extract/facts/contract.go:14` and `pkg/skillaudit/traps.go:25-26` list `powershell`/`pwsh` for contract/skill deny-sets).
@@ -220,29 +229,25 @@
 
 ### REV-23 — Low — Normalize and deduplicate `analysis_limits.cross_file_helper_calls`
 
-> **Status: Completed (ready part)** — merged on `main` (2026-12-29); same-file self-calls remain unchanged pending Open Maintainer Decision #6.
+> **Status: Completed** — merged on `main` (2026-12-29); Maintainer Decision #6 resolved: same-file self-calls remain and `cross_file_helper_calls` includes same-file interprocedural helper calls that trigger `--interfile=auto` Pass-2 escalation.
 
 - Python emits two identifier formats for the same target module: qualified calls set dotted `LimitModule` (`internal/extract/python/helpers.go:427-438`, e.g., `src.pkg.helper`), while imported class instances set repo-relative paths (`:357-364, 405-410`, e.g., `src/pkg/helper.py`). `internal/extract/facts/callchain.go:181` prefers `LimitModule` over `File` (`cmp.Or(e.LimitModule, e.File, fn.Path)`), so per-traversal `t.limits[module]` (`152-159`) does not collide and both entries are emitted. TypeScript always emits repo-relative paths.
 - `internal/model/report.go:442-444` sorts `CrossFileHelperCalls` without `slices.Compact` (and `internal/model/report_test.go:49-53, 135-137` currently asserts duplicates are preserved). Terminal/JSON/HTML reporters and `cmd/telltale-sweep/report.go:29, 71, 113, 149` consume the raw slice length, inflating sweep `Helper calls` counts.
 - **Ready part:** Prefer canonical repo-relative `e.File` over dotted `LimitModule` when both are available, and compact duplicates globally after sorting before sweep summarization and rendering (updating `report_test.go` and affected Python expected-string tests).
-- **Gated on Open Maintainer Decision #6:** Same-file self-calls (`python/helpers.go:388, 444-445`, `facts/callchain.go:181`) are explicitly asserted in `python/callchain_test.go:70-87`, `facts/callchain_test.go:12-38`, `typescript/callchain_test.go:167-185, 251-265`, and actively trigger `--interfile=auto` Pass-2 escalation in `cmd/telltale-sweep/runner.go:205` (`sweep_test.go:689-760`). Do not suppress self-calls without Decision #6 approval.
-- **Close when** duplicate and dual-format entries are normalized and compacted deterministically across audit reports and `telltale-sweep` summaries, with self-call behavior matching Decision #6.
+- **Resolved policy (Decision #6):** Keep same-file self-calls (`python/helpers.go:388, 444-445`, `facts/callchain.go:181`); single-file Python FastMCP servers rely on them to trigger `--interfile=auto` Pass-2 escalation (`cmd/telltale-sweep/runner.go:205`, asserted in `python/callchain_test.go:70-87`, `facts/callchain_test.go:12-38`, `typescript/callchain_test.go:167-185, 251-265`, and `cmd/telltale-sweep/sweep_test.go:689-760`). Path normalization to repo-relative `e.File` and duplicate compaction shipped in the completed ready part; the docs note is recorded in `docs/architecture/contracts-and-reporting.md`.
+- **Close when** duplicate and dual-format entries are normalized and compacted deterministically across audit reports and `telltale-sweep` summaries, with same-file self-calls retained.
 
 ---
 
-## Needs Maintainer Decision
+## Closed — Won't Fix
 
-### REV-18 — Medium (needs decision) — Minified/vendored JS inside source trees (`src/.../jquery.min.js`)
+### REV-18 — Medium (closed — won't fix) — Minified/vendored JS inside source trees (`src/.../jquery.min.js`)
+
+> **Status: Closed (won't fix)** — Maintainer Decision #4 resolved: keep the anti-evasion contract and 1 MiB minified JS test intact.
 
 - `LanguageForPath` (`internal/ingest/snapshot.go:47-63`) ingests all `.js`/`.jsx`/`.mjs`/`.cjs` files without `.min.` or bytes-per-line filtering. `walk` (`345-371`) unconditionally skips `node_modules`/`vendor`/`public`/`docs` and conditionally defers `dist`/`build`/`out` per parent subtree (dropping them only when non-build source files exist in that subtree), so vendored minified assets like `src/.../jquery.min.js` (up to `1 MiB`) survive into ingestion and Opengrep scanning.
-- **Explicit contract conflict (Open Maintainer Decision #4):** `docs/architecture/static-pipeline.md:13` intentionally forbids filename-based `*.min.js` exclusion for anti-evasion, `docs/architecture/test-matrix.md:30` requires a `1 MiB` minified JS test, and `internal/ingest/snapshot_test.go:70-110`, `internal/extract/typescript/hostile_test.go:38-46`, and `cmd/telltale/main_test.go:403-459` explicitly assert `.min.js` inclusion.
-- **Close when** a maintainer approves a deterministic content-based heuristic and explicit skip/coverage semantics (or closes as won't-fix), and `docs/architecture/static-pipeline.md`, `test-matrix.md`, ingestion code, and tests are updated consistently.
-
-### REV-21 — Medium (needs decision) — Refine `APP-DOM-XSS-OR-POSTMESSAGE` precision for `postMessage`
-
-- `findWildcardPostMessages` (`pkg/appaudit/html.go:36, 198-219`) flags every `.postMessage(x, '*')` / `.postMessage(x, "*")` call regardless of receiver, causing false positives on legitimate MCP App host messaging like `window.parent.postMessage({jsonrpc:"2.0",...}, "*")`. There is currently no detection of unvalidated inbound `message` event handlers (`addEventListener("message", ...)` / `onmessage` without `event.origin` validation).
-- **Blast radius (Open Maintainer Decision #5):** Every `APP-DOM-XSS-OR-POSTMESSAGE` match sets `result.sink = true` (`pkg/appaudit/html.go:79`), which also triggers `APP-UNSAFE-INLINE-CSP` whenever `hasUnsafeInline(effectiveMeta)` is true (`pkg/appaudit/audit.go:51-55`, `csp.go:162-183`). Existing tests (`pkg/appaudit/appaudit_test.go:176-177, 391-402`), `testdata/fixtures/p1_apps/vuln/ui/main.html`, and live `telltale probe` (`internal/probe/apps.go:262, 278`, `p1_e2e_test.go:63`) explicitly assert and share this behavior.
-- **Close when** Decision #5 confirms the desired `postMessage` / inbound-handler policy, `pkg/appaudit` is updated with positive/negative fixtures (including safe `window.parent.postMessage` vs. unvalidated inbound `message` handlers and DOM sinks), and `internal/probe`, `p1_apps` fixtures, and docs are synced.
+- **Resolution:** No exclusion heuristic. A content-only minification heuristic is trivial to evade with `esbuild --minify`, and legitimate compiled MCP servers (single-file bundles from `tsup`/`esbuild`/`webpack`) are frequently minified. `REV-17` timeout short-circuiting caps the practical timeout pain; if minified files still regularly consume 15s, tighten the byte-level Opengrep prefilter rather than skip them at ingest.
+- **Contract preserved:** `docs/architecture/static-pipeline.md:13` (anti-evasion), `docs/architecture/test-matrix.md:30` (`1 MiB` minified JS test), `internal/ingest/snapshot_test.go:70-110`, `internal/extract/typescript/hostile_test.go:38-46`, and `cmd/telltale/main_test.go:403-459` remain unchanged and require `.min.js` inclusion.
 
 ---
 

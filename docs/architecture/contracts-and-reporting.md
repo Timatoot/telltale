@@ -22,7 +22,7 @@ Top-level object fields:
   * `tools_discovered` (`int`), `resources_discovered` (`int`), `transports_discovered` (`int`)
   * `unresolved_registrations` (`path`, `line`, `reason`), `unresolved_descriptions` (`tool_id`, `field`)
   * `static_only_tools`, `runtime_only_tools`, `ambiguous_joins` (verify mode only; omitted in static reports)
-  * `analysis_limits`: informational only (never affects `coverage_complete` or gating). Holds `cross_file_helper_calls` (`tool_id` — holding a tool or resource ID — and `callee_module`) and optional `engine_warnings` (`omitempty`, deduplicated, path-free records with `engine`, `kind` ∈ `interfile_depth_limit` | `interfile_graph_excluded` | `semgrep_warning` | `seccomp_unavailable`, optional `rule_id`, and `detail`).
+  * `analysis_limits`: informational only (never affects `coverage_complete` or gating). Holds `cross_file_helper_calls` (`tool_id` — holding a tool or resource ID — and `callee_module`; includes same-file interprocedural helper calls that trigger `--interfile=auto` Pass-2 escalation) and optional `engine_warnings` (`omitempty`, deduplicated, path-free records with `engine`, `kind` ∈ `interfile_depth_limit` | `interfile_graph_excluded` | `semgrep_warning` | `seccomp_unavailable`, optional `rule_id`, and `detail`).
 * **`inventory`** (`array` of `ToolFact`):
   * `tool_id`, `name`, `source_location` (resolved handler span, declaration span if unresolved, or null for runtime-only tools)
   * `declared_description` (nullable string), `description_resolved`, `live_description` (nullable string, verify mode)
