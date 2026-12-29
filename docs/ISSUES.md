@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**9 open issues** (8 ready to work on, 1 blocked upstream). **13 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**8 open issues** (7 ready to work on, 1 blocked upstream). **14 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -25,11 +25,11 @@
 
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
-| **Ready — High-Priority Gaps & False Positives** | 2 | `REV-8`, `REV-10` |
+| **Ready — High-Priority Gaps & False Positives** | 1 | `REV-8` |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 4 | `REV-7`, `REV-14`, `REV-19`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 13 | `REV-3`, `REV-5`, `REV-6`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 14 | `REV-3`, `REV-5`, `REV-6`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -125,6 +125,8 @@
 - **Close when** synthetic fixtures covering `tools: { postgrestRequest: tool({ description, parameters, execute }) }` (both local and imported identity helpers) extract tools, schemas, and handlers cleanly without false negatives on non-MCP plain objects.
 
 ### REV-10 — High — Fix `TRANSPORT-MISSING-AUTH` false positives (SDK v2 Fetch, Express wrappers, conditional middleware)
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - **Ready mechanical fixes (confirmed at HEAD):**
   1. **SDK v2 Fetch auth:** `transportNode` (`internal/extract/typescript/transports.go:26-39, 450-457`) does not inspect `{ fetch: ... }` object literals passed to `toNodeHandler`; `tsRequestHeaderRead` (`auth_middleware.go:107-173`) rejects `req.headers.get('authorization')`; `provenMiddlewareAuthFunction` (`713-765`) and `provenInlineRouteAuthGuard` (`1222-1296`) require `>= 3` / `>= 2` params (rejecting 1-arg Fetch `(req) => Response` handlers); and `rejectsAuthentication` (`transports.go:978-1030`) misses `new Response(..., { status: 401 })` (`new_expression`) and `Response.json(..., { status: 401 })` (options object as 2nd arg).
