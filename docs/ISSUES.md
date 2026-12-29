@@ -176,6 +176,8 @@
 
 ### REV-16 — Medium — Sanitize destructured `new URL(path, fixedBase)` `pathname`/`search` in TypeScript SSRF rules
 
+> **Status: Completed** — merged on `main` (2026-12-29).
+
 - Neither `internal/opengrep/rules/typescript/ssrf_taint.yaml:642-675, 2772-2790` nor `ssrf_sinks_extra.yaml:338-368` recognizes `const { pathname, search } = new URL(path, 'http://mock/')` (or `.pathname`/`.search` on a fixed-base `new URL(...)`), and `internal/extract/typescript/url_guards.go:244-537` only models host/IP/DNS guards.
 - Note: while `ssrf_taint.yaml`'s `re.match(..., str($BASE))` already propagates simple intrafile `const BASE = "..."` bindings (`ssrf_sanitizers_test.go:404-419`), concatenating a fixed `BASE` (without trailing `/`) with destructured `pathname`/`search` (`${BASE}${pathname}${search}` or `BASE + pathname + search`) fails both `658-675` and `2772-2790` because neither matches a non-literal `pathname` after `$BASE`.
 - Add sanitizers strictly for `pathname` and `search` derived from a fixed-base `new URL(input, fixedBase)` (never `href`, `host`, `hostname`, `origin`, or `protocol`), including fixed-base concatenation/template forms, and ensure constant propagation works in both rules.
