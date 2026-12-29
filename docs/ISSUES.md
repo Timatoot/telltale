@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**5 open issues** (4 ready to work on, 1 blocked upstream). **17 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**4 open issues** (3 ready to work on, 1 blocked upstream). **18 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -25,11 +25,11 @@
 
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
-| **Ready — High-Priority Gaps & False Positives** | 1 | `REV-8` |
+| **Ready — High-Priority Gaps & False Positives** | 0 | — |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 1 | `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 17 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 18 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -110,6 +110,8 @@
 - **Close when** `method_definition` (including `#private` methods) participates in bounded registration-wrapper analysis and synthetic fixtures verify `this.#registerTool(tool)` and regular `this.registerTool(tool)` expansion without false `computed_name` gaps.
 
 ### REV-8 — High — Support higher-order `CallTool` wrappers, conditional spreads, and template literal descriptions
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - Three confirmed `internal/extract/typescript` discovery/resolution gaps:
   1. **Higher-order `CallTool` middleware/thunk wrappers:** `resolveDispatch` (`internal/extract/typescript/routers.go:1588-1591`) only follows delegates with `del.hasReqFwd && del.toReqPos == 1`, and `observeRouterCall` (`1394-1479`) does not descend into thunk arrow arguments such as `runWithCallAttribution(..., () => dispatchToolRequest(req))` (where the thunk arrow has its own owner while `req` belongs to the outer handler, `sinks.go:848-851`, `routers.go:1224-1239`), causing `unresolved_dispatch` (`imports.go:800-821`).
