@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**13 open issues** (12 ready to work on, 1 blocked upstream). **9 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**12 open issues** (11 ready to work on, 1 blocked upstream). **10 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -27,9 +27,9 @@
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 3 | `REV-6`, `REV-8`, `REV-10` |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 6 | `REV-7`, `REV-14`, `REV-17`, `REV-19`, `REV-21`, `REV-22` |
-| **Ready — Low-Priority Gaps** | 3 | `REV-1`, `REV-2`, `REV-3` |
+| **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 9 | `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-20`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 10 | `REV-3`, `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-20`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -69,6 +69,8 @@
 - **Close when** tests distinguish these outcomes through the sweep summary, preserve warning handling and confirm that one failed repository does not prevent independent repositories from completing.
 
 ### REV-3 — Low — Document confirmed upstream parsing limits
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - The field notes attribute 11 `PartialParsing` diagnostics in `digline__digline` to Python 3.12 PEP 695 syntax such as `def translated[**P, R](...)` (upstream Opengrep `2.0.x`–`2.1.x` lacked full PEP 695 type-parameter support; Opengrep `2.2.0` added it). The 20 diagnostics in `10xGraph__10xGraph` (`tenxgraph/core/graph/compiled_graph.py`) remain unexplained.
 - Record minimal synthetic syntax examples and the engine version for each confirmed limitation. Check the repository report and sweep summary for incomplete coverage. Keep unexplained cases separate from confirmed upstream limitations.
