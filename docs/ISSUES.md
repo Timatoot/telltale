@@ -114,6 +114,8 @@
 
 ### REV-9 — High — Extract declarative object-map tool builders (`tools: { name: tool({...}) }`)
 
+> **Status: Completed** — merged on `main` (2026-12-29).
+
 - Existing discovery covers registration calls, `for..of`/`.forEach` loops, listings, `Object.entries/values/keys(...).map(...)`, and `ftProcessRegistrarCall` (`internal/extract/typescript/factory_loop.go:574-641`), which requires a local registrar function call with a static array `tools` and `server: new McpServer(...)`.
 - Constructor config arguments (`new Server({ tools: ... })`) and raw object-map literals (`tools: { postgrestRequest: tool({...}) }`) are not scanned, `extractLoopPattern` (`routers.go:1674-1713`) lacks `array_pattern` for `for (const [k, v] of Object.entries(...))`, and `tool({...})` identity helpers are not unwrapped (`server_prop.go:180-191`, `factory_loop.go:5-22, 155-198, 349-398`, `ts_gaps.go:276-295, 626-677`).
 - `buildToolDesc` (`internal/extract/typescript/routers.go:210-311`) already recognizes `description`, `inputSchema`/`schema`/`parameters`, and `handler`/`execute`/`callback`/`fn` with `requireName == false` and can be reused by a declarative object-map collector.
