@@ -77,6 +77,8 @@
 
 ### REV-5 — High — Complete MCP TypeScript SDK v2 (`@modelcontextprotocol/server|node|express`) and Zod v4 support
 
+> **Status: Completed** — merged on `main` (2026-12-29).
+
 - `@modelcontextprotocol/server` classification, core exports (`McpServer`, `ResourceTemplate`, `Server`, request schemas), alias binding, `createMcpHandler`/`toNodeHandler`, and `zod`/`zod/v4` `z.object({...})` are already implemented (`internal/extract/typescript/extractor.go:1147-1189, 1919-1966`, `transports.go:433-456`, `schema.go:29-189`, `sdk_v2_test.go`).
 - **Confirmed remaining gaps:**
   - `serveStdio` has no transport recognition in `internal/extract/typescript/transports.go:433-456`, so no `stdio` transport fact is emitted.
