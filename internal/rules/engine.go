@@ -522,7 +522,8 @@ var taintFindingIDs = map[string]string{
 	"fs-weak-guard": weakPathGuard,
 	"cmd-exec":      cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "ssrf-redirect-bypass": ssrfRedirectBypass, "sql-query": sqlInjection,
 	"env-dynamic-lookup": envDynamicLookup, "env-exposure": envExposure,
-	"cmd-arg-exec": cmdArgInjection,
+	"cmd-arg-exec":        cmdArgInjection,
+	"cmd-powershell-exec": cmdInjection,
 }
 
 func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool) {

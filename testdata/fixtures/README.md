@@ -19,6 +19,7 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `ts_poison_vuln` / `ts_poison_benign` | Four metadata findings, including proven invisible Unicode, and zero on the benign control. |
 | `ts_contract_vuln` / `ts_contract_benign` | Three suspected annotation mismatches and zero on the benign control. |
 | `ts_fs_vuln` / `ts_fs_benign` | One suspected filesystem finding at the imported handler in `src/tools/read.ts`. The tool ID points to `src/index.ts`. The confined reader produces zero findings. |
+| `rev22_powershell_vuln` / `rev22_powershell_benign` | TypeScript and JavaScript PowerShell argv fixtures: `vuln` emits 5 `CMD-INJECTION` findings for raw `-Command`/`-EncodedCommand` input and weak ASCII-only `.replace(/'/g, "''")` escaping; `benign` passes values via `-File` arguments, environment binding, and global single-quote escaping covering Unicode `U+2018`–`U+201B` with zero findings (`--strict` exit `0`). |
 | `ts_coverage` | Four source files and two tools by default. A barrel import resolves, a constant-interpolated description folds to `Echo the sample label.`, and a helper call is recorded. With `--include-build`, the compiled JS tool brings the file count to five. Both scans pass `--strict`. |
 | `js_compiled_only` | A strict default scan includes `dist/server.js` and discovers one tool. |
 | `opengrep` | The real-engine acceptance test checks sink spans and coverage despite target-authored ignore settings. |
@@ -44,7 +45,7 @@ Each new family pair contains `server.py`, `src/index.ts`, and an equivalent Jav
 
 `v3_callchain_alias` has two tainted delegating tools (Python imported helper and TypeScript `@/core/exec` alias) and two constant-argument controls. Exactly two `CMD-INJECTION` findings retain helper locations and `call-chain` evidence in both default and `--interfile` scans. Its four source files are scanned; `tsconfig.json` is metadata only.
 
-`TestStaticE2E/v3` checks exact rule/surface pairs, benign exit `0`, strict coverage, byte-identical Canonical JSON across checkout roots, and interfile deduplication. Its `sweep` subtest scans all 13 directories with worker counts 1 and 4, checks identical ranked summaries, unannotated-sink reconnaissance, and per-repository reports. `TestSARIFSchema` validates CLI-generated SARIF for all 13 v3 directories, all 8 v6 directories, all 8 v7 directories, and all 9 `wave4_*` directories (38 total) against the vendored schema offline.
+`TestStaticE2E/v3` checks exact rule/surface pairs, benign exit `0`, strict coverage, byte-identical Canonical JSON across checkout roots, and interfile deduplication. Its `sweep` subtest scans all 13 directories with worker counts 1 and 4, checks identical ranked summaries, unannotated-sink reconnaissance, and per-repository reports. `TestSARIFSchema` validates CLI-generated SARIF for all 13 v3 directories, all 8 v6 directories, all 8 v7 directories, all 9 `wave4_*` directories, and both `rev22_*` directories (40 total) against the vendored schema offline.
 
 ### v6 fixture pairs
 

@@ -181,6 +181,69 @@ func TestOpengrepIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("PowerShell command quoting", func(t *testing.T) {
+		tsSource, err := os.ReadFile("rules/typescript/cmd_powershell_taint.ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsSource, err := os.ReadFile("rules/typescript/cmd_powershell_taint.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fixture := range []struct {
+			name   string
+			source []byte
+		}{
+			{"cmd_powershell_taint.ts", tsSource},
+			{"cmd_powershell_taint.js", jsSource},
+		} {
+			name, source := fixture.name, fixture.source
+			repo := t.TempDir()
+			root, err := os.OpenRoot(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := root.WriteFile(name, source, 0o600); err != nil {
+				_ = root.Close()
+				t.Fatal(err)
+			}
+			if err := root.Close(); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := snap.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			res, err := a.Analyze(t.Context(), snap)
+			if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+				t.Fatalf("PowerShell scan %s: errors %v, skipped %v, err %v", name, res.ParseErrors, res.FilesSkipped, err)
+			}
+			expected := make(map[int]string)
+			for i, line := range strings.Split(string(source), "\n") {
+				if id, ok := strings.CutPrefix(strings.TrimSpace(line), "// ruleid: "); ok {
+					expected[i+2] = id
+				}
+			}
+			for _, m := range res.Matches {
+				if m.RuleID != "cmd-powershell-exec" {
+					continue
+				}
+				if m.Span.Path != name || expected[m.Span.StartLine] != m.RuleID || m.TaintedParameter == "" || len(m.TaintTrace) == 0 {
+					t.Fatalf("unexpected PowerShell match in %s: %+v", name, m)
+				}
+				delete(expected, m.Span.StartLine)
+			}
+			if len(expected) != 0 {
+				t.Fatalf("missing PowerShell matches in %s: %v", name, expected)
+			}
+		}
+	})
+
 	t.Run("argv taint", func(t *testing.T) {
 		const repo = "../../testdata/fixtures/cmd-arg"
 		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)

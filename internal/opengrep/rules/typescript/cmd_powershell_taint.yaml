@@ -1,0 +1,170 @@
+rules:
+  - id: cmd-powershell-exec
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Parameter reaches a PowerShell command interpreted from -Command or -EncodedCommand.
+    metadata:
+      category: cmd_exec
+    options:
+      taint_interfile: true
+    taint:
+      sources:
+        - all:
+            - any:
+                - pattern: function $F(..., $PARAM, ...) { ... }
+                - pattern: function (..., $PARAM, ...) { ... }
+                - pattern: (..., $PARAM, ...) => ...
+                - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          where:
+            - focus: $PARAM
+      sinks:
+        # Imported child_process / execa calls whose executable is powershell or pwsh.
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $NS.$METHOD(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD as $FN } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD: $FN } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD: $FN } = require("$MOD");
+                            ...
+                    - pattern: $FN(...)
+                      as: $SITE
+                - all:
+                    - any:
+                        - inside: |
+                            import { $METHOD } from "$MOD";
+                            ...
+                        - inside: |
+                            const { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { $METHOD } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { $METHOD } = require("$MOD");
+                            ...
+                    - pattern: $METHOD(...)
+                      as: $SITE
+                - pattern: require("$MOD").$METHOD(...)
+                  as: $SITE
+            - pattern: $CALL($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
+              as: $SITE
+            - not:
+                pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+          where:
+            - metavariable: $MOD
+              regex: ^(?:(?:node:)?child_process|execa)$
+            - metavariable: $METHOD
+              regex: ^(?:(?:spawn|execFile)(?:Sync)?|execa(?:Sync)?)$
+            - comparison: (re.match("^(?:node:)?child_process$", str($MOD)) and re.match("^(?:spawn|execFile)(?:Sync)?$", str($METHOD))) or (str($MOD) == "execa" and re.match("^execa(?:Sync)?$", str($METHOD)))
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: (?i)^["'`]?(?:[^"'`]*[/\\])?(?:powershell|pwsh)(?:\.exe)?["'`]?$
+            - metavariable: $FLAG
+              regex: (?i)^["'`]?-(?:c|command|e|ec|enc|encoded|encodedcommand)["'`]?$
+            - focus: $INPUT
+        # Default-imported or required execa function (including legacy execa.sync).
+        - all:
+            - any:
+                - inside: |
+                    import $CALL from "execa";
+                    ...
+                - inside: |
+                    const $CALL = require("execa");
+                    ...
+                - inside: |
+                    let $CALL = require("execa");
+                    ...
+                - inside: |
+                    var $CALL = require("execa");
+                    ...
+            - any:
+                - pattern: $CALL($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
+            - not:
+                pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+            - not:
+                pattern: '$CALL.sync($BIN, [...], { ..., shell: true, ... }, ...)'
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: (?i)^["'`]?(?:[^"'`]*[/\\])?(?:powershell|pwsh)(?:\.exe)?["'`]?$
+            - metavariable: $FLAG
+              regex: (?i)^["'`]?-(?:c|command|e|ec|enc|encoded|encodedcommand)["'`]?$
+            - focus: $INPUT
+      sanitizers:
+        # Only global single-quote escaping that covers ASCII ' plus the entire
+        # PowerShell smart-quote range U+2018-U+201B is a safe sanitizer.
+        # Escaped range form: /['\u2018-\u201b]/g
+        - all:
+            - any:
+                - pattern: $STR.replace($RE, $REPL)
+                - pattern: $STR.replaceAll($RE, $REPL)
+          where:
+            - focus: $STR
+            - metavariable: $RE
+              regex: (?i)^/(?=\[[^\]]*'[^\]]*\])(?=\[[^\]]*\\u2018-\\u201b[^\]]*\])[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
+            - metavariable: $REPL
+              regex: ^["'`]?(?:''|)["'`]?$
+        # Literal range form: /['‘-‛]/g
+        - all:
+            - any:
+                - pattern: $STR.replace($RE, $REPL)
+                - pattern: $STR.replaceAll($RE, $REPL)
+          where:
+            - focus: $STR
+            - metavariable: $RE
+              regex: ^/(?=\[[^\]]*'[^\]]*\])(?=\[[^\]]*‘-‛[^\]]*\])[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
+            - metavariable: $REPL
+              regex: ^["'`]?(?:''|)["'`]?$
+        # Individual escaped forms: \u2018, \u2019, \u201A, \u201B all present.
+        - all:
+            - any:
+                - pattern: $STR.replace($RE, $REPL)
+                - pattern: $STR.replaceAll($RE, $REPL)
+          where:
+            - focus: $STR
+            - metavariable: $RE
+              regex: (?i)^/(?=\[[^\]]*')(?=\[[^\]]*\\u2018)(?=\[[^\]]*\\u2019)(?=\[[^\]]*\\u201a)(?=\[[^\]]*\\u201b)[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
+            - metavariable: $REPL
+              regex: ^["'`]?(?:''|)["'`]?$
+        # Individual literal forms: ‘, ’, ‚, ‛ plus ASCII ' all present.
+        - all:
+            - any:
+                - pattern: $STR.replace($RE, $REPL)
+                - pattern: $STR.replaceAll($RE, $REPL)
+          where:
+            - focus: $STR
+            - metavariable: $RE
+              regex: ^/(?=\[[^\]]*')(?=\[[^\]]*‘)(?=\[[^\]]*’)(?=\[[^\]]*‚)(?=\[[^\]]*‛)[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
+            - metavariable: $REPL
+              regex: ^["'`]?(?:''|)["'`]?$

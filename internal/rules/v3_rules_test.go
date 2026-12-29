@@ -83,7 +83,7 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 	for _, tc := range []struct{ sink, rule string }{
 		{"fs-read", "FS-PATH-TRAVERSAL"}, {"fs-write-taint", "FS-PATH-TRAVERSAL-WRITE"}, {"fs-delete-taint", "FS-PATH-TRAVERSAL-DELETE"},
 		{"fs-weak-guard", "FS-WEAK-PATH-GUARD"},
-		{"cmd-exec", "CMD-INJECTION"}, {"cmd-eval", "CMD-CODE-EVAL"}, {"ssrf-url", "SSRF-UNRESTRICTED-URL"}, {"ssrf-redirect-bypass", "SSRF-REDIRECT-BYPASS"}, {"sql-query", "SQL-INJECTION"},
+		{"cmd-exec", "CMD-INJECTION"}, {"cmd-powershell-exec", "CMD-INJECTION"}, {"cmd-eval", "CMD-CODE-EVAL"}, {"ssrf-url", "SSRF-UNRESTRICTED-URL"}, {"ssrf-redirect-bypass", "SSRF-REDIRECT-BYPASS"}, {"sql-query", "SQL-INJECTION"},
 		{"cmd-arg-exec", "CMD-ARG-INJECTION"},
 		{"env-dynamic-lookup", "ENV-DYNAMIC-LOOKUP"},
 	} {

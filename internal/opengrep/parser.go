@@ -254,6 +254,7 @@ var knownRuleIDs = map[string]bool{
 	"fs-read":                 true,
 	"cmd-exec":                true,
 	"cmd-arg-exec":            true,
+	"cmd-powershell-exec":     true,
 	"cmd-eval":                true,
 	"fs-write-taint":          true,
 	"fs-delete-taint":         true,

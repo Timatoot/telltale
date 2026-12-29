@@ -139,7 +139,7 @@ func TestSARIFSchema(t *testing.T) {
 	}
 }
 
-// Exercise the real CLI and engine across v3, v6, v7, and wave4 fixtures
+// Exercise the real CLI and engine across v3, v6, v7, wave4, and rev22 fixtures
 // (including resources, transports, OAuth, and ENV-* findings) against the
 // vendored offline SARIF 2.1.0 schema with a single CLI build.
 func validateFixtureSuiteSARIF(t *testing.T, schema string) {
@@ -158,6 +158,7 @@ func validateFixtureSuiteSARIF(t *testing.T, schema string) {
 		{"../../testdata/fixtures/v6_*", 8},
 		{"../../testdata/fixtures/v7_*", 8},
 		{"../../testdata/fixtures/wave4_*", 9},
+		{"../../testdata/fixtures/rev22_*", 2},
 	} {
 		found, err := filepath.Glob(suite.glob)
 		if err != nil || len(found) != suite.want {

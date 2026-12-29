@@ -82,6 +82,8 @@ def f(p):
 		{"python/fs_read_sinks_extra.yaml", "import h5py\nh5py.File(p)\n"},
 		{"python/sql_taint.yaml", `def f(x): return db.scalars(f"SELECT * FROM t WHERE a={x}")`},
 		{"typescript/contract_exec_net.yaml", `import tls from "node:tls"; tls.connect(443);`},
+		{"typescript/cmd_powershell_taint.yaml", `import { spawnSync } from "node:child_process"; spawnSync("pwsh", ["-EncodedCommand", input]);`},
+		{"typescript/cmd_powershell_taint.yaml", `const run = require("child_process").execFile; run("/usr/bin/powershell.exe", ["-Command", input]);`},
 		{"python/code_eval_bridge.yaml", "def f(code): return runner.run_python(code)\n"},
 	}
 	for _, tc := range minimalCases {
@@ -175,6 +177,27 @@ func TestPrunePreservesWeakGuardJoinResolveExemption(t *testing.T) {
 	pruned := pruneRuleYAML("typescript/fs_weak_guard_join.yaml", dataMap["typescript/fs_weak_guard_join.yaml"], scopeFlags{})
 	if !bytes.Contains(pruned, []byte("resolve)$")) {
 		t.Fatal("pruneRuleYAML erroneously deleted path.resolve exemption from typescript/fs_weak_guard_join.yaml")
+	}
+}
+
+func TestPrunePreservesPowerShellUnicodeSanitizer(t *testing.T) {
+	t.Parallel()
+	_, dataMap, err := loadEmbeddedRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{
+		`const safe = input.replace(/['\u2018-\u201b]/g, "''");`,
+		`const safe = input.replaceAll(/[‘’‚‛']/g, "''");`,
+	} {
+		flags := scanScopeFlags([]byte(src), false)
+		pruned := pruneRuleYAML("typescript/cmd_powershell_taint.yaml", dataMap["typescript/cmd_powershell_taint.yaml"], flags)
+		if !bytes.Contains(pruned, []byte("sanitizers:")) || !bytes.Contains(pruned, []byte("$STR.replace($RE, $REPL)")) {
+			t.Fatalf("pruneRuleYAML removed full-Unicode quote sanitizer for %q", src)
+		}
+		if bytes.Contains(pruned, []byte("sanitizers: []")) {
+			t.Fatalf("pruneRuleYAML emptied sanitizers for %q", src)
+		}
 	}
 }
 

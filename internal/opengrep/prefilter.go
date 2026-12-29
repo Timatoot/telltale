@@ -158,7 +158,7 @@ func scanScopeFlags(src []byte, isPython bool) scopeFlags {
 		fl.hasDotIncludes = bytes.Contains(src, []byte(".includes("))
 		fl.hasDotHas = bytes.Contains(src, []byte(".has("))
 		fl.hasJSInOp = bytes.Contains(src, []byte(" in "))
-		fl.hasDotReplace = bytes.Contains(src, []byte(".replace("))
+		fl.hasDotReplace = containsAny(src, ".replace(", ".replaceAll(")
 		fl.hasRequire = bytes.Contains(src, []byte("require("))
 		fl.hasFSExtra = bytes.Contains(src, []byte("fs-extra"))
 		fl.hasDeno = bytes.Contains(src, []byte("Deno."))
@@ -497,6 +497,9 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 	case "typescript/cmd_arg_taint.yaml":
 		return containsQuotedAny(src, "node:child_process", "child_process", "execa", "simple-git", "playwright", "puppeteer", "puppeteer-core", "playwright-core") ||
 			containsWordAny(src, "execFile", "execFileSync", "spawn", "spawnSync", "execa", "execaSync", "simpleGit", "launch")
+	case "typescript/cmd_powershell_taint.yaml":
+		return containsASCIIFold(src, "powershell") || containsASCIIFold(src, "pwsh") ||
+			containsAny(src, "-EncodedCommand", "-Command", "-encodedcommand", "-command")
 	case "typescript/cmd_sinks_extra.yaml":
 		return containsQuotedAny(src, "node:child_process", "child_process", "execa", "shelljs") ||
 			containsWordAny(src, "exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork", "execa", "Command", "osascript")
