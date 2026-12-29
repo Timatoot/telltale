@@ -80,7 +80,7 @@ Every Opengrep invocation (`runner.go`) passes `--taint-intrafile` by default so
   * Decoded JSON arrays cap at `1<<20` records; `env-exposure` matches without a metavariable source substitute `EnvSourceLabel = "environment"` as `TaintedParameter`.
 * **Handler-scope attribution (`internal/extract/{python,typescript}/source_in_call.go`, `internal/extract/extract.go`):**
   * Extractors use `SourceCalls`, `SinkParams`, and `HandlerSpan` to map intra-file helper sinks back to the enclosing MCP tool/resource handler and exact parameter name, suppressing false attribution to sibling handlers/parameters.
-  * Unresolvable taint parameters or spans emit synthetic `unresolved_taint_parameter` / `unresolved_sink_span` `ParseError` entries under `engine: "opengrep"` so `coverage_complete` reflects the gap.
+  * Unresolvable taint parameters or spans cause telltale's Python/TypeScript extractors to emit synthetic `unresolved_taint_parameter` / `unresolved_sink_span` `ParseError` entries. They keep `engine: "opengrep"` for consumer compatibility even though telltale generated them, and set `coverage_complete: false` like engine-originated `PartialParsing`/`errors[]` diagnostics (see [contracts-and-reporting.md](contracts-and-reporting.md)).
 
 ---
 
