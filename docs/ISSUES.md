@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**3 open issues** (2 ready to work on, 1 blocked upstream). **19 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**2 open issues** (1 ready to work on, 1 blocked upstream). **20 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -26,10 +26,10 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 0 | — |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 1 | `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 0 | — |
 | **Ready — Low-Priority Gaps** | 1 | `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 19 | `REV-1`, `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 20 | `REV-1`, `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-22`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -242,6 +242,8 @@
 - **Close when** `pkg/appaudit` implements the approved target contract with positive/negative fixtures (safe `window.parent.postMessage(..., "*")` negative, unvalidated inbound `message` handler with/without DOM sink, outbound-only no `result.sink`, DOM XSS sink positive), and `internal/probe`, `p1_apps` fixtures, tests, and docs are synced.
 
 ### REV-22 — Medium — Add PowerShell / `pwsh` Unicode single-quote escaping command-injection rule
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - No PowerShell, `pwsh`, `-EncodedCommand`, or Unicode single-quote (`U+2018`–`U+201B`) command-injection rule or sanitizer exists anywhere in `internal/opengrep/` or `internal/rules/` (only `internal/extract/facts/contract.go:14` and `pkg/skillaudit/traps.go:25-26` list `powershell`/`pwsh` for contract/skill deny-sets).
 - Add TypeScript/JS command-injection coverage in `internal/opengrep/rules/typescript/` for argv `powershell`/`pwsh` (and `-EncodedCommand` / `-Command`) sinks, ensuring weak ASCII-only escaping such as `.replace(/'/g, "''")` is not treated as a safe sanitizer (or explicitly flagged when Unicode single quotes `U+2018`–`U+201B` are unescaped, since PowerShell parses smart quotes as string delimiters). Wire prefilter tokens (`internal/opengrep/prefilter.go`), parser rule IDs/aliases (`internal/opengrep/parser.go`), rules catalog (`internal/rules/`), and docs.
