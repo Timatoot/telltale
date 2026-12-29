@@ -56,6 +56,7 @@ type handlerBody struct {
 	graph            facts.FunctionSummary
 	location         *model.Location
 	branches         map[string]*model.Location
+	branchReqPos     map[string]int
 	pendingBranches  []pendingBranch
 	paramDispatches  []paramBranches
 	tableDispatches  []tableDispatch
@@ -617,14 +618,14 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 	checkBase := func(base *sitter.Node, key string) bool {
 		base = unwrapExpr(base)
 		v := f.value(base, env)
-		if targetPos == 1 && v.reqArgsOwner == owner.Id() {
+		if v.reqArgsOwner == owner.Id() && bindingReqPos(v) == targetPos {
 			if key == "" {
 				return false
 			}
 			recordSlot(facts.Slot{Position: 1, Field: key, Request: true}, false)
 			return true
 		}
-		if targetPos == 1 && v.reqURIOwner == owner.Id() {
+		if v.reqURIOwner == owner.Id() && bindingReqPos(v) == targetPos {
 			recordSlot(facts.Slot{Position: 1, Field: "uri", Request: true}, true)
 			return true
 		}
@@ -660,7 +661,7 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 		f.remaining--
 		switch n.Kind() {
 		case "member_expression":
-			if targetPos == 1 && f.value(n, env).reqURIOwner == owner.Id() {
+			if v := f.value(n, env); v.reqURIOwner == owner.Id() && bindingReqPos(v) == targetPos {
 				recordSlot(facts.Slot{Position: 1, Field: "uri", Request: true}, true)
 				return
 			}
@@ -847,6 +848,9 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 			b := env.names[local]
 			if pos == 1 {
 				b.paramOwner, b.public = owner.Id(), key
+			}
+			if key == "params" && b.reqParamsOwner == 0 {
+				b.reqParamsOwner, b.reqPos = owner.Id(), pos
 			}
 			b.graphOwner, b.graphSlot = owner.Id(), facts.Slot{Position: pos, Field: key}
 			env.names[local] = b

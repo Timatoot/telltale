@@ -2667,7 +2667,7 @@ func (m *moduleSummary) applyImportedToolOverload(
 	case 2:
 		a0, a1 := args[0], args[1]
 		var descExpr *constExpr
-		if !hasDesc && a0.constExpr != nil && (a0.constExpr.kind == constExprImport || a0.constExpr.kind == constExprMember) {
+		if !hasDesc && a0.constExpr != nil && (a0.constExpr.kind == constExprImport || a0.constExpr.kind == constExprMember || a0.constExpr.kind == constExprTemplate) {
 			descExpr = a0.constExpr
 		}
 		if (a0.schemaExpr != nil && a0.schemaExpr.hasImport()) || descExpr != nil {
@@ -2702,7 +2702,7 @@ func (m *moduleSummary) applyImportedToolOverload(
 	case 1:
 		a0 := args[0]
 		var descExpr *constExpr
-		if !hasDesc && a0.constExpr != nil && (a0.constExpr.kind == constExprImport || a0.constExpr.kind == constExprMember) {
+		if !hasDesc && a0.constExpr != nil && (a0.constExpr.kind == constExprImport || a0.constExpr.kind == constExprMember || a0.constExpr.kind == constExprTemplate) {
 			descExpr = a0.constExpr
 		}
 		if (a0.schemaExpr != nil && a0.schemaExpr.hasImport()) || descExpr != nil {

@@ -612,18 +612,21 @@ func (f *sourceFile) requestField(n *sitter.Node, field string) *sitter.Node {
 	return n.ChildByFieldName("object")
 }
 
-func (f *sourceFile) nameSelector(n, fn *sitter.Node, env *scope) bool {
+func (f *sourceFile) nameSelectorPos(n, fn *sitter.Node, env *scope) (int, bool) {
 	n = unwrapExpr(n)
 	if kind(n) == "identifier" {
 		b, _ := env.lookup(f.text(n))
-		return b.reqNameOwner == fn.Id()
+		if b.reqNameOwner == fn.Id() {
+			return bindingReqPos(b), true
+		}
+		return 0, false
 	}
 	if base := f.requestField(n, "name"); base != nil {
 		if b := f.reference(base, env); requestParamsOwner(b) == fn.Id() {
-			return true
+			return bindingReqPos(b), true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // Summarize direct branches while their lexical bindings are in scope. A
@@ -651,16 +654,16 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			return
 		}
 	}
-	selector := func(n *sitter.Node) role {
-		if f.reference(n, env).reqURIOwner == fn.Id() {
-			return readResourceSchema
+	selector := func(n *sitter.Node) (role, int) {
+		if b := f.reference(n, env); b.reqURIOwner == fn.Id() {
+			return readResourceSchema, bindingReqPos(b)
 		}
-		if f.nameSelector(n, fn, env) {
-			return callSchema
+		if pos, ok := f.nameSelectorPos(n, fn, env); ok {
+			return callSchema, pos
 		}
-		return unknown
+		return unknown, 0
 	}
-	record := func(key role, prefix bool, value *sitter.Node, branch *model.Location) {
+	record := func(key role, prefix bool, reqPos int, value *sitter.Node, branch *model.Location) {
 		if branch == nil {
 			return
 		}
@@ -670,7 +673,7 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 				if expr := f.buildConstExpr(value, constTrail{}, 0, false); expr != nil {
 					b := f.body(fn)
 					f.remaining -= 48
-					b.pendingBranches = append(b.pendingBranches, pendingBranch{key: key, prefix: prefix, expr: expr, branch: branch})
+					b.pendingBranches = append(b.pendingBranches, pendingBranch{key: key, prefix: prefix, reqPos: reqPos, expr: expr, branch: branch})
 				}
 			}
 			return
@@ -688,12 +691,16 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			b.branches[*name] = nil
 		} else {
 			b.branches[*name] = branch
+			if b.branchReqPos == nil {
+				b.branchReqPos = make(map[string]int)
+			}
+			b.branchReqPos[*name] = max(1, reqPos)
 		}
 	}
 	switch stmt.Kind() {
 	case "switch_statement":
 		valNode := stmt.ChildByFieldName("value")
-		key := selector(valNode)
+		key, reqPos := selector(valNode)
 		paramPos := 0
 		if key == unknown {
 			if kk, kp := f.dispatchSelector(valNode, fn, env); kk == dispatchArgParam {
@@ -719,7 +726,7 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			}
 			loc.EndLine, loc.EndColumn = end.EndLine, end.EndColumn
 			if key != unknown {
-				record(key, false, clause.ChildByFieldName("value"), loc)
+				record(key, false, reqPos, clause.ChildByFieldName("value"), loc)
 			} else {
 				f.recordParamBranch(fn, paramPos, clause.ChildByFieldName("value"), loc)
 			}
@@ -728,8 +735,8 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 		test := unwrapExpr(stmt.ChildByFieldName("condition"))
 		if kind(test) == "call_expression" {
 			obj := f.requestField(test.ChildByFieldName("function"), "startsWith")
-			if selector(obj) == readResourceSchema {
-				record(readResourceSchema, true, onlyArgument(test.ChildByFieldName("arguments")), f.location(stmt.ChildByFieldName("consequence")))
+			if key, reqPos := selector(obj); key == readResourceSchema {
+				record(readResourceSchema, true, reqPos, onlyArgument(test.ChildByFieldName("arguments")), f.location(stmt.ChildByFieldName("consequence")))
 			}
 			return
 		}
@@ -737,11 +744,11 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			return
 		}
 		left, right := test.ChildByFieldName("left"), test.ChildByFieldName("right")
-		if selector(right) != unknown {
+		if key, _ := selector(right); key != unknown {
 			left, right = right, left
 		}
-		if key := selector(left); key != unknown {
-			record(key, false, right, f.location(stmt.ChildByFieldName("consequence")))
+		if key, reqPos := selector(left); key != unknown {
+			record(key, false, reqPos, right, f.location(stmt.ChildByFieldName("consequence")))
 			return
 		}
 		if kk, kp := f.dispatchSelector(right, fn, env); kk == dispatchArgParam {

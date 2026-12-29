@@ -28,7 +28,13 @@ func (f *sourceFile) literal(n *sitter.Node) *string {
 	if len(s) < 2 {
 		return nil
 	}
-	s = strings.ReplaceAll(s[1:len(s)-1], "\r\n", "\n")
+	return cookLiteral(s[1 : len(s)-1])
+}
+
+// cookLiteral decodes the raw body of a string or template-literal chunk.
+// Invalid or legacy escapes fail closed.
+func cookLiteral(raw string) *string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
 	var out strings.Builder
 	for {
@@ -80,6 +86,38 @@ func (f *sourceFile) literal(n *sitter.Node) *string {
 			s = rest[width:]
 		}
 	}
+}
+
+// templateParts walks a template string's literal chunks and substitution
+// expressions in source order. A callback returning false, an invalid escape,
+// or an unexpected child shape fails closed.
+func (f *sourceFile) templateParts(n *sitter.Node, onLiteral func(string) bool, onSubstitution func(*sitter.Node) bool) bool {
+	var raw strings.Builder
+	flush := func() bool {
+		if raw.Len() == 0 {
+			return true
+		}
+		cooked := cookLiteral(raw.String())
+		raw.Reset()
+		return cooked != nil && onLiteral(*cooked)
+	}
+	for child := range children(n) {
+		switch child.Kind() {
+		case "template_substitution":
+			if !flush() {
+				return false
+			}
+			expr := first(child)
+			if expr == nil || !onSubstitution(expr) {
+				return false
+			}
+		case "string_fragment", "escape_sequence":
+			raw.WriteString(f.text(child))
+		default:
+			return false
+		}
+	}
+	return flush()
 }
 
 func hexEscape(ch byte, s string) (rune, string, bool) {

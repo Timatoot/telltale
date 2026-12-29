@@ -230,38 +230,69 @@ func (f *sourceFile) ftSubtreeHasRegistrationCall(n *sitter.Node) bool {
 }
 
 func (f *sourceFile) ftResolveStaticArray(n *sitter.Node) ([]*sitter.Node, bool) {
-	if n == nil {
+	return f.ftResolveStaticArrayDepth(n, 0)
+}
+
+func (f *sourceFile) ftResolveStaticArrayDepth(n *sitter.Node, depth int) ([]*sitter.Node, bool) {
+	if n == nil || depth > maxToolListDepth || f.remaining < 0 {
 		return nil, false
 	}
 	u := unwrapExpr(n)
-	var arr *sitter.Node
-	switch kind(u) {
-	case "array":
-		arr = u
-	case "identifier":
+	if kind(u) == "identifier" {
 		resolved := f.constantValue(u)
 		if resolved == nil {
 			return nil, false
 		}
-		resolved = unwrapExpr(resolved)
-		if kind(resolved) != "array" {
+		u = unwrapExpr(resolved)
+	}
+	switch kind(u) {
+	case "ternary_expression":
+		if f.mutated[u.Id()] {
 			return nil, false
 		}
-		arr = resolved
+		consequence := u.ChildByFieldName("consequence")
+		alternative := u.ChildByFieldName("alternative")
+		if consequence == nil || alternative == nil {
+			return nil, false
+		}
+		left, ok := f.ftResolveStaticArrayDepth(consequence, depth+1)
+		if !ok {
+			return nil, false
+		}
+		right, ok := f.ftResolveStaticArrayDepth(alternative, depth+1)
+		if !ok {
+			return nil, false
+		}
+		if len(left)+len(right) > maxStaticListItems {
+			return nil, false
+		}
+		elems := make([]*sitter.Node, 0, len(left)+len(right))
+		elems = append(elems, left...)
+		elems = append(elems, right...)
+		return elems, true
+	case "array":
+		if f.mutated[u.Id()] {
+			return nil, false
+		}
+		var elems []*sitter.Node
+		for c := range children(u) {
+			if kind(c) == "spread_element" {
+				sub, ok := f.ftResolveStaticArrayDepth(first(c), depth+1)
+				if !ok || len(elems)+len(sub) > maxStaticListItems {
+					return nil, false
+				}
+				elems = append(elems, sub...)
+				continue
+			}
+			if len(elems) >= maxStaticListItems {
+				return nil, false
+			}
+			elems = append(elems, c)
+		}
+		return elems, true
 	default:
 		return nil, false
 	}
-	if f.mutated[arr.Id()] {
-		return nil, false
-	}
-	var elems []*sitter.Node
-	for c := range children(arr) {
-		if kind(c) == "spread_element" {
-			return nil, false
-		}
-		elems = append(elems, c)
-	}
-	return elems, true
 }
 
 func (f *sourceFile) ftLoopVarName(left *sitter.Node) string {
@@ -367,7 +398,25 @@ func (f *sourceFile) ftTryToolElement(elem *sitter.Node, localFns map[string]*si
 		return
 	}
 	u := unwrapExpr(elem)
+	if kind(u) == "identifier" {
+		if resolved := f.constantValue(u); resolved != nil {
+			resolved = unwrapExpr(resolved)
+			if kind(resolved) == "ternary_expression" {
+				u = resolved
+			}
+		}
+	}
 	switch kind(u) {
+	case "ternary_expression":
+		if f.mutated[u.Id()] {
+			return
+		}
+		if consequence := u.ChildByFieldName("consequence"); consequence != nil {
+			f.ftTryToolElement(consequence, localFns, existing)
+		}
+		if alternative := u.ChildByFieldName("alternative"); alternative != nil {
+			f.ftTryToolElement(alternative, localFns, existing)
+		}
 	case "object":
 		obj := f.object(u)
 		nameNode := obj.values["name"]
