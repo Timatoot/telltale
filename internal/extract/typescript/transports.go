@@ -433,6 +433,8 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 	switch ref.qualified {
 	case "@modelcontextprotocol/sdk/server/stdio.StdioServerTransport", "@modelcontextprotocol/server.StdioServerTransport", "@modelcontextprotocol/node.StdioServerTransport":
 		kindName = "stdio"
+	case "@modelcontextprotocol/server.serveStdio":
+		kindName = "stdio"
 	case "@modelcontextprotocol/sdk/server/sse.SSEServerTransport", "@modelcontextprotocol/server.SSEServerTransport", "@modelcontextprotocol/node.SSEServerTransport":
 		kindName = "sse"
 	case "@modelcontextprotocol/sdk/server/streamableHttp.StreamableHTTPServerTransport",
@@ -455,12 +457,18 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		f.deferTransport(func() {
 			f.dnsOptionsFromArgs(id, args)
 		})
-	case "express":
+	case "express", "@modelcontextprotocol/express.createMcpExpressApp", "@modelcontextprotocol/sdk/server/express.createMcpExpressApp":
 		if f.expressApps == nil {
 			f.expressApps = make(map[uintptr]bool)
 		}
 		f.expressApps[id] = true
 		f.transports.MarkExpressOrNode(id)
+		if ref.qualified != "express" {
+			f.transports.Options(id).FrameworkDefaultDNS = true
+			f.deferTransport(func() {
+				f.dnsOptionsFromArgs(id, args)
+			})
+		}
 	case "express.Router":
 		if f.expressRouters == nil {
 			f.expressRouters = make(map[uintptr]bool)
@@ -508,14 +516,22 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		f.deferTransport(func() {
 			f.applyCORSOptions(id, firstArg, true)
 		})
-	case "hono/bearer-auth.bearerAuth":
+	case "hono/bearer-auth.bearerAuth", "@modelcontextprotocol/express.requireBearerAuth":
 		f.transports.Options(id).Auth = true
+	case "@modelcontextprotocol/node.localhostHostValidation", "@modelcontextprotocol/node.localhostOriginValidation",
+		"@modelcontextprotocol/express.localhostHostValidation", "@modelcontextprotocol/express.localhostOriginValidation":
+		f.markHostOriginGuardScope(id)
 	}
-	if strings.HasSuffix(f.text(fn), "createMcpExpressApp") {
-		f.transports.Options(id).FrameworkDefaultDNS = true
-		f.deferTransport(func() {
-			f.dnsOptionsFromArgs(id, args)
-		})
+	if localFn := ref.handler; localFn != nil {
+		if f.fnTransportReturnIsHostOriginGuard(localFn.Id()) {
+			f.markHostOriginGuardScope(id)
+		} else if localFn.StartByte() > n.StartByte() {
+			f.deferTransport(func() {
+				if f.fnTransportReturnIsHostOriginGuard(localFn.Id()) {
+					f.markHostOriginGuardScope(id)
+				}
+			})
+		}
 	}
 	if ref.role == fastConstructor {
 		auth := f.object(firstArg).values["authenticate"]
@@ -708,6 +724,103 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 type transportRoute struct {
 	app  uintptr
 	path string
+}
+
+func (f *sourceFile) isHostOriginGuardScope(id uintptr) bool {
+	if id == 0 || !f.transports.HasScope(id) {
+		return false
+	}
+	opts := f.transports.Options(id)
+	return opts.DNS && opts.ExplicitHostOrigin
+}
+
+func (f *sourceFile) markHostOriginGuardScope(id uintptr) {
+	if id == 0 {
+		return
+	}
+	opts := f.transports.Options(id)
+	opts.DNS = true
+	opts.ExplicitHostOrigin = true
+}
+
+func (f *sourceFile) fnTransportReturnIsHostOriginGuard(fnID uintptr) bool {
+	if fnID == 0 || f.fnTransportConf[fnID] {
+		return false
+	}
+	return f.isHostOriginGuardScope(f.fnTransportReturn[fnID])
+}
+
+func hostOriginGuardContext(call, owner *sitter.Node) (condition, returned bool) {
+	if call == nil || owner == nil {
+		return false, false
+	}
+	for p := call.Parent(); p != nil; p = p.Parent() {
+		if p.Id() == owner.Id() {
+			if kind(p) == "arrow_function" {
+				body := p.ChildByFieldName("body")
+				if body != nil && kind(body) != "statement_block" &&
+					call.StartByte() >= body.StartByte() && call.EndByte() <= body.EndByte() {
+					return false, true
+				}
+			}
+			return false, false
+		}
+		if isFunction(p) {
+			return false, false
+		}
+		switch p.Kind() {
+		case "if_statement":
+			cond := p.ChildByFieldName("condition")
+			return cond != nil && call.StartByte() >= cond.StartByte() && call.EndByte() <= cond.EndByte(), false
+		case "ternary_expression":
+			cond := p.ChildByFieldName("condition")
+			return cond != nil && call.StartByte() >= cond.StartByte() && call.EndByte() <= cond.EndByte(), false
+		case "return_statement":
+			return false, true
+		case "statement_block":
+			return false, false
+		}
+	}
+	return false, false
+}
+
+func (f *sourceFile) observeHostOriginGuardCall(n *sitter.Node, env *scope, owner *sitter.Node) {
+	if n == nil || owner == nil || f.remaining < 0 {
+		return
+	}
+	inCondition, inReturn := hostOriginGuardContext(n, owner)
+	if !inCondition && !inReturn {
+		return
+	}
+	fn := unwrapExpr(n.ChildByFieldName("function"))
+	if fn == nil {
+		return
+	}
+	switch kind(fn) {
+	case "identifier", "member_expression":
+		b := f.reference(fn, env)
+		if f.isHostOriginGuardScope(b.transportNode) || (b.handler != nil && f.isHostOriginGuardScope(b.handler.Id())) {
+			f.markHostOriginGuardScope(owner.Id())
+			return
+		}
+		if b.handler != nil && b.handler.StartByte() > n.StartByte() {
+			f.deferTransport(func() {
+				if f.isHostOriginGuardScope(b.handler.Id()) {
+					f.markHostOriginGuardScope(owner.Id())
+				}
+			})
+		}
+	case "call_expression":
+		if f.isHostOriginGuardScope(fn.Id()) {
+			f.markHostOriginGuardScope(owner.Id())
+			return
+		}
+		f.deferTransport(func() {
+			if f.isHostOriginGuardScope(fn.Id()) {
+				f.markHostOriginGuardScope(owner.Id())
+			}
+		})
+	}
 }
 
 func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, appSym facts.TransportSymbol, method string, env *scope) {

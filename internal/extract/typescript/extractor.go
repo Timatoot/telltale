@@ -328,7 +328,8 @@ type sourceFile struct {
 	importRefs               map[uintptr]importRef
 	nodeHandlers             map[uintptr]handlerRef
 	nodeFuncNodes            map[uintptr]*sitter.Node
-	zodCalls                 map[uintptr]bool
+	zodCalls                 map[uintptr]zodCallInfo
+	fromJsonSchemaCalls      map[uintptr]bool
 	zodToJsonSchemaCalls     map[uintptr]bool
 	objectFreezeCalls        map[uintptr]bool
 	mutated                  map[uintptr]bool
@@ -425,7 +426,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.importRefs = make(map[uintptr]importRef)
 	f.nodeHandlers = make(map[uintptr]handlerRef)
 	f.nodeFuncNodes = make(map[uintptr]*sitter.Node)
-	f.zodCalls = make(map[uintptr]bool)
+	f.zodCalls = make(map[uintptr]zodCallInfo)
+	f.fromJsonSchemaCalls = make(map[uintptr]bool)
 	f.zodToJsonSchemaCalls = make(map[uintptr]bool)
 	f.objectFreezeCalls = make(map[uintptr]bool)
 	f.mutated = make(map[uintptr]bool)
@@ -614,6 +616,9 @@ const (
 	server
 	zod
 	zodCoerce
+	zodIso
+	zodNamed
+	fromJsonSchemaFn
 	zodToJsonSchemaModule
 	zodToJsonSchemaFn
 	lowModule
@@ -654,6 +659,7 @@ type binding struct {
 	graphSlot       facts.Slot
 	srcOwner        uintptr
 	srcSlot         facts.Slot
+	zodName         string
 	paramOwner      uintptr
 	public          string
 	reqParamsOwner  uintptr
@@ -1003,12 +1009,16 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		fnExpr := unwrapExpr(fn)
 		f.recordCallTarget(n, fnExpr, env)
 		f.observeBoundMethodCall(n, env)
-		if fnRef := f.reference(fnExpr, env); fnRef.role == zodToJsonSchemaFn || fnRef.role == zodToJsonSchemaModule {
+		fnRef := f.reference(fnExpr, env)
+		if fnRef.role == zodToJsonSchemaFn || fnRef.role == zodToJsonSchemaModule {
 			f.zodToJsonSchemaCalls[n.Id()] = true
 		} else if kind(fnExpr) == "identifier" && f.text(fnExpr) == "zodToJsonSchema" {
 			if _, declared := env.lookup("zodToJsonSchema"); !declared {
 				f.zodToJsonSchemaCalls[n.Id()] = true
 			}
+		}
+		if fnRef.role == fromJsonSchemaFn {
+			f.fromJsonSchemaCalls[n.Id()] = true
 		}
 		if kind(fn) == "import" || (kind(fn) == "identifier" && f.text(fn) == "require") {
 			_, shadowed := env.lookup("require")
@@ -1025,8 +1035,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			obj := fn.ChildByFieldName("object")
 			receiver := f.reference(obj, env).role
 			method := f.text(fn.ChildByFieldName("property"))
-			if receiver == zod || (receiver == zodCoerce && isZodCoercedScalar(method)) {
-				f.zodCalls[n.Id()] = true
+			switch {
+			case receiver == zod:
+				f.zodCalls[n.Id()] = zodCallInfo{method: method, typ: zodTopLevelType(method)}
+			case receiver == zodIso && isZodISOMethod(method):
+				f.zodCalls[n.Id()] = zodCallInfo{method: method, typ: "string"}
+			case receiver == zodCoerce && isZodCoercedScalar(method):
+				f.zodCalls[n.Id()] = zodCallInfo{method: method, typ: method}
 			}
 			switch method {
 			case "freeze":
@@ -1051,6 +1066,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.recordWrite(obj)
 			case "addSubnet", "addAddress":
 				f.observeBlockListCall(n, obj, method, n.ChildByFieldName("arguments"), env)
+			}
+		}
+		if kind(fn) == "identifier" {
+			if b := f.reference(fn, env); b.role == zodNamed && b.zodName != "" {
+				f.zodCalls[n.Id()] = zodCallInfo{method: b.zodName, typ: zodTopLevelType(b.zodName)}
 			}
 		}
 		f.observeCall(n, env, owner)
@@ -1111,6 +1131,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				if n.Kind() == "arrow_function" {
 					if expr := n.ChildByFieldName("body"); kind(expr) != "statement_block" {
 						f.factoryReturnValue(n, expr, env)
+						f.recordFactoryTransportReturn(n.Id(), expr, env)
 					}
 				}
 			}
@@ -1136,6 +1157,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "switch_statement", "if_statement":
 		f.dispatch(n, owner, env)
 	}
+	if n.Kind() == "call_expression" {
+		f.observeHostOriginGuardCall(n, env, owner)
+	}
 	if isFunction(n) {
 		f.analyzeTransportAuthFunction(n, env)
 	}
@@ -1157,6 +1181,8 @@ func moduleRole(name *string) role {
 			return lowModule
 		case "@modelcontextprotocol/sdk/types", "@modelcontextprotocol/sdk/types.js":
 			return schemaModule
+		case "@modelcontextprotocol/express":
+			return sdkV2Module
 		case "fastmcp":
 			return fastModule
 		case "tmcp":
@@ -1228,6 +1254,14 @@ func member(module binding, name string) binding {
 		return binding{role: zod}
 	case module.role == zod && name == "coerce":
 		return binding{role: zodCoerce}
+	case module.role == zod && name == "iso":
+		return binding{role: zodIso}
+	case module.role == zod && isZodNamedConstructor(name):
+		return binding{role: zodNamed, zodName: name}
+	case module.role == sdkV2Module && name == "fromJsonSchema":
+		field := module.importMember(name)
+		field.role = fromJsonSchemaFn
+		return field
 	case module.role == zodToJsonSchemaModule && name == "zodToJsonSchema":
 		return binding{role: zodToJsonSchemaFn}
 	default:

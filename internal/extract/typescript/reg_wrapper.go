@@ -984,11 +984,10 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 
 func (f *sourceFile) unwrapZodObjectWrapperArg(n *sitter.Node) *sitter.Node {
 	n = unwrapExpr(n)
-	if kind(n) != "call_expression" || !f.zodCalls[n.Id()] {
+	if kind(n) != "call_expression" {
 		return nil
 	}
-	fn := unwrapExpr(n.ChildByFieldName("function"))
-	if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "object" {
+	if info, ok := f.zodCalls[n.Id()]; !ok || info.method != "object" {
 		return nil
 	}
 	return onlyArgument(n.ChildByFieldName("arguments"))
