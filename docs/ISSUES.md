@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**6 open issues** (5 ready to work on, 1 blocked upstream). **16 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**5 open issues** (4 ready to work on, 1 blocked upstream). **17 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -26,10 +26,10 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 1 | `REV-8` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 2 | `REV-14`, `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 1 | `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 16 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 17 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -169,6 +169,8 @@
 - **Close when** `pkg/skillaudit/trifecta.go` enforces command-token boundaries and cautionary/negation/context handling while preserving detection of real malicious primitives in fenced code blocks and imperative instructions, with positive and negative tests in `pkg/skillaudit/`.
 
 ### REV-14 — Medium — Require `.runIn*` execution for `vm.Script` `CMD-CODE-EVAL` findings
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - Both `internal/opengrep/rules/typescript/code_eval_bridge.yaml:350-351` (mapped via `internal/opengrep/parser.go:283` and `internal/rules/engine.go:478`) and `internal/opengrep/rules/typescript/cmd_taint.yaml:384-445` treat bare `new Script(input)` / `new vm.Script(input)` as a `CMD-CODE-EVAL` sink, causing false positives on compile-only validation. Only `contract_exec_net.yaml:93-170` currently requires `.runInThisContext` / `.runInNewContext` / `.runInContext`.
 - Replace bare constructor sinks with taint propagation from `new [vm.]Script(input)` to `.runIn(?:ThisContext|NewContext|Context)(...)` sinks; update existing positive fixtures (`internal/opengrep/rules/typescript/cmd_taint.ts:49-50`, `v3_taint.js:17-18`) to execute the script and add a compile-only negative fixture.
