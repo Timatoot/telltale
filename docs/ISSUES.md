@@ -135,6 +135,8 @@
 
 ### REV-11 — High — Add GitPython / `simple-git` argument-injection sanitizers (`CMD-ARG-INJECTION`)
 
+> **Status: Completed (ready part)** — merged on `main` (2026-12-29); dedup granularity left unchanged pending Open Maintainer Decision #2.
+
 - **Confirmed sanitizer gaps (ready):**
   - `internal/opengrep/rules/python/cmd_arg_taint.yaml:41-54, 247-352` and `python/cmd_sinks_extra.yaml:584-689` omit all GitPython sinks (`$REPO.git.execute`, `git.Git(...).execute`, `$REPO.git.$METHOD`) from `.startswith("-")` and `re.fullmatch(...)` sanitizer branches, only match bare `if $CHECKED.startswith("-")` (not compound `if x and x.startswith("-")`), and do not model list-mutation filters (`+= [...]`, `.append(...)`).
   - Sanitizers couple the `if` guard to a direct sink in the same matched block (`python/cmd_arg_taint.yaml:247-352`, `python/cmd_sinks_extra.yaml:584-689`, `typescript/cmd_arg_taint.yaml:613-809`), dropping guards when a helper call sits between the check and sink (e.g., `git_show` -> `_resolve_show_revision` -> `repo.git.rev_parse`).
