@@ -43,3 +43,40 @@ export async function deleteSafeNumeric(id: string) {
   // ok: fs-delete-sinks-extra
   await fsExtra.remove(path.join(BASE, safeName));
 }
+
+// REV-15: server-created mkdtemp fallback cleanup is safe only under the requested-path guard.
+import { tmpdir } from "node:os";
+
+export async function deleteSafeTempFallback(requestedFilePath?: string) {
+  let resolvedPath = requestedFilePath;
+  if (requestedFilePath === undefined) {
+    const tempDir = await fs.promises.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+    resolvedPath = path.join(tempDir, "payload.bin");
+  }
+  if (requestedFilePath === undefined) {
+    // ok: fs-delete-sinks-extra
+    await removeAlias(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+}
+
+export async function deleteSafeTempFallbackFsExtra(requestedFilePath?: string) {
+  let resolvedPath = requestedFilePath;
+  if (requestedFilePath === undefined) {
+    const tempDir = await fs.promises.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+    resolvedPath = path.join(tempDir, "payload.bin");
+  }
+  if (requestedFilePath === undefined) {
+    // ok: fs-delete-sinks-extra
+    await fsExtra.remove(path.dirname(resolvedPath));
+  }
+}
+
+export async function deleteUnsafeAttackerDirname(userPath: string) {
+  // ruleid: fs-delete-sinks-extra
+  await removeAlias(path.dirname(userPath), { recursive: true, force: true });
+}
+
+export async function deleteUnsafeAttackerFsExtra(userPath: string) {
+  // ruleid: fs-delete-sinks-extra
+  await fsExtra.remove(path.dirname(userPath));
+}

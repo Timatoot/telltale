@@ -215,3 +215,32 @@ function jsRev51DotReplaceDelete(name, other) {
     // ruleid: fs-delete-taint
     fs.unlinkSync(path.join(jsRoot, `${other}_${clean}`));
 }
+
+// REV-15 JS parity: server temp-dir cleanup guard and attacker-controlled dirname.
+function jsRev15SafeTempFallbackCleanup(requestedFilePath) {
+    const path = require("node:path");
+    const os = require("node:os");
+    let resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-temp-"));
+        resolvedPath = path.join(tempDir, "payload.bin");
+    }
+    if (requestedFilePath === undefined) {
+        // ok: fs-delete-taint
+        fs.rmSync(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+function jsRev15UnsafeAttackerDirname(userPath) {
+    const path = require("node:path");
+    // ruleid: fs-delete-taint
+    fs.rmSync(path.dirname(userPath), { recursive: true, force: true });
+}
+
+function jsRev15UnsafeGuardedOtherPath(requestedFilePath, userPath) {
+    const path = require("node:path");
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        fs.rmSync(path.dirname(userPath), { recursive: true, force: true });
+    }
+}

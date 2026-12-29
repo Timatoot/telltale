@@ -6162,3 +6162,183 @@ rules:
       - metavariable: $H
         regex: ^.*(?:^|\.)createHash\(
       exact: true
+    # Ephemeral mkdtemp fallback cleanup: path.dirname(resolvedPath) is only safe
+    # when resolvedPath falls back to a server-created temp directory and the
+    # delete is guarded by the caller-supplied path being undefined.
+    - all:
+      - any:
+        - pattern: path.dirname($RESOLVED)
+        - pattern: dirname($RESOLVED)
+      - inside:
+          any:
+          - pattern: |
+              if ($REQ === undefined) {
+                ...
+              }
+          - pattern: |
+              if ($REQ == undefined) {
+                ...
+              }
+          - pattern: |
+              if ($REQ == null) {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ === "undefined") {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ === 'undefined') {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ == "undefined") {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ == 'undefined') {
+                ...
+              }
+          - pattern: |
+              if ($REQ === undefined && ...) {
+                ...
+              }
+          - pattern: |
+              if ($REQ !== undefined) {
+                return ...;
+              }
+              ...
+          - pattern: |
+              if ($REQ !== undefined) {
+                throw $ERR;
+              }
+              ...
+      - inside:
+          any:
+          - pattern: |
+              $RESOLVED = $REQ;
+              ...
+          - pattern: |
+              function $F(..., $REQ, ...) {
+                ...
+                $RESOLVED = $REQ;
+                ...
+              }
+      - inside:
+          any:
+          - pattern: |
+              function $F(..., $REQ, ...) {
+                ...
+                $RESOLVED = path.join(await $MK(...), $CHUNK, ...);
+                ...
+              }
+          - pattern: |
+              function $F(..., $REQ, ...) {
+                ...
+                $RESOLVED = path.join($MK(...), $CHUNK, ...);
+                ...
+              }
+          - pattern: |
+              function $F(..., $REQ, ...) {
+                ...
+                $TMPDIR = await $MK(...);
+                ...
+                $RESOLVED = path.join($TMPDIR, $CHUNK, ...);
+                ...
+              }
+          - pattern: |
+              function $F(..., $REQ, ...) {
+                ...
+                $TMPDIR = $MK(...);
+                ...
+                $RESOLVED = path.join($TMPDIR, $CHUNK, ...);
+                ...
+              }
+      where:
+      - metavariable: $MK
+        regex: ^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*(?:promises\.)?mkdtemp(?:Sync)?$
+      - metavariable: $CHUNK
+        pattern: '"..."'
+      - comparison: str($RESOLVED) != str($REQ)
+      exact: true
+    - all:
+      - any:
+        - pattern: path.dirname($RESOLVED)
+        - pattern: dirname($RESOLVED)
+      - inside:
+          any:
+          - pattern: |
+              if ($REQ === undefined) {
+                ...
+              }
+          - pattern: |
+              if ($REQ == undefined) {
+                ...
+              }
+          - pattern: |
+              if ($REQ == null) {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ === "undefined") {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ === 'undefined') {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ == "undefined") {
+                ...
+              }
+          - pattern: |
+              if (typeof $REQ == 'undefined') {
+                ...
+              }
+          - pattern: |
+              if ($REQ === undefined && ...) {
+                ...
+              }
+          - pattern: |
+              if ($REQ !== undefined) {
+                return ...;
+              }
+              ...
+          - pattern: |
+              if ($REQ !== undefined) {
+                throw $ERR;
+              }
+              ...
+      - inside:
+          any:
+          - pattern: |
+              $RESOLVED = $REQ ?? path.join(await $MK(...), $CHUNK, ...);
+              ...
+          - pattern: |
+              $RESOLVED = $REQ ?? path.join($MK(...), $CHUNK, ...);
+              ...
+          - pattern: |
+              $RESOLVED = $REQ || path.join(await $MK(...), $CHUNK, ...);
+              ...
+          - pattern: |
+              $RESOLVED = $REQ || path.join($MK(...), $CHUNK, ...);
+              ...
+          - pattern: |
+              $RESOLVED = $REQ === undefined ? path.join(await $MK(...), $CHUNK, ...) : $REQ;
+              ...
+          - pattern: |
+              $RESOLVED = $REQ === undefined ? path.join($MK(...), $CHUNK, ...) : $REQ;
+              ...
+          - pattern: |
+              $RESOLVED = $REQ !== undefined ? $REQ : path.join(await $MK(...), $CHUNK, ...);
+              ...
+          - pattern: |
+              $RESOLVED = $REQ !== undefined ? $REQ : path.join($MK(...), $CHUNK, ...);
+              ...
+      where:
+      - metavariable: $MK
+        regex: ^(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*(?:promises\.)?mkdtemp(?:Sync)?$
+      - metavariable: $CHUNK
+        pattern: '"..."'
+      - comparison: str($RESOLVED) != str($REQ)
+      exact: true
