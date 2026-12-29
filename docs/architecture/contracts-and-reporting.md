@@ -51,7 +51,7 @@ Top-level object fields:
   * `mappings`: `cwe` (`[]string`), plus optional `1.3` `owasp`, `spec_refs`, `check_id`
 * **`unattributed_leads`** (`omitempty` array of `UnattributedLead`):
   * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && !coverage_complete`) from high-severity Opengrep taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
-  * Fields: `rule_id` (`cmd-exec` | `cmd-arg-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` | `ssrf-url` | `env-dynamic-lookup` | `env-exposure`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`; synthetic `"environment"` for `env-exposure` when no metavariable source exists; normalizes TS/JS shorthand `{url url}` → `{url}`).
+  * Fields: `rule_id` (`cmd-exec` | `cmd-powershell-exec` | `cmd-arg-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` | `ssrf-url` | `env-dynamic-lookup` | `env-exposure`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`; synthetic `"environment"` for `env-exposure` when no metavariable source exists; normalizes TS/JS shorthand `{url url}` → `{url}`).
   * Sorted by `(rule_id, span.path, span.start_line, span.start_column, span.end_line, span.end_column, category, normalized_callee, tainted_parameter)`. Strictly non-gating (never in `findings[]`, `summary`, exit `1`, or SARIF).
 * **`summary`**: `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete`, `policy_passed`, `analysis_exit_code` (`0` | `1` | `3`; never `2`).
 

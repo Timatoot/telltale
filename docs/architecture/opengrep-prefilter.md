@@ -9,10 +9,10 @@ This document specifies the soundness-critical Opengrep staging, pruning, shardi
 Before invoking Opengrep, `SinkAnalyzer.Analyze` runs `buildSnapshotPlan(snapshot, interfile)` purely in Go over the immutable snapshot bytes:
 
 * **Rule-level keyword screening (`ruleMatchesBytes`, `ruleMatchesInterfileFile`):**
-  * Each embedded YAML rule file declares a conservative set of syntactic sink tokens covering every sink construct recognized by that rule. A file is a candidate only when its raw bytes contain at least one required token (or, for SQL rules in `--interfile` mode, when language-wide SQL keyword detection matches via `containsAnySQLKeyword`).
+  * Each embedded YAML rule file declares a conservative set of syntactic sink tokens covering every sink construct recognized by that rule. A file is a candidate only when its raw bytes contain at least one required token (or, for SQL rules in `--interfile` mode, when language-wide SQL keyword detection matches via `containsAnySQLKeyword`). The TypeScript/JavaScript PowerShell rule matches case-insensitive `powershell`/`pwsh` tokens and `-Command`/`-EncodedCommand` spellings.
   * Rules with zero matching files in the snapshot are omitted from the staged rules directory.
 * **Per-scope clause pruning (`scopeFlags`, `scanScopeFlags`, `pruneRuleYAML`):**
-  * `scanScopeFlags` scans the union of candidate file bytes for literal token indicators representing optional sanitizer, exemption, or sink clauses.
+  * `scanScopeFlags` scans the union of candidate file bytes for literal token indicators representing optional sanitizer, exemption, or sink clauses (TS/JS `.replace(` and `.replaceAll(` indicators retain quote-escaping sanitizer clauses).
   * `pruneRuleYAML` removes only clauses whose required literal tokens are provably absent across all targeted files for that rule, keeping YAML structure valid and preserving full recall.
 * **Content-hash plan deduplication (`buildSnapshotPlan`, `pathDedup`):**
   * Candidate source files are grouped by `(language, SHA-256 content hash)`. Each group runs Opengrep once against the lexicographically first canonical path, which is the only path entering `langFiles`, `fileData`, staged rule `paths.include` lists, and shard targets.

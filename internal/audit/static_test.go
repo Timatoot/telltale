@@ -259,7 +259,7 @@ func TestZeroSurfaceIndicatorDeduplication(t *testing.T) {
 }
 
 func TestUnattributedLeadsPartialRepos(t *testing.T) {
-	wantRules := []string{"cmd-arg-exec", "cmd-eval", "cmd-exec", "fs-delete-taint", "fs-read", "fs-write-taint", "sql-query", "ssrf-redirect-bypass"}
+	wantRules := []string{"cmd-arg-exec", "cmd-eval", "cmd-exec", "cmd-powershell-exec", "fs-delete-taint", "fs-read", "fs-write-taint", "sql-query", "ssrf-redirect-bypass"}
 	// The generic SSRF match shares the redirect-bypass span and parameter.
 	taintRules := append(slices.Clone(wantRules), "ssrf-url")
 	structuralRules := []string{"exec", "fs-write", "fs-delete", "fs-overwrite", "network"}

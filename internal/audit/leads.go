@@ -24,28 +24,30 @@ func leadRulePriority(ruleID string) int {
 	switch ruleID {
 	case "cmd-exec":
 		return 1
-	case "cmd-arg-exec":
+	case "cmd-powershell-exec":
 		return 2
-	case "cmd-eval":
+	case "cmd-arg-exec":
 		return 3
-	case "sql-query":
+	case "cmd-eval":
 		return 4
-	case "fs-write-taint":
+	case "sql-query":
 		return 5
-	case "fs-delete-taint":
+	case "fs-write-taint":
 		return 6
-	case "fs-read":
+	case "fs-delete-taint":
 		return 7
-	case "ssrf-redirect-bypass":
+	case "fs-read":
 		return 8
-	case "ssrf-url":
+	case "ssrf-redirect-bypass":
 		return 9
-	case "env-dynamic-lookup":
+	case "ssrf-url":
 		return 10
-	case "env-exposure":
+	case "env-dynamic-lookup":
 		return 11
-	default:
+	case "env-exposure":
 		return 12
+	default:
+		return 13
 	}
 }
 
