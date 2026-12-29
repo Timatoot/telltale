@@ -103,6 +103,28 @@ Pure Go over CST-free per-file summaries, connecting thin MCP handlers to helper
   * Taint sinks: `fs-read`, `fs-write-taint`, `fs-delete-taint`, `fs-weak-guard` (carries closed-enum `GuardReason`), `cmd-exec`, `cmd-eval`, `cmd-arg-exec` (carries optional `BinaryHint`), `ssrf-url`, `ssrf-redirect-bypass`, `sql-query`, `env-dynamic-lookup`, `env-exposure`, `oauth-open-redirect`, `oauth-token-passthrough`.
   * Prefix normalization strips `rules.python.`, `rules.typescript.`, and `rules.`; split-file aliases (`ssrf-url-sinks-*`, `ssrf-redirect-bypass-clients`, `fs-*-sinks-extra`, `cmd-exec-sinks-extra`, `cmd-arg-sinks-extra`, `code-eval-bridge`) and weak-guard subrule IDs normalize to canonical IDs; `telltale-coverage-probe-*` matches are ignored; any other unexpected check ID fails fatally (exit `2`).
 
+### Known Upstream Parsing Limits & Incomplete Coverage
+
+Opengrep parser diagnostics remain coverage gaps in every report surface. An upstream `PartialParsing` diagnostic is recorded in `coverage.parse_errors` with `engine: "opengrep"`, the repo-relative file path, and `reason: "PartialParsing"`. It sets `summary.coverage_complete: false`, causes `--strict` exit `3`, and produces a `telltale-sweep` row with `coverage_complete: false`, a nonzero `parse_errors` count, and `partial` status. Documented upstream limitations are never downgraded to informational `analysis_limits.engine_warnings` and still count as incomplete coverage.
+
+**Confirmed upstream limitations:**
+
+* **Python 3.12 PEP 695 type parameters** (11 `PartialParsing` diagnostics observed for `digline__digline`). Minimal synthetic examples:
+
+  ```python
+  def identity[T](value: T) -> T:
+      return value
+
+  def translated[**P, R](func, /, *args, **kwargs):
+      return func
+  ```
+
+  Upstream Opengrep `2.0.x`–`2.1.x` lacked full PEP 695 type-parameter support and emitted `PartialParsing` for these forms; Opengrep `2.2.0` added support. On affected engine versions the diagnostic remains incomplete coverage even though its cause is a known upstream limitation.
+
+**Unexplained diagnostics (not a confirmed upstream limitation):**
+
+* The 20 `PartialParsing` diagnostics observed for `10xGraph__10xGraph` (`tenxgraph/core/graph/compiled_graph.py`) have no confirmed upstream cause. They are kept separate from the confirmed PEP 695 limitation and remain incomplete coverage. **Open follow-up:** capture the pinned Opengrep version and raw diagnostic, reduce `compiled_graph.py` to a minimal synthetic reproducer, and re-run it with Opengrep `2.2.0`; explain the cause or record a tracked upstream report before classifying the diagnostics as an engine limitation.
+
 ---
 
 ## 5. Static Rule Precision & Sanitizer Contracts (`internal/rules` & embedded YAML)

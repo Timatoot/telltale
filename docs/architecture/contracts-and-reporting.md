@@ -18,7 +18,7 @@ Top-level object fields:
 * **`coverage`** (`object`):
   * `files_scanned` (`int`)
   * `files_skipped` (`path`, `reason` ∈ `symlink` | `non_regular` | `size_cap` | `count_cap` | `total_cap` | `engine_skipped`)
-  * `parse_errors` (`path`, `engine`, `reason`; empty `path` permitted for scan-wide Opengrep, Tree-sitter, and verify-mode MCP diagnostics; duplicates compacted)
+  * `parse_errors` (`path`, `engine`, `reason`; empty `path` permitted for scan-wide Opengrep, Tree-sitter, and verify-mode MCP diagnostics; duplicates compacted; includes upstream `PartialParsing` diagnostics from documented parsing limits, which still count as incomplete coverage)
   * `tools_discovered` (`int`), `resources_discovered` (`int`), `transports_discovered` (`int`)
   * `unresolved_registrations` (`path`, `line`, `reason`), `unresolved_descriptions` (`tool_id`, `field`)
   * `static_only_tools`, `runtime_only_tools`, `ambiguous_joins` (verify mode only; omitted in static reports)
@@ -99,7 +99,7 @@ A separate strictly offline Go binary keeping `cmd/telltale` single-repo and sta
   * `--json <path>` (deterministic aggregated triage JSON), `--out-dir <dir>` (writes each completed per-repo `ScanReport` atomically as soon as it finishes; retains winning pass-2 report on escalation)
 * **Progress:** Serialized `[completed/total] sanitized-name (elapsed-seconds) [status]` lines to `stderr` only (never `stdout` or JSON). Completed per-repo reports survive cancellation or later aggregate errors; aggregate publication rolls back independently.
 * **Aggregated triage output:**
-  * Encodes `{"repositories": [...]}` with `repository`, `counts_by_severity`, `counts_by_family`, `tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, `parse_errors`, `coverage_complete`, `unattributed_leads`, `unannotated_sinks`, `interfile_enabled`, `interfile_fallback` (`omitempty`), `gating_count`, `error` (`omitempty`), `report_file` (`omitempty`), and 1-based `target_index` (in sorted input path order, avoiding absolute paths while distinguishing duplicate basenames).
+  * Encodes `{"repositories": [...]}` with `repository`, `counts_by_severity`, `counts_by_family`, `tools_discovered`, `resources_discovered`, `unresolved_registrations`, `cross_file_helper_calls`, `parse_errors`, `coverage_complete`, `unattributed_leads`, `unannotated_sinks`, `interfile_enabled`, `interfile_fallback` (`omitempty`), `gating_count`, `error` (`omitempty`), `report_file` (`omitempty`), and 1-based `target_index` (in sorted input path order, avoiding absolute paths while distinguishing duplicate basenames). `parse_errors` counts every repository `coverage.parse_errors` entry (including documented upstream `PartialParsing` limitations), and `coverage_complete: false` drives the row's `partial` status.
   * Ranked by: (1) finding counts/severities, (2) `unattributed_leads`, (3) `unannotated_sinks` (retained `exec`, `fs_write`, `fs_delete`, `network` sinks across resources and tools with all three hints null; forced to `0` when the repo has any findings), (4) error state & coverage health. `counts_by_family` is context only.
   * Terminal table includes `Leads`, `Interfile` (`yes` | `no` | `fallback:timeout` | `fallback:error`), and status (`"complete"`, `"partial"`, or error string).
   * Per-repo failures/timeouts do not abort remaining repos; sweep publishes the summary and exits `2` if any repo failed/timed out, else `1` on gating findings and `0` otherwise. Parent `SIGINT`/`SIGTERM` always exits `2`.
