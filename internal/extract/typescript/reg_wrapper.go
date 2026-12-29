@@ -509,7 +509,9 @@ func (f *sourceFile) analyzeRegWrappers() {
 		switch fn.Kind() {
 		case "function_declaration", "function_expression", "arrow_function":
 		case "method_definition":
-			if kind(fn.Parent()) != "object" {
+			switch kind(fn.Parent()) {
+			case "object", "class_body":
+			default:
 				continue
 			}
 		default:
@@ -527,6 +529,21 @@ func (f *sourceFile) analyzeRegWrappers() {
 		}
 		f.localWrappers[fn.Id()] = lw
 		reg.wrapperOwnerFnID = lw.fnID
+	}
+	if len(f.localWrappers) == 0 || len(f.localWrapperCalls) == 0 {
+		return
+	}
+	// A wrapper method call such as `this.registerTool(...)` matches the SDK
+	// registration method name, so suppress its standalone registration record
+	// once the call resolves to a local wrapper; expansion handles it instead.
+	for _, lwc := range f.localWrapperCalls {
+		if lwc.call == nil || lwc.targetFn == nil || f.localWrappers[lwc.targetFn.Id()] == nil {
+			continue
+		}
+		if f.suppressedRegCalls == nil {
+			f.suppressedRegCalls = make(map[uintptr]bool)
+		}
+		f.suppressedRegCalls[lwc.call.Id()] = true
 	}
 }
 
