@@ -205,6 +205,8 @@
 
 ### REV-23 — Low — Normalize and deduplicate `analysis_limits.cross_file_helper_calls`
 
+> **Status: Completed (ready part)** — merged on `main` (2026-12-29); same-file self-calls remain unchanged pending Open Maintainer Decision #6.
+
 - Python emits two identifier formats for the same target module: qualified calls set dotted `LimitModule` (`internal/extract/python/helpers.go:427-438`, e.g., `src.pkg.helper`), while imported class instances set repo-relative paths (`:357-364, 405-410`, e.g., `src/pkg/helper.py`). `internal/extract/facts/callchain.go:181` prefers `LimitModule` over `File` (`cmp.Or(e.LimitModule, e.File, fn.Path)`), so per-traversal `t.limits[module]` (`152-159`) does not collide and both entries are emitted. TypeScript always emits repo-relative paths.
 - `internal/model/report.go:442-444` sorts `CrossFileHelperCalls` without `slices.Compact` (and `internal/model/report_test.go:49-53, 135-137` currently asserts duplicates are preserved). Terminal/JSON/HTML reporters and `cmd/telltale-sweep/report.go:29, 71, 113, 149` consume the raw slice length, inflating sweep `Helper calls` counts.
 - **Ready part:** Prefer canonical repo-relative `e.File` over dotted `LimitModule` when both are available, and compact duplicates globally after sorting before sweep summarization and rendering (updating `report_test.go` and affected Python expected-string tests).
