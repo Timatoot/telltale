@@ -68,6 +68,10 @@ func TestTransportFindings(t *testing.T) {
 						}
 					case missingAuth:
 						severity = model.Medium
+						if tc.dns && !tc.unknown && tc.host != nil &&
+							(*tc.host == "localhost" || *tc.host == "127.0.0.1" || *tc.host == "::1") {
+							severity = model.Low
+						}
 						cwe = []string{"CWE-306"}
 						trigger = "missing_auth"
 					case wildcardCORS:
@@ -90,6 +94,44 @@ func TestTransportFindings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTransportLoopbackHostOriginDowngradeAndUnmountedHelper(t *testing.T) {
+	loc := model.Location{Path: "app.ts", StartLine: 8}
+	base := model.TransportFact{
+		TransportID: model.TransportIDForLanguage("ts", loc.Path, "streamable_http", 1),
+		Kind:        "streamable_http",
+		Location:    loc,
+		BindHost:    new("127.0.0.1"),
+	}
+	unprotected := EvaluateTransports([]model.TransportFact{base}, false)
+	if len(unprotected) != 2 || unprotected[0].ID != missingAuth || unprotected[0].Severity != model.Medium {
+		t.Fatalf("unguarded loopback must remain medium: %+v", unprotected)
+	}
+	protected := base
+	protected.DNSRebindingProtected = true
+	hits := EvaluateTransports([]model.TransportFact{protected}, false)
+	if len(hits) != 1 || hits[0].ID != missingAuth || hits[0].Severity != model.Low {
+		t.Fatalf("loopback with host/origin protection must be low: %+v", hits)
+	}
+	explicit := protected
+	explicit.ExplicitHostOrigin = true
+	hits = EvaluateTransports([]model.TransportFact{explicit}, false)
+	if len(hits) != 1 || hits[0].ID != missingAuth || hits[0].Severity != model.Low {
+		t.Fatalf("loopback with explicit host/origin must be low: %+v", hits)
+	}
+	helper := base
+	helper.BindHost = nil
+	helper.BindHostUnresolved = true
+	helper.UnmountedHelper = true
+	if hits := EvaluateTransports([]model.TransportFact{helper}, false); len(hits) != 0 {
+		t.Fatalf("unmounted createMcpHandler helper must be suppressed: %+v", hits)
+	}
+	helper.UnmountedHelper = false
+	hits = EvaluateTransports([]model.TransportFact{helper}, false)
+	if len(hits) != 1 || hits[0].ID != missingAuth || hits[0].Severity != model.Medium {
+		t.Fatalf("mounted unresolved helper must still report medium missing auth: %+v", hits)
 	}
 }
 

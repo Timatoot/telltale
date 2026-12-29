@@ -33,6 +33,7 @@ type TransportOptions struct {
 	CORS                     bool
 	ReflectedCORS            bool
 	CredentialsCORS          bool
+	HelperOnly               bool
 }
 
 // Bind records explicit listener addresses. Multiple incompatible listeners
@@ -78,17 +79,26 @@ type TransportSymbol struct {
 	Name string
 }
 
+// TransportPredicateRef records a predicate call awaiting cross-file proof.
+type TransportPredicateRef struct {
+	Target  TransportSymbol
+	Awaited bool
+}
+
 // TransportScopeSummary is the CST-free representation of one local transport scope.
 type TransportScopeSummary struct {
 	ID                uint32
 	Options           TransportOptions
 	IsExpressOrNode   bool
+	RouteMount        bool
 	Parents           []uint32
 	MountParents      []uint32
 	Middleware        []uint32
 	ParentImports     []TransportSymbol
 	MiddlewareImports []TransportSymbol
 	MiddlewareCalls   []TransportSymbol
+	AuthPredicates    []TransportPredicateRef
+	LocalhostGuards   []TransportSymbol
 }
 
 // TransportExportEdge maps an exported symbol to a local scope or re-export target.
@@ -99,6 +109,9 @@ type TransportExportEdge struct {
 	IsWrapper             bool
 	AuthMiddleware        bool
 	AuthMiddlewareFactory bool
+	AuthPredicate         bool
+	AuthPredicateAsync    bool
+	LocalhostGuard        bool
 	ReExport              TransportSymbol
 }
 
@@ -130,12 +143,15 @@ type TransportModuleSummary struct {
 type transportScope struct {
 	TransportOptions
 	isExpressOrNode   bool
+	routeMount        bool
 	parents           []uintptr
 	mountParents      []uintptr
 	middleware        []uintptr
 	parentImports     []TransportSymbol
 	middlewareImports []TransportSymbol
 	middlewareCalls   []TransportSymbol
+	authPredicates    []TransportPredicateRef
+	localhostGuards   []TransportSymbol
 }
 
 type transportSite struct {
@@ -160,6 +176,9 @@ type transportExport struct {
 	isWrapper             bool
 	authMiddleware        bool
 	authMiddlewareFactory bool
+	authPredicate         bool
+	authPredicateAsync    bool
+	localhostGuard        bool
 	reExport              TransportSymbol
 }
 
@@ -178,6 +197,7 @@ type TransportIndex struct {
 	exports       map[string]transportExport
 	mounts        []transportMount
 	wrappers      []transportWrapper
+	linked        map[uintptr]bool
 }
 
 // NewScope allocates a synthetic scope ID distinct from Tree-sitter node addresses.
@@ -212,8 +232,48 @@ func (t *TransportIndex) MarkExpressOrNode(id uintptr) {
 	}
 }
 
+// MarkRouteMount records that id is an application route or middleware mount.
+func (t *TransportIndex) MarkRouteMount(id uintptr) {
+	if id != 0 {
+		t.scope(id).routeMount = true
+	}
+}
+
+// AuthPredicateImport defers a predicate proof until cross-file linking.
+func (t *TransportIndex) AuthPredicateImport(id uintptr, target TransportSymbol, awaited bool) {
+	if id != 0 && target.File != "" && target.Name != "" {
+		s := t.scope(id)
+		s.authPredicates = append(s.authPredicates, TransportPredicateRef{Target: target, Awaited: awaited})
+	}
+}
+
+// LocalhostGuardImport defers a localhost host/origin guard proof until linking.
+func (t *TransportIndex) LocalhostGuardImport(id uintptr, target TransportSymbol) {
+	if id != 0 && target.File != "" && target.Name != "" {
+		s := t.scope(id)
+		s.localhostGuards = append(s.localhostGuards, target)
+	}
+}
+
+func (t *TransportIndex) markLinked(id uintptr) {
+	if id == 0 {
+		return
+	}
+	if t.linked == nil {
+		t.linked = make(map[uintptr]bool)
+	}
+	t.linked[id] = true
+}
+
+// IsLinked reports whether id participated in any transport edge.
+func (t *TransportIndex) IsLinked(id uintptr) bool {
+	return id != 0 && t.linked[id]
+}
+
 func (t *TransportIndex) Inherit(id, parent uintptr) {
 	if id != 0 && parent != 0 && id != parent {
+		t.markLinked(id)
+		t.markLinked(parent)
 		s := t.scope(id)
 		s.parents = append(s.parents, parent)
 	}
@@ -221,6 +281,8 @@ func (t *TransportIndex) Inherit(id, parent uintptr) {
 
 func (t *TransportIndex) Middleware(id, handler uintptr) {
 	if id != 0 && handler != 0 {
+		t.markLinked(id)
+		t.markLinked(handler)
 		s := t.scope(id)
 		s.middleware = append(s.middleware, handler)
 	}
@@ -229,6 +291,8 @@ func (t *TransportIndex) Middleware(id, handler uintptr) {
 // Mount records an alternative parent chain for a locally shared handler/router.
 func (t *TransportIndex) Mount(id, parent uintptr) {
 	if id != 0 && parent != 0 && id != parent {
+		t.markLinked(id)
+		t.markLinked(parent)
 		t.scope(parent)
 		s := t.scope(id)
 		s.mountParents = append(s.mountParents, parent)
@@ -289,6 +353,21 @@ func (t *TransportIndex) MarkAuthMiddlewareFactory(name string) {
 	t.exports[name] = exp
 }
 
+// MarkAuthPredicate marks a proven exported request-auth predicate function.
+func (t *TransportIndex) MarkAuthPredicate(name string, async bool) {
+	exp := t.exports[name]
+	exp.authPredicate = true
+	exp.authPredicateAsync = async
+	t.exports[name] = exp
+}
+
+// MarkLocalhostGuard marks a proven exported localhost host/origin guard helper.
+func (t *TransportIndex) MarkLocalhostGuard(name string) {
+	exp := t.exports[name]
+	exp.localhostGuard = true
+	t.exports[name] = exp
+}
+
 // WrapImport defers an app-to-wrapper mount until the callee proves forwarding.
 func (t *TransportIndex) WrapImport(target TransportSymbol, appID, callID uintptr) {
 	if target.File == "" || appID == 0 || callID == 0 || appID == callID {
@@ -343,9 +422,12 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 			ID:                uint32(i + 1), //nolint:gosec // Bounded by in-file AST nodes.
 			Options:           s.TransportOptions,
 			IsExpressOrNode:   s.isExpressOrNode,
+			RouteMount:        s.routeMount,
 			ParentImports:     slices.Clone(s.parentImports),
 			MiddlewareImports: slices.Clone(s.middlewareImports),
 			MiddlewareCalls:   slices.Clone(s.middlewareCalls),
+			AuthPredicates:    slices.Clone(s.authPredicates),
+			LocalhostGuards:   slices.Clone(s.localhostGuards),
 		}
 		if len(s.parents) > 0 {
 			summary.Parents = make([]uint32, 0, len(s.parents))
@@ -382,6 +464,9 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 				IsWrapper:             exp.isWrapper,
 				AuthMiddleware:        exp.authMiddleware,
 				AuthMiddlewareFactory: exp.authMiddlewareFactory,
+				AuthPredicate:         exp.authPredicate,
+				AuthPredicateAsync:    exp.authPredicateAsync,
+				LocalhostGuard:        exp.localhostGuard,
 				ReExport:              exp.reExport,
 			}
 		}
@@ -594,6 +679,8 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					siteRef := scopeRef{file: mod.Path, id: site.ScopeID}
 					direct := scopeAt(siteRef)
 					override := direct != nil && (direct.Options.Host != nil || direct.Options.UnknownHost)
+					helperOnly := direct != nil && direct.Options.HelperOnly
+					mounted := false
 					isExpressOrNode := false
 					implicitNodeHostSeen := false
 					defaultLoopbackSeen := false
@@ -624,11 +711,27 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 						if sc == nil {
 							continue
 						}
-						*remaining -= 1 + len(sc.Parents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports) + len(sc.MiddlewareCalls)
+						*remaining -= 1 + len(sc.Parents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports) + len(sc.MiddlewareCalls) + len(sc.AuthPredicates) + len(sc.LocalhostGuards)
 						if *remaining < 0 || ctx.Err() != nil {
 							return nil
 						}
+						if sc.RouteMount || sc.Options.DefaultLoopback || sc.Options.Host != nil || sc.Options.UnknownHost || sc.Options.ImplicitNodeHost {
+							mounted = true
+						}
 						options.guards(sc.Options)
+						if item.depth < MaxTransportCrossFileDepth {
+							for _, pred := range sc.AuthPredicates {
+								if _, exp, ok := resolveExportEdge(pred.Target); ok && exp.AuthPredicate && (!exp.AuthPredicateAsync || pred.Awaited) {
+									options.Auth = true
+								}
+							}
+							for _, sym := range sc.LocalhostGuards {
+								if _, exp, ok := resolveExportEdge(sym); ok && exp.LocalhostGuard {
+									options.DNS = true
+									options.ExplicitHostOrigin = true
+								}
+							}
+						}
 
 						if item.middlewareOnly {
 							for _, mid := range sc.Middleware {
@@ -749,6 +852,7 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					if !override && !options.UnknownHost && options.Host == nil && implicitNodeHostSeen && isExpressOrNode {
 						options.Host = new("::")
 					}
+					fact.UnmountedHelper = helperOnly && !mounted
 					fact.BindHostUnresolved = options.UnknownHost || (options.Host == nil && !defaultLoopbackSeen)
 					if !options.UnknownHost && options.Host != nil {
 						*remaining -= len(*options.Host)

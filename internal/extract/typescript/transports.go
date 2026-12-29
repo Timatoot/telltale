@@ -28,7 +28,23 @@ func (f *sourceFile) transportNode(expr *sitter.Node, env *scope) uintptr {
 	switch kind(n) {
 	case "call_expression", "new_expression", "arrow_function", "function_expression":
 		return n.Id()
-	case "identifier", "member_expression":
+	case "object":
+		if fetch := f.object(f.constantValue(n)).values["fetch"]; fetch != nil {
+			return f.transportNode(fetch, env)
+		}
+		return 0
+	case "identifier":
+		b := f.reference(n, env)
+		if b.handler != nil {
+			return b.handler.Id()
+		}
+		return b.transportNode
+	case "member_expression":
+		if f.text(n.ChildByFieldName("property")) == "fetch" {
+			if target := f.transportNode(n.ChildByFieldName("object"), env); target != 0 {
+				return target
+			}
+		}
 		b := f.reference(n, env)
 		if b.handler != nil {
 			return b.handler.Id()
@@ -406,8 +422,14 @@ func (f *sourceFile) isOriginHeaderExpr(n *sitter.Node, env *scope, owner *sitte
 		return f.headerName(u, env, owner) == "origin"
 	case "binary_expression":
 		op := f.text(u.ChildByFieldName("operator"))
-		if op == "||" || op == "??" {
-			return f.isOriginHeaderExpr(u.ChildByFieldName("left"), env, owner)
+		switch op {
+		case "||", "??":
+			if f.isOriginHeaderExpr(u.ChildByFieldName("left"), env, owner) {
+				return true
+			}
+			return f.tsIsAbsentValue(u.ChildByFieldName("left")) && f.isOriginHeaderExpr(u.ChildByFieldName("right"), env, owner)
+		case "&&":
+			return f.isOriginHeaderExpr(u.ChildByFieldName("left"), env, owner) && f.isOriginHeaderExpr(u.ChildByFieldName("right"), env, owner)
 		}
 	}
 	return false
@@ -429,6 +451,59 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 	if owner != nil {
 		body = owner.Id()
 	}
+	if n.Kind() == "call_expression" && body != 0 {
+		callFn := unwrapExpr(fn)
+		var target uintptr
+		var sym facts.TransportSymbol
+		switch kind(callFn) {
+		case "identifier":
+			if b, ok := env.lookup(f.text(callFn)); ok {
+				target = b.transportNode
+				if target == 0 && b.handler != nil {
+					target = b.handler.Id()
+				}
+				if target != 0 && (b.transportNode != 0 || (b.handler != nil && (f.transports.HasScope(target) || f.transports.IsLinked(target)))) {
+					if b.ref.file != "" && b.ref.name != "" && b.ref.name != "*" {
+						sym = facts.TransportSymbol{File: b.ref.file, Name: b.ref.name}
+					}
+				} else {
+					target = 0
+				}
+			}
+		case "member_expression":
+			if f.text(callFn.ChildByFieldName("property")) == "fetch" {
+				obj := unwrapExpr(callFn.ChildByFieldName("object"))
+				if kind(obj) == "identifier" {
+					if b, ok := env.lookup(f.text(obj)); ok {
+						target = b.transportNode
+						if target == 0 && b.handler != nil {
+							target = b.handler.Id()
+						}
+						relevant := b.transportNode != 0 || (b.handler != nil && (f.transports.HasScope(target) || f.transports.IsLinked(target)))
+						if target != 0 && !relevant {
+							target = 0
+						}
+					}
+				} else {
+					target = f.transportNode(obj, env)
+				}
+			}
+		case "call_expression":
+			if innerFn := unwrapExpr(callFn.ChildByFieldName("function")); innerFn != nil {
+				ref := f.reference(innerFn, env)
+				if strings.HasPrefix(ref.qualified, "@modelcontextprotocol/node.") &&
+					strings.HasSuffix(ref.qualified, ".toNodeHandler") {
+					target = callFn.Id()
+				}
+			}
+		}
+		if target != 0 && target != n.Id() && target != body {
+			f.transports.Inherit(target, body)
+			if sym.File != "" {
+				f.transports.MountImport(sym, body)
+			}
+		}
+	}
 	var kindName string
 	switch ref.qualified {
 	case "@modelcontextprotocol/sdk/server/stdio.StdioServerTransport", "@modelcontextprotocol/server.StdioServerTransport", "@modelcontextprotocol/node.StdioServerTransport":
@@ -446,6 +521,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		})
 	case "@modelcontextprotocol/server.createMcpHandler":
 		kindName = "streamable_http"
+		f.transports.Options(id).HelperOnly = true
 		f.deferTransport(func() {
 			f.dnsOptionsFromArgs(id, args)
 		})
@@ -518,8 +594,8 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		})
 	case "hono/bearer-auth.bearerAuth", "@modelcontextprotocol/express.requireBearerAuth":
 		f.transports.Options(id).Auth = true
-	case "@modelcontextprotocol/node.localhostHostValidation", "@modelcontextprotocol/node.localhostOriginValidation",
-		"@modelcontextprotocol/express.localhostHostValidation", "@modelcontextprotocol/express.localhostOriginValidation":
+	}
+	if f.isSDKLocalhostGuardRef(ref) {
 		f.markHostOriginGuardScope(id)
 	}
 	if localFn := ref.handler; localFn != nil {
@@ -625,7 +701,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 			}
 		case "connect":
 			f.transports.Inherit(f.transportNode(firstArg, env), body)
-		case "handleRequest", "handlePostMessage":
+		case "handleRequest", "handlePostMessage", "fetch":
 			f.transports.Inherit(recv, body)
 		case "use", "get", "post", "all", "addHook", "register":
 			if recv != 0 || recvSym.File != "" {
@@ -724,6 +800,23 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 type transportRoute struct {
 	app  uintptr
 	path string
+}
+
+func isSDKLocalhostGuardName(name string) bool {
+	switch strings.ToLower(name) {
+	case "localhostoriginvalidation", "localhosthostvalidation",
+		"localhostoriginmiddleware", "localhosthostmiddleware":
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) isSDKLocalhostGuardRef(b binding) bool {
+	if !strings.HasPrefix(b.qualified, "@modelcontextprotocol/") {
+		return false
+	}
+	name := b.qualified[strings.LastIndexByte(b.qualified, '.')+1:]
+	return isSDKLocalhostGuardName(name)
 }
 
 func (f *sourceFile) isHostOriginGuardScope(id uintptr) bool {
@@ -830,9 +923,11 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 	// callbacks separate even when GET and POST share the same literal path.
 	key := transportRoute{app: app}
 	dest := n.Id()
+	f.transports.MarkRouteMount(dest)
 	global := key
 	explicitPath := f.literal(firstArg)
 	guardPrefix := ""
+	guardExact := false
 	switch method {
 	case "register":
 		if f.reference(firstArg, env).qualified == "@fastify/cors" {
@@ -865,14 +960,15 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 			}
 			if len(handlers) == 1 {
 				if fn := f.middlewareFunctionNode(handlers[0], env); fn != nil {
-					if prefix, ok := f.tsMiddlewareGuardPrefix(fn); ok && prefix != "" && prefix != "/" {
+					if prefix, exact, ok := f.tsMiddlewareGuardPrefix(fn); ok && prefix != "" && prefix != "/" {
 						guardPrefix = prefix
+						guardExact = exact
 					}
 				}
 			}
 		}
 	}
-	guarded := guardPrefix != ""
+	guarded := guardPrefix != "" || guardExact
 	f.transports.Inherit(dest, app)
 	f.transports.Inherit(dest, f.transportMiddleware[global])
 	if key != global {
@@ -897,7 +993,7 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 	}
 	if !guarded {
 		for _, gm := range f.transportGuarded[app] {
-			if key.path == "" || tsGuardPathCovers(gm.prefix, key.path) {
+			if key.path == "" || tsGuardPathCoversExact(gm.prefix, key.path, gm.exact) {
 				f.transports.Inherit(dest, gm.scope)
 			}
 		}
@@ -910,7 +1006,7 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 			if f.transportGuarded == nil {
 				f.transportGuarded = make(map[uintptr][]transportGuardedMiddleware)
 			}
-			f.transportGuarded[app] = append(f.transportGuarded[app], transportGuardedMiddleware{prefix: guardPrefix, scope: dest})
+			f.transportGuarded[app] = append(f.transportGuarded[app], transportGuardedMiddleware{prefix: guardPrefix, exact: guardExact, scope: dest})
 		} else {
 			f.transportMiddleware[key] = dest
 		}
@@ -923,6 +1019,9 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 		if h != 0 {
 			f.transports.Middleware(dest, h)
 			f.transports.Mount(h, dest)
+		}
+		if f.isSDKLocalhostGuardRef(f.reference(arg, env)) {
+			f.markHostOriginGuardScope(dest)
 		}
 		if sym := f.transportSymbol(arg, env); sym.File != "" {
 			f.transports.MiddlewareImport(dest, sym)
@@ -950,50 +1049,37 @@ func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, ap
 	}
 }
 
-// A header getter must be rooted in the current callback's request (or Hono context).
-func (f *sourceFile) headerName(n *sitter.Node, env *scope, owner *sitter.Node) string {
+func (f *sourceFile) tsHeaderReceiverRoot(obj *sitter.Node, env *scope, owner *sitter.Node, requireHeaders bool) bool {
 	if owner == nil {
-		return ""
+		return false
 	}
-	var key string
-	var req *sitter.Node
-	switch kind(n) {
-	case "member_expression", "subscript_expression":
-		obj := n.ChildByFieldName("object")
-		if kind(obj) != "member_expression" || f.text(obj.ChildByFieldName("property")) != "headers" {
-			return ""
-		}
-		req = obj.ChildByFieldName("object")
-		key = f.text(n.ChildByFieldName("property"))
-		if s := f.literal(n.ChildByFieldName("index")); s != nil {
-			key = *s
-		}
-	case "call_expression":
-		fn := n.ChildByFieldName("function")
-		if kind(fn) != "member_expression" {
-			return ""
-		}
-		method := f.text(fn.ChildByFieldName("property"))
-		if method != "get" && method != "header" {
-			return ""
-		}
-		req = fn.ChildByFieldName("object")
-		if kind(req) == "member_expression" {
-			prop := f.text(req.ChildByFieldName("property"))
-			if prop != "req" && prop != "headers" {
-				return ""
+	n := unwrapExpr(obj)
+	seenHeaders := false
+	for depth := 0; depth < 5 && n != nil; depth++ {
+		switch kind(n) {
+		case "identifier":
+			if requireHeaders && !seenHeaders {
+				return false
 			}
-			req = req.ChildByFieldName("object")
+			return f.reference(n, env).paramOwner == owner.Id()
+		case "member_expression":
+			prop := f.text(n.ChildByFieldName("property"))
+			switch prop {
+			case "headers":
+				seenHeaders = true
+			case "req", "raw":
+			default:
+				return false
+			}
+			n = unwrapExpr(n.ChildByFieldName("object"))
+		default:
+			return false
 		}
-		if s := f.literal(onlyArgument(n.ChildByFieldName("arguments"))); s != nil {
-			key = *s
-		}
-	default:
-		return ""
 	}
-	if kind(req) != "identifier" || f.reference(req, env).paramOwner != owner.Id() {
-		return ""
-	}
+	return false
+}
+
+func normalizeAuthHeaderKey(key string) string {
 	switch strings.ToLower(key) {
 	case "authorization", "x-api-key", "origin", "host":
 		return strings.ToLower(key)
@@ -1001,10 +1087,73 @@ func (f *sourceFile) headerName(n *sitter.Node, env *scope, owner *sitter.Node) 
 	return ""
 }
 
+// A header getter must be rooted in the current callback's request (or Hono context).
+func (f *sourceFile) headerName(n *sitter.Node, env *scope, owner *sitter.Node) string {
+	if owner == nil {
+		return ""
+	}
+	n = unwrapExpr(n)
+	if n == nil {
+		return ""
+	}
+	if recv, ok := f.tsStringNormalizationCall(n); ok {
+		return f.headerName(recv, env, owner)
+	}
+	if base, ok := f.tsAuthTokenSplitBase(n); ok {
+		if f.headerName(base, env, owner) == "authorization" {
+			return "authorization"
+		}
+		return ""
+	}
+	switch kind(n) {
+	case "identifier":
+		return f.reference(n, env).header
+	case "member_expression", "subscript_expression":
+		obj := n.ChildByFieldName("object")
+		if !f.tsHeaderReceiverRoot(obj, env, owner, true) {
+			return ""
+		}
+		key := f.text(n.ChildByFieldName("property"))
+		if s := f.literal(n.ChildByFieldName("index")); s != nil {
+			key = *s
+		}
+		return normalizeAuthHeaderKey(key)
+	case "call_expression":
+		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if kind(fn) != "member_expression" {
+			return ""
+		}
+		method := f.text(fn.ChildByFieldName("property"))
+		if method != "get" && method != "header" {
+			return ""
+		}
+		if !f.tsHeaderReceiverRoot(fn.ChildByFieldName("object"), env, owner, false) {
+			return ""
+		}
+		if s := f.literal(onlyArgument(n.ChildByFieldName("arguments"))); s != nil {
+			return normalizeAuthHeaderKey(*s)
+		}
+	case "binary_expression":
+		op := f.text(n.ChildByFieldName("operator"))
+		if op == "&&" || op == "||" || op == "??" {
+			left := f.headerName(n.ChildByFieldName("left"), env, owner)
+			right := f.headerName(n.ChildByFieldName("right"), env, owner)
+			if left != "" && (right == "" || right == left) {
+				return left
+			}
+			if left == "" && right != "" && f.tsIsAbsentValue(n.ChildByFieldName("left")) {
+				return right
+			}
+		}
+	}
+	return ""
+}
+
 func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) {
 	auth := key != "origin" && key != "host"
 	compared, rejectsMissing, disjunction := false, false, false
-	var predicateCall uintptr
+	var predicateCall, hostOriginHelperCall uintptr
+	pendingPredicate, pendingHostGuard := false, false
 	child := n
 	for p := n.Parent(); p != nil; child, p = p, p.Parent() {
 		switch p.Kind() {
@@ -1041,11 +1190,12 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 				}
 				compared = true
 				for _, operand := range []*sitter.Node{p.ChildByFieldName("left"), p.ChildByFieldName("right")} {
-					switch kind(operand) {
+					unwrapped := unwrapExpr(operand)
+					switch kind(unwrapped) {
 					case "null", "undefined", "true", "false":
 						compared = false
 					}
-					if literal := f.literal(operand); literal != nil && (*literal == "" || *literal == "*") {
+					if literal := f.literal(unwrapped); literal != nil && (*literal == "" || *literal == "*") {
 						compared = false
 					}
 				}
@@ -1055,7 +1205,7 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 				}
 			}
 			continue
-		case "parenthesized_expression":
+		case "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "await_expression":
 			continue
 		case "unary_expression":
 			if kind(p.ChildByFieldName("operator")) != "!" || (auth && disjunction) {
@@ -1064,15 +1214,39 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 			rejectsMissing = !rejectsMissing
 			continue
 		case "member_expression":
-			switch f.text(p.ChildByFieldName("property")) {
+			prop := f.text(p.ChildByFieldName("property"))
+			switch prop {
+			case "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toString":
+				if p.ChildByFieldName("object").Id() == child.Id() || f.text(unwrapExpr(p.ChildByFieldName("object"))) == f.text(unwrapExpr(child)) {
+					continue
+				}
+			case "split", "at", "slice":
+				if f.text(unwrapExpr(p.ChildByFieldName("object"))) == f.text(unwrapExpr(child)) {
+					continue
+				}
 			case "startsWith", "includes", "has":
 				if !auth {
 					continue
 				}
 			}
+		case "subscript_expression":
+			if f.text(unwrapExpr(p.ChildByFieldName("object"))) == f.text(unwrapExpr(child)) {
+				continue
+			}
 		case "call_expression":
 			if auth && p.Id() == predicateCall {
 				continue
+			}
+			if p.Id() == hostOriginHelperCall {
+				continue
+			}
+			if _, ok := f.tsStringNormalizationCall(p); ok {
+				continue
+			}
+			if callee := unwrapExpr(p.ChildByFieldName("function")); kind(callee) == "member_expression" {
+				if prop := f.text(callee.ChildByFieldName("property")); prop == "split" || prop == "at" {
+					continue
+				}
 			}
 			if !auth && kind(p.ChildByFieldName("function")) == "member_expression" {
 				continue
@@ -1083,11 +1257,17 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 				return
 			}
 			if auth {
-				if !f.provenAuthPredicate(call, child, env) {
-					return
+				if f.provenAuthPredicate(call, child, env) {
+					predicateCall = call.Id()
+					continue
 				}
-				predicateCall = call.Id()
-				continue
+				if target, awaited, ok := f.importedAuthPredicateCall(call, child, env); ok {
+					f.transports.AuthPredicateImport(owner.Id(), target, awaited)
+					predicateCall = call.Id()
+					pendingPredicate = true
+					continue
+				}
+				return
 			}
 			fn := call.ChildByFieldName("function")
 			if kind(fn) == "member_expression" {
@@ -1097,22 +1277,117 @@ func (f *sourceFile) headerGuard(n, owner *sitter.Node, key string, env *scope) 
 					continue
 				}
 			}
+			if kind(fn) == "identifier" || kind(fn) == "member_expression" {
+				if f.isLocalhostGuardCall(call, env) {
+					compared = true
+					hostOriginHelperCall = call.Id()
+					continue
+				}
+				if target, ok := f.importedLocalhostGuardCall(call, env); ok {
+					f.transports.LocalhostGuardImport(owner.Id(), target)
+					hostOriginHelperCall = call.Id()
+					pendingHostGuard = true
+					continue
+				}
+			}
 		case "if_statement", "ternary_expression":
 			o := f.transports.Options(owner.Id())
 			if key == "origin" || key == "host" {
-				o.DNS = o.DNS || compared
-				if compared {
+				if compared && !pendingHostGuard {
+					o.DNS = true
 					o.ExplicitHostOrigin = true
 				}
 			} else if p.Kind() == "if_statement" && rejectsMissing &&
 				p.ChildByFieldName("condition").Id() == child.Id() &&
 				p.Parent() != nil && p.Parent().Id() == owner.ChildByFieldName("body").Id() &&
 				f.rejectsAuthentication(p.ChildByFieldName("consequence"), owner, env) && f.authBeforeDispatch(p, owner, env) {
-				o.Auth = true
+				if !pendingPredicate {
+					o.Auth = true
+				}
 			}
 		}
 		return
 	}
+}
+
+// isLocalhostGuardCall recognizes a locally defined localhost host/origin
+// validation helper (e.g. isLocalhostOrigin(origin)).
+func (f *sourceFile) isLocalhostGuardCall(call *sitter.Node, env *scope) bool {
+	if call == nil || kind(call) != "call_expression" {
+		return false
+	}
+	callee := unwrapExpr(call.ChildByFieldName("function"))
+	if kind(callee) != "identifier" && kind(callee) != "member_expression" {
+		return false
+	}
+	if f.isSDKLocalhostGuardRef(f.reference(callee, env)) {
+		return true
+	}
+	helper := f.bindingHandler(f.reference(callee, env))
+	if helper == nil {
+		return false
+	}
+	return f.provenLocalhostGuardFunction(helper)
+}
+
+func (f *sourceFile) importedLocalhostGuardCall(call *sitter.Node, env *scope) (facts.TransportSymbol, bool) {
+	if call == nil || kind(call) != "call_expression" {
+		return facts.TransportSymbol{}, false
+	}
+	callee := unwrapExpr(call.ChildByFieldName("function"))
+	if kind(callee) != "identifier" && kind(callee) != "member_expression" {
+		return facts.TransportSymbol{}, false
+	}
+	if kind(callee) == "identifier" {
+		name := strings.ToLower(f.text(callee))
+		if !strings.Contains(name, "localhost") && !strings.Contains(name, "loopback") {
+			return facts.TransportSymbol{}, false
+		}
+	}
+	ref := f.reference(callee, env)
+	if f.bindingHandler(ref) != nil || ref.ref.file == "" || ref.ref.name == "" || ref.ref.name == "*" {
+		return facts.TransportSymbol{}, false
+	}
+	return facts.TransportSymbol{File: ref.ref.file, Name: ref.ref.name}, true
+}
+
+// importedAuthPredicateCall records a call whose proof lives in an exported
+// predicate function from another snapshot file.
+func (f *sourceFile) importedAuthPredicateCall(call, header *sitter.Node, env *scope) (facts.TransportSymbol, bool, bool) {
+	if call == nil || kind(call) != "call_expression" {
+		return facts.TransportSymbol{}, false, false
+	}
+	callee := unwrapExpr(call.ChildByFieldName("function"))
+	if kind(callee) != "identifier" && kind(callee) != "member_expression" {
+		return facts.TransportSymbol{}, false, false
+	}
+	ref := f.reference(callee, env)
+	if f.bindingHandler(ref) != nil || ref.ref.file == "" || ref.ref.name == "" || ref.ref.name == "*" {
+		return facts.TransportSymbol{}, false, false
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil || childCount(args) == 0 || kind(first(args)) == "spread_element" {
+		return facts.TransportSymbol{}, false, false
+	}
+	headerID := unwrapExpr(header).Id()
+	matched := false
+	for arg := range children(args) {
+		if kind(arg) == "spread_element" {
+			return facts.TransportSymbol{}, false, false
+		}
+		if unwrapExpr(arg).Id() == headerID {
+			matched = true
+			continue
+		}
+		v := f.classifyAuthValue(arg, nil, "", env, 0, nil)
+		if !v.isSecret() {
+			return facts.TransportSymbol{}, false, false
+		}
+	}
+	if !matched {
+		return facts.TransportSymbol{}, false, false
+	}
+	return facts.TransportSymbol{File: ref.ref.file, Name: ref.ref.name}, tsCallAwaited(call), true
 }
 
 func (f *sourceFile) rejectsAuthentication(stmt, owner *sitter.Node, env *scope) bool {
@@ -1121,6 +1396,14 @@ func (f *sourceFile) rejectsAuthentication(stmt, owner *sitter.Node, env *scope)
 		after = nth(stmt, 1)
 		stmt = first(stmt)
 	}
+	return f.rejectsAuthenticationSequence(stmt, after, owner, env)
+}
+
+func (f *sourceFile) rejectsAuthenticationSequence(stmt, after, owner *sitter.Node, env *scope) bool {
+	if stmt == nil {
+		return false
+	}
+	returning := false
 	switch kind(stmt) {
 	case "throw_statement":
 		return true
@@ -1130,39 +1413,104 @@ func (f *sourceFile) rejectsAuthentication(stmt, owner *sitter.Node, env *scope)
 			return false
 		}
 	case "return_statement":
+		returning = true
 	default:
 		return false
 	}
 	call := unwrapExpr(first(stmt))
-	if kind(call) != "call_expression" || call.EndByte()-call.StartByte() > 4096 {
+	if call == nil || call.EndByte()-call.StartByte() > 4096 {
 		return false
 	}
-	fn, args := call.ChildByFieldName("function"), call.ChildByFieldName("arguments")
-	var status *sitter.Node
-	method := f.text(fn.ChildByFieldName("property"))
-	switch method {
-	case "sendStatus":
-		status = first(args)
-	case "status", "code":
-		if stmt.Kind() == "return_statement" {
-			status = first(args)
-		}
-	case "text", "json", "body", "send", "end":
-		if recv := fn.ChildByFieldName("object"); kind(recv) == "call_expression" {
-			switch f.text(recv.ChildByFieldName("function").ChildByFieldName("property")) {
-			case "status", "code":
-				status = first(recv.ChildByFieldName("arguments"))
-			}
-		}
-		if status == nil && stmt.Kind() == "return_statement" && (method == "text" || method == "json" || method == "body") {
-			status = nth(args, 1) // Hono response helper.
-		}
-	}
+	status := f.tsRejectionStatus(call, returning)
+	status = unwrapExpr(f.constantValue(status))
 	if kind(status) != "number" || status.EndByte()-status.StartByte() != 3 {
 		return false
 	}
 	code, err := strconv.Atoi(f.text(status))
 	return err == nil && (code == 401 || code == 403) && !f.callsMiddlewareContinuation(call, owner, env, 0)
+}
+
+func (f *sourceFile) rejectsAuthenticationAtEnd(stmt, owner *sitter.Node, env *scope) bool {
+	if stmt == nil {
+		return false
+	}
+	if kind(stmt) == "expression_statement" {
+		expr := unwrapExpr(first(stmt))
+		if expr == nil || expr.EndByte()-expr.StartByte() > 4096 {
+			return false
+		}
+		status := unwrapExpr(f.constantValue(f.tsRejectionStatus(expr, false)))
+		if kind(status) != "number" || status.EndByte()-status.StartByte() != 3 {
+			return false
+		}
+		code, err := strconv.Atoi(f.text(status))
+		return err == nil && (code == 401 || code == 403) && !f.callsMiddlewareContinuation(expr, owner, env, 0)
+	}
+	return f.rejectsAuthentication(stmt, owner, env)
+}
+
+func (f *sourceFile) tsStatusFromArg(n *sitter.Node) *sitter.Node {
+	n = unwrapExpr(f.constantValue(n))
+	if n == nil {
+		return nil
+	}
+	if kind(n) == "number" {
+		return n
+	}
+	if kind(n) != "object" {
+		return nil
+	}
+	if status := f.object(n).values["status"]; status != nil {
+		return unwrapExpr(status)
+	}
+	return nil
+}
+
+func (f *sourceFile) tsRejectionStatus(expr *sitter.Node, returning bool) *sitter.Node {
+	expr = unwrapExpr(expr)
+	switch kind(expr) {
+	case "new_expression":
+		ctor := unwrapExpr(expr.ChildByFieldName("constructor"))
+		if kind(ctor) != "identifier" || f.text(ctor) != "Response" {
+			return nil
+		}
+		args := expr.ChildByFieldName("arguments")
+		return f.tsStatusFromArg(nth(args, 1))
+	case "call_expression":
+		fn, args := expr.ChildByFieldName("function"), expr.ChildByFieldName("arguments")
+		if kind(fn) != "member_expression" {
+			return nil
+		}
+		method := f.text(fn.ChildByFieldName("property"))
+		switch method {
+		case "sendStatus":
+			return first(args)
+		case "status", "code":
+			if returning {
+				return first(args)
+			}
+		case "text", "json", "body", "send", "end":
+			if recv := unwrapExpr(fn.ChildByFieldName("object")); kind(recv) == "call_expression" {
+				recvFn := unwrapExpr(recv.ChildByFieldName("function"))
+				if kind(recvFn) == "member_expression" {
+					switch f.text(recvFn.ChildByFieldName("property")) {
+					case "status", "code":
+						return first(recv.ChildByFieldName("arguments"))
+					}
+				}
+			}
+			if method == "text" || method == "json" || method == "body" {
+				second := nth(args, 1)
+				if kind(unwrapExpr(second)) == "number" {
+					return second // Hono response helper.
+				}
+				if recv := unwrapExpr(fn.ChildByFieldName("object")); kind(recv) == "identifier" && f.text(recv) == "Response" {
+					return f.tsStatusFromArg(second)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (f *sourceFile) callsMiddlewareContinuation(n, owner *sitter.Node, env *scope, depth int) bool {
@@ -1201,6 +1549,9 @@ func (f *sourceFile) authBeforeDispatch(guard, owner *sitter.Node, env *scope) b
 				return false
 			}
 			value := unwrapExpr(decl.ChildByFieldName("value"))
+			if kind(value) == "await_expression" {
+				value = unwrapExpr(first(value))
+			}
 			switch kind(value) {
 			case "identifier", "string":
 			case "call_expression":
@@ -1208,12 +1559,15 @@ func (f *sourceFile) authBeforeDispatch(guard, owner *sitter.Node, env *scope) b
 					return false
 				}
 			case "member_expression", "subscript_expression":
-				if kind(unwrapExpr(value.ChildByFieldName("object"))) != "identifier" &&
-					kind(unwrapExpr(value.ChildByFieldName("object"))) != "member_expression" {
-					return false
+				if f.headerName(value, env, owner) == "" {
+					if obj := kind(unwrapExpr(value.ChildByFieldName("object"))); obj != "identifier" && obj != "member_expression" {
+						return false
+					}
 				}
 			default:
-				return false
+				if f.headerName(value, env, owner) == "" {
+					return false
+				}
 			}
 		default:
 			return false

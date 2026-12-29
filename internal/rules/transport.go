@@ -20,17 +20,23 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 			continue
 		}
 		ordinal, _ := strconv.Atoi(t.TransportID[strings.LastIndexByte(t.TransportID, '#')+1:])
-		emit := func(id, trigger string) {
+		emitWithSeverity := func(id, trigger string, severity model.Severity) {
 			if _, ok := catalog[id]; !ok {
 				return
 			}
 			fp := model.TransportFingerprint(id, t.Location.Path, t.Kind, trigger, ordinal)
 			f := staticFinding(id, "", &t.Location, fp, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceTreeSitter, Detail: trigger})
+			if severity != "" {
+				f.Severity = severity
+			}
 			f.SurfaceID = t.TransportID
 			if verify {
 				f.DynamicStatus = model.NotApplicable
 			}
 			findings = append(findings, f)
+		}
+		emit := func(id, trigger string) {
+			emitWithSeverity(id, trigger, "")
 		}
 		dnsTrigger := ""
 		switch {
@@ -45,7 +51,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 			}
 		}
 		if t.BindHostUnresolved {
-			if !t.AuthDetected {
+			if !t.AuthDetected && !t.UnmountedHelper {
 				emit(missingAuth, "missing_auth")
 			}
 			emitDNS()
@@ -61,7 +67,7 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 			}
 			switch canonical {
 			case "", "0.0.0.0", "::":
-				if !t.AuthDetected {
+				if !t.AuthDetected && !t.UnmountedHelper {
 					trigger := "bind=" + host
 					if t.BindHostSource == "env_default" {
 						trigger = "bind=env_default:" + host
@@ -69,14 +75,18 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 					emit(unauthExposed, trigger)
 				}
 			case "localhost", "127.0.0.1", "::1":
-				if !t.AuthDetected {
-					emit(missingAuth, "missing_auth")
+				if !t.AuthDetected && !t.UnmountedHelper {
+					severity := model.Medium
+					if t.DNSRebindingProtected && !t.DNSRebindingDisabledExplicit && !t.WildcardAllowedHosts {
+						severity = model.Low
+					}
+					emitWithSeverity(missingAuth, "missing_auth", severity)
 				}
 				if dnsTrigger == "" && !t.DNSRebindingProtected {
 					emit(dnsRebinding, "missing_host_origin_check")
 				}
 			default:
-				if !t.AuthDetected {
+				if !t.AuthDetected && !t.UnmountedHelper {
 					emit(missingAuth, "missing_auth")
 				}
 			}
