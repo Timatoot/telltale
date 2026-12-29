@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**4 open issues** (3 ready to work on, 1 blocked upstream). **18 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**3 open issues** (2 ready to work on, 1 blocked upstream). **19 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -27,9 +27,9 @@
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 0 | — |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 1 | `REV-22` |
-| **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
+| **Ready — Low-Priority Gaps** | 1 | `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 18 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 19 | `REV-1`, `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -50,6 +50,8 @@
 ## Ready
 
 ### REV-1 — Low — Clarify where diagnostics originate
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - The sweep recorded one `opengrep:unresolved_taint_parameter` in `loglux__whatsapp-mcp-stream/src/tools/media.ts`. Telltale creates this diagnostic in `internal/extract/typescript/extractor.go` (and symmetrically in `internal/extract/python/extractor.go`) while processing engine results.
 - Trace the diagnostic through the repository report and sweep summary. Document the distinction between the component generating the diagnostic and the engine named in the report. Preserve existing engine and reason values for consumers.
