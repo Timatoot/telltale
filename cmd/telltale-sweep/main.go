@@ -65,7 +65,7 @@ func workerJobs(cpus, workers int) int {
 	return max(1, min(4, cpus/workers))
 }
 
-func preflightPipelines(ctx context.Context, mode interfileMode, workers int, analyzers sweepAnalyzers) (sweepPipelines, error) {
+func preflightPipelines(ctx context.Context, mode interfileMode, workers int, analyzers sweepAnalyzers, limiter *opengrep.WeightedSemaphore) (sweepPipelines, error) {
 	// Single injected analyzer (test hook): preflight once and share across passes.
 	if analyzers.intra != nil && analyzers.inter == nil {
 		p, err := audit.Preflight(ctx, analyzers.intra)
@@ -80,35 +80,35 @@ func preflightPipelines(ctx context.Context, mode interfileMode, workers int, an
 	if analyzers.intra == nil && analyzers.inter == nil {
 		switch mode {
 		case interfileOff:
-			intra, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Jobs: jobs})
+			intra, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Jobs: jobs, Semaphore: limiter})
 			if err != nil {
 				return sweepPipelines{}, err
 			}
 			return sweepPipelines{intra: intra}, nil
 		case interfileOn:
-			inter, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: true, Jobs: jobs})
+			inter, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: true, Jobs: jobs, Semaphore: limiter})
 			if err != nil {
 				return sweepPipelines{}, err
 			}
 			return sweepPipelines{inter: inter}, nil
 		default:
-			inter, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: true, Jobs: jobs})
+			inter, err := audit.Preflight(ctx, opengrep.SinkAnalyzer{Interfile: true, Jobs: jobs, Semaphore: limiter})
 			if err != nil {
 				return sweepPipelines{}, err
 			}
 			return sweepPipelines{
-				intra: inter.WithAnalyzer(opengrep.SinkAnalyzer{Jobs: jobs}),
+				intra: inter.WithAnalyzer(opengrep.SinkAnalyzer{Jobs: jobs, Semaphore: limiter}),
 				inter: inter,
 			}, nil
 		}
 	}
 	intraAnalyzer := analyzers.intra
 	if intraAnalyzer == nil {
-		intraAnalyzer = opengrep.SinkAnalyzer{Jobs: jobs}
+		intraAnalyzer = opengrep.SinkAnalyzer{Jobs: jobs, Semaphore: limiter}
 	}
 	interAnalyzer := analyzers.inter
 	if interAnalyzer == nil {
-		interAnalyzer = opengrep.SinkAnalyzer{Interfile: true, Jobs: jobs}
+		interAnalyzer = opengrep.SinkAnalyzer{Interfile: true, Jobs: jobs, Semaphore: limiter}
 	}
 	var pipelines sweepPipelines
 	switch mode {
@@ -144,7 +144,10 @@ func sweep(ctx context.Context, cfg sweepConfig, stdout, stderr io.Writer, analy
 	if err != nil {
 		return 2, err
 	}
-	pipelines, err := preflightPipelines(ctx, cfg.interfile, cfg.workers, analyzers)
+	// Share one limiter across every repo worker and both pipelines so
+	// --workers > NumCPU queues Opengrep invocations instead of oversubscribing.
+	limiter := opengrep.NewWeightedSemaphore(runtime.NumCPU())
+	pipelines, err := preflightPipelines(ctx, cfg.interfile, cfg.workers, analyzers, limiter)
 	if err != nil {
 		return 2, err
 	}
