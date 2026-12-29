@@ -178,6 +178,29 @@ func TestPrunePreservesWeakGuardJoinResolveExemption(t *testing.T) {
 	}
 }
 
+func TestPrunePreservesRelativeToConfinementSanitizer(t *testing.T) {
+	t.Parallel()
+	_, dataMap, err := loadEmbeddedRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := []byte("from pathlib import Path\n\ndef f(name):\n    root = Path(\"/srv\").resolve()\n    return (root / name).resolve().relative_to(root)\n")
+	flags := scanScopeFlags(src, true)
+	for _, rule := range []string{
+		"python/fs_read.yaml",
+		"python/fs_read_sinks_extra.yaml",
+		"python/fs_write_taint.yaml",
+		"python/fs_write_sinks_extra.yaml",
+		"python/fs_delete_taint.yaml",
+		"python/fs_delete_sinks_extra.yaml",
+	} {
+		pruned := pruneRuleYAML(rule, dataMap[rule], flags)
+		if !bytes.Contains(pruned, []byte("$RESOLVED.resolve().relative_to($BOUND)")) {
+			t.Errorf("%s: pruneRuleYAML removed relative_to confinement sanitizer", rule)
+		}
+	}
+}
+
 func TestDirectedImportGraphAndClosure(t *testing.T) {
 	t.Parallel()
 	files := []string{

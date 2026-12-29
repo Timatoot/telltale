@@ -38,3 +38,31 @@ async def safe_read_fixed() -> str:
     # ok: fs-read-sinks-extra
     async with opener("/srv/data/readme.txt", "r") as handle:
         return await handle.read()
+async def safe_confined_variants(repo_name, subpath, base):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    git_dir = git.Repo(resolved).git_dir
+    # ok: fs-read-sinks-extra
+    await asyncio.to_thread((git_dir / "MERGE_HEAD").read_text)
+    # ok: fs-read-sinks-extra
+    await asyncio.to_thread((resolved / "MERGE_HEAD").read_text)
+    # ruleid: fs-read-sinks-extra
+    await asyncio.to_thread((resolved / subpath).read_text)
+    bad_root = Path(base).resolve()
+    bad = (bad_root / repo_name).resolve().relative_to(bad_root)
+    # ruleid: fs-read-sinks-extra
+    await asyncio.to_thread(bad.read_text)
+
+
+async def safe_confined_two_step(repo_name):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    confined = resolved.relative_to(root)
+    # ok: fs-read-sinks-extra
+    return await asyncio.to_thread((confined / "MERGE_HEAD").read_text)
+
+
+async def safe_confined_direct_return(repo_name):
+    root = Path("/fixture/repos").resolve()
+    # ok: fs-read-sinks-extra
+    return await asyncio.to_thread(((root / repo_name).resolve().relative_to(root) / "MERGE_HEAD").read_text)

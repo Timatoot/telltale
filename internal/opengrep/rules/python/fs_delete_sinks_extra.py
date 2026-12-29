@@ -26,3 +26,30 @@ def safe_delete_fixed() -> None:
     target = Path("/srv/data").joinpath("stale.tmp").expanduser()
     # ok: fs-delete-sinks-extra
     target.unlink()
+def safe_confined_variants(repo_name, subpath, base):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    git_dir = git.Repo(resolved).git_dir
+    git_target = Path(git_dir).joinpath("MERGE_HEAD")
+    # ok: fs-delete-sinks-extra
+    git_target.unlink()
+    literal_target = Path("/fixture/repos").joinpath(resolved)
+    # ok: fs-delete-sinks-extra
+    literal_target.unlink()
+    sub_target = resolved.joinpath(subpath)
+    # ruleid: fs-delete-sinks-extra
+    sub_target.unlink()
+    bad_root = Path(base).resolve()
+    bad = (bad_root / repo_name).resolve().relative_to(bad_root)
+    bad_target = Path("/fixture/repos").joinpath(bad)
+    # ruleid: fs-delete-sinks-extra
+    bad_target.unlink()
+
+
+def safe_confined_two_step(repo_name):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    confined = resolved.relative_to(root)
+    target = Path("/fixture/repos").joinpath(confined)
+    # ok: fs-delete-sinks-extra
+    target.unlink()
