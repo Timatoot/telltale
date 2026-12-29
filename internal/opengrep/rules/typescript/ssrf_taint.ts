@@ -807,3 +807,51 @@ async function unencodedPathAndTaintedBaseStillUnsafe(baseUrl: string, name: str
     // ruleid: ssrf-url
     await fetch(`${baseUrl}/notes/${encodeURIComponent(name)}`);
 }
+
+const fixedBaseNoSlash = "https://fixture.invalid";
+
+function urlPartsSafe(value: string) {
+    const { pathname, search } = new URL(value, "http://mock/");
+    // ok: ssrf-url
+    fetch(`${fixedBaseNoSlash}${pathname}${search}`);
+    // ok: ssrf-url
+    fetch(fixedBaseNoSlash + pathname + search);
+    const parsed = new URL(value, "http://mock/");
+    // ok: ssrf-url
+    fetch(`${fixedBaseNoSlash}${parsed.pathname}${parsed.search}`);
+    // ok: ssrf-url
+    fetch(fixedBaseNoSlash + parsed.pathname + parsed.search);
+    // ok: ssrf-url
+    fetch(`${fixedBaseNoSlash}${new URL(value, "http://mock/").pathname}`);
+}
+
+function urlPartsUnsafe(value: string) {
+    const { href } = new URL(value, "http://mock/");
+    // ruleid: ssrf-url
+    fetch(href);
+    // ruleid: ssrf-url
+    fetch(`${fixedBaseNoSlash}${href}`);
+    const { origin } = new URL(value, "http://mock/");
+    // ruleid: ssrf-url
+    fetch(origin);
+    const parsed = new URL(value, "http://mock/");
+    // ruleid: ssrf-url
+    fetch(parsed.href);
+    // ruleid: ssrf-url
+    fetch(parsed.origin);
+    // ruleid: ssrf-url
+    fetch(parsed.host);
+    // ruleid: ssrf-url
+    fetch(parsed.hostname);
+    // ruleid: ssrf-url
+    fetch(parsed.protocol);
+}
+
+function urlPartsAttackerBase(value: string, base: string) {
+    const { pathname, search } = new URL(value, base);
+    // ruleid: ssrf-url
+    fetch(`${fixedBaseNoSlash}${pathname}${search}`);
+    const parsed = new URL(value, base);
+    // ruleid: ssrf-url
+    fetch(`${fixedBaseNoSlash}${parsed.pathname}${parsed.search}`);
+}

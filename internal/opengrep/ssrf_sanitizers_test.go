@@ -412,6 +412,29 @@ function getItem(itemId: string) {
   return client.get(` + bt + `/items/${itemId}` + bt + `);
 }
 `,
+		"safe_fixed_base_url_parts.ts": `const BASE = "https://api.example.com";
+
+function fetchParts(path: string) {
+  const { pathname, search } = new URL(path, "http://mock/");
+  fetch(` + bt + `${BASE}${pathname}${search}` + bt + `);
+  fetch(BASE + pathname + search);
+  const parsed = new URL(path, "http://mock/");
+  fetch(` + bt + `${BASE}${parsed.pathname}${parsed.search}` + bt + `);
+  fetch(BASE + parsed.pathname + parsed.search);
+  fetch(` + bt + `${BASE}${new URL(path, "http://mock/").pathname}` + bt + `);
+}
+`,
+		"safe_fixed_base_url_parts_const_base.ts": `const BASE = "https://api.example.com";
+const MOCK_BASE = "http://mock/";
+
+function fetchParts(path: string) {
+  const { pathname, search } = new URL(path, MOCK_BASE);
+  const parsed = new URL(path, MOCK_BASE);
+  fetch(` + bt + `${BASE}${pathname}${search}` + bt + `);
+  fetch(BASE + pathname + search);
+  fetch(BASE + parsed.pathname + parsed.search);
+}
+`,
 		"safe_mapping_and_allowlist.ts": `const ALLOWED_HOSTS = new Set(["api.example.com"]);
 const ALLOWED_URLS = ["https://example.com/"];
 const PAGE_URLS = {
@@ -538,6 +561,44 @@ function fetchAllowed(raw: string) {
 function fetchPage(key: string, value: string) {
   URLS.home = value;
   fetch(URLS[key]);
+}
+`,
+		"neg_fixed_base_url_href.ts": `const BASE = "https://api.example.com";
+
+function fetchParts(path: string) {
+  const { href } = new URL(path, "http://mock/");
+  fetch(href);
+  fetch(` + bt + `${BASE}${href}` + bt + `);
+  const parsed = new URL(path, "http://mock/");
+  fetch(parsed.href);
+}
+`,
+		"neg_fixed_base_url_origin.ts": `const BASE = "https://api.example.com";
+
+function fetchParts(path: string) {
+  const { origin } = new URL(path, "http://mock/");
+  fetch(origin);
+  fetch(` + bt + `${BASE}${origin}` + bt + `);
+  const parsed = new URL(path, "http://mock/");
+  fetch(parsed.origin);
+  fetch(parsed.protocol);
+}
+`,
+		"neg_fixed_base_url_host_fields.ts": `const BASE = "https://api.example.com";
+
+function fetchParts(path: string) {
+  const parsed = new URL(path, "http://mock/");
+  fetch(` + bt + `${BASE}${parsed.host}` + bt + `);
+  fetch(` + bt + `${BASE}${parsed.hostname}` + bt + `);
+}
+`,
+		"neg_fixed_base_url_attacker_base.ts": `const BASE = "https://api.example.com";
+
+function fetchParts(path: string, base: string) {
+  const { pathname, search } = new URL(path, base);
+  fetch(` + bt + `${BASE}${pathname}${search}` + bt + `);
+  const parsed = new URL(path, base);
+  fetch(` + bt + `${BASE}${parsed.pathname}${parsed.search}` + bt + `);
 }
 `,
 		"neg_custom_ssrf_guard_helper.ts": `import { lookup } from "node:dns/promises";

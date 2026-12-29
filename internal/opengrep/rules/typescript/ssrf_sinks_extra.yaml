@@ -78,6 +78,181 @@ rules:
         by-side-effect: true
     pattern-sanitizers:
       - patterns:
+          - pattern-not-inside: |
+              function $F(..., URL, ...) { ... }
+          - pattern-not-inside: |
+              function (..., URL, ...) { ... }
+          - pattern-not-inside: |
+              (..., URL, ...) => ...
+          - pattern-not-inside: |
+              class $C { ... $F(..., URL, ...) { ... } ... }
+          - pattern-not-inside: |
+              function $F(..., { ..., URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., URL, ... }, ...) => ...
+          - pattern-not-inside: |
+              function $F(..., { ..., $K: URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., $K: URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., $K: URL, ... }, ...) => ...
+          - pattern-not-inside: |
+              function $F(..., { ..., URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., URL, ... }: $T, ...) => ...
+          - pattern-not-inside: |
+              function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., $K: URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., $K: URL, ... }: $T, ...) => ...
+          - pattern-not-inside: |
+              const URL = ...;
+              ...
+          - pattern-not-inside: |
+              let URL = ...;
+              ...
+          - pattern-not-inside: |
+              var URL = ...;
+              ...
+          - pattern-not-inside: |
+              URL = ...;
+              ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: $PARSED.pathname
+                      - pattern: $PARSED.search
+                  - pattern-inside: |
+                      const $PARSED = new URL($INPUT, $BASE);
+                      ...
+                  - pattern-not-inside: |
+                      $PARSED.$PROP = ...;
+                      ...
+              - patterns:
+                  - pattern-either:
+                      - pattern: new URL($INPUT, $BASE).pathname
+                      - pattern: new URL($INPUT, $BASE).search
+              - patterns:
+                  - pattern: $PATH_VALUE
+                  - pattern-either:
+                      - pattern-inside: |
+                          const { pathname: $PATH_VALUE } = new URL($INPUT, $BASE);
+                          ...
+                      - pattern-inside: |
+                          const { search: $PATH_VALUE } = new URL($INPUT, $BASE);
+                          ...
+                      - patterns:
+                          - pattern-inside: |
+                              const $PARSED = new URL($INPUT, $BASE);
+                              ...
+                          - pattern-inside: |
+                              const { pathname: $PATH_VALUE } = $PARSED;
+                              ...
+                          - pattern-not-inside: |
+                              $PARSED.$PROP = ...;
+                              ...
+                      - patterns:
+                          - pattern-inside: |
+                              const $PARSED = new URL($INPUT, $BASE);
+                              ...
+                          - pattern-inside: |
+                              const { search: $PATH_VALUE } = $PARSED;
+                              ...
+                          - pattern-not-inside: |
+                              $PARSED.$PROP = ...;
+                              ...
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:[/?#].*)?$
+              constant-propagation: true
+        exact: true
+      - patterns:
+          - pattern-not-inside: |
+              function $F(..., URL, ...) { ... }
+          - pattern-not-inside: |
+              function (..., URL, ...) { ... }
+          - pattern-not-inside: |
+              (..., URL, ...) => ...
+          - pattern-not-inside: |
+              class $C { ... $F(..., URL, ...) { ... } ... }
+          - pattern-not-inside: |
+              function $F(..., { ..., URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., URL, ... }, ...) => ...
+          - pattern-not-inside: |
+              function $F(..., { ..., $K: URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., $K: URL, ... }, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., $K: URL, ... }, ...) => ...
+          - pattern-not-inside: |
+              function $F(..., { ..., URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., URL, ... }: $T, ...) => ...
+          - pattern-not-inside: |
+              function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              function (..., { ..., $K: URL, ... }: $T, ...) { ... }
+          - pattern-not-inside: |
+              (..., { ..., $K: URL, ... }: $T, ...) => ...
+          - pattern-not-inside: |
+              const URL = ...;
+              ...
+          - pattern-not-inside: |
+              let URL = ...;
+              ...
+          - pattern-not-inside: |
+              var URL = ...;
+              ...
+          - pattern-not-inside: |
+              URL = ...;
+              ...
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: '`${$BASE}${pathname}${search}`'
+                      - pattern: '`${$BASE}${search}${pathname}`'
+                      - pattern: $BASE + pathname + search
+                      - pattern: $BASE + search + pathname
+                  - pattern-inside: |
+                      const { ..., pathname, ... } = new URL($INPUT, $MOCK_BASE);
+                      ...
+                  - pattern-inside: |
+                      const { ..., search, ... } = new URL($INPUT, $MOCK_BASE);
+                      ...
+              - patterns:
+                  - pattern-either:
+                      - pattern: '`${$BASE}${pathname}`'
+                      - pattern: $BASE + pathname
+                  - pattern-inside: |
+                      const { ..., pathname, ... } = new URL($INPUT, $MOCK_BASE);
+                      ...
+              - patterns:
+                  - pattern-either:
+                      - pattern: '`${$BASE}${search}`'
+                      - pattern: $BASE + search
+                  - pattern-inside: |
+                      const { ..., search, ... } = new URL($INPUT, $MOCK_BASE);
+                      ...
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:[/?#].*)?$
+              constant-propagation: true
+          - metavariable-regex:
+              metavariable: $MOCK_BASE
+              regex: ^https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?(?:[/?#].*)?$
+              constant-propagation: true
+        exact: true
+      - patterns:
           - pattern: $BASE + $TAIL
           - metavariable-regex:
               metavariable: $BASE
