@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**23 open issues** (20 ready to work on — 4 with scoped policy sub-decisions noted, 2 needing maintainer decision before implementation, 1 blocked upstream).
+**14 open issues** (11 ready to work on — 2 with scoped policy sub-decisions noted, 2 needing maintainer decision before implementation, 1 blocked upstream). **9 completed in the current batch** (see per-issue status lines; `REV-11` and `REV-23` completed their ready parts, with gated policy decisions still open).
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). Do not implement items or sub-parts gated on an **Open Maintainer Decision** below without explicit maintainer sign-off. Resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -27,11 +27,12 @@
 
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
-| **Ready — High-Priority Gaps & False Positives** | 7 | `REV-5`, `REV-6`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 9 | `REV-7`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-22` |
-| **Ready — Low-Priority Gaps** | 4 | `REV-1`, `REV-2`, `REV-3`, `REV-23` |
+| **Ready — High-Priority Gaps & False Positives** | 3 | `REV-6`, `REV-8`, `REV-10` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 5 | `REV-7`, `REV-14`, `REV-17`, `REV-19`, `REV-22` |
+| **Ready — Low-Priority Gaps** | 3 | `REV-1`, `REV-2`, `REV-3` |
 | **Needs Maintainer Decision** | 2 | `REV-18`, `REV-21` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
+| **Completed (current batch; kept for reference)** | 9 | `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-20`, `REV-23` |
 
 ### Quick Index by Subsystem
 
@@ -201,6 +202,8 @@
 - **Close when** unit tests prove the semaphore caps total concurrent Opengrep thread weight across concurrent workers, honors cancellation while queued, and preserves deterministic sweep output.
 
 ### REV-20 — Medium — Support cross-file `ui://` HTML asset discovery and resource association
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - Both ingestion and extraction currently require same-file `ui://` + HTML literal pairing:
   - `collectUIHTMLRefs` (`internal/ingest/uihtml.go:33-86`) returns immediately at `:34-36` when a file lacks `"ui://"` and only retains HTML literals near a same-file `ui://` region (`:60-78`), so helper modules referencing `"viewport.html"` never populate `Snapshot.HTMLFiles` (even though `findUniqueRepoHTMLByBasename` at `:487-499, 556-598` would resolve them if queued).
