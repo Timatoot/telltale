@@ -3,6 +3,7 @@ package audit
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/config"
@@ -122,5 +123,63 @@ func TestP1AppFixtures(t *testing.T) {
 	}
 	if len(benign.Report.Findings) != 0 {
 		t.Fatalf("benign app fixture findings = %+v", benign.Report.Findings)
+	}
+}
+
+func TestP1AppCrossFileFixtures(t *testing.T) {
+	vuln := scanP1Fixture(t, "p1_apps_cross_file/vuln")
+	wantHTML := []string{"app/ui_assets/viewport.html", "src/ui/viewport.html"}
+	if !slices.Equal(vuln.Snapshot.HTMLFiles, wantHTML) {
+		t.Fatalf("cross-file UI HTML = %v, want %v", vuln.Snapshot.HTMLFiles, wantHTML)
+	}
+	for _, file := range vuln.Snapshot.Files {
+		if strings.HasSuffix(file, ".html") {
+			t.Fatalf("UI HTML leaked into snapshot source Files: %v", vuln.Snapshot.Files)
+		}
+	}
+	bySurface := make(map[string]map[string]int)
+	for _, finding := range vuln.Report.Findings {
+		if finding.Location != nil && strings.HasSuffix(finding.Location.Path, "unused.html") {
+			t.Fatalf("unreferenced helper HTML produced a finding: %+v", finding)
+		}
+		if finding.Origin != model.OriginStatic || finding.StaticStatus != model.Proven ||
+			finding.Family != model.FamilyAppSecurity || finding.Mappings.CheckID != "EXT-05" {
+			t.Fatalf("unexpected cross-file app finding: %+v", finding)
+		}
+		if bySurface[finding.SurfaceID] == nil {
+			bySurface[finding.SurfaceID] = make(map[string]int)
+		}
+		bySurface[finding.SurfaceID][finding.ID]++
+	}
+	for _, tc := range []struct {
+		surface string
+		path    string
+	}{
+		{"ui://app/python/main", "app/ui_assets/viewport.html"},
+		{"ui://app/ts/main", "src/ui/viewport.html"},
+	} {
+		foundPath := false
+		for _, finding := range vuln.Report.Findings {
+			if finding.SurfaceID == tc.surface && finding.Location != nil && finding.Location.Path == tc.path {
+				foundPath = true
+				break
+			}
+		}
+		if !foundPath {
+			t.Fatalf("no finding associates %s with %s: %+v", tc.surface, tc.path, vuln.Report.Findings)
+		}
+		for _, id := range []string{"APP-DOM-XSS-OR-POSTMESSAGE", "APP-UNSAFE-INLINE-CSP"} {
+			if bySurface[tc.surface][id] == 0 {
+				t.Fatalf("missing %s for %s in %+v", id, tc.surface, bySurface)
+			}
+		}
+	}
+
+	benign := scanP1Fixture(t, "p1_apps_cross_file/benign")
+	if !slices.Equal(benign.Snapshot.HTMLFiles, wantHTML) {
+		t.Fatalf("benign cross-file UI HTML = %v, want %v", benign.Snapshot.HTMLFiles, wantHTML)
+	}
+	if len(benign.Report.Findings) != 0 {
+		t.Fatalf("benign cross-file app fixture findings = %+v", benign.Report.Findings)
 	}
 }
