@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**12 open issues** (11 ready to work on, 1 blocked upstream). **10 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**11 open issues** (10 ready to work on, 1 blocked upstream). **11 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -26,10 +26,10 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 3 | `REV-6`, `REV-8`, `REV-10` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 6 | `REV-7`, `REV-14`, `REV-17`, `REV-19`, `REV-21`, `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 5 | `REV-7`, `REV-14`, `REV-19`, `REV-21`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 10 | `REV-3`, `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-20`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 11 | `REV-3`, `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -186,6 +186,8 @@
 - **Close when** `opengrep test` and `TestSSRFSanitizersTypeScript` verify safe fixed-base + `pathname`/`search` negatives and unsafe `href`/`origin`/attacker-base positives.
 
 ### REV-17 — Medium — Deduplicate identical files in Opengrep sharding and short-circuit timed-out files
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - `copyFile` (`internal/ingest/snapshot.go:670-701`) writes every path independently without content hashing, so duplicate large files (`>= 64 KiB`) each enter `partitionPlanFiles` (`internal/opengrep/runner.go:287-323`) and spawn one `scanTask` per rule shard (`467-480`).
 - When Opengrep hits `--timeout 15` (`runner.go:639`), `scanOutput.result` (`parser.go:500-509`) records a `ParseError` without returning a Go error, so `analyzeShardedPlan` (`runner.go:492-552`) keeps running all remaining shards for that file (and all duplicate copies) instead of skipping them, only deduplicating same-path diagnostics afterwards in `mergeResults` (`parser.go:627-661`).
