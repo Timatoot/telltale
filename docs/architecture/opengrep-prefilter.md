@@ -30,7 +30,7 @@ Because prefiltering can omit all sink rules for a language (or leave untargeted
 
 * **Invariant:** Every non-empty snapshot stages at least one rule (real or coverage probe), so `Analyze` always invokes Opengrep and receives complete `paths.scanned` and per-file parse-error diagnostics for every source file.
 * **Parser handling:** `parser.go` silently drops matches whose normalized ID matches `telltale-coverage-probe-*` so probes never emit findings, sinks, or `unattributed_leads`, while still validating that every snapshot file appeared in `paths.scanned` (recording missing files as `engine_skipped`).
-* **Jobs calculation:** When only coverage probes are staged (`realRules == 0`), intrafile scans force `-j 1` (and for `<= 4` targeted files, intrafile scans likewise cap at `-j 1`; sweep divides CPUs by worker count, clamped to `1–4`).
+* **Jobs calculation & shared thread limiter:** When only coverage probes are staged (`realRules == 0`), intrafile scans force `-j 1` (and for `<= 4` targeted files, intrafile scans likewise cap at `-j 1`; sweep divides CPUs by worker count, clamped to `1–4`). Optional `SinkAnalyzer.Semaphore` (`*WeightedSemaphore`) bounds aggregate Opengrep thread weight across analyzers sharing it: `command` acquires the invocation's effective `-j` weight (at least 1, clamped to capacity) before spawning Opengrep and releases it on normal exit, error, or cancellation. Waiters queue FIFO, honor context deadlines while queued, and derived shard/probe/preflight analyzers inherit the same limiter.
 
 ---
 
@@ -56,7 +56,7 @@ Because Opengrep parallelizes `-j` across files rather than rules, large files o
 When triggered:
 
 * **Per-language LPT partitioning:** Rules partition **per language** (`python`, `typescript`) into up to `min(jobs, 4)` deterministic shards using longest-processing-time (LPT) greedy assignment by YAML byte size (descending size, ascending path tie-break; each shard sorted by path and lighter shards ordered first), yielding up to `2 * min(jobs, 4)` shards on mixed repos.
-* **Work scheduling & timeout short-circuit:** `(largeFile, ruleShard)` pairs schedule largest files first, interleaving lighter shard ordinals across files so every file's lowest-cost shard runs before its heavier shards, alongside batched small files (`smallFileBatchSize = 256`) across a bounded worker pool of `jobs` `-j 1` Opengrep invocations. Once a file reports an engine `Timeout` diagnostic, its remaining queued shards are skipped; concurrent shard results deduplicate to one timeout `ParseError` per path (fanned out to duplicate paths).
+* **Work scheduling & timeout short-circuit:** `(largeFile, ruleShard)` pairs schedule largest files first, interleaving lighter shard ordinals across files so every file's lowest-cost shard runs before its heavier shards, alongside batched small files (`smallFileBatchSize = 256`) across a bounded worker pool of `jobs` `-j 1` Opengrep invocations that inherit the parent analyzer's `Semaphore`. Once a file reports an engine `Timeout` diagnostic, its remaining queued shards are skipped; concurrent shard results deduplicate to one timeout `ParseError` per path (fanned out to duplicate paths).
 * **Deterministic merge:** `mergeResults` merges and deduplicates matches, `FilesSkipped` (`engine_skipped`), `ParseErrors`, and `EngineWarnings` deterministically. Fatal subprocess errors abort with exit `2`; per-shard skips and parse errors feed coverage diagnostics (`coverage_complete: false`) without aborting sibling shards.
 
 ---

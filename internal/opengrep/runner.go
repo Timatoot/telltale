@@ -28,6 +28,9 @@ type SinkAnalyzer struct {
 	RunDir    string
 	Interfile bool
 	Jobs      int // Intrafile worker limit. Zero uses up to four CPUs.
+	// Semaphore optionally bounds global Opengrep thread weight across
+	// concurrent analyses sharing the same limiter. Nil is unconstrained.
+	Semaphore *WeightedSemaphore
 	timeout   time.Duration
 }
 
@@ -54,7 +57,7 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 		return "", &FatalError{err}
 	}
 	defer finishStage(stage, &err)
-	data, err := SinkAnalyzer{}.command(ctx, stage, 4096, false, "--version")
+	data, err := SinkAnalyzer{Semaphore: a.Semaphore}.command(ctx, 1, stage, 4096, false, "--version")
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +66,7 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 		return "", errors.New("expected Opengrep version >= 2.0.0 and < 3.0.0")
 	}
 	fixtures := []string{"selftest_fixture.py", "selftest_fixture.ts", "selftest_fixture.js"}
-	matches, err := SinkAnalyzer{Jobs: 1}.fixtureScan(ctx, stage, "fixture", fixtures)
+	matches, err := SinkAnalyzer{Jobs: 1, Semaphore: a.Semaphore}.fixtureScan(ctx, stage, "fixture", fixtures)
 	if err != nil {
 		return "", err
 	}
@@ -75,7 +78,7 @@ func (a SinkAnalyzer) Preflight(ctx context.Context) (_ string, err error) {
 		}
 	}
 	if a.Interfile {
-		if err := preflightInterfile(ctx, stage); err != nil {
+		if err := preflightInterfile(ctx, stage, a.Semaphore); err != nil {
 			return "", fmt.Errorf("interfile preflight: %w", err)
 		}
 	}
@@ -87,8 +90,8 @@ var interfileFixtures = []string{
 	"selftest_interfile_entry.ts", "selftest_interfile_helper.ts",
 }
 
-func preflightInterfile(ctx context.Context, stage string) error {
-	matches, err := SinkAnalyzer{Interfile: true}.fixtureScan(ctx, stage, "interfile", interfileFixtures)
+func preflightInterfile(ctx context.Context, stage string, semaphore *WeightedSemaphore) error {
+	matches, err := SinkAnalyzer{Interfile: true, Semaphore: semaphore}.fixtureScan(ctx, stage, "interfile", interfileFixtures)
 	if err != nil {
 		return err
 	}
@@ -254,9 +257,10 @@ func (a SinkAnalyzer) refineInterfilePlan(ctx context.Context, snapshot *ingest.
 	defer func() { _ = os.RemoveAll(stage) }()
 
 	probeAnalyzer := SinkAnalyzer{
-		RunDir:  a.RunDir,
-		Jobs:    1,
-		timeout: min(30*time.Second, a.commandTimeout()),
+		RunDir:    a.RunDir,
+		Jobs:      1,
+		Semaphore: a.Semaphore,
+		timeout:   min(30*time.Second, a.commandTimeout()),
 	}
 	out, err := probeAnalyzer.scan(ctx, stage, snapshot.Dir(), false)
 	if err != nil || len(out.Errors) != 0 || len(out.SkippedRules) != 0 || len(out.Paths.Skipped) != 0 {
@@ -538,7 +542,7 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 
 	results := make([]Result, len(tasks))
 	errs := make([]error, len(tasks))
-	shardAnalyzer := SinkAnalyzer{RunDir: a.RunDir, Jobs: 1, timeout: a.timeout}
+	shardAnalyzer := SinkAnalyzer{RunDir: a.RunDir, Jobs: 1, Semaphore: a.Semaphore, timeout: a.timeout}
 	work := make(chan int, len(tasks))
 	for i := range tasks {
 		work <- i
@@ -721,16 +725,29 @@ func (a SinkAnalyzer) scanTargets(ctx context.Context, stage, projectRoot string
 		args = append(args, "--enable-interfile", "--interfile-dedup-by=source-sink", "--max-memory", "2048", "--interfile-timeout", "30")
 	}
 	args = append(args, targets...)
-	data, err := a.command(ctx, stage, 64<<20, partial, args...)
+	data, err := a.command(ctx, jobs, stage, 64<<20, partial, args...)
 	if err != nil {
 		return scanOutput{}, err
 	}
 	return decodeScan(data)
 }
 
-func (a SinkAnalyzer) command(ctx context.Context, stage string, limit int, partial bool, args ...string) ([]byte, error) {
+func (a SinkAnalyzer) command(ctx context.Context, weight int, stage string, limit int, partial bool, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.commandTimeout())
 	defer cancel()
+	if a.Semaphore != nil {
+		release, err := a.Semaphore.Acquire(ctx, weight)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%s timeout: %w", args[0], ctx.Err())
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		defer release()
+	}
 	cmd := exec.CommandContext(ctx, "opengrep", args...)
 	cmd.Dir = stage
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
