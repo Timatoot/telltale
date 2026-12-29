@@ -459,3 +459,63 @@ function rawDigestDelete(key: string) {
     // ruleid: fs-delete-taint
     fs.unlinkSync(digest);
 }
+
+// REV-15: server-created mkdtemp fallback cleanup is safe only under the requested-path guard.
+import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+
+async function rev15SafeTempFallbackCleanup(requestedFilePath?: string) {
+    let resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+        const tempDir = await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+        resolvedPath = path.join(tempDir, "payload.bin");
+    }
+    if (requestedFilePath === undefined) {
+        // ok: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15SafeNamedDirname(requestedFilePath?: string) {
+    const resolvedPath = requestedFilePath ?? path.join(await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-")), "payload.bin");
+    if (typeof requestedFilePath === "undefined") {
+        // ok: fs-delete-taint
+        await disk.rm(dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15SafeElseFallback(requestedFilePath?: string) {
+    let resolvedPath: string;
+    if (requestedFilePath === undefined) {
+        const tempDir = await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+        resolvedPath = path.join(tempDir, "payload.bin");
+    } else {
+        resolvedPath = requestedFilePath;
+    }
+    if (requestedFilePath === undefined) {
+        // ok: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafeAttackerDirname(userPath: string) {
+    // ruleid: fs-delete-taint
+    await disk.rm(path.dirname(userPath), { recursive: true, force: true });
+}
+
+async function rev15UnsafeGuardedOtherPath(requestedFilePath?: string, userPath: string) {
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(userPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafeFallbackWithoutGuard(requestedFilePath?: string) {
+    let resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+        const tempDir = await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+        resolvedPath = path.join(tempDir, "payload.bin");
+    }
+    // ruleid: fs-delete-taint
+    await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+}

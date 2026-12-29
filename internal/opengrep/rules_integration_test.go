@@ -404,6 +404,95 @@ export async function redirectSafe(url: string) {
 		}
 	})
 
+	t.Run("ephemeral temp-dir cleanup", func(t *testing.T) {
+		repo := t.TempDir()
+		const safeSrc = `import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+
+export async function safeCleanup(requestedFilePath?: string) {
+  let resolvedPath = requestedFilePath;
+  if (requestedFilePath === undefined) {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "mcp-"));
+    resolvedPath = path.join(tempDir, "payload.bin");
+  }
+  if (requestedFilePath === undefined) {
+    await rm(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+}
+
+const removeAlias = rm;
+
+export async function safeAliasCleanup(requestedFilePath?: string) {
+  const resolvedPath = requestedFilePath ?? path.join(await mkdtemp(path.join(tmpdir(), "mcp-")), "payload.bin");
+  if (requestedFilePath === undefined) {
+    await removeAlias(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+}
+`
+		const unsafeSrc = `import { rm } from "node:fs/promises";
+import * as path from "node:path";
+
+const removeAlias = rm;
+
+export async function deleteUserParent(userPath: string) {
+  await rm(path.dirname(userPath), { recursive: true, force: true });
+}
+
+export async function deleteUserParentAlias(userPath: string) {
+  await removeAlias(path.dirname(userPath), { recursive: true, force: true });
+}
+`
+		for name, src := range map[string]string{"safe_cleanup.ts": safeSrc, "unsafe_cleanup.ts": unsafeSrc} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := analyzer(t)
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("temp-dir cleanup scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		lineOf := func(src, snippet string) int {
+			i := strings.Index(src, snippet)
+			if i < 0 {
+				t.Fatalf("missing snippet %q", snippet)
+			}
+			return 1 + strings.Count(src[:i], "\n")
+		}
+		wantLines := map[int]bool{
+			lineOf(unsafeSrc, "await rm(path.dirname(userPath)"):          true,
+			lineOf(unsafeSrc, "await removeAlias(path.dirname(userPath)"): true,
+		}
+		gotLines := map[int]bool{}
+		for _, m := range res.Matches {
+			if m.Span.Path == "safe_cleanup.ts" && m.RuleID == "fs-delete-taint" {
+				t.Fatalf("unexpected safe temp-dir cleanup finding: %+v", m)
+			}
+			if m.Span.Path != "unsafe_cleanup.ts" || m.RuleID != "fs-delete-taint" {
+				continue
+			}
+			if m.TaintedParameter != "userPath" || len(m.TaintTrace) == 0 {
+				t.Fatalf("unsafe dirname finding missing userPath binding/trace: %+v", m)
+			}
+			gotLines[m.Span.StartLine] = true
+		}
+		for line := range wantLines {
+			if !gotLines[line] {
+				t.Fatalf("fs-delete-taint missing match on line %d of unsafe_cleanup.ts: got %v (all %+v)", line, gotLines, res.Matches)
+			}
+		}
+	})
+
 	t.Run("interfile", func(t *testing.T) {
 		a := analyzer(t)
 		repo := t.TempDir()

@@ -27,6 +27,7 @@ type scopeFlags struct {
 	hasHostname             bool // JS/TS .hostname / .host / .origin
 	hasBasename             bool
 	hasDigest               bool
+	hasTempDirFallback      bool
 	hasPyIsRelativeTo       bool
 	hasPyCommonpath         bool
 	hasPyRelativeTo         bool
@@ -73,6 +74,7 @@ func (a *scopeFlags) merge(b scopeFlags) {
 	a.hasHostname = a.hasHostname || b.hasHostname
 	a.hasBasename = a.hasBasename || b.hasBasename
 	a.hasDigest = a.hasDigest || b.hasDigest
+	a.hasTempDirFallback = a.hasTempDirFallback || b.hasTempDirFallback
 	a.hasPyIsRelativeTo = a.hasPyIsRelativeTo || b.hasPyIsRelativeTo
 	a.hasPyCommonpath = a.hasPyCommonpath || b.hasPyCommonpath
 	a.hasPyRelativeTo = a.hasPyRelativeTo || b.hasPyRelativeTo
@@ -149,6 +151,7 @@ func scanScopeFlags(src []byte, isPython bool) scopeFlags {
 		fl.hasCurlCffi = bytes.Contains(src, []byte("curl_cffi"))
 	} else {
 		fl.hasTSPathResolve = containsQuotedAny(src, tsPathMods...) && containsWord(src, "resolve") && containsWordAny(src, "startsWith", "relative")
+		fl.hasTempDirFallback = bytes.Contains(src, []byte("mkdtemp"))
 		fl.hasNewURL = containsAny(src, "new URL", "URL(")
 		fl.hasHostname = containsAny(src, ".hostname", ".host", ".origin")
 		fl.hasDotIncludes = bytes.Contains(src, []byte(".includes("))
@@ -1069,6 +1072,9 @@ func sanitizerCanMatch(block string, flags scopeFlags, isPython bool) bool {
 		return false
 	}
 	if !flags.hasDigest && (strings.Contains(block, `digest("hex")`) || strings.Contains(block, `digest('hex')`)) {
+		return false
+	}
+	if !flags.hasTempDirFallback && strings.Contains(block, "mkdtemp") {
 		return false
 	}
 	if !flags.hasSQLSelect && strings.Contains(block, `SELECT|WITH`) {
