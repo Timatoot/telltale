@@ -10,6 +10,11 @@ import (
 )
 
 // zodCall peels only the supported modifiers. The outermost describe wins.
+type zodCallInfo struct {
+	method string
+	typ    string
+}
+
 type zodCall struct {
 	typ         string
 	args        *sitter.Node
@@ -28,6 +33,47 @@ func isZodCoercedScalar(method string) bool {
 	}
 }
 
+func zodStringFormatType(method string) (string, bool) {
+	switch method {
+	case "email", "url", "uuid", "guid", "uuidv4", "uuidv6", "uuidv7", "nanoid", "cuid", "cuid2",
+		"ulid", "emoji", "ip", "cidr", "ipv4", "ipv6", "cidrv4", "cidrv6", "base64", "base64url",
+		"jwt", "xid", "ksuid", "e164", "httpUrl":
+		return "string", true
+	default:
+		return "", false
+	}
+}
+
+func zodTopLevelType(method string) string {
+	if typ, ok := zodStringFormatType(method); ok {
+		return typ
+	}
+	return method
+}
+
+func isZodISOMethod(method string) bool {
+	switch method {
+	case "datetime", "date", "time", "duration":
+		return true
+	default:
+		return false
+	}
+}
+
+func isZodNamedConstructor(name string) bool {
+	if _, ok := zodStringFormatType(name); ok {
+		return true
+	}
+	switch name {
+	case "string", "number", "boolean", "bigint", "date", "object", "array", "record", "tuple",
+		"enum", "nativeEnum", "literal", "union", "discriminatedUnion", "intersection", "map", "set",
+		"custom", "lazy", "promise":
+		return true
+	default:
+		return false
+	}
+}
+
 func (f *sourceFile) zodCall(n *sitter.Node, trail constTrail) zodCall {
 	var call zodCall
 	for depth := 0; depth < maxDepth; depth++ {
@@ -36,16 +82,16 @@ func (f *sourceFile) zodCall(n *sitter.Node, trail constTrail) zodCall {
 			break
 		}
 		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if info, ok := f.zodCalls[n.Id()]; ok {
+			call.trail = trail
+			call.typ, call.args = info.typ, n.ChildByFieldName("arguments")
+			return call
+		}
 		if kind(fn) != "member_expression" {
 			break
 		}
 		obj := fn.ChildByFieldName("object")
 		method := f.text(fn.ChildByFieldName("property"))
-		if f.zodCalls[n.Id()] {
-			call.trail = trail
-			call.typ, call.args = method, n.ChildByFieldName("arguments")
-			return call
-		}
 		switch method {
 		case "merge", "extend":
 			call.typ, call.receiver, call.args, call.trail = method, obj, n.ChildByFieldName("arguments"), trail

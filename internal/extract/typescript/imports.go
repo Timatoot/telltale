@@ -250,7 +250,7 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 		f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
 	}
 	b := binding{role: moduleRole(spec)}
-	for _, pkg := range []string{"@modelcontextprotocol/server", "@modelcontextprotocol/node"} {
+	for _, pkg := range []string{"@modelcontextprotocol/server", "@modelcontextprotocol/node", "@modelcontextprotocol/express"} {
 		if *spec == pkg || strings.HasPrefix(*spec, pkg+"/") {
 			b.qualified = pkg
 			if record && strings.HasPrefix(*spec, pkg+"/auth") {
@@ -263,9 +263,9 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 		b.qualified = "node:" + strings.TrimPrefix(*spec, "node:")
 	}
 	switch *spec {
-	case "@modelcontextprotocol/sdk/server/stdio", "@modelcontextprotocol/sdk/server/sse", "@modelcontextprotocol/sdk/server/streamableHttp":
+	case "@modelcontextprotocol/sdk/server/stdio", "@modelcontextprotocol/sdk/server/sse", "@modelcontextprotocol/sdk/server/streamableHttp", "@modelcontextprotocol/sdk/server/express":
 		b.qualified = *spec
-	case "@modelcontextprotocol/sdk/server/stdio.js", "@modelcontextprotocol/sdk/server/sse.js", "@modelcontextprotocol/sdk/server/streamableHttp.js":
+	case "@modelcontextprotocol/sdk/server/stdio.js", "@modelcontextprotocol/sdk/server/sse.js", "@modelcontextprotocol/sdk/server/streamableHttp.js", "@modelcontextprotocol/sdk/server/express.js":
 		b.qualified = strings.TrimSuffix(*spec, ".js")
 	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "ipaddr.js", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
 		b.qualified = *spec

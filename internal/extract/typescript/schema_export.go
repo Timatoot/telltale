@@ -38,6 +38,7 @@ const (
 	schemaExprImport
 	schemaExprShape
 	schemaExprToJSON
+	schemaExprFromJSON
 	schemaExprZodObj
 	schemaExprZodModifier
 	schemaExprExtend
@@ -114,7 +115,7 @@ func (e *schemaExpr) hasImport() bool {
 		return len(e.summary.paramDescExprs) > 0
 	case schemaExprImport:
 		return true
-	case schemaExprShape, schemaExprToJSON, schemaExprZodObj, schemaExprZodModifier, schemaExprFilter, schemaExprPipe:
+	case schemaExprShape, schemaExprToJSON, schemaExprFromJSON, schemaExprZodObj, schemaExprZodModifier, schemaExprFilter, schemaExprPipe:
 		return e.base.hasImport()
 	case schemaExprExtend, schemaExprMerge:
 		return e.base.hasImport() || e.arg.hasImport()
@@ -207,8 +208,11 @@ func (f *sourceFile) fieldImportRef(spec *sitter.Node) *schemaFieldRef {
 			if ref := f.importRefs[cur.Id()]; ref.file != "" && !f.mutatedImports[ref] {
 				return makeRef(ref)
 			}
+			if _, ok := f.zodCalls[cur.Id()]; ok {
+				return nil
+			}
 			fn := unwrapExpr(cur.ChildByFieldName("function"))
-			if kind(fn) != "member_expression" || f.zodCalls[cur.Id()] {
+			if kind(fn) != "member_expression" {
 				return nil
 			}
 			method := f.text(fn.ChildByFieldName("property"))
@@ -280,6 +284,23 @@ func (f *sourceFile) buildSchemaExpr(n *sitter.Node, trail constTrail, depth int
 		if ref := f.importRefs[n.Id()]; ref.file != "" && !f.mutatedImports[ref] {
 			return &schemaExpr{kind: schemaExprImport, ref: ref}
 		}
+		if f.fromJsonSchemaCalls[n.Id()] {
+			arg := first(n.ChildByFieldName("arguments"))
+			if arg == nil || kind(arg) == "spread_element" {
+				return nil
+			}
+			base := f.buildSchemaExpr(arg, trail, depth+1, false)
+			if base == nil {
+				return nil
+			}
+			if !base.hasImport() {
+				if base.summary.kind != schemaJSONSchema {
+					return nil
+				}
+				return base
+			}
+			return &schemaExpr{kind: schemaExprFromJSON, base: base}
+		}
 		if f.isToJSONSchemaCall(n) {
 			arg := first(n.ChildByFieldName("arguments"))
 			base := f.buildSchemaExpr(arg, trail, depth+1, false)
@@ -314,7 +335,7 @@ func (f *sourceFile) isToJSONSchemaCall(n *sitter.Node) bool {
 	if f.zodToJsonSchemaCalls[n.Id()] {
 		return true
 	}
-	if !f.zodCalls[n.Id()] {
+	if _, ok := f.zodCalls[n.Id()]; !ok {
 		return false
 	}
 	fn := unwrapExpr(n.ChildByFieldName("function"))
@@ -348,12 +369,19 @@ func (f *sourceFile) buildZodCallExpr(n *sitter.Node, trail constTrail, depth in
 			return nil
 		}
 		fn := unwrapExpr(cur.ChildByFieldName("function"))
-		if kind(fn) != "member_expression" {
-			return nil
+		info, isZod := f.zodCalls[cur.Id()]
+		method := ""
+		var obj *sitter.Node
+		if isZod {
+			method = info.method
+		} else {
+			if kind(fn) != "member_expression" {
+				return nil
+			}
+			obj = fn.ChildByFieldName("object")
+			method = f.text(fn.ChildByFieldName("property"))
 		}
-		obj := fn.ChildByFieldName("object")
-		method := f.text(fn.ChildByFieldName("property"))
-		if f.zodCalls[cur.Id()] {
+		if isZod {
 			if method == "object" {
 				argExpr := f.buildSchemaExpr(first(cur.ChildByFieldName("arguments")), trail, depth, false)
 				if argExpr == nil {
@@ -846,6 +874,12 @@ func (m *moduleSummary) evalSchema(index moduleIndex, expr *schemaExpr, stack []
 		out.kind = schemaJSONSchema
 		out.zodObject = false
 		return out, true
+	case schemaExprFromJSON:
+		base, ok := m.evalSchema(index, expr.base, stack, depth+1)
+		if !ok || base.kind != schemaJSONSchema {
+			return schemaSummary{}, false
+		}
+		return base, true
 	case schemaExprZodModifier:
 		base, ok := m.evalSchema(index, expr.base, stack, depth+1)
 		if !ok || base.kind != schemaZodObject {

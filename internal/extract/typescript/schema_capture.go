@@ -48,7 +48,18 @@ func (f *sourceFile) resolveConstForCapture(node *sitter.Node) *sitter.Node {
 	visited := make(map[uintptr]bool)
 	for depth := 0; node != nil && depth < maxConstDepth; depth++ {
 		node = unwrapExpr(node)
-		if node == nil || kind(node) != "identifier" {
+		if node == nil {
+			return nil
+		}
+		if kind(node) == "call_expression" && f.fromJsonSchemaCalls[node.Id()] {
+			arg := first(node.ChildByFieldName("arguments"))
+			if arg == nil || kind(arg) == "spread_element" {
+				return nil
+			}
+			node = arg
+			continue
+		}
+		if kind(node) != "identifier" {
 			return node
 		}
 		if visited[node.Id()] || f.mutated[node.Id()] {
