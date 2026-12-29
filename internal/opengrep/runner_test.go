@@ -1237,3 +1237,132 @@ func TestShardingHelpersAndBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredStackOverflowDiagnosticPreservesCoverageAndWarnings(t *testing.T) {
+	for _, code := range []string{"0", "3"} {
+		t.Run("exit "+code, func(t *testing.T) {
+			a := analyzer(t)
+			s := snapshot(t, a)
+			t.Setenv("SNAPSHOT", s.Dir())
+			fake(t, `[ "$target" = "$SNAPSHOT" ]
+printf '{"results":[],"paths":{"scanned":["%s/read.py","%s/benign.py","%s/ts_nosem.ts"]},"errors":[{"path":"%s/read.py","type":"Stack overflow","level":"error","message":"synthetic recursion"},{"type":"SemgrepWarning","level":"warn","message":"SemgrepWarning: interfile preprocess: 2 scan target(s) absent from the interfile graph for Python under /tmp/snapshot"}],"skipped_rules":[{}]}' "$target" "$target" "$target" "$target"
+exit `+code)
+			result, err := a.Analyze(t.Context(), s)
+			want := Result{
+				ParseErrors: []model.ParseError{
+					{Engine: "opengrep", Reason: "skipped_rules"},
+					{Path: "read.py", Engine: "opengrep", Reason: "Stack overflow"},
+				},
+				EngineWarnings: []model.EngineWarning{{
+					Engine: "opengrep",
+					Kind:   "interfile_graph_excluded",
+					Detail: "2 Python target(s) absent from interfile graph",
+				}},
+			}
+			if err != nil || !reflect.DeepEqual(result, want) {
+				t.Fatalf("analyze = %+v, %v; want %+v", result, err, want)
+			}
+		})
+	}
+}
+
+func TestMalformedEngineOutputRejectedOnAcceptedExits(t *testing.T) {
+	cases := []struct{ name, output, reason string }{
+		{"malformed JSON", `printf '{'`, "decode scan output"},
+		{"trailing data", `printf '{"results":[],"errors":[],"paths":{"scanned":[]}} trailing'`, "decode scan output"},
+		{"missing results", `printf '{"errors":[],"paths":{"scanned":[]}}'`, "missing results, errors or paths.scanned"},
+		{"missing errors", `printf '{"results":[],"paths":{"scanned":[]}}'`, "missing results, errors or paths.scanned"},
+		{"missing paths.scanned", `printf '{"results":[],"errors":[]}'`, "missing results, errors or paths.scanned"},
+		{"null results", `printf '{"results":null,"errors":[],"paths":{"scanned":[]}}'`, "expected an engine record array"},
+		{"wrong results shape", `printf '{"results":{},"errors":[],"paths":{"scanned":[]}}'`, "expected an engine record array"},
+	}
+	for _, code := range []string{"0", "3"} {
+		for _, tc := range cases {
+			t.Run("exit "+code+"/"+tc.name, func(t *testing.T) {
+				a := analyzer(t)
+				s := snapshot(t, a)
+				t.Setenv("SNAPSHOT", s.Dir())
+				fake(t, `[ "$target" = "$SNAPSHOT" ]
+`+tc.output+`
+exit `+code)
+				_, err := a.Analyze(t.Context(), s)
+				fatal(t, err)
+				if !strings.Contains(err.Error(), tc.reason) {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+func TestProcessFailuresRejectValidStructuredDiagnosticOutput(t *testing.T) {
+	const structured = `[ "$target" = "$SNAPSHOT" ]
+printf '{"results":[],"paths":{"scanned":["%s/read.py","%s/benign.py","%s/ts_nosem.ts"]},"errors":[{"path":"%s/read.py","type":"Stack overflow"}]}' "$target" "$target" "$target" "$target"
+`
+	for _, tc := range []struct{ name, trailer, reason string }{
+		{"fatal exit", "exit 5", "exit status 5"},
+		{"killed process", "kill -9 $$", "possible out of memory"},
+		{"terminated process", "kill -TERM $$", "run scan:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := analyzer(t)
+			s := snapshot(t, a)
+			t.Setenv("SNAPSHOT", s.Dir())
+			fake(t, structured+tc.trailer)
+			_, err := a.Analyze(t.Context(), s)
+			fatal(t, err)
+			if !strings.Contains(err.Error(), tc.reason) {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("deadline after valid output", func(t *testing.T) {
+		a := analyzer(t)
+		s := snapshot(t, a)
+		t.Setenv("SNAPSHOT", s.Dir())
+		fake(t, structured+"exec /usr/bin/sleep 10")
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		_, err := a.Analyze(ctx, s)
+		fatal(t, err)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timeout") {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestDecodeScanLeavesMissingErrorTypeUnknown(t *testing.T) {
+	const raw = `{"results":[],"errors":[
+		{"path":"read.py","type":"Stack overflow"},
+		{"path":"read.py","type":["Stack overflow",["detail"]]},
+		{"path":"read.py","type":null,"message":"missing type"},
+		{"path":"read.py","type":123,"message":"non-string type"},
+		{"path":"read.py","message":"missing type"},
+		{"path":"read.py","type":"SemgrepWarning","level":"warn","message":"SemgrepWarning: rule rules.python.fs-read: the interfile search stopped at depth 3"},
+		{"path":"read.py","type":"SemgrepWarning","level":"error","message":"ignored"}
+	],"paths":{"scanned":["read.py"]},"skipped_rules":[{}]}`
+	out, err := decodeScan([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := out.result([]string{"read.py"}, func(path string) (string, bool) {
+		return path, path == "read.py"
+	})
+	want := Result{
+		ParseErrors: []model.ParseError{
+			{Engine: "opengrep", Reason: "skipped_rules"},
+			{Path: "read.py", Engine: "opengrep", Reason: "SemgrepWarning"},
+			{Path: "read.py", Engine: "opengrep", Reason: "Stack overflow"},
+			{Path: "read.py", Engine: "opengrep", Reason: "engine diagnostic"},
+		},
+		EngineWarnings: []model.EngineWarning{{
+			Engine: "opengrep",
+			Kind:   "interfile_depth_limit",
+			RuleID: "fs-read",
+			Detail: "interfile search stopped at depth 3",
+		}},
+	}
+	if err != nil || !reflect.DeepEqual(result, want) {
+		t.Fatalf("result = %+v, %v; want %+v", result, err, want)
+	}
+}

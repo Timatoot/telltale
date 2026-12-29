@@ -88,7 +88,7 @@ A finding **gates** when `severity` ≥ `--fail-on` (default `high`) **and**:
 | :---: | :--- | :--- |
 | `0` | **Pass** | Completed, artifacts written, zero gating findings, and (if `--strict`) `coverage_complete == true` with no `inconclusive`/`skipped` dynamic outcomes; or `--help`/`--version` printed to `stdout`. |
 | `1` | **Policy Violation** | One or more gating findings. |
-| `2` | **Fatal Error** | Invalid flags/args, unreadable path, traversal limit exceeded, missing/incompatible/crashed `opengrep`, standalone `--interfile` failure/timeout/OOM, failed Podman preflight/inspection/cgroup check, `SIGINT`/`SIGTERM`, cleanup failure, fail-closed redaction abort, artifact write failure, or unhandled error. Never exits `0`. |
+| `2` | **Fatal Error** | Invalid flags/args, unreadable path, traversal limit exceeded, missing/incompatible/crashed or malformed-output `opengrep`, standalone `--interfile` failure/timeout/OOM, failed Podman preflight/inspection/cgroup check, `SIGINT`/`SIGTERM`, cleanup failure, fail-closed redaction abort, artifact write failure, or unhandled error. Never exits `0`. |
 | `3` | **Strict Failure** | Only with `--strict`: `coverage_complete == false`, or (verify mode) any finding ended `inconclusive` or `skipped` (`not_applicable` never triggers `3`). |
 
 ### Exit Codes (`telltale probe`)
