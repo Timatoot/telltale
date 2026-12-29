@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**2 open issues** (1 ready to work on, 1 blocked upstream). **20 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**1 open issue** (0 ready to work on, 1 blocked upstream). **21 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -27,9 +27,9 @@
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 0 | — |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 0 | — |
-| **Ready — Low-Priority Gaps** | 1 | `REV-2` |
+| **Ready — Low-Priority Gaps** | 0 | — |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 20 | `REV-1`, `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-22`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 21 | `REV-1`, `REV-2`, `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-8`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-14`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-22`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -58,6 +58,8 @@
 - **Close when** a synthetic regression case verifies the reported reason, incomplete coverage and summary count, and the reporting documentation explains the attribution.
 
 ### REV-2 — Low — Distinguish structured errors from process failures
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - The sweep recorded one `opengrep:Stack overflow` in `digline__digline/src/digline/wire/run.py`. The label alone does not establish that the process crashed. Check the recorded exit status and output shape if available. Leave the cause unknown if that evidence is missing.
 - Review existing cases in `internal/opengrep/runner_test.go` and `cmd/telltale-sweep/sweep_test.go`. Use synthetic subprocess output to cover gaps in `internal/opengrep/runner.go` and `parser.go`.
