@@ -107,7 +107,7 @@ async def inventory():
 	}
 	if len(result.UnresolvedRegistrations) != 2 ||
 		!slices.Equal(result.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: ids[1], Field: "description"}}) ||
-		!slices.Equal(result.CrossFileHelperCalls, []model.HelperCall{{ToolID: ids[0], CalleeModule: "helper"}}) {
+		!slices.Equal(result.CrossFileHelperCalls, []model.HelperCall{{ToolID: ids[0], CalleeModule: "helper.py"}}) {
 		t.Fatalf("unexpected coverage %+v", result)
 	}
 }
@@ -263,8 +263,8 @@ app.add_tool(imperative)
 	}
 	result := extract(t, files)
 	want := []model.HelperCall{
-		{ToolID: "py:pkg/tools.py:decorated", CalleeModule: "pkg.helper_mod"},
-		{ToolID: "py:pkg/tools.py:imperative", CalleeModule: "pkg.other"},
+		{ToolID: "py:pkg/tools.py:decorated", CalleeModule: "pkg/helper_mod.py"},
+		{ToolID: "py:pkg/tools.py:imperative", CalleeModule: "pkg/other.py"},
 	}
 	if len(result.Tools) != 2 || len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 ||
 		!slices.Equal(result.CrossFileHelperCalls, want) {
@@ -354,7 +354,7 @@ from helper import run as imported
 rebound = None
 `, "helper.py": "def run(): pass", "previous.py": "def run(): pass",
 	})
-	want := []model.HelperCall{{ToolID: "py:server.py:late", CalleeModule: "helper"}}
+	want := []model.HelperCall{{ToolID: "py:server.py:late", CalleeModule: "helper.py"}}
 	if !slices.Equal(result.CrossFileHelperCalls, want) || len(result.UnresolvedRegistrations)+len(result.ParseErrors) != 0 {
 		t.Fatalf("%+v", result)
 	}
@@ -374,7 +374,7 @@ def listing():
     return [T(name="probe", inputSchema={"type": "object", "properties": {"p": PROP_SCHEMA}})]
 `,
 	})
-	wantHelpers := []model.HelperCall{{ToolID: "py:pkg/tools.py:via_class", CalleeModule: "pkg.helper_mod"}}
+	wantHelpers := []model.HelperCall{{ToolID: "py:pkg/tools.py:via_class", CalleeModule: "pkg/helper_mod.py"}}
 	if !slices.Equal(result.CrossFileHelperCalls, wantHelpers) {
 		t.Fatalf("helpers = %+v, want %+v", result.CrossFileHelperCalls, wantHelpers)
 	}
@@ -526,7 +526,7 @@ def run(q: str):
 `,
 		"src/pkg/helper.py": "def fetch(q): return q\n",
 	})
-	want := []model.HelperCall{{ToolID: "py:src/pkg/server.py:run", CalleeModule: "src.pkg.helper"}}
+	want := []model.HelperCall{{ToolID: "py:src/pkg/server.py:run", CalleeModule: "src/pkg/helper.py"}}
 	if len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 || !slices.Equal(result.CrossFileHelperCalls, want) {
 		t.Fatalf("helpers = %+v, errors = %+v, regs = %+v", result.CrossFileHelperCalls, result.ParseErrors, result.UnresolvedRegistrations)
 	}
@@ -581,8 +581,8 @@ app.add_tool(helper_fn, "aliased", "Positional description.")
 		t.Fatalf("positional add_tool failed: %+v", aliased)
 	}
 	wantHelpers := []model.HelperCall{
-		{ToolID: "py:pkg/sub/server.py:with_ctx", CalleeModule: "pkg"},
-		{ToolID: "py:pkg/sub/server.py:with_ctx", CalleeModule: "pkg.sub"},
+		{ToolID: "py:pkg/sub/server.py:with_ctx", CalleeModule: "pkg/__init__.py"},
+		{ToolID: "py:pkg/sub/server.py:with_ctx", CalleeModule: "pkg/sub/__init__.py"},
 	}
 	if !slices.Equal(result.CrossFileHelperCalls, wantHelpers) {
 		t.Fatalf("helpers = %+v, want %+v", result.CrossFileHelperCalls, wantHelpers)

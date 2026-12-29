@@ -274,7 +274,7 @@ func TestStaticE2E(t *testing.T) {
 			!slices.Equal(c.UnresolvedRegistrations, []model.UnresolvedRegistration{{Path: "edge_registrations.py", Line: 25, Reason: "loop_registration"}}) ||
 			!slices.Equal(c.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: prefix + "?1", Field: "description"}, {ToolID: prefix + "clean#2", Field: "description"}}) ||
 			!slices.Equal(c.AnalysisLimits.CrossFileHelperCalls, []model.HelperCall{
-				{ToolID: prefix + "clean", CalleeModule: "helper_mod"}, {ToolID: prefix + "echo", CalleeModule: "helper_mod"},
+				{ToolID: prefix + "clean", CalleeModule: "helper_mod.py"}, {ToolID: prefix + "echo", CalleeModule: "helper_mod.py"},
 			}) {
 			t.Fatalf("coverage %+v, summary %+v", c, r.Summary)
 		}
@@ -295,7 +295,7 @@ def clean(value: str):
 `))
 		r, _ := audit(t, repo, 0, "--strict")
 		c := r.Coverage
-		want := []model.HelperCall{{ToolID: "py:server.py:clean", CalleeModule: "helper_mod"}}
+		want := []model.HelperCall{{ToolID: "py:server.py:clean", CalleeModule: "helper_mod.py"}}
 		if !r.Summary.CoverageComplete || len(r.Findings) != 0 || c.FilesScanned != 2 || c.ToolsDiscovered != 1 ||
 			len(c.FilesSkipped)+len(c.ParseErrors)+len(c.UnresolvedRegistrations)+len(c.UnresolvedDescriptions) != 0 ||
 			!slices.Equal(c.AnalysisLimits.CrossFileHelperCalls, want) {

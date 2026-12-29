@@ -178,7 +178,7 @@ func (t *traversal) walk(stack []chainStep) {
 		if branch != nil && !Encloses(*branch, e.Span) {
 			break
 		}
-		module := cmp.Or(e.LimitModule, e.File, fn.Path)
+		module := cmp.Or(e.File, e.LimitModule, fn.Path)
 		if t.edges >= maxCallEdges {
 			t.limit(module)
 			break
@@ -212,7 +212,7 @@ func (t *traversal) walk(stack []chainStep) {
 		// Retain existing informational records for imported helpers for
 		// which we still have no attributable sink evidence.
 		if len(stack) == 1 && len(target.Sinks) == 0 && len(target.Edges) == 0 && e.LimitModule != "" {
-			t.limit(e.LimitModule)
+			t.limit(module)
 		}
 	}
 }

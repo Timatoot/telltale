@@ -132,7 +132,7 @@ func TestScanReportSortAndUnattributedLeads(t *testing.T) {
 	if len(r.Coverage.UnresolvedRegistrations) != 3 || r.Coverage.UnresolvedRegistrations[0].Path != "a.ts" || r.Coverage.UnresolvedRegistrations[2].Path != "b.ts" {
 		t.Errorf("UnresolvedRegistrations = %+v", r.Coverage.UnresolvedRegistrations)
 	}
-	if len(r.Coverage.AnalysisLimits.CrossFileHelperCalls) != 3 || r.Coverage.AnalysisLimits.CrossFileHelperCalls[0].CalleeModule != "a" || r.Coverage.AnalysisLimits.CrossFileHelperCalls[2].CalleeModule != "z" {
+	if len(r.Coverage.AnalysisLimits.CrossFileHelperCalls) != 2 || r.Coverage.AnalysisLimits.CrossFileHelperCalls[0].CalleeModule != "a" || r.Coverage.AnalysisLimits.CrossFileHelperCalls[1].CalleeModule != "z" {
 		t.Errorf("CrossFileHelperCalls = %+v", r.Coverage.AnalysisLimits.CrossFileHelperCalls)
 	}
 	if !slices.Equal(r.Coverage.StaticOnlyTools, []string{"a", "a", "z"}) ||

@@ -46,6 +46,7 @@ func newSummary(name string, index int) repoSummary {
 }
 
 func (r *repoSummary) summarize(scan *model.ScanReport) {
+	scan.Sort()
 	r.BySeverity = scan.Summary.CountsBySeverity
 	for _, f := range scan.Findings {
 		r.ByFamily[f.Family]++
