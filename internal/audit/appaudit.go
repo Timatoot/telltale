@@ -28,6 +28,18 @@ func evaluateAppUI(snap *ingest.Snapshot, result *facts.Result) []model.Finding 
 		if existing[candidate] {
 			return []string{candidate}
 		}
+		var suffixMatches []string
+		for _, file := range snap.HTMLFiles {
+			if existing[file] && (file == candidate || strings.HasSuffix(file, "/"+candidate)) {
+				suffixMatches = append(suffixMatches, file)
+				if len(suffixMatches) > 1 {
+					break
+				}
+			}
+		}
+		if len(suffixMatches) == 1 {
+			return suffixMatches
+		}
 		base := filepathBaseSlash(candidate)
 		var matches []string
 		for _, file := range snap.HTMLFiles {
@@ -68,8 +80,15 @@ func evaluateAppUI(snap *ingest.Snapshot, result *facts.Result) []model.Finding 
 	for _, resource := range result.UIResources {
 		auditedHTML := false
 		var htmlPaths []string
+		seenHTML := make(map[string]bool)
 		for _, candidate := range resource.HTMLPaths {
-			htmlPaths = append(htmlPaths, resolveHTML(candidate)...)
+			for _, resolved := range resolveHTML(candidate) {
+				if seenHTML[resolved] {
+					continue
+				}
+				seenHTML[resolved] = true
+				htmlPaths = append(htmlPaths, resolved)
+			}
 		}
 		for _, htmlPath := range htmlPaths {
 			htmlBody, err := snap.Root().ReadFile(htmlPath)

@@ -13,7 +13,7 @@ This document specifies the static stages of `telltale` (Stages 1–4 of [ARCHIT
   * Non-candidate files (`.d.*ts`, `.json`, `.md`, binaries) are ignored without appearing in `files_skipped` unless explicitly included by the bounded asset rules below. Arbitrary JS filenames such as `*.min.js` are **not** excluded by name heuristic so targets cannot evade scanning.
 * **Bounded non-code MCP assets (regular files only, non-following `os.Root` reads):**
   * `SKILL.md` bundles from the repo root, `skills/**`, and `.claude/skills/**` (all other `.claude/` content stays excluded).
-  * Static `.html`/`.htm` files explicitly referenced by `ui://` MCP App resource handlers.
+  * Static `.html`/`.htm` files explicitly referenced by `ui://` MCP App resource handlers, including reachable cross-file helper modules and `importlib.resources` path forms (see [cross-file-discovery.md §7](cross-file-discovery.md#7-cross-file-ui-html-asset-discovery--resource-association)).
 * **Always-excluded directories, test files & ignore files (never walked/copied, never in `files_skipped`):**
   * At any depth, ingest skips directories and symlinks named `.git`, `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox`, `.pytest_cache`, `tests`, `test`, `__tests__`, `vendor`, `bench`, `benchmarks`, `eval`, `evals`, `docs`, `demos`, `public`, `.codex`, `.claude` (except regular `SKILL.md` under `.claude/skills/**`), `.cursor`, `.github`, `.vscode`, or `.idea`. Source files under `examples/` remain eligible.
   * Regular test source files: `test_*.py`, `*_test.py`, and `*.test.<ext>` / `*.spec.<ext>` for supported JS/TS extensions (exact basename patterns so production files like `latest.ts`, `contest.py`, or `attest.py` stay in scope).

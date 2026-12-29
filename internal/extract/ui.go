@@ -22,11 +22,12 @@ const (
 	maxUIObjDepth      = 16
 	maxUIAssignLines   = 64
 	maxUIHTMLPerRes    = 16
+	maxUIHelperDepth   = 4
+	maxUIResourceFiles = 128
 )
 
 type uiStringLiteral struct {
 	value string
-	start int
 	line  int
 }
 
@@ -39,6 +40,8 @@ type uiSourceFile struct {
 	path     string
 	literals []uiStringLiteral
 	metas    []uiMetaLiteral
+	htmlRefs []ingest.UIHTMLPathRef
+	imports  []string
 }
 
 // annotateUIAssets detects ui:// resource declarations, referenced static HTML
@@ -49,8 +52,10 @@ func annotateUIAssets(ctx context.Context, snap *ingest.Snapshot, result *facts.
 		return nil
 	}
 	var files []uiSourceFile
+	importIndex := ingest.NewUIImportIndex(snap.Files, snap.TSConfigs)
 	for _, rel := range snap.Files {
-		if _, ok := ingest.LanguageForPath(rel); !ok {
+		lang, ok := ingest.LanguageForPath(rel)
+		if !ok {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -65,7 +70,14 @@ func annotateUIAssets(ctx context.Context, snap *ingest.Snapshot, result *facts.
 			continue
 		}
 		literals, metas := scanUISource(data)
-		files = append(files, uiSourceFile{path: rel, literals: literals, metas: metas})
+		htmlRefs, imports := importIndex.ScanUIHTMLSource(rel, lang, data)
+		files = append(files, uiSourceFile{
+			path:     rel,
+			literals: literals,
+			metas:    metas,
+			htmlRefs: htmlRefs,
+			imports:  imports,
+		})
 	}
 
 	var resources []facts.UIResource
@@ -119,18 +131,63 @@ func annotateUIAssets(ctx context.Context, snap *ingest.Snapshot, result *facts.
 		toolsByFile[loc.Path] = append(toolsByFile[loc.Path], i)
 	}
 
+	fileSet := make(map[string]bool, len(files))
+	importsByFile := make(map[string][]string, len(files))
+	for _, file := range files {
+		fileSet[file.path] = true
+		importsByFile[file.path] = file.imports
+	}
+	reachableFiles := make([][]string, len(resources))
+	for i := range resources {
+		reachableFiles[i] = uiResourceReachableFiles(resources[i].SourceLocation, importsByFile, fileSet)
+	}
+	htmlFiles := make(map[string]bool, len(snap.HTMLFiles))
+	for _, rel := range snap.HTMLFiles {
+		htmlFiles[rel] = true
+	}
+	normalizeHTML := func(candidate string) string {
+		candidate = path.Clean(candidate)
+		if htmlFiles[candidate] {
+			return candidate
+		}
+		suffixMatch := ""
+		ambiguous := false
+		for _, rel := range snap.HTMLFiles {
+			if rel != candidate && !strings.HasSuffix(rel, "/"+candidate) {
+				continue
+			}
+			if suffixMatch != "" {
+				ambiguous = true
+				break
+			}
+			suffixMatch = rel
+		}
+		if suffixMatch != "" && !ambiguous {
+			return suffixMatch
+		}
+		base := path.Base(candidate)
+		match := ""
+		for _, rel := range snap.HTMLFiles {
+			if path.Base(rel) != base {
+				continue
+			}
+			if match != "" {
+				return ""
+			}
+			match = rel
+		}
+		return match
+	}
+
 	// Associate meta literals with the nearest resource URI literal or tool in
 	// the same source file, and associate HTML literals with the nearest ui://
-	// literal (or handler file).
+	// literal or any resource whose handler reaches the literal's file through
+	// the bounded static import graph.
 	for _, file := range files {
 		uriLiterals := make([]uiStringLiteral, 0)
-		htmlLiterals := make([]uiStringLiteral, 0)
 		for _, lit := range file.literals {
-			switch {
-			case isUIURI(lit.value):
+			if isUIURI(lit.value) {
 				uriLiterals = append(uriLiterals, lit)
-			case looksLikeHTMLRef(lit.value):
-				htmlLiterals = append(htmlLiterals, lit)
 			}
 		}
 
@@ -177,40 +234,38 @@ func annotateUIAssets(ctx context.Context, snap *ingest.Snapshot, result *facts.
 			}
 		}
 
-		assignHTML := func(resourceIdx int, literal string) {
-			for _, candidate := range resolveUIRef(file.path, literal) {
-				if slices.Contains(resources[resourceIdx].HTMLPaths, candidate) {
-					continue
-				}
-				if len(resources[resourceIdx].HTMLPaths) >= maxUIHTMLPerRes {
-					return
-				}
-				resources[resourceIdx].HTMLPaths = append(resources[resourceIdx].HTMLPaths, candidate)
+		assignHTML := func(resourceIdx int, candidate string) {
+			candidate = normalizeHTML(candidate)
+			if candidate == "" || slices.Contains(resources[resourceIdx].HTMLPaths, candidate) {
+				return
 			}
+			if len(resources[resourceIdx].HTMLPaths) >= maxUIHTMLPerRes {
+				return
+			}
+			resources[resourceIdx].HTMLPaths = append(resources[resourceIdx].HTMLPaths, candidate)
 		}
 
 		if len(uriLiterals) > 0 {
-			for _, lit := range htmlLiterals {
+			for _, ref := range file.htmlRefs {
 				nearest := uriLiterals[0]
-				bestDist := absInt(lit.start - nearest.start)
+				bestDist := absInt(ref.Line - nearest.line)
 				for _, uriLit := range uriLiterals[1:] {
-					dist := absInt(lit.start - uriLit.start)
+					dist := absInt(ref.Line - uriLit.line)
 					if dist < bestDist {
 						nearest, bestDist = uriLit, dist
 					}
 				}
 				for _, idx := range resourceURIs[nearest.value] {
-					assignHTML(idx, lit.value)
+					assignHTML(idx, ref.Path)
 				}
 			}
-		} else if len(htmlLiterals) > 0 {
+		} else if len(file.htmlRefs) > 0 {
 			for i := range resources {
-				loc := resources[i].SourceLocation
-				if loc == nil || loc.Path != file.path {
+				if !slices.Contains(reachableFiles[i], file.path) {
 					continue
 				}
-				for _, lit := range htmlLiterals {
-					assignHTML(i, lit.value)
+				for _, ref := range file.htmlRefs {
+					assignHTML(i, ref.Path)
 				}
 			}
 		}
@@ -273,35 +328,36 @@ func looksLikeHTMLRef(value string) bool {
 	return strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm")
 }
 
-func resolveUIRef(srcRel, ref string) []string {
-	if ref == "" || strings.ContainsAny(ref, "\x00\\") {
+func uiResourceReachableFiles(loc *model.Location, imports map[string][]string, fileSet map[string]bool) []string {
+	if loc == nil || loc.Path == "" || !fileSet[loc.Path] {
 		return nil
 	}
-	if idx := strings.IndexAny(ref, "?#"); idx >= 0 {
-		ref = ref[:idx]
+	type item struct {
+		path  string
+		depth int
 	}
-	for strings.HasPrefix(ref, "./") {
-		ref = ref[2:]
-	}
-	if ref == "" || strings.HasPrefix(ref, "/") || strings.Contains(ref, "://") {
-		return nil
-	}
-	var out []string
-	add := func(rel string) {
-		cleaned := path.Clean(rel)
-		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
-			return
+	visited := map[string]bool{loc.Path: true}
+	out := []string{loc.Path}
+	queue := []item{{path: loc.Path}}
+	for head := 0; head < len(queue); head++ {
+		current := queue[head]
+		if current.depth >= maxUIHelperDepth {
+			continue
 		}
-		lower := strings.ToLower(cleaned)
-		if !strings.HasSuffix(lower, ".html") && !strings.HasSuffix(lower, ".htm") {
-			return
-		}
-		if !slices.Contains(out, cleaned) {
-			out = append(out, cleaned)
+		for _, imported := range imports[current.path] {
+			if !fileSet[imported] || visited[imported] {
+				continue
+			}
+			if len(visited) >= maxUIResourceFiles {
+				slices.Sort(out)
+				return out
+			}
+			visited[imported] = true
+			out = append(out, imported)
+			queue = append(queue, item{path: imported, depth: current.depth + 1})
 		}
 	}
-	add(path.Join(path.Dir(srcRel), ref))
-	add(ref)
+	slices.Sort(out)
 	return out
 }
 
@@ -356,7 +412,7 @@ func scanUISource(src []byte) ([]uiStringLiteral, []uiMetaLiteral) {
 				continue
 			}
 			if len(value) <= maxUILiteralBytes && (isUIURI(value) || looksLikeHTMLRef(value)) {
-				literals = append(literals, uiStringLiteral{value: value, start: i, line: line})
+				literals = append(literals, uiStringLiteral{value: value, line: line})
 			}
 			line += added
 			i = next

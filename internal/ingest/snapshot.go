@@ -226,6 +226,7 @@ type walker struct {
 	copiedSources       int // excludes completed deferred build subtrees
 	total               int64
 	htmlRefs            map[string]struct{}
+	uiFiles             map[string]struct{}
 }
 
 // fdPath names a kernel-owned procfs descriptor link. Its owner keeps f open

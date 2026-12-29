@@ -19,6 +19,8 @@ const (
 	maxHTMLFileBytes = 512 << 10
 	maxHTMLFiles     = 128
 	maxUIScanLines   = 80
+	maxUIHelperDepth = 4
+	maxUIHelperFiles = 256
 )
 
 type ingestUILiteral struct {
@@ -49,40 +51,58 @@ func (w *walker) collectUIHTMLRefs(srcRel string, data []byte) {
 			htmls = append(htmls, lit)
 		}
 	}
-	if len(uris) == 0 || len(htmls) == 0 {
+	if len(uris) == 0 {
 		return
 	}
+	if w.uiFiles == nil {
+		w.uiFiles = make(map[string]struct{})
+	}
+	w.uiFiles[srcRel] = struct{}{}
 	regions := make([][2]int, 0, len(uris))
 	for _, uri := range uris {
 		end := uiRegionEndLine(lines, uri.line, uri.indent)
 		regions = append(regions, [2]int{uri.line, end})
 	}
-	for _, html := range htmls {
-		referenced := false
-		for i, uri := range uris {
-			if html.line == uri.line {
-				referenced = true
-				break
-			}
-			if html.line > uri.line && html.line <= regions[i][1] {
-				referenced = true
-				break
-			}
-			if html.line < uri.line && uri.line-html.line <= 4 && html.indent > 0 {
-				referenced = true
-				break
-			}
+	addHTMLRef := func(candidate string) {
+		if w.htmlRefs == nil {
+			w.htmlRefs = make(map[string]struct{})
 		}
-		if !referenced {
+		w.htmlRefs[candidate] = struct{}{}
+	}
+	for _, html := range htmls {
+		if !uiHTMLLineReferenced(html.line, html.indent, uris, regions) {
 			continue
 		}
 		for _, candidate := range resolveHTMLCandidate(srcRel, html.value) {
-			if w.htmlRefs == nil {
-				w.htmlRefs = make(map[string]struct{})
-			}
-			w.htmlRefs[candidate] = struct{}{}
+			addHTMLRef(candidate)
 		}
 	}
+	lang, _ := LanguageForPath(srcRel)
+	for _, ref := range ScanUIHTMLPathRefs(srcRel, lang, data) {
+		if !ref.Synthesized || ref.Line <= 0 || ref.Line > len(lines) {
+			continue
+		}
+		indent := leadingIndent(lines[ref.Line-1])
+		if !uiHTMLLineReferenced(ref.Line, indent, uris, regions) {
+			continue
+		}
+		addHTMLRef(ref.Path)
+	}
+}
+
+func uiHTMLLineReferenced(line, indent int, uris []ingestUILiteral, regions [][2]int) bool {
+	for i, uri := range uris {
+		if line == uri.line {
+			return true
+		}
+		if line > uri.line && line <= regions[i][1] {
+			return true
+		}
+		if line < uri.line && uri.line-line <= 4 && indent > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func splitSourceLines(data []byte) []string {
@@ -464,8 +484,11 @@ func (s *Snapshot) addHTMLFiles(ctx context.Context, repo *os.Root, refs []strin
 
 	// If a handler references a bare filename (for example Path(...) /
 	// "ui" / "view.html" produces only "view.html" at the literal level), resolve
-	// it when exactly one matching HTML file exists in the repository.
+	// it when exactly one matching HTML file exists in the repository. Fall back
+	// to a unique repo path suffix for package-rooted importlib.resources forms
+	// when the same basename exists under multiple directories.
 	basenameCache := make(map[string]string)
+	suffixCache := make(map[string]string)
 	expanded := make([]string, 0, len(candidates))
 	seenCandidates := make(map[string]bool, len(candidates))
 	addExpanded := func(rel string) {
@@ -493,6 +516,17 @@ func (s *Snapshot) addHTMLFiles(ctx context.Context, repo *os.Root, refs []strin
 				return nil, findErr
 			}
 			basenameCache[base] = match
+		}
+		if match == "" && rel != base {
+			match, cached = suffixCache[rel]
+			if !cached {
+				var findErr error
+				match, findErr = findUniqueRepoHTMLBySuffix(ctx, repo, rel)
+				if findErr != nil {
+					return nil, findErr
+				}
+				suffixCache[rel] = match
+			}
 		}
 		if match != "" {
 			addExpanded(match)
@@ -541,6 +575,9 @@ func (s *Snapshot) addHTMLFiles(ctx context.Context, repo *os.Root, refs []strin
 
 // includeUIHTMLRefs is used during snapshot creation before HTMLFiles is sorted.
 func (w *walker) includeUIHTMLRefs(ctx context.Context, repo *os.Root) error {
+	if err := w.discoverCrossFileUIHTMLRefs(ctx); err != nil {
+		return err
+	}
 	if len(w.htmlRefs) == 0 {
 		return nil
 	}
@@ -553,10 +590,86 @@ func (w *walker) includeUIHTMLRefs(ctx context.Context, repo *os.Root) error {
 	return err
 }
 
+// discoverCrossFileUIHTMLRefs walks bounded static imports from ui:// source
+// files and collects HTML candidates referenced by reachable helper modules.
+func (w *walker) discoverCrossFileUIHTMLRefs(ctx context.Context) error {
+	if len(w.uiFiles) == 0 || w.snap == nil || w.snap.Root() == nil {
+		return nil
+	}
+	roots := make([]string, 0, len(w.uiFiles))
+	for rel := range w.uiFiles {
+		roots = append(roots, rel)
+	}
+	slices.Sort(roots)
+	index := NewUIImportIndex(w.snap.Files, w.snap.TSConfigs)
+	type helperItem struct {
+		rel   string
+		depth int
+	}
+	queue := make([]helperItem, 0, len(roots))
+	visited := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		if !visited[root] && len(visited) < maxUIHelperFiles {
+			visited[root] = true
+			queue = append(queue, helperItem{rel: root})
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		item := queue[head]
+		data, err := w.snap.Root().ReadFile(item.rel)
+		if err != nil {
+			return fmt.Errorf("read snapshot UI helper %q: %w", item.rel, err)
+		}
+		lang, ok := LanguageForPath(item.rel)
+		if !ok {
+			continue
+		}
+		refs, imports := index.ScanUIHTMLSource(item.rel, lang, data)
+		if item.depth > 0 {
+			for _, ref := range refs {
+				if w.htmlRefs == nil {
+					w.htmlRefs = make(map[string]struct{})
+				}
+				w.htmlRefs[ref.Path] = struct{}{}
+			}
+		}
+		if item.depth >= maxUIHelperDepth {
+			continue
+		}
+		for _, imported := range imports {
+			if visited[imported] || len(visited) >= maxUIHelperFiles {
+				continue
+			}
+			visited[imported] = true
+			queue = append(queue, helperItem{rel: imported, depth: item.depth + 1})
+		}
+	}
+	return nil
+}
+
 func findUniqueRepoHTMLByBasename(ctx context.Context, repo *os.Root, base string) (string, error) {
 	if base == "" || base == "." || base == "/" {
 		return "", nil
 	}
+	return findUniqueRepoHTML(ctx, repo, func(name string, entry fs.DirEntry) bool {
+		return entry.Name() == base
+	})
+}
+
+func findUniqueRepoHTMLBySuffix(ctx context.Context, repo *os.Root, suffix string) (string, error) {
+	suffix = path.Clean(suffix)
+	if !validHTMLRel(suffix) {
+		return "", nil
+	}
+	return findUniqueRepoHTML(ctx, repo, func(name string, _ fs.DirEntry) bool {
+		return name == suffix || strings.HasSuffix(name, "/"+suffix)
+	})
+}
+
+func findUniqueRepoHTML(ctx context.Context, repo *os.Root, match func(name string, entry fs.DirEntry) bool) (string, error) {
 	var matches []string
 	visited := 0
 	err := fs.WalkDir(repo.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
@@ -580,7 +693,7 @@ func findUniqueRepoHTMLByBasename(ctx context.Context, repo *os.Root, base strin
 		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			return nil
 		}
-		if entry.Name() == base && looksLikeHTMLPath(name) {
+		if looksLikeHTMLPath(name) && match(name, entry) {
 			matches = append(matches, name)
 			if len(matches) > 1 {
 				return fs.SkipAll
