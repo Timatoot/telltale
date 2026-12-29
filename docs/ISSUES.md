@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**7 open issues** (6 ready to work on, 1 blocked upstream). **15 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**6 open issues** (5 ready to work on, 1 blocked upstream). **16 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -26,10 +26,10 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 1 | `REV-8` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 3 | `REV-14`, `REV-19`, `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 2 | `REV-14`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 15 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 16 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-19`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -203,6 +203,8 @@
 - **Close when** duplicate files execute Opengrep once per unique content hash with deterministic per-path match/diagnostic fan-out, timed-out files skip remaining shard invocations with one deduplicated timeout diagnostic per path, and existing snapshot budget/hardlink tests remain green.
 
 ### REV-19 — Medium — Cap global Opengrep subprocess concurrency in `telltale-sweep`
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - `scanAll` (`cmd/telltale-sweep/runner.go:21-94`) runs up to `--workers` (`1..32`, `cmd/telltale-sweep/config.go:67, 84-86`) concurrent repo audits, and `workerJobs` (`cmd/telltale-sweep/main.go:64-66, 77`) sets per-audit `Jobs = max(1, min(4, cpus/workers))`.
 - Note on current `-j` behavior (verified): sharded intrafile runs (`internal/opengrep/runner.go:424-553`) already invoke each shard subprocess with `-j 1` (`runner.go:497`, tested at `runner_test.go:676-677`), and interfile/probe-only/`<=4`-file runs also use `-j 1` (`152-169, 207-210`). `-j > 1` is passed only in non-sharded intrafile mode with `> 4` targeted files and `Jobs >= 2`.
