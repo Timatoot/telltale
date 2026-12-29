@@ -168,6 +168,8 @@
 
 ### REV-15 — Medium — Sanitize ephemeral temp-dir `fs.rm(path.dirname(resolvedPath))` false positives
 
+> **Status: Completed** — merged on `main` (2026-12-29).
+
 - `internal/opengrep/rules/typescript/fs_delete_taint.yaml:213-5974` and `fs_delete_sinks_extra.yaml:152-648` (and parallel TS FS rules) have no sanitizer for `path.dirname(...)` / `dirname(...)` on server-generated ephemeral `mkdtemp` fallback paths guarded by `requestedFilePath === undefined` (or equivalent branch guard).
 - Add a tightly scoped path-sensitive sanitizer (or extractor-level branch guard) for server-created temporary directories without weakening `fs.rm(path.dirname(userPath))` when `userPath` is attacker-controlled.
 - **Close when** `opengrep test` and `TestOpengrepIntegration` cover both the safe server-fallback temp-dir cleanup negative case and an attacker-controlled `fs.rm(path.dirname(userPath))` positive case.
