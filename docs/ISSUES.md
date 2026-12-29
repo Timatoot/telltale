@@ -144,6 +144,8 @@
 
 ### REV-12 — High — Propagate Python FS path confinement across chained `.resolve().relative_to(...)`, `git.Repo(...).git_dir`, and literal joins
 
+> **Status: Completed** — merged on `main` (2026-12-29).
+
 - Confinement sanitizers live in all six Python FS YAMLs (`internal/opengrep/rules/python/fs_read.yaml:135-633`, `fs_read_sinks_extra.yaml:273-771`, `fs_write_taint.yaml:227-725`, `fs_write_sinks_extra.yaml:173-671`, `fs_delete_taint.yaml:131-629`, `fs_delete_sinks_extra.yaml:161-659`; `internal/rules/fs.go:1-21` is catalog metadata only).
 - Current sanitizers require a local `$PATH = $RESOLVED` ending in `.resolve()`/`realpath()`, a standalone same-function guard against a non-parameter `$ROOT`, and direct `$USE` of `$PATH`. They fail on chained assignments/returns (`resolved_repo = ...resolve().relative_to(...)`), do not propagate confinement through `git.Repo(confined).git_dir`, and do not treat fixed literal filename joins (e.g., `"MERGE_HEAD"`) onto a confined base as safe.
 - **Close when** all six Python FS YAML rules handle chained confinement, `git.Repo(confined).git_dir`, and fixed literal joins onto confined bases without weakening traversal detection for attacker-controlled subpaths, verified by `opengrep test` positive/negative fixtures and `TestOpengrepIntegration`.
