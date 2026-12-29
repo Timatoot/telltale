@@ -18,7 +18,8 @@ const (
 	// 'unsafe-inline' script execution while containing DOM XSS sinks.
 	RuleUnsafeInlineCSP = "APP-UNSAFE-INLINE-CSP"
 	// RuleDOMXSSOrPostMessage flags inline event handlers, javascript: URLs,
-	// DOM XSS sinks in inline script, and wildcard postMessage target origins.
+	// DOM XSS sinks in inline script, unvalidated inbound message handlers, and
+	// wildcard postMessage target origins to non-parent receivers.
 	RuleDOMXSSOrPostMessage = "APP-DOM-XSS-OR-POSTMESSAGE"
 	// RuleDestructiveToolVisible flags destructive tools left visible to the
 	// MCP App UI iframe through default or explicit visibility.
@@ -193,8 +194,8 @@ func unsafeInlineFinding(surface, excerpt string) linttypes.Finding {
 		Severity:       linttypes.SeverityHigh,
 		Deterministic:  true,
 		Title:          "Default unsafe-inline CSP with DOM XSS sink",
-		Summary:        "The MCP App resource relies on default 'unsafe-inline' CSP while containing a DOM XSS sink or wildcard postMessage; injected script can directly invoke tools and poison ui/update-model-context.",
-		Remediation:    "Declare a strict CSP with a nonce- or hash-based script-src (never 'unsafe-inline'), remove DOM XSS sinks, and validate postMessage origins.",
+		Summary:        "The MCP App resource relies on default 'unsafe-inline' CSP while containing a DOM XSS sink or unsafe unvalidated message handler; injected script can directly invoke tools and poison ui/update-model-context.",
+		Remediation:    "Declare a strict CSP with a nonce- or hash-based script-src (never 'unsafe-inline'), remove DOM XSS sinks, validate event.origin or event.source in message handlers, and pass explicit postMessage target origins.",
 		Surface:        surface,
 		FieldPath:      "_meta.ui.csp",
 		Detail:         "default 'unsafe-inline' CSP is active with a DOM XSS sink; XSS directly enables tool invocation and ui/update-model-context poisoning",

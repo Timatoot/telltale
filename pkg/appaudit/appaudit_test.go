@@ -173,8 +173,8 @@ func TestAuditResourceUnsafeInlineAndDOMXSS(t *testing.T) {
 		{"new Function", `<script>new Function(input)();</script>`},
 		{"setTimeout string", `<script>setTimeout("alert(1)", 10);</script>`},
 		{"setInterval string", `<script>setInterval('alert(1)', 10);</script>`},
-		{"postMessage single quote star", `<script>window.parent.postMessage(data, '*');</script>`},
-		{"postMessage double quote star", `<script>window.parent.postMessage(data, "*");</script>`},
+		{"srcdoc assignment", `<script>frame.srcdoc = input;</script>`},
+		{"unsafe srcdoc attribute", `<iframe srcdoc="<script>alert(1)</script>"></iframe>`},
 	}
 	for _, tc := range sinkCases {
 		t.Run("sink/"+tc.name, func(t *testing.T) {
@@ -391,18 +391,139 @@ func TestAuditTools(t *testing.T) {
 	t.Run("csp wildcard order independence, delimiter rejection, and 3-arg postMessage", func(t *testing.T) {
 		wildcardFirst := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"*", "'nonce-abc'"}}}
 		wildcardSecond := &UIMeta{CSP: &CSPConfig{ScriptSrc: []string{"'nonce-abc'", "*"}}}
-		xssHTML := []byte(`<script>window.parent.postMessage(payload, '*', [channel.port2]);</script>`)
+		xssHTML := []byte(`<script>eval(payload);</script>`)
 		f1 := AuditResource("ui://app/order1", wildcardFirst, xssHTML)
 		f2 := AuditResource("ui://app/order2", wildcardSecond, xssHTML)
 		if !hasFinding(f1, RuleUnsafeInlineCSP) || !hasFinding(f2, RuleUnsafeInlineCSP) {
 			t.Fatalf("wildcard script-src order dependence: f1=%+v f2=%+v", f1, f2)
 		}
 		if !hasFinding(f1, RuleDOMXSSOrPostMessage) {
-			t.Fatalf("3-arg wildcard postMessage missed: %+v", f1)
+			t.Fatalf("DOM XSS sink missed: %+v", f1)
+		}
+		nonParentThreeArg := []byte(`<script>iframe.contentWindow.postMessage(payload, '*', [channel.port2]);</script>`)
+		if got := AuditResource("ui://app/three-arg", nil, nonParentThreeArg); !hasFinding(got, RuleDOMXSSOrPostMessage) ||
+			hasFinding(got, RuleUnsafeInlineCSP) {
+			t.Fatalf("3-arg non-parent wildcard postMessage findings = %+v", got)
 		}
 		semiMeta := &UIMeta{CSP: &CSPConfig{ConnectDomains: []string{"https://api.example.com;evil"}}}
 		if got := AuditResource("ui://app/semi", semiMeta, nil); !hasFinding(got, RuleCSPOriginInvalid) {
 			t.Fatalf("semicolon in CSP origin not flagged: %+v", got)
+		}
+	})
+}
+
+func TestAuditResourcePostMessageAndMessageHandlers(t *testing.T) {
+	defaultMeta := (*UIMeta)(nil)
+
+	t.Run("parent wildcard postMessage is exempt", func(t *testing.T) {
+		for _, body := range []string{
+			`<script>window.parent.postMessage({jsonrpc:"2.0", result: {}}, "*");</script>`,
+			`<script>parent.postMessage(event.data, '*');</script>`,
+			`<script>window.top.postMessage(data, "*", [channel.port2]);</script>`,
+			`<script>window.parent?.postMessage(data, '*');</script>`,
+		} {
+			findings := AuditResource("ui://app/parent", defaultMeta, []byte(body))
+			if len(findings) != 0 {
+				t.Fatalf("parent wildcard postMessage produced findings: body=%s findings=%+v", body, findings)
+			}
+		}
+	})
+
+	t.Run("non-parent or bare wildcard postMessage emits finding without sink", func(t *testing.T) {
+		for _, body := range []string{
+			`<script>iframe.contentWindow.postMessage(data, "*");</script>`,
+			`<script>window.opener.postMessage(data, '*');</script>`,
+			`<script>postMessage(data, '*');</script>`,
+		} {
+			findings := AuditResource("ui://app/nonparent", defaultMeta, []byte(body))
+			if !hasFinding(findings, RuleDOMXSSOrPostMessage) {
+				t.Fatalf("non-parent wildcard postMessage missed: body=%s findings=%+v", body, findings)
+			}
+			if hasFinding(findings, RuleUnsafeInlineCSP) {
+				t.Fatalf("outbound-only postMessage set result.sink: body=%s findings=%+v", body, findings)
+			}
+		}
+	})
+
+	t.Run("unvalidated inbound handler with DOM sink sets sink", func(t *testing.T) {
+		body := `<script>window.addEventListener("message", (event) => {
+			document.getElementById("out").innerHTML = event.data;
+		});</script>`
+		findings := AuditResource("ui://app/handler-sink", defaultMeta, []byte(body))
+		if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+			t.Fatalf("handler with DOM sink findings = %+v", findings)
+		}
+		foundHandler := false
+		for _, finding := range findings {
+			if finding.RuleID == RuleDOMXSSOrPostMessage && strings.Contains(finding.FieldPath, "script[message-handler]") {
+				foundHandler = true
+			}
+		}
+		if !foundHandler {
+			t.Fatalf("unvalidated message handler finding missing: %+v", findings)
+		}
+	})
+
+	t.Run("unvalidated pure JSON-RPC response handler does not set sink", func(t *testing.T) {
+		bodies := []string{
+			`<script>window.addEventListener("message", (event) => {
+				if (event.data?.jsonrpc !== "2.0") return;
+				const pending = pendingRequests.get(event.data.id);
+				if (pending) pending.resolve(event.data.result);
+			});</script>`,
+			`<script>window.onmessage = (e) => {
+				const callback = pending.get(e.data.id);
+				if (callback) callback(e.data.result);
+			};</script>`,
+		}
+		for _, body := range bodies {
+			findings := AuditResource("ui://app/handler-jsonrpc", defaultMeta, []byte(body))
+			if !hasFinding(findings, RuleDOMXSSOrPostMessage) {
+				t.Fatalf("unvalidated message handler missed: %+v", findings)
+			}
+			if hasFinding(findings, RuleUnsafeInlineCSP) {
+				t.Fatalf("pure JSON-RPC response handler set result.sink: findings=%+v body=%s", findings, body)
+			}
+		}
+	})
+
+	t.Run("unvalidated non-JSON-RPC handler without DOM sink sets sink", func(t *testing.T) {
+		for _, body := range []string{
+			`<script>window.onmessage = (event) => { document.title = event.data; };</script>`,
+			`<script>function handleMessage(event) { fetch(event.data); } window.addEventListener("message", handleMessage);</script>`,
+		} {
+			findings := AuditResource("ui://app/handler-arbitrary", defaultMeta, []byte(body))
+			if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+				t.Fatalf("non-JSON-RPC handler findings = %+v body=%s", findings, body)
+			}
+		}
+	})
+
+	t.Run("validated inbound message handlers emit no finding", func(t *testing.T) {
+		for _, body := range []string{
+			`<script>window.addEventListener("message", (event) => {
+				if (event.origin !== "https://host.example") return;
+				console.log(event.data);
+			});</script>`,
+			`<script>window.onmessage = function (e) {
+				if (e.source !== window.parent) return;
+				console.log(e.data);
+			};</script>`,
+			`<script>const onMessage = (evt) => {
+				if (evt?.origin !== "https://host.example") return;
+				console.log(evt.data);
+			};
+			window.addEventListener("message", onMessage);</script>`,
+			`<script>window.addEventListener("message", (event) => {
+				const { origin, data } = event;
+				if (origin !== "https://host.example") return;
+				console.log(data);
+			});</script>`,
+		} {
+			findings := AuditResource("ui://app/handler-validated", defaultMeta, []byte(body))
+			if len(findings) != 0 {
+				t.Fatalf("validated handler produced findings: body=%s findings=%+v", body, findings)
+			}
 		}
 	})
 }
