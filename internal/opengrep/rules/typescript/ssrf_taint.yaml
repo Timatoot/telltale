@@ -641,6 +641,259 @@ rules:
         regex: ^(?:playwright|playwright-core|puppeteer|puppeteer-core)$
       - focus: $INPUT
     sanitizers:
+    # Fixed-base new URL pathname/search components cannot alter the origin.
+    - all:
+      - not:
+          inside:
+            any:
+            - pattern: function $F(..., URL, ...) { ... }
+            - pattern: function (..., URL, ...) { ... }
+            - pattern: (..., URL, ...) => ...
+            - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+            - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+            - pattern: function (..., { ..., URL, ... }, ...) { ... }
+            - pattern: (..., { ..., URL, ... }, ...) => ...
+            - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+            - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+            - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+            - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+            - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+            - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+            - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+            - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+            - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+      - not:
+          inside:
+            any:
+            - pattern: 'const URL = ...;
+
+                ...
+
+                '
+            - pattern: 'let URL = ...;
+
+                ...
+
+                '
+            - pattern: 'var URL = ...;
+
+                ...
+
+                '
+            - pattern: 'URL = ...;
+
+                ...
+
+                '
+      - not:
+          inside:
+            all:
+            - any:
+              - pattern: 'import URL from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'import * as URL from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'import { ..., URL, ... } from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'import { ..., $ORIG as URL, ... } from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'const { ..., URL, ... } = require("$URLMOD");
+
+                  ...
+
+                  '
+              - pattern: 'let { ..., URL, ... } = require("$URLMOD");
+
+                  ...
+
+                  '
+              - pattern: 'var { ..., URL, ... } = require("$URLMOD");
+
+                  ...
+
+                  '
+            where:
+            - metavariable: $URLMOD
+              regex: ^(?!node:url$|url$).+$
+      - any:
+        - all:
+          - any:
+            - pattern: $PARSED.pathname
+            - pattern: $PARSED.search
+          - inside: |
+              const $PARSED = new URL($INPUT, $BASE);
+              ...
+          - not:
+              inside: |
+                $PARSED.$PROP = ...;
+                ...
+        - all:
+          - any:
+            - pattern: new URL($INPUT, $BASE).pathname
+            - pattern: new URL($INPUT, $BASE).search
+        - all:
+          - pattern: $PATH_VALUE
+          - any:
+            - inside: |
+                const { pathname: $PATH_VALUE } = new URL($INPUT, $BASE);
+                ...
+            - inside: |
+                const { search: $PATH_VALUE } = new URL($INPUT, $BASE);
+                ...
+            - all:
+              - inside: |
+                  const $PARSED = new URL($INPUT, $BASE);
+                  ...
+              - inside: |
+                  const { pathname: $PATH_VALUE } = $PARSED;
+                  ...
+              - not:
+                  inside: |
+                    $PARSED.$PROP = ...;
+                    ...
+            - all:
+              - inside: |
+                  const $PARSED = new URL($INPUT, $BASE);
+                  ...
+              - inside: |
+                  const { search: $PATH_VALUE } = $PARSED;
+                  ...
+              - not:
+                  inside: |
+                    $PARSED.$PROP = ...;
+                    ...
+      where:
+      - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($BASE))
+      exact: true
+    # Fixed-base template/concat with destructured pathname/search.
+    - all:
+      - not:
+          inside:
+            any:
+            - pattern: function $F(..., URL, ...) { ... }
+            - pattern: function (..., URL, ...) { ... }
+            - pattern: (..., URL, ...) => ...
+            - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
+            - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
+            - pattern: function (..., { ..., URL, ... }, ...) { ... }
+            - pattern: (..., { ..., URL, ... }, ...) => ...
+            - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
+            - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
+            - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
+            - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
+            - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
+            - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
+            - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
+            - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
+            - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
+      - not:
+          inside:
+            any:
+            - pattern: 'const URL = ...;
+
+                ...
+
+                '
+            - pattern: 'let URL = ...;
+
+                ...
+
+                '
+            - pattern: 'var URL = ...;
+
+                ...
+
+                '
+            - pattern: 'URL = ...;
+
+                ...
+
+                '
+      - not:
+          inside:
+            all:
+            - any:
+              - pattern: 'import URL from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'import * as URL from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'import { ..., URL, ... } from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'import { ..., $ORIG as URL, ... } from "$URLMOD";
+
+                  ...
+
+                  '
+              - pattern: 'const { ..., URL, ... } = require("$URLMOD");
+
+                  ...
+
+                  '
+              - pattern: 'let { ..., URL, ... } = require("$URLMOD");
+
+                  ...
+
+                  '
+              - pattern: 'var { ..., URL, ... } = require("$URLMOD");
+
+                  ...
+
+                  '
+            where:
+            - metavariable: $URLMOD
+              regex: ^(?!node:url$|url$).+$
+      - any:
+        - all:
+          - any:
+            - pattern: '`${$BASE}${pathname}${search}`'
+            - pattern: '`${$BASE}${search}${pathname}`'
+            - pattern: $BASE + pathname + search
+            - pattern: $BASE + search + pathname
+          - inside: |
+              const { ..., pathname, ... } = new URL($INPUT, $MOCK_BASE);
+              ...
+          - inside: |
+              const { ..., search, ... } = new URL($INPUT, $MOCK_BASE);
+              ...
+        - all:
+          - any:
+            - pattern: '`${$BASE}${pathname}`'
+            - pattern: $BASE + pathname
+          - inside: |
+              const { ..., pathname, ... } = new URL($INPUT, $MOCK_BASE);
+              ...
+        - all:
+          - any:
+            - pattern: '`${$BASE}${search}`'
+            - pattern: $BASE + search
+          - inside: |
+              const { ..., search, ... } = new URL($INPUT, $MOCK_BASE);
+              ...
+      where:
+      - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($BASE))
+      - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($MOCK_BASE))
+      exact: true
     - any:
       - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
       - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)

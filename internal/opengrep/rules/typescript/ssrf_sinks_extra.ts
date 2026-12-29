@@ -30,3 +30,33 @@ export async function fetchViaUndiciFixedHost(id: string) {
   // ok: ssrf-url-sinks-extra
   return requestAlias(`https://api.example.com/v1/items/${id}`, { method: "GET" });
 }
+
+const fixedPartsBase = "https://api.example.com";
+
+export async function fetchWithUrlPartsSafe(path: string) {
+  const { pathname, search } = new URL(path, "http://mock/");
+  // ok: ssrf-url-sinks-extra
+  await axiosClient({ url: `${fixedPartsBase}${pathname}${search}` });
+  // ok: ssrf-url-sinks-extra
+  await axiosClient({ url: fixedPartsBase + pathname + search });
+  const parsed = new URL(path, "http://mock/");
+  // ok: ssrf-url-sinks-extra
+  await axiosClient({ url: `${fixedPartsBase}${parsed.pathname}${parsed.search}` });
+}
+
+export async function fetchWithUrlPartsUnsafe(path: string) {
+  const { href } = new URL(path, "http://mock/");
+  // ruleid: ssrf-url-sinks-extra
+  await axiosClient({ url: href });
+  // ruleid: ssrf-url-sinks-extra
+  await axiosClient({ url: `${fixedPartsBase}${href}` });
+  const parsed = new URL(path, "http://mock/");
+  // ruleid: ssrf-url-sinks-extra
+  await axiosClient({ url: parsed.origin });
+}
+
+export async function fetchWithAttackerBase(path: string, base: string) {
+  const { pathname, search } = new URL(path, base);
+  // ruleid: ssrf-url-sinks-extra
+  await axiosClient({ url: `${fixedPartsBase}${pathname}${search}` });
+}
