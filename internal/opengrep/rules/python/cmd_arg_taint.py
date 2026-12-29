@@ -163,3 +163,136 @@ async def guarded_async(ref):
         return None
     # ok: cmd-arg-exec
     return await asyncio.create_subprocess_exec("git", "diff", ref)
+
+
+def gitpython_guards(repo, ref):
+    # ruleid: cmd-arg-exec
+    repo.git.show(ref)
+    # ruleid: cmd-arg-exec
+    repo.git.execute(["git", "show", ref])
+    # ruleid: cmd-arg-exec
+    Git().execute(["git", "show", ref])
+    if ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    # ok: cmd-arg-exec
+    repo.git.show(ref)
+    # ok: cmd-arg-exec
+    repo.git.execute(["git", "show", ref])
+    # ok: cmd-arg-exec
+    Git().execute(["git", "show", ref])
+
+
+def gitpython_compound_guard(repo, ref):
+    if ref and ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    # ok: cmd-arg-exec
+    repo.git.show(ref)
+
+
+def gitpython_regex_guard(repo, ref):
+    if not re.fullmatch(r"^[A-Za-z0-9_./][A-Za-z0-9_./-]*$", ref):
+        return None
+    # ok: cmd-arg-exec
+    repo.git.show(ref)
+
+
+def gitpython_message_values(repo, message):
+    # ok: cmd-arg-exec
+    repo.git.commit("-m", message)
+    # ok: cmd-arg-exec
+    repo.git.commit("--message", message)
+    # ruleid: cmd-arg-exec
+    repo.git.log("-m", message)
+
+
+def gitpython_hexsha_value(repo, commit):
+    # ok: cmd-arg-exec
+    repo.git.show(commit.hexsha)
+
+
+def gitpython_helper_between(repo, ref):
+    if ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    helper(ref)
+    # ok: cmd-arg-exec
+    repo.git.show(ref)
+
+
+def _resolve_show_revision(repo, revision):
+    return revision
+
+
+def gitpython_cross_function_guarded(repo, revision):
+    if revision.startswith("-"):
+        raise ValueError("Invalid argument")
+    resolved = _resolve_show_revision(repo, revision)
+    # ok: cmd-arg-exec
+    return repo.git.rev_parse(resolved)
+
+
+def gitpython_cross_function_unguarded(repo, revision):
+    resolved = _resolve_show_revision(repo, revision)
+    # ruleid: cmd-arg-exec
+    return repo.git.rev_parse(resolved)
+
+
+def _resolve_show_revision_sink(repo, revision):
+    return repo.git.rev_parse(revision)
+
+
+def gitpython_cross_function_sink_guard(repo, revision):
+    if revision.startswith("-"):
+        raise ValueError("Invalid argument")
+    # ok: cmd-arg-exec
+    return _resolve_show_revision_sink(repo, revision)
+
+
+def gitpython_list_args(repo, ref):
+    if ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    args = ["git", "show"]
+    args += [ref]
+    # ok: cmd-arg-exec
+    return repo.git.show(*args)
+
+
+def gitpython_append_args(repo, ref):
+    if ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    args = []
+    args.append(ref)
+    # ok: cmd-arg-exec
+    return repo.git.show(*args)
+
+
+def gitpython_list_args_unguarded(repo, ref):
+    args = ["git", "show"]
+    args += [ref]
+    # ruleid: cmd-arg-exec
+    return repo.git.show(*args)
+
+
+def fstring_multiline(ref):
+    # ok: cmd-arg-exec
+    proc.run(["git", "log", f"""tag_{ref}"""])
+    # ok: cmd-arg-exec
+    proc.run(["git", "log", f'tag_{ref} it\'s'])
+
+
+def concat_prefix_variable(ref):
+    prefix = "tag_"
+    # ok: cmd-arg-exec
+    proc.run(["git", "log", prefix + ref])
+
+
+def fstring_prefix_variable(ref):
+    prefix = "tag_"
+    # ok: cmd-arg-exec
+    proc.run(["git", "log", f"{prefix}_{ref}"])
+
+
+def fstring_prefix_reassigned(ref):
+    prefix = "tag_"
+    prefix = "-" + ref
+    # ruleid: cmd-arg-exec
+    proc.run(["git", "log", f"{prefix}_{ref}"])
