@@ -15,6 +15,11 @@ exports.handle = function ({ value }) {
     // ok: cmd-exec
     spawn("fixture", [value]);
     // ruleid: cmd-eval
+    new Script(value).runInNewContext({});
+    // ruleid: cmd-eval
+    const executed = new Script(value);
+    executed.runInContext({});
+    // ok: cmd-eval
     new Script(value);
     // ok: cmd-eval
     new Script("42", { filename: value });

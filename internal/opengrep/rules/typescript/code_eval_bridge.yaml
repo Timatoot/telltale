@@ -33,6 +33,13 @@ rules:
       - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
         from: $DEFAULT
         to: $OUT
+      # Compiled vm.Script objects carry their source into later runIn* execution.
+      - pattern: $SCRIPT = new $OBJ.Script($SRC, ...)
+        from: $SRC
+        to: $SCRIPT
+      - pattern: $SCRIPT = new Script($SRC, ...)
+        from: $SRC
+        to: $SCRIPT
     pattern-sanitizers:
       - pattern: Number(...)
         exact: true
@@ -347,6 +354,20 @@ rules:
               - pattern: $OBJ.runInThisContext($INPUT, ...)
               - pattern: $OBJ.runInNewContext($INPUT, ...)
               - pattern: $OBJ.runInContext($INPUT, ...)
-              - pattern: new $OBJ.Script($INPUT, ...)
-              - pattern: new Script($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: new $OBJ.Script($INPUT, ...).$METHOD(...)
+              - pattern: new Script($INPUT, ...).$METHOD(...)
+              - pattern: |
+                  $SCRIPT = new $OBJ.Script($INPUT, ...);
+                  ...
+                  $SCRIPT.$METHOD(...);
+              - pattern: |
+                  $SCRIPT = new Script($INPUT, ...);
+                  ...
+                  $SCRIPT.$METHOD(...);
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^runIn(?:ThisContext|NewContext|Context)$
           - focus-metavariable: $INPUT

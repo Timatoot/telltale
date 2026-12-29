@@ -205,6 +205,52 @@ def run(code: str) -> None:
 	}
 }
 
+func TestCompileOnlyNotCodeEvalSinkTypeScript(t *testing.T) {
+	files := map[string]string{
+		"safe_compiled.ts": `import * as vm from "node:vm";
+function handler(user: string) {
+  const script = new vm.Script(user);
+  return script;
+}
+`,
+		"safe_compiled_bare.ts": `import { Script } from "node:vm";
+function handler(user: string) {
+  return new Script(user);
+}
+`,
+		"safe_literal_executed.ts": `import * as vm from "node:vm";
+function handler(user: string) {
+  const script = new vm.Script("1 + 1");
+  return script.runInNewContext({}, { data: user });
+}
+`,
+		"pos_executed_inline.ts": `import * as vm from "node:vm";
+function handler(user: string) {
+  return new vm.Script(user).runInNewContext({});
+}
+`,
+		"pos_executed_assigned.ts": `import * as vm from "node:vm";
+function handler(user: string) {
+  const script = new vm.Script(user);
+  return script.runInContext({});
+}
+`,
+		"pos_executed_bare.ts": `import { Script } from "node:vm";
+function handler(user: string) {
+  const script = new Script(user);
+  return script.runInThisContext();
+}
+`,
+	}
+	hits := scanFixtureRuleHits(t, files)
+	for _, name := range []string{"safe_compiled.ts", "safe_compiled_bare.ts", "safe_literal_executed.ts"} {
+		assertFixtureRuleHit(t, hits, name, "cmd-eval", false)
+	}
+	for _, name := range []string{"pos_executed_inline.ts", "pos_executed_assigned.ts", "pos_executed_bare.ts"} {
+		assertFixtureRuleHit(t, hits, name, "cmd-eval", true)
+	}
+}
+
 func TestCMDArgInjectionStructuralSanitizersPython(t *testing.T) {
 	files := map[string]string{
 		"pos_sibling_arg.py": `import subprocess

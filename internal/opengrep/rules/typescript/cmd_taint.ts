@@ -47,6 +47,11 @@ const compile = ({ source }) => {
     // ruleid: cmd-eval
     vm.runInNewContext(source, {});
     // ruleid: cmd-eval
+    new vm.Script(source).runInNewContext({});
+    // ruleid: cmd-eval
+    const executed = new vm.Script(source);
+    executed.runInContext({});
+    // ok: cmd-eval
     new vm.Script(source);
     // ok: cmd-eval
     vm.runInNewContext("x", { x: source });

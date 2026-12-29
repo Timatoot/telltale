@@ -312,6 +312,13 @@ rules:
                 - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
           where:
             - focus: $PARAM
+      propagators:
+        - pattern: $SCRIPT = new $OBJ.Script($SRC, ...)
+          from: $SRC
+          to: $SCRIPT
+        - pattern: $SCRIPT = new Script($SRC, ...)
+          from: $SRC
+          to: $SCRIPT
       sinks:
         - all:
             - any:
@@ -400,49 +407,64 @@ rules:
                                 - inside: |
                                     var $NS = require("$MOD");
                                     ...
-                            - pattern: new $NS.$METHOD(...)
-                              as: $SITE
+                            - any:
+                                - pattern: new $NS.Script($INPUT, ...).$RUN(...)
+                                - pattern: |
+                                    $SCRIPT = new $NS.Script($INPUT, ...);
+                                    ...
+                                    $SCRIPT.$RUN(...);
                         - all:
                             - any:
                                 - inside: |
-                                    import { $METHOD as $FN } from "$MOD";
+                                    import { Script as $SC } from "$MOD";
                                     ...
                                 - inside: |
-                                    const { $METHOD: $FN } = require("$MOD");
+                                    const { Script: $SC } = require("$MOD");
                                     ...
                                 - inside: |
-                                    let { $METHOD: $FN } = require("$MOD");
+                                    let { Script: $SC } = require("$MOD");
                                     ...
                                 - inside: |
-                                    var { $METHOD: $FN } = require("$MOD");
+                                    var { Script: $SC } = require("$MOD");
                                     ...
-                            - pattern: new $FN(...)
-                              as: $SITE
+                            - any:
+                                - pattern: new $SC($INPUT, ...).$RUN(...)
+                                - pattern: |
+                                    $SCRIPT = new $SC($INPUT, ...);
+                                    ...
+                                    $SCRIPT.$RUN(...);
                         - all:
                             - any:
                                 - inside: |
-                                    import { $METHOD } from "$MOD";
+                                    import { Script } from "$MOD";
                                     ...
                                 - inside: |
-                                    const { $METHOD } = require("$MOD");
+                                    const { Script } = require("$MOD");
                                     ...
                                 - inside: |
-                                    let { $METHOD } = require("$MOD");
+                                    let { Script } = require("$MOD");
                                     ...
                                 - inside: |
-                                    var { $METHOD } = require("$MOD");
+                                    var { Script } = require("$MOD");
                                     ...
-                            - pattern: new $METHOD(...)
-                              as: $SITE
-                        - pattern: new require("$MOD").$METHOD(...)
-                          as: $SITE
-                    - pattern: new $CTOR($INPUT, ...)
-                      as: $SITE
+                            - any:
+                                - pattern: new Script($INPUT, ...).$RUN(...)
+                                - pattern: |
+                                    $SCRIPT = new Script($INPUT, ...);
+                                    ...
+                                    $SCRIPT.$RUN(...);
+                        - all:
+                            - any:
+                                - pattern: new require("$MOD").Script($INPUT, ...).$RUN(...)
+                                - pattern: |
+                                    $SCRIPT = new require("$MOD").Script($INPUT, ...);
+                                    ...
+                                    $SCRIPT.$RUN(...);
                   where:
                     - metavariable: $MOD
                       regex: ^(?:node:)?vm$
-                    - metavariable: $METHOD
-                      regex: ^Script$
+                    - metavariable: $RUN
+                      regex: ^runIn(?:ThisContext|NewContext|Context)$
           where:
             - focus: $INPUT
       sanitizers:
