@@ -192,7 +192,7 @@ func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_
 		}
 	}
 	if jobs := a.effectiveJobs(); !a.Interfile && jobs > 1 && realRules >= 4 && plan.totalYAML >= 128<<10 {
-		largeFiles, smallFiles := partitionPlanFiles(snapshot, snapshot.Files)
+		largeFiles, smallFiles := partitionPlanFiles(snapshot, plan.scanFiles)
 		if len(largeFiles) > 0 {
 			return a.analyzeShardedPlan(ctx, snapshot, plan, largeFiles, smallFiles, jobs)
 		}
@@ -214,7 +214,11 @@ func (a SinkAnalyzer) Analyze(ctx context.Context, snapshot *ingest.Snapshot) (_
 	if err != nil {
 		return Result{}, err
 	}
-	return out.result(snapshot.Files, snapshot.RepoRelPath)
+	result, err := out.result(plan.scanFiles, plan.canonicalRepoRel(snapshot.RepoRelPath))
+	if err != nil {
+		return Result{}, err
+	}
+	return plan.expandResult(result), nil
 }
 
 // refineInterfilePlan runs a fast search-mode sink-existence probe over candidate
@@ -265,6 +269,7 @@ func (a SinkAnalyzer) refineInterfilePlan(ctx context.Context, snapshot *ingest.
 		if !ok {
 			continue
 		}
+		relPath = plan.dedup.canonicalPath(relPath)
 		if ruleRel, found := idToRel[ruleSuffix(hit.CheckID)]; found {
 			hitsByRel[ruleRel] = append(hitsByRel[ruleRel], relPath)
 		}
@@ -385,6 +390,7 @@ func ruleShardGroups(shardCount int) ([][]string, error) {
 type scanTask struct {
 	stageDir string
 	files    []string
+	fileKey  string // Large-file path whose remaining shards stop after an engine timeout.
 }
 
 func shardStagedRules(rules []stagedRule, shardCount int) [][]stagedRule {
@@ -418,7 +424,26 @@ func shardStagedRules(rules []stagedRule, shardCount int) [][]stagedRule {
 			return strings.Compare(a.rel, b.rel)
 		})
 	}
-	return groups
+	// Schedule lighter shards first so partial coverage before a timeout still
+	// includes the lowest-cost rule groups.
+	order := make([]int, len(groups))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		if loads[a] != loads[b] {
+			if loads[a] < loads[b] {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(groups[a][0].rel, groups[b][0].rel)
+	})
+	sorted := make([][]stagedRule, len(groups))
+	for i, idx := range order {
+		sorted[i] = groups[idx]
+	}
+	return sorted
 }
 
 func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.Snapshot, plan *snapshotScanPlan, largeFiles, smallFiles []string, jobs int) (_ Result, err error) {
@@ -464,7 +489,7 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 		shardDirsByLang[rl] = dirs
 	}
 
-	var tasks []scanTask
+	var shardTasksByFile [][]scanTask
 	for _, rel := range largeFiles {
 		lang, ok := ingest.LanguageForPath(rel)
 		if !ok {
@@ -474,8 +499,27 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 		if lang == "python" {
 			rl = "python"
 		}
+		var fileTasks []scanTask
 		for _, dir := range shardDirsByLang[rl] {
-			tasks = append(tasks, scanTask{stageDir: dir, files: []string{rel}})
+			fileTasks = append(fileTasks, scanTask{stageDir: dir, files: []string{rel}, fileKey: rel})
+		}
+		if len(fileTasks) > 0 {
+			shardTasksByFile = append(shardTasksByFile, fileTasks)
+		}
+	}
+	// Interleave shard ordinals across large files so lighter shards for every
+	// file run first and a timeout can short-circuit a file's queued heavier shards.
+	var tasks []scanTask
+	for shardIdx := 0; ; shardIdx++ {
+		added := false
+		for _, fileTasks := range shardTasksByFile {
+			if shardIdx < len(fileTasks) {
+				tasks = append(tasks, fileTasks[shardIdx])
+				added = true
+			}
+		}
+		if !added {
+			break
 		}
 	}
 	if len(smallFiles) > 0 {
@@ -501,6 +545,25 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 	}
 	close(work)
 
+	var timeoutMu sync.Mutex
+	timedOut := make(map[string]bool)
+	hasTimedOut := func(key string) bool {
+		if key == "" {
+			return false
+		}
+		timeoutMu.Lock()
+		defer timeoutMu.Unlock()
+		return timedOut[key]
+	}
+	markTimedOut := func(key string) {
+		if key == "" {
+			return
+		}
+		timeoutMu.Lock()
+		timedOut[key] = true
+		timeoutMu.Unlock()
+	}
+
 	workers := min(jobs, len(tasks))
 	var wg sync.WaitGroup
 	for range workers {
@@ -517,6 +580,9 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 					return
 				}
 				task := tasks[idx]
+				if hasTimedOut(task.fileKey) {
+					continue
+				}
 				targets := make([]string, len(task.files))
 				for i, rel := range task.files {
 					targets[i] = filepath.Join(snapshot.Dir(), filepath.FromSlash(rel))
@@ -527,11 +593,14 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 					cancel()
 					return
 				}
-				res, resErr := out.result(task.files, snapshot.RepoRelPath)
+				res, resErr := out.result(task.files, plan.canonicalRepoRel(snapshot.RepoRelPath))
 				if resErr != nil {
 					errs[idx] = resErr
 					cancel()
 					return
+				}
+				if task.fileKey != "" && resultTimedOut(res, task.fileKey) {
+					markTimedOut(task.fileKey)
 				}
 				results[idx] = res
 			}
@@ -549,7 +618,16 @@ func (a SinkAnalyzer) analyzeShardedPlan(ctx context.Context, snapshot *ingest.S
 			return Result{}, shardErr
 		}
 	}
-	return mergeResults(results), nil
+	return plan.expandResult(mergeResults(results)), nil
+}
+
+func resultTimedOut(result Result, file string) bool {
+	for _, pe := range result.ParseErrors {
+		if pe.Path == file && pe.Engine == "opengrep" && pe.Reason == "Timeout" {
+			return true
+		}
+	}
+	return false
 }
 
 func writeStagedRules(stageDir string, rules []stagedRule) error {

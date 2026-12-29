@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -72,6 +73,31 @@ fi
 	t.Setenv("EXPECT_JOBS", "1")
 	t.Setenv("VERSION", "2.0.0")
 	t.Setenv("EXPECT_INTERFILE", "0")
+}
+
+func writeFakeOpengrep(t *testing.T, dir, script string) {
+	t.Helper()
+	path := filepath.Join(dir, "opengrep")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readCallsLog(t *testing.T, dir string) []byte {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile("calls.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func analyzer(t *testing.T) SinkAnalyzer {
@@ -715,6 +741,234 @@ esac
 	}
 }
 
+func TestDuplicateFilesRunOnceAndFanOutSharded(t *testing.T) {
+	a := analyzer(t)
+	a.Jobs = 2
+	repo := t.TempDir()
+	sinkHeader := "import * as fs from \"node:fs\";\nimport * as cp from \"node:child_process\";\nimport * as path from \"node:path\";\nconst r = fs.realpathSync(\"/w\");\nfs.readFileSync(r); fs.writeFileSync(r, \"a\"); fs.unlinkSync(r); cp.exec(r); fetch(r); path.resolve(\"/w\", r); r.startsWith(\"/w\");\n"
+	large := sinkHeader + strings.Repeat("export const v = 1;\n", (largeFileShardBytes/20)+10)
+	for _, rel := range []string{"a/dup.ts", "z/dup.ts"} {
+		path := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(large), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	logDir := t.TempDir()
+	logFile := filepath.Join(logDir, "calls.log")
+	t.Setenv("CALL_LOG", logFile)
+	dir := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+printf '%s|%s\n' "${PWD##*/}" "${16}" >> "$CALL_LOG"
+target="${16}"
+case "$target" in
+  */a/dup.ts)
+    printf '{"results":[{"check_id":"rules.typescript.fs-read","path":"%s","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s"]},"errors":[{"path":"%s","type":"PartialParsing"}]}' "$target" "$target" "$target"
+    ;;
+  */z/dup.ts)
+    printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "$target"
+    ;;
+  *) exit 9 ;;
+esac
+`
+	writeFakeOpengrep(t, dir, script)
+	t.Setenv("PATH", dir)
+
+	first, err := a.Analyze(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("Analyze sharded duplicates: %v", err)
+	}
+	if len(first.Matches) != 2 {
+		t.Fatalf("got %d matches, want 2: %+v", len(first.Matches), first.Matches)
+	}
+	if first.Matches[0].Span.Path != "a/dup.ts" || first.Matches[1].Span.Path != "z/dup.ts" {
+		t.Fatalf("unexpected match fan-out: %+v", first.Matches)
+	}
+	if len(first.ParseErrors) != 2 ||
+		first.ParseErrors[0].Path != "a/dup.ts" || first.ParseErrors[0].Reason != "PartialParsing" ||
+		first.ParseErrors[1].Path != "z/dup.ts" || first.ParseErrors[1].Reason != "PartialParsing" {
+		t.Fatalf("unexpected parse-error fan-out: %+v", first.ParseErrors)
+	}
+	if len(first.FilesSkipped) != 0 {
+		t.Fatalf("unexpected skipped files: %+v", first.FilesSkipped)
+	}
+
+	logData := readCallsLog(t, logDir)
+	lines := strings.Split(strings.TrimSpace(string(logData)), "\n")
+	perShard := make(map[string]int)
+	for _, line := range lines {
+		shard, target, ok := strings.Cut(line, "|")
+		if !ok {
+			t.Fatalf("malformed call log line %q", line)
+		}
+		if strings.HasSuffix(target, "/z/dup.ts") {
+			t.Fatalf("duplicate path executed Opengrep directly: %s", line)
+		}
+		if !strings.HasSuffix(target, "/a/dup.ts") {
+			t.Fatalf("unexpected target %q", target)
+		}
+		perShard[shard]++
+	}
+	if len(perShard) == 0 {
+		t.Fatal("no Opengrep invocations logged")
+	}
+	for shard, count := range perShard {
+		if count != 1 {
+			t.Fatalf("shard %s ran canonical target %d times, want 1 (log=%q)", shard, count, string(logData))
+		}
+	}
+
+	if err := os.Truncate(logFile, 0); err != nil {
+		t.Fatal(err)
+	}
+	second, err := a.Analyze(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("second Analyze sharded duplicates: %v", err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("fan-out is not deterministic:\nfirst=%+v\nsecond=%+v", first, second)
+	}
+}
+
+func TestDuplicateFilesFanOutUnsharded(t *testing.T) {
+	a := analyzer(t)
+	repo := t.TempDir()
+	for _, rel := range []string{"a.py", "z.py"} {
+		if err := os.WriteFile(filepath.Join(repo, rel), []byte("print(1)\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	logDir := t.TempDir()
+	logFile := filepath.Join(logDir, "calls.log")
+	t.Setenv("CALL_LOG", logFile)
+	dir := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "${16}" >> "$CALL_LOG"
+target="${16}"
+printf '{"results":[{"check_id":"rules.python.fs-read","path":"%s/z.py","start":{"line":1,"col":1},"end":{"line":1,"col":5}}],"paths":{"scanned":["%s/a.py"]},"errors":[{"path":"%s/z.py","type":"PartialParsing"}]}' "$target" "$target" "$target"
+`
+	writeFakeOpengrep(t, dir, script)
+	t.Setenv("PATH", dir)
+
+	res, err := a.Analyze(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("Analyze unsharded duplicates: %v", err)
+	}
+	if len(res.Matches) != 2 || res.Matches[0].Span.Path != "a.py" || res.Matches[1].Span.Path != "z.py" {
+		t.Fatalf("unexpected unsharded match fan-out: %+v", res.Matches)
+	}
+	if len(res.ParseErrors) != 2 ||
+		res.ParseErrors[0].Path != "a.py" || res.ParseErrors[0].Reason != "PartialParsing" ||
+		res.ParseErrors[1].Path != "z.py" || res.ParseErrors[1].Reason != "PartialParsing" {
+		t.Fatalf("unexpected unsharded parse-error fan-out: %+v", res.ParseErrors)
+	}
+	logData := readCallsLog(t, logDir)
+	if calls := strings.Count(string(logData), "\n"); calls != 1 {
+		t.Fatalf("unsharded scan invoked Opengrep %d times, want 1: %q", calls, string(logData))
+	}
+}
+
+func TestAnalyzeShardedTimeoutShortCircuitsRemainingShards(t *testing.T) {
+	a := analyzer(t)
+	a.Jobs = 2
+	repo := t.TempDir()
+	sinkHeader := "import * as fs from \"node:fs\";\nimport * as cp from \"node:child_process\";\nimport * as path from \"node:path\";\nconst r = fs.realpathSync(\"/w\");\nfs.readFileSync(r); fs.writeFileSync(r, \"a\"); fs.unlinkSync(r); cp.exec(r); fetch(r); path.resolve(\"/w\", r); r.startsWith(\"/w\");\n"
+	timed := sinkHeader + strings.Repeat("export const v = 1;\n", (largeFileShardBytes/20)+10)
+	other := sinkHeader + strings.Repeat("export const w = 2;\n", (largeFileShardBytes/20)+10)
+	for name, content := range map[string]string{"a.ts": timed, "z.ts": timed, "m.ts": other} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	logDir := t.TempDir()
+	logFile := filepath.Join(logDir, "calls.log")
+	t.Setenv("CALL_LOG", logFile)
+	dir := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+printf '%s|%s\n' "${PWD##*/}" "${16}" >> "$CALL_LOG"
+target="${16}"
+case "$target" in
+  */a.ts)
+    case "${PWD##*/}" in
+      shard-0)
+        printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[{"path":"%s","type":"Timeout"}]}' "$target" "$target"
+        ;;
+      *)
+        printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "$target"
+        ;;
+    esac
+    ;;
+  */m.ts)
+    sleep 0.3
+    printf '{"results":[],"paths":{"scanned":["%s"]},"errors":[]}' "$target"
+    ;;
+  *) exit 9 ;;
+esac
+`
+	writeFakeOpengrep(t, dir, script)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	res, err := a.Analyze(t.Context(), snap)
+	if err != nil {
+		t.Fatalf("Analyze sharded timeout: %v", err)
+	}
+	wantErrors := []model.ParseError{
+		{Path: "a.ts", Engine: "opengrep", Reason: "Timeout"},
+		{Path: "z.ts", Engine: "opengrep", Reason: "Timeout"},
+	}
+	if !reflect.DeepEqual(res.ParseErrors, wantErrors) {
+		t.Fatalf("got parse errors %+v, want %+v", res.ParseErrors, wantErrors)
+	}
+	logData := readCallsLog(t, logDir)
+	for _, line := range strings.Split(strings.TrimSpace(string(logData)), "\n") {
+		shard, target, ok := strings.Cut(line, "|")
+		if !ok {
+			t.Fatalf("malformed call log line %q", line)
+		}
+		if strings.HasSuffix(target, "/a.ts") && shard != "shard-0" {
+			t.Fatalf("timed-out file invoked remaining shard %s: %s", shard, line)
+		}
+		if strings.HasSuffix(target, "/z.ts") {
+			t.Fatalf("duplicate of timed-out file executed directly: %s", line)
+		}
+	}
+}
+
 func TestMergeResultsDeduplicatesMatches(t *testing.T) {
 	span := model.Location{Path: "app.ts", StartLine: 10, StartColumn: 1, EndLine: 10, EndColumn: 20}
 	pathA := model.Location{Path: "app.ts", StartLine: 10, StartColumn: 8, EndLine: 10, EndColumn: 12}
@@ -742,8 +996,8 @@ func TestAnalyzeShardedOverallTimeout(t *testing.T) {
 	}
 	repo := t.TempDir()
 	sinkHeader := "import * as fs from \"node:fs\";\nimport * as cp from \"node:child_process\";\nimport * as path from \"node:path\";\nconst r = fs.realpathSync(\"/w\");\nfs.readFileSync(r); fs.writeFileSync(r, \"a\"); fs.unlinkSync(r); cp.exec(r); fetch(r); path.resolve(\"/w\", r); r.startsWith(\"/w\");\n"
-	big := sinkHeader + strings.Repeat("// pad\n", 10000) // > 64 KiB
-	for _, name := range []string{"big1.ts", "big2.ts", "big3.ts"} {
+	for i, name := range []string{"big1.ts", "big2.ts", "big3.ts"} {
+		big := sinkHeader + strings.Repeat("// pad\n", 10000) + fmt.Sprintf("// %d\n", i) // > 64 KiB, distinct content
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(big), 0o600); err != nil {
 			t.Fatal(err)
 		}
