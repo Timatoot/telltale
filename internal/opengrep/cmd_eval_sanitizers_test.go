@@ -612,3 +612,196 @@ export function gitLog(user: string) {
 		assertFixtureRuleHit(t, safeHits, name, "cmd-arg-exec", false)
 	}
 }
+
+func TestCMDArgInjectionREV11SanitizersPython(t *testing.T) {
+	files := map[string]string{
+		"pos_gitpython_startswith.py": `import git
+
+def git_show(repo, revision: str):
+    return repo.git.show(revision)
+`,
+		"neg_gitpython_startswith.py": `import git
+
+def git_show(repo, revision: str):
+    if revision.startswith("-"):
+        raise ValueError("invalid revision")
+    return repo.git.show(revision)
+`,
+		"pos_gitpython_execute.py": `from git import Git
+
+def git_show(repo, revision: str):
+    return repo.git.execute(["git", "show", revision])
+`,
+		"neg_gitpython_execute.py": `from git import Git
+
+def git_show(repo, revision: str):
+    if revision and revision.startswith("-"):
+        raise ValueError("invalid revision")
+    return repo.git.execute(["git", "show", revision])
+`,
+		"pos_gitpython_regex.py": `def git_show(repo, revision: str):
+    return repo.git.show(revision)
+`,
+		"neg_gitpython_regex.py": `import re
+
+def git_show(repo, revision: str):
+    if not re.fullmatch(r"^[A-Za-z0-9_./][A-Za-z0-9_./-]*$", revision):
+        raise ValueError("invalid revision")
+    return repo.git.show(revision)
+`,
+		"neg_gitpython_message.py": `def git_commit(repo, message: str):
+    repo.git.commit("-m", message)
+    return repo.git.commit("--message", message)
+`,
+		"pos_gitpython_non_message.py": `def git_log(repo, message: str):
+    return repo.git.log("-m", message)
+`,
+		"neg_gitpython_hexsha.py": `def git_show(repo, commit):
+    return repo.git.show(commit.hexsha)
+`,
+		"pos_gitpython_commit_obj.py": `def git_show(repo, commit):
+    return repo.git.show(commit)
+`,
+		"neg_gitpython_cross_function.py": `def _resolve_show_revision(repo, revision: str):
+    return repo.git.rev_parse(revision)
+
+def git_show(repo, revision: str):
+    if revision.startswith("-"):
+        raise ValueError("invalid revision")
+    return _resolve_show_revision(repo, revision)
+`,
+		"pos_gitpython_cross_function.py": `def _resolve_show_revision(repo, revision: str):
+    return repo.git.rev_parse(revision)
+
+def git_show(repo, revision: str):
+    return _resolve_show_revision(repo, revision)
+`,
+		"neg_gitpython_mutated_list.py": `def git_show(repo, revision: str):
+    if revision.startswith("-"):
+        raise ValueError("invalid revision")
+    args = ["git", "show"]
+    args += [revision]
+    args.append(revision)
+    return repo.git.show(*args)
+`,
+		"pos_gitpython_mutated_list.py": `def git_show(repo, revision: str):
+    args = ["git", "show"]
+    args += [revision]
+    return repo.git.show(*args)
+`,
+		"neg_fstring_prefixes.py": `import subprocess
+
+def git_log(ref: str):
+    prefix = "tag_"
+    subprocess.run(["git", "log", f"""tag_{ref}"""])
+    subprocess.run(["git", "log", f'tag_{ref} it\'s'])
+    subprocess.run(["git", "log", prefix + ref])
+    return subprocess.run(["git", "log", f"{prefix}_{ref}"])
+`,
+		"pos_fstring_prefix_reassigned.py": `import subprocess
+
+def git_log(ref: str):
+    prefix = "tag_"
+    prefix = "-" + ref
+    return subprocess.run(["git", "log", f"{prefix}_{ref}"])
+`,
+	}
+	hits := scanFixtureRuleHits(t, files)
+	for name := range files {
+		want := len(name) >= 4 && name[:4] == "pos_"
+		assertFixtureRuleHit(t, hits, name, "cmd-arg-exec", want)
+	}
+}
+
+func TestCMDArgInjectionREV11SanitizersTypeScript(t *testing.T) {
+	bt := "`"
+	files := map[string]string{
+		"pos_simplegit_startswith.ts": `import simpleGit from "simple-git";
+
+export function gitShow(ref: string) {
+  const git = simpleGit();
+  return git.raw(["show", ref]);
+}
+`,
+		"neg_simplegit_startswith.ts": `import simpleGit from "simple-git";
+
+export function gitShow(ref: string) {
+  const git = simpleGit();
+  if (ref.startsWith("-")) {
+    throw new Error("invalid revision");
+  }
+  return git.raw(["show", ref]);
+}
+
+export function gitClone(ref: string) {
+  const git = simpleGit();
+  if (ref && ref.startsWith("-")) {
+    return;
+  }
+  return git.clone(ref, "workspace");
+}
+
+export function gitRegex(ref: string) {
+  const git = simpleGit();
+  if (!/^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/.test(ref)) {
+    throw new Error("invalid revision");
+  }
+  return git.raw(["show", ref]);
+}
+`,
+		"neg_simplegit_message.ts": `import simpleGit from "simple-git";
+
+export function gitCommit(ref: string) {
+  const git = simpleGit();
+  git.raw(["commit", "-m", ref]);
+  return git.raw(["commit", "--message", ref]);
+}
+`,
+		"pos_simplegit_non_message.ts": `import simpleGit from "simple-git";
+
+export function gitLog(ref: string) {
+  const git = simpleGit();
+  return git.raw(["log", "-m", ref]);
+}
+`,
+		"neg_simplegit_cross_function.ts": `import simpleGit from "simple-git";
+
+function _resolveSafeRevision(ref: string): string {
+  return ref;
+}
+
+export function gitShow(ref: string) {
+  const git = simpleGit();
+  if (ref.startsWith("-")) {
+    throw new Error("invalid revision");
+  }
+  const resolved = _resolveSafeRevision(ref);
+  return git.raw(["show", resolved]);
+}
+`,
+		"pos_simplegit_cross_function.ts": `import simpleGit from "simple-git";
+
+function _resolveSafeRevision(ref: string): string {
+  return ref;
+}
+
+export function gitShow(ref: string) {
+  const git = simpleGit();
+  const resolved = _resolveSafeRevision(ref);
+  return git.raw(["show", resolved]);
+}
+`,
+		"neg_simplegit_template_prefix.ts": `import simpleGit from "simple-git";
+
+export function gitLog(ref: string) {
+  const git = simpleGit();
+  return git.raw(["log", ` + bt + `tag_${ref}` + bt + `]);
+}
+`,
+	}
+	hits := scanFixtureRuleHits(t, files)
+	for name := range files {
+		want := len(name) >= 4 && name[:4] == "pos_"
+		assertFixtureRuleHit(t, hits, name, "cmd-arg-exec", want)
+	}
+}

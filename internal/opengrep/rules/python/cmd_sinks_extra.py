@@ -37,3 +37,27 @@ def safe_allowlisted_shell(cmd: str) -> str:
 def safe_git_double_dash(ref: str) -> str:
     # ok: cmd-arg-sinks-extra
     return subprocess.run(["git", "log", "--", ref], shell=False, capture_output=True, text=True).stdout
+
+
+def safe_git_var_argv_guard(ref: str) -> str:
+    if ref.startswith("-"):
+        return ""
+    argv = ["git", "log", ref]
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_git_var_argv_compound_guard(ref: str) -> str:
+    if ref and ref.startswith("-"):
+        return ""
+    argv = ["git", "log"]
+    argv.append(ref)
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def unsafe_git_var_argv_append(ref: str) -> str:
+    argv = ["git", "log"]
+    argv += [ref]
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout

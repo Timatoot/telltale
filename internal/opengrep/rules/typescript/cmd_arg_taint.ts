@@ -159,3 +159,82 @@ export function guardedLegacyExeca(ref: string) {
     // ok: cmd-arg-exec
     return legacyExeca.sync("git", ["diff", ref]);
 }
+
+
+export function simpleGitGuards(ref: string) {
+  const git = simpleGit();
+  // ruleid: cmd-arg-exec
+  git.raw(["show", ref]);
+  // ruleid: cmd-arg-exec
+  git.clone(ref, "workspace");
+  if (ref.startsWith("-")) {
+    throw new Error("Invalid argument");
+  }
+  // ok: cmd-arg-exec
+  git.raw(["show", ref]);
+  // ok: cmd-arg-exec
+  git.clone(ref, "workspace");
+}
+
+export function simpleGitCompoundGuard(ref: string) {
+  const git = simpleGit();
+  if (ref && ref.startsWith("-")) {
+    return;
+  }
+  // ok: cmd-arg-exec
+  git.raw(["show", ref]);
+}
+
+export function simpleGitRegexGuard(ref: string) {
+  const git = simpleGit();
+  if (!/^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/.test(ref)) {
+    throw new Error("Invalid argument");
+  }
+  // ok: cmd-arg-exec
+  git.raw(["show", ref]);
+}
+
+export function simpleGitMessage(ref: string) {
+  const git = simpleGit();
+  // ok: cmd-arg-exec
+  git.raw(["commit", "-m", ref]);
+  // ok: cmd-arg-exec
+  git.raw(["commit", "--message", ref]);
+  // ruleid: cmd-arg-exec
+  git.raw(["log", "-m", ref]);
+}
+
+export function simpleGitHelperBetween(ref: string) {
+  const git = simpleGit();
+  if (ref.startsWith("-")) {
+    throw new Error("Invalid argument");
+  }
+  logSomething(ref);
+  // ok: cmd-arg-exec
+  git.raw(["show", ref]);
+}
+
+function logSomething(value: string): void {
+  console.log(value);
+}
+
+function _resolveSafeRevision(ref: string): string {
+  return ref;
+}
+
+export function simpleGitCrossFunctionGuard(ref: string) {
+  const git = simpleGit();
+  if (ref.startsWith("-")) {
+    throw new Error("Invalid argument");
+  }
+  const resolved = _resolveSafeRevision(ref);
+  // ok: cmd-arg-exec
+  return git.raw(["show", resolved]);
+}
+
+export function simpleGitCrossFunctionUnguarded(ref: string) {
+  const git = simpleGit();
+  const resolved = _resolveSafeRevision(ref);
+  // ruleid: cmd-arg-exec
+  return git.raw(["show", resolved]);
+}

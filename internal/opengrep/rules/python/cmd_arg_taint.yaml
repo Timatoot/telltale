@@ -14,6 +14,9 @@ rules:
               def $HANDLER(..., $PARAM, ...):
                   ...
           - metavariable-regex:
+              metavariable: $HANDLER
+              regex: ^(?!_)
+          - metavariable-regex:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
@@ -85,6 +88,9 @@ rules:
           - pattern: $REPO.git.$METHOD(..., "--", ..., $INPUT, ...)
           - focus-metavariable: $INPUT
         exact: true
+      # GitPython commit object IDs are hex strings, never options.
+      - pattern: $COMMIT.hexsha
+        exact: true
       # git -C must immediately follow the binary, before the subcommand.
       - patterns:
           - pattern-either:
@@ -112,6 +118,19 @@ rules:
           - metavariable-regex:
               metavariable: $SUBCMD
               regex: ^["'](?:commit|tag|merge|stash|notes)["']$
+          - metavariable-regex:
+              metavariable: $FLAG
+              regex: ^["'](?:-m|--message)["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      # GitPython exposes message-taking subcommands as methods.
+      - patterns:
+          - pattern-either:
+              - pattern: $REPO.git.$METHOD(..., $FLAG, $INPUT, ...)
+              - pattern: git.Git(...).$METHOD(..., $FLAG, $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(?:commit|tag|merge|stash|notes)$
           - metavariable-regex:
               metavariable: $FLAG
               regex: ^["'](?:-m|--message)["']$
@@ -235,30 +254,144 @@ rules:
           - metavariable-regex:
               metavariable: $PREFIX
               regex: >-
-                ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^'\r\n]*')$
+                ^(?:(?:"(?:--(?:author|format|grep)=)[^"\r\n]*"|'(?:--(?:author|format|grep)=)[^'\r\n]*')|(?:(?<q>"""|'''|"|')(?:[A-Za-z0-9_./\s])(?:\\[\s\S]|(?!\k<q>)[\s\S])*\k<q>))$
+        exact: true
+      - patterns:
+          - pattern: $PREFIX + $REST
+          - pattern-inside: |
+              $PREFIX = $LITERAL
+              ...
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: >-
+                ^(?:(?:"(?:--(?:author|format|grep)=)[^"\r\n]*"|'(?:--(?:author|format|grep)=)[^'\r\n]*')|(?:(?<q>"""|'''|"|')(?:[A-Za-z0-9_./\s])(?:\\[\s\S]|(?!\k<q>)[\s\S])*\k<q>))$
+          - pattern-not-inside: |
+              $PREFIX = ...
+              ...
+              $PREFIX = ...
+              ...
         exact: true
       - patterns:
           - pattern: $FSTR
           - metavariable-regex:
               metavariable: $FSTR
               regex: >-
-                ^[fF](?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./])[^'\r\n]*')$
+                ^(?:[fF][rR]?|[rR][fF])(?<q>"""|'''|"|')(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./\s])(?:\\[\s\S]|(?!\k<q>)[\s\S])*\k<q>$
         exact: true
       - patterns:
-          - patterns:
-              - pattern-either:
-                  - pattern: |
-                      if $CHECKED.startswith("-"):
-                          raise ...
-                      $USE
-                  - pattern: |
-                      if $CHECKED.startswith("-"):
-                          return ...
-                      $USE
-              - metavariable-regex:
-                  metavariable: $USE
-                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
-              - focus-metavariable: $USE
+          - pattern: f"{$PREFIX}..."
+          - pattern-inside: |
+              $PREFIX = $LITERAL
+              ...
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: >-
+                ^(?:(?:"(?:--(?:author|format|grep)=)[^"\r\n]*"|'(?:--(?:author|format|grep)=)[^'\r\n]*')|(?:(?<q>"""|'''|"|')(?:[A-Za-z0-9_./\s])(?:\\[\s\S]|(?!\k<q>)[\s\S])*\k<q>))$
+          - pattern-not-inside: |
+              $PREFIX = ...
+              ...
+              $PREFIX = ...
+              ...
+        exact: true
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED and $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED and $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $USE
+                      regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED):
+                              return ...
+                          ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $USE
+                      regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+                  - metavariable-regex:
+                      metavariable: $REGEX
+                      regex: >-
+                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+          - pattern: $TARGET = $CALL(..., $CHECKED, ...)
+          - pattern-not-inside: |
+              $CHECKED = ...
+              ...
+        exact: true
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED and $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED and $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $USE
+                      regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+                  - focus-metavariable: $USE
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED):
+                              return ...
+                          ...
+                          $USE
+                  - metavariable-regex:
+                      metavariable: $USE
+                      regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+                  - metavariable-regex:
+                      metavariable: $REGEX
+                      regex: >-
+                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                  - focus-metavariable: $USE
           - pattern-either:
               - patterns:
                   - pattern-either:
@@ -280,73 +413,147 @@ rules:
                       metavariable: $BIN
                       regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
                   - focus-metavariable: $INPUT
+              - patterns:
+                  - pattern-either:
+                      - pattern: $REPO.git.execute([$BIN, ..., $INPUT, ...], ...)
+                      - pattern: git.Git(...).execute([$BIN, ..., $INPUT, ...], ...)
+                  - metavariable-regex:
+                      metavariable: $BIN
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                  - focus-metavariable: $INPUT
+              - patterns:
+                  - pattern: $REPO.git.$METHOD(..., $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $METHOD
+                      regex: ^(?!execute$)[A-Za-z][A-Za-z0-9_]*$
+                  - focus-metavariable: $INPUT
           - metavariable-comparison:
               metavariable: $INPUT
               comparison: str($INPUT) == str($CHECKED)
           - pattern: $CHECKED
+          - pattern-not-inside: |
+              $CHECKED = ...
+              ...
           - pattern-not-inside:
               patterns:
                 - pattern-either:
                     - pattern: subprocess.$RUN([$BIN, ..., $FLAG, $CHECKED, ...], ...)
                     - pattern: subprocess.$RUN(..., args=[$BIN, ..., $FLAG, $CHECKED, ...], ...)
                     - pattern: subprocess.$RUN(($BIN, ..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: subprocess.$RUN(..., args=($BIN, ..., $FLAG, $CHECKED, ...), ...)
                     - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $CHECKED, ...)
+                    - pattern: $REPO.git.execute([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: git.Git(...).execute([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: $REPO.git.$METHOD(..., $FLAG, $CHECKED, ...)
                 - metavariable-regex:
                     metavariable: $FLAG
                     regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
         exact: true
       - patterns:
-          - patterns:
-              - pattern-either:
-                  - pattern: |
-                      if not re.fullmatch($REGEX, $CHECKED):
-                          raise ...
-                      $USE
-                  - pattern: |
-                      if not re.fullmatch($REGEX, $CHECKED):
-                          return ...
-                      $USE
-              - metavariable-regex:
-                  metavariable: $USE
-                  regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
-              - metavariable-regex:
-                  metavariable: $REGEX
-                  regex: >-
-                    ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
-              - focus-metavariable: $USE
           - pattern-either:
               - patterns:
                   - pattern-either:
-                      - pattern: subprocess.$RUN([$BIN, ..., $INPUT, ...], ...)
-                      - pattern: subprocess.$RUN(..., args=[$BIN, ..., $INPUT, ...], ...)
-                      - pattern: subprocess.$RUN(($BIN, ..., $INPUT, ...), ...)
-                      - pattern: subprocess.$RUN(..., args=($BIN, ..., $INPUT, ...), ...)
-                  - metavariable-regex:
-                      metavariable: $RUN
-                      regex: ^(?:run|Popen|call|check_call|check_output)$
-                  - pattern-not: subprocess.$RUN(..., shell=True, ...)
-                  - metavariable-regex:
-                      metavariable: $BIN
-                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
-                  - focus-metavariable: $INPUT
+                      - pattern: |
+                          if $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          return $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          return $USE
+                      - pattern: |
+                          if $CHECKED and $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          return $USE
+                      - pattern: |
+                          if $CHECKED and $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          return $USE
+                  - focus-metavariable: $USE
               - patterns:
-                  - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
+                  - pattern-either:
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED):
+                              raise ...
+                          ...
+                          return $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED):
+                              return ...
+                          ...
+                          return $USE
                   - metavariable-regex:
-                      metavariable: $BIN
-                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
-                  - focus-metavariable: $INPUT
-          - metavariable-comparison:
-              metavariable: $INPUT
-              comparison: str($INPUT) == str($CHECKED)
+                      metavariable: $REGEX
+                      regex: >-
+                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                  - focus-metavariable: $USE
           - pattern: $CHECKED
+          - pattern-not-inside: |
+              $CHECKED = ...
+              ...
           - pattern-not-inside:
               patterns:
                 - pattern-either:
                     - pattern: subprocess.$RUN([$BIN, ..., $FLAG, $CHECKED, ...], ...)
                     - pattern: subprocess.$RUN(..., args=[$BIN, ..., $FLAG, $CHECKED, ...], ...)
                     - pattern: subprocess.$RUN(($BIN, ..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: subprocess.$RUN(..., args=($BIN, ..., $FLAG, $CHECKED, ...), ...)
                     - pattern: asyncio.create_subprocess_exec($BIN, ..., $FLAG, $CHECKED, ...)
+                    - pattern: $REPO.git.execute([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: git.Git(...).execute([$BIN, ..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: $REPO.git.$METHOD(..., $FLAG, $CHECKED, ...)
                 - metavariable-regex:
                     metavariable: $FLAG
                     regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  if $CHECKED.startswith("-"):
+                      raise ...
+                  ...
+                  $USE
+              - pattern: |
+                  if $CHECKED.startswith("-"):
+                      return ...
+                  ...
+                  $USE
+              - pattern: |
+                  if $CHECKED and $CHECKED.startswith("-"):
+                      raise ...
+                  ...
+                  $USE
+              - pattern: |
+                  if $CHECKED and $CHECKED.startswith("-"):
+                      return ...
+                  ...
+                  $USE
+              - pattern: |
+                  if not re.fullmatch($REGEX, $CHECKED):
+                      raise ...
+                  ...
+                  $USE
+              - pattern: |
+                  if not re.fullmatch($REGEX, $CHECKED):
+                      return ...
+                  ...
+                  $USE
+          - pattern-either:
+              - pattern: $LIST = [..., $MUTATED, ...]
+              - pattern: $LIST = (..., $MUTATED, ...)
+              - pattern: $LIST += [..., $MUTATED, ...]
+              - pattern: $LIST.append($MUTATED)
+              - pattern: $LIST.extend([..., $MUTATED, ...])
+              - pattern: $TARGET = $CALL(..., $MUTATED, ...)
+          - metavariable-comparison:
+              metavariable: $MUTATED
+              comparison: str($MUTATED) == str($CHECKED)
+          - focus-metavariable: $MUTATED
+          - pattern-not-inside: |
+              $CHECKED = ...
+              ...
         exact: true
