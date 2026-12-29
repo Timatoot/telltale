@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**8 open issues** (7 ready to work on, 1 blocked upstream). **14 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**7 open issues** (6 ready to work on, 1 blocked upstream). **15 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -26,10 +26,10 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 1 | `REV-8` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 4 | `REV-7`, `REV-14`, `REV-19`, `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 3 | `REV-14`, `REV-19`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 14 | `REV-3`, `REV-5`, `REV-6`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 15 | `REV-3`, `REV-5`, `REV-6`, `REV-7`, `REV-9`, `REV-10`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -102,6 +102,8 @@
 - **Close when** synthetic same-file and cross-file fixtures covering `{ ...seed, registerTool, customTool }` factories extract all tools with accurate schemas, handlers, and zero `unresolved_server_receiver` gaps.
 
 ### REV-7 — Medium — Support class and ES private methods as registration wrappers
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - Aliased SDK imports, `this.server = new SdkMcpServer(...)` field/constructor resolution (`internal/extract/typescript/extractor.go:1615-1848, 2029-2088`), private field/method indexing (`1489-1509, 1639-1655`), and direct `this.server.registerTool(...)` inside `#method` already work.
 - **Confirmed gap:** `observeWrapperCall` (`internal/extract/typescript/reg_wrapper.go:349-431`) resolves `this.#registerTool(...)` to the private `method_definition` target, but `analyzeRegWrappers` (`reg_wrapper.go:461-464`) only accepts `function_declaration`, `function_expression`, and `arrow_function` owners—skipping `method_definition`. `expandLocalWrapperCalls` (`1619-1630`) therefore never expands `this.#registerTool(...)` calls and leaves the inner registration unexpanded (e.g., emitting `computed_name`).
