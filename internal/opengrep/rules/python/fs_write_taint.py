@@ -299,3 +299,31 @@ def raw_digest_write(data):
     digest = hashlib.sha256(data.encode()).digest()
     # ruleid: fs-write-taint
     open(digest, "w")
+def safe_confined_variants(repo_name, subpath, base):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    git_dir = git.Repo(resolved).git_dir
+    # ok: fs-write-taint
+    open(git_dir / "MERGE_HEAD", "w")
+    # ok: fs-write-taint
+    open(resolved / "MERGE_HEAD", "w")
+    # ruleid: fs-write-taint
+    open(resolved / subpath, "w")
+    bad_root = Path(base).resolve()
+    bad = (bad_root / repo_name).resolve().relative_to(bad_root)
+    # ruleid: fs-write-taint
+    open(bad, "w")
+
+
+def safe_confined_two_step(repo_name):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    confined = resolved.relative_to(root)
+    # ok: fs-write-taint
+    open(confined / "MERGE_HEAD", "w")
+
+
+def safe_confined_direct_return(repo_name):
+    root = Path("/fixture/repos").resolve()
+    # ok: fs-write-taint
+    open((root / repo_name).resolve().relative_to(root) / "MERGE_HEAD", "w")

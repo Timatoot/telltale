@@ -1043,7 +1043,7 @@ func pruneListSection(lines []string, start, headerIndent int, keep func(block s
 func sanitizerCanMatch(block string, flags scopeFlags, isPython bool) bool {
 	if !flags.hasRealpath && strings.Contains(block, "realpath") &&
 		(strings.Contains(block, "realpathSync") || strings.Contains(block, "os.path.realpath") || strings.Contains(block, "$REAL_ROOT")) &&
-		!strings.Contains(block, "is_relative_to") {
+		!strings.Contains(block, "is_relative_to") && !strings.Contains(block, ".relative_to(") {
 		return false
 	}
 	if !flags.hasFileType && (strings.Contains(block, `"file-type"`) || strings.Contains(block, `'file-type'`)) {

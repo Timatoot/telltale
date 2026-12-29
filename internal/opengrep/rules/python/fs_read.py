@@ -558,3 +558,31 @@ def raw_digest_read(data):
     digest = hashlib.sha256(data.encode()).digest()
     # ruleid: fs-read
     return open(digest, encoding="utf-8").read()
+def safe_confined_variants(repo_name, subpath, base):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    git_dir = git.Repo(resolved).git_dir
+    # ok: fs-read
+    (git_dir / "MERGE_HEAD").read_text()
+    # ok: fs-read
+    (resolved / "MERGE_HEAD").read_text()
+    # ruleid: fs-read
+    (resolved / subpath).read_text()
+    bad_root = Path(base).resolve()
+    bad = (bad_root / repo_name).resolve().relative_to(bad_root)
+    # ruleid: fs-read
+    bad.read_text()
+
+
+def safe_confined_two_step(repo_name):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    confined = resolved.relative_to(root)
+    # ok: fs-read
+    return (confined / "MERGE_HEAD").read_text()
+
+
+def safe_confined_direct_return(repo_name):
+    root = Path("/fixture/repos").resolve()
+    # ok: fs-read
+    return ((root / repo_name).resolve().relative_to(root) / "MERGE_HEAD").read_text()

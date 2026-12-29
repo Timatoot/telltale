@@ -267,3 +267,31 @@ def raw_digest_delete(data):
     digest = hashlib.sha256(data.encode()).digest()
     # ruleid: fs-delete-taint
     os.remove(digest)
+def safe_confined_variants(repo_name, subpath, base):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    git_dir = git.Repo(resolved).git_dir
+    # ok: fs-delete-taint
+    os.remove(git_dir / "MERGE_HEAD")
+    # ok: fs-delete-taint
+    os.remove(resolved / "MERGE_HEAD")
+    # ruleid: fs-delete-taint
+    os.remove(resolved / subpath)
+    bad_root = Path(base).resolve()
+    bad = (bad_root / repo_name).resolve().relative_to(bad_root)
+    # ruleid: fs-delete-taint
+    os.remove(bad)
+
+
+def safe_confined_two_step(repo_name):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    confined = resolved.relative_to(root)
+    # ok: fs-delete-taint
+    os.remove(confined / "MERGE_HEAD")
+
+
+def safe_confined_direct_return(repo_name):
+    root = Path("/fixture/repos").resolve()
+    # ok: fs-delete-taint
+    os.remove((root / repo_name).resolve().relative_to(root) / "MERGE_HEAD")

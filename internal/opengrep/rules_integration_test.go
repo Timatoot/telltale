@@ -332,6 +332,131 @@ export function safeRealpath(name: string) {
 		}
 	})
 
+	t.Run("python chained path confinement", func(t *testing.T) {
+		repo := t.TempDir()
+		const safePy = `import asyncio
+import os
+from pathlib import Path
+import git
+
+
+async def confined_git_meta(repo_name, content):
+    root = Path("/srv/repos").resolve()
+    resolved_repo = (root / repo_name).resolve().relative_to(root)
+    git_dir = git.Repo(resolved_repo).git_dir
+    merge_head = git_dir / "MERGE_HEAD"
+    merge_head.read_text()
+    open(merge_head, "w")
+    os.remove(merge_head)
+    await asyncio.to_thread(merge_head.read_text)
+    await asyncio.to_thread(merge_head.write_text, content)
+    delete_target = Path(git_dir).joinpath("MERGE_HEAD")
+    delete_target.unlink()
+
+
+async def confined_two_step(repo_name, content):
+    root = Path("/srv/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    confined = resolved.relative_to(root)
+    target = Path("/srv/repos").joinpath(confined)
+    target.read_text()
+    target.write_text(content)
+    target.unlink()
+    await asyncio.to_thread(target.read_text)
+    await asyncio.to_thread(target.write_text, content)
+    literal_target = Path("/srv/repos").joinpath(confined, "MERGE_HEAD")
+    literal_target.unlink()
+
+
+def confine_return(repo_name):
+    root = Path("/srv/repos").resolve()
+    resolved = (root / repo_name).resolve()
+    return resolved.relative_to(root)
+
+
+def confined_via_helper(repo_name):
+    confined = confine_return(repo_name)
+    git_dir = git.Repo(confined).git_dir
+    return (git_dir / "MERGE_HEAD").read_text()
+`
+		const unsafePy = `import asyncio
+import os
+from pathlib import Path
+import git
+
+
+async def escaped_subpath(repo_name, subpath):
+    root = Path("/srv/repos").resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    (resolved / subpath).read_text()
+    open(resolved / subpath, "w")
+    os.remove(resolved / subpath)
+    target = resolved.joinpath(subpath)
+    target.unlink()
+    await asyncio.to_thread((resolved / subpath).read_text)
+    await asyncio.to_thread((resolved / subpath).write_text, "fixture")
+
+
+async def untrusted_base(repo_name, base):
+    root = Path(base).resolve()
+    resolved = (root / repo_name).resolve().relative_to(root)
+    resolved.read_text()
+    open(resolved, "w")
+    os.remove(resolved)
+    target = Path("/srv/repos").joinpath(resolved)
+    target.unlink()
+    await asyncio.to_thread(resolved.read_text)
+    await asyncio.to_thread(resolved.write_text, "fixture")
+
+
+def unconfined_git_dir(repo_name):
+    root = Path("/srv/repos").resolve()
+    git_dir = git.Repo(root / repo_name).git_dir
+    return (git_dir / "MERGE_HEAD").read_text()
+`
+		for name, src := range map[string]string{"safe.py": safePy, "unsafe.py": unsafePy} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil || len(res.ParseErrors) != 0 || len(res.FilesSkipped) != 0 {
+			t.Fatalf("chained path confinement scan: errors %v, skipped %v, err %v", res.ParseErrors, res.FilesSkipped, err)
+		}
+		wantRules := []string{"fs-read", "fs-write-taint", "fs-delete-taint"}
+		seen := make(map[string]map[string]bool)
+		for _, m := range res.Matches {
+			if m.Span.Path == "safe.py" && slices.Contains(wantRules, m.RuleID) {
+				t.Fatalf("unexpected finding on confined Python path: %+v", m)
+			}
+			if m.Span.Path == "unsafe.py" && slices.Contains(wantRules, m.RuleID) {
+				if m.TaintedParameter == "" || len(m.TaintTrace) == 0 {
+					t.Fatalf("missing taint binding/trace on %s: %+v", m.RuleID, m)
+				}
+				if seen[m.RuleID] == nil {
+					seen[m.RuleID] = make(map[string]bool)
+				}
+				seen[m.RuleID][m.TaintedParameter] = true
+			}
+		}
+		for _, rule := range wantRules {
+			for _, param := range []string{"subpath", "repo_name"} {
+				if !seen[rule][param] {
+					t.Errorf("missing %s finding from %s on attacker-controlled Python path; matches: %+v", rule, param, res.Matches)
+				}
+			}
+		}
+	})
+
 	t.Run("ssrf redirect bypass", func(t *testing.T) {
 		repo := t.TempDir()
 		const pySrc = `import ipaddress
