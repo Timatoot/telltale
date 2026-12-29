@@ -1,6 +1,6 @@
 # Telltale Open Review Issues
 
-**11 open issues** (10 ready to work on, 1 blocked upstream). **11 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
+**10 open issues** (9 ready to work on, 1 blocked upstream). **12 completed** in the current batch (kept for reference) and **1 closed as won't-fix**. All maintainer decisions are resolved and recorded below.
 
 > **How an agent should use this file:**
 > - Work through ready items in priority order (High -> Medium -> Low). All previously gated maintainer decisions are resolved under **Locked Maintainer Decisions** below; resume `REV-4` once upstream grammar releases or the pending source examples become available.
@@ -26,10 +26,10 @@
 | Priority / Status | Open | IDs |
 | :--- | --- | :--- |
 | **Ready — High-Priority Gaps & False Positives** | 3 | `REV-6`, `REV-8`, `REV-10` |
-| **Ready — Medium-Priority Gaps, Precision & Perf** | 5 | `REV-7`, `REV-14`, `REV-19`, `REV-21`, `REV-22` |
+| **Ready — Medium-Priority Gaps, Precision & Perf** | 4 | `REV-7`, `REV-14`, `REV-19`, `REV-22` |
 | **Ready — Low-Priority Gaps** | 2 | `REV-1`, `REV-2` |
 | **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Completed (current batch; kept for reference)** | 11 | `REV-3`, `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-23` |
+| **Completed (current batch; kept for reference)** | 12 | `REV-3`, `REV-5`, `REV-9`, `REV-11`, `REV-12`, `REV-13`, `REV-15`, `REV-16`, `REV-17`, `REV-20`, `REV-21`, `REV-23` |
 | **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
 
 ### Quick Index by Subsystem
@@ -216,6 +216,8 @@
 - **Close when** cross-file Python and TypeScript `ui://` helper fixtures (including `importlib.resources`) discover, snapshot, associate, and audit referenced HTML assets via `pkg/appaudit`, with docs updated in `docs/architecture/cross-file-discovery.md`.
 
 ### REV-21 — Medium — Refine `APP-DOM-XSS-OR-POSTMESSAGE` precision for `postMessage`
+
+> **Status: Completed** — merged on `main` (2026-12-29).
 
 - `findWildcardPostMessages` (`pkg/appaudit/html.go:36, 198-219`) flags every `.postMessage(x, '*')` / `.postMessage(x, "*")` call regardless of receiver, causing false positives on legitimate MCP App host messaging such as `window.parent.postMessage({jsonrpc:"2.0",...}, "*")` (under SEP-1865 sandboxed MCP App iframes have opaque origins and cannot know the host origin at build time). There is currently no detection of unvalidated inbound `message` event handlers (`addEventListener("message", ...)` / `onmessage` without `event.origin` or `event.source` validation).
 - **Approved target contract (Locked Maintainer Decision — REV-21):**
