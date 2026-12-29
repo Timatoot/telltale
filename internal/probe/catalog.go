@@ -461,8 +461,8 @@ var findingCatalog = map[string]catalogEntry{
 		SpecRefs:       []string{"SEP-1865"},
 		NormativeLevel: model.NormativeMUST,
 		Title:          "Default unsafe-inline CSP with DOM XSS sink",
-		Summary:        "The MCP App resource relies on default 'unsafe-inline' CSP while containing a DOM XSS sink or wildcard postMessage; injected script can directly invoke tools and poison ui/update-model-context.",
-		Remediation:    "Declare a strict CSP with a nonce- or hash-based script-src (never 'unsafe-inline'), remove DOM XSS sinks, and validate postMessage origins.",
+		Summary:        "The MCP App resource relies on default 'unsafe-inline' CSP while containing a DOM XSS sink or unsafe unvalidated message handler; injected script can directly invoke tools and poison ui/update-model-context.",
+		Remediation:    "Declare a strict CSP with a nonce- or hash-based script-src (never 'unsafe-inline'), remove DOM XSS sinks, validate event.origin or event.source in message handlers, and pass explicit postMessage target origins.",
 	},
 	findingAppDestructiveToolVisible: {
 		CheckID:        "EXT-05",
@@ -508,9 +508,9 @@ var findingCatalog = map[string]catalogEntry{
 		OWASP:          []string{"MCP05"},
 		SpecRefs:       []string{"SEP-1865"},
 		NormativeLevel: model.NormativeMUST,
-		Title:          "DOM XSS sink or wildcard postMessage in MCP App HTML",
-		Summary:        "An MCP App HTML resource contains an inline event handler, javascript: URL, dangerous DOM XSS sink in inline script, or wildcard postMessage target origin that can execute injected script in the app iframe.",
-		Remediation:    "Remove inline event handlers and javascript: URLs, avoid innerHTML/outerHTML/document.write/eval/string timer sinks, and pass an explicit target origin to postMessage instead of \"*\".",
+		Title:          "DOM XSS sink, unvalidated message handler, or wildcard postMessage in MCP App HTML",
+		Summary:        "An MCP App HTML resource contains an inline event handler, javascript: URL, dangerous DOM XSS sink in inline script, an unvalidated inbound message handler, or a wildcard postMessage target origin to a non-parent target that can execute injected script in the app iframe.",
+		Remediation:    "Remove inline event handlers and javascript: URLs, avoid innerHTML/outerHTML/document.write/eval/string timer sinks, validate event.origin or event.source in message handlers, and pass an explicit target origin to non-parent postMessage calls instead of \"*\".",
 	},
 	findingSkillIntegrityMismatch: {
 		CheckID:        "SKL-01",

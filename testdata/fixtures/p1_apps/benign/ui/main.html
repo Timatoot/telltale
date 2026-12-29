@@ -1,1 +1,1 @@
-<html><body><p>Status: ok</p><script>console.log('ready')</script></body></html>
+<html><body><p>Status: ok</p><script>console.log('ready'); window.parent.postMessage({jsonrpc:'2.0', result:'ok'}, '*'); window.addEventListener('message', (event) => { if (event.origin !== 'https://host.example') return; console.log(event.data); });</script></body></html>

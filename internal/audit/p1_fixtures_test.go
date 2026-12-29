@@ -107,6 +107,14 @@ func TestP1AppFixtures(t *testing.T) {
 	}) {
 		t.Fatalf("missing UI HTML DOM XSS location: %+v", vuln.Report.Findings)
 	}
+	for _, wantDetail := range []string{"message handler", "non-parent receiver"} {
+		if !slices.ContainsFunc(vuln.Report.Findings, func(f model.Finding) bool {
+			return f.ID == "APP-DOM-XSS-OR-POSTMESSAGE" && len(f.Evidence) > 0 &&
+				strings.Contains(f.Evidence[0].Detail, wantDetail)
+		}) {
+			t.Fatalf("missing UI HTML DOM XSS detail %q: %+v", wantDetail, vuln.Report.Findings)
+		}
+	}
 	if !slices.ContainsFunc(vuln.Report.Findings, func(f model.Finding) bool {
 		return f.ID == "APP-DESTRUCTIVE-TOOL-VISIBLE" &&
 			f.ToolID == "py:server.py:delete_everything"

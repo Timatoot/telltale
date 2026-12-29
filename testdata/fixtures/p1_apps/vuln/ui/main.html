@@ -1,1 +1,1 @@
-<html><body><button onclick="run()">go</button><script>el.innerHTML = userInput; window.parent.postMessage(data, '*');</script></body></html>
+<html><body><button onclick="run()">go</button><script>el.innerHTML = userInput; iframe.contentWindow.postMessage(data, '*'); window.addEventListener('message', (event) => { render(event.data); });</script></body></html>

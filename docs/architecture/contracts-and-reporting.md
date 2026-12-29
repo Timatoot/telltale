@@ -261,6 +261,8 @@ Additive Schema `1.3` Agent Skills, MCP Apps, Tasks, and MRTR/Elicitation findin
 | `MRTR-TAMPERABLE-OR-REPLAYABLE` | `EXT-03` | `critical` | `error` | `CWE-345`, `CWE-294` | `MCP07` | `SEP-2322` | `MUST` |
 | `ELICIT-PAYLOAD-UNSAFE` | `EXT-04` | `high` | `error` | `CWE-522`, `CWE-601` | `MCP03`, `MCP07` | `SEP-1036` | `MUST` |
 
+* **MCP App DOM XSS and message handlers (`APP-DOM-XSS-OR-POSTMESSAGE` / `APP-UNSAFE-INLINE-CSP`):** DOM XSS sinks (inline event handlers, `javascript:` URLs, unsafe `srcdoc`, and inline-script `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`eval`/`new Function`/string timers) set `result.sink`. Unvalidated inbound `message` handlers (`addEventListener("message", ...)` / `onmessage` without `event.origin` or `event.source` validation) always emit `APP-DOM-XSS-OR-POSTMESSAGE`; they set `result.sink` only when paired with a DOM sink or when `event.data` is not purely JSON-RPC response dispatch. Outbound wildcard `postMessage(..., "*")` sends to `window.parent`/`parent` (and `top`) are exempt; non-parent outbound wildcard findings do not set `result.sink`. `APP-UNSAFE-INLINE-CSP` is emitted only when `result.sink` is true under an effective `'unsafe-inline'` CSP.
+
 ### P2 Finding IDs
 
 Additive Schema `1.3` Server Card/AI Catalog, Events/Webhooks, H2-over-stdio, DPoP, ID-JAG, and WIF findings. Static WIF findings (`AUTH-WIF-SPIFFE-INVALID`, `TRANSPORT-WIF-STATIC-SECRET`) emit `origin: "static"`, `static_status: "suspected"`, `dynamic_status: "not_run"`.

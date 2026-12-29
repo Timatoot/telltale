@@ -64,6 +64,83 @@ func appsFindingsByID(findings []model.Finding, id string) []model.Finding {
 	return out
 }
 
+func TestMCPAppsPostMessageAndMessageHandlerPrecision(t *testing.T) {
+	cases := []struct {
+		name         string
+		html         string
+		wantDOM      bool
+		wantUnsafeIn bool
+	}{
+		{
+			name: "safe parent wildcard and validated handler",
+			html: "<html><body><script>window.parent.postMessage({jsonrpc:'2.0', result:'ok'}, '*');" +
+				"window.addEventListener('message', (event) => { if (event.origin !== 'https://host.example') return; console.log(event.data); });" +
+				"</script></body></html>",
+		},
+		{
+			name:    "outbound non-parent wildcard has no sink cascade",
+			html:    "<html><body><script>iframe.contentWindow.postMessage(data, '*');</script></body></html>",
+			wantDOM: true,
+		},
+		{
+			name: "pure JSON-RPC response handler has no sink cascade",
+			html: "<html><body><script>window.addEventListener('message', (event) => {" +
+				"if (event.data?.jsonrpc !== '2.0') return;" +
+				"const pending = pendingRequests.get(event.data.id);" +
+				"if (pending) pending.resolve(event.data.result);" +
+				"});</script></body></html>",
+			wantDOM: true,
+		},
+		{
+			name:         "unvalidated handler with DOM sink cascades",
+			html:         "<html><body><script>window.addEventListener('message', (event) => { document.body.innerHTML = event.data; });</script></body></html>",
+			wantDOM:      true,
+			wantUnsafeIn: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAppsProbeServer(t, func(w http.ResponseWriter, req appsRPCRequest) {
+				switch req.Method {
+				case "resources/list":
+					writeAppsRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resources":[{"uri":"ui://app/main"}]}}`)
+				case "resources/read":
+					body, err := json.Marshal(map[string]any{
+						"contents": []any{map[string]any{
+							"uri":      "ui://app/main",
+							"mimeType": "text/html",
+							"text":     tc.html,
+						}},
+					})
+					if err != nil {
+						t.Errorf("marshal resources/read: %v", err)
+						return
+					}
+					writeAppsRPC(w, `{"jsonrpc":"2.0","id":1,"result":`+string(body)+`}`)
+				case "tools/list":
+					writeAppsRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+				default:
+					t.Errorf("unexpected method %q", req.Method)
+					http.Error(w, "unknown", http.StatusNotFound)
+				}
+			})
+			cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+			result := CheckMCPApps(cc)
+			if result.Status != StatusCompleted {
+				t.Fatalf("result status = %s detail=%q", result.Status, result.Detail)
+			}
+			dom := appsFindingsByID(result.Findings, "APP-DOM-XSS-OR-POSTMESSAGE")
+			if tc.wantDOM != (len(dom) > 0) {
+				t.Fatalf("DOM findings present=%v, want %v: %+v", len(dom) > 0, tc.wantDOM, result.Findings)
+			}
+			unsafeInline := appsFindingsByID(result.Findings, "APP-UNSAFE-INLINE-CSP")
+			if tc.wantUnsafeIn != (len(unsafeInline) > 0) {
+				t.Fatalf("unsafe-inline findings present=%v, want %v: %+v", len(unsafeInline) > 0, tc.wantUnsafeIn, result.Findings)
+			}
+		})
+	}
+}
+
 func TestMCPAppsCompliantServer(t *testing.T) {
 	var readCalls atomic.Int32
 	srv := newAppsProbeServer(t, func(w http.ResponseWriter, req appsRPCRequest) {
