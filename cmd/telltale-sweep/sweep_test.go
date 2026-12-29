@@ -330,6 +330,22 @@ func TestSweepFlags(t *testing.T) {
 	}
 }
 
+func TestHelperCallSummaryDeduplicates(t *testing.T) {
+	t.Parallel()
+	scan := model.ScanReport{Coverage: model.Coverage{AnalysisLimits: model.AnalysisLimits{
+		CrossFileHelperCalls: []model.HelperCall{
+			{ToolID: "py:a.py:t", CalleeModule: "b.py"},
+			{ToolID: "py:a.py:t", CalleeModule: "a.py"},
+			{ToolID: "py:a.py:t", CalleeModule: "b.py"},
+		},
+	}}}
+	row := newSummary("fixture", 0)
+	row.summarize(&scan)
+	if row.HelperCalls != 2 {
+		t.Fatalf("HelperCalls = %d, want 2", row.HelperCalls)
+	}
+}
+
 func TestUnannotatedSinkSummary(t *testing.T) {
 	sinks := []model.Sink{{Category: "exec"}, {Category: "fs_write"}, {Category: "fs_delete"}, {Category: "network"}, {Category: "fs_read"}, {Category: "fs_overwrite"}, {Category: "sql_query"}}
 	for _, tc := range []struct {

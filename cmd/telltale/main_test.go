@@ -514,7 +514,7 @@ func TestRegistrationAndHelperCoverageInJSON(t *testing.T) {
 			}
 			helpers := report.Coverage.AnalysisLimits.CrossFileHelperCalls
 			if report.Summary.CoverageComplete != tc.complete || (len(report.Coverage.UnresolvedRegistrations) == 0) != tc.complete ||
-				!slices.Contains(helpers, model.HelperCall{ToolID: "py:server.py:process", CalleeModule: "helper"}) {
+				!slices.Contains(helpers, model.HelperCall{ToolID: "py:server.py:process", CalleeModule: "helper.py"}) {
 				t.Fatalf("unexpected coverage: %s", raw)
 			}
 		})

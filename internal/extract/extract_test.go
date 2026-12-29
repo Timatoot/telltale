@@ -85,7 +85,7 @@ def unregistered(path):
 		tool.ParametersIncomplete || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "path" || tool.Parameters[0].DeclaredType != "str" {
 		t.Fatalf("imported tool %+v", tool)
 	}
-	if !reflect.DeepEqual(result.CrossFileHelperCalls, []model.HelperCall{{ToolID: id, CalleeModule: "helper"}}) {
+	if !reflect.DeepEqual(result.CrossFileHelperCalls, []model.HelperCall{{ToolID: id, CalleeModule: "helper.py"}}) {
 		t.Fatalf("helper calls = %+v", result.CrossFileHelperCalls)
 	}
 	want := map[string]struct {

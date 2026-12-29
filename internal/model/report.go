@@ -442,6 +442,7 @@ func (r *ScanReport) Sort() {
 	slices.SortFunc(c.AnalysisLimits.CrossFileHelperCalls, func(a, b HelperCall) int {
 		return cmp.Or(cmp.Compare(a.ToolID, b.ToolID), cmp.Compare(a.CalleeModule, b.CalleeModule))
 	})
+	c.AnalysisLimits.CrossFileHelperCalls = slices.Compact(c.AnalysisLimits.CrossFileHelperCalls)
 	c.AnalysisLimits.EngineWarnings = SortEngineWarnings(c.AnalysisLimits.EngineWarnings)
 	if c.RuntimeCoverage != nil {
 		slices.Sort(c.StaticOnlyTools)
