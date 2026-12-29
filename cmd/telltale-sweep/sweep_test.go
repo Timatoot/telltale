@@ -1265,3 +1265,167 @@ func TestSweepInterfileOnOpengrepTimeoutAndOOM(t *testing.T) {
 		}
 	})
 }
+
+func TestSweepDistinguishesStructuredDiagnosticsFromProcessFailures(t *testing.T) {
+	root := t.TempDir()
+	targets := filepath.Join(root, "targets")
+	for repo, file := range map[string]string{
+		"a-overflow-exit0": "overflow_exit0.py",
+		"b-overflow-exit3": "overflow_exit3.py",
+		"c-clean":          "clean.py",
+		"d-malformed":      "malformed.py",
+		"e-missing-arrays": "missing.py",
+		"f-fatal-exit":     "fatal.py",
+		"g-killed":         "killed.py",
+		"h-timeout":        "timeout.py",
+	} {
+		writeFile(t, filepath.Join(targets, repo, file), "print('fixture')\n")
+	}
+
+	dir := t.TempDir()
+	script := `#!/bin/sh
+set -eu
+if [ "$1" = "--version" ]; then
+    echo 2.0.0
+    exit 0
+fi
+[ "$1" = scan ]
+target=""
+for arg in "$@"; do
+    target="$arg"
+done
+if [ -f "$target/selftest_fixture.py" ]; then
+    printf '{"results":[{"check_id":"rules.python.fs-read","path":"selftest_fixture.py","start":{"line":2,"col":15},"end":{"line":2,"col":19}},{"check_id":"rules.typescript.fs-read","path":"selftest_fixture.ts","start":{"line":4,"col":28},"end":{"line":4,"col":32}},{"check_id":"rules.typescript.fs-read","path":"selftest_fixture.js","start":{"line":4,"col":28},"end":{"line":4,"col":32}}],"errors":[],"paths":{"scanned":["%s/selftest_fixture.js","selftest_fixture.py","%s/selftest_fixture.ts"]}}' "$target" "$target"
+    exit 0
+fi
+if [ -f "$target/overflow_exit0.py" ]; then
+    printf '{"results":[],"paths":{"scanned":["%s/overflow_exit0.py"]},"errors":[{"path":"%s/overflow_exit0.py","type":"Stack overflow","message":"synthetic recursion"}]}' "$target" "$target"
+    exit 0
+fi
+if [ -f "$target/overflow_exit3.py" ]; then
+    printf '{"results":[],"paths":{"scanned":["%s/overflow_exit3.py"]},"errors":[{"path":"%s/overflow_exit3.py","type":"Stack overflow","message":"synthetic recursion"},{"type":"SemgrepWarning","level":"warn","message":"SemgrepWarning: interfile preprocess: 2 scan target(s) absent from the interfile graph for Python under /tmp/snapshot"}]}' "$target" "$target"
+    exit 3
+fi
+if [ -f "$target/clean.py" ]; then
+    printf '{"results":[],"paths":{"scanned":["%s/clean.py"]},"errors":[]}' "$target"
+    exit 0
+fi
+if [ -f "$target/malformed.py" ]; then
+    printf '{'
+    exit 3
+fi
+if [ -f "$target/missing.py" ]; then
+    printf '{"results":[],"errors":[]}'
+    exit 0
+fi
+if [ -f "$target/fatal.py" ]; then
+    printf '{"results":[],"paths":{"scanned":["%s/fatal.py"]},"errors":[{"path":"%s/fatal.py","type":"Stack overflow"}]}' "$target" "$target"
+    exit 5
+fi
+if [ -f "$target/killed.py" ]; then
+    printf '{"results":[],"paths":{"scanned":["%s/killed.py"]},"errors":[{"path":"%s/killed.py","type":"Stack overflow"}]}' "$target" "$target"
+    kill -9 $$
+fi
+if [ -f "$target/timeout.py" ]; then
+    exec sleep 30
+fi
+exit 9
+`
+	writeFile(t, filepath.Join(dir, "opengrep"), script)
+	if err := syscall.Chmod(filepath.Join(dir, "opengrep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	out := t.TempDir()
+	dest := filepath.Join(out, "summary.json")
+	reports := filepath.Join(out, "reports")
+	var stdout, stderr bytes.Buffer
+	code := runWithAnalyzers(t.Context(), []string{
+		targets, "--interfile=off", "--workers", "2", "--per-repo-timeout", "700ms",
+		"--json", dest, "--out-dir", reports, "--no-color",
+	}, &stdout, &stderr, sweepAnalyzers{})
+	if code != 2 {
+		t.Fatalf("exit=%d stderr=%q", code, &stderr)
+	}
+
+	rows := readRows(t, dest)
+	if len(rows) != 8 {
+		t.Fatalf("rows: %+v", rows)
+	}
+	byName := make(map[string]repoSummary, len(rows))
+	for _, row := range rows {
+		byName[row.Repository] = row
+	}
+	for _, tc := range []struct {
+		name       string
+		wantError  string
+		status     string
+		complete   bool
+		parseErrs  int
+		haveReport bool
+	}{
+		{"a-overflow-exit0", "", "partial", false, 1, true},
+		{"b-overflow-exit3", "", "partial", false, 1, true},
+		{"c-clean", "", "complete", true, 0, true},
+		{"d-malformed", "static audit failed", "static audit failed", false, 0, false},
+		{"e-missing-arrays", "static audit failed", "static audit failed", false, 0, false},
+		{"f-fatal-exit", "static audit failed", "static audit failed", false, 0, false},
+		{"g-killed", "static audit failed", "static audit failed", false, 0, false},
+		{"h-timeout", "timeout", "timeout", false, 0, false},
+	} {
+		row, ok := byName[tc.name]
+		if !ok {
+			t.Fatalf("missing row for %s", tc.name)
+		}
+		if row.Error != tc.wantError || row.CoverageComplete != tc.complete || row.ParseErrors != tc.parseErrs ||
+			(row.ReportFile != "") != tc.haveReport {
+			t.Fatalf("unexpected row for %s: %+v", tc.name, row)
+		}
+		var line string
+		for _, candidate := range strings.Split(stdout.String(), "\n") {
+			if strings.Contains(candidate, tc.name) {
+				line = candidate
+				break
+			}
+		}
+		if !strings.HasSuffix(strings.TrimSpace(line), tc.status) {
+			t.Fatalf("table row for %s missing status %q: %q", tc.name, tc.status, line)
+		}
+	}
+	if entries, err := os.ReadDir(reports); err != nil || len(entries) != 3 {
+		t.Fatalf("published reports = %v, %v; want 3", entries, err)
+	}
+	for _, want := range []string{"[partial]", "[complete]", "[timeout]", "[static audit failed]"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("progress missing %s: %q", want, &stderr)
+		}
+	}
+
+	for _, tc := range []struct {
+		repo         string
+		file         string
+		reason       string
+		complete     bool
+		wantWarnings []model.EngineWarning
+	}{
+		{"a-overflow-exit0", "overflow_exit0.py", "Stack overflow", false, nil},
+		{"b-overflow-exit3", "overflow_exit3.py", "Stack overflow", false, []model.EngineWarning{{
+			Engine: "opengrep", Kind: "interfile_graph_excluded", Detail: "2 Python target(s) absent from interfile graph",
+		}}},
+		{"c-clean", "clean.py", "", true, nil},
+	} {
+		var saved model.ScanReport
+		if err := json.Unmarshal(readFile(t, filepath.Join(reports, byName[tc.repo].ReportFile)), &saved); err != nil {
+			t.Fatal(err)
+		}
+		var wantErrors []model.ParseError
+		if tc.reason != "" {
+			wantErrors = []model.ParseError{{Path: tc.file, Engine: "opengrep", Reason: tc.reason}}
+		}
+		if saved.Summary.CoverageComplete != tc.complete || !slices.Equal(saved.Coverage.ParseErrors, wantErrors) ||
+			!slices.Equal(saved.Coverage.AnalysisLimits.EngineWarnings, tc.wantWarnings) {
+			t.Fatalf("unexpected saved report for %s: %+v", tc.repo, saved)
+		}
+	}
+}

@@ -767,8 +767,10 @@ func (a SinkAnalyzer) command(ctx context.Context, weight int, stage string, lim
 		return nil, ctx.Err()
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.Sys() == syscall.WaitStatus(syscall.SIGKILL) {
-		return nil, fmt.Errorf("%s killed (possible out of memory): %w", args[0], err)
+	if errors.As(err, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
+			return nil, fmt.Errorf("%s killed (possible out of memory): %w", args[0], err)
+		}
 	}
 	if err != nil && (!partial || !errors.As(err, &exit) || exit.ExitCode() != 3) {
 		return nil, fmt.Errorf("run %s: %w (%s)", args[0], err, report.Sanitize(stderr.String(), "", 4096))
