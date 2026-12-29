@@ -624,6 +624,91 @@ func equalSinkMatch(a, b SinkMatch) bool {
 		a.ContractUnreachableNetwork == b.ContractUnreachableNetwork
 }
 
+// canonicalRepoRel maps engine paths onto the canonical path selected for each
+// content-hash deduplication group before results are expanded back out.
+func (plan *snapshotScanPlan) canonicalRepoRel(repoRel func(string) (string, bool)) func(string) (string, bool) {
+	if plan == nil {
+		return repoRel
+	}
+	return func(path string) (string, bool) {
+		rel, ok := repoRel(path)
+		if !ok {
+			return "", false
+		}
+		return plan.dedup.canonicalPath(rel), true
+	}
+}
+
+// expandResult fans canonical per-file matches, diagnostics, and skips out to
+// every duplicate path in the same content-hash group deterministically.
+func (plan *snapshotScanPlan) expandResult(result Result) Result {
+	if plan == nil || len(plan.dedup.groups) == 0 {
+		return result
+	}
+	var expanded Result
+	expanded.EngineWarnings = append(expanded.EngineWarnings, result.EngineWarnings...)
+	for _, m := range result.Matches {
+		canonical := plan.dedup.canonicalPath(m.Span.Path)
+		for _, path := range plan.dedup.group(canonical) {
+			expanded.Matches = append(expanded.Matches, rewriteMatchPath(m, plan.dedup, path))
+		}
+	}
+	for _, pe := range result.ParseErrors {
+		if pe.Path == "" {
+			expanded.ParseErrors = append(expanded.ParseErrors, pe)
+			continue
+		}
+		canonical := plan.dedup.canonicalPath(pe.Path)
+		for _, path := range plan.dedup.group(canonical) {
+			item := pe
+			item.Path = path
+			expanded.ParseErrors = append(expanded.ParseErrors, item)
+		}
+	}
+	for _, sf := range result.FilesSkipped {
+		canonical := plan.dedup.canonicalPath(sf.Path)
+		for _, path := range plan.dedup.group(canonical) {
+			item := sf
+			item.Path = path
+			expanded.FilesSkipped = append(expanded.FilesSkipped, item)
+		}
+	}
+	return mergeResults([]Result{expanded})
+}
+
+func rewriteMatchPath(m SinkMatch, dedup pathDedup, target string) SinkMatch {
+	canonical := dedup.canonicalPath(m.Span.Path)
+	rewriteLocation := func(loc model.Location) model.Location {
+		if loc.Path == "" {
+			return loc
+		}
+		if dedup.canonicalPath(loc.Path) == canonical {
+			loc.Path = target
+		} else {
+			loc.Path = dedup.canonicalPath(loc.Path)
+		}
+		return loc
+	}
+	rewriteLocations := func(locs []model.Location) []model.Location {
+		if locs == nil {
+			return nil
+		}
+		out := make([]model.Location, len(locs))
+		for i, loc := range locs {
+			out[i] = rewriteLocation(loc)
+		}
+		return out
+	}
+	m.Span = rewriteLocation(m.Span)
+	m.PathValueSpan = rewriteLocation(m.PathValueSpan)
+	m.TaintTrace = rewriteLocations(m.TaintTrace)
+	m.SourceCalls = rewriteLocations(m.SourceCalls)
+	m.SinkParams = rewriteLocations(m.SinkParams)
+	m.HandlerSpan = rewriteLocation(m.HandlerSpan)
+	m.CallSpan = rewriteLocation(m.CallSpan)
+	return m
+}
+
 func mergeResults(shards []Result) Result {
 	var merged Result
 	seenSkipped := make(map[model.SkippedFile]bool)

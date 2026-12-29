@@ -2,6 +2,7 @@ package opengrep
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"io/fs"
 	"path"
 	"path/filepath"
@@ -1191,7 +1192,38 @@ type snapshotScanPlan struct {
 	refGraphs     map[string]directedGraph
 	stagedRules   []stagedRule
 	targetedFiles []string
+	scanFiles     []string
+	dedup         pathDedup
 	totalYAML     int64
+}
+
+// pathDedup groups identical snapshot files by content hash. The lexicographically
+// first path is the canonical execution path; results fan out to every path in the group.
+type pathDedup struct {
+	groups          map[string][]string // canonical -> sorted paths (canonical first)
+	canonicalByPath map[string]string
+}
+
+func newPathDedup() pathDedup {
+	return pathDedup{
+		groups:          make(map[string][]string),
+		canonicalByPath: make(map[string]string),
+	}
+}
+
+func (d pathDedup) canonicalPath(rel string) string {
+	if canonical, ok := d.canonicalByPath[rel]; ok {
+		return canonical
+	}
+	return rel
+}
+
+func (d pathDedup) group(rel string) []string {
+	canonical := d.canonicalPath(rel)
+	if paths, ok := d.groups[canonical]; ok {
+		return paths
+	}
+	return []string{canonical}
 }
 
 type stagedRule struct {
@@ -1218,27 +1250,58 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 		fileData:  make(map[string][]byte, len(snap.Files)),
 		fileFlags: make(map[string]scopeFlags, len(snap.Files)),
 		langFiles: make(map[string][]string, 2),
+		dedup:     newPathDedup(),
 	}
 	root := snap.Root()
+	type contentKey struct {
+		lang string
+		sum  [sha256.Size]byte
+	}
+	fileBytes := make(map[string][]byte, len(snap.Files))
+	fileLangs := make(map[string]string, len(snap.Files))
+	contentGroups := make(map[contentKey][]string, len(snap.Files))
 	for _, rel := range snap.Files {
 		b, err := root.ReadFile(rel)
 		if err != nil {
 			return nil, err
 		}
-		plan.fileData[rel] = b
 		lang, ok := ingest.LanguageForPath(rel)
 		if !ok {
+			plan.fileData[rel] = b
+			plan.dedup.groups[rel] = []string{rel}
+			plan.dedup.canonicalByPath[rel] = rel
+			plan.scanFiles = append(plan.scanFiles, rel)
 			continue
 		}
+		fileBytes[rel] = b
+		fileLangs[rel] = lang
+		key := contentKey{lang: lang, sum: sha256.Sum256(b)}
+		contentGroups[key] = append(contentGroups[key], rel)
+	}
+	for _, rels := range contentGroups {
+		slices.Sort(rels)
+		canonical := rels[0]
+		plan.dedup.groups[canonical] = rels
+		for _, rel := range rels {
+			plan.dedup.canonicalByPath[rel] = canonical
+		}
+		b := fileBytes[canonical]
+		lang := fileLangs[canonical]
+		plan.fileData[canonical] = b
 		fl := scanScopeFlags(b, lang == model.LangPython)
-		plan.fileFlags[rel] = fl
+		plan.fileFlags[canonical] = fl
 		plan.allFlags.merge(fl)
 		if lang == model.LangPython {
-			plan.langFiles[model.LangPython] = append(plan.langFiles[model.LangPython], rel)
+			plan.langFiles[model.LangPython] = append(plan.langFiles[model.LangPython], canonical)
 		} else {
-			plan.langFiles[model.LangTypeScript] = append(plan.langFiles[model.LangTypeScript], rel)
+			plan.langFiles[model.LangTypeScript] = append(plan.langFiles[model.LangTypeScript], canonical)
 		}
+		plan.scanFiles = append(plan.scanFiles, canonical)
 	}
+	for lang := range plan.langFiles {
+		slices.Sort(plan.langFiles[lang])
+	}
+	slices.Sort(plan.scanFiles)
 
 	// For interfile scans, build a conservative directed import graph per language
 	// so isolated sink files (e.g. standalone scripts/) don't pay full-repo interfile cost.

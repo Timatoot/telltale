@@ -14,6 +14,9 @@ Before invoking Opengrep, `SinkAnalyzer.Analyze` runs `buildSnapshotPlan(snapsho
 * **Per-scope clause pruning (`scopeFlags`, `scanScopeFlags`, `pruneRuleYAML`):**
   * `scanScopeFlags` scans the union of candidate file bytes for literal token indicators representing optional sanitizer, exemption, or sink clauses.
   * `pruneRuleYAML` removes only clauses whose required literal tokens are provably absent across all targeted files for that rule, keeping YAML structure valid and preserving full recall.
+* **Content-hash plan deduplication (`buildSnapshotPlan`, `pathDedup`):**
+  * Candidate source files are grouped by `(language, SHA-256 content hash)`. Each group runs Opengrep once against the lexicographically first canonical path, which is the only path entering `langFiles`, `fileData`, staged rule `paths.include` lists, and shard targets.
+  * Result parsing maps any per-file paths back to the canonical path, then fans matches (including span/trace locations inside the same file), parse/timeout diagnostics, and `FilesSkipped` entries out to every duplicate path deterministically and deduplicated. `Snapshot.Files` and ingest budgets remain unchanged.
 * **`paths.include` routing & fail-open safety (`injectPathsInclude`, `safeForPathsInclude`):**
   * In intrafile mode, each staged rule receives a `paths.include` list restricted to its candidate files.
   * In `--interfile` mode, `paths.include` expands to the directed intra-repo import-graph closure around candidate sink files. If a sink file is isolated (zero import-graph neighbors), `stripInterfileOption` rewrites `taint_interfile: true` to `taint_interfile: false` for that rule so Opengrep skips unnecessary interfile graph construction.
@@ -48,12 +51,12 @@ Because Opengrep parallelizes `-j` across files rather than rules, large files o
 * `!Interfile` and `effectiveJobs() > 1` (capped at `min(4, runtime.NumCPU())` and configured `Jobs`),
 * `realRules >= 4` (excluding coverage probes),
 * `plan.totalYAML >= 128 KiB`, and
-* `partitionPlanFiles(snapshot, snapshot.Files)` finds at least one snapshot source file `>= 64 KiB` (`largeFileShardBytes`, checked across all `snapshot.Files`).
+* `partitionPlanFiles(snapshot, plan.scanFiles)` finds at least one canonical deduplicated snapshot source file `>= 64 KiB` (`largeFileShardBytes`).
 
 When triggered:
 
-* **Per-language LPT partitioning:** Rules partition **per language** (`python`, `typescript`) into up to `min(jobs, 4)` deterministic shards using longest-processing-time (LPT) greedy assignment by YAML byte size (descending size, ascending path tie-break; each shard sorted by path), yielding up to `2 * min(jobs, 4)` shards on mixed repos.
-* **Work scheduling:** `(largeFile, ruleShard)` pairs schedule largest-first alongside batched small files (`smallFileBatchSize = 256`) across a bounded worker pool of `jobs` `-j 1` Opengrep invocations.
+* **Per-language LPT partitioning:** Rules partition **per language** (`python`, `typescript`) into up to `min(jobs, 4)` deterministic shards using longest-processing-time (LPT) greedy assignment by YAML byte size (descending size, ascending path tie-break; each shard sorted by path and lighter shards ordered first), yielding up to `2 * min(jobs, 4)` shards on mixed repos.
+* **Work scheduling & timeout short-circuit:** `(largeFile, ruleShard)` pairs schedule largest files first, interleaving lighter shard ordinals across files so every file's lowest-cost shard runs before its heavier shards, alongside batched small files (`smallFileBatchSize = 256`) across a bounded worker pool of `jobs` `-j 1` Opengrep invocations. Once a file reports an engine `Timeout` diagnostic, its remaining queued shards are skipped; concurrent shard results deduplicate to one timeout `ParseError` per path (fanned out to duplicate paths).
 * **Deterministic merge:** `mergeResults` merges and deduplicates matches, `FilesSkipped` (`engine_skipped`), `ParseErrors`, and `EngineWarnings` deterministically. Fatal subprocess errors abort with exit `2`; per-shard skips and parse errors feed coverage diagnostics (`coverage_complete: false`) without aborting sibling shards.
 
 ---
