@@ -826,7 +826,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 			reason = "unresolved_dispatch"
 			dispBody, _ := m.resolve(index, globalDispatchers[key.instance], nil)
 			if dispBody != nil {
-				if resolved, ok := m.resolveDispatch(index, dispBody, key.name, delegateRequest, 0, 0, 0, nil); ok {
+				if resolved, ok := m.resolveDispatch(index, dispBody, key.name, delegateRequest, 1, 0, 0, 0, nil); ok {
 					body = resolved.body
 					branch = resolved.branch
 					hasArgs = resolved.hasArgs

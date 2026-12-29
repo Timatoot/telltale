@@ -277,7 +277,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 		expr := f.buildSchemaExpr(args[0], constTrail{}, 0, false)
 		var descExpr *constExpr
 		if !hasDescription {
-			if ce := f.buildConstExpr(args[0], constTrail{}, 0, false); ce != nil && (ce.kind == constExprImport || ce.kind == constExprMember) {
+			if ce := f.buildConstExpr(args[0], constTrail{}, 0, false); ce != nil && (ce.kind == constExprImport || ce.kind == constExprMember || ce.kind == constExprTemplate) {
 				descExpr = ce
 			}
 		}
@@ -313,7 +313,7 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 		expr := f.buildSchemaExpr(n, constTrail{}, 0, false)
 		var descExpr *constExpr
 		if !hasDescription {
-			if ce := f.buildConstExpr(n, constTrail{}, 0, false); ce != nil && (ce.kind == constExprImport || ce.kind == constExprMember) {
+			if ce := f.buildConstExpr(n, constTrail{}, 0, false); ce != nil && (ce.kind == constExprImport || ce.kind == constExprMember || ce.kind == constExprTemplate) {
 				descExpr = ce
 			}
 		}

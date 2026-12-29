@@ -17,7 +17,7 @@ Both language extractors (`python` and `typescript`) enforce one core memory and
 flowchart TD
     P1["Phase 1: Per-File CST Parse (parse())<br/>Extract direct & deferred registrations, exported singletons/factories/<br/>consts/enums/schemas/tool lists/routers, server-call edges,<br/>handler AST params & CST callee enrichments"]
     P2["Phase 2: Bounded Server Propagation (depth ≤ 4)<br/>Propagate (role, instanceID) across singletons, cross-file factories,<br/>typed/untyped helpers, options objects & constructors;<br/>materialize deferred registrations"]
-    P3["Phase 3: Cross-File Metadata & Router Linking (depth ≤ 4)<br/>Resolve imported const/enum/object-prop names & descriptions,<br/>imported Zod/JSON schemas, zodToJsonSchema, imported/spread tool arrays,<br/>delegated CallTool routers, lookup maps & static-array loops (≤ 128)"]
+    P3["Phase 3: Cross-File Metadata & Router Linking (depth ≤ 4)<br/>Resolve imported const/enum/object-prop names, descriptions & template literals,<br/>imported Zod/JSON schemas, zodToJsonSchema, imported/spread/conditional tool arrays,<br/>delegated CallTool routers/thunks, lookup maps & static-array loops (≤ 128)"]
     P4["Phase 4: AST Fallback, Sink Join & Call-Chain Propagation<br/>Merge handler AST params when ParametersIncomplete;<br/>run joinBody, Go call-chain propagation (depth ≤ 4) & interfile join"]
     P5["Phase 5: Zero-Surface Partial-Repo Leads (internal/audit)<br/>If tools == 0 && resources == 0 && !coverage_complete,<br/>collect bounded Opengrep taint leads outside scripts/"]
 
@@ -77,7 +77,7 @@ Applies symmetrically to both TypeScript/JavaScript and Python.
 
 ### 3.3 Cross-File `const`, Object-Property, and `enum` / `Enum` Resolution
 
-* **TS/JS:** Immutable exported string constants, `as const` / unmutated object literal string fields (`TOOL_NAMES.AUDIT`, `AUDIT_TOOL.name`), and TS string enum members resolve up to depth 4 for tool/resource names, URIs, descriptions, titles, and dispatch labels.
+* **TS/JS:** Immutable exported string constants, `as const` / unmutated object literal string fields (`TOOL_NAMES.AUDIT`, `AUDIT_TOOL.name`), TS string enum members, and template literals whose substitutions all fold to immutable string constants (nested up to depth 4, including cross-file imports and member chains) resolve up to depth 4 for tool/resource names, URIs, descriptions, titles, and dispatch labels. Templates with unknown, mutable, call-derived, or depth-bounded substitutions remain unresolved.
 * **Python:** Immutable module-level string constants, `Enum`/`StrEnum` string members, and unmutated dict/namespace string fields resolve up to depth 4 for `@mcp.tool(name=...)`, `add_tool`, `types.Tool(name=...)`, `@server.call_tool()` branches, and resources.
 
 ---
@@ -88,7 +88,7 @@ Applies symmetrically to both TypeScript/JavaScript and Python.
 
 ### 4.1 Tool Listings (`ListToolsRequestSchema` / `@server.list_tools()`)
 
-Resolves same-file and imported tool arrays (`TOOLS`), spread/concatenated arrays (`[...a, ...b]`, `a.concat(b)`, Python `[*a, *b]`, `a + b`), imported individual descriptor variables, and TS/JS function-returned listings, class-field arrays, `.filter(...)`, and `Object.{entries,values,keys}(...).map(...)` projections (depth ≤ 4 cross-file, `maxToolListDepth` = 12 nested TS list expressions, ≤ 128 descriptors per listing).
+Resolves same-file and imported tool arrays (`TOOLS`), spread/concatenated arrays (`[...a, ...b]`, `a.concat(b)`, Python `[*a, *b]`, `a + b`), conditional ternary spreads (`...(cond ? [...] : [...])`) that union both static branches and deduplicate matching descriptors within the ternary, imported individual descriptor variables, and TS/JS function-returned listings, class-field arrays, `.filter(...)`, and `Object.{entries,values,keys}(...).map(...)` projections (depth ≤ 4 cross-file, `maxToolListDepth` = 12 nested TS list expressions, ≤ 128 descriptors per listing). Ternary branches with a dynamic side retain known descriptors and emit `unresolved_listing` for the unresolved side.
 
 Unresolvable or over-cap listings emit only `unresolved_listing` (TS/JS) or `dynamic_listing` (Python) with zero `?N` placeholder tools.
 
@@ -96,14 +96,15 @@ Unresolvable or over-cap listings emit only `unresolved_listing` (TS/JS) or `dyn
 
 * **Const/Enum/Property labels:** `switch`/`if` (TS/JS) and `if`/`elif`/`match-case` (Python) resolve same-file and imported constants, object properties, and enum/Enum members as dispatch keys.
 * **Static handler lookup tables:** Immutable local or imported TS/JS object maps (`handlers[name](args)`), Maps (`.get(name)`), and Python dicts (`HANDLERS[name]` / `.get(name)`) link directly to `handlerBody` with tool arguments in slot 1. Mutated or duplicate-key tables fall back to `unresolved_dispatch`.
-* **Delegated routers (depth ≤ 4):** Follows local or imported router callees (`handleToolCall(request)` / `dispatch_tool(name, arguments)`) up to depth 4 (cycle-checked) to extract dispatch entries.
+* **Delegated routers (depth ≤ 4):** Follows local or imported router callees (`handleToolCall(request)` / `dispatch_tool(name, arguments)`) up to depth 4 (cycle-checked) to extract dispatch entries. Request and argument forwarding match formal parameter positions, supporting routers that receive the request or forwarded argument at any position; mismatched positions fail closed.
+* **Higher-order wrappers & thunks:** Inline `arrow_function`/`function_expression` thunk arguments of top-level (and nested wrapper) calls, such as `runWithCallAttribution(..., () => dispatchToolRequest(req))`, are traversed with the outer handler's request bindings even when the wrapper itself is opaque/imported. A single-parameter inline thunk is aliased to forwarded owner-parameter bindings (bounded to 8 candidates) and resolved by matching the caller's request position; unrelated or unmatched thunks remain unresolved.
 
 ### 4.3 Bounded Static-Array Registration Loop Unrolling (Cap ≤ 128)
 
-* **TS/JS:** `for (const tool of TOOLS)` and `TOOLS.forEach(...)` unroll over immutable static arrays (≤ 128 descriptors) whose body accesses descriptor properties (`name`, `description`, `inputSchema`/`schema`, `annotations`, `handler`/`execute`), plus object-first `registerTool({ ... })` and structural `.register` factory loops (capped at 8 elements per factory loop).
+* **TS/JS:** `for (const tool of TOOLS)` and `TOOLS.forEach(...)` unroll over immutable static arrays (≤ 128 descriptors) whose body accesses descriptor properties (`name`, `description`, `inputSchema`/`schema`, `annotations`, `handler`/`execute`), including static `...(cond ? [...] : [...])` spreads (and spreads of immutable array constants) that union both ternary branches; plus object-first `registerTool({ ... })` and structural `.register` factory loops (capped at 8 elements per factory loop).
 * **Python:** `for tool in TOOLS: mcp.add_tool(...)` and `for name, fn in TOOL_MAP.items(): mcp.add_tool(...)` unroll over immutable static lists/tuples/dicts (≤ 128 items).
 
-Dynamic iterables, mutated collections, non-descriptor bodies, or over-cap loops emit `loop_registration`.
+Dynamic iterables, mutated collections, dynamic ternary branches, non-descriptor bodies, or over-cap loops emit `loop_registration`.
 
 ---
 

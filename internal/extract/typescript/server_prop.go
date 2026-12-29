@@ -35,6 +35,7 @@ const (
 	constExprObject
 	constExprImport
 	constExprMember
+	constExprTemplate
 )
 
 type constExpr struct {
@@ -44,6 +45,7 @@ type constExpr struct {
 	ref    importRef
 	base   *constExpr
 	member string
+	parts  []*constExpr
 }
 
 type pendingDesc struct {
@@ -55,6 +57,7 @@ type pendingDesc struct {
 type pendingBranch struct {
 	key    role
 	prefix bool
+	reqPos int
 	expr   *constExpr
 	branch *model.Location
 }
@@ -247,6 +250,8 @@ func (f *sourceFile) constStringDepth(n *sitter.Node, trail constTrail, depth in
 		return s
 	}
 	switch kind(n) {
+	case "template_string":
+		return f.templateStringDepth(n, trail, depth)
 	case "member_expression", "subscript_expression":
 		var prop string
 		if kind(n) == "member_expression" {
@@ -294,6 +299,88 @@ func (f *sourceFile) constStringDepth(n *sitter.Node, trail constTrail, depth in
 	return nil
 }
 
+func (f *sourceFile) templateStringDepth(n *sitter.Node, trail constTrail, depth int) *string {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	var out strings.Builder
+	ok := f.templateParts(n, func(s string) bool {
+		out.WriteString(s)
+		f.remaining -= len(s)
+		return f.remaining >= 0
+	}, func(expr *sitter.Node) bool {
+		sub := f.constStringDepth(expr, trail, depth+1)
+		if sub == nil {
+			return false
+		}
+		out.WriteString(*sub)
+		f.remaining -= len(*sub)
+		return f.remaining >= 0
+	})
+	if !ok {
+		return nil
+	}
+	value := out.String()
+	f.remaining -= 16 + len(value)
+	if f.remaining < 0 {
+		return nil
+	}
+	return &value
+}
+
+func (f *sourceFile) buildTemplateConstExpr(n *sitter.Node, trail constTrail, depth int) *constExpr {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	var parts []*constExpr
+	var folded strings.Builder
+	allConst := true
+	ok := f.templateParts(n, func(s string) bool {
+		if s == "" {
+			return true
+		}
+		folded.WriteString(s)
+		f.remaining -= 16 + len(s)
+		if f.remaining < 0 {
+			return false
+		}
+		parts = append(parts, &constExpr{kind: constExprString, str: s})
+		return true
+	}, func(expr *sitter.Node) bool {
+		sub := f.buildConstExpr(expr, trail, depth+1, false)
+		if sub == nil {
+			return false
+		}
+		if sub.kind == constExprString {
+			folded.WriteString(sub.str)
+			f.remaining -= len(sub.str)
+			if f.remaining < 0 {
+				return false
+			}
+		} else {
+			allConst = false
+		}
+		parts = append(parts, sub)
+		return true
+	})
+	if !ok {
+		return nil
+	}
+	if allConst {
+		value := folded.String()
+		f.remaining -= 16 + len(value)
+		if f.remaining < 0 {
+			return nil
+		}
+		return &constExpr{kind: constExprString, str: value}
+	}
+	f.remaining -= 32 + len(parts)*16
+	if f.remaining < 0 {
+		return nil
+	}
+	return &constExpr{kind: constExprTemplate, parts: parts}
+}
+
 func (f *sourceFile) isMutatedImport(ref importRef) bool {
 	if ref.file == "" {
 		return false
@@ -319,6 +406,9 @@ func (f *sourceFile) buildConstExpr(n *sitter.Node, trail constTrail, depth int,
 	if s := f.literal(resolved); s != nil {
 		f.remaining -= 32 + len(*s)
 		return &constExpr{kind: constExprString, str: *s}
+	}
+	if kind(resolved) == "template_string" {
+		return f.buildTemplateConstExpr(resolved, nextTrail, depth)
 	}
 	if kind(resolved) == "enum_declaration" {
 		if f.mutated[resolved.Id()] {
@@ -449,6 +539,28 @@ func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack 
 	switch expr.kind {
 	case constExprString, constExprObject:
 		return expr, true
+	case constExprTemplate:
+		var out strings.Builder
+		for _, part := range expr.parts {
+			if m.remaining < 0 {
+				return nil, false
+			}
+			res, ok := m.evalConstExpr(index, part, stack, depth+1)
+			if !ok || res == nil || res.kind != constExprString {
+				return nil, false
+			}
+			out.WriteString(res.str)
+			m.remaining -= len(res.str)
+			if m.remaining < 0 {
+				return nil, false
+			}
+		}
+		value := out.String()
+		m.remaining -= 16 + len(value)
+		if m.remaining < 0 {
+			return nil, false
+		}
+		return &constExpr{kind: constExprString, str: value}, true
 	case constExprImport:
 		mod := index[expr.ref.file]
 		if mod == nil || len(stack) >= 5 {
@@ -1647,6 +1759,10 @@ func (m *moduleSummary) resolvePendingConsts(index moduleIndex) {
 				b.branches[*name] = nil
 			} else {
 				b.branches[*name] = pb.branch
+				if b.branchReqPos == nil {
+					b.branchReqPos = make(map[string]int)
+				}
+				b.branchReqPos[*name] = max(1, pb.reqPos)
 			}
 		}
 	}

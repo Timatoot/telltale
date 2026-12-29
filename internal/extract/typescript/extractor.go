@@ -680,9 +680,20 @@ type binding struct {
 	reqNameOwner    uintptr
 	reqURIOwner     uintptr
 	reqArgsOwner    uintptr
+	reqPos          int
 	dispatchLookup  *dispatchLookupBinding
 	httpFactory     *sitter.Node
 	mutable         bool
+}
+
+func bindingReqPos(b binding) int {
+	if b.reqPos > 0 {
+		return b.reqPos
+	}
+	if b.graphSlot.Position > 0 {
+		return b.graphSlot.Position
+	}
+	return 1
 }
 
 type typeBinding struct {
@@ -1232,20 +1243,24 @@ func member(module binding, name string) binding {
 		}
 	}
 	if module.paramOwner != 0 && module.public == "" && name == "params" {
-		return binding{reqParamsOwner: module.paramOwner}
+		return binding{reqParamsOwner: module.paramOwner, reqPos: 1}
+	}
+	if module.graphOwner != 0 && module.graphSlot.Field == "" && module.graphSlot.Position >= 1 && name == "params" {
+		return binding{reqParamsOwner: module.graphOwner, reqPos: module.graphSlot.Position}
 	}
 	if reqOwner := requestParamsOwner(module); reqOwner != 0 {
+		pos := bindingReqPos(module)
 		switch name {
 		case "uri":
-			return binding{reqURIOwner: reqOwner}
+			return binding{reqURIOwner: reqOwner, reqPos: pos}
 		case "name":
-			return binding{reqNameOwner: reqOwner}
+			return binding{reqNameOwner: reqOwner, reqPos: pos}
 		case "arguments":
-			return binding{reqArgsOwner: reqOwner}
+			return binding{reqArgsOwner: reqOwner, reqPos: pos}
 		}
 	}
 	if module.reqArgsOwner != 0 {
-		return binding{graphOwner: module.reqArgsOwner, graphSlot: facts.Slot{Position: 1, Field: name, Request: true}}
+		return binding{graphOwner: module.reqArgsOwner, graphSlot: facts.Slot{Position: 1, Field: name, Request: true}, reqPos: bindingReqPos(module)}
 	}
 	switch {
 	case module.role == server && name == "server":

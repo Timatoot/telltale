@@ -45,6 +45,7 @@ const (
 	toolListConcat
 	toolListCall
 	toolListListingCall
+	toolListUnion
 )
 
 type toolListElement struct {
@@ -110,16 +111,18 @@ type paramBranches struct {
 }
 
 type tableDispatch struct {
-	keyKind      dispatchArgKind
-	keyPos       int
-	hasReqFwd    bool
-	toReqPos     int
-	hasReqArgs   bool
-	toReqArgs    int
-	reqArgsAmbig bool
-	paramFwds    []paramForward
-	tableExpr    *handlerMapExpr
-	callSpan     model.Location
+	keyKind        dispatchArgKind
+	keyPos         int
+	hasReqFwd      bool
+	reqFwdFromPos  int
+	toReqPos       int
+	hasReqArgs     bool
+	reqArgsFromPos int
+	toReqArgs      int
+	reqArgsAmbig   bool
+	paramFwds      []paramForward
+	tableExpr      *handlerMapExpr
+	callSpan       model.Location
 }
 
 type delegateMode uint8
@@ -135,15 +138,17 @@ type paramForward struct {
 }
 
 type routerDelegate struct {
-	callee     handlerRef
-	hasReqFwd  bool
-	toReqPos   int
-	hasReqName bool
-	toReqName  int
-	hasReqArgs bool
-	toReqArgs  int
-	paramFwds  []paramForward
-	callSpan   model.Location
+	callee         handlerRef
+	hasReqFwd      bool
+	toReqPos       int
+	hasReqName     bool
+	reqNameFromPos int
+	toReqName      int
+	hasReqArgs     bool
+	reqArgsFromPos int
+	toReqArgs      int
+	paramFwds      []paramForward
+	callSpan       model.Location
 }
 
 type dispatchLookupBinding struct {
@@ -372,6 +377,22 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 		}
 		f.remaining -= 32 + len(elements)*16
 		return &toolListExpr{kind: toolListArray, elements: elements, location: loc}
+	case "ternary_expression":
+		consequence := resolved.ChildByFieldName("consequence")
+		alternative := resolved.ChildByFieldName("alternative")
+		if consequence == nil || alternative == nil {
+			return nil
+		}
+		left := f.buildToolListExprInClass(consequence, nextTrail, depth+1, forExport, classID)
+		right := f.buildToolListExprInClass(alternative, nextTrail, depth+1, forExport, classID)
+		if left == nil && right == nil {
+			return nil
+		}
+		f.remaining -= 32
+		if f.remaining < 0 {
+			return nil
+		}
+		return &toolListExpr{kind: toolListUnion, parts: []*toolListExpr{left, right}, location: loc}
 	case "call_expression":
 		return f.buildCallToolListExpr(resolved, nextTrail, depth, forExport, classID, loc)
 	default:
@@ -523,6 +544,56 @@ func (m *moduleSummary) evalToolList(index moduleIndex, expr *toolListExpr, stac
 			}
 		}
 		return true, false
+	case toolListUnion:
+		allOK := true
+		seenNames := make(map[string]bool)
+		seenLocations := make(map[model.Location]bool)
+		for _, part := range expr.parts {
+			if m.remaining < 0 {
+				return false, false
+			}
+			if part == nil {
+				allOK = false
+				continue
+			}
+			start := len(*out)
+			failedBefore := 0
+			if failed != nil {
+				failedBefore = len(*failed)
+			}
+			pok, pOver := m.evalToolList(index, part, stack, depth+1, out, failed, requireArray)
+			if pOver || len(*out) > maxStaticListItems {
+				return false, true
+			}
+			if !pok {
+				allOK = false
+				if failed != nil && len(*failed) == failedBefore {
+					*failed = append(*failed, part.location)
+				}
+			}
+			added := (*out)[start:]
+			kept := added[:0]
+			for _, item := range added {
+				if item.desc == nil {
+					kept = append(kept, item)
+					continue
+				}
+				if item.desc.name != nil && *item.desc.name != "" {
+					if seenNames[*item.desc.name] {
+						continue
+					}
+					seenNames[*item.desc.name] = true
+				} else {
+					if seenLocations[item.desc.location] {
+						continue
+					}
+					seenLocations[item.desc.location] = true
+				}
+				kept = append(kept, item)
+			}
+			*out = append((*out)[:start], kept...)
+		}
+		return allOK, false
 	case toolListCall, toolListListingCall:
 		listing := expr.kind == toolListListingCall
 		target, ok := m.resolveToolFnExport(index, expr.ref, listing, stack, depth+1)
@@ -591,6 +662,9 @@ func (f *sourceFile) isSimpleInlineListingArray(array *sitter.Node) bool {
 			return false
 		}
 		if kind(resolved) == "member_expression" && f.importRefs[resolved.Id()].file != "" {
+			return false
+		}
+		if kind(resolved) == "ternary_expression" {
 			return false
 		}
 	}
@@ -738,12 +812,14 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 			})
 			continue
 		}
-		if !ok && len(items) == 0 && len(failed) == 0 {
+		if !ok && len(failed) == 0 {
 			m.remaining -= 64 + len(pl.site.Path)
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
 				Path: pl.site.Path, Line: pl.site.StartLine, Reason: "unresolved_listing",
 			})
-			continue
+			if len(items) == 0 {
+				continue
+			}
 		}
 		for _, fl := range failed {
 			m.remaining -= 64 + len(fl.Path)
@@ -1119,8 +1195,8 @@ func (f *sourceFile) dispatchSelector(n, fn *sitter.Node, env *scope) (dispatchA
 	if n == nil || fn == nil {
 		return dispatchArgNone, 0
 	}
-	if f.nameSelector(n, fn, env) {
-		return dispatchArgReqName, 0
+	if pos, ok := f.nameSelectorPos(n, fn, env); ok {
+		return dispatchArgReqName, pos
 	}
 	u := unwrapExpr(n)
 	if kind(u) == "identifier" {
@@ -1138,11 +1214,11 @@ func (f *sourceFile) dispatchArgsKind(n, fn *sitter.Node, env *scope) (dispatchA
 	}
 	b := f.value(n, env)
 	if b.reqArgsOwner == fn.Id() {
-		return dispatchArgReqArgs, 0
+		return dispatchArgReqArgs, bindingReqPos(b)
 	}
 	if b.paramOwner == fn.Id() && b.public == "" {
 		// Could be `request` (for CallToolRequestSchema) or formal param #1.
-		return dispatchArgRequest, 1
+		return dispatchArgRequest, bindingReqPos(b)
 	}
 	if b.graphOwner == fn.Id() && b.graphSlot.Field == "" && b.graphSlot.Position >= 1 {
 		return dispatchArgParam, b.graphSlot.Position
@@ -1284,10 +1360,14 @@ func (f *sourceFile) isTopLevelCall(call, fn *sitter.Node, allowIfGuard bool) bo
 }
 
 func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sitter.Node) {
+	f.observeRouterCallAt(call, env, owner, false, 0)
+}
+
+func (f *sourceFile) observeRouterCallAt(call *sitter.Node, env *scope, owner *sitter.Node, forceTop bool, thunkDepth int) {
 	if owner == nil || call == nil || f.remaining < 0 {
 		return
 	}
-	isTop := f.isTopLevelCall(call, owner, false)
+	isTop := forceTop || f.isTopLevelCall(call, owner, false)
 	isGuard := isTop || f.isTopLevelCall(call, owner, true)
 	if !isGuard {
 		return
@@ -1325,24 +1405,22 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 					td.reqArgsAmbig = true
 				} else {
 					td.hasReqArgs = true
+					td.reqArgsFromPos = max(1, ap)
 					td.toReqArgs = pos
 				}
-			case dispatchArgRequest:
-				// If we're dispatching via req.params.name and passing the 1st param (`request`)
-				// into slot 1, target receives the full request object (pos = 0).
-				// If we're dispatching via param (e.g. dispatchTool(name, args)), param 1 is `name`, not args!
-				if kKind == dispatchArgReqName {
-					if pos == 1 && !td.hasReqFwd {
-						td.hasReqFwd = true
-						td.toReqPos = pos
-					} else {
+			case dispatchArgRequest, dispatchArgParam:
+				if ap < 1 {
+					continue
+				}
+				if kKind == dispatchArgReqName && (kPos <= 0 || ap == kPos) {
+					if td.hasReqFwd && (td.toReqPos != pos || td.reqFwdFromPos != ap) {
 						td.reqArgsAmbig = true
+					} else {
+						td.hasReqFwd = true
+						td.reqFwdFromPos = ap
+						td.toReqPos = pos
 					}
 				} else if ap != kPos {
-					td.paramFwds = append(td.paramFwds, paramForward{from: ap, to: pos})
-				}
-			case dispatchArgParam:
-				if ap != kPos {
 					td.paramFwds = append(td.paramFwds, paramForward{from: ap, to: pos})
 				}
 			}
@@ -1363,6 +1441,13 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 
 	if !isTop {
 		return
+	}
+
+	// Descend into inline thunk arguments of higher-order wrappers such as
+	// runWithCallAttribution(..., () => dispatchToolRequest(req)) even when the
+	// wrapper itself is imported or otherwise opaque.
+	if thunkDepth < maxRouterDepth {
+		f.observeThunkArguments(args, env, owner, thunkDepth+1)
 	}
 
 	// Check for delegated router call: handleToolCall(request) or dispatchTool(name, args).
@@ -1394,6 +1479,7 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 		kk, kp := f.dispatchSelector(arg, owner, env)
 		if kk == dispatchArgReqName {
 			del.hasReqName = true
+			del.reqNameFromPos = max(1, kp)
 			del.toReqName = pos
 			continue
 		}
@@ -1401,14 +1487,19 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 		switch ak {
 		case dispatchArgReqArgs:
 			del.hasReqArgs = true
+			del.reqArgsFromPos = max(1, ap)
 			del.toReqArgs = pos
 		case dispatchArgRequest:
 			if !del.hasReqFwd {
 				del.hasReqFwd = true
 				del.toReqPos = pos
 			}
-			if kp >= 1 {
-				del.paramFwds = append(del.paramFwds, paramForward{from: kp, to: pos})
+			from := kp
+			if from < 1 {
+				from = ap
+			}
+			if from >= 1 {
+				del.paramFwds = append(del.paramFwds, paramForward{from: from, to: pos})
 			}
 		case dispatchArgParam:
 			del.paramFwds = append(del.paramFwds, paramForward{from: ap, to: pos})
@@ -1420,6 +1511,95 @@ func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sit
 	b := f.body(owner)
 	f.remaining -= 48 + len(del.paramFwds)*16
 	b.delegates = append(b.delegates, del)
+}
+
+func thunkParameters(fn *sitter.Node) []*sitter.Node {
+	if param := fn.ChildByFieldName("parameter"); param != nil {
+		return []*sitter.Node{param}
+	}
+	var params []*sitter.Node
+	for param := range children(fn.ChildByFieldName("parameters")) {
+		params = append(params, param)
+	}
+	return params
+}
+
+func (f *sourceFile) observeThunkArguments(args *sitter.Node, env *scope, owner *sitter.Node, depth int) {
+	if args == nil || env == nil || owner == nil || depth > maxRouterDepth || f.remaining < 0 {
+		return
+	}
+	var candidates []binding
+	seenPos := make(map[int]bool)
+	for arg := range children(args) {
+		if kind(arg) == "spread_element" {
+			continue
+		}
+		t := unwrapExpr(arg)
+		if kind(t) == "arrow_function" || kind(t) == "function_expression" {
+			continue
+		}
+		b := f.value(arg, env)
+		if b.graphOwner == owner.Id() && b.graphSlot.Field == "" && b.graphSlot.Position >= 1 && !seenPos[b.graphSlot.Position] {
+			seenPos[b.graphSlot.Position] = true
+			candidates = append(candidates, b)
+		}
+	}
+	for arg := range children(args) {
+		if kind(arg) == "spread_element" {
+			continue
+		}
+		t := unwrapExpr(arg)
+		if kind(t) != "arrow_function" && kind(t) != "function_expression" {
+			continue
+		}
+		if len(thunkParameters(t)) == 1 && len(candidates) > 0 && len(candidates) <= 8 {
+			for _, alias := range candidates {
+				f.observeThunkFunction(t, env, owner, alias, true, depth)
+			}
+			continue
+		}
+		f.observeThunkFunction(t, env, owner, binding{}, false, depth)
+	}
+}
+
+func (f *sourceFile) observeThunkFunction(thunk *sitter.Node, env *scope, owner *sitter.Node, alias binding, aliasOK bool, depth int) {
+	body := thunk.ChildByFieldName("body")
+	if body == nil || f.remaining < 0 {
+		return
+	}
+	thunkEnv := env
+	params := thunkParameters(thunk)
+	if len(params) > 0 {
+		thunkEnv = &scope{parent: env, names: make(map[string]binding), function: true}
+		for i, param := range params {
+			b := binding{}
+			if i == 0 && len(params) == 1 && aliasOK {
+				b = alias
+			}
+			f.bindPattern(thunkEnv, param, b, 0)
+		}
+	}
+	var scan func(*sitter.Node, int)
+	scan = func(n *sitter.Node, d int) {
+		if n == nil || d > maxDepth || f.remaining < 0 || isFunction(n) {
+			return
+		}
+		if kind(n) == "call_expression" {
+			f.observeRouterCallAt(n, thunkEnv, owner, true, depth)
+			for arg := range children(n.ChildByFieldName("arguments")) {
+				t := unwrapExpr(arg)
+				if kind(arg) == "spread_element" || kind(t) == "arrow_function" || kind(t) == "function_expression" {
+					continue
+				}
+				scan(arg, d+1)
+			}
+			return
+		}
+		for child := range children(n) {
+			scan(child, d+1)
+		}
+	}
+	scan(body, 0)
 }
 
 func (f *sourceFile) recordParamBranch(fn *sitter.Node, paramPos int, value *sitter.Node, branch *model.Location) {
@@ -1497,10 +1677,13 @@ type resolvedDispatch struct {
 	position int
 }
 
-func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, toolName string, mode delegateMode, namePos, argsPos, depth int, seen []*handlerBody) (resolvedDispatch, bool) {
+func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, toolName string, mode delegateMode, reqPos, namePos, argsPos, depth int, seen []*handlerBody) (resolvedDispatch, bool) {
 	m.remaining -= 16
 	if m.remaining < 0 || body == nil || depth > maxRouterDepth || slices.Contains(seen, body) {
 		return resolvedDispatch{}, false
+	}
+	if reqPos < 1 {
+		reqPos = 1
 	}
 	seen = append(seen, body)
 
@@ -1526,7 +1709,13 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 	switch mode {
 	case delegateRequest:
 		if branch := body.branches[toolName]; branch != nil {
-			record(resolvedDispatch{body: body, branch: branch, hasArgs: true, position: 0})
+			branchPos := body.branchReqPos[toolName]
+			if branchPos == 0 {
+				branchPos = 1
+			}
+			if branchPos == reqPos {
+				record(resolvedDispatch{body: body, branch: branch, hasArgs: true, position: 0})
+			}
 		}
 	case delegateNameArgs:
 		for i := range body.paramDispatches {
@@ -1547,7 +1736,7 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 		if m.remaining < 0 {
 			return resolvedDispatch{}, false
 		}
-		keyMatch := (mode == delegateRequest && td.keyKind == dispatchArgReqName) ||
+		keyMatch := (mode == delegateRequest && td.keyKind == dispatchArgReqName && (td.keyPos <= 0 || td.keyPos == reqPos)) ||
 			(mode == delegateNameArgs && td.keyKind == dispatchArgParam && td.keyPos == namePos)
 		if !keyMatch {
 			continue
@@ -1573,13 +1762,15 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 		var branch *model.Location
 		switch mode {
 		case delegateRequest:
+			hasReqFwd := td.hasReqFwd && (td.reqFwdFromPos == 0 || td.reqFwdFromPos == reqPos)
+			hasReqArgs := td.hasReqArgs && (td.reqArgsFromPos == 0 || td.reqArgsFromPos == reqPos)
 			switch {
-			case td.reqArgsAmbig || (td.hasReqFwd && td.hasReqArgs):
-			case td.hasReqFwd && td.toReqPos == 1:
+			case td.reqArgsAmbig || (hasReqFwd && hasReqArgs):
+			case hasReqFwd && td.toReqPos >= 1:
 				pos = 0
 				hasArgs = true
 				branch = targetBody.location
-			case td.hasReqArgs && td.toReqArgs >= 1:
+			case hasReqArgs && td.toReqArgs >= 1:
 				pos = td.toReqArgs
 				hasArgs = true
 			}
@@ -1609,20 +1800,27 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 				return resolvedDispatch{}, false
 			}
 			var nextMode delegateMode
-			var nextNamePos, nextArgsPos int
+			var nextReqPos, nextNamePos, nextArgsPos int
 			switch mode {
 			case delegateRequest:
-				switch {
-				case del.hasReqName:
+				if del.hasReqName && (del.reqNameFromPos == 0 || del.reqNameFromPos == reqPos) {
 					nextMode = delegateNameArgs
 					nextNamePos = del.toReqName
-					if del.hasReqArgs {
+					if del.hasReqArgs && (del.reqArgsFromPos == 0 || del.reqArgsFromPos == reqPos) {
 						nextArgsPos = del.toReqArgs
 					}
-				case del.hasReqFwd && del.toReqPos == 1:
+				} else {
+					matched := 0
+					for _, pf := range del.paramFwds {
+						if pf.from == reqPos && pf.to >= 1 {
+							nextReqPos = pf.to
+							matched++
+						}
+					}
+					if matched != 1 {
+						continue
+					}
 					nextMode = delegateRequest
-				default:
-					continue
 				}
 			case delegateNameArgs:
 				for _, pf := range del.paramFwds {
@@ -1644,7 +1842,7 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 			if !ok || calleeBody == nil {
 				continue
 			}
-			if res, rok := m.resolveDispatch(index, calleeBody, toolName, nextMode, nextNamePos, nextArgsPos, depth+1, seen); rok {
+			if res, rok := m.resolveDispatch(index, calleeBody, toolName, nextMode, nextReqPos, nextNamePos, nextArgsPos, depth+1, seen); rok {
 				record(res)
 			}
 		}
