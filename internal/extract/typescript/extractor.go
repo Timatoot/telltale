@@ -343,6 +343,13 @@ type sourceFile struct {
 	localWrappers            map[uintptr]*localRegWrapper
 	localWrapperCalls        []localWrapperCall
 	importedWrapperCallNodes []importedWrapperCallNode
+	factoryTableReturns      map[uintptr]*factoryTableReturn
+	objectScopes             map[uintptr]*scope
+	objectTables             map[uintptr]*wrapperTable
+	wrapperPropertyCallNodes []wrapperPropertyCallNode
+	suppressedRegCalls       map[uintptr]bool
+	suppressedWrapperCalls   map[uintptr]bool
+	tableExportCandidates    map[string]wrapperTableExportCandidate
 	escapedFns               map[uintptr]bool
 	mutatedFns               map[uintptr]bool
 	registrations            []registration
@@ -462,8 +469,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.materializeToolExports()
 	f.materializeHandlerMapExports()
 	f.analyzeRegWrappers()
+	f.buildWrapperTables()
 	f.materializeWrapperExports()
 	f.materializeImportedWrapperCalls()
+	f.materializeWrapperPropertyCalls()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
@@ -491,6 +500,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	for i, reg := range f.registrations {
 		if ctx.Err() != nil {
 			return "timeout"
+		}
+		if reg.call != nil && f.suppressedRegCalls[reg.call.Id()] {
+			continue
 		}
 		switch {
 		case reg.wrapperOwnerFnID != 0:
@@ -648,6 +660,8 @@ type binding struct {
 	handler         *sitter.Node
 	instance        serverInstanceKey
 	origin          serverOrigin
+	tableOrigin     serverOrigin
+	tableProp       string
 	objOriginProps  map[string]serverOrigin
 	classID         uint64
 	classSummary    *classSummary
@@ -846,6 +860,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "variable_declarator":
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
 		f.inspectWIFBinding(name, value, env)
+		if uv := unwrapExpr(value); kind(uv) == "object" {
+			f.recordObjectScope(uv, env)
+		}
 		b := f.value(value, env)
 		if owner != nil && value != nil && b.graphOwner == 0 && b.reqArgsOwner == 0 && b.reqURIOwner == 0 && b.reqParamsOwner == 0 && b.paramOwner == 0 && b.srcOwner == 0 {
 			if slot, _, ok := f.tsResolveOwnerSlotExpr(value, env, owner); ok {
@@ -1077,6 +1094,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.observeRouterCall(n, env, owner)
 		f.observeServerCall(n, env, owner)
 		f.observeWrapperCall(n, env, owner)
+		f.observeWrapperPropertyCall(n, env, owner)
 		f.registrationCall(n, env, owner)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
@@ -1283,6 +1301,10 @@ func member(module binding, name string) binding {
 			if propOrigin, ok := module.objOriginProps[name]; ok {
 				field.origin = propOrigin
 			}
+		}
+		if module.origin.kind == originFactoryCall && field.origin.kind == originNone {
+			field.tableOrigin = module.origin
+			field.tableProp = name
 		}
 		if module.graphOwner != 0 && module.graphSlot.Field == "" {
 			field.graphOwner, field.graphSlot = module.graphOwner, module.graphSlot
@@ -2033,6 +2055,10 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 		}
 		if b.origin.kind != originNone {
 			defaultBinding.origin = b.origin
+		}
+		if b.tableOrigin.kind != originNone {
+			defaultBinding.tableOrigin = b.tableOrigin
+			defaultBinding.tableProp = b.tableProp
 		}
 		f.bindPattern(env, n.ChildByFieldName("left"), defaultBinding, depth+1)
 	case "rest_pattern":

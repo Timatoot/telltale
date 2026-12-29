@@ -213,6 +213,14 @@ func (f *sourceFile) isWrapperNonEscapeUse(n *sitter.Node, env *scope) bool {
 				continue
 			}
 			return false
+		case "pair":
+			if val := p.ChildByFieldName("value"); val != nil && val.Id() == cur.Id() {
+				cur = p
+				continue
+			}
+			return false
+		case "object":
+			return f.isWrapperTableObjectValue(p, env)
 		case "assignment_pattern", "object_assignment_pattern":
 			if left := p.ChildByFieldName("left"); left != nil && left.Id() == cur.Id() {
 				cur = p
@@ -244,6 +252,46 @@ func (f *sourceFile) isWrapperNonEscapeUse(n *sitter.Node, env *scope) bool {
 		}
 	}
 	return false
+}
+
+func (f *sourceFile) isWrapperTableObjectValue(obj *sitter.Node, env *scope) bool {
+	if obj == nil {
+		return false
+	}
+	for {
+		p := obj.Parent()
+		if p == nil {
+			return false
+		}
+		switch p.Kind() {
+		case "parenthesized_expression", "as_expression", "satisfies_expression", "non_null_expression", "type_assertion":
+			obj = p
+			continue
+		case "return_statement":
+			return true
+		case "arrow_function":
+			body := p.ChildByFieldName("body")
+			return body != nil && body.Id() == obj.Id()
+		case "variable_declarator":
+			if val := p.ChildByFieldName("value"); val == nil || val.Id() != obj.Id() {
+				return false
+			}
+			decl := p.Parent()
+			return kind(decl) == "lexical_declaration" && kind(decl.ChildByFieldName("kind")) == "const"
+		case "assignment_expression":
+			if right := p.ChildByFieldName("right"); right != nil && right.Id() == obj.Id() {
+				return f.commonJSExportKind(p, env) == 1
+			}
+			return false
+		case "export_statement":
+			if val := p.ChildByFieldName("value"); val != nil && val.Id() == obj.Id() {
+				return true
+			}
+			return false
+		default:
+			return false
+		}
+	}
 }
 
 func (f *sourceFile) isCommonJSExportValue(n *sitter.Node, env *scope) bool {
@@ -460,6 +508,10 @@ func (f *sourceFile) analyzeRegWrappers() {
 		}
 		switch fn.Kind() {
 		case "function_declaration", "function_expression", "arrow_function":
+		case "method_definition":
+			if kind(fn.Parent()) != "object" {
+				continue
+			}
 		default:
 			continue
 		}
@@ -1624,6 +1676,9 @@ func (f *sourceFile) expandLocalWrapperCalls() {
 		if f.remaining < 0 {
 			return
 		}
+		if lwc.call != nil && f.suppressedWrapperCalls[lwc.call.Id()] {
+			continue
+		}
 		lw := f.localWrappers[lwc.targetFn.Id()]
 		if lw == nil {
 			continue
@@ -2172,6 +2227,10 @@ func resolveCrossFileWrapperCalls(files []string, index moduleIndex, hasSDK bool
 			})
 		}
 	}
+
+	// Resolve factory-returned object-property wrapper calls before finalizing
+	// staged inner registrations so bound table methods suppress placeholders.
+	processWrapperPropertyCalls(files, index, called, hasSDK)
 
 	// Finalize each wrapper's staged inner registration.
 	for _, file := range files {
