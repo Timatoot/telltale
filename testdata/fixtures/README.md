@@ -19,7 +19,7 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `ts_poison_vuln` / `ts_poison_benign` | Four metadata findings, including proven invisible Unicode, and zero on the benign control. |
 | `ts_contract_vuln` / `ts_contract_benign` | Three suspected annotation mismatches and zero on the benign control. |
 | `ts_fs_vuln` / `ts_fs_benign` | One suspected filesystem finding at the imported handler in `src/tools/read.ts`. The tool ID points to `src/index.ts`. The confined reader produces zero findings. |
-| `ts_coverage` | Four source files and two tools by default. A barrel import resolves, an interpolated description stays unresolved, and a helper call is recorded. With `--include-build`, the compiled JS tool brings the file count to five. Both scans pass `--strict`. |
+| `ts_coverage` | Four source files and two tools by default. A barrel import resolves, a constant-interpolated description folds to `Echo the sample label.`, and a helper call is recorded. With `--include-build`, the compiled JS tool brings the file count to five. Both scans pass `--strict`. |
 | `js_compiled_only` | A strict default scan includes `dist/server.js` and discovers one tool. |
 | `opengrep` | The real-engine acceptance test checks sink spans and coverage despite target-authored ignore settings. |
 | `rules` | Handler source shared by the hermetic rule-engine tests. |

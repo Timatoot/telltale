@@ -166,12 +166,13 @@ func TestStaticE2E(t *testing.T) {
 				r, _ := audit(t, filepath.Join(staticFixtures, "ts_coverage"), 0, append([]string{"--strict"}, tc.flags...)...)
 				checkStaticScope(t, r, tc.files, tc.langs, tc.ids)
 				if len(r.Findings) != 0 ||
-					!slices.Equal(r.Coverage.UnresolvedDescriptions, []model.UnresolvedDescription{{ToolID: echo, Field: "description"}}) ||
+					len(r.Coverage.UnresolvedDescriptions) != 0 ||
 					!slices.Equal(r.Coverage.AnalysisLimits.CrossFileHelperCalls, []model.HelperCall{{ToolID: echo, CalleeModule: "src/helper.ts"}}) {
 					t.Fatalf("coverage %+v, findings %+v", r.Coverage, r.Findings)
 				}
 				for _, tool := range r.Inventory {
-					if tool.ToolID == echo && (tool.DescriptionResolved || tool.DeclaredDescription != nil ||
+					if tool.ToolID == echo && (!tool.DescriptionResolved || tool.DeclaredDescription == nil ||
+						*tool.DeclaredDescription != "Echo the sample label." ||
 						tool.SourceLocation == nil || tool.SourceLocation.Path != "src/tools/echo.ts") {
 						t.Fatalf("barrel-imported tool %+v", tool)
 					}
