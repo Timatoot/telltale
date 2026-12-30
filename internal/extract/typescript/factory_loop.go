@@ -39,6 +39,9 @@ func ftSchemaField(obj fields) string {
 	if obj.values["parameters"] != nil {
 		return "parameters"
 	}
+	if obj.values["shape"] != nil {
+		return "shape"
+	}
 	return "inputSchema"
 }
 
@@ -75,16 +78,19 @@ func (f *sourceFile) ftRegisterToolCall(reg registration) {
 					t := f.newToolExpr(call, nameNode, name)
 					f.readConfig(&t, obj, ftSchemaField(obj), false)
 					hb := reg.handler
-					if hb.handler == nil && hb.ref.file == "" {
+					if hb.handler == nil && hb.ref.file == "" && hb.handlerObj == nil {
 						if len(args) >= 2 {
 							hb = f.value(args[1], nil)
-						} else if exec := obj.values["execute"]; exec != nil {
-							hb = f.value(exec, nil)
-						} else if exec := obj.values["handler"]; exec != nil {
-							hb = f.value(exec, nil)
+						}
+						if hb.handler == nil && hb.ref.file == "" && hb.handlerObj == nil {
+							if hr, ok := f.descriptorHandlerRef(obj, constTrail{}, 0); ok {
+								f.result.Tools = append(f.result.Tools, t)
+								f.targets[len(f.result.Tools)-1] = hr
+								return
+							}
 						}
 					}
-					if hb.handler != nil || hb.ref.file != "" {
+					if hb.handler != nil || hb.ref.file != "" || hb.handlerObj != nil {
 						f.targets[len(f.result.Tools)] = f.handlerReference(hb)
 					}
 					f.result.Tools = append(f.result.Tools, t)
@@ -239,6 +245,10 @@ func (f *sourceFile) ftResolveStaticArray(n *sitter.Node) ([]*sitter.Node, bool)
 }
 
 func (f *sourceFile) ftResolveStaticArrayDepth(n *sitter.Node, depth int) ([]*sitter.Node, bool) {
+	return f.ftResolveStaticArrayInner(n, depth, 0)
+}
+
+func (f *sourceFile) ftResolveStaticArrayInner(n *sitter.Node, depth, factoryDepth int) ([]*sitter.Node, bool) {
 	if n == nil || depth > maxToolListDepth || f.remaining < 0 {
 		return nil, false
 	}
@@ -251,6 +261,52 @@ func (f *sourceFile) ftResolveStaticArrayDepth(n *sitter.Node, depth int) ([]*si
 		u = unwrapExpr(resolved)
 	}
 	switch kind(u) {
+	case "call_expression":
+		if f.objectFreezeCalls[u.Id()] {
+			arg := onlyArgument(u.ChildByFieldName("arguments"))
+			if arg == nil {
+				return nil, false
+			}
+			return f.ftResolveStaticArrayInner(arg, depth+1, factoryDepth)
+		}
+		fn := unwrapExpr(u.ChildByFieldName("function"))
+		if kind(fn) == "member_expression" && f.text(fn.ChildByFieldName("property")) == "concat" {
+			elems, ok := f.ftResolveStaticArrayInner(fn.ChildByFieldName("object"), depth+1, factoryDepth)
+			if !ok {
+				return nil, false
+			}
+			for arg := range children(u.ChildByFieldName("arguments")) {
+				if kind(arg) == "spread_element" {
+					return nil, false
+				}
+				sub, ok := f.ftResolveStaticArrayInner(arg, depth+1, factoryDepth)
+				if !ok || len(elems)+len(sub) > maxStaticListItems {
+					return nil, false
+				}
+				elems = append(elems, sub...)
+			}
+			return elems, true
+		}
+		target := f.callTargets[u.Id()]
+		if target == nil {
+			target = f.resolveProjectionFunction(fn)
+		}
+		if target == nil || !isFunction(target) || factoryDepth >= maxConstDepth {
+			return nil, false
+		}
+		returns, ok := f.functionReturnExprs(target)
+		if !ok || len(returns) == 0 {
+			return nil, false
+		}
+		var elems []*sitter.Node
+		for _, ret := range returns {
+			sub, ok := f.ftResolveStaticArrayInner(ret, depth+1, factoryDepth+1)
+			if !ok || len(elems)+len(sub) > maxStaticListItems {
+				return nil, false
+			}
+			elems = append(elems, sub...)
+		}
+		return elems, true
 	case "ternary_expression":
 		if f.mutated[u.Id()] {
 			return nil, false
@@ -260,11 +316,11 @@ func (f *sourceFile) ftResolveStaticArrayDepth(n *sitter.Node, depth int) ([]*si
 		if consequence == nil || alternative == nil {
 			return nil, false
 		}
-		left, ok := f.ftResolveStaticArrayDepth(consequence, depth+1)
+		left, ok := f.ftResolveStaticArrayInner(consequence, depth+1, factoryDepth)
 		if !ok {
 			return nil, false
 		}
-		right, ok := f.ftResolveStaticArrayDepth(alternative, depth+1)
+		right, ok := f.ftResolveStaticArrayInner(alternative, depth+1, factoryDepth)
 		if !ok {
 			return nil, false
 		}
@@ -282,7 +338,7 @@ func (f *sourceFile) ftResolveStaticArrayDepth(n *sitter.Node, depth int) ([]*si
 		var elems []*sitter.Node
 		for c := range children(u) {
 			if kind(c) == "spread_element" {
-				sub, ok := f.ftResolveStaticArrayDepth(first(c), depth+1)
+				sub, ok := f.ftResolveStaticArrayInner(first(c), depth+1, factoryDepth)
 				if !ok || len(elems)+len(sub) > maxStaticListItems {
 					return nil, false
 				}
@@ -386,14 +442,21 @@ func (f *sourceFile) ftAppendNamedTool(site *sitter.Node, nameNode *sitter.Node,
 	} else if descNode != nil {
 		t.DeclaredDescription, t.DescriptionResolved = f.description(&t, "description", descNode, false)
 	}
-	var hb binding
-	if handlerNode != nil {
-		hb = f.value(handlerNode, nil)
+	var hr handlerRef
+	hasHR := false
+	if hasObj {
+		hr, hasHR = f.descriptorHandlerRef(obj, constTrail{}, 0)
 	}
-	if hb.handler != nil || hb.ref.file != "" {
-		f.targets[len(f.result.Tools)] = f.handlerReference(hb)
+	if !hasHR && handlerNode != nil {
+		hb := f.value(handlerNode, nil)
+		if hb.handler != nil || hb.ref.file != "" || hb.handlerObj != nil {
+			hr, hasHR = f.handlerReference(hb), true
+		}
 	}
 	f.result.Tools = append(f.result.Tools, t)
+	if hasHR {
+		f.targets[len(f.result.Tools)-1] = hr
+	}
 	existing[*name] = true
 	return true
 }
@@ -440,10 +503,7 @@ func (f *sourceFile) ftTryToolElementDepth(elem *sitter.Node, localFns map[strin
 		if name == nil {
 			return
 		}
-		handlerNode := obj.values["execute"]
-		if handlerNode == nil {
-			handlerNode = obj.values["handler"]
-		}
+		handlerNode := descriptorHandlerNode(obj)
 		f.ftAppendNamedTool(u, nameNode, name, obj, true, nil, handlerNode, existing)
 	case "identifier":
 		obj, ok := f.ftToolObjectFields(u)
@@ -455,10 +515,7 @@ func (f *sourceFile) ftTryToolElementDepth(elem *sitter.Node, localFns map[strin
 		if name == nil {
 			return
 		}
-		handlerNode := obj.values["execute"]
-		if handlerNode == nil {
-			handlerNode = obj.values["handler"]
-		}
+		handlerNode := descriptorHandlerNode(obj)
 		f.ftAppendNamedTool(u, nameNode, name, obj, true, nil, handlerNode, existing)
 	case "call_expression":
 		if target := f.callTargets[u.Id()]; target != nil && f.isIdentityFunction(target) {
@@ -491,10 +548,7 @@ func (f *sourceFile) ftTryToolElementDepth(elem *sitter.Node, localFns map[strin
 		if name == nil {
 			return
 		}
-		handlerNode := obj.values["execute"]
-		if handlerNode == nil {
-			handlerNode = obj.values["handler"]
-		}
+		handlerNode := descriptorHandlerNode(obj)
 		f.ftAppendNamedTool(u, nameNode, name, obj, true, nil, handlerNode, existing)
 	}
 }
@@ -749,6 +803,21 @@ func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[stri
 				tracker.succeeded[fnNode.Id()] = true
 			}
 			return
+		}
+		if kind(unwrapExpr(f.constantValue(toolsNode))) == "call_expression" {
+			if expr := f.buildToolListExpr(toolsNode, constTrail{}, 0, false); expr != nil {
+				f.remaining -= 48
+				if f.remaining >= 0 {
+					f.pendingDeclarative = append(f.pendingDeclarative, pendingDeclarativeTool{
+						site: *f.location(toolsNode),
+						expr: expr,
+					})
+					if tracker != nil {
+						tracker.succeeded[fnNode.Id()] = true
+					}
+					return
+				}
+			}
 		}
 	}
 	if tracker != nil {

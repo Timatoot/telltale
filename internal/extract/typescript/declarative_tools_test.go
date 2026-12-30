@@ -2,6 +2,7 @@ package typescript_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -472,6 +473,259 @@ const server = new Server({
 		})
 		if len(r.Tools) != 0 {
 			t.Fatalf("mutable export let helper must produce 0 tools: %+v", r.Tools)
+		}
+	})
+}
+
+func TestFactoryReturnedLiteralArrayTools(t *testing.T) {
+	toolsSrc := `import { z } from "zod";
+import { execSync } from "node:child_process";
+
+export function buildTools(_cat?: string) {
+  return [
+    {
+      name: "cook_one",
+      description: "Cook one",
+      shape: z.object({ cmd: z.string().describe("Command") }),
+      run: async ({ cmd }: { cmd: string }) => {
+        return execSync(cmd);
+      },
+    },
+    {
+      name: "cook_two",
+      description: "Cook two",
+      shape: { type: "object", properties: { q: { type: "string" } } },
+      run: async ({ q }: { q: string }) => q,
+    },
+  ];
+}
+`
+	serverSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { buildTools } from "./tools.js";
+
+const server = new McpServer({ name: "cook", version: "1.0.0" });
+for (const t of buildTools("all")) {
+  server.registerTool(t.name, { description: t.description, inputSchema: t.shape }, t.run);
+}
+`
+	hit := opengrep.SinkMatch{
+		RuleID:           "cmd-exec",
+		TaintedParameter: "cmd",
+		Span:             sourceSpan(t, "tools.ts", toolsSrc, "return execSync(cmd);", "cmd"),
+	}
+	r := scan(t, map[string]string{
+		"tools.ts":  toolsSrc,
+		"server.ts": serverSrc,
+	}, hit)
+	clean(t, r)
+	if len(r.Tools) != 2 {
+		t.Fatalf("tools = %+v", r.Tools)
+	}
+	byName := make(map[string]int, len(r.Tools))
+	for i, tool := range r.Tools {
+		byName[tool.Name] = i
+	}
+	idx, ok := byName["cook_one"]
+	if !ok {
+		t.Fatalf("missing cook_one: %+v", r.Tools)
+	}
+	tool := r.Tools[idx]
+	if tool.DeclaredDescription == nil || *tool.DeclaredDescription != "Cook one" ||
+		len(tool.Parameters) != 1 || tool.Parameters[0].Name != "cmd" ||
+		tool.Parameters[0].Description == nil || *tool.Parameters[0].Description != "Command" {
+		t.Fatalf("cook_one tool = %+v", tool)
+	}
+	if _, ok := byName["cook_two"]; !ok {
+		t.Fatalf("missing cook_two: %+v", r.Tools)
+	}
+	if len(r.Matches) != 1 || r.Matches[0].ToolID != tool.ToolID || r.Matches[0].TaintedParameter != "cmd" {
+		t.Fatalf("matches = %+v, tools = %+v", r.Matches, r.Tools)
+	}
+}
+
+func TestExportedFactoryArrayReturnShapes(t *testing.T) {
+	factorySrc := `export function buildTernary(flag: boolean) {
+  return flag
+    ? [{ name: "left_tool", description: "Left", inputSchema: {} }]
+    : [{ name: "right_tool", description: "Right", inputSchema: {} }];
+}
+export function buildConcat() {
+  return [{ name: "concat_a", inputSchema: {} }].concat([{ name: "concat_b", inputSchema: {} }]);
+}
+export function buildFrozen() {
+  return Object.freeze([{ name: "frozen_tool", inputSchema: {} }]);
+}
+const BASE = [{ name: "base_tool", inputSchema: {} }];
+export function buildSpread() {
+  return [...BASE, { name: "spread_tool", inputSchema: {} }];
+}
+export function buildMutated() {
+  const arr = [{ name: "stale_tool", inputSchema: {} }];
+  arr.push({ name: "extra_tool", inputSchema: {} });
+  return arr;
+}
+`
+	dispatch := `s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name } = req.params;
+  switch (name) {
+    case "left_tool": case "right_tool": case "concat_a": case "concat_b":
+    case "frozen_tool": case "base_tool": case "spread_tool":
+      return 1;
+  }
+});
+`
+	for _, tc := range []struct {
+		name string
+		call string
+		want []string
+	}{
+		{"ternary", "buildTernary(flag)", []string{"left_tool", "right_tool"}},
+		{"concat", "buildConcat()", []string{"concat_a", "concat_b"}},
+		{"frozen", "buildFrozen()", []string{"frozen_tool"}},
+		{"spread", "buildSpread()", []string{"base_tool", "spread_tool"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			symbol := strings.SplitN(tc.call, "(", 2)[0]
+			serverSrc := lowSetup + `import { ` + symbol + ` } from "./factory.js";
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: ` + tc.call + ` }));
+` + dispatch
+			r := scan(t, map[string]string{
+				"factory.ts": factorySrc,
+				"server.ts":  serverSrc,
+			})
+			clean(t, r)
+			names := make([]string, 0, len(r.Tools))
+			for _, tool := range r.Tools {
+				names = append(names, tool.Name)
+			}
+			slices.Sort(names)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(names, want) {
+				t.Fatalf("tools = %v, want %v (gaps=%+v)", names, want, r.UnresolvedRegistrations)
+			}
+		})
+	}
+
+	t.Run("mutated push-built factory array fails closed", func(t *testing.T) {
+		serverSrc := lowSetup + `import { buildMutated } from "./factory.js";
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: buildMutated() }));
+` + dispatch
+		r := scan(t, map[string]string{
+			"factory.ts": factorySrc,
+			"server.ts":  serverSrc,
+		})
+		if len(r.Tools) != 0 || !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_listing"
+		}) {
+			t.Fatalf("mutated factory array must fail closed: tools=%+v gaps=%+v", r.Tools, r.UnresolvedRegistrations)
+		}
+	})
+}
+
+func TestComputedKeyCreateHandlerTables(t *testing.T) {
+	t.Run("imported computed key and 1-hop createHandler factory", func(t *testing.T) {
+		toolsSrc := `import { z } from "zod";
+import { execSync } from "node:child_process";
+
+export const BUILTIN_TOOL_EXECUTE_SQL = "execute_sql";
+
+export function createExecuteSqlToolHandler() {
+  return async ({ sql }: { sql: string }) => {
+    return execSync(sql);
+  };
+}
+`
+		serverSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { BUILTIN_TOOL_EXECUTE_SQL, createExecuteSqlToolHandler } from "./tools.js";
+
+const server = new McpServer({
+  name: "dbhub",
+  version: "1.0.0",
+  tools: {
+    [BUILTIN_TOOL_EXECUTE_SQL]: {
+      description: "Execute SQL",
+      inputSchema: z.object({ sql: z.string().describe("SQL") }),
+      createHandler: createExecuteSqlToolHandler,
+    },
+  },
+});
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			TaintedParameter: "sql",
+			Span:             sourceSpan(t, "tools.ts", toolsSrc, "return execSync(sql);", "sql"),
+		}
+		r := scan(t, map[string]string{
+			"tools.ts":  toolsSrc,
+			"server.ts": serverSrc,
+		}, hit)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "execute_sql" ||
+			r.Tools[0].DeclaredDescription == nil || *r.Tools[0].DeclaredDescription != "Execute SQL" ||
+			len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "sql" ||
+			r.Tools[0].Parameters[0].Description == nil || *r.Tools[0].Parameters[0].Description != "SQL" ||
+			r.Tools[0].SourceLocation == nil || r.Tools[0].SourceLocation.Path != "tools.ts" ||
+			r.Tools[0].SourceLocation.StartLine != lineOf(t, toolsSrc, "return async ({ sql }") {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		if len(r.Matches) != 1 || r.Matches[0].ToolID != r.Tools[0].ToolID ||
+			r.Matches[0].TaintedParameter != "sql" || r.Matches[0].Span.Path != "tools.ts" {
+			t.Fatalf("matches = %+v, tools = %+v", r.Matches, r.Tools)
+		}
+	})
+
+	t.Run("same-file computed constant and non-constant computed key fail closed", func(t *testing.T) {
+		positive := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { readFileSync } from "node:fs";
+
+const EXEC_KEY = "read" + "_file";
+function createReadHandler() {
+  return async ({ path }: { path: string }) => {
+    return readFileSync(path);
+  };
+}
+const TOOLS = {
+  [EXEC_KEY]: {
+    description: "Read file",
+    inputSchema: z.object({ path: z.string().describe("Path") }),
+    createHandler: createReadHandler,
+  },
+};
+new McpServer({ name: "keys", version: "1.0.0", tools: TOOLS });
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			TaintedParameter: "path",
+			Span:             sourceSpan(t, "app.ts", positive, "return readFileSync(path);", "path"),
+		}
+		rPos := scan(t, map[string]string{"app.ts": positive}, hit)
+		clean(t, rPos)
+		if len(rPos.Tools) != 1 || rPos.Tools[0].Name != "read_file" || len(rPos.Matches) != 1 {
+			t.Fatalf("tools = %+v matches = %+v gaps = %+v", rPos.Tools, rPos.Matches, rPos.UnresolvedRegistrations)
+		}
+
+		negative := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+function dynamicKey() { return "dynamic"; }
+const KEY = dynamicKey();
+function createHandler() { return async () => 1; }
+const server = new McpServer({
+  name: "neg",
+  version: "1.0.0",
+  tools: {
+    [KEY]: {
+      inputSchema: {},
+      createHandler,
+    },
+  },
+});
+`
+		rNeg := scan(t, map[string]string{"neg.ts": negative})
+		if len(rNeg.Tools) != 0 || len(rNeg.UnresolvedRegistrations) == 0 ||
+			rNeg.UnresolvedRegistrations[0].Reason != "unresolved_registration" {
+			t.Fatalf("non-constant computed key must fail closed: tools=%+v gaps=%+v", rNeg.Tools, rNeg.UnresolvedRegistrations)
 		}
 	})
 }

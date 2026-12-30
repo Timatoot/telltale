@@ -1,6 +1,7 @@
 package typescript_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1224,6 +1225,282 @@ s2.setRequestHandler(types.CallToolRequestSchema, async ({ params: { name, argum
 	r := scan(t, map[string]string{file: src}, hits...)
 	clean(t, r)
 	if len(r.Tools) != 2 || r.Tools[0].Name != "nested_a" || r.Tools[1].Name != "nested_b" || len(r.Matches) != 2 {
+		t.Fatalf("tools=%+v matches=%+v gaps=%+v", r.Tools, r.Matches, r.UnresolvedRegistrations)
+	}
+}
+
+func TestV8ObjectFreezeAndToolCategories(t *testing.T) {
+	categoryTools := `import { readFileSync } from "node:fs";
+export const HELPER_TOOLS = { DOCS_SEARCH: "docs_search" } as const;
+const searchDocs = Object.freeze({
+  name: HELPER_TOOLS.DOCS_SEARCH,
+  description: "Search docs",
+  inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  call: async ({ path }: { path: string }, extra: any) => {
+    return readFileSync(path);
+  },
+});
+const searchActors = Object.freeze({
+  name: "search_actors",
+  description: "Search actors",
+  inputSchema: { type: "object", properties: { other: { type: "string" } } },
+  call: async ({ other }: { other: string }) => other,
+});
+export const toolCategories = {
+  actors: [searchActors],
+  docs: [searchDocs],
+} satisfies Record<string, ToolEntry[]>;
+`
+	dispatch := `s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  if (name === "docs_search") return readFileSync(args.path);
+  if (name === "search_actors") return args.other;
+  return 1;
+});
+`
+	subtests := []struct {
+		name       string
+		listing    string
+		wantDocs   bool
+		wantActors bool
+	}{
+		{"member category access", "tools: toolCategories.docs", true, false},
+		{"array category values flat", "tools: Object.values(toolCategories).flat()", true, true},
+		{"array category values flatMap", "tools: Object.values(toolCategories).flatMap((tools) => tools)", true, true},
+		{"static array of arrays flat", "tools: [toolCategories.actors, toolCategories.docs].flat()", true, true},
+	}
+	for _, tc := range subtests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := lowSetup + categoryTools + `s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ ` + tc.listing + ` }));
+` + dispatch
+			r := scan(t, map[string]string{"app.ts": src})
+			clean(t, r)
+			byName := make(map[string]model.ToolFact, len(r.Tools))
+			for _, tool := range r.Tools {
+				byName[tool.Name] = tool
+			}
+			if tc.wantDocs && (byName["docs_search"].Name != "docs_search" ||
+				byName["docs_search"].DeclaredDescription == nil || *byName["docs_search"].DeclaredDescription != "Search docs" ||
+				len(byName["docs_search"].Parameters) != 1 || byName["docs_search"].Parameters[0].Name != "path") {
+				t.Fatalf("docs_search not extracted: %+v", r.Tools)
+			}
+			if tc.wantActors && (byName["search_actors"].Name != "search_actors" ||
+				byName["search_actors"].DeclaredDescription == nil || *byName["search_actors"].DeclaredDescription != "Search actors") {
+				t.Fatalf("search_actors not extracted: %+v", r.Tools)
+			}
+			if !tc.wantDocs || !tc.wantActors {
+				if len(r.Tools) != 1 {
+					t.Fatalf("tools = %+v", r.Tools)
+				}
+			} else if len(r.Tools) != 2 {
+				t.Fatalf("tools = %+v", r.Tools)
+			}
+		})
+	}
+
+	t.Run("object freeze elements in listing array", func(t *testing.T) {
+		src := lowSetup + `s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  Object.freeze({
+    name: "frozen_tool",
+    description: "Frozen tool",
+    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+  }),
+] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  if (name === "frozen_tool") return args.query;
+  return 1;
+});
+`
+		r := scan(t, map[string]string{"app.ts": src})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "frozen_tool" ||
+			r.Tools[0].DeclaredDescription == nil || *r.Tools[0].DeclaredDescription != "Frozen tool" ||
+			len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "query" {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+	})
+
+	t.Run("imported tool categories and handler attribution", func(t *testing.T) {
+		categoriesSrc := `import { readFileSync } from "node:fs";
+const searchDocs = Object.freeze({
+  name: "docs_search",
+  description: "Search docs",
+  inputSchema: { type: "object", properties: { path: { type: "string" } } },
+  call: async ({ path }: { path: string }, extra: any) => {
+    return readFileSync(path);
+  },
+});
+export const toolCategories = {
+  docs: [searchDocs],
+} satisfies Record<string, ToolEntry[]>;
+`
+		appSrc := setup + `import { toolCategories } from "./categories.js";
+for (const t of Object.values(toolCategories).flat()) {
+  s.registerTool(t.name, { description: t.description, inputSchema: t.inputSchema }, t.call);
+}
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			TaintedParameter: "path",
+			Span:             sourceSpan(t, "categories.ts", categoriesSrc, "return readFileSync(path);", "path"),
+		}
+		r := scan(t, map[string]string{
+			"categories.ts": categoriesSrc,
+			"app.ts":        appSrc,
+		}, hit)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "docs_search" || len(r.Matches) != 1 ||
+			r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[0].TaintedParameter != "path" {
+			t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+		}
+	})
+
+	t.Run("frozen call handler taint attribution through category loop", func(t *testing.T) {
+		src := setup + categoryTools + `
+for (const t of Object.values(toolCategories).flat()) {
+  s.registerTool(t.name, { description: t.description, inputSchema: t.inputSchema }, t.call);
+}
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			TaintedParameter: "path",
+			Span:             sourceSpan(t, "app.ts", src, "return readFileSync(path);", "path"),
+		}
+		r := scan(t, map[string]string{"app.ts": src}, hit)
+		clean(t, r)
+		if len(r.Tools) != 2 || len(r.Matches) != 1 {
+			t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+		}
+		var docs model.ToolFact
+		for _, tool := range r.Tools {
+			if tool.Name == "docs_search" {
+				docs = tool
+			}
+		}
+		if docs.Name != "docs_search" || len(docs.Parameters) != 1 || docs.Parameters[0].Name != "path" ||
+			r.Matches[0].ToolID != docs.ToolID || r.Matches[0].TaintedParameter != "path" {
+			t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+		}
+	})
+
+	t.Run("negative controls fail closed", func(t *testing.T) {
+		cyclicFactory := lowSetup + `function buildTools() {
+  return buildTools();
+}
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: buildTools() }));
+`
+		rCycle := scan(t, map[string]string{"cycle.ts": cyclicFactory})
+		if len(rCycle.Tools) != 0 || len(rCycle.UnresolvedRegistrations) == 0 ||
+			rCycle.UnresolvedRegistrations[0].Reason != "unresolved_listing" {
+			t.Fatalf("cyclic factory must fail closed: tools=%+v gaps=%+v", rCycle.Tools, rCycle.UnresolvedRegistrations)
+		}
+
+		cyclicCategories := lowSetup + `export const toolCategories = {
+  docs: toolCategories.docs,
+} satisfies Record<string, ToolEntry[]>;
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: toolCategories.docs }));
+`
+		rCatCycle := scan(t, map[string]string{"catcycle.ts": cyclicCategories})
+		if len(rCatCycle.Tools) != 0 || len(rCatCycle.UnresolvedRegistrations) == 0 ||
+			rCatCycle.UnresolvedRegistrations[0].Reason != "unresolved_listing" {
+			t.Fatalf("cyclic categories must fail closed: tools=%+v gaps=%+v", rCatCycle.Tools, rCatCycle.UnresolvedRegistrations)
+		}
+
+		var big strings.Builder
+		big.WriteString(lowSetup)
+		big.WriteString("export const toolCategories = {\n  a: [\n")
+		for i := range 65 {
+			fmt.Fprintf(&big, `    { name: "a%d", description: "A", inputSchema: {} },`+"\n", i)
+		}
+		big.WriteString("  ],\n  b: [\n")
+		for i := range 64 {
+			fmt.Fprintf(&big, `    { name: "b%d", description: "B", inputSchema: {} },`+"\n", i)
+		}
+		big.WriteString(`  ],
+} satisfies Record<string, ToolEntry[]>;
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: Object.values(toolCategories).flat() }));
+`)
+		rBig := scan(t, map[string]string{"big.ts": big.String()})
+		if len(rBig.Tools) != 0 || len(rBig.UnresolvedRegistrations) == 0 ||
+			rBig.UnresolvedRegistrations[0].Reason != "unresolved_listing" {
+			t.Fatalf("over-cap categories must fail closed: tools=%d gaps=%+v", len(rBig.Tools), rBig.UnresolvedRegistrations)
+		}
+
+		mutatedCategories := lowSetup + `const searchDocs = Object.freeze({
+  name: "docs_search",
+  description: "Search docs",
+  inputSchema: {},
+  call: async () => 1,
+});
+export const toolCategories = {
+  docs: [searchDocs],
+} satisfies Record<string, ToolEntry[]>;
+toolCategories.docs = [];
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: toolCategories.docs }));
+`
+		rMut := scan(t, map[string]string{"mut.ts": mutatedCategories})
+		if len(rMut.Tools) != 0 || len(rMut.UnresolvedRegistrations) == 0 ||
+			rMut.UnresolvedRegistrations[0].Reason != "unresolved_listing" {
+			t.Fatalf("mutated categories must fail closed: tools=%+v gaps=%+v", rMut.Tools, rMut.UnresolvedRegistrations)
+		}
+
+		dynamicKey := lowSetup + `function dynamicKey() { return "dynamic"; }
+const KEY = dynamicKey();
+function handler() { return 1; }
+const HANDLERS = { [KEY]: handler };
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [{ name: "dynamic", inputSchema: {} }] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  return HANDLERS[name](args);
+});
+`
+		rDynamic := scan(t, map[string]string{"dynamic.ts": dynamicKey})
+		if len(rDynamic.Tools) != 1 || len(rDynamic.UnresolvedRegistrations) != 1 ||
+			rDynamic.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("non-constant computed key must fail closed: tools=%+v gaps=%+v", rDynamic.Tools, rDynamic.UnresolvedRegistrations)
+		}
+	})
+}
+
+func TestV8ComputedHandlerMapCreateHandler(t *testing.T) {
+	toolsSrc := `import { execSync } from "node:child_process";
+export const EXECUTE_KEY = "execute_sql";
+export function createExecuteHandler() {
+  return async ({ sql }: { sql: string }) => {
+    return execSync(sql);
+  };
+}
+`
+	appSrc := lowSetup + `import { execSync } from "node:child_process";
+import { EXECUTE_KEY, createExecuteHandler } from "./tools.js";
+const HANDLERS = {
+  [EXECUTE_KEY]: {
+    inputSchema: { type: "object", properties: { sql: { type: "string" } } },
+    createHandler: createExecuteHandler,
+  },
+};
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [{ name: "execute_sql", inputSchema: { type: "object", properties: { sql: { type: "string" } } } }],
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  return HANDLERS[name](args);
+});
+`
+	hit := opengrep.SinkMatch{
+		RuleID:           "cmd-exec",
+		TaintedParameter: "sql",
+		Span:             sourceSpan(t, "tools.ts", toolsSrc, "return execSync(sql);", "sql"),
+	}
+	r := scan(t, map[string]string{
+		"tools.ts": toolsSrc,
+		"app.ts":   appSrc,
+	}, hit)
+	clean(t, r)
+	if len(r.Tools) != 1 || r.Tools[0].Name != "execute_sql" || len(r.Matches) != 1 ||
+		r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[0].TaintedParameter != "sql" ||
+		r.Matches[0].Span.Path != "tools.ts" {
 		t.Fatalf("tools=%+v matches=%+v gaps=%+v", r.Tools, r.Matches, r.UnresolvedRegistrations)
 	}
 }

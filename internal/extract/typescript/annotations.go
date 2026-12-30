@@ -3,6 +3,7 @@ package typescript
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -76,6 +77,164 @@ func (f *sourceFile) objectWithSpreads(n *sitter.Node, spread func(*sitter.Node)
 		obj.values[name] = value
 	}
 	return obj
+}
+
+type computedObjectField struct {
+	key     string
+	keyExpr *constExpr
+	value   *sitter.Node
+}
+
+// computedPropertyKey resolves a computed property name to either a static
+// string or a deferred constant expression. Dynamic or non-string keys fail
+// closed.
+func (f *sourceFile) computedPropertyKey(keyNode *sitter.Node, trail constTrail, depth int) (string, *constExpr, bool) {
+	if keyNode == nil || depth > maxConstDepth || f.remaining < 0 {
+		return "", nil, false
+	}
+	inner := first(keyNode)
+	if inner == nil {
+		return "", nil, false
+	}
+	if s := f.constStringDepth(inner, trail, depth+1); s != nil {
+		return *s, nil, true
+	}
+	ce := f.buildConstExpr(inner, trail, depth+1, false)
+	if ce == nil {
+		return "", nil, false
+	}
+	switch ce.kind {
+	case constExprString:
+		return ce.str, nil, true
+	case constExprImport, constExprMember, constExprTemplate, constExprConcat:
+		return "", ce, true
+	default:
+		return "", nil, false
+	}
+}
+
+func (f *sourceFile) computedObjectKey(keyNode *sitter.Node, trail constTrail, depth int) (string, *constExpr, bool, bool) {
+	switch kind(keyNode) {
+	case "property_identifier", "shorthand_property_identifier":
+		return f.text(keyNode), nil, false, true
+	case "string":
+		if s := f.literal(keyNode); s != nil {
+			return *s, nil, false, true
+		}
+		return "", nil, false, false
+	case "computed_property_name":
+		key, expr, ok := f.computedPropertyKey(keyNode, trail, depth)
+		return key, expr, true, ok
+	default:
+		return "", nil, false, false
+	}
+}
+
+// objectWithComputedKeys reads an immutable object literal, resolving computed
+// constant keys and treating unresolved or duplicate computed keys as
+// incomplete. Source order is retained for unresolved keys while resolved keys
+// are sorted deterministically.
+func (f *sourceFile) objectWithComputedKeys(n *sitter.Node, trail constTrail, depth int) ([]computedObjectField, bool) {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil, false
+	}
+	n = unwrapExpr(n)
+	if kind(n) != "object" || f.mutated[n.Id()] {
+		return nil, false
+	}
+	var entries []computedObjectField
+	index := make(map[string]int)
+	computedKeys := make(map[string]bool)
+	put := func(entry computedObjectField, computed bool) bool {
+		if entry.key == "" {
+			if entry.keyExpr == nil {
+				return false
+			}
+			entries = append(entries, entry)
+			return true
+		}
+		if pos, exists := index[entry.key]; exists {
+			if computed || computedKeys[entry.key] {
+				return false
+			}
+			entries[pos].value = entry.value
+			return true
+		}
+		index[entry.key] = len(entries)
+		computedKeys[entry.key] = computed
+		entries = append(entries, entry)
+		return true
+	}
+	for item := range children(n) {
+		if f.remaining < 0 {
+			return nil, false
+		}
+		f.remaining -= 2
+		switch item.Kind() {
+		case "spread_element":
+			resolved, ref, nextTrail := f.resolveConstOrImport(first(item), trail)
+			if ref.file != "" || resolved == nil {
+				return nil, false
+			}
+			resolved, _ = f.unwrapToolValue(resolved, false, false)
+			if kind(resolved) != "object" || f.mutated[resolved.Id()] {
+				return nil, false
+			}
+			sub, ok := f.objectWithComputedKeys(resolved, nextTrail, depth+1)
+			if !ok {
+				return nil, false
+			}
+			for _, entry := range sub {
+				if entry.key == "" {
+					entries = append(entries, entry)
+					continue
+				}
+				if pos, exists := index[entry.key]; exists {
+					entries[pos].value = entry.value
+					continue
+				}
+				index[entry.key] = len(entries)
+				entries = append(entries, entry)
+			}
+		case "pair":
+			keyNode, valNode := item.ChildByFieldName("key"), item.ChildByFieldName("value")
+			key, keyExpr, computed, ok := f.computedObjectKey(keyNode, trail, depth)
+			if !ok {
+				return nil, false
+			}
+			if !put(computedObjectField{key: key, keyExpr: keyExpr, value: valNode}, computed) {
+				return nil, false
+			}
+		case "shorthand_property_identifier":
+			if !put(computedObjectField{key: f.text(item), value: item}, false) {
+				return nil, false
+			}
+		case "method_definition":
+			keyNode := item.ChildByFieldName("name")
+			key, keyExpr, computed, ok := f.computedObjectKey(keyNode, trail, depth)
+			if !ok {
+				return nil, false
+			}
+			if !put(computedObjectField{key: key, keyExpr: keyExpr, value: item}, computed) {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	slices.SortStableFunc(entries, func(a, b computedObjectField) int {
+		switch {
+		case a.key != "" && b.key == "":
+			return -1
+		case a.key == "" && b.key != "":
+			return 1
+		case a.key != "" && b.key != "":
+			return strings.Compare(a.key, b.key)
+		default:
+			return 0
+		}
+	})
+	return entries, true
 }
 
 // annotationImportRef resolves a local const alias chain to an imported

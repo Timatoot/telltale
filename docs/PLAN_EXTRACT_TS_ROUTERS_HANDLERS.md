@@ -139,21 +139,21 @@ golangci-lint run ./internal/extract/typescript/...
 
 - **Depends on:** `PLAN_EXTRACT_TS_SDK_WRAPPERS` Slice 3 (for `+` / constant folding in keys)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/typescript/routers.go`, `declarative.go`, `factory_loop.go`, `ts_gaps.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/routers.go`, `declarative.go`, `factory_loop.go`, `ts_gaps.go`:
     - Add `"run"` and `"call"` to recognized descriptor handler field names everywhere `{"handler", "execute", "callback", "fn"}` is matched (`routers.go:303, :1032, :1073, :2030`, `declarative.go:246`, `factory_loop.go:436`).
     - Fix `isSimpleInlineListingArray` (`routers.go:661-681`): return `false` when any element is a `call_expression` (such as `Object.freeze({...})`) so `listing()` routes through `buildToolListExpr` which already unwraps `Object.freeze(...)`.
     - In `ftResolveStaticArrayDepth` (`factory_loop.go:237-301`): unwrap `Object.freeze([...])` and resolve local/imported `call_expression` array factories (`buildTools(cat)`) via `buildFunctionToolResultExpr` / `fnToolExports` (depth ≤ 4, cap ≤ 128).
     - In `ts_gaps.go:313-331` (`looksLikeStaticToolReturn`): extend exported array-factory recognition beyond bare `"array"` / `"object"` to also accept `Object.freeze([...])`, `[...a, ...b]`, `a.concat(b)`, and ternary array expressions (rejecting mutated push-built arrays cleanly).
-  - [ ] `[MODIFY]` `internal/extract/typescript/routers.go` & `internal/extract/typescript/ts_gaps.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/routers.go` & `internal/extract/typescript/ts_gaps.go`:
     - **Category-array objects (`apify` `toolCategories`):**
       - Define CST-free `toolCategoryMapExport` (`map[string]*toolListExpr`, capped at 64 categories, 128 total descriptors) on `moduleSummary` for immutable objects whose property values resolve via `buildToolListExpr` (`export const toolCategories = { actors: [...], docs: [...] } satisfies Record<string, ToolEntry[]>`).
       - Support `toolCategories.actors` in `buildToolListExprInClass` `case "member_expression":` (`routers.go:340-348`, same-file and imported, depth ≤ 4).
       - Support `Object.values(toolCategories).flat()` and `Object.values(toolCategories).flatMap(...)` (plus `.flat()` on static array-of-arrays) in `buildCallToolListExpr` (`ts_gaps.go:402-482`), flattening deterministically in sorted category/declaration order under the shared 128-descriptor cap (`[TSR-RISK-03]`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/annotations.go`, `declarative.go`, `ts_gaps.go`, `routers.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/annotations.go`, `declarative.go`, `ts_gaps.go`, `routers.go`:
     - **Computed constant keys in tool/handler/metadata tables (`bytebase/dbhub`):**
       - Add a bounded helper `objectWithComputedKeys` (used by `declarative.go:buildToolObjectMapExpr`, `ts_gaps.go:buildRecordCollectionToolList`, and `routers.go:buildHandlerMapProperty`) that resolves `computed_property_name` keys via `constString` / `buildConstExpr` (same-file or imported string constant, depth ≤ 4), marking incomplete ONLY if a computed key fails to resolve or duplicates an existing key.
       - Support `"createHandler"` as a 1-hop handler factory property in `buildHandlerMapProperty` / `buildToolDesc`: when `createHandler` points to a local or imported function (depth ≤ 4) whose body returns a single inner async/sync handler function (`return async (args, extra) => ...`), summarize that inner returned handler's `bodySummary` cleanly!
-  - [ ] `[MODIFY]` `internal/extract/typescript/declarative_tools_test.go`, `internal/extract/typescript/patterns_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/declarative_tools_test.go`, `internal/extract/typescript/patterns_test.go`:
     - Positive & negative tests for:
       - `buildTools(cat)` returning literal array of `{ name, description, shape, run }` (`cookwala`).
       - `Object.freeze({ name: HELPER_TOOLS.DOCS_SEARCH, inputSchema, call: async ... })` inside `export const toolCategories = { docs: [searchApifyDocs] } satisfies Record<string, ToolEntry[]>` consumed via `toolCategories.docs` and `Object.values(toolCategories).flat()` (`apify`).

@@ -246,8 +246,8 @@ const (
 func hasToolDescriptorField(obj fields) bool {
 	for _, key := range []string{
 		"description",
-		"inputSchema", "schema", "parameters",
-		"handler", "execute", "callback", "fn",
+		"inputSchema", "schema", "parameters", "params", "shape",
+		"handler", "execute", "callback", "fn", "run", "call", "createHandler",
 		"annotations", "title",
 	} {
 		if obj.values[key] != nil {
@@ -384,30 +384,33 @@ func (f *sourceFile) buildToolObjectMapExpr(n *sitter.Node, trail constTrail, de
 	if kind(resolved) != "object" || f.mutated[resolved.Id()] {
 		return nil
 	}
-	obj := f.object(resolved)
-	if !obj.complete || len(obj.values) == 0 {
+	entries, ok := f.objectWithComputedKeys(resolved, nextTrail, 0)
+	if !ok || len(entries) == 0 {
 		return nil
 	}
-	if len(obj.values) > maxStaticListItems {
+	if len(entries) > maxStaticListItems {
 		return &toolListExpr{kind: toolListArray, opaque: true, location: loc}
 	}
-	keys := slices.Sorted(maps.Keys(obj.values))
-	elements := make([]toolListElement, 0, len(keys))
-	for _, key := range keys {
+	elements := make([]toolListElement, 0, len(entries))
+	for _, entry := range entries {
 		if f.remaining < 0 {
 			return nil
 		}
-		val := obj.values[key]
-		if !f.isToolMapEntryLike(val, nextTrail) {
+		if !f.isToolMapEntryLike(entry.value, nextTrail) {
 			return nil
 		}
-		desc := f.buildToolDesc(val, nextTrail, min(depth+1, maxConstDepth-1), false)
+		desc := f.buildToolDesc(entry.value, nextTrail, min(depth+1, maxConstDepth-1), false)
 		if desc == nil {
 			return nil
 		}
-		name := key
-		desc.name = &name
-		desc.nameExpr = nil
+		if entry.keyExpr != nil {
+			desc.name = nil
+			desc.nameExpr = entry.keyExpr
+		} else {
+			name := entry.key
+			desc.name = &name
+			desc.nameExpr = nil
+		}
 		subLoc := desc.location
 		if subLoc.Path == "" {
 			subLoc = loc
@@ -476,6 +479,18 @@ func (f *sourceFile) ftEnqueueDeclarativeMapStatus(toolsNode *sitter.Node, seen 
 		})
 		return declMapEnqueued
 	default:
+		if kind(unwrapped) == "call_expression" {
+			if expr := f.buildToolListExpr(toolsNode, constTrail{}, 0, false); expr != nil {
+				f.remaining -= 48
+				if f.remaining >= 0 {
+					f.pendingDeclarative = append(f.pendingDeclarative, pendingDeclarativeTool{
+						site: *f.location(toolsNode),
+						expr: expr,
+					})
+					return declMapEnqueued
+				}
+			}
+		}
 		return declMapFailed
 	}
 }

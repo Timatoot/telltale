@@ -80,7 +80,9 @@ type moduleSummary struct {
 	schemaWrapperImports   map[string]importRef
 	constExports           map[string]*constExpr
 	toolListExports        map[string]*toolListExpr
+	toolCategoryExports    map[string]toolCategoryMapExport
 	handlerMapExports      map[string]*handlerMapExpr
+	handlerReturnExports   map[string]*handlerBody
 	handlerObjectExports   map[string]map[string]*handlerBody
 	handlerFactoryExports  map[string]map[string]*handlerBody
 	handlerFactoryFns      map[uint64]map[string]*handlerBody
@@ -150,9 +152,10 @@ type moduleSummary struct {
 type importRef struct{ file, name string }
 
 type handlerRef struct {
-	imported   importRef
-	body       *handlerBody
-	handlerObj *handlerObjRef
+	imported        importRef
+	body            *handlerBody
+	handlerObj      *handlerObjRef
+	returnedHandler bool
 }
 
 func nearestConfig(file string, configs []ingest.TSConfigAliases) *ingest.TSConfigAliases {
@@ -745,6 +748,9 @@ func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []impor
 	}
 	if ref.body != nil {
 		return ref.body, true
+	}
+	if ref.returnedHandler {
+		return m.resolveHandlerReturnExport(index, ref.imported, nil)
 	}
 	if ref.handlerObj != nil && ref.handlerObj.prop != "" {
 		body, _ := m.resolveHandlerObjectProp(index, *ref.handlerObj, ref.handlerObj.prop, 0, nil)

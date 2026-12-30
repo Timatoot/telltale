@@ -311,11 +311,14 @@ func (f *sourceFile) returnedListingToolsNode(expr *sitter.Node) (*sitter.Node, 
 }
 
 func (f *sourceFile) looksLikeStaticToolReturn(expr *sitter.Node) bool {
-	if expr == nil || f.remaining < 0 {
+	return f.looksLikeStaticToolReturnDepth(expr, 0)
+}
+
+func (f *sourceFile) looksLikeStaticToolReturnDepth(expr *sitter.Node, depth int) bool {
+	if expr == nil || depth > maxConstDepth || f.remaining < 0 {
 		return false
 	}
-	resolved := f.unwrapConstObj(f.constantValue(expr))
-	resolved = unwrapExpr(resolved)
+	resolved := unwrapExpr(f.constantValue(expr))
 	if resolved == nil || f.mutated[resolved.Id()] {
 		return false
 	}
@@ -325,6 +328,36 @@ func (f *sourceFile) looksLikeStaticToolReturn(expr *sitter.Node) bool {
 	case "object":
 		obj := f.object(resolved)
 		return obj.complete && obj.values["name"] != nil
+	case "ternary_expression":
+		consequence := resolved.ChildByFieldName("consequence")
+		alternative := resolved.ChildByFieldName("alternative")
+		if consequence == nil || alternative == nil {
+			return false
+		}
+		return f.looksLikeStaticToolReturnDepth(consequence, depth+1) &&
+			f.looksLikeStaticToolReturnDepth(alternative, depth+1)
+	case "call_expression":
+		if f.objectFreezeCalls[resolved.Id()] {
+			arg := onlyArgument(resolved.ChildByFieldName("arguments"))
+			return f.looksLikeStaticToolReturnDepth(arg, depth+1)
+		}
+		if target := f.callTargets[resolved.Id()]; target != nil && f.isIdentityFunction(target) {
+			arg := onlyArgument(resolved.ChildByFieldName("arguments"))
+			return f.looksLikeStaticToolReturnDepth(arg, depth+1)
+		}
+		fn := unwrapExpr(resolved.ChildByFieldName("function"))
+		if kind(fn) == "member_expression" && f.text(fn.ChildByFieldName("property")) == "concat" {
+			if !f.looksLikeStaticToolReturnDepth(fn.ChildByFieldName("object"), depth+1) {
+				return false
+			}
+			for arg := range children(resolved.ChildByFieldName("arguments")) {
+				if kind(arg) == "spread_element" || !f.looksLikeStaticToolReturnDepth(arg, depth+1) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
 	default:
 		return false
 	}
@@ -494,6 +527,107 @@ func (f *sourceFile) validateToolListMapCallback(cb *sitter.Node) bool {
 	return f.functionProjectsToolName(fn, paramName, 0)
 }
 
+func flattenToolListExpr(expr *toolListExpr, loc model.Location) *toolListExpr {
+	if expr == nil {
+		return nil
+	}
+	switch expr.kind {
+	case toolListCategoryValues:
+		return &toolListExpr{kind: toolListCategoryFlat, ref: expr.ref, location: loc}
+	case toolListCategoryFlat:
+		return expr
+	case toolListUnion:
+		parts := make([]*toolListExpr, 0, len(expr.parts))
+		for _, part := range expr.parts {
+			parts = append(parts, flattenToolListExpr(part, loc))
+		}
+		return &toolListExpr{kind: toolListUnion, parts: parts, location: loc}
+	case toolListConcat:
+		parts := make([]*toolListExpr, 0, len(expr.parts))
+		for _, part := range expr.parts {
+			parts = append(parts, flattenToolListExpr(part, loc))
+		}
+		return &toolListExpr{kind: toolListConcat, parts: parts, location: loc}
+	case toolListArray:
+		if expr.opaque || len(expr.elements) == 0 {
+			return expr
+		}
+		parts := make([]*toolListExpr, 0, len(expr.elements))
+		for _, el := range expr.elements {
+			if el.opaque || el.expr == nil {
+				parts = append(parts, &toolListExpr{kind: toolListArray, opaque: true, location: el.location})
+				continue
+			}
+			parts = append(parts, el.expr)
+		}
+		if len(parts) == 1 {
+			return parts[0]
+		}
+		return &toolListExpr{kind: toolListConcat, parts: parts, location: loc}
+	default:
+		return expr
+	}
+}
+
+func (f *sourceFile) categoryParamProjection(ret *sitter.Node, param string, depth int) bool {
+	if ret == nil || depth > maxConstDepth || f.remaining < 0 || param == "" {
+		return false
+	}
+	u := unwrapExpr(ret)
+	if kind(u) == "identifier" && f.text(u) == param {
+		return true
+	}
+	if kind(u) != "call_expression" {
+		return false
+	}
+	fn := unwrapExpr(u.ChildByFieldName("function"))
+	if kind(fn) != "member_expression" {
+		return false
+	}
+	obj := unwrapExpr(fn.ChildByFieldName("object"))
+	if kind(obj) == "identifier" {
+		if f.text(obj) != param {
+			return false
+		}
+	} else if !f.categoryParamProjection(obj, param, depth+1) {
+		return false
+	}
+	switch f.text(fn.ChildByFieldName("property")) {
+	case "flat", "filter":
+		return true
+	case "map":
+		cb := onlyArgument(u.ChildByFieldName("arguments"))
+		return f.validateToolListMapCallback(cb)
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) validateToolListFlatMapCallback(cb *sitter.Node) bool {
+	fn := f.resolveProjectionFunction(cb)
+	if fn == nil || f.remaining < 0 {
+		return false
+	}
+	params := f.callbackParamPatterns(fn)
+	if len(params) != 1 || kind(params[0]) != "identifier" {
+		return false
+	}
+	param := f.text(params[0])
+	if param == "" {
+		return false
+	}
+	returns, ok := f.functionReturnExprs(fn)
+	if !ok || len(returns) == 0 {
+		return false
+	}
+	for _, ret := range returns {
+		if !f.categoryParamProjection(ret, param, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, depth int, forExport bool, classID uint64, loc model.Location) *toolListExpr {
 	if call == nil || depth > maxToolListDepth || f.remaining < 0 {
 		return nil
@@ -526,6 +660,18 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 				return nil
 			}
 			return f.buildToolListExprInClass(obj, trail, depth+1, forExport, classID)
+		case "flat":
+			obj := unwrapExpr(fn.ChildByFieldName("object"))
+			expr := f.buildToolListExprInClass(obj, trail, depth+1, forExport, classID)
+			return flattenToolListExpr(expr, loc)
+		case "flatMap":
+			cb := onlyArgument(call.ChildByFieldName("arguments"))
+			if cb == nil || !f.validateToolListFlatMapCallback(cb) {
+				return nil
+			}
+			obj := unwrapExpr(fn.ChildByFieldName("object"))
+			expr := f.buildToolListExprInClass(obj, trail, depth+1, forExport, classID)
+			return flattenToolListExpr(expr, loc)
 		case "filter":
 			return f.buildToolListExprInClass(fn.ChildByFieldName("object"), trail, depth+1, forExport, classID)
 		case "concat":
@@ -550,6 +696,14 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 	if collKind, ok := f.objectCollectionCalls[call.Id()]; ok {
 		if collKind != objectCollectionValues && collKind != objectCollectionEntries {
 			return nil
+		}
+		if collKind == objectCollectionValues {
+			arg := onlyArgument(call.ChildByFieldName("arguments"))
+			if ref, ok := f.categoryMapRefForObject(arg, trail); ok {
+				if ref.file != f.path || f.toolCategoryExports[ref.name] != nil {
+					return &toolListExpr{kind: toolListCategoryValues, ref: ref, location: loc}
+				}
+			}
 		}
 		return f.buildRecordCollectionToolList(call, collKind, nil, trail, depth, forExport, loc)
 	}
@@ -723,24 +877,24 @@ func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKi
 	if arg == nil {
 		return nil
 	}
-	resolved := unwrapExpr(f.constantValue(arg))
+	resolved, _ := f.unwrapToolValue(f.constantValue(arg), false, true)
+	resolved = unwrapExpr(resolved)
 	if kind(resolved) != "object" || f.mutated[resolved.Id()] {
 		return nil
 	}
-	obj := f.object(resolved)
-	if !obj.complete || len(obj.values) == 0 {
+	entries, ok := f.objectWithComputedKeys(resolved, trail, 0)
+	if !ok || len(entries) == 0 {
 		return nil
 	}
-	if len(obj.values) > maxStaticListItems {
+	if len(entries) > maxStaticListItems {
 		return &toolListExpr{kind: toolListArray, opaque: true, location: loc}
 	}
-	keys := slices.Sorted(maps.Keys(obj.values))
-	elements := make([]toolListElement, 0, len(keys))
-	for _, key := range keys {
+	elements := make([]toolListElement, 0, len(entries))
+	for _, entry := range entries {
 		if f.remaining < 0 {
 			return nil
 		}
-		desc := f.buildToolDesc(obj.values[key], trail, min(depth+1, maxConstDepth-1), false)
+		desc := f.buildToolDesc(entry.value, trail, min(depth+1, maxConstDepth-1), false)
 		if desc == nil {
 			return nil
 		}
@@ -749,9 +903,14 @@ func (f *sourceFile) buildRecordCollectionToolList(collCall *sitter.Node, collKi
 				return nil
 			}
 		} else if collKind != objectCollectionValues || (desc.name == nil && desc.nameExpr == nil) {
-			name := key
-			desc.name = &name
-			desc.nameExpr = nil
+			if entry.keyExpr != nil {
+				desc.name = nil
+				desc.nameExpr = entry.keyExpr
+			} else {
+				name := entry.key
+				desc.name = &name
+				desc.nameExpr = nil
+			}
 		}
 		subLoc := desc.location
 		sub := &toolListExpr{kind: toolListItem, desc: desc, location: subLoc, identityRefs: desc.identityRefs}

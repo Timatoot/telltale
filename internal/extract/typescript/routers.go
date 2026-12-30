@@ -47,7 +47,12 @@ const (
 	toolListListingCall
 	toolListCallOrIdentity
 	toolListUnion
+	toolListCategoryMember
+	toolListCategoryFlat
+	toolListCategoryValues
 )
+
+type toolCategoryMapExport map[string]*toolListExpr
 
 type toolListElement struct {
 	spread   bool
@@ -60,6 +65,7 @@ type toolListExpr struct {
 	kind         toolListExprKind
 	desc         *toolDescSummary
 	ref          importRef
+	category     string
 	identityRefs []importRef
 	elements     []toolListElement
 	parts        []*toolListExpr
@@ -286,7 +292,7 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 		}
 	}
 	var schemaNode *sitter.Node
-	for _, key := range []string{"inputSchema", "schema", "parameters", "params"} {
+	for _, key := range []string{"inputSchema", "schema", "parameters", "params", "shape"} {
 		if v := obj.values[key]; v != nil {
 			schemaNode = v
 			break
@@ -296,18 +302,9 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 		desc.hasSchemaField = true
 		desc.schemaExpr = f.buildSchemaExpr(schemaNode, trail, depth+1, false)
 	}
-	var handlerNode *sitter.Node
-	for _, key := range []string{"handler", "execute", "callback", "fn"} {
-		if v := obj.values[key]; v != nil {
-			handlerNode = v
-			break
-		}
-	}
-	if handlerNode != nil {
-		if hr, ok := f.nodeHandlerRef(handlerNode); ok {
-			desc.handlerRef = hr
-			desc.hasHandler = true
-		}
+	if hr, ok := f.descriptorHandlerRef(obj, trail, depth); ok {
+		desc.handlerRef = hr
+		desc.hasHandler = true
 	}
 	desc.metadataBytes += 128
 	f.remaining -= desc.metadataBytes
@@ -315,6 +312,175 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 		return nil
 	}
 	return desc
+}
+
+var descriptorHandlerFields = []string{"handler", "execute", "callback", "fn", "run", "call", "createHandler"}
+
+func (f *sourceFile) descriptorHandlerRef(obj fields, trail constTrail, depth int) (handlerRef, bool) {
+	for _, key := range descriptorHandlerFields {
+		v := obj.values[key]
+		if v == nil {
+			continue
+		}
+		if key == "createHandler" {
+			return f.createHandlerRef(v, depth+1)
+		}
+		return f.nodeHandlerRef(v)
+	}
+	return handlerRef{}, false
+}
+
+func descriptorHandlerNode(obj fields) *sitter.Node {
+	for _, key := range descriptorHandlerFields {
+		if v := obj.values[key]; v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+// returnedHandlerBody resolves a single factory function whose body returns
+// exactly one inner handler function.
+func (f *sourceFile) returnedHandlerBody(fn *sitter.Node, depth int) (*handlerBody, bool) {
+	if fn == nil || depth > maxConstDepth || f.remaining < 0 || f.mutatedFns[fn.Id()] || f.mutated[fn.Id()] {
+		return nil, false
+	}
+	returns, ok := f.functionReturnExprs(fn)
+	if !ok || len(returns) != 1 {
+		return nil, false
+	}
+	ret := unwrapExpr(returns[0])
+	if isFunction(ret) {
+		if f.mutated[ret.Id()] || f.mutatedFns[ret.Id()] {
+			return nil, false
+		}
+		f.remaining -= 32
+		if f.remaining < 0 {
+			return nil, false
+		}
+		return f.body(ret), true
+	}
+	if resolved := unwrapExpr(f.constantValue(ret)); isFunction(resolved) {
+		if f.mutated[resolved.Id()] || f.mutatedFns[resolved.Id()] {
+			return nil, false
+		}
+		return f.body(resolved), true
+	}
+	if kind(ret) == "call_expression" {
+		callee := unwrapExpr(ret.ChildByFieldName("function"))
+		if target := f.resolveProjectionFunction(callee); target != nil {
+			return f.returnedHandlerBody(target, depth+1)
+		}
+	}
+	return nil, false
+}
+
+// createHandlerRef resolves a `createHandler` property pointing at a local or
+// imported factory whose body returns the inner handler function.
+func (f *sourceFile) createHandlerRef(n *sitter.Node, depth int) (handlerRef, bool) {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return handlerRef{}, false
+	}
+	u := unwrapExpr(n)
+	if kind(u) == "call_expression" {
+		fn := unwrapExpr(u.ChildByFieldName("function"))
+		if fn == nil {
+			return handlerRef{}, false
+		}
+		u = fn
+	}
+	resolved, ref, _ := f.resolveConstOrImport(u, constTrail{})
+	if ref.file != "" && ref.name != "" && ref.name != "*" {
+		if f.isMutatedImport(ref) {
+			return handlerRef{}, false
+		}
+		f.remaining -= 32 + len(ref.name)
+		if f.remaining < 0 {
+			return handlerRef{}, false
+		}
+		return handlerRef{imported: ref, returnedHandler: true}, true
+	}
+	fn := f.resolveProjectionFunction(u)
+	if fn == nil && resolved != nil && isFunction(unwrapExpr(resolved)) {
+		fn = unwrapExpr(resolved)
+	}
+	if fn == nil {
+		return handlerRef{}, false
+	}
+	body, ok := f.returnedHandlerBody(fn, depth)
+	if !ok || body == nil {
+		return handlerRef{}, false
+	}
+	return handlerRef{body: body}, true
+}
+
+func (f *sourceFile) materializeHandlerReturnExports() {
+	if f.remaining < 0 {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.exportWrapperCandidates)) {
+		if f.remaining < 0 {
+			return
+		}
+		cand := f.exportWrapperCandidates[name]
+		if cand.fnNode == nil || !isFunction(cand.fnNode) {
+			continue
+		}
+		body, ok := f.returnedHandlerBody(cand.fnNode, 0)
+		if !ok || body == nil {
+			continue
+		}
+		f.remaining -= 48 + len(name)
+		if f.remaining < 0 {
+			return
+		}
+		if f.handlerReturnExports == nil {
+			f.handlerReturnExports = make(map[string]*handlerBody)
+		}
+		f.handlerReturnExports[name] = body
+	}
+}
+
+func (m *moduleSummary) resolveHandlerReturnExport(index moduleIndex, ref importRef, stack []importRef) (*handlerBody, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 || ref.file == "" || ref.name == "" || ref.name == "*" {
+		return nil, false
+	}
+	if len(stack) >= 5 || slices.Contains(stack, ref) {
+		return nil, false
+	}
+	stack = append(stack, ref)
+	mod := index[ref.file]
+	if mod == nil {
+		return nil, false
+	}
+	if body, ok := mod.handlerReturnExports[ref.name]; ok && body != nil {
+		return body, true
+	}
+	if target, ok := mod.exports[ref.name]; ok {
+		if target.imported.file != "" {
+			return m.resolveHandlerReturnExport(index, target.imported, stack)
+		}
+		return nil, false
+	}
+	if ref.name == "default" {
+		return nil, false
+	}
+	var found *handlerBody
+	for _, file := range mod.stars {
+		body, ok := m.resolveHandlerReturnExport(index, importRef{file: file, name: ref.name}, stack)
+		if m.remaining < 0 {
+			return nil, false
+		}
+		if !ok || body == nil {
+			continue
+		}
+		if found != nil && found != body {
+			return nil, false
+		}
+		found = body
+	}
+	return found, found != nil
 }
 
 func (f *sourceFile) buildToolListExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) *toolListExpr {
@@ -348,6 +514,15 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 		if iref := f.importRefs[resolved.Id()]; iref.file != "" && !f.isMutatedImport(iref) {
 			f.remaining -= 32 + len(iref.name)
 			return &toolListExpr{kind: toolListImport, ref: iref, location: loc}
+		}
+		if prop := f.text(resolved.ChildByFieldName("property")); prop != "" {
+			if ref, ok := f.categoryMapRefForObject(resolved.ChildByFieldName("object"), nextTrail); ok {
+				f.remaining -= 32 + len(prop)
+				if f.remaining < 0 {
+					return nil
+				}
+				return &toolListExpr{kind: toolListCategoryMember, ref: ref, category: prop, location: loc}
+			}
 		}
 		return nil
 	case "array":
@@ -407,7 +582,200 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 	}
 }
 
+func (f *sourceFile) categoryMapRefForObject(objNode *sitter.Node, trail constTrail) (importRef, bool) {
+	if objNode == nil {
+		return importRef{}, false
+	}
+	u := unwrapExpr(objNode)
+	if u == nil {
+		return importRef{}, false
+	}
+	if ref := f.importRefs[u.Id()]; ref.file != "" && ref.name != "" && ref.name != "*" {
+		if f.isMutatedImport(ref) {
+			return importRef{}, false
+		}
+		return ref, true
+	}
+	resolved, ref, _ := f.resolveConstOrImport(u, trail)
+	if ref.file != "" && ref.name != "" && ref.name != "*" {
+		if f.isMutatedImport(ref) {
+			return importRef{}, false
+		}
+		return ref, true
+	}
+	if kind(u) == "identifier" || kind(u) == "shorthand_property_identifier" {
+		name := f.text(u)
+		if name == "" {
+			return importRef{}, false
+		}
+		if _, ok := f.toolCategoryExports[name]; ok {
+			if localRef := (importRef{file: f.path, name: name}); !f.isMutatedImport(localRef) {
+				return localRef, true
+			}
+			return importRef{}, false
+		}
+		return importRef{}, false
+	}
+	if kind(u) == "member_expression" && resolved != nil {
+		if ref := f.importRefs[resolved.Id()]; ref.file != "" && ref.name != "" && ref.name != "*" {
+			if !f.isMutatedImport(ref) {
+				return ref, true
+			}
+		}
+	}
+	return importRef{}, false
+}
+
+func countToolListExprItems(expr *toolListExpr) (int, bool) {
+	if expr == nil || expr.opaque {
+		return 0, false
+	}
+	switch expr.kind {
+	case toolListItem:
+		return 1, true
+	case toolListArray:
+		total := 0
+		for _, el := range expr.elements {
+			if el.opaque || el.expr == nil {
+				return total, false
+			}
+			n, exact := countToolListExprItems(el.expr)
+			total += n
+			if !exact {
+				return total, false
+			}
+		}
+		return total, true
+	case toolListConcat, toolListUnion:
+		total := 0
+		for _, part := range expr.parts {
+			n, exact := countToolListExprItems(part)
+			total += n
+			if !exact {
+				return total, false
+			}
+		}
+		return total, true
+	default:
+		return 0, false
+	}
+}
+
+func (f *sourceFile) looksLikeCategoryValue(n *sitter.Node, depth int) bool {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return false
+	}
+	resolved := unwrapExpr(f.constantValue(n))
+	if resolved == nil {
+		switch kind(unwrapExpr(n)) {
+		case "identifier", "member_expression", "call_expression":
+			return true
+		default:
+			return false
+		}
+	}
+	switch kind(resolved) {
+	case "array", "ternary_expression", "member_expression", "identifier":
+		return true
+	case "call_expression":
+		if f.objectFreezeCalls[resolved.Id()] {
+			return f.looksLikeCategoryValue(onlyArgument(resolved.ChildByFieldName("arguments")), depth+1)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) materializeToolCategoryExports() {
+	if f.remaining < 0 {
+		return
+	}
+	if f.toolCategoryExports == nil {
+		f.toolCategoryExports = make(map[string]toolCategoryMapExport)
+	}
+	type categoryCandidate struct {
+		name    string
+		entries []computedObjectField
+	}
+	var candidates []categoryCandidate
+	for _, name := range slices.Sorted(maps.Keys(f.exportConstCandidates)) {
+		if f.remaining < 0 {
+			return
+		}
+		cand := f.exportConstCandidates[name]
+		if cand.node == nil || cand.imported.file != "" || f.mutated[cand.node.Id()] {
+			continue
+		}
+		resolved, _ := f.unwrapToolValue(f.constantValue(cand.node), false, false)
+		resolved = unwrapExpr(resolved)
+		if kind(resolved) != "object" || f.mutated[resolved.Id()] {
+			continue
+		}
+		entries, ok := f.objectWithComputedKeys(resolved, constTrail{}, 0)
+		if !ok || len(entries) == 0 || len(entries) > 64 {
+			continue
+		}
+		hasCategoryValue := false
+		for _, entry := range entries {
+			if entry.key != "" && entry.keyExpr == nil && f.looksLikeCategoryValue(entry.value, 0) {
+				hasCategoryValue = true
+				break
+			}
+		}
+		if !hasCategoryValue {
+			continue
+		}
+		candidates = append(candidates, categoryCandidate{name: name, entries: entries})
+		// Reserve the name so self/forward category references can be deferred.
+		f.toolCategoryExports[name] = make(toolCategoryMapExport)
+	}
+	for _, cand := range candidates {
+		if f.remaining < 0 {
+			return
+		}
+		entries := cand.entries
+		catMap := make(toolCategoryMapExport, len(entries))
+		valid := true
+		total := 0
+		for _, entry := range entries {
+			if f.remaining < 0 {
+				return
+			}
+			if entry.key == "" || entry.keyExpr != nil {
+				valid = false
+				break
+			}
+			expr := f.buildToolListExprInClass(entry.value, constTrail{}, 1, false, 0)
+			if expr == nil || expr.kind == toolListItem || expr.opaque {
+				valid = false
+				break
+			}
+			count, exact := countToolListExprItems(expr)
+			if exact {
+				if total+count > maxStaticListItems {
+					valid = false
+					break
+				}
+				total += count
+			}
+			catMap[entry.key] = expr
+		}
+		if !valid {
+			delete(f.toolCategoryExports, cand.name)
+			continue
+		}
+		f.remaining -= 32 + len(cand.name) + len(entries)*16
+		if f.remaining < 0 {
+			return
+		}
+		f.toolCategoryExports[cand.name] = catMap
+	}
+}
+
 func (f *sourceFile) materializeToolExports() {
+	f.materializeHandlerReturnExports()
+	f.materializeToolCategoryExports()
 	for _, name := range slices.Sorted(maps.Keys(f.exportConstCandidates)) {
 		if f.remaining < 0 {
 			return
@@ -613,9 +981,94 @@ func (m *moduleSummary) evalToolList(index moduleIndex, expr *toolListExpr, stac
 			return m.evalToolList(index, expr.parts[0], stack, depth+1, out, failed, requireArray)
 		}
 		return m.evalToolList(index, expr.parts[1], stack, depth+1, out, failed, requireArray)
+	case toolListCategoryMember:
+		catMap, nextStack, ok := m.evalToolCategoryMap(index, expr.ref, stack, depth+1)
+		if !ok {
+			return false, false
+		}
+		member := catMap[expr.category]
+		if member == nil {
+			return false, false
+		}
+		return m.evalToolList(index, member, nextStack, depth+1, out, failed, requireArray)
+	case toolListCategoryFlat:
+		catMap, nextStack, ok := m.evalToolCategoryMap(index, expr.ref, stack, depth+1)
+		if !ok {
+			return false, false
+		}
+		allOK := true
+		for _, category := range slices.Sorted(maps.Keys(catMap)) {
+			if m.remaining < 0 {
+				return false, false
+			}
+			member := catMap[category]
+			if member == nil {
+				allOK = false
+				continue
+			}
+			pok, pOver := m.evalToolList(index, member, nextStack, depth+1, out, failed, false)
+			if pOver || len(*out) > maxStaticListItems {
+				return false, true
+			}
+			if !pok {
+				allOK = false
+			}
+		}
+		return allOK, false
 	default:
 		return false, false
 	}
+}
+
+func (m *moduleSummary) evalToolCategoryMap(index moduleIndex, ref importRef, stack []importRef, depth int) (toolCategoryMapExport, []importRef, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 || depth > maxRouterDepth || ref.file == "" || ref.name == "" || ref.name == "*" {
+		return nil, nil, false
+	}
+	if slices.Contains(stack, ref) {
+		return nil, nil, false
+	}
+	next := make([]importRef, len(stack), len(stack)+1)
+	copy(next, stack)
+	next = append(next, ref)
+	mod := index[ref.file]
+	if mod == nil {
+		return nil, nil, false
+	}
+	if catMap, ok := mod.toolCategoryExports[ref.name]; ok && len(catMap) > 0 {
+		return catMap, next, true
+	}
+	if target, ok := mod.exports[ref.name]; ok {
+		if target.imported.file != "" {
+			return m.evalToolCategoryMap(index, target.imported, next, depth+1)
+		}
+		return nil, nil, false
+	}
+	if ref.name == "default" {
+		return nil, nil, false
+	}
+	var found toolCategoryMapExport
+	var foundNext []importRef
+	foundCount := 0
+	for _, star := range mod.stars {
+		catMap, probeNext, ok := m.evalToolCategoryMap(index, importRef{file: star, name: ref.name}, next, depth+1)
+		if m.remaining < 0 {
+			return nil, nil, false
+		}
+		if !ok || len(catMap) == 0 {
+			continue
+		}
+		foundCount++
+		if foundCount > 1 {
+			return nil, nil, false
+		}
+		found = catMap
+		foundNext = probeNext
+	}
+	if foundCount == 1 {
+		return found, foundNext, true
+	}
+	return nil, nil, false
 }
 
 func (m *moduleSummary) resolveToolFnExport(index moduleIndex, ref importRef, listing bool, stack []importRef, depth int) (*toolListExpr, bool) {
@@ -668,6 +1121,9 @@ func (f *sourceFile) isSimpleInlineListingArray(array *sitter.Node) bool {
 		}
 		resolved, ref, _ := f.resolveConstOrImport(orig, constTrail{})
 		if ref.file != "" {
+			return false
+		}
+		if kind(orig) == "call_expression" || kind(resolved) == "call_expression" {
 			return false
 		}
 		if kind(resolved) == "member_expression" && f.importRefs[resolved.Id()].file != "" {
@@ -1006,6 +1462,21 @@ func (f *sourceFile) buildHandlerMapExpr(n *sitter.Node, trail constTrail, depth
 	return &handlerMapExpr{kind: handlerMapLiteral, entries: entries}
 }
 
+func (f *sourceFile) handlerMapValueRef(valNode *sitter.Node, trail constTrail, depth int) (handlerRef, bool) {
+	if hr, ok := f.nodeHandlerRef(valNode); ok {
+		return hr, true
+	}
+	if valNode == nil {
+		return handlerRef{}, false
+	}
+	objNode := unwrapExpr(f.unwrapConstObj(f.constantValue(valNode)))
+	if kind(objNode) != "object" || f.mutated[objNode.Id()] {
+		return handlerRef{}, false
+	}
+	obj := f.object(objNode)
+	return f.descriptorHandlerRef(obj, trail, depth)
+}
+
 func (f *sourceFile) buildHandlerMapProperty(keyNode, valNode *sitter.Node, trail constTrail, depth int) handlerMapEntry {
 	var entry handlerMapEntry
 	switch kind(keyNode) {
@@ -1019,36 +1490,20 @@ func (f *sourceFile) buildHandlerMapProperty(keyNode, valNode *sitter.Node, trai
 			return entry
 		}
 	case "computed_property_name":
-		inner := first(keyNode)
-		if s := f.constString(inner); s != nil {
-			entry.key = *s
-		} else if ce := f.buildConstExpr(inner, trail, depth+1, false); ce != nil {
-			entry.keyExpr = ce
-		} else {
+		key, ce, ok := f.computedPropertyKey(keyNode, trail, depth)
+		if !ok {
 			entry.opaque = true
 			return entry
 		}
+		entry.key = key
+		entry.keyExpr = ce
 	default:
 		entry.opaque = true
 		return entry
 	}
-	if hr, ok := f.nodeHandlerRef(valNode); ok {
+	if hr, ok := f.handlerMapValueRef(valNode, trail, depth); ok {
 		entry.handler = hr
 		entry.hasHandler = true
-	} else if valNode != nil {
-		objNode := unwrapExpr(f.unwrapConstObj(f.constantValue(valNode)))
-		if kind(objNode) == "object" && !f.mutated[objNode.Id()] {
-			obj := f.object(objNode)
-			for _, key := range []string{"handler", "execute", "callback", "fn"} {
-				if v := obj.values[key]; v != nil {
-					if hr, ok := f.nodeHandlerRef(v); ok {
-						entry.handler = hr
-						entry.hasHandler = true
-					}
-					break
-				}
-			}
-		}
 	}
 	return entry
 }
@@ -1063,23 +1518,9 @@ func (f *sourceFile) buildHandlerMapKV(keyNode, valNode *sitter.Node, trail cons
 		entry.opaque = true
 		return entry
 	}
-	if hr, ok := f.nodeHandlerRef(valNode); ok {
+	if hr, ok := f.handlerMapValueRef(valNode, trail, depth); ok {
 		entry.handler = hr
 		entry.hasHandler = true
-	} else if valNode != nil {
-		objNode := unwrapExpr(f.unwrapConstObj(f.constantValue(valNode)))
-		if kind(objNode) == "object" && !f.mutated[objNode.Id()] {
-			obj := f.object(objNode)
-			for _, key := range []string{"handler", "execute", "callback", "fn"} {
-				if v := obj.values[key]; v != nil {
-					if hr, ok := f.nodeHandlerRef(v); ok {
-						entry.handler = hr
-						entry.hasHandler = true
-					}
-					break
-				}
-			}
-		}
 	}
 	return entry
 }
@@ -1256,7 +1697,7 @@ func (f *sourceFile) matchTableLookupNode(n, owner *sitter.Node, env *scope) (*s
 		case "member_expression":
 			prop := f.text(u.ChildByFieldName("property"))
 			switch prop {
-			case "handler", "execute", "callback", "fn":
+			case "handler", "execute", "callback", "fn", "run", "call":
 				obj := unwrapExpr(u.ChildByFieldName("object"))
 				if kind(obj) == "identifier" {
 					if b, ok := env.lookup(f.text(obj)); ok && b.dispatchLookup != nil && b.dispatchLookup.owner == owner.Id() {
@@ -2035,11 +2476,11 @@ func mapDescriptorFieldName(key string) loopBodyField {
 		return loopFieldDescription
 	case "title":
 		return loopFieldTitle
-	case "inputSchema", "schema", "parameters", "params":
+	case "inputSchema", "schema", "parameters", "params", "shape":
 		return loopFieldSchema
 	case "annotations":
 		return loopFieldAnnotations
-	case "handler", "execute", "callback", "fn":
+	case "handler", "execute", "callback", "fn", "run", "call", "createHandler":
 		return loopFieldHandler
 	default:
 		return loopFieldNone
@@ -2274,13 +2715,15 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 		}
 		if kind(unwrapExpr(argNodes[0])) == "object" {
 			obj := f.object(argNodes[0])
+			handlerNode := descriptorHandlerNode(obj)
 			if !obj.complete || f.classifyLoopExpr(obj.values["name"], ctx) != loopFieldName ||
-				f.classifyLoopExpr(obj.values["execute"], ctx) != loopFieldHandler {
+				handlerNode == nil || f.classifyLoopExpr(handlerNode, ctx) != loopFieldHandler {
 				return nil, nil
 			}
 			for k, v := range obj.values {
 				switch k {
-				case "name", "execute":
+				case "name":
+				case "execute", "handler", "callback", "fn", "run", "call", "createHandler":
 				case "description":
 					if f.classifyLoopExpr(v, ctx) != loopFieldDescription {
 						return nil, nil
