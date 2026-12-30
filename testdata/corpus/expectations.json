@@ -270,7 +270,7 @@
         "rationale": "Explicit literal parameterless tool inputSchema declares type object and empty properties without the recommended additionalProperties: false."
       }
     ],
-    "unresolved_descriptions": 2,
+    "unresolved_descriptions": 0,
     "resource_ids": [],
     "transport_ids": [
       "transport:js:server/index.js:stdio#1"
