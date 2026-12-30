@@ -120,6 +120,19 @@ func (f *sourceFile) templateParts(n *sitter.Node, onLiteral func(string) bool, 
 	return flush()
 }
 
+// joinConstStrings concatenates constant-folded string chunks while enforcing
+// the folding byte cap.
+func joinConstStrings(parts ...string) (string, bool) {
+	total := 0
+	for _, part := range parts {
+		if len(part) > maxConstStringBytes-total {
+			return "", false
+		}
+		total += len(part)
+	}
+	return strings.Join(parts, ""), true
+}
+
 func hexEscape(ch byte, s string) (rune, string, bool) {
 	width := 4
 	if ch == 'x' {

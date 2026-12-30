@@ -310,7 +310,7 @@ func TestStringLiterals(t *testing.T) {
 		{"`plain\r\nline\\${literal}`", "plain\nline${literal}", true},
 		{"'line\\\r\ncontinued'", "linecontinued", true},
 		{"`dynamic ${name}`", "", false},
-		{"'a'+'b'", "", false}, {"desc", "", false}, {"makeText()", "", false},
+		{"'a'+'b'", "ab", true}, {"desc", "", false}, {"makeText()", "", false},
 	} {
 		r := extractSource(t, "literal.ts", setup+"s.registerTool('name',{inputSchema:{},description:"+tc.expr+"},()=>1)")
 		if len(r.Tools) != 1 || len(r.ParseErrors) > 0 || len(r.UnresolvedRegistrations) > 0 {

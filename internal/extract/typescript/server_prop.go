@@ -142,16 +142,21 @@ const (
 	constExprImport
 	constExprMember
 	constExprTemplate
+	constExprConcat
+	constExprFallback
+	constExprUnknown
 )
 
 type constExpr struct {
-	kind   constExprKind
-	str    string
-	fields map[string]*constExpr
-	ref    importRef
-	base   *constExpr
-	member string
-	parts  []*constExpr
+	kind        constExprKind
+	str         string
+	fields      map[string]*constExpr
+	ref         importRef
+	base        *constExpr
+	member      string
+	parts       []*constExpr
+	paramSlot   propParamSlot
+	defaultExpr *constExpr
 }
 
 type pendingDesc struct {
@@ -208,6 +213,27 @@ type callArgOrigin struct {
 	origin   serverOrigin
 }
 
+type callArgString struct {
+	paramIdx int
+	value    string
+}
+
+type callTargetKey struct {
+	file string
+	fnID uint64
+}
+
+type callSiteLiteralInfo struct {
+	argCount  int
+	argSpread bool
+	lits      map[int]string
+}
+
+type fallbackValue struct {
+	literal string
+	unknown bool
+}
+
 type serverCallEdge struct {
 	localFnID  uint64
 	localClsID uint64
@@ -215,6 +241,9 @@ type serverCallEdge struct {
 	isNew      bool
 	resultCall bool
 	args       []callArgOrigin
+	argCount   int
+	argSpread  bool
+	stringArgs []callArgString
 }
 
 type fieldAssignEdge struct {
@@ -359,6 +388,27 @@ func (f *sourceFile) constStringDepth(n *sitter.Node, trail constTrail, depth in
 	switch kind(n) {
 	case "template_string":
 		return f.templateStringDepth(n, trail, depth)
+	case "binary_expression":
+		if f.text(n.ChildByFieldName("operator")) != "+" {
+			return nil
+		}
+		left := f.constStringDepth(n.ChildByFieldName("left"), trail, depth+1)
+		if left == nil {
+			return nil
+		}
+		right := f.constStringDepth(n.ChildByFieldName("right"), trail, depth+1)
+		if right == nil {
+			return nil
+		}
+		value, ok := joinConstStrings(*left, *right)
+		if !ok {
+			return nil
+		}
+		f.remaining -= len(value)
+		if f.remaining < 0 {
+			return nil
+		}
+		return &value
 	case "member_expression", "subscript_expression":
 		var prop string
 		if kind(n) == "member_expression" {
@@ -392,7 +442,9 @@ func (f *sourceFile) constStringDepth(n *sitter.Node, trail constTrail, depth in
 		if kind(objNode) != "object" || f.mutated[objNode.Id()] {
 			return nil
 		}
-		obj := f.object(objNode)
+		obj := f.objectWithSpreads(objNode, func(operand *sitter.Node) fields {
+			return f.constSpreadFields(operand, nextTrail, depth+1)
+		})
 		val := obj.values[prop]
 		if val == nil {
 			return nil
@@ -406,18 +458,68 @@ func (f *sourceFile) constStringDepth(n *sitter.Node, trail constTrail, depth in
 	return nil
 }
 
+// constSpreadFields expands an immutable const object spread operand into its
+// field map, failing closed on cycles, mutation, or non-object operands.
+func (f *sourceFile) constSpreadFields(operand *sitter.Node, trail constTrail, depth int) fields {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return fields{}
+	}
+	resolved, nextTrail := f.resolveConst(operand, trail)
+	if resolved == nil {
+		return fields{}
+	}
+	objNode := f.unwrapConstObj(resolved)
+	if kind(objNode) != "object" || f.mutated[resolved.Id()] || f.mutated[objNode.Id()] {
+		return fields{}
+	}
+	return f.objectWithSpreads(objNode, func(inner *sitter.Node) fields {
+		return f.constSpreadFields(inner, nextTrail, depth+1)
+	})
+}
+
+func (f *sourceFile) observeFallbackParamBinary(n *sitter.Node, env *scope) {
+	if n == nil || env == nil || f.remaining < 0 {
+		return
+	}
+	op := f.text(n.ChildByFieldName("operator"))
+	if op != "||" && op != "??" {
+		return
+	}
+	left := unwrapExpr(n.ChildByFieldName("left"))
+	if kind(left) != "identifier" && kind(left) != "shorthand_property_identifier" {
+		return
+	}
+	b, ok := env.lookup(f.text(left))
+	if !ok || b.mutable || b.origin.kind != originParam || b.origin.prop != "" {
+		return
+	}
+	if b.origin.fnID == 0 {
+		return
+	}
+	if f.fallbackParamSlots == nil {
+		f.fallbackParamSlots = make(map[uintptr]propParamSlot)
+	}
+	if len(f.fallbackParamSlots) >= 256 {
+		return
+	}
+	f.fallbackParamSlots[n.Id()] = propParamSlot{file: f.path, fnID: b.origin.fnID, paramIdx: b.origin.paramIdx}
+}
+
 func (f *sourceFile) templateStringDepth(n *sitter.Node, trail constTrail, depth int) *string {
 	if depth > maxConstDepth || f.remaining < 0 {
 		return nil
 	}
 	var out strings.Builder
 	ok := f.templateParts(n, func(s string) bool {
+		if out.Len() > maxConstStringBytes-len(s) {
+			return false
+		}
 		out.WriteString(s)
 		f.remaining -= len(s)
 		return f.remaining >= 0
 	}, func(expr *sitter.Node) bool {
 		sub := f.constStringDepth(expr, trail, depth+1)
-		if sub == nil {
+		if sub == nil || out.Len() > maxConstStringBytes-len(*sub) {
 			return false
 		}
 		out.WriteString(*sub)
@@ -459,6 +561,9 @@ func (f *sourceFile) buildTemplateConstExpr(n *sitter.Node, trail constTrail, de
 			return false
 		}
 		if sub.kind == constExprString {
+			if folded.Len() > maxConstStringBytes-len(sub.str) {
+				return false
+			}
 			folded.WriteString(sub.str)
 			f.remaining -= len(sub.str)
 			if f.remaining < 0 {
@@ -470,7 +575,7 @@ func (f *sourceFile) buildTemplateConstExpr(n *sitter.Node, trail constTrail, de
 		parts = append(parts, sub)
 		return true
 	})
-	if !ok {
+	if !ok || len(parts) > 64 {
 		return nil
 	}
 	if allConst {
@@ -559,7 +664,9 @@ func (f *sourceFile) buildConstExpr(n *sitter.Node, trail constTrail, depth int,
 		if f.mutated[resolved.Id()] || f.mutated[unwrapped.Id()] {
 			return nil
 		}
-		obj := f.object(unwrapped)
+		obj := f.objectWithSpreads(unwrapped, func(operand *sitter.Node) fields {
+			return f.constSpreadFields(operand, nextTrail, depth+1)
+		})
 		fields := make(map[string]*constExpr)
 		for _, k := range slices.Sorted(maps.Keys(obj.values)) {
 			if f.remaining < 0 {
@@ -577,6 +684,51 @@ func (f *sourceFile) buildConstExpr(n *sitter.Node, trail constTrail, depth int,
 		return &constExpr{kind: constExprObject, fields: fields}
 	}
 	switch kind(resolved) {
+	case "binary_expression":
+		if f.text(resolved.ChildByFieldName("operator")) != "+" {
+			return nil
+		}
+		left := f.buildConstExpr(resolved.ChildByFieldName("left"), nextTrail, depth+1, false)
+		if left == nil {
+			return nil
+		}
+		right := f.buildConstExpr(resolved.ChildByFieldName("right"), nextTrail, depth+1, false)
+		if right == nil {
+			return nil
+		}
+		parts := flattenConstParts(left, right)
+		if len(parts) > 64 {
+			return nil
+		}
+		allConst := true
+		total := 0
+		for _, part := range parts {
+			if part.kind != constExprString {
+				allConst = false
+				break
+			}
+			if len(part.str) > maxConstStringBytes-total {
+				return nil
+			}
+			total += len(part.str)
+		}
+		if allConst {
+			var folded strings.Builder
+			for _, part := range parts {
+				folded.WriteString(part.str)
+			}
+			value := folded.String()
+			f.remaining -= 32 + len(value)
+			if f.remaining < 0 {
+				return nil
+			}
+			return &constExpr{kind: constExprString, str: value}
+		}
+		f.remaining -= 32 + len(parts)*16
+		if f.remaining < 0 {
+			return nil
+		}
+		return &constExpr{kind: constExprConcat, parts: parts}
 	case "member_expression", "subscript_expression":
 		if kind(resolved) == "member_expression" {
 			if ref := f.importRefs[resolved.Id()]; ref.file != "" {
@@ -610,6 +762,55 @@ func (f *sourceFile) buildConstExpr(n *sitter.Node, trail constTrail, depth int,
 		return &constExpr{kind: constExprMember, base: base, member: prop}
 	}
 	return nil
+}
+
+func flattenConstParts(exprs ...*constExpr) []*constExpr {
+	var out []*constExpr
+	var appendExpr func(*constExpr)
+	appendExpr = func(e *constExpr) {
+		if e == nil {
+			return
+		}
+		if e.kind == constExprConcat {
+			for _, part := range e.parts {
+				appendExpr(part)
+			}
+			return
+		}
+		if len(out) < 64 {
+			out = append(out, e)
+		}
+	}
+	for _, e := range exprs {
+		appendExpr(e)
+	}
+	return out
+}
+
+// buildToolNameExpr evaluates tool-name expressions, allowing formal parameter
+// logical fallbacks (`name || "default"` / `name ?? "default"`) to fold to the
+// static default and to be specialized per literal call site later.
+func (f *sourceFile) buildToolNameExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) *constExpr {
+	if depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	resolved, ref, nextTrail := f.resolveConstOrImport(n, trail)
+	if ref.file == "" && resolved != nil && kind(resolved) == "binary_expression" {
+		if slot, ok := f.fallbackParamSlots[resolved.Id()]; ok {
+			op := f.text(resolved.ChildByFieldName("operator"))
+			if op == "||" || op == "??" {
+				def := f.buildConstExpr(resolved.ChildByFieldName("right"), nextTrail, depth+1, false)
+				if def != nil && def.kind != constExprObject && def.kind != constExprFallback && def.kind != constExprUnknown {
+					f.remaining -= 32 + len(slot.file)
+					if f.remaining < 0 {
+						return nil
+					}
+					return &constExpr{kind: constExprFallback, paramSlot: slot, defaultExpr: def}
+				}
+			}
+		}
+	}
+	return f.buildConstExpr(n, trail, depth, forExport)
 }
 
 func (f *sourceFile) materializeConstExports() {
@@ -768,7 +969,7 @@ func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack 
 	switch expr.kind {
 	case constExprString, constExprObject:
 		return expr, true
-	case constExprTemplate:
+	case constExprTemplate, constExprConcat:
 		var out strings.Builder
 		for _, part := range expr.parts {
 			if m.remaining < 0 {
@@ -776,6 +977,9 @@ func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack 
 			}
 			res, ok := m.evalConstExpr(index, part, stack, depth+1)
 			if !ok || res == nil || res.kind != constExprString {
+				return nil, false
+			}
+			if out.Len() > maxConstStringBytes-len(res.str) {
 				return nil, false
 			}
 			out.WriteString(res.str)
@@ -790,6 +994,8 @@ func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack 
 			return nil, false
 		}
 		return &constExpr{kind: constExprString, str: value}, true
+	case constExprFallback:
+		return m.evalConstExpr(index, expr.defaultExpr, stack, depth+1)
 	case constExprImport:
 		mod := index[expr.ref.file]
 		if mod == nil || len(stack) >= 5 {
@@ -836,7 +1042,7 @@ func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack 
 
 func (m *moduleSummary) evalConstString(index moduleIndex, expr *constExpr) *string {
 	res, ok := m.evalConstExpr(index, expr, nil, 0)
-	if !ok || res == nil || res.kind != constExprString {
+	if !ok || res == nil || res.kind != constExprString || len(res.str) > maxConstStringBytes {
 		return nil
 	}
 	m.remaining -= len(res.str)
@@ -917,6 +1123,7 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, owner *sit
 	pos := 0
 	for arg := range children(args) {
 		if kind(arg) == "spread_element" {
+			edge.argSpread = true
 			break
 		}
 		ab := f.value(arg, env)
@@ -928,8 +1135,14 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, owner *sit
 				edge.args = append(edge.args, callArgOrigin{paramIdx: pos, prop: prop, origin: ab.objOriginProps[prop]})
 			}
 		}
+		if len(edge.stringArgs) < 32 {
+			if lit := f.constString(arg); lit != nil {
+				edge.stringArgs = append(edge.stringArgs, callArgString{paramIdx: pos, value: *lit})
+			}
+		}
 		pos++
 	}
+	edge.argCount = pos
 	if len(edge.args) == 0 {
 		return
 	}
@@ -1332,6 +1545,169 @@ func resolveFactoryRole(index moduleIndex, file string, fnID uint64, seen []prop
 	return unknown
 }
 
+func collectConstFallbackSlots(exprs map[int]*constExpr) map[propParamSlot]*constExpr {
+	out := make(map[propParamSlot]*constExpr)
+	for _, idx := range slices.Sorted(maps.Keys(exprs)) {
+		collectConstFallbackSlotsIn(exprs[idx], out, 0)
+	}
+	return out
+}
+
+func collectConstFallbackSlotsIn(expr *constExpr, out map[propParamSlot]*constExpr, depth int) {
+	if expr == nil || depth > maxConstDepth || len(out) >= 16 {
+		return
+	}
+	switch expr.kind {
+	case constExprFallback:
+		if _, exists := out[expr.paramSlot]; !exists && expr.defaultExpr != nil {
+			out[expr.paramSlot] = expr.defaultExpr
+		}
+	case constExprConcat, constExprTemplate:
+		for _, part := range expr.parts {
+			collectConstFallbackSlotsIn(part, out, depth+1)
+		}
+	case constExprMember:
+		collectConstFallbackSlotsIn(expr.base, out, depth+1)
+	case constExprObject:
+		for _, k := range slices.Sorted(maps.Keys(expr.fields)) {
+			collectConstFallbackSlotsIn(expr.fields[k], out, depth+1)
+		}
+	}
+}
+
+func buildFallbackVariants(mod *moduleSummary, index moduleIndex, slots map[propParamSlot]*constExpr, callSites map[callTargetKey][]callSiteLiteralInfo) []map[propParamSlot]fallbackValue {
+	slotKeys := slices.SortedFunc(maps.Keys(slots), func(a, b propParamSlot) int {
+		if c := cmp.Compare(a.file, b.file); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.fnID, b.fnID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.paramIdx, b.paramIdx); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.prop, b.prop)
+	})
+	slotValues := make(map[propParamSlot][]fallbackValue, len(slotKeys))
+	for _, slot := range slotKeys {
+		defaultVal := fallbackValue{unknown: true}
+		if s := mod.evalConstString(index, slots[slot]); s != nil {
+			defaultVal = fallbackValue{literal: *s}
+		}
+		seen := make(map[fallbackValue]bool)
+		var values []fallbackValue
+		addValue := func(v fallbackValue) {
+			if seen[v] || len(values) >= 32 {
+				return
+			}
+			seen[v] = true
+			values = append(values, v)
+		}
+		sites := callSites[callTargetKey{file: slot.file, fnID: slot.fnID}]
+		if len(sites) == 0 {
+			addValue(defaultVal)
+		} else {
+			for _, site := range sites {
+				if slot.paramIdx < site.argCount {
+					if lit, ok := site.lits[slot.paramIdx]; ok {
+						addValue(fallbackValue{literal: lit})
+					} else {
+						addValue(fallbackValue{unknown: true})
+					}
+					continue
+				}
+				if site.argSpread {
+					addValue(fallbackValue{unknown: true})
+				} else {
+					addValue(defaultVal)
+				}
+			}
+		}
+		slices.SortStableFunc(values, func(a, b fallbackValue) int {
+			if a.unknown != b.unknown {
+				if a.unknown {
+					return 1
+				}
+				return -1
+			}
+			return cmp.Compare(a.literal, b.literal)
+		})
+		slotValues[slot] = values
+	}
+	variants := []map[propParamSlot]fallbackValue{{}}
+	for _, slot := range slotKeys {
+		values := slotValues[slot]
+		if len(values) == 0 {
+			return nil
+		}
+		var next []map[propParamSlot]fallbackValue
+		for _, variant := range variants {
+			for _, v := range values {
+				if len(next) >= 32 {
+					break
+				}
+				clone := maps.Clone(variant)
+				if clone == nil {
+					clone = make(map[propParamSlot]fallbackValue)
+				}
+				clone[slot] = v
+				next = append(next, clone)
+			}
+		}
+		variants = next
+	}
+	return variants
+}
+
+func substituteFallbackExpr(expr *constExpr, replacements map[propParamSlot]fallbackValue, depth int) *constExpr {
+	if expr == nil || depth > maxConstDepth*2 {
+		return expr
+	}
+	switch expr.kind {
+	case constExprFallback:
+		val, ok := replacements[expr.paramSlot]
+		if !ok {
+			return expr
+		}
+		if val.unknown {
+			return &constExpr{kind: constExprUnknown}
+		}
+		return &constExpr{kind: constExprString, str: val.literal}
+	case constExprConcat, constExprTemplate:
+		clone := *expr
+		clone.parts = make([]*constExpr, len(expr.parts))
+		for i, part := range expr.parts {
+			clone.parts[i] = substituteFallbackExpr(part, replacements, depth+1)
+		}
+		return &clone
+	case constExprMember:
+		clone := *expr
+		clone.base = substituteFallbackExpr(expr.base, replacements, depth+1)
+		return &clone
+	case constExprObject:
+		clone := *expr
+		clone.fields = make(map[string]*constExpr, len(expr.fields))
+		for k, v := range expr.fields {
+			clone.fields[k] = substituteFallbackExpr(v, replacements, depth+1)
+		}
+		return &clone
+	default:
+		return expr
+	}
+}
+
+func stagedWithFallbackVariant(st stagedModule, replacements map[propParamSlot]fallbackValue) stagedModule {
+	if len(replacements) == 0 || len(st.pendingToolNames) == 0 {
+		return st
+	}
+	clone := st
+	clone.pendingToolNames = make(map[int]*constExpr, len(st.pendingToolNames))
+	for idx, expr := range st.pendingToolNames {
+		clone.pendingToolNames[idx] = substituteFallbackExpr(expr, replacements, 0)
+	}
+	return clone
+}
+
 func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 	paramBindings := make(map[propParamSlot][]propResolvedServer)
 	fieldBindings := make(map[propFieldSlot][]propResolvedServer)
@@ -1516,6 +1892,7 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 		}
 	}
 
+	callSites := make(map[callTargetKey][]callSiteLiteralInfo)
 	for _, file := range files {
 		mod := index[file]
 		if mod == nil {
@@ -1530,6 +1907,17 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 			targetFile, targetFnID := resolveCallTarget(mod, ce)
 			if targetFnID == 0 {
 				continue
+			}
+			key := callTargetKey{file: targetFile, fnID: targetFnID}
+			if len(callSites[key]) < 64 {
+				lits := make(map[int]string, len(ce.stringArgs))
+				for _, sa := range ce.stringArgs {
+					lits[sa.paramIdx] = sa.value
+				}
+				mod.remaining -= 16 + len(ce.stringArgs)*16
+				callSites[key] = append(callSites[key], callSiteLiteralInfo{
+					argCount: ce.argCount, argSpread: ce.argSpread, lits: lits,
+				})
 			}
 			for _, arg := range ce.args {
 				for _, v := range resolveStaticOrigin(mod, arg.origin, nil, 0, &mod.remaining) {
@@ -1832,14 +2220,35 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 				}
 				continue
 			}
+			fallbackSlots := collectConstFallbackSlots(def.staged.pendingToolNames)
+			var variants []map[propParamSlot]fallbackValue
+			if len(fallbackSlots) > 0 {
+				variants = buildFallbackVariants(mod, index, fallbackSlots, callSites)
+			} else {
+				variants = []map[propParamSlot]fallbackValue{nil}
+			}
+			commit := func(st stagedModule, inst serverInstanceKey, readRes bool) {
+				if len(st.pendingToolNames) > 0 && len(fallbackSlots) > 0 {
+					// Each variant is charged for the extra materialized tool.
+					mod.remaining -= 96 + len(mod.path)
+					if mod.remaining < 0 {
+						return
+					}
+				}
+				mod.commitStaged(st, inst, readRes, def.site)
+			}
 			if def.expectedRole != lowServer {
-				mod.commitStaged(def.staged, serverInstanceKey{}, false, def.site)
+				for _, variant := range variants {
+					commit(stagedWithFallbackVariant(def.staged, variant), serverInstanceKey{}, false)
+				}
 			} else {
 				slices.SortFunc(matched, func(a, b propResolvedServer) int {
 					return cmpInstanceKey(a.instance, b.instance)
 				})
 				for _, m := range matched {
-					mod.commitStaged(def.staged, m.instance, def.isReadResource, def.site)
+					for _, variant := range variants {
+						commit(stagedWithFallbackVariant(def.staged, variant), m.instance, def.isReadResource)
+					}
 				}
 			}
 		}
@@ -1847,6 +2256,100 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 			slices.SortStableFunc(mod.result.UnresolvedRegistrations, func(a, b model.UnresolvedRegistration) int {
 				return cmp.Compare(a.Line, b.Line)
 			})
+		}
+	}
+
+	// Expand pending tool names with parameter fallbacks in already-extracted
+	// registrations (for example typed-receiver helpers).
+	for _, file := range files {
+		if ctx.Err() != nil {
+			return
+		}
+		mod := index[file]
+		if mod == nil || mod.remaining < 0 || len(mod.pendingToolNames) == 0 {
+			continue
+		}
+		expandPendingFallbackToolNames(mod, index, callSites)
+	}
+}
+
+func expandPendingFallbackToolNames(mod *moduleSummary, index moduleIndex, callSites map[callTargetKey][]callSiteLiteralInfo) {
+	indices := slices.Sorted(maps.Keys(mod.pendingToolNames))
+	added := 0
+	for _, idx := range indices {
+		if mod.remaining < 0 || added >= 64 || idx < 0 || idx >= len(mod.result.Tools) {
+			break
+		}
+		expr := mod.pendingToolNames[idx]
+		slots := collectConstFallbackSlots(map[int]*constExpr{idx: expr})
+		if len(slots) == 0 {
+			continue
+		}
+		variants := buildFallbackVariants(mod, index, slots, callSites)
+		if len(variants) == 0 {
+			continue
+		}
+		mod.pendingToolNames[idx] = substituteFallbackExpr(expr, variants[0], 0)
+		for _, variant := range variants[1:] {
+			if mod.remaining < 0 || added >= 64 {
+				break
+			}
+			mod.remaining -= 96 + len(mod.path)
+			if mod.remaining < 0 {
+				break
+			}
+			newIdx := len(mod.result.Tools)
+			clone := mod.result.Tools[idx]
+			clone.ToolID = fmt.Sprintf("__fallback_%d__", newIdx)
+			mod.result.Tools = append(mod.result.Tools, clone)
+			mod.pendingToolNames[newIdx] = substituteFallbackExpr(expr, variant, 0)
+			if ref, ok := mod.targets[idx]; ok {
+				if mod.targets == nil {
+					mod.targets = make(map[int]handlerRef)
+				}
+				mod.targets[newIdx] = ref
+			}
+			if pos, ok := mod.targetPositions[idx]; ok && pos > 0 {
+				if mod.targetPositions == nil {
+					mod.targetPositions = make(map[int]int)
+				}
+				mod.targetPositions[newIdx] = pos
+			}
+			if ps, ok := mod.pendingSchemas[idx]; ok {
+				if mod.pendingSchemas == nil {
+					mod.pendingSchemas = make(map[int]pendingSchema)
+				}
+				mod.pendingSchemas[newIdx] = ps
+			}
+			if dk, ok := mod.listings[idx]; ok {
+				if mod.listings == nil {
+					mod.listings = make(map[int]dispatchKey)
+				}
+				mod.listings[newIdx] = dk
+			}
+			if mod.unresolvedToolNames[idx] {
+				if mod.unresolvedToolNames == nil {
+					mod.unresolvedToolNames = make(map[int]bool)
+				}
+				mod.unresolvedToolNames[newIdx] = true
+			}
+			descLen := len(mod.pendingDescs)
+			for i := 0; i < descLen; i++ {
+				pd := mod.pendingDescs[i]
+				if pd.toolIdx == idx {
+					pd.toolIdx = newIdx
+					mod.pendingDescs = append(mod.pendingDescs, pd)
+				}
+			}
+			annLen := len(mod.pendingAnnotations)
+			for i := 0; i < annLen; i++ {
+				pa := mod.pendingAnnotations[i]
+				if pa.toolIdx == idx {
+					pa.toolIdx = newIdx
+					mod.pendingAnnotations = append(mod.pendingAnnotations, pa)
+				}
+			}
+			added++
 		}
 	}
 }

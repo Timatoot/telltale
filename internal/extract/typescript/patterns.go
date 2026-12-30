@@ -541,7 +541,7 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			name := f.constString(nameNode)
 			var nameExpr *constExpr
 			if name == nil && nameNode != nil {
-				nameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)
+				nameExpr = f.buildToolNameExpr(nameNode, constTrail{}, 0, false)
 			}
 			if name != nil || nameExpr != nil {
 				t := f.newToolExpr(call, nameNode, name)

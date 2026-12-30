@@ -28,10 +28,11 @@ import (
 )
 
 const (
-	maxConstDepth = 4
-	maxDepth      = 512
-	readLimit     = 16 << 20
-	fileTimeout   = 5 * time.Second
+	maxConstDepth       = 4
+	maxConstStringBytes = 4096
+	maxDepth            = 512
+	readLimit           = 16 << 20
+	fileTimeout         = 5 * time.Second
 )
 
 var (
@@ -106,26 +107,29 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			return
 		}
 		summary := &moduleSummary{
-			path:                filename,
-			lang:                lang,
-			remaining:           max(64<<10, 8*len(data)),
-			exports:             make(map[string]handlerRef),
-			classExports:        make(map[string]classRef),
-			instanceExports:     make(map[string]classRef),
-			schemaExports:       make(map[string]*schemaExpr),
-			constExports:        make(map[string]*constExpr),
-			serverExports:       make(map[string]serverExport),
-			fnReturnOrigins:     make(map[uint64]serverOrigin),
-			fnReturnConflict:    make(map[uint64]bool),
-			fnDeclaredRoles:     make(map[uint64]role),
-			classCtors:          make(map[uint64]uint64),
-			typedParamSlots:     make(map[serverInstanceKey]propParamSlot),
-			pendingToolNames:    make(map[int]*constExpr),
-			unresolvedToolNames: make(map[int]bool),
-			targets:             make(map[int]handlerRef),
-			pendingSchemas:      make(map[int]pendingSchema),
-			listings:            make(map[int]dispatchKey),
-			dispatchers:         make(map[serverInstanceKey]handlerRef),
+			path:                 filename,
+			lang:                 lang,
+			remaining:            max(64<<10, 8*len(data)),
+			exports:              make(map[string]handlerRef),
+			classExports:         make(map[string]classRef),
+			instanceExports:      make(map[string]classRef),
+			schemaExports:        make(map[string]*schemaExpr),
+			fieldSchemaExports:   make(map[string]fieldSchemaSummary),
+			schemaWrapperExports: make(map[string]bool),
+			schemaWrapperImports: make(map[string]importRef),
+			constExports:         make(map[string]*constExpr),
+			serverExports:        make(map[string]serverExport),
+			fnReturnOrigins:      make(map[uint64]serverOrigin),
+			fnReturnConflict:     make(map[uint64]bool),
+			fnDeclaredRoles:      make(map[uint64]role),
+			classCtors:           make(map[uint64]uint64),
+			typedParamSlots:      make(map[serverInstanceKey]propParamSlot),
+			pendingToolNames:     make(map[int]*constExpr),
+			unresolvedToolNames:  make(map[int]bool),
+			targets:              make(map[int]handlerRef),
+			pendingSchemas:       make(map[int]pendingSchema),
+			listings:             make(map[int]dispatchKey),
+			dispatchers:          make(map[serverInstanceKey]handlerRef),
 		}
 		f := sourceFile{
 			moduleSummary: summary, path: filename, lang: lang, data: data,
@@ -380,6 +384,10 @@ type sourceFile struct {
 	contractCallArgs         map[uintptr][]facts.ContractArg
 	functionNodes            []*sitter.Node
 	mcpHandlerCallbacks      map[uintptr]serverInstanceKey
+	fallbackParamSlots       map[uintptr]propParamSlot
+	localFieldSchemas        map[uintptr]*fieldSchemaSummary
+	fieldSchemaBuilding      map[uintptr]bool
+	localSchemaWrappers      map[uintptr]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -472,6 +480,8 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.detectRegistrationMonkeyPatches()
 	f.expandBoundMethodCalls()
 	f.materializeConstExports()
+	f.materializeFieldSchemaExports()
+	f.materializeSchemaWrapperExports()
 	f.materializeAnnotationExports()
 	f.materializeSchemaExports()
 	f.materializeToolExports()
@@ -962,6 +972,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if kind(n.ChildByFieldName("operator")) == "delete" {
 			f.recordWrite(n.ChildByFieldName("argument"))
 		}
+	case "binary_expression":
+		f.observeFallbackParamBinary(n, env)
 	case "assignment_expression", "augmented_assignment_expression":
 		f.commonJSExport(n, env)
 		left := unwrapExpr(n.ChildByFieldName("left"))
@@ -2522,7 +2534,7 @@ func (f *sourceFile) newToolExpr(siteNode, nameNode *sitter.Node, name *string) 
 	} else {
 		var nameExpr *constExpr
 		if nameNode != nil {
-			nameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)
+			nameExpr = f.buildToolNameExpr(nameNode, constTrail{}, 0, false)
 		}
 		if nameExpr != nil {
 			f.pendingToolNames[len(f.result.Tools)] = nameExpr

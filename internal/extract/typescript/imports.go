@@ -75,6 +75,9 @@ type moduleSummary struct {
 	classExports          map[string]classRef
 	instanceExports       map[string]classRef
 	schemaExports         map[string]*schemaExpr
+	fieldSchemaExports    map[string]fieldSchemaSummary
+	schemaWrapperExports  map[string]bool
+	schemaWrapperImports  map[string]importRef
 	constExports          map[string]*constExpr
 	toolListExports       map[string]*toolListExpr
 	handlerMapExports     map[string]*handlerMapExpr

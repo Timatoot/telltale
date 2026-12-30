@@ -31,6 +31,16 @@ type schemaSummary struct {
 	rawSchema              json.RawMessage
 }
 
+type fieldSchemaSummary struct {
+	declaredType        string
+	typeUncertain       bool
+	description         *string
+	descriptionResolved bool
+	descExpr            *constExpr
+	metadataBytes       int
+	imported            importRef
+}
+
 type schemaExprKind uint8
 
 const (
@@ -46,6 +56,8 @@ const (
 	schemaExprObject
 	schemaExprFilter
 	schemaExprPipe
+	schemaExprPreprocess
+	schemaExprWrapperCall
 )
 
 type schemaExpr struct {
@@ -114,9 +126,9 @@ func (e *schemaExpr) hasImport() bool {
 	switch e.kind {
 	case schemaExprLiteral:
 		return len(e.summary.paramDescExprs) > 0
-	case schemaExprImport:
+	case schemaExprImport, schemaExprWrapperCall:
 		return true
-	case schemaExprShape, schemaExprToJSON, schemaExprFromJSON, schemaExprZodObj, schemaExprZodModifier, schemaExprFilter, schemaExprPipe:
+	case schemaExprShape, schemaExprToJSON, schemaExprFromJSON, schemaExprZodObj, schemaExprZodModifier, schemaExprFilter, schemaExprPipe, schemaExprPreprocess:
 		return e.base.hasImport()
 	case schemaExprExtend, schemaExprMerge:
 		return e.base.hasImport() || e.arg.hasImport()
@@ -213,6 +225,9 @@ func (f *sourceFile) fieldImportRef(spec *sitter.Node) *schemaFieldRef {
 				return nil
 			}
 			fn := unwrapExpr(cur.ChildByFieldName("function"))
+			if ref := f.importedCalleeRef(fn); ref.file != "" && !f.isMutatedImport(ref) {
+				return makeRef(ref)
+			}
 			if kind(fn) != "member_expression" {
 				return nil
 			}
@@ -319,6 +334,9 @@ func (f *sourceFile) buildSchemaExpr(n *sitter.Node, trail constTrail, depth int
 			}
 			return &schemaExpr{kind: schemaExprToJSON, base: base}
 		}
+		if expr, matched := f.buildSchemaWrapperCallExpr(n, trail, depth, forExport); matched {
+			return expr
+		}
 		if expr := f.buildZodCallExpr(n, trail, depth, forExport); expr != nil {
 			return expr
 		}
@@ -330,6 +348,39 @@ func (f *sourceFile) buildSchemaExpr(n *sitter.Node, trail constTrail, depth int
 	default:
 		return nil
 	}
+}
+
+func (f *sourceFile) buildSchemaWrapperCallExpr(n *sitter.Node, trail constTrail, depth int, forExport bool) (*schemaExpr, bool) {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil, false
+	}
+	arg := onlyArgument(n.ChildByFieldName("arguments"))
+	if arg == nil || kind(arg) == "spread_element" {
+		return nil, false
+	}
+	fn := unwrapExpr(n.ChildByFieldName("function"))
+	localWrapper := false
+	if target := f.callTargets[n.Id()]; target != nil && isFunction(target) && f.isSchemaPreservingWrapper(target) {
+		localWrapper = true
+	}
+	var ref importRef
+	if !localWrapper {
+		ref = f.importedCalleeRef(fn)
+		if ref.file == "" || f.isMutatedImport(ref) {
+			return nil, false
+		}
+	}
+	argExpr := f.buildSchemaExpr(arg, trail, depth+1, forExport)
+	if argExpr == nil {
+		return nil, true
+	}
+	if !argExpr.hasImport() && argExpr.summary.kind != schemaZodObject && argExpr.summary.kind != schemaRawShape {
+		return nil, true
+	}
+	if localWrapper {
+		return argExpr, true
+	}
+	return &schemaExpr{kind: schemaExprWrapperCall, ref: ref, base: argExpr}, true
 }
 
 func (f *sourceFile) isToJSONSchemaCall(n *sitter.Node) bool {
@@ -383,6 +434,28 @@ func (f *sourceFile) buildZodCallExpr(n *sitter.Node, trail constTrail, depth in
 			method = f.text(fn.ChildByFieldName("property"))
 		}
 		if isZod {
+			if method == "preprocess" {
+				inner := f.preprocessInnerSchema(cur)
+				if inner == nil {
+					return nil
+				}
+				innerCall := f.zodCallDepth(inner, trail, 1)
+				if innerCall.typ != "" && innerCall.directScalar && !innerCall.transformed {
+					break
+				}
+				innerExpr := f.buildSchemaExpr(inner, trail, depth+1, forExport)
+				if innerExpr == nil {
+					return nil
+				}
+				if innerExpr.hasImport() {
+					return &schemaExpr{kind: schemaExprPreprocess, base: innerExpr}
+				}
+				out := cloneSchemaSummary(innerExpr.summary)
+				for i := range out.params {
+					out.params[i].TypeUncertain = true
+				}
+				return &schemaExpr{kind: schemaExprLiteral, summary: out}
+			}
 			if method == "object" {
 				argExpr := f.buildSchemaExpr(first(cur.ChildByFieldName("arguments")), trail, depth, false)
 				if argExpr == nil {
@@ -454,6 +527,18 @@ func (f *sourceFile) paramFromZodCall(name string, call zodCall) (model.Paramete
 		Name:          name,
 		DeclaredType:  call.typ,
 		TypeUncertain: call.transformed,
+	}
+	if call.description == nil && call.helper != nil {
+		if call.helper.descriptionResolved {
+			p.Description = cloneStringPtr(call.helper.description)
+			p.DescriptionResolved = true
+			return p, nil
+		}
+		p.DescriptionResolved = false
+		if call.helper.descExpr != nil {
+			return p, call.helper.descExpr
+		}
+		return p, nil
 	}
 	val := f.constString(call.description)
 	if val == nil && call.description != nil {
@@ -827,6 +912,16 @@ func (m *moduleSummary) resolveSchemaRef(index moduleIndex, ref importRef, stack
 	if target, ok := mod.schemaExports[ref.name]; ok {
 		return m.evalSchema(index, target, stack, depth+1)
 	}
+	if fs, ok := mod.fieldSchemaExports[ref.name]; ok {
+		if fs.imported.file != "" {
+			return m.resolveSchemaRef(index, fs.imported, stack, depth+1)
+		}
+		m.remaining -= fs.metadataBytes
+		if m.remaining < 0 {
+			return schemaSummary{}, false
+		}
+		return fieldSchemaToSummary(fs), true
+	}
 	if ref.name == "default" || ref.name == "" {
 		return schemaSummary{}, false
 	}
@@ -845,6 +940,72 @@ func (m *moduleSummary) resolveSchemaRef(index moduleIndex, ref importRef, stack
 		}
 	}
 	return found, foundOK
+}
+
+func fieldSchemaToSummary(fs fieldSchemaSummary) schemaSummary {
+	p := model.Parameter{
+		DeclaredType:        fs.declaredType,
+		TypeUncertain:       fs.typeUncertain,
+		Description:         cloneStringPtr(fs.description),
+		DescriptionResolved: fs.descriptionResolved,
+	}
+	var descExprs map[string]*constExpr
+	if fs.descExpr != nil {
+		descExprs = map[string]*constExpr{"": fs.descExpr}
+	}
+	return schemaSummary{
+		kind:           schemaZodField,
+		params:         []model.Parameter{p},
+		paramDescExprs: descExprs,
+		complete:       true,
+		metadataBytes:  fs.metadataBytes,
+	}
+}
+
+func resolveSchemaWrapperExport(index moduleIndex, ref importRef, stack []importRef, depth int, budget *int) bool {
+	if depth > maxPropDepth || ref.file == "" || ref.name == "" || ref.name == "*" || budget == nil {
+		return false
+	}
+	*budget -= 16
+	if *budget < 0 {
+		return false
+	}
+	mod := index[ref.file]
+	if mod == nil || slices.Contains(stack, ref) {
+		return false
+	}
+	next := make([]importRef, len(stack)+1)
+	copy(next, stack)
+	next[len(stack)] = ref
+	matched := false
+	result := false
+	if res, ok := mod.schemaWrapperExports[ref.name]; ok {
+		matched, result = true, res
+	}
+	if imp, ok := mod.schemaWrapperImports[ref.name]; ok {
+		if matched {
+			return false
+		}
+		return resolveSchemaWrapperExport(index, imp, next, depth+1, budget)
+	}
+	if matched {
+		return result
+	}
+	if ref.name == "default" || ref.name == "" {
+		return false
+	}
+	for _, file := range mod.stars {
+		if slices.Contains(stack, importRef{file: file, name: ref.name}) {
+			continue
+		}
+		if resolveSchemaWrapperExport(index, importRef{file: file, name: ref.name}, next, depth+1, budget) {
+			return true
+		}
+		if *budget < 0 {
+			return false
+		}
+	}
+	return false
 }
 
 func (m *moduleSummary) evalSchema(index moduleIndex, expr *schemaExpr, stack []importRef, depth int) (schemaSummary, bool) {
@@ -928,6 +1089,25 @@ func (m *moduleSummary) evalSchema(index moduleIndex, expr *schemaExpr, stack []
 			}
 			return schemaSummary{}, false
 		}, &m.remaining)
+	case schemaExprPreprocess:
+		base, ok := m.evalSchema(index, expr.base, stack, depth+1)
+		if !ok {
+			return schemaSummary{}, false
+		}
+		out := cloneSchemaSummary(base)
+		for i := range out.params {
+			out.params[i].TypeUncertain = true
+		}
+		return out, true
+	case schemaExprWrapperCall:
+		if !resolveSchemaWrapperExport(index, expr.ref, nil, 0, &m.remaining) {
+			return schemaSummary{}, false
+		}
+		base, ok := m.evalSchema(index, expr.base, stack, depth+1)
+		if !ok || (base.kind != schemaZodField && !isValidToolSchemaKind(base.kind)) {
+			return schemaSummary{}, false
+		}
+		return base, true
 	default:
 		return schemaSummary{}, false
 	}

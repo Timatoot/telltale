@@ -246,7 +246,7 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 		if s := f.constString(nameNode); s != nil {
 			desc.name = s
 			desc.metadataBytes += len(*s)
-		} else if ce := f.buildConstExpr(nameNode, trail, depth+1, false); ce != nil {
+		} else if ce := f.buildToolNameExpr(nameNode, trail, depth+1, false); ce != nil {
 			desc.nameExpr = ce
 		}
 	}
