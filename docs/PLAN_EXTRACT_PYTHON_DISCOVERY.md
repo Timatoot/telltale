@@ -182,7 +182,7 @@ golangci-lint run ./internal/extract/python/...
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/python/aliases.go` (or `[CREATE]` `internal/extract/python/kwargs_helper.go`), `patterns.go`, `annotations.go`, `server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/python/aliases.go` (or `[CREATE]` `internal/extract/python/kwargs_helper.go`), `patterns.go`, `annotations.go`, `server_prop.go`:
     - **Dict-literal returning `**kwargs` helper summary (`kwargsHelperSummary`, CST-free):**
       - Summarize local and exported functions whose body has ≤ 64 statements and every `return_statement` returns a `dictionary` literal `{ ... }` (no inner `dictionary_splat` `**...`):
         - Record `hasNameKey bool`, optional static `nameExpr *constExpr` (if `"name"` key is present and statically foldable), optional static `titleExpr`, `descExpr`, `annotations` (if statically foldable), and `hasDynamicDesc bool` / `hasDynamicAnnotations bool`.
@@ -192,11 +192,11 @@ golangci-lint run ./internal/extract/python/...
           - If `summary.hasNameKey && summary.nameExpr != nil`: resolve the tool name via `summary.nameExpr`.
           - If `summary.hasNameKey && summary.nameExpr == nil`: fail closed and emit `computed_name`.
         - Populate any statically resolvable `title`/`description`/`annotations` from `summary`; for dynamic `description`/`annotations`, retain `"description"` / `"annotation:*"` in `UnresolvedDescriptions` so `--strict` stays honest (`[PYD-RISK-05]`).
-  - [ ] `[MODIFY]` `internal/extract/python/routers.go` & `internal/extract/python/patterns.go`:
+  - [x] `[MODIFY]` `internal/extract/python/routers.go` & `internal/extract/python/patterns.go`:
     - **1-hop static dict-key helper loop (`Nauro-AI/nauro` `reference_reads.py`):**
       - Support `for name in READ_SPECS: _register(server, transport, name)` where `READ_SPECS` is an immutable static dict (≤ 128 literal string keys, same-file or imported) and `_register` is a 1-hop helper calling `server.add_tool(handlerExpr, name=name, ...)` where `handlerExpr` is either a direct function or a conditional expression `fn_a if name == "a" else fn_b` (recursively chained `if/else` over literal comparisons with `name`).
       - Unroll each static key `k` in `READ_SPECS` to its matching branch handler (`fn_a` when `k == "a"`, `fn_b` otherwise) and name `k`, attributing sinks cleanly; dynamic/mutated dicts or >128 keys still emit `loop_registration`.
-  - [ ] `[MODIFY]` `internal/extract/python/patterns_test.go`, `internal/extract/python/extractor_gaps_test.go`:
+  - [x] `[MODIFY]` `internal/extract/python/patterns_test.go`, `internal/extract/python/extractor_gaps_test.go`:
     - Positive & negative tests covering:
       - `@mcp.tool(**_spec_kwargs("get_context")) def get_context(...):` where `_spec_kwargs` returns `{"title": ..., "description": ..., "annotations": ...}` (no `"name"` key) -> tool named `"get_context"`, zero `computed_name`, `UnresolvedDescriptions` honestly tracks dynamic description/annotations (`[PYD-RISK-05]`).
       - `@mcp.tool(**_named_kwargs()) def f():` where `_named_kwargs` returns `{"name": "explicit_name", "description": "Static desc"}` -> tool named `"explicit_name"`, description `"Static desc"`.

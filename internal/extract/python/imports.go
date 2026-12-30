@@ -85,6 +85,8 @@ type moduleSummary struct {
 	serverMounts            []serverMountEdge
 	decoratorFactories      map[uint64]*decoratorFactorySummary
 	annotationHelpers       map[uint64]*annotationHelperSummary
+	kwargsHelpers           map[uint64]*kwargsHelperSummary
+	dictKeyHelpers          map[uint64]*dictKeyLoopSummary
 	pendingFactoryTools     []pendingFactoryTool
 	factoryGapCandidates    []factoryGapCandidate
 	materializedTools       bool
@@ -172,6 +174,7 @@ type export struct {
 	handlerMap    *handlerMapExpr
 	loopColl      *loopCollectionExpr
 	moduleList    *moduleListExpr
+	staticKeys    *staticKeyDictExpr
 	constVal      *constExpr
 	origin        serverOrigin
 	classID       uint64
@@ -265,6 +268,7 @@ type registration struct {
 	pendingAnnTitle         *constExpr
 	localHoisted            bool
 	serverKey               serverInstanceKey
+	pendingKwargsHelper     *pendingKwargsHelper
 }
 
 func (f *moduleSummary) allowExpansion(size int) bool {
@@ -310,7 +314,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.moduleList != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
+			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.moduleList != nil || b.staticKeys != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
 				f.exports[name] = export{
 					class:         b.class,
 					instanceClass: b.instanceClass,
@@ -319,6 +323,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 					handlerMap:    b.handlerMap,
 					loopColl:      b.loopColl,
 					moduleList:    b.moduleList,
+					staticKeys:    b.staticKeys,
 					constVal:      b.constVal,
 					origin:        b.origin,
 					classID:       b.classID,

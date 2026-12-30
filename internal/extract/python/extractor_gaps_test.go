@@ -1067,3 +1067,190 @@ for tool_name in ["a", "b"]:
 		t.Fatalf("tools = %+v", result.Tools)
 	}
 }
+
+func TestSlice3StaticDictKeyHelperLoops(t *testing.T) {
+	t.Run("conditional handler chain and taint attribution", func(t *testing.T) {
+		src := server + `
+READ_SPECS = {
+    "get_context": "context",
+    "get_decision": "decision",
+}
+
+def get_context(path: str):
+    """Get context."""
+    return open(path).read()
+
+def get_decision(query: str):
+    """Get decision."""
+    return open(query).read()
+
+def _register(srv, transport, name):
+    srv.add_tool(
+        get_context if name == "get_context" else get_decision,
+        name=name,
+    )
+
+for name in READ_SPECS:
+    _register(app, None, name)
+`
+		snap, _ := snapshot(t, map[string]string{"reads.py": src})
+		ctxSink := pySpan(t, "reads.py", src, "open(path)", "path")
+		decSink := pySpan(t, "reads.py", src, "open(query)", "query")
+		result, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{
+			{RuleID: "fs-read", Span: ctxSink, TaintedParameter: "path"},
+			{RuleID: "fs-read", Span: decSink, TaintedParameter: "query"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("coverage gaps: parse=%+v reg=%+v desc=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:reads.py:get_context", "py:reads.py:get_decision"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		if len(result.Matches) != 2 {
+			t.Fatalf("matches = %+v", result.Matches)
+		}
+		got := map[string]string{}
+		for _, m := range result.Matches {
+			got[m.ToolID] = m.TaintedParameter
+		}
+		if got["py:reads.py:get_context"] != "path" || got["py:reads.py:get_decision"] != "query" {
+			t.Fatalf("taint attribution = %+v", got)
+		}
+	})
+
+	t.Run("imported spec keys and chained conditional branches", func(t *testing.T) {
+		serverSrc := server + `from specs import READ_SPECS
+
+def read_a(path_a: str):
+    """Read A."""
+    return open(path_a).read()
+
+def read_b(path_b: str):
+    """Read B."""
+    return open(path_b).read()
+
+def fallback(path_c: str):
+    """Fallback."""
+    return open(path_c).read()
+
+def _register(srv, transport, name):
+    srv.add_tool(
+        read_a if name == "read_a" else read_b if name == "read_b" else fallback,
+        name=name,
+    )
+
+for name in READ_SPECS:
+    _register(app, None, name)
+`
+		files := map[string]string{
+			"specs.py":  "READ_SPECS = {\"read_a\": \"A\", \"read_b\": \"B\", \"other\": \"O\"}\n",
+			"server.py": serverSrc,
+		}
+		snap, _ := snapshot(t, files)
+		result, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{
+			{RuleID: "fs-read", Span: pySpan(t, "server.py", serverSrc, "open(path_a)", "path_a"), TaintedParameter: "path_a"},
+			{RuleID: "fs-read", Span: pySpan(t, "server.py", serverSrc, "open(path_b)", "path_b"), TaintedParameter: "path_b"},
+			{RuleID: "fs-read", Span: pySpan(t, "server.py", serverSrc, "open(path_c)", "path_c"), TaintedParameter: "path_c"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("coverage gaps: %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{
+			"py:server.py:read_a", "py:server.py:read_b", "py:server.py:other",
+		}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		got := map[string]string{}
+		for _, m := range result.Matches {
+			got[m.ToolID] = m.TaintedParameter
+		}
+		if len(got) != 3 || got["py:server.py:read_a"] != "path_a" ||
+			got["py:server.py:read_b"] != "path_b" || got["py:server.py:other"] != "path_c" {
+			t.Fatalf("matches = %+v", result.Matches)
+		}
+	})
+
+	t.Run("mutated over-cap and dynamic spec dicts emit loop_registration", func(t *testing.T) {
+		mutated := server + `READ_SPECS = {"a": "A", "b": "B"}
+READ_SPECS["c"] = "C"
+
+def fa(x):
+    return x
+
+def fb(x):
+    return x
+
+def _register(srv, transport, name):
+    srv.add_tool(fa if name == "a" else fb, name=name)
+
+for name in READ_SPECS:
+    _register(app, None, name)
+`
+		dynamic := server + `def build_specs():
+    return {"a": "A"}
+
+READ_SPECS = build_specs()
+
+def fa(x):
+    return x
+
+def fb(x):
+    return x
+
+def _register(srv, transport, name):
+    srv.add_tool(fa if name == "a" else fb, name=name)
+
+for name in READ_SPECS:
+    _register(app, None, name)
+`
+		var big strings.Builder
+		big.WriteString(server)
+		big.WriteString("READ_SPECS = {\n")
+		for i := range 129 {
+			big.WriteString(`    "key_` + string(rune('a'+i/26)) + string(rune('a'+i%26)) + `": "v",` + "\n")
+		}
+		big.WriteString("}\n")
+		big.WriteString(`def fa(x):
+    return x
+
+def fb(x):
+    return x
+
+def _register(srv, transport, name):
+    srv.add_tool(fa if name == "a" else fb, name=name)
+
+for name in READ_SPECS:
+    _register(app, None, name)
+`)
+		for _, tc := range []struct {
+			name string
+			src  string
+		}{
+			{"mutated", mutated},
+			{"dynamic", dynamic},
+			{"over-cap", big.String()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				result := extract(t, map[string]string{"server.py": tc.src})
+				if len(result.ParseErrors) != 0 || len(result.Tools) != 0 {
+					t.Fatalf("result = %+v", result)
+				}
+				gaps := 0
+				for _, g := range result.UnresolvedRegistrations {
+					if g.Reason == "loop_registration" {
+						gaps++
+					}
+				}
+				if gaps == 0 {
+					t.Fatalf("expected loop_registration gap, got %+v", result.UnresolvedRegistrations)
+				}
+			})
+		}
+	})
+}

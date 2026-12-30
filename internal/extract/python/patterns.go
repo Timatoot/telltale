@@ -18,6 +18,7 @@ type walkState struct {
 	loop       bool
 	staticLoop *staticLoopCtx
 	moduleLoop *moduleLoopCtx
+	keyLoop    *keyDictLoopCtx
 	body       uintptr
 	low        lowHandler
 	factory    *functionDef
@@ -410,6 +411,9 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 }
 
 func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) bool {
+	if f.inDictKeyHelper(call) {
+		return true
+	}
 	if f.isWrapperReturnCall(call) {
 		return true
 	}
@@ -801,7 +805,27 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	} else if imported.name == "" {
 		reason = "unresolved_handler"
 	}
-	explicit := f.registrationName(site, args)
+	helperRef, helperCandidate := summaryRef{}, false
+	if !loop {
+		helperRef, helperCandidate = f.kwargsHelperCallRef(args, env)
+	}
+	var pendingHelper *pendingKwargsHelper
+	var explicit *sitter.Node
+	if helperCandidate {
+		pendingHelper = &pendingKwargsHelper{ref: helperRef, site: *f.location(site)}
+		if kw := f.keyword(args, "name"); kw != nil {
+			pendingHelper.explicitName = true
+			if kw.Kind() != "none" {
+				explicit = kw
+			}
+		}
+		if kw := f.keyword(args, "description"); kw != nil {
+			pendingHelper.explicitDesc = true
+		}
+		pendingHelper.explicitTitle, pendingHelper.explicitAnnotations, pendingHelper.explicitHints = f.kwargsExplicitFlags(args)
+	} else {
+		explicit = f.registrationName(site, args)
+	}
 	hasName := explicit != nil && explicit.Kind() != "none"
 	var pendingName *constExpr
 	if hasName {
@@ -828,25 +852,62 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	tool.imported = imported
 	tool.inheritName = !hasName && !loop && pendingName == nil
 	tool.ParametersIncomplete = fn == nil
-	desc := f.registrationDescription(site, args)
-	if desc != nil && desc.Kind() == "none" {
-		desc = nil
-	}
-	tool.inheritDoc = desc == nil
-	if desc == nil && fn != nil {
-		desc = docstring(fn.node)
-	}
-	if desc != nil || fn != nil {
-		tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
-	} else if imported.name == "" {
-		tool.gaps = append(tool.gaps, "description")
+	if pendingHelper != nil {
+		switch {
+		case pendingHelper.explicitDesc:
+			desc := f.keyword(args, "description")
+			if desc != nil && desc.Kind() == "none" {
+				desc = nil
+			}
+			tool.inheritDoc = desc == nil
+			if desc == nil && fn != nil {
+				desc = docstring(fn.node)
+			}
+			if desc != nil || fn != nil {
+				tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
+			} else if imported.name == "" {
+				tool.gaps = append(tool.gaps, "description")
+			}
+		case fn != nil:
+			pendingHelper.hasFallbackDoc = true
+			if doc := docstring(fn.node); doc != nil {
+				probe := registration{}
+				pendingHelper.fallbackDoc, pendingHelper.fallbackDocResolved = f.toolDescription(&probe, doc, env)
+				pendingHelper.fallbackDocVisible = probe.DescriptionVisibleNUL
+				pendingHelper.fallbackDocGap = slices.Contains(probe.gaps, "description")
+			} else {
+				pendingHelper.fallbackDocResolved = true
+			}
+		case imported.name == "":
+			pendingHelper.noHandler = true
+		default:
+			tool.inheritDoc = true
+		}
+		if pendingHelper.explicitTitle || pendingHelper.explicitAnnotations || pendingHelper.explicitHints {
+			tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHintsIgnoringSplat(&tool, args, env)
+		}
+		tool.pendingKwargsHelper = pendingHelper
+	} else {
+		desc := f.registrationDescription(site, args)
+		if desc != nil && desc.Kind() == "none" {
+			desc = nil
+		}
+		tool.inheritDoc = desc == nil
+		if desc == nil && fn != nil {
+			desc = docstring(fn.node)
+		}
+		if desc != nil || fn != nil {
+			tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
+		} else if imported.name == "" {
+			tool.gaps = append(tool.gaps, "description")
+		}
+		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
 	}
 	if fn != nil {
 		tool.Parameters = slices.Clone(fn.params)
 		tool.parameterGaps()
 		f.handlers = append(f.handlers, handlerUse{len(f.tools), fn.node.ChildByFieldName("body").Id()})
 	}
-	tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
 	f.tools = append(f.tools, tool)
 	return true
 }

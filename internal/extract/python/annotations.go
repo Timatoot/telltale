@@ -33,6 +33,16 @@ func keywordHint(args *sitter.Node, f *sourceFile, camel, snake string) *sitter.
 
 // A missing hint stays nil. An unevaluable hint also gets a coverage record.
 func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
+	return f.readHintsMode(tool, args, env, false)
+}
+
+// readHintsIgnoringSplat is used when a dictionary splat is known to be a
+// statically summarized helper, so only explicit keyword metadata remains.
+func (f *sourceFile) readHintsIgnoringSplat(tool *registration, args *sitter.Node, env *scope) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
+	return f.readHintsMode(tool, args, env, true)
+}
+
+func (f *sourceFile) readHintsMode(tool *registration, args *sitter.Node, env *scope, ignoreSplat bool) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
 	values := [...]**bool{&hints.ReadOnlyHint, &hints.DestructiveHint, &hints.OpenWorldHint}
 	annotation := f.keyword(args, "annotations")
 	var nested *sitter.Node
@@ -42,7 +52,7 @@ func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope
 			nested = annotation.ChildByFieldName("arguments")
 		}
 	}
-	outerSplat := keywordSplat(args) != nil
+	outerSplat := !ignoreSplat && keywordSplat(args) != nil
 	hasSplat := outerSplat || keywordSplat(nested) != nil
 
 	if outerTitle := f.keyword(args, "title"); outerTitle != nil {
@@ -99,6 +109,107 @@ func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope
 		tool.gaps = append(tool.gaps, "annotation:"+key)
 	}
 	return hints, declaredTitle, titleOpaque, annotationTitleOpaque
+}
+
+// kwargsAnnotationSummary is the CST-free description of a statically
+// analyzable annotations value in a kwargs helper return dictionary.
+type kwargsAnnotationSummary struct {
+	hints       model.Annotations
+	titleExpr   *constExpr
+	titleOpaque bool
+	gaps        []string
+}
+
+// summarizeKwargsAnnotation folds a ToolAnnotations(...) call or a complete
+// dictionary literal without splats. Anything dynamic fails closed.
+func (f *sourceFile) summarizeKwargsAnnotation(annotation *sitter.Node, env *scope) (*kwargsAnnotationSummary, bool) {
+	for depth := 0; annotation != nil && annotation.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		annotation = firstChild(annotation)
+	}
+	if annotation == nil {
+		return nil, false
+	}
+	var fields map[string]*sitter.Node
+	switch annotation.Kind() {
+	case "dictionary":
+		var complete bool
+		fields, complete = f.literalKeys(annotation)
+		if !complete {
+			return nil, false
+		}
+	case "call":
+		callee := annotation.ChildByFieldName("function")
+		if !f.isAnnotationsCallee(callee, env) {
+			return nil, false
+		}
+		fields = make(map[string]*sitter.Node)
+		for arg := range children(annotation.ChildByFieldName("arguments")) {
+			if arg.Kind() != "keyword_argument" {
+				return nil, false
+			}
+			name := f.text(arg.ChildByFieldName("name"))
+			if _, dup := fields[name]; dup {
+				return nil, false
+			}
+			fields[name] = arg.ChildByFieldName("value")
+		}
+	default:
+		return nil, false
+	}
+	summary := &kwargsAnnotationSummary{}
+	if title := fields["title"]; title != nil && title.Kind() != "none" {
+		if s := f.metadataLiteral(title, env); s != nil {
+			v := *s
+			summary.hints.Title = &v
+		} else if ce := f.kwargsConstExpr(title, env); ce != nil {
+			summary.titleExpr = ce
+		} else {
+			summary.titleOpaque = true
+			summary.gaps = append(summary.gaps, "annotation:title")
+		}
+	}
+	values := [...]**bool{&summary.hints.ReadOnlyHint, &summary.hints.DestructiveHint, &summary.hints.OpenWorldHint}
+	for i, key := range hintKeys {
+		value := fields[key]
+		if value == nil {
+			value = fields[hintSnakeKeys[i]]
+		}
+		if value == nil || value.Kind() == "none" {
+			continue
+		}
+		switch value.Kind() {
+		case "true", "false":
+			b := value.Kind() == "true"
+			*values[i] = &b
+		default:
+			summary.gaps = append(summary.gaps, "annotation:"+key)
+		}
+	}
+	return summary, true
+}
+
+func applyKwargsAnnotationSummary(tool *registration, summary *kwargsAnnotationSummary) {
+	if tool == nil || summary == nil {
+		return
+	}
+	tool.Annotations = summary.hints
+	if summary.titleExpr != nil {
+		tool.pendingAnnTitle = summary.titleExpr
+	}
+	tool.AnnotationTitleOpaque = summary.titleOpaque
+	for _, gap := range summary.gaps {
+		appendToolGap(tool, gap)
+	}
+}
+
+func applyDynamicKwargsAnnotations(tool *registration) {
+	if tool == nil {
+		return
+	}
+	tool.AnnotationTitleOpaque = true
+	for _, key := range hintKeys {
+		appendToolGap(tool, "annotation:"+key)
+	}
 }
 
 func keywordSplat(args *sitter.Node) *sitter.Node {

@@ -1437,3 +1437,172 @@ class MyServer(Server):
 		t.Fatalf("tool = %+v", result.Tools[0])
 	}
 }
+
+func TestSlice3KwargsHelperResolution(t *testing.T) {
+	t.Run("spec kwargs helper infers def name and reports dynamic metadata", func(t *testing.T) {
+		src := `from mcp.server.fastmcp import FastMCP
+app = FastMCP("nauro")
+
+SPECS = {"get_context": {"description": build_desc("get_context")}}
+
+def _spec_kwargs(name):
+    return {
+        "title": "Tool " + name,
+        "description": SPECS[name]["description"],
+        "annotations": build_annotations(name),
+    }
+
+@app.tool(**_spec_kwargs("get_context"))
+def get_context(path: str):
+    """Get context."""
+    return open(path).read()
+`
+		result := extract(t, map[string]string{"server.py": src})
+		if len(result.ParseErrors) != 0 || len(result.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", result.ParseErrors, result.UnresolvedRegistrations)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:get_context"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		tool := result.Tools[0]
+		if tool.Name != "get_context" || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "path" ||
+			tool.DescriptionResolved || tool.DeclaredDescription != nil || !tool.TitleOpaque {
+			t.Fatalf("tool = %+v", tool)
+		}
+		want := []model.UnresolvedDescription{
+			{ToolID: "py:server.py:get_context", Field: "description"},
+			{ToolID: "py:server.py:get_context", Field: "annotation:readOnlyHint"},
+			{ToolID: "py:server.py:get_context", Field: "annotation:destructiveHint"},
+			{ToolID: "py:server.py:get_context", Field: "annotation:openWorldHint"},
+		}
+		if !slices.Equal(result.UnresolvedDescriptions, want) {
+			t.Fatalf("unresolved descriptions = %+v, want %+v", result.UnresolvedDescriptions, want)
+		}
+	})
+
+	t.Run("named kwargs helper resolves static name title and description", func(t *testing.T) {
+		src := server + `
+def _named_kwargs():
+    return {"name": "explicit_name", "title": "Named Title", "description": "Static desc"}
+
+@app.tool(**_named_kwargs())
+def ignored_function_name(x: int):
+    """Docstring."""
+    return x
+`
+		result := extract(t, map[string]string{"server.py": src})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:explicit_name"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		tool := result.Tools[0]
+		if tool.Name != "explicit_name" || derefStr(tool.DeclaredDescription) != "Static desc" ||
+			derefStr(tool.DeclaredTitle) != "Named Title" || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "x" {
+			t.Fatalf("tool = %+v", tool)
+		}
+	})
+
+	t.Run("static annotations from helper are preserved", func(t *testing.T) {
+		src := server + `from mcp.types import ToolAnnotations
+
+def _annotated_kwargs():
+    return {
+        "name": "annotated_tool",
+        "description": "Annotated.",
+        "annotations": ToolAnnotations(title="Annotated Title", readOnlyHint=True, destructiveHint=False, openWorldHint=False),
+    }
+
+@app.tool(**_annotated_kwargs())
+def body(x: str):
+    """Doc."""
+    return x
+`
+		result := extract(t, map[string]string{"server.py": src})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:annotated_tool"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		tool := result.Tools[0]
+		if derefStr(tool.DeclaredDescription) != "Annotated." || derefStr(tool.Annotations.Title) != "Annotated Title" ||
+			tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint ||
+			tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint ||
+			tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
+			t.Fatalf("tool = %+v", tool)
+		}
+	})
+
+	t.Run("cross-file re-exported kwargs helper", func(t *testing.T) {
+		result := extract(t, map[string]string{
+			"pkg/__init__.py": "from .spec import _spec_kwargs\n",
+			"pkg/spec.py": `TITLE = "Cross title"
+def _spec_kwargs(name):
+    return {"title": TITLE, "description": "Cross desc"}
+`,
+			"server.py": server + `from pkg import _spec_kwargs
+
+@app.tool(**_spec_kwargs("cross"))
+def cross_tool(arg: str):
+    """Fallback."""
+    return arg
+`,
+		})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:cross_tool"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		tool := result.Tools[0]
+		if derefStr(tool.DeclaredTitle) != "Cross title" || derefStr(tool.DeclaredDescription) != "Cross desc" {
+			t.Fatalf("tool = %+v", tool)
+		}
+	})
+
+	t.Run("inner splat dynamic name and non-dict return fail closed", func(t *testing.T) {
+		cases := []struct {
+			name string
+			def  string
+		}{
+			{"inner splat", `OTHER = {"description": "x"}
+def _helper():
+    return {**OTHER}
+`},
+			{"dynamic name", `def _helper():
+    return {"name": dynamic_name()}
+`},
+			{"non-dict", `def _helper():
+    return make_kwargs()
+`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				src := server + tc.def + `
+@app.tool(**_helper())
+def target():
+    """Target."""
+    return 1
+`
+				result := extract(t, map[string]string{"server.py": src})
+				if len(result.ParseErrors) != 0 || len(result.Tools) != 1 {
+					t.Fatalf("result = %+v", result)
+				}
+				if result.Tools[0].Name != "" || result.Tools[0].ToolID != "py:server.py:?1" {
+					t.Fatalf("tool = %+v", result.Tools[0])
+				}
+				found := false
+				for _, g := range result.UnresolvedRegistrations {
+					if g.Reason == "computed_name" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected computed_name gap, got %+v", result.UnresolvedRegistrations)
+				}
+			})
+		}
+	})
+}

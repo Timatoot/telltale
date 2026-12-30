@@ -292,6 +292,7 @@ type sourceFile struct {
 	contractProofs          map[uintptr]*contractCallProof
 	contractCallArgs        map[uintptr][]facts.ContractArg
 	decoratorFactoryFns     map[uintptr]bool
+	dictKeyHelperFns        map[uintptr]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -519,6 +520,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						b.moduleList = prev.moduleList
 						b.export = true
 					}
+					if prev.staticKeys != nil && !f.unstable[f.text(right)] {
+						b.staticKeys = prev.staticKeys
+						b.export = true
+					}
 				} else {
 					b.constant, b.constDepth = f.literal(right), 1
 					b.constVal = f.buildConstExpr(right, env)
@@ -634,6 +639,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 							b.export = true
 						}
 					}
+					if sk := f.buildStaticKeyDictExpr(right, env, 0); sk != nil {
+						if !isModStmt {
+							sk.unstable = env.writes[name]
+						} else {
+							sk.unstable = f.unstable[name]
+						}
+						b.staticKeys = sk
+						if isModStmt && !sk.unstable {
+							b.export = true
+						}
+					}
 				}
 			}
 			if (isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name]) {
@@ -663,9 +679,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if !state.loop {
 			state.staticLoop = f.matchStaticForLoop(n, env)
 			state.moduleLoop = f.matchModuleForLoop(n, env)
+			state.keyLoop = f.matchKeyDictForLoop(n, env)
 		} else {
 			state.staticLoop = nil
 			state.moduleLoop = nil
+			state.keyLoop = nil
 		}
 		state.loop = true
 		if target := n.ChildByFieldName("left"); target.Kind() == "identifier" {
@@ -674,6 +692,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "while_statement", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression":
 		state.loop = true
 		state.staticLoop = nil
+		state.keyLoop = nil
 	case "call":
 		f.transportCall(n, env, state.body)
 		f.observeServerCall(n, env, state)
@@ -1188,6 +1207,7 @@ type binding struct {
 	handlerMap      *handlerMapExpr
 	loopColl        *loopCollectionExpr
 	moduleList      *moduleListExpr
+	staticKeys      *staticKeyDictExpr
 	moduleRef       string
 	dispatchLookup  *pyDispatchLookup
 	imported        symbol

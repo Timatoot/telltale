@@ -992,6 +992,29 @@ func (f *sourceFile) summarizeDecoratorDefinitions(fn *sitter.Node, outer *scope
 		return
 	}
 	id := f.fnID(fn)
+	if helper := f.summarizeKwargsHelper(fn, outer); helper != nil {
+		if f.kwargsHelpers == nil {
+			f.kwargsHelpers = make(map[uint64]*kwargsHelperSummary)
+		}
+		if f.allowExpansion(64 + len(f.path)) {
+			f.kwargsHelpers[id] = helper
+		}
+	}
+	if loopHelper := f.summarizeDictKeyLoopHelper(fn, outer); loopHelper != nil {
+		if f.dictKeyHelpers == nil {
+			f.dictKeyHelpers = make(map[uint64]*dictKeyLoopSummary)
+		}
+		if f.dictKeyHelperFns == nil {
+			f.dictKeyHelperFns = make(map[uintptr]bool)
+		}
+		if f.decoratorFactoryFns == nil {
+			f.decoratorFactoryFns = make(map[uintptr]bool)
+		}
+		if f.allowExpansion(64 + len(f.path)) {
+			f.dictKeyHelpers[id] = loopHelper
+			f.dictKeyHelperFns[fn.Id()] = true
+		}
+	}
 	if helper := f.summarizeAnnotationHelper(fn, outer); helper != nil {
 		if f.annotationHelpers == nil {
 			f.annotationHelpers = make(map[uint64]*annotationHelperSummary)

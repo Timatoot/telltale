@@ -815,6 +815,9 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, state walk
 	if fn == nil {
 		return
 	}
+	if state.keyLoop != nil {
+		f.recordDictKeyLoopCall(call, fn, env, state.keyLoop)
+	}
 	if fn.Kind() == "attribute" && state.moduleLoop != nil {
 		obj := fn.ChildByFieldName("object")
 		if obj != nil && obj.Kind() == "identifier" && f.text(obj) == state.moduleLoop.varName &&
@@ -868,6 +871,97 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, state walk
 			f.serverCallEdges = append(f.serverCallEdges, edge)
 		}
 	}
+}
+
+func (f *sourceFile) recordDictKeyLoopCall(call, callee *sitter.Node, env *scope, ctx *keyDictLoopCtx) {
+	if call == nil || callee == nil || env == nil || ctx == nil || f.remaining < 0 {
+		return
+	}
+	ref, ok := f.callsiteSummaryRef(callee, env)
+	if !ok {
+		return
+	}
+	if ref.local && f.dictKeyHelpers[ref.fnID] == nil {
+		return
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return
+	}
+	spec := &pendingDictKeyLoop{keys: ctx.keys, helper: ref}
+	hasKey, hasServer := false, false
+	serverCount := 0
+	var serverBinding binding
+	pos := 0
+	for arg := range children(args) {
+		switch arg.Kind() {
+		case "list_splat", "dictionary_splat":
+			return
+		case "keyword_argument":
+			kw := f.text(arg.ChildByFieldName("name"))
+			val := arg.ChildByFieldName("value")
+			if val == nil {
+				return
+			}
+			if val.Kind() == "identifier" && f.text(val) == ctx.varName {
+				if hasKey {
+					return
+				}
+				hasKey = true
+				spec.keyArgKeyword = kw
+				continue
+			}
+			sv := f.serverValue(val, env)
+			if sv.low == nil && (sv.qualified == serverInstance || sv.origin.kind != originNone) {
+				serverCount++
+				if serverCount > 1 {
+					return
+				}
+				hasServer = true
+				spec.serverArgKeyword = kw
+				serverBinding = sv
+			}
+		default:
+			pos++
+			if arg.Kind() == "identifier" && f.text(arg) == ctx.varName {
+				if hasKey {
+					return
+				}
+				hasKey = true
+				spec.keyArgPos = pos
+				continue
+			}
+			sv := f.serverValue(arg, env)
+			if sv.low == nil && (sv.qualified == serverInstance || sv.origin.kind != originNone) {
+				serverCount++
+				if serverCount > 1 {
+					return
+				}
+				hasServer = true
+				spec.serverArgPos = pos
+				serverBinding = sv
+			}
+		}
+	}
+	if !hasKey || !hasServer {
+		return
+	}
+	if !f.allowExpansion(64 + len(f.path) + len(ctx.varName)) {
+		return
+	}
+	reg := pendingLoopReg{
+		site:       *f.location(call),
+		inheritDoc: true,
+		dictKey:    spec,
+	}
+	if serverBinding.qualified == serverInstance {
+		f.pendingLoops = append(f.pendingLoops, reg)
+		return
+	}
+	f.deferredLoops = append(f.deferredLoops, deferredLoopReg{
+		origin: serverBinding.origin,
+		loop:   reg,
+	})
 }
 
 func resolveModuleList(modules map[string]*moduleSummary, mod *moduleSummary, expr *moduleListExpr, seen []symbol, depth int, budget *int) []string {
@@ -2101,6 +2195,7 @@ func recomputeLinkedToolIDs(path string, result *Result) {
 }
 
 func (m *moduleSummary) resolvePendingConsts(modules map[string]*moduleSummary) {
+	m.applyPendingKwargsHelpers(modules)
 	for i := range m.tools {
 		if m.remaining < 0 {
 			return

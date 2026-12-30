@@ -208,6 +208,59 @@ type moduleLoopCtx struct {
 	list    *moduleListExpr
 }
 
+type staticKeyDictExpr struct {
+	keys     []string
+	imported bool
+	ref      symbol
+	overCap  bool
+	invalid  bool
+	unstable bool
+}
+
+type keyDictLoopCtx struct {
+	varName string
+	keys    *staticKeyDictExpr
+}
+
+type pendingDictKeyLoop struct {
+	keys             *staticKeyDictExpr
+	helper           summaryRef
+	keyArgPos        int
+	keyArgKeyword    string
+	serverArgPos     int
+	serverArgKeyword string
+}
+
+type dictKeyHandlerLeaf struct {
+	ref symbol
+}
+
+type dictKeyHandlerTemplate struct {
+	leaf      *dictKeyHandlerLeaf
+	condKey   string
+	whenTrue  *dictKeyHandlerTemplate
+	whenFalse *dictKeyHandlerTemplate
+}
+
+type kwargsFieldSpec struct {
+	present bool
+	none    bool
+	expr    *constExpr
+	dynamic bool
+}
+
+type dictKeyLoopSummary struct {
+	serverParam        string
+	serverParamPos     int
+	nameParam          string
+	nameParamPos       int
+	handler            *dictKeyHandlerTemplate
+	desc               kwargsFieldSpec
+	title              kwargsFieldSpec
+	annotations        *kwargsAnnotationSummary
+	annotationsDynamic bool
+}
+
 type pendingLoopReg struct {
 	site       model.Location
 	isItems    bool
@@ -218,6 +271,7 @@ type pendingLoopReg struct {
 	useTitle   bool
 	useAnn     bool
 	inheritDoc bool
+	dictKey    *pendingDictKeyLoop
 }
 
 type deferredLoopReg struct {
@@ -1716,6 +1770,438 @@ func (f *sourceFile) matchModuleForLoop(forNode *sitter.Node, env *scope) *modul
 	return &moduleLoopCtx{varName: f.text(left), list: list}
 }
 
+func (f *sourceFile) buildStaticKeyDictExpr(n *sitter.Node, env *scope, depth int) *staticKeyDictExpr {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	switch n.Kind() {
+	case "identifier":
+		b := f.lookupModuleBinding(env, f.text(n))
+		if b.staticKeys != nil {
+			return b.staticKeys
+		}
+		if b.imported.file != "" && b.imported.name != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &staticKeyDictExpr{imported: true, ref: b.imported}
+		}
+		return nil
+	case "attribute":
+		if sym := f.moduleAttrSymbol(n.ChildByFieldName("object"), f.text(n.ChildByFieldName("attribute")), env); sym.file != "" {
+			if !f.allowExpansion(32 + len(sym.name)) {
+				return nil
+			}
+			return &staticKeyDictExpr{imported: true, ref: sym}
+		}
+		return nil
+	case "dictionary":
+		var keys []string
+		seen := make(map[string]bool)
+		for item := range children(n) {
+			if f.remaining < 0 {
+				return nil
+			}
+			if item.Kind() != "pair" {
+				return &staticKeyDictExpr{invalid: true}
+			}
+			key := f.literal(item.ChildByFieldName("key"))
+			if key == nil {
+				return &staticKeyDictExpr{invalid: true}
+			}
+			if seen[*key] {
+				continue
+			}
+			if len(keys) >= maxStaticListItems {
+				return &staticKeyDictExpr{overCap: true}
+			}
+			seen[*key] = true
+			keys = append(keys, *key)
+		}
+		if !f.allowExpansion(32 + len(keys)*16) {
+			return nil
+		}
+		return &staticKeyDictExpr{keys: keys}
+	}
+	return nil
+}
+
+func (f *sourceFile) matchKeyDictForLoop(forNode *sitter.Node, env *scope) *keyDictLoopCtx {
+	if forNode == nil || forNode.Kind() != "for_statement" {
+		return nil
+	}
+	left := forNode.ChildByFieldName("left")
+	right := forNode.ChildByFieldName("right")
+	if left == nil || right == nil || left.Kind() != "identifier" {
+		return nil
+	}
+	return &keyDictLoopCtx{varName: f.text(left), keys: f.buildStaticKeyDictExpr(right, env, 0)}
+}
+
+func resolveStaticKeyDict(modules map[string]*moduleSummary, mod *moduleSummary, expr *staticKeyDictExpr, seen []symbol, depth int, budget *int) ([]string, bool) {
+	if expr == nil || depth > maxPropDepth || budget == nil || *budget < 0 {
+		return nil, false
+	}
+	if !expr.imported {
+		if expr.invalid || expr.overCap || expr.unstable || len(expr.keys) > maxStaticListItems {
+			return nil, false
+		}
+		return slices.Clone(expr.keys), true
+	}
+	*budget -= 16
+	if *budget < 0 {
+		return nil, false
+	}
+	ref := expr.ref
+	if ref.file == "" || ref.name == "" || slices.Contains(seen, ref) {
+		return nil, false
+	}
+	seen = append(seen, ref)
+	target := modules[ref.file]
+	if target == nil || !target.allowExpansion(16) {
+		return nil, false
+	}
+	e, ok := target.exports[ref.name]
+	if !ok || e.unstable {
+		return nil, false
+	}
+	if e.ref.file != "" {
+		return resolveStaticKeyDict(modules, mod, &staticKeyDictExpr{imported: true, ref: e.ref}, seen, depth+1, budget)
+	}
+	if e.staticKeys != nil {
+		return resolveStaticKeyDict(modules, target, e.staticKeys, seen, depth+1, budget)
+	}
+	return nil, false
+}
+
+func (f *sourceFile) parseDictKeyFieldSpec(val *sitter.Node, env *scope) kwargsFieldSpec {
+	if val == nil {
+		return kwargsFieldSpec{}
+	}
+	if val.Kind() == "none" {
+		return kwargsFieldSpec{present: true, none: true}
+	}
+	spec := kwargsFieldSpec{present: true}
+	if ce := f.kwargsConstExpr(val, env); ce != nil {
+		spec.expr = ce
+	} else {
+		spec.dynamic = true
+	}
+	return spec
+}
+
+func (f *sourceFile) parseDictKeyHandlerTemplate(n *sitter.Node, nameParam string, params map[string]bool, locals map[string]bool, env *scope, depth int) *dictKeyHandlerTemplate {
+	if n == nil || depth > maxDepth {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	if n.Kind() == "conditional_expression" {
+		cond := nthChild(n, 1)
+		if cond == nil || cond.Kind() != "comparison_operator" || cond.ChildCount() != 3 || cond.Child(1).Kind() != "==" {
+			return nil
+		}
+		lhs, rhs := cond.Child(0), cond.Child(2)
+		var key *string
+		switch {
+		case lhs.Kind() == "identifier" && f.text(lhs) == nameParam:
+			key = f.literal(rhs)
+		case rhs.Kind() == "identifier" && f.text(rhs) == nameParam:
+			key = f.literal(lhs)
+		}
+		if key == nil {
+			return nil
+		}
+		whenTrue := f.parseDictKeyHandlerTemplate(nthChild(n, 0), nameParam, params, locals, env, depth+1)
+		whenFalse := f.parseDictKeyHandlerTemplate(nthChild(n, 2), nameParam, params, locals, env, depth+1)
+		if whenTrue == nil || whenFalse == nil {
+			return nil
+		}
+		return &dictKeyHandlerTemplate{condKey: *key, whenTrue: whenTrue, whenFalse: whenFalse}
+	}
+	leaf := func(ref symbol) *dictKeyHandlerTemplate {
+		if ref.file == "" || ref.name == "" {
+			return nil
+		}
+		return &dictKeyHandlerTemplate{leaf: &dictKeyHandlerLeaf{ref: ref}}
+	}
+	switch n.Kind() {
+	case "identifier":
+		name := f.text(n)
+		if params[name] || locals[name] || f.unstable[name] {
+			return nil
+		}
+		b := env.lookup(name)
+		if b.fn != nil {
+			if b.fn.node == nil {
+				return nil
+			}
+			parent := b.fn.node.Parent()
+			if parent != nil && parent.Kind() == "decorated_definition" {
+				parent = parent.Parent()
+			}
+			if parent == nil || parent.Kind() != "module" {
+				return nil
+			}
+			return leaf(symbol{file: f.path, name: name})
+		}
+		if b.imported.file != "" && b.imported.name != "" {
+			return leaf(b.imported)
+		}
+		if b.constant != nil || b.constVal != nil || b.class != nil || b.classID != 0 || b.subclass != unknownServer ||
+			b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.qualified != "" || b.fn != nil {
+			return nil
+		}
+		// A forward reference to a module-level function defined later.
+		return leaf(symbol{file: f.path, name: name})
+	case "attribute":
+		if sym := f.moduleAttrSymbol(n.ChildByFieldName("object"), f.text(n.ChildByFieldName("attribute")), env); sym.file != "" && sym.name != "" {
+			return leaf(sym)
+		}
+	}
+	return nil
+}
+
+// summarizeDictKeyLoopHelper recognizes a one-hop helper whose body calls
+// <server>.add_tool(handlerExpr, name=<param>, ...). The handler expression may
+// be a direct function or a conditional chain comparing the name parameter to
+// literal string keys.
+func (f *sourceFile) summarizeDictKeyLoopHelper(fn *sitter.Node, outer *scope) *dictKeyLoopSummary {
+	if fn == nil || fn.Kind() != "function_definition" || outer == nil || f.remaining < 0 {
+		return nil
+	}
+	body := fn.ChildByFieldName("body")
+	if body == nil {
+		return nil
+	}
+	raw := f.rawFunctionParams(fn)
+	params := make(map[string]bool, len(raw))
+	paramPos := make(map[string]int, len(raw))
+	pos := 0
+	for _, p := range raw {
+		params[p.name] = true
+		if p.isArgs || p.isKwargs || p.kwOnly {
+			continue
+		}
+		pos++
+		paramPos[p.name] = pos
+	}
+	var addCalls []*sitter.Node
+	steps := 0
+	var walk func(n *sitter.Node, depth int)
+	walk = func(n *sitter.Node, depth int) {
+		if n == nil || depth > maxDepth || steps > 20000 {
+			return
+		}
+		steps++
+		if n.Id() != body.Id() {
+			switch n.Kind() {
+			case "function_definition", "class_definition", "lambda":
+				return
+			}
+		}
+		if n.Kind() == "call" {
+			callee := n.ChildByFieldName("function")
+			if callee != nil && callee.Kind() == "attribute" && f.text(callee.ChildByFieldName("attribute")) == "add_tool" {
+				addCalls = append(addCalls, n)
+			}
+		}
+		for child := range children(n) {
+			walk(child, depth+1)
+		}
+	}
+	walk(body, 0)
+	if len(addCalls) != 1 || f.remaining < 0 {
+		return nil
+	}
+	locals := make(map[string]bool)
+	f.fallbackWalk(body, func(n *sitter.Node) {
+		switch n.Kind() {
+		case "assignment", "augmented_assignment", "named_expression":
+			f.eachTarget(n.ChildByFieldName("left"), func(name string) { locals[name] = true }, 0)
+			if left := n.ChildByFieldName("left"); left == nil {
+				f.eachTarget(n.ChildByFieldName("name"), func(name string) { locals[name] = true }, 0)
+			}
+		case "for_statement":
+			f.eachTarget(n.ChildByFieldName("left"), func(name string) { locals[name] = true }, 0)
+		}
+	})
+	call := addCalls[0]
+	callee := call.ChildByFieldName("function")
+	serverNode := callee.ChildByFieldName("object")
+	if serverNode == nil || serverNode.Kind() != "identifier" {
+		return nil
+	}
+	serverParam := f.text(serverNode)
+	if !params[serverParam] {
+		return nil
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return nil
+	}
+	var handlerArg *sitter.Node
+	nameParam := ""
+	descSpec, titleSpec := kwargsFieldSpec{}, kwargsFieldSpec{}
+	var annSummary *kwargsAnnotationSummary
+	annDynamic := false
+	pos = 0
+	for arg := range children(args) {
+		switch arg.Kind() {
+		case "list_splat", "dictionary_splat":
+			return nil
+		case "keyword_argument":
+			kw := f.text(arg.ChildByFieldName("name"))
+			val := arg.ChildByFieldName("value")
+			switch kw {
+			case "name":
+				if val == nil || val.Kind() != "identifier" || !params[f.text(val)] || nameParam != "" {
+					return nil
+				}
+				nameParam = f.text(val)
+			case "fn":
+				if handlerArg != nil {
+					return nil
+				}
+				handlerArg = val
+			case "description":
+				descSpec = f.parseDictKeyFieldSpec(val, outer)
+			case "title":
+				titleSpec = f.parseDictKeyFieldSpec(val, outer)
+			case "annotations":
+				if val != nil && val.Kind() == "none" {
+					annSummary, annDynamic = nil, false
+				} else if ann, ok := f.summarizeKwargsAnnotation(val, outer); ok {
+					annSummary, annDynamic = ann, false
+				} else {
+					annSummary, annDynamic = nil, true
+				}
+			}
+		default:
+			pos++
+			switch pos {
+			case 1:
+				if handlerArg != nil {
+					return nil
+				}
+				handlerArg = arg
+			case 2:
+				if nameParam != "" || arg.Kind() != "identifier" || !params[f.text(arg)] {
+					return nil
+				}
+				nameParam = f.text(arg)
+			default:
+				return nil
+			}
+		}
+	}
+	if handlerArg == nil || nameParam == "" || nameParam == serverParam {
+		return nil
+	}
+	handler := f.parseDictKeyHandlerTemplate(handlerArg, nameParam, params, locals, outer, 0)
+	if handler == nil {
+		return nil
+	}
+	return &dictKeyLoopSummary{
+		serverParam:        serverParam,
+		serverParamPos:     paramPos[serverParam],
+		nameParam:          nameParam,
+		nameParamPos:       paramPos[nameParam],
+		handler:            handler,
+		desc:               descSpec,
+		title:              titleSpec,
+		annotations:        annSummary,
+		annotationsDynamic: annDynamic,
+	}
+}
+
+func resolveDictKeyLoopSummary(modules map[string]*moduleSummary, ref summaryRef, depth int, budget *int) *dictKeyLoopSummary {
+	if depth > maxPropDepth || budget == nil {
+		return nil
+	}
+	if ref.local {
+		if *budget < 0 || ref.file == "" || ref.fnID == 0 {
+			return nil
+		}
+		*budget -= 16
+		m := modules[ref.file]
+		if m == nil {
+			return nil
+		}
+		return m.dictKeyHelpers[ref.fnID]
+	}
+	cur := ref.sym
+	seen := make(map[symbol]bool)
+	for i := 0; i <= maxPropDepth; i++ {
+		*budget -= 16
+		if *budget < 0 || cur.file == "" || cur.name == "" || seen[cur] {
+			return nil
+		}
+		seen[cur] = true
+		m := modules[cur.file]
+		if m == nil {
+			return nil
+		}
+		e, ok := m.exports[cur.name]
+		if !ok || e.unstable {
+			return nil
+		}
+		if e.ref.file != "" {
+			cur = e.ref
+			continue
+		}
+		if e.fn != nil && e.fn.id != 0 {
+			return m.dictKeyHelpers[e.fn.id]
+		}
+		return nil
+	}
+	return nil
+}
+
+func resolveDictKeyHandler(tpl *dictKeyHandlerTemplate, key string, depth int) *dictKeyHandlerLeaf {
+	if tpl == nil || depth > maxDepth {
+		return nil
+	}
+	if tpl.leaf != nil {
+		return tpl.leaf
+	}
+	if key == tpl.condKey {
+		return resolveDictKeyHandler(tpl.whenTrue, key, depth+1)
+	}
+	return resolveDictKeyHandler(tpl.whenFalse, key, depth+1)
+}
+
+func (p *pendingDictKeyLoop) matchesSummary(summary *dictKeyLoopSummary) bool {
+	if p == nil || summary == nil {
+		return false
+	}
+	if p.keyArgKeyword != "" {
+		if summary.nameParam != p.keyArgKeyword {
+			return false
+		}
+	} else if p.keyArgPos == 0 || summary.nameParamPos != p.keyArgPos {
+		return false
+	}
+	if p.serverArgKeyword != "" {
+		if summary.serverParam != p.serverArgKeyword {
+			return false
+		}
+	} else if p.serverArgPos == 0 || summary.serverParamPos != p.serverArgPos {
+		return false
+	}
+	return true
+}
+
 func (f *sourceFile) matchStaticForLoop(forNode *sitter.Node, env *scope) *staticLoopCtx {
 	if forNode == nil || forNode.Kind() != "for_statement" {
 		return nil
@@ -1945,6 +2431,64 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 				})
 			}
 		}
+		if loop.dictKey != nil {
+			spec := loop.dictKey
+			if f.remaining < 0 {
+				return
+			}
+			summary := resolveDictKeyLoopSummary(modules, spec.helper, 0, &f.remaining)
+			if summary == nil || !spec.matchesSummary(summary) {
+				continue
+			}
+			keys, ok := resolveStaticKeyDict(modules, f, spec.keys, nil, 0, &f.remaining)
+			if !ok || len(keys) > maxStaticListItems {
+				emitGap()
+				continue
+			}
+			for _, key := range keys {
+				if f.remaining < 0 {
+					return
+				}
+				if !f.allowExpansion(128 + len(key) + len(loop.site.Path)) {
+					return
+				}
+				site := loop.site
+				t := registration{
+					ToolFact: model.ToolFact{
+						DeclarationLocation: &site,
+						SourceLocation:      &site,
+						DescriptionResolved: true,
+					},
+				}
+				t.Name = key
+				name := key
+				t.name = &name
+				var fn *functionSummary
+				if leaf := resolveDictKeyHandler(summary.handler, key, 0); leaf != nil && leaf.ref.name != "" {
+					fn = resolveHandler(modules, leaf.ref)
+				}
+				if fn != nil {
+					if !f.allowExpansion(fn.metadataBytes) {
+						return
+					}
+					t.SourceLocation = fn.location
+					t.Parameters = slices.Clone(fn.params)
+					t.body = fn.body
+					t.parameterGaps()
+				} else {
+					t.ParametersIncomplete = true
+					if f.allowExpansion(64 + len(loop.site.Path)) {
+						f.registrations = append(f.registrations, model.UnresolvedRegistration{
+							Path: loop.site.Path, Line: loop.site.StartLine, Reason: "unresolved_handler",
+						})
+					}
+				}
+				applyDictKeyLoopMetadata(&t, summary, fn)
+				f.tools = append(f.tools, t)
+				f.materializedTools = true
+			}
+			continue
+		}
 		if loop.isItems {
 			hmap, ok := f.evalHandlerMap(modules, loop.mapExpr, nil, 0)
 			if !ok || len(hmap) > maxStaticListItems {
@@ -2095,5 +2639,41 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 			f.tools = append(f.tools, t)
 			f.materializedTools = true
 		}
+	}
+}
+
+func applyDictKeyLoopMetadata(t *registration, summary *dictKeyLoopSummary, fn *functionSummary) {
+	if t == nil || summary == nil {
+		return
+	}
+	inheritDoc := func() {
+		if fn == nil {
+			return
+		}
+		t.DeclaredDescription, t.DescriptionResolved = fn.doc, fn.docResolved
+		if !fn.docResolved {
+			appendToolGap(t, "description")
+		}
+	}
+	switch {
+	case summary.desc.dynamic:
+		t.DeclaredDescription, t.DescriptionResolved = nil, false
+		appendToolGap(t, "description")
+	case summary.desc.present && !summary.desc.none && summary.desc.expr != nil:
+		t.DescriptionResolved = false
+		t.pendingDesc = summary.desc.expr
+	default:
+		inheritDoc()
+	}
+	switch {
+	case summary.title.dynamic:
+		t.TitleOpaque = true
+	case summary.title.present && !summary.title.none && summary.title.expr != nil:
+		t.pendingTitle = summary.title.expr
+	}
+	if summary.annotations != nil {
+		applyKwargsAnnotationSummary(t, summary.annotations)
+	} else if summary.annotationsDynamic {
+		applyDynamicKwargsAnnotations(t)
 	}
 }
