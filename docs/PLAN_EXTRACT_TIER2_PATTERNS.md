@@ -151,7 +151,7 @@ golangci-lint run ./internal/ingest/... ./internal/extract/...
 - **Depends on:** Tier 1 plans complete
 - **Parallelizable with:** Slice 1, Slice 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/extract/typescript/nestjs.go` & `internal/extract/typescript/nestjs_test.go`:
+  - [x] `[CREATE]` `internal/extract/typescript/nestjs.go` & `internal/extract/typescript/nestjs_test.go`:
     - Recognize `@rekog/mcp-nest` imports (`McpController`, `Tool`, `Resource`, `Prompt`, `Payload`, including aliased imports `import { Tool as McpTool } from "@rekog/mcp-nest"`).
     - Implement exact `tree-sitter-typescript@v0.23.2` decorator traversal (`[T2-RISK-03]`):
       - **Class decorator check:** Check BOTH `class_declaration` child `"decorator"` nodes AND enclosing `export_statement` child `"decorator"` nodes for `@McpController(...)` (also accept any class in a file importing `@rekog/mcp-nest` whose methods carry `@Tool(...)` / `@Resource(...)`).
@@ -161,10 +161,10 @@ golangci-lint run ./internal/ingest/... ./internal/extract/...
       - Bind `method_definition` as the tool's `bodySummary` with tool input slot mapped to the `@Payload()`-decorated parameter position (defaulting to parameter 1 when `@Payload()` is absent on a 1-arg method), enabling full Opengrep taint, call-chain propagation (including constructor-injected `this.ankiClient.invoke(...)`!), `CONTRACT-*`, `POISON-*`, and `SCHEMA-*` rules!
     - **Resource extraction (`@Resource({ uri, name, description, mimeType })`):**
       - Extract `ResourceFact` with URI template parameters and handler `bodySummary`.
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor.go` & `internal/extract/typescript/imports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor.go` & `internal/extract/typescript/imports.go`:
     - In `recordMCPImport` (`imports.go:288-339`): recognize `@rekog/mcp-nest` (and `@rekog/mcp-nest/*`) as a supported SDK framework (`f.sdkLine` set, NOT `MCPUnsupportedFramework`).
     - Invoke `f.extractNestJSMCPClass(clsNode, exportDecorators, env)` from `walk` (`extractor.go`) only when the file imports `@rekog/mcp-nest` (`[T2-RISK-03]`).
-  - [ ] Unit tests in `nestjs_test.go`:
+  - [x] Unit tests in `nestjs_test.go`:
     - Positive tests: `@McpController() export class SyncTool` (decorators on `export_statement`), `@McpController() class InternalTool` (decorators on `class_declaration`), multiple `@Tool` methods in one class, JSDoc comment between `@Tool(...)` and `async sync(...)`, `@Payload()` on 1st and 2nd param, aliased `import { Tool as McpTool }`, cross-file Zod `parameters`, `@Resource(...)`, and vulnerable `CMD-INJECTION`/`SSRF-UNRESTRICTED-URL` taint through `this.client.invoke(args.cmd)`.
     - Negative controls: plain NestJS `@Controller() export class HttpCtrl { @Get() list() {} }` without `@rekog/mcp-nest` emits 0 tools; non-`@rekog/mcp-nest` `@Tool()` decorator emits 0 tools (`[T2-RISK-03]`).
 

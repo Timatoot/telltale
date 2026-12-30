@@ -631,6 +631,9 @@ type sourceFile struct {
 	localSchemaWrappers      map[uintptr]bool
 	handlerFactoryReturns    map[uintptr]*handlerFactoryReturns
 	factoryCandidateFns      map[uint64]*sitter.Node
+	nestJSImported           bool
+	nestJSSymbols            map[string]string
+	nestJSNamespaces         map[string]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -1507,6 +1510,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	}
 	if n.Kind() == "call_expression" {
 		f.observeHostOriginGuardCall(n, env, owner)
+	}
+	if n.Kind() == "class_declaration" && f.nestJSImported {
+		f.extractNestJSMCPClass(n, f.nestJSExportDecorators(n), env)
 	}
 	if isFunction(n) {
 		f.analyzeTransportAuthFunction(n, env)
@@ -2422,7 +2428,13 @@ func hasTypeModifier(n *sitter.Node) bool {
 func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	typeOnly := hasTypeModifier(n)
 	clause := first(n)
-	module := f.moduleBindingWithIndicator(n.ChildByFieldName("source"), !typeOnly && !allTypeSpecifiers(clause))
+	record := !typeOnly && !allTypeSpecifiers(clause)
+	module := f.moduleBindingWithIndicator(n.ChildByFieldName("source"), record)
+	if record {
+		if spec := f.literal(n.ChildByFieldName("source")); spec != nil {
+			f.recordNestJSImport(*spec, clause)
+		}
+	}
 	if kind(clause) != "import_clause" {
 		return
 	}

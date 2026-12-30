@@ -320,7 +320,8 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 		spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") ||
 		spec == "tmcp" || strings.HasPrefix(spec, "tmcp/") ||
 		spec == "@remote-mcp/server" || strings.HasPrefix(spec, "@remote-mcp/server/") ||
-		spec == "agents/mcp" || strings.HasPrefix(spec, "agents/mcp/") {
+		spec == "agents/mcp" || strings.HasPrefix(spec, "agents/mcp/") ||
+		isNestJSPackage(spec) {
 		if f.sdkLine == 0 || line < f.sdkLine {
 			f.sdkLine = line
 		}
