@@ -4,9 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/extract"
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/ingest"
 )
 
@@ -151,6 +153,141 @@ def read_view() -> str:
 	}
 	if len(result.UIResources) != 1 || result.UIResources[0].URI != "ui://app/deep" ||
 		!slices.Equal(result.UIResources[0].HTMLPaths, []string{"ui/assets/deep.html"}) {
+		t.Fatalf("UI resources = %+v", result.UIResources)
+	}
+}
+
+func TestUIAssetSameFileDistanceAndExportedHelper(t *testing.T) {
+	repo := t.TempDir()
+	pad := strings.Repeat("# padding\n", 75)
+	files := map[string]string{
+		"shared.py": `from mcp.server.fastmcp import FastMCP
+app = FastMCP("shared")
+
+@app.resource("ui://app/shared")
+def shared_resource():
+    return open("ui/shared.html").read()
+` + pad + `
+def unrelated_or_exported():
+    return open("ui/exported.html").read()
+`,
+		"caller.py": `from mcp.server.fastmcp import FastMCP
+from shared import unrelated_or_exported
+
+app = FastMCP("caller")
+
+@app.resource("ui://app/caller")
+def caller_resource():
+    return unrelated_or_exported()
+`,
+		"mix.py": `from mcp.server.fastmcp import FastMCP
+app = FastMCP("mix")
+
+@app.resource("ui://app/mix")
+def mix_resource():
+    return open("ui/mix.html").read()
+
+def close_exported_helper():
+    return open("ui/close_exported.html").read()
+`,
+		"remote.py": `from mcp.server.fastmcp import FastMCP
+from mix import close_exported_helper
+
+app = FastMCP("remote")
+
+@app.resource("ui://app/remote")
+def remote_resource():
+    return close_exported_helper()
+`,
+		"ui/shared.html":         `<p>shared</p>`,
+		"ui/exported.html":       `<p>exported</p>`,
+		"ui/mix.html":            `<p>mix</p>`,
+		"ui/close_exported.html": `<p>close exported</p>`,
+	}
+	for name, content := range files {
+		dest := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	result, err := extract.ExtractWithMatches(t.Context(), snap, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byURI := make(map[string]facts.UIResource, len(result.UIResources))
+	for _, res := range result.UIResources {
+		byURI[res.URI] = res
+	}
+	if got := byURI["ui://app/shared"].HTMLPaths; !slices.Equal(got, []string{"ui/shared.html"}) {
+		t.Fatalf("ui://app/shared HTMLPaths = %v, want [ui/shared.html] (distant HTML must not attach)", got)
+	}
+	if got := byURI["ui://app/caller"].HTMLPaths; !slices.Contains(got, "ui/exported.html") {
+		t.Fatalf("ui://app/caller HTMLPaths = %v, want ui/exported.html from module with its own ui://", got)
+	}
+	if got := byURI["ui://app/remote"].HTMLPaths; !slices.Contains(got, "ui/close_exported.html") {
+		t.Fatalf("ui://app/remote HTMLPaths = %v, want ui/close_exported.html from close helper in module with ui://", got)
+	}
+}
+
+func TestCrossFileUIConstantURI(t *testing.T) {
+	repo := t.TempDir()
+	files := map[string]string{
+		"constants.py": "UI_URI = \"ui://app/const\"\n",
+		"ui_helper.py": `def load_viewport():
+    return open("app/ui/viewport.html").read()
+`,
+		"server.py": `from mcp.server.fastmcp import FastMCP
+from constants import UI_URI
+from ui_helper import load_viewport
+
+app = FastMCP("const-ui")
+
+@app.resource(UI_URI)
+def main():
+    return load_viewport()
+`,
+		"app/ui/viewport.html": `<html><body><p>const ui</p></body></html>`,
+		"app/ui/unused.html":   `<script>eval(x)</script>`,
+	}
+	for name, content := range files {
+		dest := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if !slices.Equal(snap.HTMLFiles, []string{"app/ui/viewport.html"}) {
+		t.Fatalf("snapshot HTMLFiles = %v, want [app/ui/viewport.html]", snap.HTMLFiles)
+	}
+	result, err := extract.ExtractWithMatches(t.Context(), snap, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.UIResources) != 1 || result.UIResources[0].URI != "ui://app/const" ||
+		!slices.Equal(result.UIResources[0].HTMLPaths, []string{"app/ui/viewport.html"}) {
 		t.Fatalf("UI resources = %+v", result.UIResources)
 	}
 }

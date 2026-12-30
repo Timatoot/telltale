@@ -471,9 +471,9 @@ rules:
           # keyword args (helper(p=p)), and f-strings.
           - metavariable-comparison:
               comparison: >-
-                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*\\1\\h*=(?!=)[^\\n;]*(?:\\.resolve\\(\\)|realpath\\()[^\\n;]*[\\n;](?:|.*?[\\n;])\\h*\\1\\h*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$PATH}:;{$...SCOPE}")
-                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1\\h*:=|\\b(?:as|for)\\h+\\1\\b)", f"{$PATH}:;{$...SCOPE}")
-                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*(?:\\1\\h*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)]\\h*=(?!=)|[^\\n=()]*,\\h*\\1\\h*=(?!=))", f"{$PATH}:;{$...SCOPE}")
+                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*\\1[ \\t]*=(?!=)[^\\n;]*(?:\\.resolve\\([ \\t]*(?:strict[ \\t]*=[ \\t]*(?:True|False)[ \\t]*)?\\)|realpath\\()[^\\n;]*[\\n;](?:|.*?[\\n;])[ \\t]*\\1[ \\t]*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$PATH}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1[ \\t]*:=|\\bas[ \\t]+(?:\\([^\\n:]*?\\b\\1\\b[^\\n:]*?\\)|\\1\\b)|\\bfor[ \\t]+(?:[A-Za-z_0-9_*\\[\\(\\) \\t,]+,[ \\t]*)?\\1\\b[\\]\\) \\t]*(?:,[^\\n:]*?)?[ \\t]+\\bin\\b)", f"{$PATH}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*(?:\\1[ \\t]*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)][ \\t]*=(?!=)|[^\\n=()]*,[ \\t]*\\1[ \\t]*=(?!=))", f"{$PATH}:;{$...SCOPE}")
           # A root is either locally fixed, or inherited from an unshadowed module-level binding.
           - pattern-either:
               - patterns:
@@ -532,39 +532,112 @@ rules:
                               - pattern-inside: |
                                   $ROOT = os.path.realpath("$FIXED")
                                   ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.abspath("$FIXED")
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.environ.get($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.environ.get($ENV_KEY, "$FIXED")).resolve()
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.realpath(os.environ.get($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.abspath(os.environ.get($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.getenv($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.getenv($ENV_KEY, "$FIXED")).resolve()
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.realpath(os.getenv($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.abspath(os.getenv($ENV_KEY, "$FIXED"))
+                                  ...
                           - metavariable-regex:
                               metavariable: $FIXED
                               regex: ^(?![./]+$)(?!.*(?:^|/)\.\.(?:/|$))[^\\:]+$
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).resolve()
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).parent.parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).resolve().parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).resolve().parent.parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.dirname(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.realpath(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.abspath(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.dirname(os.path.realpath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.dirname(os.path.abspath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.dirname(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.realpath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.abspath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.dirname(os.path.realpath(__file__))).resolve()
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.dirname(os.path.abspath(__file__))).resolve()
+                          ...
                       - patterns:
                           - pattern-either:
                               - pattern-inside: |
-                                  $ROOT = pathlib.Path($ROOT_ARG)
+                                  $ROOT = $BASE / $FIXED
                                   ...
                               - pattern-inside: |
-                                  $ROOT = pathlib.Path($ROOT_ARG).resolve()
+                                  $ROOT = ($BASE / $FIXED).resolve()
                                   ...
                               - pattern-inside: |
-                                  $ROOT = os.path.realpath($ROOT_ARG)
+                                  $ROOT = os.path.realpath($BASE / $FIXED)
                                   ...
                               - pattern-inside: |
-                                  $ROOT = os.path.abspath($ROOT_ARG)
+                                  $ROOT = os.path.abspath($BASE / $FIXED)
                                   ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.path.realpath($BASE / $FIXED))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.path.abspath($BASE / $FIXED))
+                                  ...
+                          - metavariable-regex:
+                              metavariable: $FIXED
+                              regex: ^["'](?![./]+["']$)(?!.*(?:^|/)\.\.(?:/|$))[^\\:]+["']$
                           - metavariable-comparison:
                               comparison: >-
-                                not re.match("^(?:\\s*[./]*\\s*|.*(?:^|/)\\.\\.(?:/|$).*)$", str($ROOT_ARG))
-                                and not re.match("(?s)^(?:[^\"']|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')*?(?:\"\\s*(?:[./]*|(?:[^\"\\\\]*/)?\\.\\.(?:/[^\"\\\\]*)?)\\s*\"|'\\s*(?:[./]*|(?:[^'\\\\]*/)?\\.\\.(?:/[^'\\\\]*)?)\\s*')", str($ROOT_ARG))
-                      - patterns:
-                          - pattern-either:
-                              - pattern-inside: |
-                                  $ROOT = $BASE / $SUB
-                                  ...
-                              - pattern-inside: |
-                                  $ROOT = ($BASE / $SUB).resolve()
-                                  ...
-                          - metavariable-comparison:
-                              comparison: >-
-                                not re.match("^(?:\\s*[./]*\\s*|.*(?:^|/)\\.\\.(?:/|$).*)$", str($SUB))
-                                and not re.match("(?s)^(?:[^\"']|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')*?(?:\"\\s*(?:[./]*|(?:[^\"\\\\]*/)?\\.\\.(?:/[^\"\\\\]*)?)\\s*\"|'\\s*(?:[./]*|(?:[^'\\\\]*/)?\\.\\.(?:/[^'\\\\]*)?)\\s*')", f"{$BASE};{$SUB}")
+                                not re.match("(?s)^(?:[^\"']|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')*?(?:\"\\s*(?:[./]*|(?:[^\"\\\\]*/)?\\.\\.(?:/[^\"\\\\]*)?)\\s*\"|'\\s*(?:[./]*|(?:[^'\\\\]*/)?\\.\\.(?:/[^'\\\\]*)?)\\s*')", f"{$BASE}")
+                                and not re.match("(?s).*(?:os\\.environ\\[|os\\.environ\\.get\\(|os\\.getenv\\(|sys\\.argv)", f"{$BASE}")
+                                and not re.match("(?s).*Path\\([ \\t]*(?![\"']|__file__\\b)", f"{$BASE}")
                       - patterns:
                           - pattern-either:
                               - pattern-inside: |
@@ -586,11 +659,14 @@ rules:
                               ...
                   - metavariable-comparison:
                       comparison: >-
-                        not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*\\1\\h*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$ROOT}:;{$...ROOT_SCOPE}")
-                        and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1\\h*:=|\\b(?:as|for)\\h+\\1\\b)", f"{$ROOT}:;{$...ROOT_SCOPE}")
+                        not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*\\1[ \\t]*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$ROOT}:;{$...ROOT_SCOPE}")
+                        and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1[ \\t]*:=|\\bas[ \\t]+(?:\\([^\\n:]*?\\b\\1\\b[^\\n:]*?\\)|\\1\\b)|\\bfor[ \\t]+(?:[A-Za-z_0-9_*\\[\\(\\) \\t,]+,[ \\t]*)?\\1\\b[\\]\\) \\t]*(?:,[^\\n:]*?)?[ \\t]+\\bin\\b)", f"{$ROOT}:;{$...ROOT_SCOPE}")
+                        and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*(?:\\1[ \\t]*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)][ \\t]*=(?!=)|[^\\n=()]*,[ \\t]*\\1[ \\t]*=(?!=))", f"{$ROOT}:;{$...ROOT_SCOPE}")
           - metavariable-comparison:
               comparison: >-
-                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*\\1\\h*=(?!=).*?[\\n;]\\h*\\1\\h*=(?!=)", f"{$ROOT}:;{$...SCOPE}")
+                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*\\1[ \\t]*(?:=(?!=)|:[^\\n=]+=(?!=)).*?[\\n;][ \\t]*\\1[ \\t]*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$ROOT}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1[ \\t]*:=|\\bas[ \\t]+(?:\\([^\\n:]*?\\b\\1\\b[^\\n:]*?\\)|\\1\\b)|\\bfor[ \\t]+(?:[A-Za-z_0-9_*\\[\\(\\) \\t,]+,[ \\t]*)?\\1\\b[\\]\\) \\t]*(?:,[^\\n:]*?)?[ \\t]+\\bin\\b)", f"{$ROOT}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*(?:\\1[ \\t]*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)][ \\t]*=(?!=)|[^\\n=()]*,[ \\t]*\\1[ \\t]*=(?!=))", f"{$ROOT}:;{$...SCOPE}")
           - metavariable-comparison:
               comparison: >-
                 str($BOUND) == str($ROOT) or str($BOUND) == f"{$ROOT}.resolve()"
@@ -683,9 +759,9 @@ rules:
                           ...
           - metavariable-comparison:
               comparison: >-
-                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*\\1\\h*=(?!=)[^\\n;]*(?:\\.resolve\\(\\)|realpath\\()[^\\n;]*[\\n;](?:|.*?[\\n;])\\h*\\1\\h*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$RESOLVED}:;{$...SCOPE}")
-                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1\\h*:=|\\b(?:as|for)\\h+\\1\\b)", f"{$RESOLVED}:;{$...SCOPE}")
-                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*(?:\\1\\h*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)]\\h*=(?!=)|[^\\n=()]*,\\h*\\1\\h*=(?!=))", f"{$RESOLVED}:;{$...SCOPE}")
+                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*\\1[ \\t]*=(?!=)[^\\n;]*(?:\\.resolve\\([ \\t]*(?:strict[ \\t]*=[ \\t]*(?:True|False)[ \\t]*)?\\)|realpath\\()[^\\n;]*[\\n;](?:|.*?[\\n;])[ \\t]*\\1[ \\t]*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$RESOLVED}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1[ \\t]*:=|\\bas[ \\t]+(?:\\([^\\n:]*?\\b\\1\\b[^\\n:]*?\\)|\\1\\b)|\\bfor[ \\t]+(?:[A-Za-z_0-9_*\\[\\(\\) \\t,]+,[ \\t]*)?\\1\\b[\\]\\) \\t]*(?:,[^\\n:]*?)?[ \\t]+\\bin\\b)", f"{$RESOLVED}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*(?:\\1[ \\t]*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)][ \\t]*=(?!=)|[^\\n=()]*,[ \\t]*\\1[ \\t]*=(?!=))", f"{$RESOLVED}:;{$...SCOPE}")
           - pattern-either:
               - patterns:
                   - pattern-either:
@@ -743,39 +819,112 @@ rules:
                               - pattern-inside: |
                                   $ROOT = os.path.realpath("$FIXED")
                                   ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.abspath("$FIXED")
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.environ.get($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.environ.get($ENV_KEY, "$FIXED")).resolve()
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.realpath(os.environ.get($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.abspath(os.environ.get($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.getenv($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.getenv($ENV_KEY, "$FIXED")).resolve()
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.realpath(os.getenv($ENV_KEY, "$FIXED"))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = os.path.abspath(os.getenv($ENV_KEY, "$FIXED"))
+                                  ...
                           - metavariable-regex:
                               metavariable: $FIXED
                               regex: ^(?![./]+$)(?!.*(?:^|/)\.\.(?:/|$))[^\\:]+$
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).resolve()
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).parent.parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).resolve().parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(__file__).resolve().parent.parent
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.dirname(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.realpath(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.abspath(__file__)
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.dirname(os.path.realpath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = os.path.dirname(os.path.abspath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.dirname(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.realpath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.abspath(__file__))
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.dirname(os.path.realpath(__file__))).resolve()
+                          ...
+                      - pattern-inside: |
+                          $ROOT = pathlib.Path(os.path.dirname(os.path.abspath(__file__))).resolve()
+                          ...
                       - patterns:
                           - pattern-either:
                               - pattern-inside: |
-                                  $ROOT = pathlib.Path($ROOT_ARG)
+                                  $ROOT = $BASE / $FIXED
                                   ...
                               - pattern-inside: |
-                                  $ROOT = pathlib.Path($ROOT_ARG).resolve()
+                                  $ROOT = ($BASE / $FIXED).resolve()
                                   ...
                               - pattern-inside: |
-                                  $ROOT = os.path.realpath($ROOT_ARG)
+                                  $ROOT = os.path.realpath($BASE / $FIXED)
                                   ...
                               - pattern-inside: |
-                                  $ROOT = os.path.abspath($ROOT_ARG)
+                                  $ROOT = os.path.abspath($BASE / $FIXED)
                                   ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.path.realpath($BASE / $FIXED))
+                                  ...
+                              - pattern-inside: |
+                                  $ROOT = pathlib.Path(os.path.abspath($BASE / $FIXED))
+                                  ...
+                          - metavariable-regex:
+                              metavariable: $FIXED
+                              regex: ^["'](?![./]+["']$)(?!.*(?:^|/)\.\.(?:/|$))[^\\:]+["']$
                           - metavariable-comparison:
                               comparison: >-
-                                not re.match("^(?:\\s*[./]*\\s*|.*(?:^|/)\\.\\.(?:/|$).*)$", str($ROOT_ARG))
-                                and not re.match("(?s)^(?:[^\"']|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')*?(?:\"\\s*(?:[./]*|(?:[^\"\\\\]*/)?\\.\\.(?:/[^\"\\\\]*)?)\\s*\"|'\\s*(?:[./]*|(?:[^'\\\\]*/)?\\.\\.(?:/[^'\\\\]*)?)\\s*')", str($ROOT_ARG))
-                      - patterns:
-                          - pattern-either:
-                              - pattern-inside: |
-                                  $ROOT = $BASE / $SUB
-                                  ...
-                              - pattern-inside: |
-                                  $ROOT = ($BASE / $SUB).resolve()
-                                  ...
-                          - metavariable-comparison:
-                              comparison: >-
-                                not re.match("^(?:\\s*[./]*\\s*|.*(?:^|/)\\.\\.(?:/|$).*)$", str($SUB))
-                                and not re.match("(?s)^(?:[^\"']|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')*?(?:\"\\s*(?:[./]*|(?:[^\"\\\\]*/)?\\.\\.(?:/[^\"\\\\]*)?)\\s*\"|'\\s*(?:[./]*|(?:[^'\\\\]*/)?\\.\\.(?:/[^'\\\\]*)?)\\s*')", f"{$BASE};{$SUB}")
+                                not re.match("(?s)^(?:[^\"']|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')*?(?:\"\\s*(?:[./]*|(?:[^\"\\\\]*/)?\\.\\.(?:/[^\"\\\\]*)?)\\s*\"|'\\s*(?:[./]*|(?:[^'\\\\]*/)?\\.\\.(?:/[^'\\\\]*)?)\\s*')", f"{$BASE}")
+                                and not re.match("(?s).*(?:os\\.environ\\[|os\\.environ\\.get\\(|os\\.getenv\\(|sys\\.argv)", f"{$BASE}")
+                                and not re.match("(?s).*Path\\([ \\t]*(?![\"']|__file__\\b)", f"{$BASE}")
                       - patterns:
                           - pattern-either:
                               - pattern-inside: |
@@ -797,11 +946,14 @@ rules:
                               ...
                   - metavariable-comparison:
                       comparison: >-
-                        not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*\\1\\h*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$ROOT}:;{$...ROOT_SCOPE}")
-                        and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1\\h*:=|\\b(?:as|for)\\h+\\1\\b)", f"{$ROOT}:;{$...ROOT_SCOPE}")
+                        not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*\\1[ \\t]*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$ROOT}:;{$...ROOT_SCOPE}")
+                        and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1[ \\t]*:=|\\bas[ \\t]+(?:\\([^\\n:]*?\\b\\1\\b[^\\n:]*?\\)|\\1\\b)|\\bfor[ \\t]+(?:[A-Za-z_0-9_*\\[\\(\\) \\t,]+,[ \\t]*)?\\1\\b[\\]\\) \\t]*(?:,[^\\n:]*?)?[ \\t]+\\bin\\b)", f"{$ROOT}:;{$...ROOT_SCOPE}")
+                        and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*(?:\\1[ \\t]*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)][ \\t]*=(?!=)|[^\\n=()]*,[ \\t]*\\1[ \\t]*=(?!=))", f"{$ROOT}:;{$...ROOT_SCOPE}")
           - metavariable-comparison:
               comparison: >-
-                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;]\\h*\\1\\h*=(?!=).*?[\\n;]\\h*\\1\\h*=(?!=)", f"{$ROOT}:;{$...SCOPE}")
+                not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*\\1[ \\t]*(?:=(?!=)|:[^\\n=]+=(?!=)).*?[\\n;][ \\t]*\\1[ \\t]*(?:=(?!=)|[+*/%&|^@-]=|:[^\\n=]+=(?!=))", f"{$ROOT}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*(?:\\b\\1[ \\t]*:=|\\bas[ \\t]+(?:\\([^\\n:]*?\\b\\1\\b[^\\n:]*?\\)|\\1\\b)|\\bfor[ \\t]+(?:[A-Za-z_0-9_*\\[\\(\\) \\t,]+,[ \\t]*)?\\1\\b[\\]\\) \\t]*(?:,[^\\n:]*?)?[ \\t]+\\bin\\b)", f"{$ROOT}:;{$...SCOPE}")
+                and not re.match("(?s)^([A-Za-z_][A-Za-z_0-9]*):.*?[\\n;][ \\t]*(?:\\1[ \\t]*,[^\\n=()]*=(?!=)|[\\[\\(][^\\n=()]*\\b\\1\\b[^\\n=()]*[\\]\\)][ \\t]*=(?!=)|[^\\n=()]*,[ \\t]*\\1[ \\t]*=(?!=))", f"{$ROOT}:;{$...SCOPE}")
           - metavariable-comparison:
               comparison: >-
                 str($BOUND) == str($ROOT) or str($BOUND) == f"{$ROOT}.resolve()"

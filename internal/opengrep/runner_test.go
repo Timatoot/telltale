@@ -1366,3 +1366,210 @@ func TestDecodeScanLeavesMissingErrorTypeUnknown(t *testing.T) {
 		t.Fatalf("result = %+v, %v; want %+v", result, err, want)
 	}
 }
+
+func TestInterfileDuplicateEntriesNotCollapsedAndIntrafileDeduped(t *testing.T) {
+	entrySrc := "import { run } from \"./helper.js\";\nexport function call(x: string) { return run(x); }\n"
+	writeRepo := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		repo := t.TempDir()
+		for rel, content := range files {
+			full := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return repo
+	}
+
+	t.Run("interfile retains identical directory entries", func(t *testing.T) {
+		a := analyzer(t)
+		a.Interfile = true
+		repo := writeRepo(t, map[string]string{
+			"a/entry.ts":  entrySrc,
+			"a/helper.ts": "export function run(p: string) { return p; }\n",
+			"b/entry.ts":  entrySrc,
+			"b/helper.ts": "import * as fs from \"node:fs\";\nexport function run(p: string) { return fs.readFileSync(p, \"utf8\"); }\n",
+		})
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+
+		dir := t.TempDir()
+		rulesCheckFile := filepath.Join(t.TempDir(), "fs_read.yaml")
+		t.Setenv("FS_READ_COPY", rulesCheckFile)
+		script := `#!/bin/sh
+set -eu
+while IFS= read -r line || [ -n "$line" ]; do
+  printf '%s\n' "$line"
+done < "$3/typescript/fs_read.yaml" > "$FS_READ_COPY"
+target="${22}"
+printf '{"results":[{"check_id":"rules.typescript.fs-read","path":"%s/b/helper.ts","start":{"line":2,"col":41},"end":{"line":2,"col":63},"extra":{"metavars":{"$PARAM":{"abstract_content":"x"}},"dataflow_trace":[{"kind":"source","location":{"path":"%s/b/entry.ts","start":{"line":2,"col":22},"end":{"line":2,"col":23}}}]}}],"paths":{"scanned":["%s/a/entry.ts","%s/a/helper.ts","%s/b/entry.ts","%s/b/helper.ts"]},"errors":[]}' "$target" "$target" "$target" "$target" "$target" "$target"
+`
+		writeFakeOpengrep(t, dir, script)
+		t.Setenv("PATH", dir)
+
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil {
+			t.Fatalf("Analyze interfile: %v", err)
+		}
+		if len(res.FilesSkipped) != 0 {
+			t.Fatalf("unexpected skipped files: %+v", res.FilesSkipped)
+		}
+		if len(res.Matches) != 1 || res.Matches[0].Span.Path != "b/helper.ts" {
+			t.Fatalf("expected 1 match on b/helper.ts, got %+v", res.Matches)
+		}
+		if len(res.Matches[0].TaintTrace) != 1 || res.Matches[0].TaintTrace[0].Path != "b/entry.ts" {
+			t.Fatalf("expected trace on b/entry.ts (must not collapse onto a/entry.ts), got %+v", res.Matches[0].TaintTrace)
+		}
+		root, err := os.OpenRoot(filepath.Dir(rulesCheckFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		stagedYAML, err := root.ReadFile(filepath.Base(rulesCheckFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(stagedYAML), `"b/entry.ts"`) || !strings.Contains(string(stagedYAML), `"b/helper.ts"`) || strings.Contains(string(stagedYAML), `"a/entry.ts"`) {
+			t.Fatalf("unexpected fs_read paths.include:\n%s", string(stagedYAML))
+		}
+	})
+
+	t.Run("intrafile deduplicates same-dialect TS duplicates and fans out", func(t *testing.T) {
+		a := analyzer(t)
+		tsSrc := "import * as fs from \"node:fs\";\nexport function run(p: string) { return fs.readFileSync(p, \"utf8\"); }\n"
+		repo := writeRepo(t, map[string]string{
+			"a/dup.ts": tsSrc,
+			"b/dup.ts": tsSrc,
+		})
+		snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := snap.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+
+		dir := t.TempDir()
+		rulesCheckFile := filepath.Join(t.TempDir(), "fs_read.yaml")
+		t.Setenv("FS_READ_COPY", rulesCheckFile)
+		script := `#!/bin/sh
+set -eu
+while IFS= read -r line || [ -n "$line" ]; do
+  printf '%s\n' "$line"
+done < "$3/typescript/fs_read.yaml" > "$FS_READ_COPY"
+target="${16}"
+printf '{"results":[{"check_id":"rules.typescript.fs-read","path":"%s/a/dup.ts","start":{"line":2,"col":41},"end":{"line":2,"col":63},"extra":{"metavars":{"$PARAM":{"abstract_content":"p"}}}}],"paths":{"scanned":["%s/a/dup.ts"]},"errors":[]}' "$target" "$target"
+`
+		writeFakeOpengrep(t, dir, script)
+		t.Setenv("PATH", dir)
+
+		res, err := a.Analyze(t.Context(), snap)
+		if err != nil {
+			t.Fatalf("Analyze intrafile duplicates: %v", err)
+		}
+		if len(res.FilesSkipped) != 0 {
+			t.Fatalf("unexpected skipped files: %+v", res.FilesSkipped)
+		}
+		if len(res.Matches) != 2 || res.Matches[0].Span.Path != "a/dup.ts" || res.Matches[1].Span.Path != "b/dup.ts" {
+			t.Fatalf("expected fan-out to a/dup.ts and b/dup.ts, got %+v", res.Matches)
+		}
+		root, err := os.OpenRoot(filepath.Dir(rulesCheckFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		stagedYAML, err := root.ReadFile(filepath.Base(rulesCheckFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(stagedYAML), `"a/dup.ts"`) || strings.Contains(string(stagedYAML), `"b/dup.ts"`) {
+			t.Fatalf("expected intrafile paths.include to list only canonical a/dup.ts, got:\n%s", string(stagedYAML))
+		}
+	})
+}
+
+func TestRefineInterfilePlanRetainsCrossFilePowerShellRule(t *testing.T) {
+	a := analyzer(t)
+	a.Interfile = true
+	repo := t.TempDir()
+	files := map[string]string{
+		"src/const.ts": "export const PS = \"pwsh\";\n",
+		"src/exec.ts":  "import { PS } from \"./const.js\";\nimport { spawnSync } from \"node:child_process\";\nexport function run(user: string) { return spawnSync(PS, [\"-c\", user]); }\n",
+		"src/fs.ts":    "import * as fs from \"node:fs\";\nexport const read = (p: string) => fs.readFileSync(p, \"utf8\");\n",
+		"src/write.ts": "import * as fs from \"node:fs\";\nexport const write = (p: string, d: string) => fs.writeFileSync(p, d);\n",
+		"src/ssrf.ts":  "export const get = (u: string) => fetch(u);\n",
+		"src/sql.ts":   "export const q = (db: any, s: string) => db.query(\"SELECT * FROM t WHERE id=\" + s);\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, a.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	dir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "stages.log")
+	t.Setenv("STAGES_LOG", logFile)
+	script := `#!/bin/sh
+set -eu
+interfile=0
+for arg in "$@"; do
+  if [ "$arg" = "--enable-interfile" ]; then
+    interfile=1
+  fi
+done
+if [ "$interfile" = 0 ]; then
+  printf 'probe\n' >> "$STAGES_LOG"
+  printf '{"results":[],"errors":[],"paths":{"scanned":["src/const.ts","src/exec.ts","src/fs.ts","src/write.ts","src/ssrf.ts","src/sql.ts"]}}'
+  exit 0
+fi
+if [ -f "$3/typescript/cmd_powershell_taint.yaml" ]; then
+  printf 'interfile:has_powershell\n' >> "$STAGES_LOG"
+else
+  printf 'interfile:missing_powershell\n' >> "$STAGES_LOG"
+fi
+printf '{"results":[],"errors":[],"paths":{"scanned":["src/const.ts","src/exec.ts","src/fs.ts","src/write.ts","src/ssrf.ts","src/sql.ts"]}}'
+`
+	writeFakeOpengrep(t, dir, script)
+	t.Setenv("PATH", dir)
+
+	if _, err := a.Analyze(t.Context(), snap); err != nil {
+		t.Fatalf("Analyze interfile powershell: %v", err)
+	}
+	root, err := os.OpenRoot(filepath.Dir(logFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	stageData, err := root.ReadFile(filepath.Base(logFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stageData), "probe\n") || !strings.Contains(string(stageData), "interfile:has_powershell\n") {
+		t.Fatalf("expected refineInterfilePlan probe to retain cmd_powershell_taint.yaml, got:\n%s", string(stageData))
+	}
+}

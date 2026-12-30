@@ -37,6 +37,9 @@ func (f *sourceFile) provenAuthPredicate(call, header *sitter.Node, env *scope) 
 		if v.kind == authValHeader || v.kind == authValHeaderBytes {
 			return false
 		}
+		if v.isSecret() && !v.secretLiteral && !v.nonEmpty && f.hasEmptySecretGuardFor(call, arg, v.secretKeys, env) {
+			v.nonEmpty = true
+		}
 		locals[name] = v
 	}
 	if !matchedHeader {

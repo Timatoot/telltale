@@ -9,13 +9,14 @@ This document specifies the soundness-critical Opengrep staging, pruning, shardi
 Before invoking Opengrep, `SinkAnalyzer.Analyze` runs `buildSnapshotPlan(snapshot, interfile)` purely in Go over the immutable snapshot bytes:
 
 * **Rule-level keyword screening (`ruleMatchesBytes`, `ruleMatchesInterfileFile`):**
-  * Each embedded YAML rule file declares a conservative set of syntactic sink tokens covering every sink construct recognized by that rule. A file is a candidate only when its raw bytes contain at least one required token (or, for SQL rules in `--interfile` mode, when language-wide SQL keyword detection matches via `containsAnySQLKeyword`). The TypeScript/JavaScript PowerShell rule matches case-insensitive `powershell`/`pwsh` tokens and `-Command`/`-EncodedCommand` spellings.
+  * Each embedded YAML rule file declares a conservative set of syntactic sink tokens covering every sink construct recognized by that rule. A file is a candidate only when its raw bytes contain at least one required token (or, in `--interfile` mode, when language-wide SQL keyword detection matches via `containsAnySQLKeyword`, or when `cmd_powershell_taint.yaml` sees a TS/JS spawn/exec sink plus a PowerShell command/encoded flag alongside another TS/JS file referencing `powershell`/`pwsh`). The TypeScript/JavaScript PowerShell rule matches case-insensitive `powershell`/`pwsh` tokens and `-Command`/`-EncodedCommand` spellings.
   * Rules with zero matching files in the snapshot are omitted from the staged rules directory.
 * **Per-scope clause pruning (`scopeFlags`, `scanScopeFlags`, `pruneRuleYAML`):**
   * `scanScopeFlags` scans the union of candidate file bytes for literal token indicators representing optional sanitizer, exemption, or sink clauses (TS/JS `.replace(` and `.replaceAll(` indicators retain quote-escaping sanitizer clauses).
   * `pruneRuleYAML` removes only clauses whose required literal tokens are provably absent across all targeted files for that rule, keeping YAML structure valid and preserving full recall.
 * **Content-hash plan deduplication (`buildSnapshotPlan`, `pathDedup`):**
-  * Candidate source files are grouped by `(language, SHA-256 content hash)`. Each group runs Opengrep once against the lexicographically first canonical path, which is the only path entering `langFiles`, `fileData`, staged rule `paths.include` lists, and shard targets.
+  * In intrafile mode (`interfile == false`), candidate source files are grouped by `(parser dialect, SHA-256 content hash)` where `.tsx` and `.jsx` stay distinct from `.ts` and `.js`. Each group runs Opengrep once against the lexicographically first canonical path, which is the only path entering `langFiles`, `fileData`, staged rule `paths.include` lists (compared against total pre-dedup language file counts so duplicate-only repos still narrow via `paths.include`), and shard targets.
+  * In `--interfile` mode, content-hash deduplication is disabled so identical files in different directories preserve independent directory-relative import graphs and traces.
   * Result parsing maps any per-file paths back to the canonical path, then fans matches (including span/trace locations inside the same file), parse/timeout diagnostics, and `FilesSkipped` entries out to every duplicate path deterministically and deduplicated. `Snapshot.Files` and ingest budgets remain unchanged.
 * **`paths.include` routing & fail-open safety (`injectPathsInclude`, `safeForPathsInclude`):**
   * In intrafile mode, each staged rule receives a `paths.include` list restricted to its candidate files.
@@ -38,7 +39,7 @@ Because prefiltering can omit all sink rules for a language (or leave untargeted
 
 When `--interfile` is enabled and the snapshot contains `>= 6` files, `SinkAnalyzer.Analyze` calls `refineInterfilePlan` before the full interfile scan:
 
-* **Rule selection & exclusions (`buildSinkProbeYAML`):** Converts candidate rules with `taint_interfile: true` into fast search-mode rules checking only whether a real AST sink exists. `env_leak.yaml` and `env-exposure` rule IDs are explicitly skipped from sink probing.
+* **Rule selection & exclusions (`buildSinkProbeYAML`):** Converts candidate rules with `taint_interfile: true` into fast search-mode rules checking only whether a real AST sink exists. `env_leak.yaml` / `env-exposure` and `cmd_powershell_taint.yaml` are explicitly skipped from sink probing so cross-file binary/flag constants are not prematurely pruned.
 * **Threshold & execution:** Returns immediately without spawning a subprocess if fewer than **4** probeable rules exist (`len(probeRules) < 4`). Otherwise runs Opengrep in non-interfile mode with `-j 1` and timeout `min(30s, commandTimeout)`.
 * **Fail-open guarantee:** Any process error, non-empty `errors[]`, `skipped_rules`, or `paths.skipped` aborts pruning and retains the full candidate interfile plan untouched. Otherwise, rules with zero AST sink hits are dropped, surviving rules narrow to the import-graph closures of files with hits, and `appendCoverageProbeRules` re-covers newly untargeted files.
 

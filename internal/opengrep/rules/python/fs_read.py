@@ -400,6 +400,9 @@ PARENT_REPORTS = Path(__file__).parent.parent / "reports"
 BAD_ENV_ROOT = Path(os.environ.get("REPORTS_DIR", "/"))
 BAD_DOTDOT_ROOT = Path.home() / ".."
 BAD_SLASH_ROOT = Path("/")
+UNTRUSTED_VAR = os.environ.get("REPORTS_DIR", "/var/lib/reports")
+BAD_VAR_ROOT = Path(UNTRUSTED_VAR).resolve()
+FILE_PARENT_ROOT = Path(__file__).resolve().parent
 
 
 def param_reuse_and_kwargs(path):
@@ -586,3 +589,74 @@ def safe_confined_direct_return(repo_name):
     root = Path("/fixture/repos").resolve()
     # ok: fs-read
     return ((root / repo_name).resolve().relative_to(root) / "MERGE_HEAD").read_text()
+
+
+def resolve_strict_reassigned(user_path, other):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / user_path).resolve(strict=False)
+    resolved = root / user_path
+    target = resolved.relative_to(root)
+    # ruleid: fs-read
+    target.read_text()
+
+    p2 = (root / user_path).resolve(strict=True)
+    p2 = Path(other)
+    if not p2.is_relative_to(root):
+        return
+    # ruleid: fs-read
+    open(p2)
+
+
+def local_root_reassigned_variants(name, other):
+    r1 = Path("/fixture/repos").resolve()
+    _, r1 = None, Path(other).resolve()
+    p1 = (r1 / name).resolve()
+    if p1.is_relative_to(r1):
+        # ruleid: fs-read
+        open(p1)
+
+    r2 = Path("/fixture/repos").resolve()
+    if (r2 := Path(other).resolve()):
+        p2 = (r2 / name).resolve()
+        if p2.is_relative_to(r2):
+            # ruleid: fs-read
+            open(p2)
+
+    r3 = Path("/fixture/repos").resolve()
+    for r3 in [Path(other).resolve()]:
+        p3 = (r3 / name).resolve()
+        if p3.is_relative_to(r3):
+            # ruleid: fs-read
+            open(p3)
+
+    r4 = Path("/fixture/repos").resolve()
+    with pick(other) as r4:
+        p4 = (r4 / name).resolve()
+        if p4.is_relative_to(r4):
+            # ruleid: fs-read
+            open(p4)
+
+
+def local_for_iteration_safe(name):
+    root = Path("/fixture/repos").resolve()
+    p = (root / name).resolve()
+    if not p.is_relative_to(root):
+        return
+    for item in (p, root):
+        log(item)
+    # ok: fs-read
+    open(p)
+
+
+def var_and_file_module_roots(name):
+    p_bad = (BAD_VAR_ROOT / name).resolve()
+    if not p_bad.is_relative_to(BAD_VAR_ROOT):
+        return
+    # ruleid: fs-read
+    open(p_bad)
+
+    p_ok = (FILE_PARENT_ROOT / name).resolve()
+    if not p_ok.is_relative_to(FILE_PARENT_ROOT):
+        return
+    # ok: fs-read
+    open(p_ok)

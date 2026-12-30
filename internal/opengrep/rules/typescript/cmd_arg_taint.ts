@@ -238,3 +238,64 @@ export function simpleGitCrossFunctionUnguarded(ref: string) {
   // ruleid: cmd-arg-exec
   return git.raw(["show", resolved]);
 }
+
+function joinPair(a: string, b: string): string {
+  return `${a}:${b}`;
+}
+
+export function guardedAlongsideTainted(checkedRef: string, evilRef: string) {
+  if (checkedRef.startsWith("-")) throw new Error("Invalid argument");
+  const out = joinPair(checkedRef, evilRef);
+  // ruleid: cmd-arg-exec
+  run("git", [out]);
+}
+
+export function guardedAlongsideLiteral(checkedRef: string) {
+  if (checkedRef.startsWith("-")) return;
+  const out = joinPair(checkedRef, "safe");
+  // ok: cmd-arg-exec
+  return run("git", [out]);
+}
+
+export function guardedBracelessReturn(ref: string) {
+  if (ref.startsWith("-")) return;
+  // ok: cmd-arg-exec
+  return run("git", ["diff", ref]);
+}
+
+export function guardedBracelessRegex(ref: string) {
+  if (!/^[A-Za-z0-9_./][A-Za-z0-9_./-]*$/.test(ref)) throw new Error("Invalid argument");
+  // ok: cmd-arg-exec
+  return run("git", ["diff", ref]);
+}
+
+export function guardedReturnAttachedFlag(ref: string) {
+  if (ref.startsWith("-")) return;
+  // ruleid: cmd-arg-exec
+  return run("git", [`--upload-pack=${ref}`]);
+}
+
+export function guardedReturnReceivePack(ref: string) {
+  if (ref.startsWith("-")) return;
+  // ruleid: cmd-arg-exec
+  return run("git", ["--receive-pack", ref]);
+}
+
+export function simpleGitVariadicFlagBypass(ref: string) {
+  const git = simpleGit();
+  if (ref.startsWith("-")) return;
+  // ruleid: cmd-arg-exec
+  return git.clone("--upload-pack", ref, "workspace");
+}
+
+export function gitMessagePositionalChecks(ref: string) {
+  const git = simpleGit();
+  // ok: cmd-arg-exec
+  run("git", ["-C", "/srv/repo", "commit", "-m", ref]);
+  // ok: cmd-arg-exec
+  git.raw(["-C", "/srv/repo", "commit", "-m", ref]);
+  // ruleid: cmd-arg-exec
+  run("git", ["stash", "list", "-m", ref]);
+  // ruleid: cmd-arg-exec
+  git.log(["commit", "-m", ref]);
+}

@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Timatoot/telltale/internal/ingest"
+	"github.com/Timatoot/telltale/internal/model"
 )
 
 func TestPrefilterRecallOnAllRuleFixtures(t *testing.T) {
@@ -93,11 +96,43 @@ def f(p):
 	}
 
 	// Cross-file SQLi: sink file has only pool.query(sql) while another file holds SELECT.
-	if !ruleMatchesInterfileFile("typescript/sql_taint.yaml", []byte(`export function run(q: string) { return pool.query(q); }`), true) {
+	if !ruleMatchesInterfileFile("typescript/sql_taint.yaml", []byte(`export function run(q: string) { return pool.query(q); }`), interfileLangFlags{hasSQLKeyword: true}) {
 		t.Error("expected typescript/sql_taint.yaml interfile match when langHasSQLKeyword=true")
 	}
-	if !ruleMatchesInterfileFile("python/sql_taint.yaml", []byte(`def run(q): return cur.execute(q)`), true) {
+	if !ruleMatchesInterfileFile("python/sql_taint.yaml", []byte(`def run(q): return cur.execute(q)`), interfileLangFlags{hasSQLKeyword: true}) {
 		t.Error("expected python/sql_taint.yaml interfile match when langHasSQLKeyword=true")
+	}
+
+	// Non-PowerShell files stay fast-pruned in intrafile mode.
+	for _, nonPS := range []string{
+		`import { spawnSync } from "node:child_process"; spawnSync("git", ["-c", "user.name=a", input]);`,
+		`import { execFileSync } from "node:child_process"; execFileSync("node", ["-e", input]);`,
+		`import { spawn } from "node:child_process"; spawn("bash", ["-c", input]);`,
+		`import { PS } from "./const"; import { spawnSync } from "node:child_process"; spawnSync(PS, ["-c", input]);`,
+	} {
+		if ruleMatchesBytes("typescript/cmd_powershell_taint.yaml", []byte(nonPS)) {
+			t.Errorf("intrafile prefilter should prune non-PowerShell snippet: %s", nonPS)
+		}
+	}
+
+	// Interfile PowerShell: sink file with imported PS binary and short/long flags matches when another module defines powershell/pwsh.
+	for _, flag := range []string{`"-c"`, `"-Command"`, `"-EncodedCommand"`, `"-enc"`, `"-co"`, `"-e"`, `"-ec"`} {
+		sinkSrc := []byte(`import { PS } from "./const"; import { spawnSync } from "node:child_process"; export function run(user: string) { spawnSync(PS, [` + flag + `, user]); }`)
+		if !ruleMatchesInterfileFile("typescript/cmd_powershell_taint.yaml", sinkSrc, interfileLangFlags{hasPowerShellBinary: true}) {
+			t.Errorf("expected typescript/cmd_powershell_taint.yaml interfile match for flag %s", flag)
+		}
+	}
+	// Constant-only module defining PS also matches in interfile mode.
+	if !ruleMatchesInterfileFile("typescript/cmd_powershell_taint.yaml", []byte(`export const PS = "pwsh";`), interfileLangFlags{hasPowerShellBinary: true}) {
+		t.Error("expected typescript/cmd_powershell_taint.yaml interfile match for PowerShell binary constant module")
+	}
+	// Without any PowerShell binary token in the language partition, git -c stays pruned in interfile mode too.
+	if ruleMatchesInterfileFile("typescript/cmd_powershell_taint.yaml", []byte(`import { spawnSync } from "node:child_process"; spawnSync("git", ["-c", "user.name=a", input]);`), interfileLangFlags{hasPowerShellBinary: false}) {
+		t.Error("expected git -c to remain pruned when hasPowerShellBinary=false")
+	}
+	// Unrelated sink files without PowerShell flags stay pruned even when hasPowerShellBinary=true.
+	if ruleMatchesInterfileFile("typescript/cmd_powershell_taint.yaml", []byte(`import { spawnSync } from "node:child_process"; spawnSync("git", ["status", input]);`), interfileLangFlags{hasPowerShellBinary: true}) {
+		t.Error("expected git status without PowerShell flag to remain pruned")
 	}
 }
 
@@ -283,5 +318,199 @@ func TestEffectiveJobsForSmallSnapshots(t *testing.T) {
 	}
 	if got := a.effectiveJobsFor(10); got != a.effectiveJobs() {
 		t.Errorf("effectiveJobsFor(10) = %d, want %d", got, a.effectiveJobs())
+	}
+}
+
+func makeSnapshotFromMap(t *testing.T, files map[string]string) *ingest.Snapshot {
+	t.Helper()
+	repo := t.TempDir()
+	for rel, content := range files {
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := ingest.CreateSnapshot(t.Context(), repo, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := snap.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return snap
+}
+
+func findStagedRule(plan *snapshotScanPlan, rel string) (stagedRule, bool) {
+	for _, sr := range plan.stagedRules {
+		if sr.rel == rel {
+			return sr, true
+		}
+	}
+	return stagedRule{}, false
+}
+
+func TestBuildSnapshotPlanInterfileDisablesDedup(t *testing.T) {
+	t.Parallel()
+	entrySrc := "import { run } from \"./helper.js\";\nexport function call(x: string) { return run(x); }\n"
+	snap := makeSnapshotFromMap(t, map[string]string{
+		"a/entry.ts":  entrySrc,
+		"a/helper.ts": "export function run(p: string) { return p; }\n",
+		"b/entry.ts":  entrySrc,
+		"b/helper.ts": "import * as fs from \"node:fs\";\nexport function run(p: string) { return fs.readFileSync(p, \"utf8\"); }\n",
+	})
+
+	plan, err := buildSnapshotPlan(snap, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantScan := []string{"a/entry.ts", "a/helper.ts", "b/entry.ts", "b/helper.ts"}
+	if !slices.Equal(plan.scanFiles, wantScan) {
+		t.Fatalf("interfile scanFiles = %v, want %v", plan.scanFiles, wantScan)
+	}
+	for _, rel := range wantScan {
+		if got := plan.dedup.canonicalPath(rel); got != rel {
+			t.Fatalf("canonicalPath(%q) = %q, want %q", rel, got, rel)
+		}
+		if got := plan.dedup.group(rel); !slices.Equal(got, []string{rel}) {
+			t.Fatalf("group(%q) = %v, want [%s]", rel, got, rel)
+		}
+	}
+
+	g := plan.refGraphs[model.LangTypeScript]
+	if !slices.Equal(g.fwd["a/entry.ts"], []string{"a/helper.ts"}) {
+		t.Fatalf("a/entry.ts fwd = %v, want [a/helper.ts]", g.fwd["a/entry.ts"])
+	}
+	if !slices.Equal(g.fwd["b/entry.ts"], []string{"b/helper.ts"}) {
+		t.Fatalf("b/entry.ts fwd = %v, want [b/helper.ts]", g.fwd["b/entry.ts"])
+	}
+
+	fsRead, ok := findStagedRule(plan, "typescript/fs_read.yaml")
+	if !ok {
+		t.Fatal("missing staged typescript/fs_read.yaml")
+	}
+	wantScope := []string{"b/entry.ts", "b/helper.ts"}
+	if !slices.Equal(fsRead.matchedFiles, wantScope) {
+		t.Fatalf("fs_read matchedFiles = %v, want %v", fsRead.matchedFiles, wantScope)
+	}
+	if !fsRead.hasInterfile {
+		t.Fatal("expected fs_read.yaml to preserve taint_interfile: true")
+	}
+}
+
+func TestBuildSnapshotPlanSeparatesParserDialects(t *testing.T) {
+	t.Parallel()
+	tsSrc := "import * as fs from \"node:fs\";\nexport function f(p: string) { return fs.readFileSync(p, \"utf8\"); }\n"
+	jsSrc := "const fs = require(\"node:fs\");\nexports.g = (p) => fs.readFileSync(p, \"utf8\");\n"
+	snap := makeSnapshotFromMap(t, map[string]string{
+		"a.ts":  tsSrc,
+		"b.ts":  tsSrc,
+		"c.tsx": tsSrc,
+		"d.js":  jsSrc,
+		"e.jsx": jsSrc,
+	})
+
+	plan, err := buildSnapshotPlan(snap, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantScan := []string{"a.ts", "c.tsx", "d.js", "e.jsx"}
+	if !slices.Equal(plan.scanFiles, wantScan) {
+		t.Fatalf("intrafile scanFiles = %v, want %v", plan.scanFiles, wantScan)
+	}
+	if got := plan.dedup.canonicalPath("b.ts"); got != "a.ts" {
+		t.Fatalf("canonicalPath(b.ts) = %q, want a.ts", got)
+	}
+	if got := plan.dedup.group("a.ts"); !slices.Equal(got, []string{"a.ts", "b.ts"}) {
+		t.Fatalf("group(a.ts) = %v, want [a.ts b.ts]", got)
+	}
+	for _, distinct := range []string{"c.tsx", "d.js", "e.jsx"} {
+		if got := plan.dedup.canonicalPath(distinct); got != distinct {
+			t.Fatalf("canonicalPath(%q) = %q, want %q", distinct, got, distinct)
+		}
+		if got := plan.dedup.group(distinct); !slices.Equal(got, []string{distinct}) {
+			t.Fatalf("group(%q) = %v, want [%s]", distinct, got, distinct)
+		}
+	}
+}
+
+func TestBuildSnapshotPlanInjectsPathsIncludeForDuplicateOnlyRepo(t *testing.T) {
+	t.Parallel()
+	t.Run("matching sink rules", func(t *testing.T) {
+		tsSrc := "import * as fs from \"node:fs\";\nexport const read = (p: string) => fs.readFileSync(p, \"utf8\");\n"
+		snap := makeSnapshotFromMap(t, map[string]string{
+			"a.ts": tsSrc,
+			"z.ts": tsSrc,
+		})
+		plan, err := buildSnapshotPlan(snap, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := plan.totalLangFiles[model.LangTypeScript]; got != 2 {
+			t.Fatalf("totalLangFiles[typescript] = %d, want 2", got)
+		}
+		fsRead, ok := findStagedRule(plan, "typescript/fs_read.yaml")
+		if !ok {
+			t.Fatal("missing staged typescript/fs_read.yaml")
+		}
+		if !bytes.Contains(fsRead.yamlBytes, []byte("paths:\n")) ||
+			!bytes.Contains(fsRead.yamlBytes, []byte(`- "a.ts"`)) ||
+			bytes.Contains(fsRead.yamlBytes, []byte(`"z.ts"`)) {
+			t.Fatalf("expected paths.include with only canonical a.ts, got:\n%s", string(fsRead.yamlBytes))
+		}
+	})
+
+	t.Run("coverage probe only", func(t *testing.T) {
+		snap := makeSnapshotFromMap(t, map[string]string{
+			"a.py": "print(1)\n",
+			"z.py": "print(1)\n",
+		})
+		plan, err := buildSnapshotPlan(snap, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, ok := findStagedRule(plan, "python/_coverage_probe.yaml")
+		if !ok {
+			t.Fatal("missing staged python/_coverage_probe.yaml")
+		}
+		if !bytes.Contains(probe.yamlBytes, []byte("paths:\n")) ||
+			!bytes.Contains(probe.yamlBytes, []byte(`- "a.py"`)) ||
+			bytes.Contains(probe.yamlBytes, []byte(`"z.py"`)) {
+			t.Fatalf("expected coverage probe paths.include with only canonical a.py, got:\n%s", string(probe.yamlBytes))
+		}
+	})
+}
+
+func TestBuildSnapshotPlanPowerShellInterfile(t *testing.T) {
+	t.Parallel()
+	snap := makeSnapshotFromMap(t, map[string]string{
+		"src/const.ts":     "export const PS = \"pwsh\";\n",
+		"src/exec.ts":      "import { PS } from \"./const.js\";\nimport { spawnSync } from \"node:child_process\";\nexport function run(user: string) { return spawnSync(PS, [\"-c\", user]); }\n",
+		"src/unrelated.ts": "import * as fs from \"node:fs\";\nexport const r = (p: string) => fs.readFileSync(p, \"utf8\");\n",
+	})
+	plan, err := buildSnapshotPlan(snap, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	psRule, ok := findStagedRule(plan, "typescript/cmd_powershell_taint.yaml")
+	if !ok {
+		t.Fatal("expected typescript/cmd_powershell_taint.yaml to be staged in interfile mode")
+	}
+	wantFiles := []string{"src/const.ts", "src/exec.ts"}
+	if !slices.Equal(psRule.rawMatched, wantFiles) {
+		t.Fatalf("rawMatched = %v, want %v", psRule.rawMatched, wantFiles)
+	}
+	if !slices.Equal(psRule.matchedFiles, wantFiles) {
+		t.Fatalf("matchedFiles = %v, want %v", psRule.matchedFiles, wantFiles)
+	}
+	if !psRule.hasInterfile {
+		t.Fatal("expected cmd_powershell_taint.yaml to keep taint_interfile: true")
+	}
+	if _, _, probeOK := buildSinkProbeYAML("typescript/cmd_powershell_taint.yaml", psRule.unscopedYAML, psRule.matchedFiles); probeOK {
+		t.Fatal("expected cmd_powershell_taint.yaml to skip intrafile sink probe")
 	}
 }

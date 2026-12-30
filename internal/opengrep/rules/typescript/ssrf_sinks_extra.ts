@@ -60,3 +60,15 @@ export async function fetchWithAttackerBase(path: string, base: string) {
   // ruleid: ssrf-url-sinks-extra
   await axiosClient({ url: `${fixedPartsBase}${pathname}${search}` });
 }
+
+export async function fetchWithStandalonePathnameBypass(path: string) {
+  const parsed = new URL(path, "http://mock/");
+  // ruleid: ssrf-url-sinks-extra
+  await axiosClient({ url: parsed.pathname });
+  const { pathname: target } = new URL(path, "http://mock/");
+  const cb = (target: string) => {
+    // ruleid: ssrf-url-sinks-extra
+    return axiosClient({ url: `${fixedPartsBase}${target}` });
+  };
+  return cb;
+}

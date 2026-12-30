@@ -40,6 +40,9 @@ rules:
       - pattern: $SCRIPT = new Script($SRC, ...)
         from: $SRC
         to: $SCRIPT
+      - pattern: $SCRIPT = new $SC($SRC, ...)
+        from: $SRC
+        to: $SCRIPT
     pattern-sanitizers:
       - pattern: Number(...)
         exact: true
@@ -351,23 +354,225 @@ rules:
           - pattern-either:
               - pattern: import($INPUT)
               - pattern: require($INPUT, ...)
-              - pattern: $OBJ.runInThisContext($INPUT, ...)
-              - pattern: $OBJ.runInNewContext($INPUT, ...)
-              - pattern: $OBJ.runInContext($INPUT, ...)
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:
-              - pattern: new $OBJ.Script($INPUT, ...).$METHOD(...)
-              - pattern: new Script($INPUT, ...).$METHOD(...)
-              - pattern: |
-                  $SCRIPT = new $OBJ.Script($INPUT, ...);
-                  ...
-                  $SCRIPT.$METHOD(...);
-              - pattern: |
-                  $SCRIPT = new Script($INPUT, ...);
-                  ...
-                  $SCRIPT.$METHOD(...);
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $NS = require("$MOD");
+                          ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^(?:node:)?vm$
+                  - pattern: $NS.$METHOD($INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { ..., $METHOD as $FN, ... } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { $METHOD: $FN } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { $METHOD: $FN } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { $METHOD: $FN } = require("$MOD");
+                          ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^(?:node:)?vm$
+                  - pattern: $FN($INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { ..., $METHOD, ... } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { $METHOD } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { $METHOD } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { $METHOD } = require("$MOD");
+                          ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^(?:node:)?vm$
+                  - pattern: $METHOD($INPUT, ...)
+              - patterns:
+                  - pattern: require("$MOD").$METHOD($INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^(?:node:)?vm$
+              - patterns:
+                  - pattern: vm.$METHOD($INPUT, ...)
+                  - pattern-not-inside: |
+                      import * as vm from "$ANYMOD";
+                      ...
+                  - pattern-not-inside: |
+                      import vm from "$ANYMOD";
+                      ...
+                  - pattern-not-inside: |
+                      import { ..., $ORIG as vm, ... } from "$ANYMOD";
+                      ...
+                  - pattern-not-inside: |
+                      import { ..., vm, ... } from "$ANYMOD";
+                      ...
+                  - pattern-not-inside: |
+                      const vm = ...;
+                      ...
+                  - pattern-not-inside: |
+                      let vm = ...;
+                      ...
+                  - pattern-not-inside: |
+                      var vm = ...;
+                      ...
+                  - pattern-not-inside: |
+                      function $F(..., vm, ...) { ... }
+                  - pattern-not-inside: |
+                      (..., vm, ...) => ...
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^runIn(?:ThisContext|NewContext|Context)$
           - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $NS = require("$MOD");
+                          ...
+                  - pattern: new $NS.Script($INPUT, ...).$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { ..., Script as $SC, ... } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { Script: $SC } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { Script: $SC } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { Script: $SC } = require("$MOD");
+                          ...
+                  - pattern: new $SC($INPUT, ...).$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { ..., Script, ... } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { Script } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { Script } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { Script } = require("$MOD");
+                          ...
+                  - pattern: new Script($INPUT, ...).$METHOD(...)
+              - pattern: new require("$MOD").Script($INPUT, ...).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?vm$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^runIn(?:ThisContext|NewContext|Context)$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import * as $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          import $NS from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let $NS = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var $NS = require("$MOD");
+                          ...
+                  - pattern: $SCRIPT.$METHOD(...)
+                  - pattern-not: $NS.$METHOD(...)
+                  - pattern-not: new $NS.Script(...).$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { ..., Script as $SC, ... } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { Script: $SC } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { Script: $SC } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { Script: $SC } = require("$MOD");
+                          ...
+                  - pattern: $SCRIPT.$METHOD(...)
+                  - pattern-not: new $SC(...).$METHOD(...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import { ..., Script, ... } from "$MOD";
+                          ...
+                      - pattern-inside: |
+                          const { Script } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          let { Script } = require("$MOD");
+                          ...
+                      - pattern-inside: |
+                          var { Script } = require("$MOD");
+                          ...
+                  - pattern: $SCRIPT.$METHOD(...)
+                  - pattern-not: new Script(...).$METHOD(...)
+              - patterns:
+                  - pattern-inside: |
+                      $RET = new require("$MOD").Script(...);
+                      ...
+                  - pattern: $SCRIPT.$METHOD(...)
+                  - pattern-not: require("$MOD").$METHOD(...)
+                  - pattern-not: new require("$MOD").Script(...).$METHOD(...)
+          - metavariable-regex:
+              metavariable: $MOD
+              regex: ^(?:node:)?vm$
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^runIn(?:ThisContext|NewContext|Context)$
+          - focus-metavariable: $SCRIPT

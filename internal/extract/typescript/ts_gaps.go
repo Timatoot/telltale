@@ -465,13 +465,18 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 	}
 	if fn != nil {
 		if iref := f.importRefs[fn.Id()]; iref.file != "" && iref.name != "" && iref.name != "*" {
+			callExpr := &toolListExpr{kind: toolListCall, ref: iref, location: loc}
 			if arg := onlyArgument(call.ChildByFieldName("arguments")); arg != nil {
 				if inner := f.buildToolListExprInClass(arg, trail, depth+1, forExport, classID); inner != nil {
-					inner.identityRefs = append(inner.identityRefs, iref)
-					return inner
+					return &toolListExpr{
+						kind:     toolListCallOrIdentity,
+						ref:      iref,
+						parts:    []*toolListExpr{inner, callExpr},
+						location: loc,
+					}
 				}
 			}
-			return &toolListExpr{kind: toolListCall, ref: iref, location: loc}
+			return callExpr
 		}
 	}
 	return nil

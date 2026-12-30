@@ -16,8 +16,8 @@ exports.handle = function ({ value }) {
     spawn("fixture", [value]);
     // ruleid: cmd-eval
     new Script(value).runInNewContext({});
-    // ruleid: cmd-eval
     const executed = new Script(value);
+    // ruleid: cmd-eval
     executed.runInContext({});
     // ok: cmd-eval
     new Script(value);

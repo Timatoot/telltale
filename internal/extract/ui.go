@@ -255,12 +255,19 @@ func annotateUIAssets(ctx context.Context, snap *ingest.Snapshot, result *facts.
 						nearest, bestDist = uriLit, dist
 					}
 				}
+				if bestDist > maxUIAssignLines {
+					continue
+				}
 				for _, idx := range resourceURIs[nearest.value] {
 					assignHTML(idx, ref.Path)
 				}
 			}
-		} else if len(file.htmlRefs) > 0 {
+		}
+		if len(file.htmlRefs) > 0 {
 			for i := range resources {
+				if len(uriLiterals) > 0 && resources[i].SourceLocation != nil && resources[i].SourceLocation.Path == file.path {
+					continue
+				}
 				if !slices.Contains(reachableFiles[i], file.path) {
 					continue
 				}

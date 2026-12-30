@@ -218,10 +218,26 @@ function handler(user: string) {
   return new Script(user);
 }
 `,
+		"safe_compiled_aliased.ts": `import { Script as S } from "node:vm";
+function handler(user: string) {
+  return new S(user);
+}
+`,
 		"safe_literal_executed.ts": `import * as vm from "node:vm";
 function handler(user: string) {
   const script = new vm.Script("1 + 1");
   return script.runInNewContext({}, { data: user });
+}
+`,
+		"safe_literal_user_sandbox_inline.ts": `import * as vm from "node:vm";
+function handler(userSandbox: Record<string, unknown>) {
+  return new vm.Script("1 + 1").runInNewContext(userSandbox);
+}
+`,
+		"safe_literal_user_sandbox_assigned.ts": `import * as vm from "node:vm";
+function handler(userSandbox: Record<string, unknown>) {
+  const script = new vm.Script("1 + 1");
+  return script.runInContext(userSandbox);
 }
 `,
 		"pos_executed_inline.ts": `import * as vm from "node:vm";
@@ -241,12 +257,26 @@ function handler(user: string) {
   return script.runInThisContext();
 }
 `,
+		"pos_executed_aliased.ts": `import { Script as S } from "node:vm";
+function handler(user: string) {
+  const script = new S(user);
+  return script.runInThisContext();
+}
+`,
+		"pos_cross_function_script.ts": `import * as vm from "node:vm";
+function compile(c: string) {
+  return new vm.Script(c);
+}
+function handler(user: string) {
+  return compile(user).runInNewContext({});
+}
+`,
 	}
 	hits := scanFixtureRuleHits(t, files)
-	for _, name := range []string{"safe_compiled.ts", "safe_compiled_bare.ts", "safe_literal_executed.ts"} {
+	for _, name := range []string{"safe_compiled.ts", "safe_compiled_bare.ts", "safe_compiled_aliased.ts", "safe_literal_executed.ts", "safe_literal_user_sandbox_inline.ts", "safe_literal_user_sandbox_assigned.ts"} {
 		assertFixtureRuleHit(t, hits, name, "cmd-eval", false)
 	}
-	for _, name := range []string{"pos_executed_inline.ts", "pos_executed_assigned.ts", "pos_executed_bare.ts"} {
+	for _, name := range []string{"pos_executed_inline.ts", "pos_executed_assigned.ts", "pos_executed_bare.ts", "pos_executed_aliased.ts", "pos_cross_function_script.ts"} {
 		assertFixtureRuleHit(t, hits, name, "cmd-eval", true)
 	}
 }
@@ -702,8 +732,16 @@ def git_show(repo, revision: str):
 		"pos_gitpython_non_message.py": `def git_log(repo, message: str):
     return repo.git.log("-m", message)
 `,
-		"neg_gitpython_hexsha.py": `def git_show(repo, commit):
+		"neg_gitpython_hexsha.py": `def git_show(repo, rev):
+    commit = repo.commit(rev)
+    repo.git.show(repo.head.commit.hexsha)
     return repo.git.show(commit.hexsha)
+`,
+		"pos_gitpython_arbitrary_hexsha.py": `def git_show(repo, req):
+    return repo.git.show(req.hexsha)
+`,
+		"pos_gitpython_stash_list_message.py": `def git_stash(repo, message: str):
+    return repo.git.stash("list", "-m", message)
 `,
 		"pos_gitpython_commit_obj.py": `def git_show(repo, commit):
     return repo.git.show(commit)
@@ -742,6 +780,7 @@ def git_log(ref: str):
     subprocess.run(["git", "log", f"""tag_{ref}"""])
     subprocess.run(["git", "log", f'tag_{ref} it\'s'])
     subprocess.run(["git", "log", prefix + ref])
+    subprocess.run(["git", "log", f'{prefix}_{ref}'])
     return subprocess.run(["git", "log", f"{prefix}_{ref}"])
 `,
 		"pos_fstring_prefix_reassigned.py": `import subprocess
@@ -750,6 +789,24 @@ def git_log(ref: str):
     prefix = "tag_"
     prefix = "-" + ref
     return subprocess.run(["git", "log", f"{prefix}_{ref}"])
+`,
+		"pos_guarded_alongside_tainted.py": `import subprocess
+
+def _join_pair(a: str, b: str) -> str:
+    return a + ":" + b
+
+def git_log(checked_ref: str, evil_ref: str):
+    if checked_ref.startswith("-"):
+        raise ValueError("invalid")
+    out = _join_pair(checked_ref, evil_ref)
+    return subprocess.run(["git", out])
+`,
+		"pos_guarded_return_attached_flag.py": `import subprocess
+
+def git_log(ref: str):
+    if ref.startswith("-"):
+        return None
+    return subprocess.run(["git", f"--upload-pack={ref}"])
 `,
 	}
 	hits := scanFixtureRuleHits(t, files)
@@ -842,6 +899,35 @@ export function gitShow(ref: string) {
 export function gitLog(ref: string) {
   const git = simpleGit();
   return git.raw(["log", ` + bt + `tag_${ref}` + bt + `]);
+}
+`,
+		"pos_simplegit_variadic_flag.ts": `import simpleGit from "simple-git";
+
+export function gitClone(ref: string) {
+  const git = simpleGit();
+  if (ref.startsWith("-")) return;
+  return git.clone("--upload-pack", ref, "workspace");
+}
+`,
+		"pos_simplegit_log_commit_message.ts": `import simpleGit from "simple-git";
+
+export function gitLog(ref: string) {
+  const git = simpleGit();
+  return git.log(["commit", "-m", ref]);
+}
+`,
+		"pos_execfile_return_attached_flag.ts": `import { execFileSync } from "node:child_process";
+
+export function gitRun(ref: string) {
+  if (ref.startsWith("-")) return;
+  return execFileSync("git", [` + bt + `--upload-pack=${ref}` + bt + `]);
+}
+`,
+		"neg_execfile_braceless_guard.ts": `import { execFileSync } from "node:child_process";
+
+export function gitRun(ref: string) {
+  if (ref.startsWith("-")) return;
+  return execFileSync("git", ["diff", ref]);
 }
 `,
 	}

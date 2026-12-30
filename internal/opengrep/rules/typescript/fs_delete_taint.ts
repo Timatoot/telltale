@@ -519,3 +519,85 @@ async function rev15UnsafeFallbackWithoutGuard(requestedFilePath?: string) {
     // ruleid: fs-delete-taint
     await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
 }
+
+async function rev15UnsafeTrailingSubdir(userSubdir: string, requestedFilePath?: string) {
+    const resolvedPath = requestedFilePath ?? path.join(await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-")), "sub", userSubdir);
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafeDotDotChunk(requestedFilePath?: string) {
+    const resolvedPath = requestedFilePath ?? path.join(await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-")), "sub", "../..");
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafePostAssignMutation(userPath: string, requestedFilePath?: string) {
+    let resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+        const tempDir = await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+        resolvedPath = path.join(tempDir, "payload.bin");
+    }
+    resolvedPath = userPath;
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafeNullishPostAssign(userPath: string, requestedFilePath?: string) {
+    let resolvedPath = requestedFilePath ?? path.join(await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-")), "payload.bin");
+    resolvedPath = userPath;
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafeReqMutation(requestedFilePath?: string) {
+    const resolvedPath = requestedFilePath;
+    requestedFilePath = undefined;
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+async function rev15UnsafeInvertedOrder(requestedFilePath?: string) {
+    let resolvedPath = path.join(await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-")), "payload.bin");
+    resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+        // ruleid: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+}
+
+const rev15SafeArrow = async (requestedFilePath?: string) => {
+    let resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+        const tempDir = await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+        resolvedPath = path.join(tempDir, "nested", "payload.bin");
+    }
+    if (requestedFilePath === undefined) {
+        // ok: fs-delete-taint
+        await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+    }
+};
+
+class Rev15TempCleaner {
+    async clean(requestedFilePath?: string) {
+        let resolvedPath = requestedFilePath;
+        if (requestedFilePath === undefined) {
+            const tempDir = await disk.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+            resolvedPath = path.join(tempDir, "payload.bin");
+        }
+        if (requestedFilePath === undefined) {
+            // ok: fs-delete-taint
+            await disk.rm(path.dirname(resolvedPath), { recursive: true, force: true });
+        }
+    }
+}

@@ -308,31 +308,103 @@ rules:
         # git -m/--message consume the next argv element only after message-taking subcommands.
         - all:
             - any:
-                - pattern: $CALL($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                - pattern: $CALL($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                - all:
+                    - any:
+                        - pattern: $CALL($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                  where:
+                    - metavariable: $SUBCMD
+                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+                - all:
+                    - any:
+                        - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                  where:
+                    - metavariable: $PREFLAG
+                      regex: ^["'`]?(?:-C[^"'`]+|--git-dir=[^"'`]+)["'`]?$
+                    - metavariable: $SUBCMD
+                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+                - pattern: $CALL($BIN, ["stash", "-m", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, ["stash", "--message", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["stash", "-m", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["stash", "--message", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
+                - pattern: $CALL.sync($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
           where:
             - metavariable: $BIN
               pattern: '"..."'
             - metavariable: $BIN
               regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
-            - metavariable: $SUBCMD
-              regex: ^["'`]?(?:commit|tag|merge|stash|notes)["'`]?$
             - focus: $INPUT
           exact: true
         # simple-git raw argv arrays take message values in the same positions.
         - all:
             - any:
-                - pattern: $OBJ.$METHOD([..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                - pattern: $OBJ.$METHOD([..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                - pattern: $FACTORY(...).$METHOD([..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                - pattern: $FACTORY(...).$METHOD([..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                - all:
+                    - any:
+                        - pattern: $OBJ.$METHOD([$SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $OBJ.$METHOD([$SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD([$SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD([$SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $OBJ.$METHOD(["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $OBJ.$METHOD(["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD(["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD(["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $OBJ.$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $OBJ.$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                  where:
+                    - metavariable: $SUBCMD
+                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+                - all:
+                    - any:
+                        - pattern: $OBJ.$METHOD([$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $OBJ.$METHOD([$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD([$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                        - pattern: $FACTORY(...).$METHOD([$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                  where:
+                    - metavariable: $PREFLAG
+                      regex: ^["'`]?(?:-C[^"'`]+|--git-dir=[^"'`]+)["'`]?$
+                    - metavariable: $SUBCMD
+                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+                - pattern: $OBJ.$METHOD(["stash", "-m", $INPUT, ...], ...)
+                - pattern: $OBJ.$METHOD(["stash", "--message", $INPUT, ...], ...)
+                - pattern: $FACTORY(...).$METHOD(["stash", "-m", $INPUT, ...], ...)
+                - pattern: $FACTORY(...).$METHOD(["stash", "--message", $INPUT, ...], ...)
+                - pattern: $OBJ.$METHOD(["stash", "push", ..., "-m", $INPUT, ...], ...)
+                - pattern: $OBJ.$METHOD(["stash", "push", ..., "--message", $INPUT, ...], ...)
+                - pattern: $FACTORY(...).$METHOD(["stash", "push", ..., "-m", $INPUT, ...], ...)
+                - pattern: $FACTORY(...).$METHOD(["stash", "push", ..., "--message", $INPUT, ...], ...)
+                - pattern: $OBJ.$METHOD(["stash", "save", ..., "-m", $INPUT, ...], ...)
+                - pattern: $OBJ.$METHOD(["stash", "save", ..., "--message", $INPUT, ...], ...)
+                - pattern: $FACTORY(...).$METHOD(["stash", "save", ..., "-m", $INPUT, ...], ...)
+                - pattern: $FACTORY(...).$METHOD(["stash", "save", ..., "--message", $INPUT, ...], ...)
           where:
             - metavariable: $METHOD
-              regex: ^(?:raw|diff|log|show|clone|fetch|archive)$
-            - metavariable: $SUBCMD
-              regex: ^["'`]?(?:commit|tag|merge|stash|notes)["'`]?$
+              regex: ^raw$
             - focus: $INPUT
           exact: true
         # A bound lookup key does not taint the returned DB row.
@@ -593,18 +665,65 @@ rules:
                         if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
                         ...
                         $USE
+                    - pattern: |
+                        if ($CHECKED.startsWith("-")) return ...;
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED.startsWith("-")) throw $ERR;
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+                        ...
+                        $USE
               where:
                 - focus: $USE
             - any:
-                - pattern: $OUT = $CALL(..., $CHECKED, ...)
-                - pattern: const $OUT = $CALL(..., $CHECKED, ...)
-                - pattern: let $OUT = $CALL(..., $CHECKED, ...)
-                - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+                - pattern: $OUT = $CALL($CHECKED)
+                - pattern: const $OUT = $CALL($CHECKED)
+                - pattern: let $OUT = $CALL($CHECKED)
+                - pattern: var $OUT = $CALL($CHECKED)
+                - all:
+                    - any:
+                        - pattern: $OUT = $CALL(..., $CHECKED, ...)
+                        - pattern: const $OUT = $CALL(..., $CHECKED, ...)
+                        - pattern: let $OUT = $CALL(..., $CHECKED, ...)
+                        - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+                  where:
+                    - focus: $CHECKED
             - not:
                 inside:
                   pattern: |
                     $CHECKED = ...;
                     ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+                  where:
+                    - metavariable: $FLAG
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+            - not:
+                inside:
+                  pattern: $LEFT + <... $CHECKED ...>
+            - not:
+                inside:
+                  all:
+                    - pattern: $TMPL
+                  where:
+                    - metavariable: $TMPL
+                      regex: ^`[\s\S]*`$
           exact: true
         - all:
             - all:
@@ -617,21 +736,60 @@ rules:
                         if (!$REGEX.test($CHECKED)) { throw $ERR; }
                         ...
                         $USE
+                    - pattern: |
+                        if (!$REGEX.test($CHECKED)) return ...;
+                        ...
+                        $USE
+                    - pattern: |
+                        if (!$REGEX.test($CHECKED)) throw $ERR;
+                        ...
+                        $USE
               where:
                 - metavariable: $REGEX
                   regex: >-
                     ^/\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$/$
                 - focus: $USE
             - any:
-                - pattern: $OUT = $CALL(..., $CHECKED, ...)
-                - pattern: const $OUT = $CALL(..., $CHECKED, ...)
-                - pattern: let $OUT = $CALL(..., $CHECKED, ...)
-                - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+                - pattern: $OUT = $CALL($CHECKED)
+                - pattern: const $OUT = $CALL($CHECKED)
+                - pattern: let $OUT = $CALL($CHECKED)
+                - pattern: var $OUT = $CALL($CHECKED)
+                - all:
+                    - any:
+                        - pattern: $OUT = $CALL(..., $CHECKED, ...)
+                        - pattern: const $OUT = $CALL(..., $CHECKED, ...)
+                        - pattern: let $OUT = $CALL(..., $CHECKED, ...)
+                        - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+                  where:
+                    - focus: $CHECKED
             - not:
                 inside:
                   pattern: |
                     $CHECKED = ...;
                     ...
+            - not:
+                inside:
+                  all:
+                    - any:
+                        - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+                  where:
+                    - metavariable: $FLAG
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+            - not:
+                inside:
+                  pattern: $LEFT + <... $CHECKED ...>
+            - not:
+                inside:
+                  all:
+                    - pattern: $TMPL
+                  where:
+                    - metavariable: $TMPL
+                      regex: ^`[\s\S]*`$
           exact: true
         - all:
             - all:
@@ -650,6 +808,22 @@ rules:
                         $USE
                     - pattern: |
                         if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED.startsWith("-")) return ...;
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED.startsWith("-")) throw $ERR;
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+                        ...
+                        $USE
+                    - pattern: |
+                        if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
                         ...
                         $USE
               where:
@@ -679,9 +853,13 @@ rules:
                     - any:
                         - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
                         - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: $CALL(..., $FLAG, $CHECKED, ...)
                   where:
                     - metavariable: $FLAG
-                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
           where:
             - comparison: str($INPUT) == str($CHECKED)
             - metavariable: $USE
@@ -706,6 +884,22 @@ rules:
                         if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
                         ...
                         return $USE;
+                    - pattern: |
+                        if ($CHECKED.startsWith("-")) return ...;
+                        ...
+                        return $USE;
+                    - pattern: |
+                        if ($CHECKED.startsWith("-")) throw $ERR;
+                        ...
+                        return $USE;
+                    - pattern: |
+                        if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+                        ...
+                        return $USE;
+                    - pattern: |
+                        if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+                        ...
+                        return $USE;
               where:
                 - focus: $USE
             - pattern: $CHECKED
@@ -720,9 +914,23 @@ rules:
                     - any:
                         - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
                         - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: $CALL(..., $FLAG, $CHECKED, ...)
                   where:
                     - metavariable: $FLAG
-                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+            - not:
+                inside:
+                  pattern: $LEFT + <... $CHECKED ...>
+            - not:
+                inside:
+                  all:
+                    - pattern: $TMPL
+                  where:
+                    - metavariable: $TMPL
+                      regex: ^`[\s\S]*`$
           exact: true
         - all:
             - all:
@@ -733,6 +941,14 @@ rules:
                         $USE
                     - pattern: |
                         if (!$REGEX.test($CHECKED)) { throw $ERR; }
+                        ...
+                        $USE
+                    - pattern: |
+                        if (!$REGEX.test($CHECKED)) return ...;
+                        ...
+                        $USE
+                    - pattern: |
+                        if (!$REGEX.test($CHECKED)) throw $ERR;
                         ...
                         $USE
               where:
@@ -765,9 +981,13 @@ rules:
                     - any:
                         - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
                         - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: $CALL(..., $FLAG, $CHECKED, ...)
                   where:
                     - metavariable: $FLAG
-                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
           where:
             - comparison: str($INPUT) == str($CHECKED)
             - metavariable: $USE
@@ -782,6 +1002,14 @@ rules:
                         return $USE;
                     - pattern: |
                         if (!$REGEX.test($CHECKED)) { throw $ERR; }
+                        ...
+                        return $USE;
+                    - pattern: |
+                        if (!$REGEX.test($CHECKED)) return ...;
+                        ...
+                        return $USE;
+                    - pattern: |
+                        if (!$REGEX.test($CHECKED)) throw $ERR;
                         ...
                         return $USE;
               where:
@@ -801,7 +1029,21 @@ rules:
                     - any:
                         - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
                         - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                        - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+                        - pattern: $CALL(..., $FLAG, $CHECKED, ...)
                   where:
                     - metavariable: $FLAG
-                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+                      regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+            - not:
+                inside:
+                  pattern: $LEFT + <... $CHECKED ...>
+            - not:
+                inside:
+                  all:
+                    - pattern: $TMPL
+                  where:
+                    - metavariable: $TMPL
+                      regex: ^`[\s\S]*`$
           exact: true

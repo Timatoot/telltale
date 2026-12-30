@@ -145,7 +145,7 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 						break
 					}
 				}
-				if m.RuleID == "fs-weak-guard" && kind(cur) == "member_expression" {
+				if (m.RuleID == "fs-weak-guard" || m.RuleID == "cmd-eval") && kind(cur) == "member_expression" {
 					if parent := cur.Parent(); kind(parent) == "call_expression" &&
 						parent.ChildByFieldName("function") != nil &&
 						parent.ChildByFieldName("function").Id() == cur.Id() {
@@ -629,10 +629,13 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 			recordSlot(facts.Slot{Position: 1, Field: "uri", Request: true}, true)
 			return true
 		}
-		if v.graphOwner != owner.Id() || v.graphSlot.Position != targetPos {
+		if v.graphOwner != owner.Id() {
 			return false
 		}
 		if v.graphSlot.Request {
+			if bindingReqPos(v) != targetPos {
+				return false
+			}
 			field := v.graphSlot.Field
 			if field == "" {
 				field = key
@@ -642,6 +645,9 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 			}
 			recordSlot(facts.Slot{Position: 1, Field: field, Request: true}, false)
 			return true
+		}
+		if v.graphSlot.Position != targetPos {
+			return false
 		}
 		if isObjectPattern && len(hit.match.TaintTrace) == 0 && !strings.HasPrefix(source, "{") && source != f.text(base) && source != v.graphSlot.Field {
 			return false

@@ -35,11 +35,31 @@ var scriptSinkPatterns = []struct {
 }
 
 var (
-	postMessageCall      = regexp.MustCompile(`(?i)\bpostMessage\s*\(`)
-	addEventListenerCall = regexp.MustCompile(`(?i)\baddEventListener\s*\(`)
+	postMessageCall      = regexp.MustCompile(`(?i)\bpostMessage\s*(?:\?\.\s*)?\(`)
+	addEventListenerCall = regexp.MustCompile(`(?i)\baddEventListener\s*(?:\?\.\s*)?\(`)
 	onMessageIdentifier  = regexp.MustCompile(`(?i)\bonmessage\b`)
 	jsIdentifierPattern  = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 	unsafeSrcdocPattern  = regexp.MustCompile(`(?i)(?:<\s*script\b|javascript\s*:|\son[a-z]+\s*=|\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b|\beval\s*\(|\bnew\s+Function\s*\()`)
+
+	jsonrpcForbiddenIdentPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_$])(?:document|location|navigator|history|localStorage|sessionStorage|indexedDB|cookieStore|XMLHttpRequest|WebSocket|EventSource|postMessage|textContent|innerText|outerText|setAttribute|getAttribute|appendChild|insertBefore|replaceChildren|removeChild|querySelector|querySelectorAll|getElementById|getElementsByClassName|getElementsByTagName|createElement|setHTMLUnsafe|setHTML|createContextualFragment|DOMParser|Worker|SharedWorker|ServiceWorker|eval|Function|globalThis|window|self|top|parent|opener|frames|fetch|alert|confirm|prompt|setTimeout|setInterval|setImmediate|queueMicrotask|Reflect|Proxy|sendBeacon|import)(?:[^A-Za-z0-9_$]|$)`)
+	jsonrpcForbiddenAttrPattern  = regexp.MustCompile(`(?i)(?:\?\.|\.)\s*(?:src|href|srcdoc|action|formAction)\b`)
+	jsonrpcNewErrorPattern       = regexp.MustCompile(`^\s*Error\s*\(`)
+	jsonrpcDeclLHSPattern        = regexp.MustCompile(`^(?:const|let|var)\s+(?:[A-Za-z_$][A-Za-z0-9_$]*|\{[^}]*\})$`)
+	jsonrpcMapGetBindPattern     = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][A-Za-z0-9_$]*)*)\s*(?:(?:\?\.|\.)\s*get\s*\(|(?:\?\.)?\[)`)
+	jsonrpcMapGetDestructPattern = regexp.MustCompile(`\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][A-Za-z0-9_$]*)*)\s*(?:(?:\?\.|\.)\s*get\s*\(|(?:\?\.)?\[)`)
+	trailingNormalizerPattern    = regexp.MustCompile(`(?i)\s*(?:\?\.|\.)\s*(?:toLowerCase|toUpperCase|trim)\s*\(\s*\)\s*$`)
+	jsComparisonOpPattern        = regexp.MustCompile(`===|!==|==|!=`)
+	regexPrefixKeywords          = map[string]bool{
+		"return": true, "throw": true, "case": true, "delete": true,
+		"void": true, "typeof": true, "instanceof": true, "in": true,
+		"of": true, "new": true, "else": true, "do": true,
+		"yield": true, "await": true, "export": true, "default": true,
+		"extends": true,
+	}
+	preservedBracketProps = map[string]bool{
+		"origin": true, "source": true, "jsonrpc": true,
+		"id": true, "result": true, "error": true, "data": true,
+	}
 )
 
 var javascriptURLAttrs = map[string]bool{
@@ -227,22 +247,19 @@ func scanScriptText(text string, startLine int, add func(fieldPath, detail, exce
 // outbound-only wildcard sends to non-parent targets do not set result.sink.
 func findWildcardPostMessages(text string) []scriptMatch {
 	var matches []scriptMatch
-	calls := postMessageCall.FindAllStringIndex(text, 32)
+	commentMasked := maskJSCommentsPreserveOffsets(text)
+	calls := postMessageCall.FindAllStringIndex(commentMasked, -1)
 	for _, loc := range calls {
 		openParen := loc[1] - 1
-		closeParen := matchingParen(text, openParen)
+		closeParen := matchingParen(commentMasked, openParen)
 		if closeParen < 0 {
 			continue
 		}
 		args := splitTopLevelArgs(text[openParen+1 : closeParen])
-		if len(args) < 2 {
+		if len(args) < 2 || !isWildcardTargetOrigin(args[1]) {
 			continue
 		}
-		target := strings.TrimSpace(args[1])
-		if target != `'*'` && target != `"*"` {
-			continue
-		}
-		receiver := postMessageReceiver(text, loc[0])
+		receiver := postMessageReceiverMasked(commentMasked, loc[0])
 		if isParentPostMessageReceiver(receiver) {
 			continue
 		}
@@ -261,9 +278,27 @@ func findWildcardPostMessages(text string) []scriptMatch {
 	return matches
 }
 
+func isWildcardTargetOrigin(arg string) bool {
+	s := strings.TrimSpace(stripJSComments(arg))
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		if matchingParen(s, 0) != len(s)-1 {
+			break
+		}
+		s = strings.TrimSpace(stripJSComments(s[1 : len(s)-1]))
+	}
+	return s == `'*'` || s == `"*"` || s == "`*`"
+}
+
 // postMessageReceiver extracts the receiver expression immediately before a
 // postMessage call, returning "" for bare postMessage(...) calls.
 func postMessageReceiver(text string, callStart int) string {
+	if callStart <= 0 || callStart > len(text) {
+		return ""
+	}
+	return postMessageReceiverMasked(maskJSCommentsPreserveOffsets(text[:callStart]), callStart)
+}
+
+func postMessageReceiverMasked(text string, callStart int) string {
 	i := callStart - 1
 	for i >= 0 && isJSSpace(text[i]) {
 		i--
@@ -281,58 +316,104 @@ func postMessageReceiver(text string, callStart int) string {
 	if i < 0 {
 		return ""
 	}
-	end := i + 1
+	var segments []string
+	for i >= 0 {
+		segEnd := i + 1
+		segStart := scanReceiverSegmentBackward(text, i)
+		if segStart > i {
+			break
+		}
+		seg := strings.TrimSpace(text[segStart:segEnd])
+		if seg == "" {
+			break
+		}
+		segments = append(segments, seg)
+		i = segStart - 1
+		for i >= 0 && isJSSpace(text[i]) {
+			i--
+		}
+		if i < 0 || text[i] != '.' {
+			break
+		}
+		i--
+		if i >= 0 && text[i] == '?' {
+			i--
+		}
+		for i >= 0 && isJSSpace(text[i]) {
+			i--
+		}
+	}
+	if len(segments) == 0 {
+		return ""
+	}
+	// Reverse segments collected right-to-left into canonical dot-separated order.
+	for l, r := 0, len(segments)-1; l < r; l, r = l+1, r-1 {
+		segments[l], segments[r] = segments[r], segments[l]
+	}
+	return strings.Join(segments, ".")
+}
+
+func scanReceiverSegmentBackward(text string, endIdx int) int {
+	i := endIdx
 	parenDepth := 0
 	bracketDepth := 0
 	braceDepth := 0
 	for i >= 0 {
 		c := text[i]
+		if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
+			switch c {
+			case ')':
+				parenDepth++
+				i--
+				continue
+			case ']':
+				bracketDepth++
+				i--
+				continue
+			case '}':
+				braceDepth++
+				i--
+				continue
+			default:
+				if isJSIdentChar(c) {
+					i--
+					continue
+				}
+				return i + 1
+			}
+		}
 		switch c {
 		case ')':
 			parenDepth++
-			i--
-			continue
 		case '(':
 			if parenDepth > 0 {
 				parenDepth--
-				i--
-				continue
+			} else {
+				return i + 1
 			}
 		case ']':
 			bracketDepth++
-			i--
-			continue
 		case '[':
 			if bracketDepth > 0 {
 				bracketDepth--
-				i--
-				continue
+			} else {
+				return i + 1
 			}
 		case '}':
 			braceDepth++
-			i--
-			continue
 		case '{':
 			if braceDepth > 0 {
 				braceDepth--
-				i--
-				continue
+			} else {
+				return i + 1
 			}
-		}
-		if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-			if isJSIdentChar(c) || c == '.' {
-				i--
-				continue
-			}
-			if c == '?' && i > 0 && text[i-1] == '.' {
-				i -= 2
-				continue
-			}
-			break
 		}
 		i--
 	}
-	return strings.TrimSpace(text[i+1 : end])
+	if parenDepth != 0 || bracketDepth != 0 || braceDepth != 0 {
+		return endIdx + 1
+	}
+	return 0
 }
 
 func isParentPostMessageReceiver(receiver string) bool {
@@ -370,13 +451,13 @@ func splitTopLevelArgSpans(args string) []argSpan {
 	var spans []argSpan
 	depth := 0
 	start := 0
+	canStartRegex := true
 	for i := 0; i < len(args); i++ {
-		c := args[i]
-		if c == '\'' || c == '"' || c == '`' {
-			i = skipJSString(args, i)
+		if next, skipped := advanceJSNonCode(args, i, &canStartRegex); skipped {
+			i = next
 			continue
 		}
-		switch c {
+		switch args[i] {
 		case '(', '[', '{':
 			depth++
 		case ')', ']', '}':
@@ -404,18 +485,187 @@ func splitTopLevelArgs(args string) []string {
 }
 
 func skipJSString(text string, start int) int {
+	return skipJSStringDepth(text, start, 0)
+}
+
+func skipJSStringDepth(text string, start, depth int) int {
 	quote := text[start]
+	if quote != '`' {
+		for i := start + 1; i < len(text); i++ {
+			c := text[i]
+			if c == '\\' && i+1 < len(text) {
+				i++
+				continue
+			}
+			if c == quote {
+				return i
+			}
+		}
+		return len(text) - 1
+	}
 	for i := start + 1; i < len(text); i++ {
 		c := text[i]
 		if c == '\\' && i+1 < len(text) {
 			i++
 			continue
 		}
-		if c == quote {
+		if c == '`' {
 			return i
+		}
+		if c == '$' && i+1 < len(text) && text[i+1] == '{' && depth < 64 {
+			i = skipJSTemplateExpr(text, i+2, depth+1)
+			continue
 		}
 	}
 	return len(text) - 1
+}
+
+func skipJSTemplateExpr(text string, start, depth int) int {
+	braceDepth := 1
+	canStartRegex := true
+	for i := start; i < len(text); i++ {
+		c := text[i]
+		if c == '{' {
+			braceDepth++
+			canStartRegex = true
+			continue
+		}
+		if c == '}' {
+			braceDepth--
+			if braceDepth == 0 {
+				return i
+			}
+			canStartRegex = true
+			continue
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			canStartRegex = false
+			i = skipJSStringDepth(text, i, depth)
+			continue
+		}
+		if next, skipped := advanceJSNonCode(text, i, &canStartRegex); skipped {
+			i = next
+		}
+	}
+	return len(text) - 1
+}
+
+func skipJSComment(text string, start int) (int, bool, bool) {
+	if start+1 >= len(text) || text[start] != '/' {
+		return start, false, false
+	}
+	if text[start+1] == '/' {
+		i := start + 2
+		for i < len(text) && text[i] != '\n' {
+			i++
+		}
+		return i - 1, true, true
+	}
+	if text[start+1] == '*' {
+		i := start + 2
+		for i+1 < len(text) {
+			if text[i] == '*' && text[i+1] == '/' {
+				return i + 1, false, true
+			}
+			i++
+		}
+		return len(text) - 1, false, true
+	}
+	return start, false, false
+}
+
+func skipJSRegexLiteral(text string, start int) (int, bool) {
+	if start >= len(text) || text[start] != '/' {
+		return -1, false
+	}
+	if start+1 < len(text) && (text[start+1] == '/' || text[start+1] == '*') {
+		return -1, false
+	}
+	inClass := false
+	for i := start + 1; i < len(text); i++ {
+		c := text[i]
+		if c == '\n' || c == '\r' {
+			return -1, false
+		}
+		if c == '\\' {
+			if i+1 >= len(text) || text[i+1] == '\n' || text[i+1] == '\r' {
+				return -1, false
+			}
+			i++
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			continue
+		}
+		if c == ']' && inClass {
+			inClass = false
+			continue
+		}
+		if c == '/' && !inClass {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func isRegexPrefixKeyword(ident string) bool {
+	return regexPrefixKeywords[ident]
+}
+
+// advanceJSNonCode skips strings, comments, regex literals, identifiers, and
+// numbers while updating canStartRegex so callers scan tokens uniformly.
+func advanceJSNonCode(text string, i int, canStartRegex *bool) (int, bool) {
+	c := text[i]
+	if c == '\'' || c == '"' || c == '`' {
+		*canStartRegex = false
+		return skipJSString(text, i), true
+	}
+	if c == '/' {
+		if end, _, ok := skipJSComment(text, i); ok {
+			return end, true
+		}
+		if *canStartRegex {
+			if end, ok := skipJSRegexLiteral(text, i); ok {
+				*canStartRegex = false
+				return end, true
+			}
+		}
+		*canStartRegex = true
+		return i, false
+	}
+	if isJSIdentStart(c) {
+		j := i + 1
+		for j < len(text) && isJSIdentChar(text[j]) {
+			j++
+		}
+		*canStartRegex = isRegexPrefixKeyword(text[i:j]) && (i == 0 || text[i-1] != '.')
+		return j - 1, true
+	}
+	if c >= '0' && c <= '9' {
+		j := i + 1
+		for j < len(text) && (isJSIdentChar(text[j]) || text[j] == '.') {
+			j++
+		}
+		*canStartRegex = false
+		return j - 1, true
+	}
+	if !isJSSpace(c) {
+		*canStartRegex = regexStateAfterPunct(text, i, c)
+	}
+	return i, false
+}
+
+func regexStateAfterPunct(text string, i int, c byte) bool {
+	switch c {
+	case ')', ']':
+		return false
+	case '+', '-':
+		// Postfix ++ / -- ends an expression (followed by / is division).
+		return i == 0 || text[i-1] != c
+	default:
+		return true
+	}
 }
 
 func matchingPair(text string, open int, openCh, closeCh byte) int {
@@ -423,37 +673,24 @@ func matchingPair(text string, open int, openCh, closeCh byte) int {
 		return -1
 	}
 	depth := 0
+	canStartRegex := true
 	for i := open; i < len(text); i++ {
 		c := text[i]
-		if c == '\'' || c == '"' || c == '`' {
-			i = skipJSString(text, i)
+		if c == openCh {
+			depth++
+			canStartRegex = true
 			continue
 		}
-		if c == '/' && i+1 < len(text) {
-			if text[i+1] == '/' {
-				i += 2
-				for i < len(text) && text[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if text[i+1] == '*' {
-				i += 2
-				for i+1 < len(text) && (text[i] != '*' || text[i+1] != '/') {
-					i++
-				}
-				i++
-				continue
-			}
-		}
-		switch c {
-		case openCh:
-			depth++
-		case closeCh:
+		if c == closeCh {
 			depth--
 			if depth == 0 {
 				return i
 			}
+			canStartRegex = c == '{' || c == '}'
+			continue
+		}
+		if next, skipped := advanceJSNonCode(text, i, &canStartRegex); skipped {
+			i = next
 		}
 	}
 	return -1
@@ -464,7 +701,13 @@ func matchingParen(text string, open int) int {
 }
 
 func isMessageEventLiteral(arg string) bool {
-	s := strings.TrimSpace(arg)
+	s := strings.TrimSpace(stripJSComments(arg))
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		if matchingParen(s, 0) != len(s)-1 {
+			break
+		}
+		s = strings.TrimSpace(stripJSComments(s[1 : len(s)-1]))
+	}
 	if len(s) < 2 {
 		return false
 	}
@@ -488,9 +731,10 @@ type parsedHandler struct {
 
 func findMessageHandlers(text string) []scriptMatch {
 	var matches []scriptMatch
-	for _, loc := range addEventListenerCall.FindAllStringIndex(text, 32) {
+	commentMasked := maskJSCommentsPreserveOffsets(text)
+	for _, loc := range addEventListenerCall.FindAllStringIndex(commentMasked, -1) {
 		open := loc[1] - 1
-		close := matchingParen(text, open)
+		close := matchingParen(commentMasked, open)
 		if close < 0 {
 			continue
 		}
@@ -502,7 +746,7 @@ func findMessageHandlers(text string) []scriptMatch {
 		if hStart >= hEnd {
 			continue
 		}
-		handler := resolveHandler(text, text[hStart:hEnd], 0)
+		handler := resolveHandler(commentMasked, text[hStart:hEnd], 0)
 		if handler.ok && handlerValidatesMessageSource(handler) {
 			continue
 		}
@@ -518,37 +762,37 @@ func findMessageHandlers(text string) []scriptMatch {
 			detail: "unvalidated inbound message handler in inline script",
 		})
 	}
-	for _, loc := range onMessageIdentifier.FindAllStringIndex(text, 32) {
-		if isOnMessageDeclaration(text, loc[0]) {
+	for _, loc := range onMessageIdentifier.FindAllStringIndex(commentMasked, -1) {
+		if isOnMessageDeclaration(commentMasked, loc[0]) {
 			continue
 		}
 		j := loc[1]
-		for j < len(text) && isJSSpace(text[j]) {
+		for j < len(commentMasked) && isJSSpace(commentMasked[j]) {
 			j++
 		}
-		if j >= len(text) || text[j] != '=' {
+		if j >= len(commentMasked) || commentMasked[j] != '=' {
 			continue
 		}
-		if j+1 < len(text) && (text[j+1] == '=' || text[j+1] == '>') {
+		if j+1 < len(commentMasked) && (commentMasked[j+1] == '=' || commentMasked[j+1] == '>') {
 			continue
 		}
 		rhsStart := j + 1
-		for rhsStart < len(text) && isJSSpace(text[rhsStart]) {
+		for rhsStart < len(commentMasked) && isJSSpace(commentMasked[rhsStart]) {
 			rhsStart++
 		}
-		if rhsStart >= len(text) {
+		if rhsStart >= len(commentMasked) {
 			continue
 		}
-		rhsEnd := expressionEnd(text, rhsStart)
+		rhsEnd := expressionEnd(commentMasked, rhsStart)
 		rhsStart, rhsEnd = trimSpan(text, rhsStart, rhsEnd)
 		if rhsStart >= rhsEnd {
 			continue
 		}
 		expr := text[rhsStart:rhsEnd]
-		if isNullishHandler(expr) {
+		if isNullishHandler(stripJSComments(expr)) {
 			continue
 		}
-		handler := resolveHandler(text, expr, 0)
+		handler := resolveHandler(commentMasked, expr, 0)
 		if handler.ok && handlerValidatesMessageSource(handler) {
 			continue
 		}
@@ -603,58 +847,52 @@ func expressionEnd(text string, start int) int {
 	parenDepth := 0
 	bracketDepth := 0
 	braceDepth := 0
+	canStartRegex := true
 	for i := start; i < len(text); i++ {
 		c := text[i]
-		if c == '\'' || c == '"' || c == '`' {
-			i = skipJSString(text, i)
-			continue
-		}
-		if c == '/' && i+1 < len(text) {
-			if text[i+1] == '/' {
-				i += 2
-				for i < len(text) && text[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if text[i+1] == '*' {
-				i += 2
-				for i+1 < len(text) && (text[i] != '*' || text[i+1] != '/') {
-					i++
-				}
-				i++
-				continue
-			}
-		}
 		switch c {
 		case '(':
 			parenDepth++
+			canStartRegex = true
+			continue
 		case ')':
 			if parenDepth > 0 {
 				parenDepth--
-			} else {
-				return i
+				canStartRegex = false
+				continue
 			}
+			return i
 		case '[':
 			bracketDepth++
+			canStartRegex = true
+			continue
 		case ']':
 			if bracketDepth > 0 {
 				bracketDepth--
-			} else {
-				return i
+				canStartRegex = false
+				continue
 			}
+			return i
 		case '{':
 			braceDepth++
+			canStartRegex = true
+			continue
 		case '}':
 			if braceDepth > 0 {
 				braceDepth--
-			} else {
-				return i
+				canStartRegex = true
+				continue
 			}
+			return i
 		case ';', '\n':
 			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
 				return i
 			}
+			canStartRegex = true
+			continue
+		}
+		if next, skipped := advanceJSNonCode(text, i, &canStartRegex); skipped {
+			i = next
 		}
 	}
 	return len(text)
@@ -664,7 +902,7 @@ func resolveHandler(text, expr string, depth int) parsedHandler {
 	if depth > 2 {
 		return parsedHandler{}
 	}
-	trimmed := strings.TrimSpace(expr)
+	trimmed := strings.TrimSpace(stripJSComments(expr))
 	if trimmed == "" {
 		return parsedHandler{}
 	}
@@ -692,7 +930,8 @@ func resolveNamedHandler(text, name string, depth int) parsedHandler {
 			rhsStart++
 		}
 		rhsEnd := expressionEnd(text, rhsStart)
-		rhs := strings.TrimSpace(text[rhsStart:rhsEnd])
+		rhsStart, rhsEnd = trimSpan(text, rhsStart, rhsEnd)
+		rhs := strings.TrimSpace(stripJSComments(text[rhsStart:rhsEnd]))
 		if isJSIdentifier(rhs) {
 			return resolveNamedHandler(text, rhs, depth+1)
 		}
@@ -704,7 +943,7 @@ func resolveNamedHandler(text, name string, depth int) parsedHandler {
 }
 
 func parseHandlerSubstring(expr string) parsedHandler {
-	trimmed := strings.TrimSpace(expr)
+	trimmed := strings.TrimSpace(stripJSComments(expr))
 	for strings.HasSuffix(trimmed, ";") {
 		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, ";"))
 	}
@@ -825,7 +1064,7 @@ func parseHandlerExpression(expr string) parsedHandler {
 }
 
 func extractHandlerParam(rawParams string) string {
-	s := strings.TrimSpace(rawParams)
+	s := strings.TrimSpace(stripJSComments(rawParams))
 	if s == "" || s[0] == '{' || s[0] == '[' {
 		return ""
 	}
@@ -839,128 +1078,764 @@ func extractHandlerParam(rawParams string) string {
 	return s[:end]
 }
 
-func handlerValidatesMessageSource(handler parsedHandler) bool {
-	body := stripJSComments(handler.body)
-	if strings.TrimSpace(body) == "" {
-		return false
+const (
+	jsIdentPre  = `(?:^|[^A-Za-z0-9_$.])`
+	jsIdentPost = `(?:[^A-Za-z0-9_$]|$)`
+)
+
+type originSourceRefs struct {
+	originCores []*regexp.Regexp
+	sourceCores []*regexp.Regexp
+}
+
+func (r originSourceRefs) allCores() []*regexp.Regexp {
+	all := make([]*regexp.Regexp, 0, len(r.originCores)+len(r.sourceCores))
+	all = append(all, r.originCores...)
+	all = append(all, r.sourceCores...)
+	return all
+}
+
+func (r originSourceRefs) matchKind(expr string) (string, bool) {
+	norm := unwrapOuterParens(expr)
+	// Allow trivial string normalizers on origin/source prior to comparison.
+	norm = trimTrailingNormalizerCall(norm)
+	for _, re := range r.originCores {
+		if re.MatchString(norm) {
+			return "origin", true
+		}
 	}
+	for _, re := range r.sourceCores {
+		if re.MatchString(norm) {
+			return "source", true
+		}
+	}
+	return "", false
+}
+
+func trimTrailingNormalizerCall(expr string) string {
+	return strings.TrimSpace(trailingNormalizerPattern.ReplaceAllString(expr, ""))
+}
+
+func unwrapOuterParens(expr string) string {
+	s := strings.TrimSpace(expr)
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		if matchingParen(s, 0) != len(s)-1 {
+			break
+		}
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func collectOriginSourceRefs(rawParams, sanitized string) originSourceRefs {
+	var refs originSourceRefs
+	originVars := make(map[string]bool)
+	sourceVars := make(map[string]bool)
+	addVar := func(dst map[string]bool, name string) {
+		if isJSIdentifier(name) {
+			dst[name] = true
+		}
+	}
+
+	param := extractHandlerParam(rawParams)
+	trimmedParams := strings.TrimSpace(rawParams)
+	if param == "" && strings.HasPrefix(trimmedParams, "{") && strings.HasSuffix(trimmedParams, "}") {
+		oVars, sVars := extractDestructuredOriginSource(trimmedParams[1 : len(trimmedParams)-1])
+		for _, v := range oVars {
+			addVar(originVars, v)
+		}
+		for _, v := range sVars {
+			addVar(sourceVars, v)
+		}
+	}
+
+	if param != "" {
+		qParam := regexp.QuoteMeta(param)
+		for _, prop := range []string{"origin", "source"} {
+			coreExpr := qParam + `(?:\s*(?:\?\.|\.)\s*` + prop + `|\s*\[\s*['"]` + prop + `['"]\s*\])`
+			coreRe := regexp.MustCompile(`^` + coreExpr + `$`)
+			if prop == "origin" {
+				refs.originCores = append(refs.originCores, coreRe)
+			} else {
+				refs.sourceCores = append(refs.sourceCores, coreRe)
+			}
+			aliasRe := regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*` + coreExpr + jsIdentPost)
+			for _, m := range aliasRe.FindAllStringSubmatch(sanitized, -1) {
+				if prop == "origin" {
+					addVar(originVars, m[1])
+				} else {
+					addVar(sourceVars, m[1])
+				}
+			}
+		}
+		destructRe := regexp.MustCompile(`\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*` + qParam + `(?:[^A-Za-z0-9_$.]|$)`)
+		for _, m := range destructRe.FindAllStringSubmatch(sanitized, -1) {
+			oVars, sVars := extractDestructuredOriginSource(m[1])
+			for _, v := range oVars {
+				addVar(originVars, v)
+			}
+			for _, v := range sVars {
+				addVar(sourceVars, v)
+			}
+		}
+	} else if trimmedParams == "" {
+		for _, prop := range []string{"origin", "source"} {
+			coreRe := regexp.MustCompile(`^(?:window\s*(?:\?\.|\.)\s*)?event\s*(?:\?\.|\.)\s*` + prop + `$`)
+			if prop == "origin" {
+				refs.originCores = append(refs.originCores, coreRe)
+			} else {
+				refs.sourceCores = append(refs.sourceCores, coreRe)
+			}
+		}
+	}
+
+	for v := range originVars {
+		refs.originCores = append(refs.originCores, regexp.MustCompile(`^`+regexp.QuoteMeta(v)+`$`))
+	}
+	for v := range sourceVars {
+		refs.sourceCores = append(refs.sourceCores, regexp.MustCompile(`^`+regexp.QuoteMeta(v)+`$`))
+	}
+	return refs
+}
+
+func extractDestructuredOriginSource(inner string) (originVars, sourceVars []string) {
+	for _, span := range splitTopLevelArgs(inner) {
+		item := strings.TrimSpace(span)
+		if item == "" || strings.HasPrefix(item, "...") {
+			continue
+		}
+		key, binding, ok := parseDestructureEntry(item)
+		if !ok {
+			continue
+		}
+		switch key {
+		case "origin":
+			originVars = append(originVars, binding)
+		case "source":
+			sourceVars = append(sourceVars, binding)
+		}
+	}
+	return originVars, sourceVars
+}
+
+func parseDestructureEntry(item string) (key, binding string, ok bool) {
+	if eqIdx := strings.IndexByte(item, '='); eqIdx >= 0 {
+		item = strings.TrimSpace(item[:eqIdx])
+	}
+	if colonIdx := strings.IndexByte(item, ':'); colonIdx >= 0 {
+		key = strings.TrimSpace(item[:colonIdx])
+		binding = strings.TrimSpace(item[colonIdx+1:])
+		if !isJSIdentifier(key) || !isJSIdentifier(binding) {
+			return "", "", false
+		}
+		return key, binding, true
+	}
+	if !isJSIdentifier(item) {
+		return "", "", false
+	}
+	return item, item, true
+}
+
+func coreExprFromAnchored(re *regexp.Regexp) string {
+	s := re.String()
+	s = strings.TrimPrefix(s, "^")
+	s = strings.TrimSuffix(s, "$")
+	return s
+}
+
+func handlerValidatesMessageSource(handler parsedHandler) bool {
 	if !handler.ok {
 		return false
 	}
-	param := handler.param
-	if param != "" {
-		fieldPattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(param) + `\s*(?:\?\.|\.)\s*(?:origin|source)\b`)
-		if fieldPattern.MatchString(body) {
-			return true
-		}
-		bracketPattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(param) + `\s*\[\s*['"](?:origin|source)['"]\s*\]`)
-		if bracketPattern.MatchString(body) {
-			return true
-		}
-		destructurePattern := regexp.MustCompile(`\{[^}]*\b(?:origin|source)\b[^}]*\}\s*=\s*` + regexp.QuoteMeta(param) + `\b`)
-		if destructurePattern.MatchString(body) && regexp.MustCompile(`(?i)\b(?:origin|source)\b`).MatchString(body) {
-			return true
-		}
+	rawParams := strings.TrimSpace(stripJSComments(handler.rawParams))
+	sanitized := sanitizeJSForAnalysis(handler.body)
+	if strings.TrimSpace(sanitized) == "" {
+		return false
 	}
-	rawParams := strings.TrimSpace(handler.rawParams)
-	if strings.Contains(rawParams, "origin") || strings.Contains(rawParams, "source") {
-		if regexp.MustCompile(`(?i)\b(?:origin|source)\b`).MatchString(body) {
+	refs := collectOriginSourceRefs(rawParams, sanitized)
+	allCores := refs.allCores()
+	if len(allCores) == 0 {
+		return false
+	}
+
+	if hasValidOriginComparison(sanitized, refs) {
+		return true
+	}
+	for _, coreRe := range allCores {
+		core := coreExprFromAnchored(coreRe)
+		allowlistRe := regexp.MustCompile(`\.(?:includes|has|test)\s*\(\s*` + core + `\s*\)`)
+		if allowlistRe.MatchString(sanitized) {
 			return true
 		}
-	}
-	if param == "" {
-		if regexp.MustCompile(`(?i)\b(?:event|evt|e)\s*(?:\?\.|\.)\s*(?:origin|source)\b`).MatchString(body) {
+		indexOfRe := regexp.MustCompile(`\.indexOf\s*\(\s*` + core + `\s*\)\s*(?:!==|!=|===|==|>=|<=|<|>)\s*-?[0-9]+`)
+		if indexOfRe.MatchString(sanitized) {
+			return true
+		}
+		strMethodRe := regexp.MustCompile(jsIdentPre + core + `\s*(?:\?\.|\.)\s*(?:startsWith|endsWith|match)\s*\(([^)]+)\)`)
+		for _, m := range strMethodRe.FindAllStringSubmatch(sanitized, -1) {
+			if !isBrokenOriginValue(m[1]) {
+				return true
+			}
+		}
+		newURLRe := regexp.MustCompile(`\bnew\s+URL\s*\(\s*` + core + `\s*[,)]`)
+		if newURLRe.MatchString(sanitized) {
+			return true
+		}
+		helperRe := regexp.MustCompile(jsIdentPre + `(?:[A-Za-z_$][A-Za-z0-9_$]*\s*(?:\?\.|\.)\s*)?(?:is|check|verify|validate|assert|allow(?:ed)?|trust(?:ed)?)[A-Za-z0-9_$]*\s*\(\s*` + core + `\s*[,)]`)
+		if helperRe.MatchString(sanitized) {
+			return true
+		}
+		switchRe := regexp.MustCompile(`\bswitch\s*\(\s*` + core + `\s*\)\s*\{[^}]*\bcase\s+(?:"__STR__"|'__STR__'|` + "`__STR__`" + `|[A-Za-z_$][A-Za-z0-9_$.]*)`)
+		if switchRe.MatchString(sanitized) {
 			return true
 		}
 	}
 	return false
 }
 
+func hasValidOriginComparison(sanitized string, refs originSourceRefs) bool {
+	for _, op := range jsComparisonOpPattern.FindAllStringIndex(sanitized, -1) {
+		lhs := extractOperandLeft(sanitized, op[0])
+		rhs := extractOperandRight(sanitized, op[1])
+		lKind, lIsRef := refs.matchKind(lhs)
+		rKind, rIsRef := refs.matchKind(rhs)
+		if !lIsRef && !rIsRef {
+			continue
+		}
+		// Reject self-comparisons like event.origin === event.origin or origin === event.origin.
+		if lIsRef && rIsRef && lKind == rKind {
+			continue
+		}
+		other := rhs
+		if !lIsRef {
+			other = lhs
+		}
+		if isBrokenOriginValue(other) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func extractOperandLeft(text string, opStart int) string {
+	parenDepth := 0
+	bracketDepth := 0
+	i := opStart - 1
+	for i >= 0 {
+		c := text[i]
+		switch c {
+		case ')':
+			parenDepth++
+		case '(':
+			if parenDepth > 0 {
+				parenDepth--
+			} else {
+				return strings.TrimSpace(text[i+1 : opStart])
+			}
+		case ']':
+			bracketDepth++
+		case '[':
+			if bracketDepth > 0 {
+				bracketDepth--
+			} else {
+				return strings.TrimSpace(text[i+1 : opStart])
+			}
+		case ';', '{', '}', ',', ':', '=', '&', '|', '\n':
+			if parenDepth == 0 && bracketDepth == 0 {
+				return strings.TrimSpace(text[i+1 : opStart])
+			}
+		case '?':
+			if parenDepth == 0 && bracketDepth == 0 && (i+1 >= len(text) || text[i+1] != '.') {
+				return strings.TrimSpace(text[i+1 : opStart])
+			}
+		case '!':
+			// Stop at logical negation (!x === y) unless part of !== / !=.
+			if parenDepth == 0 && bracketDepth == 0 {
+				return strings.TrimSpace(text[i+1 : opStart])
+			}
+		}
+		i--
+	}
+	return strings.TrimSpace(text[:opStart])
+}
+
+func extractOperandRight(text string, opEnd int) string {
+	parenDepth := 0
+	bracketDepth := 0
+	for i := opEnd; i < len(text); i++ {
+		c := text[i]
+		switch c {
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			} else {
+				return strings.TrimSpace(text[opEnd:i])
+			}
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			} else {
+				return strings.TrimSpace(text[opEnd:i])
+			}
+		case ';', '{', '}', ',', ':', '=', '&', '|', '\n':
+			if parenDepth == 0 && bracketDepth == 0 {
+				return strings.TrimSpace(text[opEnd:i])
+			}
+		case '?':
+			if parenDepth == 0 && bracketDepth == 0 && (i+1 >= len(text) || text[i+1] != '.') {
+				return strings.TrimSpace(text[opEnd:i])
+			}
+		}
+	}
+	return strings.TrimSpace(text[opEnd:])
+}
+
+func isBrokenOriginValue(expr string) bool {
+	s := unwrapOuterParens(expr)
+	switch s {
+	case "", `""`, `''`, "``", `"*"`, `'*'`, "`*`", `"null"`, `'null'`, "`null`",
+		"null", "undefined", "true", "false", "0", "1", "NaN":
+		return true
+	default:
+		return false
+	}
+}
+
 func isPureJSONRPCResponseDispatch(handler parsedHandler) bool {
+	if !handler.ok {
+		return false
+	}
 	code := stripJSComments(handler.body)
-	if strings.TrimSpace(code) == "" {
+	sanitized := sanitizeJSForAnalysis(handler.body)
+	if strings.TrimSpace(sanitized) == "" {
 		return false
 	}
 	for _, pattern := range scriptSinkPatterns {
-		if pattern.re.MatchString(code) {
+		if pattern.re.MatchString(code) || pattern.re.MatchString(sanitized) {
 			return false
 		}
 	}
-	lower := strings.ToLower(code)
-	for _, forbidden := range []string{
-		"document", "location", "navigator", "history", "localstorage", "sessionstorage",
-		"indexeddb", "fetch(", "xmlhttprequest", "websocket", "eventsource", "postmessage",
-		"textcontent", "innertext", "outertext", "setattribute", "getattribute",
-		"appendchild", "insertbefore", "queryselector", "getelementbyid", "createelement",
-		"alert(", "confirm(", "prompt(", "window.", "window[", "window?.", "eval(",
-		"new function", ".srcdoc",
-	} {
-		if strings.Contains(lower, forbidden) {
-			return false
-		}
-	}
-	jsonrpc := hasJSWord(code, "jsonrpc")
-	hasID := hasJSWord(code, "id")
-	hasResult := hasJSWord(code, "result")
-	hasError := hasJSWord(code, "error")
-	if hasJSWord(code, "method") {
+	if jsonrpcForbiddenIdentPattern.MatchString(sanitized) || jsonrpcForbiddenAttrPattern.MatchString(sanitized) {
 		return false
 	}
-	if jsonrpc {
+	if hasDisallowedNewExpression(sanitized) || hasNonDeclarationAssignment(sanitized) {
+		return false
+	}
+	if hasJSWord(sanitized, "method") {
+		return false
+	}
+	if !hasAllowedJSONRPCCallsOnly(sanitized) {
+		return false
+	}
+
+	hasJSONRPC := hasStructuralJSONRPCProp(sanitized, "jsonrpc")
+	hasID := hasStructuralJSONRPCProp(sanitized, "id")
+	hasResult := hasStructuralJSONRPCProp(sanitized, "result")
+	hasError := hasStructuralJSONRPCProp(sanitized, "error")
+	if hasJSONRPC {
 		if !hasID && !hasResult && !hasError {
 			return false
 		}
 	} else if !hasID || (!hasResult && !hasError) {
 		return false
 	}
-	if handler.param != "" {
-		param := regexp.QuoteMeta(handler.param)
-		usesData := regexp.MustCompile(`\b`+param+`\s*(?:\?\.|\.)\s*data\b`).MatchString(code) ||
-			regexp.MustCompile(`\b`+param+`\s*\[\s*['"]data['"]\s*\]`).MatchString(code) ||
-			strings.Contains(handler.rawParams, "data") ||
-			regexp.MustCompile(`\{[^}]*\bdata\b[^}]*\}\s*=\s*`+param+`\b`).MatchString(code)
+
+	rawParams := strings.TrimSpace(stripJSComments(handler.rawParams))
+	if param := extractHandlerParam(rawParams); param != "" {
+		qParam := regexp.QuoteMeta(param)
+		usesData := regexp.MustCompile(jsIdentPre+qParam+`\s*(?:\?\.|\.)\s*data`+jsIdentPost).MatchString(sanitized) ||
+			regexp.MustCompile(jsIdentPre+qParam+`\s*\[\s*['"]data['"]\s*\]`).MatchString(sanitized) ||
+			regexp.MustCompile(`\b(?:const|let|var)\s*\{[^}]*(?:^|[^A-Za-z0-9_$])data\s*(?:[:,}=]|$)[^}]*\}\s*=\s*`+qParam+jsIdentPost).MatchString(sanitized)
 		if !usesData {
 			return false
 		}
+	} else if strings.HasPrefix(rawParams, "{") && strings.HasSuffix(rawParams, "}") {
+		if !hasDestructuredKey(rawParams[1:len(rawParams)-1], "data") {
+			return false
+		}
+	} else {
+		return false
 	}
 	return true
 }
 
+func hasDestructuredKey(inner, target string) bool {
+	for _, span := range splitTopLevelArgs(inner) {
+		item := strings.TrimSpace(span)
+		if item == "" || strings.HasPrefix(item, "...") {
+			continue
+		}
+		key, _, ok := parseDestructureEntry(item)
+		if ok && key == target {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStructuralJSONRPCProp(sanitized, prop string) bool {
+	q := regexp.QuoteMeta(prop)
+	dotRe := regexp.MustCompile(`[A-Za-z0-9_$\]\)]\s*(?:\?\.|\.)\s*` + q + jsIdentPost)
+	if dotRe.MatchString(sanitized) {
+		return true
+	}
+	bracketRe := regexp.MustCompile(`[A-Za-z0-9_$\]\)]\s*\[\s*['"]` + q + `['"]\s*\]`)
+	if bracketRe.MatchString(sanitized) {
+		return true
+	}
+	destructRe := regexp.MustCompile(`\{([^}]*)\}`)
+	for _, m := range destructRe.FindAllStringSubmatch(sanitized, -1) {
+		if hasDestructuredKey(m[1], prop) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDisallowedNewExpression(sanitized string) bool {
+	newRe := regexp.MustCompile(`\bnew\b`)
+	for _, loc := range newRe.FindAllStringIndex(sanitized, -1) {
+		if !jsonrpcNewErrorPattern.MatchString(sanitized[loc[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNonDeclarationAssignment(sanitized string) bool {
+	for i := 0; i < len(sanitized); i++ {
+		if sanitized[i] != '=' {
+			continue
+		}
+		// Skip ==, ===, !=, !==, <=, >=, =>.
+		if i+1 < len(sanitized) && (sanitized[i+1] == '=' || sanitized[i+1] == '>') {
+			i++
+			continue
+		}
+		if i > 0 {
+			switch sanitized[i-1] {
+			case '=', '!', '<', '>':
+				continue
+			case '+', '-', '*', '/', '%', '&', '|', '^', '?':
+				return true
+			}
+		}
+		j := i - 1
+		for j >= 0 && sanitized[j] != ';' && sanitized[j] != '{' && sanitized[j] != '}' && sanitized[j] != '(' {
+			j--
+		}
+		// Handle `const { a } = ...` where `{` appears on the LHS of the declaration.
+		lhsStart := j + 1
+		if j >= 0 && sanitized[j] == '}' {
+			k := j - 1
+			for k >= 0 && sanitized[k] != '{' && sanitized[k] != ';' {
+				k--
+			}
+			if k >= 0 && sanitized[k] == '{' {
+				m := k - 1
+				for m >= 0 && sanitized[m] != ';' && sanitized[m] != '{' && sanitized[m] != '}' && sanitized[m] != '(' {
+					m--
+				}
+				lhsStart = m + 1
+			}
+		}
+		lhs := strings.TrimSpace(sanitized[lhsStart:i])
+		if !jsonrpcDeclLHSPattern.MatchString(lhs) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAllowedJSONRPCCallsOnly(sanitized string) bool {
+	pendingVars := make(map[string]bool)
+	for _, m := range jsonrpcMapGetBindPattern.FindAllStringSubmatch(sanitized, -1) {
+		if !isMessageObjName(m[2]) {
+			pendingVars[m[1]] = true
+		}
+	}
+	for _, m := range jsonrpcMapGetDestructPattern.FindAllStringSubmatch(sanitized, -1) {
+		if isMessageObjName(m[2]) {
+			continue
+		}
+		for _, span := range splitTopLevelArgs(m[1]) {
+			if _, binding, ok := parseDestructureEntry(strings.TrimSpace(span)); ok {
+				pendingVars[binding] = true
+			}
+		}
+	}
+
+	canStartRegex := true
+	for i := 0; i < len(sanitized); i++ {
+		if sanitized[i] != '(' {
+			if next, skipped := advanceJSNonCode(sanitized, i, &canStartRegex); skipped {
+				i = next
+			}
+			continue
+		}
+		canStartRegex = true
+		// Arrow parameter lists `(args) => ...` are not calls.
+		if closeParen := matchingParen(sanitized, i); closeParen >= 0 {
+			after := strings.TrimSpace(sanitized[closeParen+1:])
+			if strings.HasPrefix(after, "=>") {
+				continue
+			}
+		}
+		k := i - 1
+		for k >= 0 && isJSSpace(sanitized[k]) {
+			k--
+		}
+		if k < 0 {
+			continue
+		}
+		// Grouping parentheses after operators/delimiters are not calls.
+		switch sanitized[k] {
+		case '(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '+', '-', '*', '/', '%', '<', '>':
+			continue
+		}
+		// Skip optional-chaining token `?.(` before checking callee.
+		if sanitized[k] == '.' && k > 0 && sanitized[k-1] == '?' {
+			k -= 2
+			for k >= 0 && isJSSpace(sanitized[k]) {
+				k--
+			}
+			if k < 0 {
+				return false
+			}
+		}
+		if !isJSIdentChar(sanitized[k]) {
+			// Invoking non-identifier expression like `(0, eval)(...)` or `arr[0](...)`.
+			return false
+		}
+		identEnd := k + 1
+		identStart := k
+		for identStart > 0 && isJSIdentChar(sanitized[identStart-1]) {
+			identStart--
+		}
+		ident := sanitized[identStart:identEnd]
+		beforeIdent := identStart - 1
+		for beforeIdent >= 0 && isJSSpace(sanitized[beforeIdent]) {
+			beforeIdent--
+		}
+		if beforeIdent >= 0 && sanitized[beforeIdent] == '.' {
+			switch ident {
+			case "get", "has", "delete":
+				continue
+			case "resolve", "reject":
+				// Allow `pendingRequests.get(id)?.resolve(...)` or `pending.resolve(...)`.
+				dotPos := beforeIdent
+				if dotPos > 0 && sanitized[dotPos-1] == '?' {
+					dotPos--
+				}
+				recvEnd := dotPos - 1
+				for recvEnd >= 0 && isJSSpace(sanitized[recvEnd]) {
+					recvEnd--
+				}
+				if recvEnd >= 0 && sanitized[recvEnd] == ')' {
+					continue
+				}
+				if recvEnd >= 0 && isJSIdentChar(sanitized[recvEnd]) {
+					recvStart := recvEnd
+					for recvStart > 0 && isJSIdentChar(sanitized[recvStart-1]) {
+						recvStart--
+					}
+					if pendingVars[sanitized[recvStart:recvEnd+1]] {
+						continue
+					}
+				}
+				return false
+			default:
+				return false
+			}
+		}
+		// Control keywords and Error constructor are not function calls.
+		switch ident {
+		case "if", "while", "for", "switch", "catch", "return", "typeof", "void", "delete", "await", "throw":
+			continue
+		case "Error":
+			// Only valid immediately after `new`.
+			if beforeIdent >= 2 && identStart >= 4 {
+				prefix := strings.TrimSpace(sanitized[:identStart])
+				if strings.HasSuffix(prefix, "new") && (len(prefix) == 3 || !isJSIdentChar(prefix[len(prefix)-4])) {
+					continue
+				}
+			}
+			return false
+		}
+		if pendingVars[ident] {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isMessageObjName(expr string) bool {
+	base := strings.Split(strings.ReplaceAll(expr, "?.", "."), ".")[0]
+	switch strings.ToLower(strings.TrimSpace(base)) {
+	case "event", "evt", "e", "data", "msg", "payload":
+		return true
+	default:
+		return false
+	}
+}
+
+type jsRewriteMode int
+
+const (
+	jsModePreserveOffsets jsRewriteMode = iota
+	jsModeStripComments
+	jsModeSanitize
+)
+
+func maskJSCommentsPreserveOffsets(text string) string {
+	return rewriteJS(text, jsModePreserveOffsets)
+}
+
 func stripJSComments(text string) string {
+	return rewriteJS(text, jsModeStripComments)
+}
+
+func sanitizeJSForAnalysis(text string) string {
+	return rewriteJS(stripJSComments(text), jsModeSanitize)
+}
+
+func rewriteJS(text string, mode jsRewriteMode) string {
 	var out strings.Builder
 	out.Grow(len(text))
+	canStartRegex := true
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		if c == '\'' || c == '"' || c == '`' {
 			end := skipJSString(text, i)
-			out.WriteString(text[i : end+1])
+			if mode == jsModeSanitize {
+				lit := text[i : end+1]
+				unquoted := unquoteSimpleJSString(lit)
+				switch {
+				case unquoted == "*":
+					out.WriteString(`"*"`)
+				case unquoted == "":
+					out.WriteString(`""`)
+				case unquoted == "null":
+					out.WriteString(`"null"`)
+				case isPreservedBracketProperty(text, i, end, unquoted):
+					out.WriteByte('"')
+					out.WriteString(unquoted)
+					out.WriteByte('"')
+				default:
+					out.WriteString(`"__STR__"`)
+				}
+			} else {
+				out.WriteString(text[i : end+1])
+			}
+			canStartRegex = false
 			i = end
 			continue
 		}
-		if c == '/' && i+1 < len(text) {
-			if text[i+1] == '/' {
-				i += 2
-				for i < len(text) && text[i] != '\n' {
-					i++
+		if c == '/' {
+			if mode != jsModeSanitize {
+				if end, isLine, ok := skipJSComment(text, i); ok {
+					switch mode {
+					case jsModePreserveOffsets:
+						for k := i; k <= end; k++ {
+							if text[k] == '\n' {
+								out.WriteByte('\n')
+							} else {
+								out.WriteByte(' ')
+							}
+						}
+					case jsModeStripComments:
+						if !isLine {
+							out.WriteByte(' ')
+						}
+					}
+					i = end
+					continue
 				}
-				if i < len(text) {
-					out.WriteByte('\n')
-				}
-				continue
 			}
-			if text[i+1] == '*' {
-				i += 2
-				for i+1 < len(text) && (text[i] != '*' || text[i+1] != '/') {
-					i++
+			if canStartRegex {
+				if end, ok := skipJSRegexLiteral(text, i); ok {
+					if mode == jsModeSanitize {
+						out.WriteString(`/_RE_/`)
+					} else {
+						out.WriteString(text[i : end+1])
+					}
+					canStartRegex = false
+					i = end
+					continue
 				}
-				i++
-				out.WriteByte(' ')
-				continue
 			}
+			out.WriteByte('/')
+			canStartRegex = true
+			continue
+		}
+		if isJSIdentStart(c) {
+			j := i + 1
+			for j < len(text) && isJSIdentChar(text[j]) {
+				j++
+			}
+			out.WriteString(text[i:j])
+			canStartRegex = isRegexPrefixKeyword(text[i:j]) && (i == 0 || text[i-1] != '.')
+			i = j - 1
+			continue
+		}
+		if c >= '0' && c <= '9' {
+			j := i + 1
+			for j < len(text) && (isJSIdentChar(text[j]) || text[j] == '.') {
+				j++
+			}
+			out.WriteString(text[i:j])
+			canStartRegex = false
+			i = j - 1
+			continue
 		}
 		out.WriteByte(c)
+		if !isJSSpace(c) {
+			canStartRegex = regexStateAfterPunct(text, i, c)
+		}
 	}
 	return out.String()
+}
+
+func unquoteSimpleJSString(lit string) string {
+	if len(lit) < 2 {
+		return "__STR__"
+	}
+	inner := lit[1 : len(lit)-1]
+	if lit[0] == '`' && strings.Contains(inner, "${") {
+		return "__TPL__"
+	}
+	return inner
+}
+
+func isPreservedBracketProperty(code string, strStart, strEnd int, key string) bool {
+	if !preservedBracketProps[key] {
+		return false
+	}
+	j := strStart - 1
+	for j >= 0 && isJSSpace(code[j]) {
+		j--
+	}
+	if j < 0 || code[j] != '[' {
+		return false
+	}
+	k := j - 1
+	for k >= 0 && isJSSpace(code[k]) {
+		k--
+	}
+	if k < 0 || (!isJSIdentChar(code[k]) && code[k] != ')' && code[k] != ']') {
+		return false
+	}
+	m := strEnd + 1
+	for m < len(code) && isJSSpace(code[m]) {
+		m++
+	}
+	return m < len(code) && code[m] == ']'
 }
 
 func hasJSWord(text, word string) bool {
@@ -968,13 +1843,38 @@ func hasJSWord(text, word string) bool {
 }
 
 func trimSpan(text string, start, end int) (int, int) {
-	for start < end && isJSSpace(text[start]) {
-		start++
+	first := -1
+	last := -1
+	canStartRegex := true
+	for i := start; i < end; i++ {
+		c := text[i]
+		if isJSSpace(c) {
+			continue
+		}
+		if c == '/' {
+			if cEnd, _, ok := skipJSComment(text, i); ok {
+				if cEnd >= end {
+					break
+				}
+				i = cEnd
+				continue
+			}
+		}
+		if first < 0 {
+			first = i
+		}
+		if next, skipped := advanceJSNonCode(text[start:end], i-start, &canStartRegex); skipped {
+			i = start + next
+			if i >= end {
+				i = end - 1
+			}
+		}
+		last = i + 1
 	}
-	for end > start && isJSSpace(text[end-1]) {
-		end--
+	if first < 0 {
+		return end, end
 	}
-	return start, end
+	return first, last
 }
 
 func startsJSKeyword(text, keyword string) bool {

@@ -24,6 +24,15 @@ rules:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $LIST.append($ITEM)
+        from: $ITEM
+        to: $LIST
+        by-side-effect: true
+      - pattern: $LIST.extend($ITEMS)
+        from: $ITEMS
+        to: $LIST
+        by-side-effect: true
     pattern-sinks:
       - patterns:
           - pattern-inside: |
@@ -377,6 +386,15 @@ rules:
               metavariable: $PARAM
               regex: ^(?!(?:self|cls)$)
           - focus-metavariable: $PARAM
+    pattern-propagators:
+      - pattern: $LIST.append($ITEM)
+        from: $ITEM
+        to: $LIST
+        by-side-effect: true
+      - pattern: $LIST.extend($ITEMS)
+        from: $ITEMS
+        to: $LIST
+        by-side-effect: true
     pattern-sinks:
       - patterns:
           - pattern-inside: |
@@ -428,8 +446,95 @@ rules:
           - pattern: $REPO.git.$METHOD(..., "--", ..., $INPUT, ...)
           - focus-metavariable: $INPUT
         exact: true
-      # GitPython commit object IDs are hex strings, never options.
-      - pattern: $COMMIT.hexsha
+      # GitPython Repo receiver passed to helper functions is a Repo object, not a user string option.
+      - patterns:
+          - pattern-inside: |
+              def $F(..., $REPO, ...):
+                  ...
+                  $REPO.git.$GIT_METHOD(...)
+                  ...
+          - pattern: $CALL($REPO, ...)
+          - focus-metavariable: $REPO
+        exact: true
+      # GitPython commit/object IDs derived from git Repo/Commit calls are hex strings, never options.
+      - patterns:
+          - pattern-either:
+              - pattern: $REPO.commit(...).hexsha
+              - pattern: $REPO.head.commit.hexsha
+              - pattern: $REPO.head.reference.commit.hexsha
+              - pattern: $REPO.active_branch.commit.hexsha
+              - pattern: $REPO.tag(...).commit.hexsha
+              - pattern: git.Commit(...).hexsha
+              - patterns:
+                  - pattern: Commit(...).hexsha
+                  - pattern-either:
+                      - pattern-inside: |
+                          from git import Commit
+                          ...
+                      - pattern-inside: |
+                          from git.objects import Commit
+                          ...
+              - patterns:
+                  - pattern: $COMMIT.hexsha
+                  - pattern-either:
+                      - pattern-inside: |
+                          $COMMIT = $REPO.commit(...)
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = $REPO.head.commit
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = $REPO.head.reference.commit
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = $REPO.active_branch.commit
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = $REPO.tag(...).commit
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = next($REPO.iter_commits(...), ...)
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = next($REPO.iter_commits(...))
+                          ...
+                      - pattern-inside: |
+                          $COMMIT = git.Commit(...)
+                          ...
+                      - pattern-inside: |
+                          for $COMMIT in $REPO.iter_commits(...):
+                              ...
+                  - pattern-not-inside: |
+                      $COMMIT = ...
+                      ...
+                      $COMMIT = ...
+                      ...
+              - patterns:
+                  - pattern: $COMMIT.hexsha
+                  - pattern-inside: |
+                      import git
+                      ...
+                  - pattern-inside: |
+                      def $F(..., $COMMIT: git.Commit, ...):
+                          ...
+                  - pattern-not-inside: |
+                      $COMMIT = ...
+                      ...
+              - patterns:
+                  - pattern: $COMMIT.hexsha
+                  - pattern-either:
+                      - pattern-inside: |
+                          from git import Commit
+                          ...
+                      - pattern-inside: |
+                          from git.objects import Commit
+                          ...
+                  - pattern-inside: |
+                      def $F(..., $COMMIT: Commit, ...):
+                          ...
+                  - pattern-not-inside: |
+                      $COMMIT = ...
+                      ...
         exact: true
       # git -C must immediately follow the binary, before the subcommand.
       - patterns:
@@ -447,17 +552,73 @@ rules:
       # git -m/--message consume the next argv element only after message-taking subcommands.
       - patterns:
           - pattern-either:
-              - pattern: $CALL([$BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
-              - pattern: $CALL(..., args=[$BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
-              - pattern: $CALL(($BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
-              - pattern: $CALL(..., args=($BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
-              - pattern: asyncio.create_subprocess_exec($BIN, ..., $SUBCMD, ..., $FLAG, $INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CALL([$BIN, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(..., args=[$BIN, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(($BIN, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: $CALL(..., args=($BIN, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: asyncio.create_subprocess_exec($BIN, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                      - pattern: $ARGV = [$BIN, $SUBCMD, ..., $FLAG, $INPUT, ...]
+                      - pattern: $ARGV = ($BIN, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                      - pattern: $CALL([$BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(..., args=[$BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(($BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: $CALL(..., args=($BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: asyncio.create_subprocess_exec($BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                      - pattern: $ARGV = [$BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...]
+                      - pattern: $ARGV = ($BIN, "-C", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                      - pattern: $CALL([$BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(..., args=[$BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(($BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: $CALL(..., args=($BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: asyncio.create_subprocess_exec($BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                      - pattern: $ARGV = [$BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...]
+                      - pattern: $ARGV = ($BIN, "--git-dir", $DIR, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $SUBCMD
+                      regex: ^["'](?:commit|tag|merge|notes)["']$
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CALL([$BIN, $PREFLAG, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(..., args=[$BIN, $PREFLAG, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(($BIN, $PREFLAG, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: $CALL(..., args=($BIN, $PREFLAG, $SUBCMD, ..., $FLAG, $INPUT, ...), ...)
+                      - pattern: asyncio.create_subprocess_exec($BIN, $PREFLAG, $SUBCMD, ..., $FLAG, $INPUT, ...)
+                  - metavariable-regex:
+                      metavariable: $PREFLAG
+                      regex: ^["'](?:-C[^"']+|(?:--git-dir)=[^"']*)["']$
+                  - metavariable-regex:
+                      metavariable: $SUBCMD
+                      regex: ^["'](?:commit|tag|merge|notes)["']$
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CALL([$BIN, "-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(..., args=[$BIN, "-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL([$BIN, "--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                      - pattern: $CALL(..., args=[$BIN, "--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., $FLAG, $INPUT, ...], ...)
+                  - metavariable-regex:
+                      metavariable: $SUBCMD
+                      regex: ^["'](?:commit|tag|merge|notes)["']$
+              - pattern-either:
+                  - pattern: $CALL([$BIN, "stash", $FLAG, $INPUT, ...], ...)
+                  - pattern: $CALL(..., args=[$BIN, "stash", $FLAG, $INPUT, ...], ...)
+                  - pattern: $CALL(($BIN, "stash", $FLAG, $INPUT, ...), ...)
+                  - pattern: $CALL(..., args=($BIN, "stash", $FLAG, $INPUT, ...), ...)
+                  - pattern: asyncio.create_subprocess_exec($BIN, "stash", $FLAG, $INPUT, ...)
+                  - pattern: $CALL([$BIN, "stash", "push", ..., $FLAG, $INPUT, ...], ...)
+                  - pattern: $CALL(..., args=[$BIN, "stash", "push", ..., $FLAG, $INPUT, ...], ...)
+                  - pattern: $CALL(($BIN, "stash", "push", ..., $FLAG, $INPUT, ...), ...)
+                  - pattern: $CALL(..., args=($BIN, "stash", "push", ..., $FLAG, $INPUT, ...), ...)
+                  - pattern: asyncio.create_subprocess_exec($BIN, "stash", "push", ..., $FLAG, $INPUT, ...)
+                  - pattern: $CALL([$BIN, "stash", "save", ..., $FLAG, $INPUT, ...], ...)
+                  - pattern: $CALL(..., args=[$BIN, "stash", "save", ..., $FLAG, $INPUT, ...], ...)
+                  - pattern: $CALL(($BIN, "stash", "save", ..., $FLAG, $INPUT, ...), ...)
+                  - pattern: $CALL(..., args=($BIN, "stash", "save", ..., $FLAG, $INPUT, ...), ...)
+                  - pattern: asyncio.create_subprocess_exec($BIN, "stash", "save", ..., $FLAG, $INPUT, ...)
           - metavariable-regex:
               metavariable: $BIN
               regex: ^["'](?:[^"']*/)?git["']$
-          - metavariable-regex:
-              metavariable: $SUBCMD
-              regex: ^["'](?:commit|tag|merge|stash|notes)["']$
           - metavariable-regex:
               metavariable: $FLAG
               regex: ^["'](?:-m|--message)["']$
@@ -470,7 +631,7 @@ rules:
               - pattern: git.Git(...).$METHOD(..., $FLAG, $INPUT, ...)
           - metavariable-regex:
               metavariable: $METHOD
-              regex: ^(?:commit|tag|merge|stash|notes)$
+              regex: ^(?:commit|tag|merge|notes)$
           - metavariable-regex:
               metavariable: $FLAG
               regex: ^["'](?:-m|--message)["']$
@@ -619,7 +780,9 @@ rules:
                 ^(?:[fF][rR]?|[rR][fF])(?<q>"""|'''|"|')(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_./\s])(?:\\[\s\S]|(?!\k<q>)[\s\S])*\k<q>$
         exact: true
       - patterns:
-          - pattern: f"{$PREFIX}..."
+          - pattern-either:
+              - pattern: 'f"{$PREFIX}..."'
+              - pattern: "f'{$PREFIX}...'"
           - pattern-inside: |
               $PREFIX = $LITERAL
               ...
@@ -660,6 +823,7 @@ rules:
                   - metavariable-regex:
                       metavariable: $USE
                       regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+                  - focus-metavariable: $USE
               - patterns:
                   - pattern-either:
                       - pattern: |
@@ -679,33 +843,53 @@ rules:
                       metavariable: $REGEX
                       regex: >-
                         ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
-          - pattern: $TARGET = $CALL(..., $CHECKED, ...)
+                  - focus-metavariable: $USE
+          - patterns:
+              - pattern: $TARGET = $CALL(..., $CHECKED, ...)
+              - focus-metavariable: $CHECKED
           - pattern-not-inside: |
               $CHECKED = ...
               ...
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: $CALL(..., args=[..., $FLAG, $CHECKED, ...], ...)
+                    - pattern: $CALL((..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: $CALL(..., (..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: $CALL(..., args=(..., $FLAG, $CHECKED, ...), ...)
+                    - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+                    - pattern: $REPO.git.$METHOD(..., $FLAG, $CHECKED, ...)
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
+          - pattern-not-inside: $LEFT + <... $CHECKED ...>
+          - pattern-not-inside:
+              patterns:
+                - pattern: $FSTR
+                - metavariable-regex:
+                    metavariable: $FSTR
+                    regex: ^(?i:[fr]{1,2})(?:"""|'''|"|')[\s\S]*$
         exact: true
       - patterns:
           - pattern-either:
-              - pattern: |
+              - pattern-inside: |
                   if $CHECKED.startswith("-"):
                       raise ...
                   ...
-                  $USE
-              - pattern: |
+              - pattern-inside: |
                   if $CHECKED.startswith("-"):
                       return ...
                   ...
-                  $USE
-              - pattern: |
+              - pattern-inside: |
                   if $CHECKED and $CHECKED.startswith("-"):
                       raise ...
                   ...
-                  $USE
-              - pattern: |
+              - pattern-inside: |
                   if $CHECKED and $CHECKED.startswith("-"):
                       return ...
                   ...
-                  $USE
           - pattern-either:
               - pattern: $LIST = [..., $MUTATED, ...]
               - pattern: $LIST = (..., $MUTATED, ...)
@@ -723,19 +907,69 @@ rules:
           - pattern-not-inside: |
               $CHECKED = ...
               ...
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: $LIST = [..., $FLAG, $MUTATED, ...]
+                    - pattern: $LIST = (..., $FLAG, $MUTATED, ...)
+                    - pattern: $LIST += [..., $FLAG, $MUTATED, ...]
+                    - pattern: $LIST.extend([..., $FLAG, $MUTATED, ...])
+                    - pattern: $CALL([..., $FLAG, $MUTATED, ...], ...)
+                    - pattern: $CALL(..., [..., $FLAG, $MUTATED, ...], ...)
+                    - pattern: $CALL(..., args=[..., $FLAG, $MUTATED, ...], ...)
+                    - pattern: $CALL((..., $FLAG, $MUTATED, ...), ...)
+                    - pattern: $CALL(..., (..., $FLAG, $MUTATED, ...), ...)
+                    - pattern: $CALL(..., args=(..., $FLAG, $MUTATED, ...), ...)
+                    - pattern: $CALL(..., $FLAG, $MUTATED, ...)
+                    - pattern: $REPO.git.$METHOD(..., $FLAG, $MUTATED, ...)
+                    - pattern: |
+                        $LIST = [..., $FLAG]
+                        $LIST.append($MUTATED)
+                    - pattern: |
+                        $LIST = [..., $FLAG]
+                        $LIST += [$MUTATED, ...]
+                    - pattern: |
+                        $LIST = [..., $FLAG]
+                        $LIST.extend([$MUTATED, ...])
+                    - pattern: |
+                        $LIST.append($FLAG)
+                        $LIST.append($MUTATED)
+                    - pattern: |
+                        $LIST.append($FLAG)
+                        $LIST += [$MUTATED, ...]
+                    - pattern: |
+                        $LIST.append($FLAG)
+                        $LIST.extend([$MUTATED, ...])
+                    - pattern: |
+                        $LIST += [..., $FLAG]
+                        $LIST.append($MUTATED)
+                    - pattern: |
+                        $LIST += [..., $FLAG]
+                        $LIST += [$MUTATED, ...]
+                    - pattern: |
+                        $LIST += [..., $FLAG]
+                        $LIST.extend([$MUTATED, ...])
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
+          - pattern-not-inside: $LEFT + <... $MUTATED ...>
+          - pattern-not-inside:
+              patterns:
+                - pattern: $FSTR
+                - metavariable-regex:
+                    metavariable: $FSTR
+                    regex: ^(?i:[fr]{1,2})(?:"""|'''|"|')[\s\S]*$
         exact: true
       - patterns:
           - pattern-either:
-              - pattern: |
+              - pattern-inside: |
                   if not re.fullmatch($REGEX, $CHECKED):
                       raise ...
                   ...
-                  $USE
-              - pattern: |
+              - pattern-inside: |
                   if not re.fullmatch($REGEX, $CHECKED):
                       return ...
                   ...
-                  $USE
           - metavariable-regex:
               metavariable: $REGEX
               regex: >-
@@ -757,4 +991,56 @@ rules:
           - pattern-not-inside: |
               $CHECKED = ...
               ...
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: $LIST = [..., $FLAG, $MUTATED, ...]
+                    - pattern: $LIST = (..., $FLAG, $MUTATED, ...)
+                    - pattern: $LIST += [..., $FLAG, $MUTATED, ...]
+                    - pattern: $LIST.extend([..., $FLAG, $MUTATED, ...])
+                    - pattern: $CALL([..., $FLAG, $MUTATED, ...], ...)
+                    - pattern: $CALL(..., [..., $FLAG, $MUTATED, ...], ...)
+                    - pattern: $CALL(..., args=[..., $FLAG, $MUTATED, ...], ...)
+                    - pattern: $CALL((..., $FLAG, $MUTATED, ...), ...)
+                    - pattern: $CALL(..., (..., $FLAG, $MUTATED, ...), ...)
+                    - pattern: $CALL(..., args=(..., $FLAG, $MUTATED, ...), ...)
+                    - pattern: $CALL(..., $FLAG, $MUTATED, ...)
+                    - pattern: $REPO.git.$METHOD(..., $FLAG, $MUTATED, ...)
+                    - pattern: |
+                        $LIST = [..., $FLAG]
+                        $LIST.append($MUTATED)
+                    - pattern: |
+                        $LIST = [..., $FLAG]
+                        $LIST += [$MUTATED, ...]
+                    - pattern: |
+                        $LIST = [..., $FLAG]
+                        $LIST.extend([$MUTATED, ...])
+                    - pattern: |
+                        $LIST.append($FLAG)
+                        $LIST.append($MUTATED)
+                    - pattern: |
+                        $LIST.append($FLAG)
+                        $LIST += [$MUTATED, ...]
+                    - pattern: |
+                        $LIST.append($FLAG)
+                        $LIST.extend([$MUTATED, ...])
+                    - pattern: |
+                        $LIST += [..., $FLAG]
+                        $LIST.append($MUTATED)
+                    - pattern: |
+                        $LIST += [..., $FLAG]
+                        $LIST += [$MUTATED, ...]
+                    - pattern: |
+                        $LIST += [..., $FLAG]
+                        $LIST.extend([$MUTATED, ...])
+                - metavariable-regex:
+                    metavariable: $FLAG
+                    regex: ^["'](?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["']$
+          - pattern-not-inside: $LEFT + <... $MUTATED ...>
+          - pattern-not-inside:
+              patterns:
+                - pattern: $FSTR
+                - metavariable-regex:
+                    metavariable: $FSTR
+                    regex: ^(?i:[fr]{1,2})(?:"""|'''|"|')[\s\S]*$
         exact: true

@@ -527,3 +527,200 @@ func TestAuditResourcePostMessageAndMessageHandlers(t *testing.T) {
 		}
 	})
 }
+
+func TestAuditResourceHardening(t *testing.T) {
+	defaultMeta := (*UIMeta)(nil)
+
+	t.Run("spoofed and broken origin checks are flagged", func(t *testing.T) {
+		spoofBodies := []struct {
+			name string
+			body string
+		}{
+			{"string literal event.origin", `<script>window.addEventListener("message", (event) => { console.log("skip event.origin"); render(event.data); });</script>`},
+			{"string literal comparison", `<script>window.addEventListener("message", (event) => { console.log('if (event.origin !== "https://host.example") return;'); render(event.data); });</script>`},
+			{"template literal origin", "<script>window.addEventListener(\"message\", (event) => { console.log(`event.origin === \"https://host.example\"`); render(event.data); });</script>"},
+			{"bare console.log read", `<script>window.addEventListener("message", (event) => { console.log(event.origin); render(event.data); });</script>`},
+			{"bare void read", `<script>window.addEventListener("message", (event) => { void event.origin; render(event.data); });</script>`},
+			{"bare negated origin", `<script>window.addEventListener("message", (event) => { if (!event.origin) return; render(event.data); });</script>`},
+			{"bare negated source", `<script>window.addEventListener("message", (event) => { if (!event.source) return; render(event.data); });</script>`},
+			{"wildcard double quote check", `<script>window.addEventListener("message", (event) => { if (event.origin === "*") return; render(event.data); });</script>`},
+			{"wildcard single quote check", `<script>window.addEventListener("message", (event) => { if (event.origin === '*') return; render(event.data); });</script>`},
+			{"wildcard template quote check", "<script>window.addEventListener(\"message\", (event) => { if (event.origin === `*`) return; render(event.data); });</script>"},
+			{"wildcard not-equals check", `<script>window.addEventListener("message", (event) => { if ("*" !== event.origin) return; render(event.data); });</script>`},
+			{"self comparison", `<script>window.addEventListener("message", (event) => { if (event.origin === event.origin) return; render(event.data); });</script>`},
+			{"empty origin comparison", `<script>window.addEventListener("message", (event) => { if (event.origin === "") return; render(event.data); });</script>`},
+			{"null origin comparison", `<script>window.addEventListener("message", (event) => { if (event.origin === null) return; render(event.data); });</script>`},
+			{"destructured originalData substring", `<script>window.addEventListener("message", ({ originalData }) => { if (originalData !== "x") return; render(originalData); });</script>`},
+			{"destructured datasource substring", `<script>window.addEventListener("message", ({ datasource }) => { if (datasource !== "x") return; render(datasource); });</script>`},
+			{"dollar param bare read", `<script>window.addEventListener("message", ($e) => { console.log($e.origin); render($e.data); });</script>`},
+		}
+		for _, tc := range spoofBodies {
+			t.Run(tc.name, func(t *testing.T) {
+				findings := AuditResource("ui://app/spoof", defaultMeta, []byte(tc.body))
+				if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+					t.Fatalf("spoofed validation %q not flagged with sink: %+v", tc.name, findings)
+				}
+			})
+		}
+	})
+
+	t.Run("real validation semantics and dollar params accepted", func(t *testing.T) {
+		validBodies := []struct {
+			name string
+			body string
+		}{
+			{"dollar param equality", `<script>window.addEventListener("message", ($e) => { if ($e.origin !== "https://host.example") return; console.log($e.data); });</script>`},
+			{"allowlist includes", `<script>window.addEventListener("message", (event) => { if (!allowedOrigins.includes(event.origin)) return; console.log(event.data); });</script>`},
+			{"allowlist Set.has", `<script>window.addEventListener("message", (event) => { if (!allowedSet.has(event.origin)) return; console.log(event.data); });</script>`},
+			{"regex test", `<script>window.addEventListener("message", (event) => { if (!/^https:\/\/host\.example$/.test(event.origin)) return; console.log(event.data); });</script>`},
+			{"new URL check", `<script>window.addEventListener("message", (event) => { const u = new URL(event.origin); if (u.hostname !== "host.example") return; console.log(event.data); });</script>`},
+			{"startsWith check", `<script>window.addEventListener("message", (event) => { if (!event.origin.startsWith("https://host.example")) return; console.log(event.data); });</script>`},
+			{"endsWith check", `<script>window.addEventListener("message", (event) => { if (!event.origin.endsWith(".host.example")) return; console.log(event.data); });</script>`},
+			{"match check", `<script>window.addEventListener("message", (event) => { if (!event.origin.match(/^https:\/\/host\.example$/)) return; console.log(event.data); });</script>`},
+			{"isAllowed helper", `<script>window.addEventListener("message", (event) => { if (!isAllowed(event.origin)) return; console.log(event.data); });</script>`},
+			{"validateOrigin helper", `<script>window.addEventListener("message", (event) => { if (!validateOrigin(event.origin)) return; console.log(event.data); });</script>`},
+			{"bracket origin check", `<script>window.addEventListener("message", (event) => { if (event["origin"] !== "https://host.example") return; console.log(event.data); });</script>`},
+			{"destructured param origin", `<script>window.addEventListener("message", ({ origin, data }) => { if (origin !== "https://host.example") return; console.log(data); });</script>`},
+			{"destructured renamed origin", `<script>window.addEventListener("message", ({ origin: msgOrigin, data }) => { if (msgOrigin !== "https://host.example") return; console.log(data); });</script>`},
+			{"negated plus real check", `<script>window.addEventListener("message", (event) => { if (!event.origin || event.origin !== "https://host.example") return; console.log(event.data); });</script>`},
+			{"regex literal with quote inside handler", `<script>window.addEventListener("message", (e) => { const re = /'/; if (e.origin !== "https://host.example") return; console.log(re.test(e.data)); });</script>`},
+		}
+		for _, tc := range validBodies {
+			t.Run(tc.name, func(t *testing.T) {
+				findings := AuditResource("ui://app/valid", defaultMeta, []byte(tc.body))
+				if len(findings) != 0 {
+					t.Fatalf("valid handler %q produced findings: %+v", tc.name, findings)
+				}
+			})
+		}
+	})
+
+	t.Run("jsonrpc bypasses set sink while pure dispatch stays sink-free", func(t *testing.T) {
+		pureBody := `<script>window.addEventListener("message", (event) => {
+			if (event.data?.jsonrpc !== "2.0") return;
+			pendingRequests.get(event.data.id)?.resolve(event.data.result);
+		});</script>`
+		pureFindings := AuditResource("ui://app/jsonrpc-pure", defaultMeta, []byte(pureBody))
+		if !hasFinding(pureFindings, RuleDOMXSSOrPostMessage) || hasFinding(pureFindings, RuleUnsafeInlineCSP) {
+			t.Fatalf("chained pure JSON-RPC dispatch findings = %+v", pureFindings)
+		}
+
+		bypasses := []struct {
+			name string
+			body string
+		}{
+			{"dummy string spoof", `<script>window.addEventListener("message", (e) => { const tag = "jsonrpc id result"; fetch(e.data); });</script>`},
+			{"comment spoof", `<script>window.addEventListener("message", (e) => { /* jsonrpc id result */ eval(e.data); });</script>`},
+			{"fetch with space", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) fetch (e.data.result); });</script>`},
+			{"fetch optional call", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) fetch?.(e.data.result); });</script>`},
+			{"eval with space", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) eval (e.data.result); });</script>`},
+			{"eval optional call", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) eval?.(e.data.result); });</script>`},
+			{"indirect eval", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) (0, eval)(e.data.result); });</script>`},
+			{"new Function", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) new Function(e.data.result); });</script>`},
+			{"bare Function call", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) Function(e.data.result)(); });</script>`},
+			{"globalThis access", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) globalThis.fetch(e.data.result); });</script>`},
+			{"self access", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) self.postMessage(e.data.result, "*"); });</script>`},
+			{"top access", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) top.eval(e.data.result); });</script>`},
+			{"parent access", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) parent.postMessage(e.data.result, "*"); });</script>`},
+			{"opener access", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) opener.postMessage(e.data.result, "*"); });</script>`},
+			{"dynamic import", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) import(e.data.result); });</script>`},
+			{"Worker constructor", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) new Worker(e.data.result); });</script>`},
+			{"cookieStore access", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) cookieStore.set("x", e.data.result); });</script>`},
+			{"setTimeout function", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) setTimeout(() => {}, 0); });</script>`},
+			{"setInterval function", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) setInterval(() => {}, 0); });</script>`},
+			{"setHTMLUnsafe", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) el.setHTMLUnsafe(e.data.result); });</script>`},
+			{"createContextualFragment", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) range.createContextualFragment(e.data.result); });</script>`},
+			{"DOMParser", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) new DOMParser().parseFromString(e.data.result, "text/html"); });</script>`},
+			{".src assignment", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) img.src = e.data.result; });</script>`},
+			{".href assignment", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc === "2.0" && e.data.id) link.href = e.data.result; });</script>`},
+			{"arbitrary tool call", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc !== "2.0") return; const p = pendingRequests.get(e.data.id); if (p) mcpClient.callTool(e.data.result); });</script>`},
+			{"arbitrary state mutation", `<script>window.addEventListener("message", (e) => { if (e.data?.jsonrpc !== "2.0") return; state.role = e.data.result; const p = pendingRequests.get(e.data.id); if (p) p.resolve(e.data.result); });</script>`},
+		}
+		for _, tc := range bypasses {
+			t.Run(tc.name, func(t *testing.T) {
+				findings := AuditResource("ui://app/jsonrpc-bypass", defaultMeta, []byte(tc.body))
+				if !hasFinding(findings, RuleDOMXSSOrPostMessage) || !hasFinding(findings, RuleUnsafeInlineCSP) {
+					t.Fatalf("JSON-RPC bypass %q did not cascade sink: %+v", tc.name, findings)
+				}
+			})
+		}
+	})
+
+	t.Run("postMessageReceiver whitespace and comments", func(t *testing.T) {
+		for _, snippet := range []string{
+			`foo. parent.postMessage(data, '*')`,
+			"foo.\nparent.postMessage(data, '*')",
+			`foo?. parent.postMessage(data, '*')`,
+			`foo /* c */ . /* c */ parent.postMessage(data, '*')`,
+			"foo // c\n .parent.postMessage(data, '*')",
+		} {
+			idx := strings.Index(snippet, "postMessage")
+			if got := postMessageReceiver(snippet, idx); got != "foo.parent" {
+				t.Fatalf("postMessageReceiver(%q) = %q, want %q", snippet, got, "foo.parent")
+			}
+			findings := AuditResource("ui://app/pm-recv", defaultMeta, []byte(`<script>`+snippet+`</script>`))
+			if !hasFinding(findings, RuleDOMXSSOrPostMessage) || hasFinding(findings, RuleUnsafeInlineCSP) {
+				t.Fatalf("non-parent spaced/commented postMessage %q findings = %+v", snippet, findings)
+			}
+		}
+
+		exempt := `<script>window /* c */ . /* c */ parent?.postMessage(data, '*');</script>`
+		if findings := AuditResource("ui://app/pm-exempt", defaultMeta, []byte(exempt)); len(findings) != 0 {
+			t.Fatalf("exempt commented parent postMessage flagged: %+v", findings)
+		}
+	})
+
+	t.Run("comments in args, template wildcard, optional calls, regexes, and no 32-match cap", func(t *testing.T) {
+		flaggedBodies := []struct {
+			name string
+			body string
+		}{
+			{"comment with comma in first arg", `<script>iframe.postMessage(data /* , */, "*");</script>`},
+			{"comment before second arg", `<script>iframe.postMessage(data, /* c */ "*");</script>`},
+			{"template literal wildcard", "<script>iframe.postMessage(data, `*`);</script>"},
+			{"parenthesized double-quote wildcard", `<script>iframe.postMessage(data, ("*"));</script>`},
+			{"parenthesized single-quote wildcard", `<script>iframe.postMessage(data, ('*'));</script>`},
+			{"parenthesized template wildcard", "<script>iframe.postMessage(data, (`*`));</script>"},
+			{"optional call postMessage", `<script>iframe.postMessage?.(data, '*');</script>`},
+			{"regex literal with quote in arg", `<script>iframe.postMessage(/'/.test(x), "*");</script>`},
+			{"comment after message event name", `<script>window.addEventListener("message" /* c */, (e) => { eval(e.data); });</script>`},
+			{"comment before handler arg", `<script>window.addEventListener("message", /* c */ (e) => { eval(e.data); });</script>`},
+			{"optional call addEventListener", `<script>window.addEventListener?.("message", (e) => { eval(e.data); });</script>`},
+			{"regex literal with quote in message handler", `<script>window.addEventListener("message", (e) => { if (/'/.test(e.data)) eval(e.data); });</script>`},
+		}
+		for _, tc := range flaggedBodies {
+			t.Run(tc.name, func(t *testing.T) {
+				findings := AuditResource("ui://app/syntax", defaultMeta, []byte(tc.body))
+				if !hasFinding(findings, RuleDOMXSSOrPostMessage) {
+					t.Fatalf("case %q not flagged: %+v", tc.name, findings)
+				}
+			})
+		}
+
+		if findings := AuditResource("ui://app/opt-parent", defaultMeta, []byte(`<script>window.parent.postMessage?.(data, '*');</script>`)); len(findings) != 0 {
+			t.Fatalf("optional call on parent postMessage flagged: %+v", findings)
+		}
+
+		// Ensure >32 benign matches never hide a 33rd+ finding.
+		manyClicks := strings.Repeat(`btn.addEventListener("click", onClick);`+"\n", 35) +
+			`window.addEventListener("message", (e) => { eval(e.data); });`
+		if findings := AuditResource("ui://app/cap-listeners", defaultMeta, []byte(`<script>`+manyClicks+`</script>`)); !hasFinding(findings, RuleDOMXSSOrPostMessage) ||
+			!slices.ContainsFunc(findings, func(f linttypes.Finding) bool {
+				return strings.Contains(f.FieldPath, "script[message-handler]")
+			}) {
+			t.Fatalf("33rd+ message handler dropped after >32 click listeners: %+v", findings)
+		}
+
+		manyParentPMs := strings.Repeat(`window.parent.postMessage(d, '*');`+"\n", 35) +
+			`iframe.postMessage(d, '*');`
+		if findings := AuditResource("ui://app/cap-pm", defaultMeta, []byte(`<script>`+manyParentPMs+`</script>`)); !hasFinding(findings, RuleDOMXSSOrPostMessage) {
+			t.Fatalf("33rd+ wildcard postMessage dropped: %+v", findings)
+		}
+
+		manyOnMessageReads := strings.Repeat(`const h = obj.onmessage;`+"\n", 35) +
+			`window.onmessage = (e) => { document.title = e.data; };`
+		if findings := AuditResource("ui://app/cap-onmessage", defaultMeta, []byte(`<script>`+manyOnMessageReads+`</script>`)); !hasFinding(findings, RuleDOMXSSOrPostMessage) {
+			t.Fatalf("33rd+ onmessage assignment dropped: %+v", findings)
+		}
+	})
+}

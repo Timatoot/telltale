@@ -92,7 +92,11 @@ func (s *WeightedSemaphore) dispatchLocked() {
 		if s.used+waiter.weight > s.limit {
 			return
 		}
+		s.waiters[0] = nil
 		s.waiters = s.waiters[1:]
+		if len(s.waiters) == 0 {
+			s.waiters = nil
+		}
 		s.used += waiter.weight
 		waiter.granted = true
 		close(waiter.ready)
@@ -102,7 +106,12 @@ func (s *WeightedSemaphore) dispatchLocked() {
 func (s *WeightedSemaphore) removeWaiterLocked(target *semaphoreWaiter) {
 	for i, waiter := range s.waiters {
 		if waiter == target {
-			s.waiters = append(s.waiters[:i], s.waiters[i+1:]...)
+			copy(s.waiters[i:], s.waiters[i+1:])
+			s.waiters[len(s.waiters)-1] = nil
+			s.waiters = s.waiters[:len(s.waiters)-1]
+			if len(s.waiters) == 0 {
+				s.waiters = nil
+			}
 			return
 		}
 	}

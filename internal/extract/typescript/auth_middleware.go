@@ -359,7 +359,7 @@ func (f *sourceFile) tsIsAbsentValue(n *sitter.Node) bool {
 	switch kind(n) {
 	case "null", "undefined":
 		return true
-	case "string":
+	case "string", "template_string":
 		lit := f.literal(n)
 		return lit != nil && *lit == ""
 	}
@@ -427,7 +427,7 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 			}
 			return authVal{}
 		}
-		hasLiteral, sawSecret, allSecret := false, false, true
+		hasLiteral, sawSecret, allSecret, allNonEmpty, anyNonEmpty := false, false, true, true, false
 		var keys map[string]bool
 		for child := range children(n) {
 			switch child.Kind() {
@@ -445,6 +445,11 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 					continue
 				}
 				sawSecret = true
+				if v.secretLiteral || v.nonEmpty {
+					anyNonEmpty = true
+				} else {
+					allNonEmpty = false
+				}
 				if len(v.secretKeys) > 0 {
 					if keys == nil {
 						keys = make(map[string]bool)
@@ -456,7 +461,7 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 		if !sawSecret || !allSecret {
 			return authVal{}
 		}
-		return authVal{kind: authValSecret, secretKeys: keys, nonEmpty: hasLiteral}
+		return authVal{kind: authValSecret, secretKeys: keys, nonEmpty: allNonEmpty && (hasLiteral || anyNonEmpty)}
 	case "call_expression":
 		if name, ok := f.tsRequestHeaderRead(n, reqParam); ok {
 			return authVal{kind: authValHeader, headerName: name}
@@ -612,9 +617,35 @@ func (f *sourceFile) classifyAuthValue(n *sitter.Node, locals map[string]authVal
 	return authVal{}
 }
 
-func (f *sourceFile) updateAuthLocal(locals map[string]authVal, decl *sitter.Node, reqParam string, env *scope) {
+func (f *sourceFile) tsExprHasInvocation(n *sitter.Node, depth int) bool {
+	if n == nil || depth > 32 {
+		return true
+	}
+	switch kind(n) {
+	case "call_expression", "new_expression", "assignment_expression", "augmented_assignment_expression", "update_expression":
+		return true
+	}
+	for child := range children(n) {
+		if f.tsExprHasInvocation(child, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) isSafePreAuthInit(value *sitter.Node, locals map[string]authVal, reqParam string, env *scope) bool {
+	if value == nil {
+		return true
+	}
+	if f.classifyAuthValue(value, locals, reqParam, env, 0, nil).kind != authValUnknown {
+		return true
+	}
+	return !f.tsExprHasInvocation(value, 0)
+}
+
+func (f *sourceFile) updateAuthLocal(locals map[string]authVal, decl *sitter.Node, reqParam string, env *scope) bool {
 	if locals == nil || decl == nil {
-		return
+		return false
 	}
 	name := decl.ChildByFieldName("name")
 	if name == nil {
@@ -624,17 +655,21 @@ func (f *sourceFile) updateAuthLocal(locals map[string]authVal, decl *sitter.Nod
 	if value == nil {
 		value = decl.ChildByFieldName("right")
 	}
+	if !f.isSafePreAuthInit(value, locals, reqParam, env) {
+		return false
+	}
 	if kind(name) != "identifier" {
-		return
+		return true
 	}
 	local := f.text(name)
 	if value == nil {
 		delete(locals, local)
-		return
+		return true
 	}
 	v := f.classifyAuthValue(value, locals, reqParam, env, 0, nil)
 	v = f.authLocalSecretKey(v, local)
 	locals[local] = v
+	return true
 }
 
 func (f *sourceFile) applyAuthDeclarations(stmt *sitter.Node, locals map[string]authVal, reqParam string, env *scope) bool {
@@ -645,7 +680,9 @@ func (f *sourceFile) applyAuthDeclarations(stmt *sitter.Node, locals map[string]
 	case "lexical_declaration", "variable_declaration":
 		for decl := range children(stmt) {
 			if decl.Kind() == "variable_declarator" {
-				f.updateAuthLocal(locals, decl, reqParam, env)
+				if !f.updateAuthLocal(locals, decl, reqParam, env) {
+					return false
+				}
 			}
 		}
 		return true
@@ -654,8 +691,7 @@ func (f *sourceFile) applyAuthDeclarations(stmt *sitter.Node, locals map[string]
 		if inner != nil && (inner.Kind() == "assignment_expression" || inner.Kind() == "augmented_assignment_expression") {
 			left := inner.ChildByFieldName("left")
 			if kind(left) == "identifier" {
-				f.updateAuthLocal(locals, inner, reqParam, env)
-				return true
+				return f.updateAuthLocal(locals, inner, reqParam, env)
 			}
 		}
 	case "comment":
@@ -999,6 +1035,10 @@ func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope, f
 	locals := make(map[string]authVal)
 	f.seedOuterMiddlewareSecrets(locals, fn, env, factoryNonEmptyID)
 	urlVars := make(map[string]bool)
+	inLeadingPathGuards := true
+	hasPathGuard := false
+	guardPrefix := ""
+	guardExact := false
 	var accumulated authRejectProof
 	var tail *sitter.Node
 	for stmt := range children(body) {
@@ -1006,18 +1046,28 @@ func (f *sourceFile) provenMiddlewareAuthFunction(fn *sitter.Node, env *scope, f
 			continue
 		}
 		if kind(stmt) == "lexical_declaration" || kind(stmt) == "variable_declaration" {
-			f.trackRequestURLDecls(stmt, params[0], urlVars)
 			if !f.applyAuthDeclarations(stmt, locals, params[0], env) {
 				return false
 			}
+			f.trackRequestURLDecls(stmt, params[0], urlVars)
 			continue
 		}
 		if kind(stmt) == "if_statement" {
-			if len(params) >= 3 && params[2] != "" {
-				if _, _, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars); ok {
+			if inLeadingPathGuards && len(params) >= 3 && params[2] != "" {
+				if p, e, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars); ok {
+					if !hasPathGuard {
+						guardPrefix, guardExact, hasPathGuard = p, e, true
+					} else {
+						nextPrefix, nextExact, valid := intersectTSPathGuards(guardPrefix, guardExact, p, e)
+						if !valid {
+							return false
+						}
+						guardPrefix, guardExact = nextPrefix, nextExact
+					}
 					continue
 				}
 			}
+			inLeadingPathGuards = false
 			if stmt.ChildByFieldName("alternative") != nil {
 				return false
 			}
@@ -1221,6 +1271,9 @@ func (f *sourceFile) provenAuthFactoryFunction(fn *sitter.Node, env *scope) bool
 		}
 	}
 	if returned == nil {
+		return false
+	}
+	if prefix, exact, ok := f.tsMiddlewareGuardPrefix(returned, env); ok && prefix != "" && (prefix != "/" || exact) {
 		return false
 	}
 	if f.authMiddlewareFns[returned.Id()] {
@@ -1718,22 +1771,46 @@ func (f *sourceFile) provenInlineRouteAuthGuard(fn *sitter.Node, env *scope) (pr
 	predVars := make(map[string]authPredicateVar)
 	locals := make(map[string]authVal)
 	urlVars := make(map[string]bool)
+	inLeadingPathGuards := true
+	hasPathGuard := false
+	guardPrefix := ""
+	guardExact := false
 	var guard *sitter.Node
 	for stmt := range children(body) {
 		if kind(stmt) == "comment" {
 			continue
 		}
 		if kind(stmt) == "lexical_declaration" || kind(stmt) == "variable_declaration" {
-			f.trackRequestURLDecls(stmt, params[0], urlVars)
 			if name, call, awaitedCall, ok := f.tsSinglePredicateDecl(stmt); ok {
-				if pv, ok := f.provenPredicateCallArg(call, fn, params[0], env, awaitedCall); ok {
-					predVars[name] = pv
+				if f.tsContainsHandlerOrContinuationCall(call, fn, params, env, 0) {
+					return false, nil, false
 				}
+				pv, ok := f.provenPredicateCallArg(call, fn, params[0], env, awaitedCall)
+				if !ok {
+					return false, nil, false
+				}
+				predVars[name] = pv
+				inLeadingPathGuards = false
+				continue
 			}
+			if !f.applyAuthDeclarations(stmt, locals, params[0], env) {
+				return false, nil, false
+			}
+			f.trackRequestURLDecls(stmt, params[0], urlVars)
+			continue
 		}
 		if kind(stmt) == "if_statement" {
-			if len(params) >= 3 && params[2] != "" {
-				if _, _, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars); ok {
+			if inLeadingPathGuards && len(params) >= 3 && params[2] != "" {
+				if p, e, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars); ok {
+					if !hasPathGuard {
+						guardPrefix, guardExact, hasPathGuard = p, e, true
+					} else {
+						nextPrefix, nextExact, valid := intersectTSPathGuards(guardPrefix, guardExact, p, e)
+						if !valid {
+							return false, nil, false
+						}
+						guardPrefix, guardExact = nextPrefix, nextExact
+					}
 					continue
 				}
 			}
@@ -1751,10 +1828,13 @@ func (f *sourceFile) provenInlineRouteAuthGuard(fn *sitter.Node, env *scope) (pr
 	var directAwaited bool
 	var predicateVar *authPredicateVar
 	if call, awaitedCall := f.guardPredicateCall(guard.ChildByFieldName("condition")); call != nil {
+		if len(predVars) != 0 {
+			return false, nil, false
+		}
 		directCall, directAwaited = call, awaitedCall
 	} else if name, ok := f.guardPredicateIdentifier(guard.ChildByFieldName("condition")); ok {
 		pv, found := predVars[name]
-		if !found {
+		if !found || len(predVars) != 1 {
 			return false, nil, false
 		}
 		predicateVar = &pv
@@ -1933,7 +2013,9 @@ func (f *sourceFile) analyzeTransportAuthFunction(fn *sitter.Node, env *scope) {
 		return
 	}
 	if f.provenMiddlewareAuthFunction(fn, env, 0) {
-		f.authMiddlewareFns[fn.Id()] = true
+		if prefix, exact, ok := f.tsMiddlewareGuardPrefix(fn, env); !ok || prefix == "" || (prefix == "/" && !exact) {
+			f.authMiddlewareFns[fn.Id()] = true
+		}
 		f.knownAuthFns[fn.Id()] = true
 		f.transports.Options(fn.Id()).Auth = true
 		return
@@ -2213,9 +2295,69 @@ func (f *sourceFile) tsPathGuardPrefixIf(stmt *sitter.Node, reqParam, nextParam 
 	return prefix, exact, true
 }
 
+func intersectTSPathGuards(p1 string, e1 bool, p2 string, e2 bool) (string, bool, bool) {
+	switch {
+	case !e1 && !e2:
+		if strings.HasPrefix(p1, p2) {
+			return p1, false, true
+		}
+		if strings.HasPrefix(p2, p1) {
+			return p2, false, true
+		}
+		return "", false, false
+	case e1 && !e2:
+		if tsGuardPathCovers(p2, p1) {
+			return p1, true, true
+		}
+		return "", false, false
+	case !e1 && e2:
+		if tsGuardPathCovers(p1, p2) {
+			return p2, true, true
+		}
+		return "", false, false
+	default:
+		if p1 == p2 {
+			return p1, true, true
+		}
+		return "", false, false
+	}
+}
+
+func (f *sourceFile) tsContainsHandlerOrContinuationCall(n, owner *sitter.Node, params []string, env *scope, depth int) bool {
+	if n == nil || depth > 32 {
+		return true
+	}
+	if kind(n) == "call_expression" {
+		fn := unwrapExpr(n.ChildByFieldName("function"))
+		switch kind(fn) {
+		case "identifier":
+			name := f.text(fn)
+			if len(params) >= 3 && params[2] != "" && name == params[2] {
+				return true
+			}
+			if env != nil {
+				if b, ok := env.lookup(name); ok && b.graphOwner == owner.Id() && b.graphSlot.Position == 3 {
+					return true
+				}
+			}
+		case "member_expression":
+			switch f.text(fn.ChildByFieldName("property")) {
+			case "fetch", "handleRequest", "handlePostMessage":
+				return true
+			}
+		}
+	}
+	for child := range children(n) {
+		if f.tsContainsHandlerOrContinuationCall(child, owner, params, env, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
 // tsMiddlewareGuardPrefix proves an unconditional top-level early-return path
 // guard for a middleware that bypasses non-matching paths via next().
-func (f *sourceFile) tsMiddlewareGuardPrefix(fn *sitter.Node) (string, bool, bool) {
+func (f *sourceFile) tsMiddlewareGuardPrefix(fn *sitter.Node, env *scope) (string, bool, bool) {
 	if fn == nil {
 		return "", false, false
 	}
@@ -2227,20 +2369,39 @@ func (f *sourceFile) tsMiddlewareGuardPrefix(fn *sitter.Node) (string, bool, boo
 	if kind(body) != "statement_block" {
 		return "", false, false
 	}
+	locals := make(map[string]authVal)
 	urlVars := make(map[string]bool)
+	hasGuard := false
+	prefix := ""
+	exact := false
 	for stmt := range children(body) {
 		switch kind(stmt) {
 		case "comment":
 			continue
 		case "lexical_declaration", "variable_declaration":
+			if !f.applyAuthDeclarations(stmt, locals, params[0], env) {
+				return prefix, exact, hasGuard
+			}
 			f.trackRequestURLDecls(stmt, params[0], urlVars)
 		case "if_statement":
-			return f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars)
+			p, e, ok := f.tsPathGuardPrefixIf(stmt, params[0], params[2], urlVars)
+			if !ok {
+				return prefix, exact, hasGuard
+			}
+			if !hasGuard {
+				prefix, exact, hasGuard = p, e, true
+				continue
+			}
+			nextPrefix, nextExact, valid := intersectTSPathGuards(prefix, exact, p, e)
+			if !valid {
+				return "", false, false
+			}
+			prefix, exact = nextPrefix, nextExact
 		default:
-			return "", false, false
+			return prefix, exact, hasGuard
 		}
 	}
-	return "", false, false
+	return prefix, exact, hasGuard
 }
 
 func (f *sourceFile) authCallArgsLiteral(call *sitter.Node) bool {

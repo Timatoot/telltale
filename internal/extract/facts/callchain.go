@@ -219,15 +219,17 @@ func (t *traversal) walk(stack []chainStep) {
 
 func (t *traversal) emit(stack []chainStep, sink FunctionSink) {
 	m := sink.Match
-	if len(sink.Contract) > 0 && len(stack) == 2 && stack[1].via != nil {
-		if contractArgSatisfied(sink.Contract, stack[1].fn, stack[1].via) {
-			for _, req := range sink.Contract {
-				if req.ReadOnlyArgv || req.ReadOnlyOsascript {
-					m.ContractReadOnlySafe = true
-					m.ContractNonDestructive = true
-				}
-				if req.LocalPath {
-					m.ContractUnreachableNetwork = true
+	if len(sink.Contract) > 0 && len(stack) == 2 {
+		for _, callee := range stack[1:] {
+			if callee.via != nil && contractArgSatisfied(sink.Contract, callee.fn, callee.via) {
+				for _, req := range sink.Contract {
+					if req.ReadOnlyArgv || req.ReadOnlyOsascript {
+						m.ContractReadOnlySafe = true
+						m.ContractNonDestructive = true
+					}
+					if req.LocalPath {
+						m.ContractUnreachableNetwork = true
+					}
 				}
 			}
 		}

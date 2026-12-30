@@ -319,6 +319,9 @@ rules:
         - pattern: $SCRIPT = new Script($SRC, ...)
           from: $SRC
           to: $SCRIPT
+        - pattern: $SCRIPT = new $SC($SRC, ...)
+          from: $SRC
+          to: $SCRIPT
       sinks:
         - all:
             - any:
@@ -350,7 +353,7 @@ rules:
                         - all:
                             - any:
                                 - inside: |
-                                    import { $METHOD as $FN } from "$MOD";
+                                    import { ..., $METHOD as $FN, ... } from "$MOD";
                                     ...
                                 - inside: |
                                     const { $METHOD: $FN } = require("$MOD");
@@ -366,7 +369,7 @@ rules:
                         - all:
                             - any:
                                 - inside: |
-                                    import { $METHOD } from "$MOD";
+                                    import { ..., $METHOD, ... } from "$MOD";
                                     ...
                                 - inside: |
                                     const { $METHOD } = require("$MOD");
@@ -407,16 +410,11 @@ rules:
                                 - inside: |
                                     var $NS = require("$MOD");
                                     ...
-                            - any:
-                                - pattern: new $NS.Script($INPUT, ...).$RUN(...)
-                                - pattern: |
-                                    $SCRIPT = new $NS.Script($INPUT, ...);
-                                    ...
-                                    $SCRIPT.$RUN(...);
+                            - pattern: new $NS.Script($INPUT, ...).$RUN(...)
                         - all:
                             - any:
                                 - inside: |
-                                    import { Script as $SC } from "$MOD";
+                                    import { ..., Script as $SC, ... } from "$MOD";
                                     ...
                                 - inside: |
                                     const { Script: $SC } = require("$MOD");
@@ -427,16 +425,11 @@ rules:
                                 - inside: |
                                     var { Script: $SC } = require("$MOD");
                                     ...
-                            - any:
-                                - pattern: new $SC($INPUT, ...).$RUN(...)
-                                - pattern: |
-                                    $SCRIPT = new $SC($INPUT, ...);
-                                    ...
-                                    $SCRIPT.$RUN(...);
+                            - pattern: new $SC($INPUT, ...).$RUN(...)
                         - all:
                             - any:
                                 - inside: |
-                                    import { Script } from "$MOD";
+                                    import { ..., Script, ... } from "$MOD";
                                     ...
                                 - inside: |
                                     const { Script } = require("$MOD");
@@ -447,19 +440,8 @@ rules:
                                 - inside: |
                                     var { Script } = require("$MOD");
                                     ...
-                            - any:
-                                - pattern: new Script($INPUT, ...).$RUN(...)
-                                - pattern: |
-                                    $SCRIPT = new Script($INPUT, ...);
-                                    ...
-                                    $SCRIPT.$RUN(...);
-                        - all:
-                            - any:
-                                - pattern: new require("$MOD").Script($INPUT, ...).$RUN(...)
-                                - pattern: |
-                                    $SCRIPT = new require("$MOD").Script($INPUT, ...);
-                                    ...
-                                    $SCRIPT.$RUN(...);
+                            - pattern: new Script($INPUT, ...).$RUN(...)
+                        - pattern: new require("$MOD").Script($INPUT, ...).$RUN(...)
                   where:
                     - metavariable: $MOD
                       regex: ^(?:node:)?vm$
@@ -467,6 +449,79 @@ rules:
                       regex: ^runIn(?:ThisContext|NewContext|Context)$
           where:
             - focus: $INPUT
+        - all:
+            - any:
+                - all:
+                    - any:
+                        - inside: |
+                            import * as $NS from "$MOD";
+                            ...
+                        - inside: |
+                            import $NS from "$MOD";
+                            ...
+                        - inside: |
+                            const $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            let $NS = require("$MOD");
+                            ...
+                        - inside: |
+                            var $NS = require("$MOD");
+                            ...
+                    - pattern: $SCRIPT.$RUN(...)
+                    - not:
+                        pattern: $NS.$RUN(...)
+                    - not:
+                        pattern: new $NS.Script(...).$RUN(...)
+                - all:
+                    - any:
+                        - inside: |
+                            import { ..., Script as $SC, ... } from "$MOD";
+                            ...
+                        - inside: |
+                            const { Script: $SC } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { Script: $SC } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { Script: $SC } = require("$MOD");
+                            ...
+                    - pattern: $SCRIPT.$RUN(...)
+                    - not:
+                        pattern: new $SC(...).$RUN(...)
+                - all:
+                    - any:
+                        - inside: |
+                            import { ..., Script, ... } from "$MOD";
+                            ...
+                        - inside: |
+                            const { Script } = require("$MOD");
+                            ...
+                        - inside: |
+                            let { Script } = require("$MOD");
+                            ...
+                        - inside: |
+                            var { Script } = require("$MOD");
+                            ...
+                    - pattern: $SCRIPT.$RUN(...)
+                    - not:
+                        pattern: new Script(...).$RUN(...)
+                - all:
+                    - inside: |
+                        $RET = new require("$MOD").Script(...);
+                        ...
+                    - pattern: $SCRIPT.$RUN(...)
+                    - not:
+                        pattern: require("$MOD").$RUN(...)
+                    - not:
+                        pattern: new require("$MOD").Script(...).$RUN(...)
+          where:
+            - metavariable: $MOD
+              regex: ^(?:node:)?vm$
+            - metavariable: $RUN
+              regex: ^runIn(?:ThisContext|NewContext|Context)$
+            - focus: $SCRIPT
       sanitizers:
         # A bound lookup key does not taint the returned DB row.
         - any:

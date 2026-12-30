@@ -45,6 +45,7 @@ const (
 	toolListConcat
 	toolListCall
 	toolListListingCall
+	toolListCallOrIdentity
 	toolListUnion
 )
 
@@ -604,6 +605,14 @@ func (m *moduleSummary) evalToolList(index moduleIndex, expr *toolListExpr, stac
 		copy(nextStack, stack)
 		nextStack = append(nextStack, expr.ref)
 		return m.evalToolList(index, target, nextStack, depth+1, out, failed, requireArray || listing)
+	case toolListCallOrIdentity:
+		if len(expr.parts) != 2 {
+			return false, false
+		}
+		if m.isIdentityHelperExport(index, expr.ref, nil, 0) {
+			return m.evalToolList(index, expr.parts[0], stack, depth+1, out, failed, requireArray)
+		}
+		return m.evalToolList(index, expr.parts[1], stack, depth+1, out, failed, requireArray)
 	default:
 		return false, false
 	}
@@ -1360,15 +1369,15 @@ func (f *sourceFile) isTopLevelCall(call, fn *sitter.Node, allowIfGuard bool) bo
 }
 
 func (f *sourceFile) observeRouterCall(call *sitter.Node, env *scope, owner *sitter.Node) {
-	f.observeRouterCallAt(call, env, owner, false, 0)
+	f.observeRouterCallAt(call, env, owner, owner, 0)
 }
 
-func (f *sourceFile) observeRouterCallAt(call *sitter.Node, env *scope, owner *sitter.Node, forceTop bool, thunkDepth int) {
-	if owner == nil || call == nil || f.remaining < 0 {
+func (f *sourceFile) observeRouterCallAt(call *sitter.Node, env *scope, owner, topFn *sitter.Node, thunkDepth int) {
+	if owner == nil || topFn == nil || call == nil || f.remaining < 0 {
 		return
 	}
-	isTop := forceTop || f.isTopLevelCall(call, owner, false)
-	isGuard := isTop || f.isTopLevelCall(call, owner, true)
+	isTop := f.isTopLevelCall(call, topFn, false)
+	isGuard := isTop || f.isTopLevelCall(call, topFn, true)
 	if !isGuard {
 		return
 	}
@@ -1567,39 +1576,91 @@ func (f *sourceFile) observeThunkFunction(thunk *sitter.Node, env *scope, owner 
 	if body == nil || f.remaining < 0 {
 		return
 	}
-	thunkEnv := env
+	thunkEnv := &scope{parent: env, names: make(map[string]binding), function: true}
 	params := thunkParameters(thunk)
-	if len(params) > 0 {
-		thunkEnv = &scope{parent: env, names: make(map[string]binding), function: true}
-		for i, param := range params {
-			b := binding{}
-			if i == 0 && len(params) == 1 && aliasOK {
-				b = alias
-			}
-			f.bindPattern(thunkEnv, param, b, 0)
+	for i, param := range params {
+		b := binding{}
+		if i == 0 && len(params) == 1 && aliasOK {
+			b = alias
 		}
+		f.bindPattern(thunkEnv, param, b, 0)
 	}
-	var scan func(*sitter.Node, int)
-	scan = func(n *sitter.Node, d int) {
+	var scan func(*sitter.Node, *scope, int)
+	scan = func(n *sitter.Node, curEnv *scope, d int) {
 		if n == nil || d > maxDepth || f.remaining < 0 || isFunction(n) {
 			return
 		}
-		if kind(n) == "call_expression" {
-			f.observeRouterCallAt(n, thunkEnv, owner, true, depth)
+		f.remaining--
+		switch n.Kind() {
+		case "statement_block":
+			blockEnv := &scope{parent: curEnv, names: make(map[string]binding)}
+			for stmt := range children(n) {
+				if stmt.Kind() == "export_statement" {
+					stmt = stmt.ChildByFieldName("declaration")
+				}
+				switch kind(stmt) {
+				case "function_declaration", "class_declaration", "enum_declaration":
+					if name := stmt.ChildByFieldName("name"); name != nil {
+						blockEnv.names[f.text(name)] = binding{}
+					}
+				case "lexical_declaration", "variable_declaration":
+					for decl := range children(stmt) {
+						f.bindPattern(blockEnv, decl.ChildByFieldName("name"), binding{}, 0)
+					}
+				}
+			}
+			curEnv = blockEnv
+		case "for_statement", "for_in_statement":
+			loopEnv := &scope{parent: curEnv, names: make(map[string]binding)}
+			f.bindPattern(loopEnv, n.ChildByFieldName("left"), binding{}, 0)
+			curEnv = loopEnv
+		case "catch_clause":
+			catchEnv := &scope{parent: curEnv, names: make(map[string]binding)}
+			f.bindPattern(catchEnv, n.ChildByFieldName("parameter"), binding{}, 0)
+			curEnv = catchEnv
+		case "variable_declarator":
+			name, value := n.ChildByFieldName("name"), n.ChildByFieldName("value")
+			b := f.value(value, curEnv)
+			b.dispatchLookup = f.observeLookupBinding(value, owner, curEnv)
+			b.mutable = n.Parent() == nil || kind(n.Parent().ChildByFieldName("kind")) != "const"
+			if !b.mutable && kind(name) == "identifier" {
+				b.constant = value
+			}
+			f.bindPattern(curEnv, name, b, 0)
+		case "assignment_expression", "augmented_assignment_expression":
+			left := unwrapExpr(n.ChildByFieldName("left"))
+			if kind(left) == "identifier" {
+				varName := f.text(left)
+				var val binding
+				if n.Kind() == "assignment_expression" {
+					val = f.value(n.ChildByFieldName("right"), curEnv)
+					val.dispatchLookup = f.observeLookupBinding(n.ChildByFieldName("right"), owner, curEnv)
+					val.constant = nil
+				}
+				val.mutable = true
+				for s := curEnv; s != nil; s = s.parent {
+					if _, declared := s.names[varName]; declared || s.function {
+						s.names[varName] = val
+						break
+					}
+				}
+			}
+		case "call_expression":
+			f.observeRouterCallAt(n, curEnv, owner, thunk, depth)
 			for arg := range children(n.ChildByFieldName("arguments")) {
 				t := unwrapExpr(arg)
 				if kind(arg) == "spread_element" || kind(t) == "arrow_function" || kind(t) == "function_expression" {
 					continue
 				}
-				scan(arg, d+1)
+				scan(arg, curEnv, d+1)
 			}
 			return
 		}
 		for child := range children(n) {
-			scan(child, d+1)
+			scan(child, curEnv, d+1)
 		}
 	}
-	scan(body, 0)
+	scan(body, thunkEnv, 0)
 }
 
 func (f *sourceFile) recordParamBranch(fn *sitter.Node, paramPos int, value *sitter.Node, branch *model.Location) {

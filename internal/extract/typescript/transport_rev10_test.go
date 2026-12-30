@@ -381,11 +381,17 @@ app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleReque
 app.listen(3000, "127.0.0.1");
 `
 	for _, tc := range []struct {
-		name, condition string
-		want            bool
+		name, defs, condition string
+		want                  bool
 	}{
-		{"literal expected", `!authorized(req.headers.authorization, "Bearer fixture")`, true},
-		{"empty expected", `!authorized(req.headers.authorization, "")`, false},
+		{"literal expected", "", `!authorized(req.headers.authorization, "Bearer fixture")`, true},
+		{"empty expected", "", `!authorized(req.headers.authorization, "")`, false},
+		{"unguarded env token", "", `!authorized(req.headers.authorization, process.env.API_TOKEN)`, false},
+		{"unguarded const env token", `const expected = process.env.API_TOKEN;`, `!authorized(req.headers.authorization, expected)`, false},
+		{"unguarded template env token", "", "!authorized(req.headers.authorization, `Bearer ${process.env.API_TOKEN}`)", false},
+		{"or guarded env token", "", `!process.env.API_TOKEN || !authorized(req.headers.authorization, process.env.API_TOKEN)`, true},
+		{"sequential guarded env token", "const expected = process.env.API_TOKEN;\nif (!expected) return res.status(401).end();", `!authorized(req.headers.authorization, expected)`, true},
+		{"conditional enabled gating", "", `enabled && !authorized(req.headers.authorization, "Bearer fixture")`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := scan(t, map[string]string{
@@ -397,6 +403,7 @@ import { authorized } from "./auth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 const app = express();
 app.use((req, res, next) => {
+  ` + tc.defs + `
   if (` + tc.condition + `) return res.status(401).end();
   next();
 });
@@ -518,5 +525,680 @@ createServer(nodeHandler).listen(3000, "127.0.0.1");
 	}
 	if !foundMissing {
 		t.Fatalf("mounted unauthenticated helper must emit missing auth: %+v", hits)
+	}
+}
+
+func TestREV10HeaderFallbackBypasses(t *testing.T) {
+	const suffix = `
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");
+`
+	for _, tc := range []struct {
+		name     string
+		mid      string
+		wantAuth bool
+		wantDNS  bool
+	}{
+		{
+			name: "auth || literal fallback bypass",
+			mid: `app.use((req, res, next) => {
+  const auth = req.headers.authorization || "dev-bypass";
+  if (auth !== "dev-bypass") return res.status(401).end();
+  next();
+});`,
+		},
+		{
+			name: "auth ?? literal fallback bypass",
+			mid: `app.use((req, res, next) => {
+  const auth = req.headers.authorization ?? "dev-bypass";
+  if (auth !== "dev-bypass") return res.status(401).end();
+  next();
+});`,
+		},
+		{
+			name: "auth && literal bypass",
+			mid: `app.use((req, res, next) => {
+  const auth = req.headers.authorization && "dev-bypass";
+  if (auth !== "dev-bypass") return res.status(401).end();
+  next();
+});`,
+		},
+		{
+			name: "inline auth || fallback bypass",
+			mid: `app.use((req, res, next) => {
+  if ((req.headers.authorization || "dev-bypass") !== "dev-bypass") return res.status(401).end();
+  next();
+});`,
+		},
+		{
+			name: "origin || localhost fallback bypass in local",
+			mid: `function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+app.use((req, res, next) => {
+  const origin = req.headers.origin || "http://localhost";
+  if (origin && !isLocalhostOrigin(origin)) { res.status(403).end(); return; }
+  next();
+});`,
+		},
+		{
+			name: "inline origin || localhost fallback bypass",
+			mid: `function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+app.use((req, res, next) => {
+  if (!isLocalhostOrigin(req.headers.origin || "http://localhost")) { res.status(403).end(); return; }
+  next();
+});`,
+		},
+		{
+			name: "inline origin ?? localhost fallback bypass",
+			mid: `function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+app.use((req, res, next) => {
+  if (!isLocalhostOrigin(req.headers.origin ?? "http://localhost")) { res.status(403).end(); return; }
+  next();
+});`,
+		},
+		{
+			name: "safe nullish empty fallback on auth",
+			mid: `app.use((req, res, next) => {
+  const auth = req.headers.authorization ?? "";
+  if (!auth || auth !== "secret") return res.status(401).end();
+  next();
+});`,
+			wantAuth: true,
+		},
+		{
+			name: "safe compatible auth header fallback",
+			mid: `app.use((req, res, next) => {
+  const auth = req.headers.authorization || req.headers["x-api-key"];
+  if (!auth) return res.status(401).end();
+  next();
+});`,
+			wantAuth: true,
+		},
+		{
+			name: "safe nullish empty fallback on origin",
+			mid: `function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+app.use((req, res, next) => {
+  const origin = req.headers.origin ?? "";
+  if (origin && !isLocalhostOrigin(origin)) { res.status(403).end(); return; }
+  next();
+});`,
+			wantDNS: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+` + tc.mid + suffix})
+			clean(t, r)
+			if len(r.Transports) != 1 {
+				t.Fatalf("transports = %+v", r.Transports)
+			}
+			tr := r.Transports[0]
+			if tr.AuthDetected != tc.wantAuth || tr.DNSRebindingProtected != tc.wantDNS || tr.ExplicitHostOrigin != tc.wantDNS {
+				t.Fatalf("got auth=%v dns=%v explicit=%v, want auth=%v dns=%v",
+					tr.AuthDetected, tr.DNSRebindingProtected, tr.ExplicitHostOrigin, tc.wantAuth, tc.wantDNS)
+			}
+		})
+	}
+}
+
+func TestREV10LogOnlyOriginAndDynamicAuthSecret(t *testing.T) {
+	const suffix = `
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");
+`
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		wantAuth bool
+		wantDNS  bool
+	}{
+		{
+			name: "log-only local localhost origin helper",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+const app = express();
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && !isLocalhostOrigin(origin)) console.warn("bad origin", origin);
+  next();
+});` + suffix},
+		},
+		{
+			name: "log-only imported localhost origin helper",
+			files: map[string]string{
+				"guard.ts": `export function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }`,
+				"server.ts": `import express from "express";
+import { isLocalhostOrigin } from "./guard.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && !isLocalhostOrigin(origin)) console.warn("bad origin", origin);
+  next();
+});` + suffix,
+			},
+		},
+		{
+			name: "log and return without HTTP rejection",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+const app = express();
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && !isLocalhostOrigin(origin)) { console.warn("bad origin"); return; }
+  next();
+});` + suffix},
+		},
+		{
+			name: "rejection calling next()",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+function isLocalhostOrigin(o: string) { return new URL(o).hostname === "localhost"; }
+const app = express();
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && !isLocalhostOrigin(origin)) { res.status(403).end(); return next(); }
+  next();
+});` + suffix},
+		},
+		{
+			name: "positive-only origin check",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin === "http://localhost") res.setHeader("Access-Control-Allow-Origin", origin);
+  next();
+});` + suffix},
+		},
+		{
+			name: "valid rejecting host check",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  if (req.headers.host !== "localhost") return res.status(403).end();
+  next();
+});` + suffix},
+			wantDNS: true,
+		},
+		{
+			name: "valid rejecting origin 400 check",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  if (req.headers.origin !== "http://localhost") { res.status(400).json({ error: "bad" }); return; }
+  next();
+});` + suffix},
+			wantDNS: true,
+		},
+		{
+			name: "unguarded const process.env secret",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const expected = process.env.API_TOKEN;
+  if (req.headers.authorization !== expected) return res.status(401).end();
+  next();
+});` + suffix},
+		},
+		{
+			name: "unguarded direct process.env secret",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  if (req.headers.authorization !== process.env.API_TOKEN) return res.status(401).end();
+  next();
+});` + suffix},
+		},
+		{
+			name: "unguarded empty fallback process.env secret",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const expected = process.env.API_TOKEN ?? "";
+  if (req.headers.authorization !== expected) return res.status(401).end();
+  next();
+});` + suffix},
+		},
+		{
+			name: "unguarded bearer template over nullable env secret",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const expected = process.env.API_TOKEN;
+  if (req.headers.authorization !== ` + "`Bearer ${expected}`" + `) return res.status(401).end();
+  next();
+});` + suffix},
+		},
+		{
+			name: "guarded const process.env secret with ||",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const expected = process.env.API_TOKEN;
+  if (!expected || req.headers.authorization !== expected) return res.status(401).end();
+  next();
+});` + suffix},
+			wantAuth: true,
+		},
+		{
+			name: "guarded const process.env secret with sequential 500 check",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const expected = process.env.API_TOKEN;
+  if (!expected) return res.status(500).end();
+  if (req.headers.authorization !== expected) return res.status(401).end();
+  next();
+});` + suffix},
+			wantAuth: true,
+		},
+		{
+			name: "non-empty fallback constant secret",
+			files: map[string]string{"server.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const expected = process.env.API_TOKEN ?? "fallback";
+  if (req.headers.authorization !== expected) return res.status(401).end();
+  next();
+});` + suffix},
+			wantAuth: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, tc.files)
+			clean(t, r)
+			if len(r.Transports) != 1 {
+				t.Fatalf("transports = %+v", r.Transports)
+			}
+			tr := r.Transports[0]
+			if tr.AuthDetected != tc.wantAuth || tr.DNSRebindingProtected != tc.wantDNS || tr.ExplicitHostOrigin != tc.wantDNS {
+				t.Fatalf("got auth=%v dns=%v explicit=%v, want auth=%v dns=%v",
+					tr.AuthDetected, tr.DNSRebindingProtected, tr.ExplicitHostOrigin, tc.wantAuth, tc.wantDNS)
+			}
+		})
+	}
+}
+
+func TestREV10PreAuthHandlerInvocationInDecl(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  bool
+	}{
+		{
+			name: "pre-auth handler.fetch in fetch handler",
+			files: map[string]string{"server.ts": `import { createServer } from "node:http";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const handler = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const nodeHandler = toNodeHandler({
+  fetch: async (req: Request) => {
+    const res = await handler.fetch(req);
+    if (!req.headers.get("authorization")) return new Response("Unauthorized", { status: 401 });
+    return res;
+  }
+});
+createServer(nodeHandler).listen(3000, "127.0.0.1");`},
+		},
+		{
+			name: "pre-auth imported wrapper call before predicate guard",
+			files: map[string]string{
+				"auth.ts": `export function verifyToken(req: any): boolean {
+  return req.headers.get("authorization") === "Bearer fixture";
+}`,
+				"handler.ts": `import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const nodeHandler = toNodeHandler(mcp);
+export function handleMcpRequest(req: any, res: any) { return nodeHandler(req, res); }`,
+				"app.ts": `import express from "express";
+import { verifyToken } from "./auth.js";
+import { handleMcpRequest } from "./handler.js";
+const app = express();
+app.all("/mcp", async (req, res) => {
+  const r = await handleMcpRequest(req, res);
+  if (!verifyToken(req)) return res.status(401).end();
+  return r;
+});
+app.listen(3000, "127.0.0.1");`,
+			},
+		},
+		{
+			name: "pre-auth transport.handleRequest before guard",
+			files: map[string]string{"app.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+function verifyToken(req: any): boolean { return req.headers.authorization === "Bearer fixture"; }
+const app = express();
+app.post("/mcp", async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({});
+  const r = await transport.handleRequest(req, res);
+  if (!verifyToken(req)) return res.status(401).end();
+  return r;
+});
+app.listen(3000, "127.0.0.1");`},
+		},
+		{
+			name: "pre-auth next() in middleware decl",
+			files: map[string]string{"app.ts": `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const r = next();
+  if (!req.headers.authorization) return res.status(401).end();
+  return r;
+});
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");`},
+		},
+		{
+			name: "safe pre-auth header read in fetch handler",
+			files: map[string]string{"server.ts": `import { createServer } from "node:http";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const handler = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const nodeHandler = toNodeHandler({
+  fetch: async (req: Request) => {
+    const auth = req.headers.get("authorization");
+    if (!auth) return new Response("Unauthorized", { status: 401 });
+    return handler.fetch(req);
+  }
+});
+createServer(nodeHandler).listen(3000, "127.0.0.1");`},
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, tc.files)
+			clean(t, r)
+			if len(r.Transports) != 1 || r.Transports[0].AuthDetected != tc.want {
+				t.Fatalf("transports=%+v want=%v", r.Transports, tc.want)
+			}
+		})
+	}
+}
+
+func TestREV10PathGuardedCatchAllAndMultiGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{
+			name: "admin-guarded auth does not protect catch-all app.use(toNodeHandler)",
+			src: `import express from "express";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const app = express();
+app.use((req, res, next) => {
+  if (!req.url.startsWith("/admin")) return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.use(toNodeHandler(mcp));
+app.listen(3000, "127.0.0.1");`,
+			want: false,
+		},
+		{
+			name: "admin-guarded auth does not protect root app.use(\"/\", ...)",
+			src: `import express from "express";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const app = express();
+app.use((req, res, next) => {
+  if (!req.url.startsWith("/admin")) return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.use("/", toNodeHandler(mcp));
+app.listen(3000, "127.0.0.1");`,
+			want: false,
+		},
+		{
+			name: "exact root guard does not protect catch-all app.use(toNodeHandler)",
+			src: `import express from "express";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const app = express();
+app.use((req, res, next) => {
+  if (req.url !== "/") return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.use(toNodeHandler(mcp));
+app.listen(3000, "127.0.0.1");`,
+			want: false,
+		},
+		{
+			name: "multi-guard disjoint /mcp then /health does not protect /mcp",
+			src: `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const url = req.originalUrl || req.url || "";
+  if (!url.startsWith("/mcp")) return next();
+  if (!url.startsWith("/health")) return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");`,
+			want: false,
+		},
+		{
+			name: "multi-guard narrowing /mcp then /mcp/admin does not protect /mcp",
+			src: `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const url = req.originalUrl || req.url || "";
+  if (!url.startsWith("/mcp")) return next();
+  if (!url.startsWith("/mcp/admin")) return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");`,
+			want: false,
+		},
+		{
+			name: "multi-guard narrowing /mcp then /mcp/admin protects /mcp/admin",
+			src: `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  const url = req.originalUrl || req.url || "";
+  if (!url.startsWith("/mcp")) return next();
+  if (!url.startsWith("/mcp/admin")) return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.post("/mcp/admin", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");`,
+			want: true,
+		},
+		{
+			name: "trailing path guard after auth empty-secret check does not protect /mcp",
+			src: `import express from "express";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+const app = express();
+app.use((req, res, next) => {
+  if (!process.env["TOKEN"]) return res.status(401).end();
+  if (!req.url.startsWith("/health")) return next();
+  if (req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.post("/mcp", (req, res) => new StreamableHTTPServerTransport({}).handleRequest(req, res));
+app.listen(3000, "127.0.0.1");`,
+			want: false,
+		},
+		{
+			name: "root prefix guard protects catch-all app.use(toNodeHandler)",
+			src: `import express from "express";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const app = express();
+app.use((req, res, next) => {
+  if (!req.url.startsWith("/")) return next();
+  if (!process.env["TOKEN"] || req.headers.authorization !== process.env["TOKEN"]) return res.status(401).end();
+  next();
+});
+app.use(toNodeHandler(mcp));
+app.listen(3000, "127.0.0.1");`,
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, map[string]string{"server.ts": tc.src})
+			clean(t, r)
+			if len(r.Transports) != 1 || r.Transports[0].AuthDetected != tc.want || r.Transports[0].UnmountedHelper {
+				t.Fatalf("transports=%+v wantAuth=%v", r.Transports, tc.want)
+			}
+		})
+	}
+}
+
+func TestREV10MountedCreateMcpHandlerVariants(t *testing.T) {
+	const handlerFile = `import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+export const handler = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));`
+
+	for _, tc := range []struct {
+		name           string
+		files          map[string]string
+		wantUnmounted  bool
+		wantHost       string
+		wantUnresolved bool
+	}{
+		{
+			name: "cross-file handler.fetch in createServer",
+			files: map[string]string{
+				"handler.ts": handlerFile,
+				"server.ts": `import { createServer } from "node:http";
+import { handler } from "./handler.js";
+createServer((req, res) => handler.fetch(req)).listen(3000, "127.0.0.1");`,
+			},
+			wantUnmounted: false,
+			wantHost:      "127.0.0.1",
+		},
+		{
+			name: "cross-file { fetch: handler.fetch } in toNodeHandler",
+			files: map[string]string{
+				"handler.ts": handlerFile,
+				"server.ts": `import { createServer } from "node:http";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { handler } from "./handler.js";
+createServer(toNodeHandler({ fetch: handler.fetch })).listen(3000, "127.0.0.1");`,
+			},
+			wantUnmounted: false,
+			wantHost:      "127.0.0.1",
+		},
+		{
+			name: "cross-file { fetch: arrow } in toNodeHandler",
+			files: map[string]string{
+				"handler.ts": handlerFile,
+				"server.ts": `import express from "express";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { handler } from "./handler.js";
+const app = express();
+app.all("/mcp", toNodeHandler({ fetch: (req: Request) => handler.fetch(req) }));
+app.listen(3000, "127.0.0.1");`,
+			},
+			wantUnmounted: false,
+			wantHost:      "127.0.0.1",
+		},
+		{
+			name: "ES6 method shorthand in toNodeHandler",
+			files: map[string]string{
+				"handler.ts": handlerFile,
+				"server.ts": `import { createServer } from "node:http";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { handler } from "./handler.js";
+createServer(toNodeHandler({
+  fetch(req: Request) { return handler.fetch(req); }
+})).listen(3000, "127.0.0.1");`,
+			},
+			wantUnmounted: false,
+			wantHost:      "127.0.0.1",
+		},
+		{
+			name: "hoisted Express wrapper below app.all",
+			files: map[string]string{"server.ts": `import express from "express";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+const mcp = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+const app = express();
+app.all("/mcp", (req, res) => handleMcpRequest(req, res));
+app.listen(3000, "127.0.0.1");
+function handleMcpRequest(req: any, res: any) {
+  return mcp.fetch(req);
+}`},
+			wantUnmounted: false,
+			wantHost:      "127.0.0.1",
+		},
+		{
+			name: "hono node-server serve without hostname using handler.fetch",
+			files: map[string]string{
+				"handler.ts": handlerFile,
+				"server.ts": `import { serve } from "@hono/node-server";
+import { handler } from "./handler.js";
+serve({ fetch: handler.fetch, port: 3000 });`,
+			},
+			wantUnmounted: false,
+			wantHost:      "::",
+		},
+		{
+			name: "hono node-server serve without hostname using arrow fetch",
+			files: map[string]string{"server.ts": `import { serve } from "@hono/node-server";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+const handler = createMcpHandler(() => new McpServer({ name: "local", version: "1" }));
+serve({ fetch: (req: Request) => handler.fetch(req), port: 3000 });`},
+			wantUnmounted: false,
+			wantHost:      "::",
+		},
+		{
+			name: "negative unmounted wrapper object never passed to listener",
+			files: map[string]string{
+				"handler.ts": handlerFile,
+				"wrapper.ts": `import { handler } from "./handler.js";
+export const wrapped = { fetch: handler.fetch };`,
+			},
+			wantUnmounted:  true,
+			wantUnresolved: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := scan(t, tc.files)
+			clean(t, r)
+			if len(r.Transports) != 1 {
+				t.Fatalf("transports=%+v", r.Transports)
+			}
+			tr := r.Transports[0]
+			if tr.UnmountedHelper != tc.wantUnmounted {
+				t.Fatalf("UnmountedHelper=%v want=%v (%+v)", tr.UnmountedHelper, tc.wantUnmounted, tr)
+			}
+			if tc.wantUnresolved {
+				if !tr.BindHostUnresolved || tr.BindHost != nil {
+					t.Fatalf("expected unresolved host, got %+v", tr)
+				}
+			} else if tr.BindHost == nil || *tr.BindHost != tc.wantHost {
+				t.Fatalf("BindHost=%v want=%q (%+v)", tr.BindHost, tc.wantHost, tr)
+			}
+		})
 	}
 }

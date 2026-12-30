@@ -1,6 +1,7 @@
 package typescript_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -377,6 +378,147 @@ s.registerTool("deep_sub", { description: G, inputSchema: {} }, () => 1);
 		}
 		if got := len(r.UnresolvedDescriptions); got != 3 {
 			t.Fatalf("unresolved descriptions=%+v", r.UnresolvedDescriptions)
+		}
+	})
+}
+
+func TestREV8ReviewBugRegressions(t *testing.T) {
+	t.Run("destructured and aliased req.params.arguments when reqPos >= 2", func(t *testing.T) {
+		const src = lowSetup + `import { readFileSync } from "node:fs";
+function routeWithContext(ctx: string, req: any) {
+  const { name, arguments: args } = req.params;
+  const { path } = args;
+  switch (name) {
+    case "read_pos2": return readFileSync(path);
+  }
+}
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "read_pos2", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => routeWithContext("ctx", req));
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", src, "readFileSync(path)", "path"),
+			TaintedParameter: "req",
+			TaintTrace: []model.Location{
+				sourceSpan(t, "app.ts", src, "ctx: string, req: any", "req: any"),
+				sourceSpan(t, "app.ts", src, "const { name, arguments: args } = req.params;", "args"),
+				sourceSpan(t, "app.ts", src, "const { path } = args;", "path"),
+			},
+		}
+		r := scan(t, map[string]string{"app.ts": src}, hit)
+		clean(t, r)
+		if len(r.Tools) != 1 || len(r.Matches) != 1 || r.Matches[0].TaintedParameter != "path" || r.Matches[0].ToolID != r.Tools[0].ToolID {
+			t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+		}
+	})
+
+	t.Run("thunk local destructuring positive and shadowing negative", func(t *testing.T) {
+		const posSrc = lowSetup + `import { readFileSync } from "node:fs";
+function dispatchParts(name: string, args: any) {
+  switch (name) {
+    case "read": return readFileSync(args.path);
+  }
+}
+function runWithCallAttribution(label: string, thunk: () => any) {
+  return thunk();
+}
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "read", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return runWithCallAttribution("read", () => {
+    const r = req;
+    const { name, arguments: args } = r.params;
+    if (name === "ignored") {
+      return helper(req);
+    }
+    return dispatchParts(name, args);
+  });
+});
+`
+		posHit := opengrep.SinkMatch{
+			RuleID:           "fs-read",
+			Span:             sourceSpan(t, "app.ts", posSrc, "readFileSync(args.path)", "args.path"),
+			TaintedParameter: "args",
+			TaintTrace:       []model.Location{sourceSpan(t, "app.ts", posSrc, "function dispatchParts(name: string, args: any)", "args: any")},
+		}
+		rPos := scan(t, map[string]string{"app.ts": posSrc}, posHit)
+		clean(t, rPos)
+		if len(rPos.Tools) != 1 || len(rPos.Matches) != 1 || rPos.Matches[0].TaintedParameter != "path" {
+			t.Fatalf("pos tools=%+v matches=%+v", rPos.Tools, rPos.Matches)
+		}
+
+		const shadowSrc = lowSetup + `import { readFileSync } from "node:fs";
+function dispatchToolRequest(req: any) {
+  switch (req.params.name) {
+    case "read": return readFileSync(req.params.arguments.path);
+  }
+}
+function runWithCallAttribution(label: string, thunk: () => any) {
+  return thunk();
+}
+const otherObj = { params: { name: "read", arguments: { path: "/tmp/safe" } } };
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "read", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return runWithCallAttribution("read", () => {
+    const req = otherObj;
+    return dispatchToolRequest(req);
+  });
+});
+`
+		rShadow := scan(t, map[string]string{"app.ts": shadowSrc})
+		if len(rShadow.Matches) != 0 || len(rShadow.UnresolvedRegistrations) != 1 || rShadow.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("shadowed req inside thunk must not resolve: tools=%+v gaps=%+v matches=%+v", rShadow.Tools, rShadow.UnresolvedRegistrations, rShadow.Matches)
+		}
+
+		const nestedControlFlowSrc = lowSetup + `import { readFileSync } from "node:fs";
+function dispatchToolRequest(req: any) {
+  switch (req.params.name) {
+    case "read": return readFileSync(req.params.arguments.path);
+  }
+}
+function runWithCallAttribution(label: string, thunk: () => any) {
+  return thunk();
+}
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "read", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return runWithCallAttribution("read", () => {
+    if (req.params.name === "other") {
+      return dispatchToolRequest(req);
+    }
+  });
+});
+`
+		rNested := scan(t, map[string]string{"app.ts": nestedControlFlowSrc})
+		if len(rNested.Matches) != 0 || len(rNested.UnresolvedRegistrations) != 1 || rNested.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
+			t.Fatalf("conditional call inside thunk must not be forced top-level: tools=%+v gaps=%+v matches=%+v", rNested.Tools, rNested.UnresolvedRegistrations, rNested.Matches)
+		}
+	})
+
+	t.Run("deep 25-level ternary DAG terminates cleanly without resource_limit", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(setup)
+		b.WriteString(`function registerAll(config: any) {
+  for (const tool of config.tools) {
+    config.server.registerTool(tool.name, { description: tool.description, inputSchema: tool.inputSchema }, tool.execute);
+  }
+}
+const t0 = { name: "leaf", description: "Leaf", inputSchema: {}, execute: async () => 1 };
+`)
+		for i := 1; i <= 25; i++ {
+			fmt.Fprintf(&b, "const t%d = flag%d ? t%d : t%d;\n", i, i, i-1, i-1)
+		}
+		b.WriteString(`registerAll({ server: s, tools: [t25] });
+`)
+		r := scan(t, map[string]string{"dag.ts": b.String()})
+		if len(r.ParseErrors) != 0 {
+			t.Fatalf("deep ternary DAG must not hit parse error or resource_limit: %+v", r.ParseErrors)
 		}
 	})
 }

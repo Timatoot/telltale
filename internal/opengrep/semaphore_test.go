@@ -297,3 +297,76 @@ func TestWeightedSemaphoreClampsOversizedWeight(t *testing.T) {
 	}
 	full()
 }
+
+func TestWeightedSemaphoreClearsWaiterPointersOnDequeueAndCancel(t *testing.T) {
+	sem := NewWeightedSemaphore(1)
+	holder, err := sem.Acquire(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	res1 := make(chan error, 1)
+	go func() {
+		rel, err := sem.Acquire(ctx1, 1)
+		if rel != nil {
+			rel()
+		}
+		res1 <- err
+	}()
+	waitForSemaphoreWaiters(t, sem, 1)
+
+	res2 := make(chan func(), 1)
+	err2 := make(chan error, 1)
+	go func() {
+		rel, err := sem.Acquire(t.Context(), 1)
+		if err != nil {
+			err2 <- err
+			return
+		}
+		res2 <- rel
+	}()
+	waitForSemaphoreWaiters(t, sem, 2)
+
+	sem.mu.Lock()
+	backing := sem.waiters[:cap(sem.waiters)]
+	sem.mu.Unlock()
+
+	cancel1()
+	if err := <-res1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter err = %v", err)
+	}
+
+	sem.mu.Lock()
+	if len(sem.waiters) != 1 {
+		sem.mu.Unlock()
+		t.Fatalf("waiters len after cancel = %d, want 1", len(sem.waiters))
+	}
+	if backing[1] != nil {
+		sem.mu.Unlock()
+		t.Fatal("removeWaiterLocked retained stale pointer in tail slot")
+	}
+	sem.mu.Unlock()
+
+	holder()
+	select {
+	case rel := <-res2:
+		rel()
+	case err := <-err2:
+		t.Fatalf("second waiter failed: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("second waiter did not acquire")
+	}
+
+	sem.mu.Lock()
+	defer sem.mu.Unlock()
+	if sem.waiters != nil {
+		t.Fatalf("waiters slice not nil when empty: len=%d", len(sem.waiters))
+	}
+	for i, w := range backing {
+		if w != nil {
+			t.Fatalf("backing[%d] retained non-nil waiter pointer after dispatch/cancel", i)
+		}
+	}
+}

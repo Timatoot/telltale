@@ -131,6 +131,7 @@ func scanScopeFlags(src []byte, isPython bool) scopeFlags {
 		hasDotGet:     bytes.Contains(src, []byte(".get(")),
 		hasPlaywright: bytes.Contains(src, []byte("playwright")),
 	}
+	fl.hasTempDirFallback = bytes.Contains(src, []byte("mkdtemp"))
 	if isPython {
 		fl.hasPyIsRelativeTo = bytes.Contains(src, []byte("is_relative_to"))
 		fl.hasPyCommonpath = bytes.Contains(src, []byte("commonpath"))
@@ -152,7 +153,6 @@ func scanScopeFlags(src []byte, isPython bool) scopeFlags {
 		fl.hasCurlCffi = bytes.Contains(src, []byte("curl_cffi"))
 	} else {
 		fl.hasTSPathResolve = containsQuotedAny(src, tsPathMods...) && containsWord(src, "resolve") && containsWordAny(src, "startsWith", "relative")
-		fl.hasTempDirFallback = bytes.Contains(src, []byte("mkdtemp"))
 		fl.hasNewURL = containsAny(src, "new URL", "URL(")
 		fl.hasHostname = containsAny(src, ".hostname", ".host", ".origin")
 		fl.hasDotIncludes = bytes.Contains(src, []byte(".includes("))
@@ -613,19 +613,91 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 	}
 }
 
+type interfileLangFlags struct {
+	hasSQLKeyword       bool
+	hasPowerShellBinary bool
+}
+
+func hasPowerShellBinaryToken(src []byte) bool {
+	return containsASCIIFold(src, "powershell") || containsASCIIFold(src, "pwsh")
+}
+
+func hasTSPowerShellSink(src []byte) bool {
+	return containsQuotedAny(src, "node:child_process", "child_process", "execa") ||
+		containsWordAny(src, "spawn", "spawnSync", "execFile", "execFileSync", "execa", "execaSync")
+}
+
+func isASCIIPrefix(candidate, full string, minLen int) bool {
+	return len(candidate) >= minLen && len(candidate) <= len(full) && full[:len(candidate)] == candidate
+}
+
+func isPowerShellFlagName(b []byte) bool {
+	if len(b) == 0 || len(b) > len("encodedcommand") {
+		return false
+	}
+	var buf [len("encodedcommand")]byte
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c < 'a' || c > 'z' {
+			return false
+		}
+		buf[i] = c
+	}
+	s := string(buf[:len(b)])
+	switch s {
+	case "c", "e", "ec":
+		return true
+	default:
+		return isASCIIPrefix(s, "command", 2) || isASCIIPrefix(s, "encodedcommand", 3)
+	}
+}
+
+func hasPowerShellFlagToken(src []byte) bool {
+	if containsASCIIFold(src, "-command") || containsASCIIFold(src, "-encodedcommand") || containsASCIIFold(src, "-encoded") {
+		return true
+	}
+	for i := 0; i+3 <= len(src); i++ {
+		q := src[i]
+		if (q != '"' && q != '\'' && q != '`') || src[i+1] != '-' {
+			continue
+		}
+		rest := src[i+2:]
+		limit := min(len(rest), len("encodedcommand")+1)
+		for j := 0; j < limit; j++ {
+			if rest[j] == q {
+				if isPowerShellFlagName(rest[:j]) {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
 // ruleMatchesInterfileFile matches candidate sink files when interfile mode is enabled.
 // For sql_taint rules, SQL text construction (SQL_TEXT/QUERY source) and DB execution
 // (.query/.execute sink) may reside in separate modules, so sink-call files are matched
-// whenever any file in the language partition contains a SQL keyword.
-func ruleMatchesInterfileFile(ruleRel string, src []byte, langHasSQLKeyword bool) bool {
-	if ruleRel == "typescript/sql_taint.yaml" {
-		return langHasSQLKeyword && (containsWordAny(src, "query", "execute", "raw", "unsafe", "exec", "prepare") ||
+// whenever any file in the language partition contains a SQL keyword. Similarly,
+// cmd_powershell_taint matches spawn/exec sink files with PowerShell flags when another
+// module in the language partition defines the PowerShell executable token.
+func ruleMatchesInterfileFile(ruleRel string, src []byte, langFlags interfileLangFlags) bool {
+	switch ruleRel {
+	case "typescript/sql_taint.yaml":
+		return langFlags.hasSQLKeyword && (containsWordAny(src, "query", "execute", "raw", "unsafe", "exec", "prepare") ||
 			containsAny(src, "RawUnsafe"))
+	case "python/sql_taint.yaml":
+		return langFlags.hasSQLKeyword && containsWordAny(src, "execute", "executemany", "executescript", "scalars", "scalar", "raw", "text", "query")
+	case "typescript/cmd_powershell_taint.yaml":
+		if ruleMatchesBytes(ruleRel, src) {
+			return true
+		}
+		return langFlags.hasPowerShellBinary && hasTSPowerShellSink(src) && hasPowerShellFlagToken(src)
+	default:
+		return ruleMatchesBytes(ruleRel, src)
 	}
-	if ruleRel == "python/sql_taint.yaml" {
-		return langHasSQLKeyword && containsWordAny(src, "execute", "executemany", "executescript", "scalars", "scalar", "raw", "text", "query")
-	}
-	return ruleMatchesBytes(ruleRel, src)
 }
 
 func containsAnySQLKeyword(src []byte) bool {
@@ -1188,16 +1260,17 @@ func injectPathsInclude(raw []byte, relPaths []string) []byte {
 }
 
 type snapshotScanPlan struct {
-	fileData      map[string][]byte
-	fileFlags     map[string]scopeFlags
-	allFlags      scopeFlags
-	langFiles     map[string][]string // "python" or "typescript" (includes JS)
-	refGraphs     map[string]directedGraph
-	stagedRules   []stagedRule
-	targetedFiles []string
-	scanFiles     []string
-	dedup         pathDedup
-	totalYAML     int64
+	fileData       map[string][]byte
+	fileFlags      map[string]scopeFlags
+	allFlags       scopeFlags
+	langFiles      map[string][]string // "python" or "typescript" (includes JS)
+	totalLangFiles map[string]int      // pre-dedup file counts per rule language
+	refGraphs      map[string]directedGraph
+	stagedRules    []stagedRule
+	targetedFiles  []string
+	scanFiles      []string
+	dedup          pathDedup
+	totalYAML      int64
 }
 
 // pathDedup groups identical snapshot files by content hash. The lexicographically
@@ -1244,25 +1317,57 @@ type directedGraph struct {
 	rev map[string][]string // B -> A means A imports B
 }
 
+func canonicalRuleLang(lang string) string {
+	if lang == model.LangPython {
+		return model.LangPython
+	}
+	return model.LangTypeScript
+}
+
+func parserDialectForPath(rel, lang string) string {
+	switch filepath.Ext(rel) {
+	case ".tsx":
+		return "tsx"
+	case ".jsx":
+		return "jsx"
+	default:
+		return lang
+	}
+}
+
 func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan, error) {
 	paths, dataMap, err := loadEmbeddedRules()
 	if err != nil {
 		return nil, err
 	}
 	plan := &snapshotScanPlan{
-		fileData:  make(map[string][]byte, len(snap.Files)),
-		fileFlags: make(map[string]scopeFlags, len(snap.Files)),
-		langFiles: make(map[string][]string, 2),
-		dedup:     newPathDedup(),
+		fileData:       make(map[string][]byte, len(snap.Files)),
+		fileFlags:      make(map[string]scopeFlags, len(snap.Files)),
+		langFiles:      make(map[string][]string, 2),
+		totalLangFiles: make(map[string]int, 2),
+		dedup:          newPathDedup(),
 	}
 	root := snap.Root()
 	type contentKey struct {
-		lang string
-		sum  [sha256.Size]byte
+		dialect string
+		sum     [sha256.Size]byte
 	}
 	fileBytes := make(map[string][]byte, len(snap.Files))
 	fileLangs := make(map[string]string, len(snap.Files))
 	contentGroups := make(map[contentKey][]string, len(snap.Files))
+	addCanonicalFile := func(canonical string, group []string, b []byte, lang string) {
+		plan.dedup.groups[canonical] = group
+		for _, rel := range group {
+			plan.dedup.canonicalByPath[rel] = canonical
+		}
+		plan.fileData[canonical] = b
+		fl := scanScopeFlags(b, lang == model.LangPython)
+		plan.fileFlags[canonical] = fl
+		plan.allFlags.merge(fl)
+		rLang := canonicalRuleLang(lang)
+		plan.langFiles[rLang] = append(plan.langFiles[rLang], canonical)
+		plan.scanFiles = append(plan.scanFiles, canonical)
+	}
 	for _, rel := range snap.Files {
 		b, err := root.ReadFile(rel)
 		if err != nil {
@@ -1276,30 +1381,22 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 			plan.scanFiles = append(plan.scanFiles, rel)
 			continue
 		}
+		plan.totalLangFiles[canonicalRuleLang(lang)]++
+		if interfile {
+			// Interfile imports resolve relative to each file's directory, so identical
+			// files in different directories must not collapse.
+			addCanonicalFile(rel, []string{rel}, b, lang)
+			continue
+		}
 		fileBytes[rel] = b
 		fileLangs[rel] = lang
-		key := contentKey{lang: lang, sum: sha256.Sum256(b)}
+		key := contentKey{dialect: parserDialectForPath(rel, lang), sum: sha256.Sum256(b)}
 		contentGroups[key] = append(contentGroups[key], rel)
 	}
 	for _, rels := range contentGroups {
 		slices.Sort(rels)
 		canonical := rels[0]
-		plan.dedup.groups[canonical] = rels
-		for _, rel := range rels {
-			plan.dedup.canonicalByPath[rel] = canonical
-		}
-		b := fileBytes[canonical]
-		lang := fileLangs[canonical]
-		plan.fileData[canonical] = b
-		fl := scanScopeFlags(b, lang == model.LangPython)
-		plan.fileFlags[canonical] = fl
-		plan.allFlags.merge(fl)
-		if lang == model.LangPython {
-			plan.langFiles[model.LangPython] = append(plan.langFiles[model.LangPython], canonical)
-		} else {
-			plan.langFiles[model.LangTypeScript] = append(plan.langFiles[model.LangTypeScript], canonical)
-		}
-		plan.scanFiles = append(plan.scanFiles, canonical)
+		addCanonicalFile(canonical, rels, fileBytes[canonical], fileLangs[canonical])
 	}
 	for lang := range plan.langFiles {
 		slices.Sort(plan.langFiles[lang])
@@ -1319,15 +1416,22 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 	}
 	plan.refGraphs = refGraphs
 
-	langHasSQL := make(map[string]bool, 2)
+	langFlags := make(map[string]interfileLangFlags, 2)
 	if interfile {
 		for lang, lfiles := range plan.langFiles {
+			var lf interfileLangFlags
 			for _, f := range lfiles {
-				if containsAnySQLKeyword(plan.fileData[f]) {
-					langHasSQL[lang] = true
+				if !lf.hasSQLKeyword && containsAnySQLKeyword(plan.fileData[f]) {
+					lf.hasSQLKeyword = true
+				}
+				if lang == model.LangTypeScript && !lf.hasPowerShellBinary && hasPowerShellBinaryToken(plan.fileData[f]) {
+					lf.hasPowerShellBinary = true
+				}
+				if lf.hasSQLKeyword && (lang != model.LangTypeScript || lf.hasPowerShellBinary) {
 					break
 				}
 			}
+			langFlags[lang] = lf
 		}
 	}
 
@@ -1342,7 +1446,7 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 		for _, f := range lfiles {
 			var ok bool
 			if interfile {
-				ok = ruleMatchesInterfileFile(ruleRel, plan.fileData[f], langHasSQL[rLang])
+				ok = ruleMatchesInterfileFile(ruleRel, plan.fileData[f], langFlags[rLang])
 			} else {
 				ok = ruleMatchesBytes(ruleRel, plan.fileData[f])
 			}
@@ -1359,6 +1463,7 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 		var includeFiles []string
 		var unscoped []byte
 
+		totalFiles := max(len(lfiles), plan.totalLangFiles[rLang])
 		if interfile {
 			g := refGraphs[rLang]
 			// A cross-file taint flow into/out of matched sink files can only involve
@@ -1374,7 +1479,7 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 				pruned = stripInterfileOption(pruned)
 			}
 			unscoped = pruned
-			if len(scope) < len(lfiles) {
+			if len(scope) < totalFiles {
 				pruned = injectPathsInclude(pruned, scope)
 			}
 			includeFiles = scope
@@ -1385,7 +1490,7 @@ func buildSnapshotPlan(snap *ingest.Snapshot, interfile bool) (*snapshotScanPlan
 			}
 			pruned := pruneRuleYAML(ruleRel, raw, scopeFl)
 			unscoped = pruned
-			if len(matched) < len(lfiles) {
+			if len(matched) < totalFiles {
 				pruned = injectPathsInclude(pruned, matched)
 			}
 			includeFiles = matched
@@ -1445,7 +1550,7 @@ func (plan *snapshotScanPlan) appendCoverageProbeRules(targetedSet map[string]bo
 		}
 		base := []byte("rules:\n  - id: " + id + "\n    languages: " + langLine + "\n    severity: INFO\n    message: coverage probe\n    pattern-regex: \"(?!)\"\n")
 		scoped := base
-		if len(untargeted) < len(lfiles) {
+		if len(untargeted) < max(len(lfiles), plan.totalLangFiles[lang]) {
 			scoped = injectPathsInclude(base, untargeted)
 		}
 		plan.stagedRules = append(plan.stagedRules, stagedRule{
@@ -1753,9 +1858,11 @@ func findKeyBlockEnd(lines []string, start, keyIndent int) int {
 
 // buildSinkProbeYAML converts a taint rule YAML file into a pure search-mode
 // sink-existence probe (zero sources, zero sanitizers, zero dataflow graph).
-// Returns (probeYAML, ruleIDs, ok). Non-taint rules and env_leak.yaml return ok=false.
+// Returns (probeYAML, ruleIDs, ok). Non-taint rules, env_leak.yaml, and
+// cmd_powershell_taint.yaml (whose $BIN/$FLAG constants can live in another module)
+// return ok=false.
 func buildSinkProbeYAML(ruleRel string, prunedYAML []byte, matchedFiles []string) ([]byte, []string, bool) {
-	if strings.HasSuffix(ruleRel, "/env_leak.yaml") {
+	if strings.HasSuffix(ruleRel, "/env_leak.yaml") || ruleRel == "typescript/cmd_powershell_taint.yaml" {
 		return nil, nil, false
 	}
 	if !bytes.Contains(prunedYAML, []byte("taint_interfile: true")) {
@@ -1941,7 +2048,7 @@ func (plan *snapshotScanPlan) applyInterfileProbeResults(probedRel map[string]bo
 			pruned = stripInterfileOption(pruned)
 		}
 		unscoped := pruned
-		if len(scope) < len(lfiles) {
+		if len(scope) < max(len(lfiles), plan.totalLangFiles[rLang]) {
 			pruned = injectPathsInclude(pruned, scope)
 		}
 		for _, f := range scope {

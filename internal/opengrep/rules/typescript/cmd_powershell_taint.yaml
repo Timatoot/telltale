@@ -74,10 +74,53 @@ rules:
                       as: $SITE
                 - pattern: require("$MOD").$METHOD(...)
                   as: $SITE
-            - pattern: $CALL($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
-              as: $SITE
-            - not:
-                pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+            - any:
+                - all:
+                    - pattern: $CALL($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
+                      as: $SITE
+                    - not:
+                        all:
+                          - pattern: $CALL($BIN, [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...], ...)
+                        where:
+                          - metavariable: $FILEFLAG
+                            regex: (?i)^["'`]?[-/](?:f|fi|fil|file)["'`]?$
+                    - not:
+                        pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+                  where:
+                    - focus: $INPUT
+                - all:
+                    - any:
+                        - inside: |
+                            const $ARGS = [..., $FLAG, ..., $INPUT, ...];
+                            ...
+                        - inside: |
+                            let $ARGS = [..., $FLAG, ..., $INPUT, ...];
+                            ...
+                        - inside: |
+                            var $ARGS = [..., $FLAG, ..., $INPUT, ...];
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    const $ARGS = [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...];
+                                    ...
+                                - pattern: |
+                                    let $ARGS = [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...];
+                                    ...
+                                - pattern: |
+                                    var $ARGS = [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...];
+                                    ...
+                          where:
+                            - metavariable: $FILEFLAG
+                              regex: (?i)^["'`]?[-/](?:f|fi|fil|file)["'`]?$
+                    - pattern: $CALL($BIN, $ARGS, ...)
+                      as: $SITE
+                    - not:
+                        pattern: '$CALL($BIN, $ARGS, { ..., shell: true, ... }, ...)'
+                  where:
+                    - focus: $ARGS
           where:
             - metavariable: $MOD
               regex: ^(?:(?:node:)?child_process|execa)$
@@ -89,8 +132,7 @@ rules:
             - metavariable: $BIN
               regex: (?i)^["'`]?(?:[^"'`]*[/\\])?(?:powershell|pwsh)(?:\.exe)?["'`]?$
             - metavariable: $FLAG
-              regex: (?i)^["'`]?-(?:c|command|e|ec|enc|encoded|encodedcommand)["'`]?$
-            - focus: $INPUT
+              regex: (?i)^["'`]?[-/](?:c|co|com|comm|comma|comman|command|e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)["'`]?$
         # Default-imported or required execa function (including legacy execa.sync).
         - all:
             - any:
@@ -107,64 +149,135 @@ rules:
                     var $CALL = require("execa");
                     ...
             - any:
-                - pattern: $CALL($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
-                - pattern: $CALL.sync($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
-            - not:
-                pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
-            - not:
-                pattern: '$CALL.sync($BIN, [...], { ..., shell: true, ... }, ...)'
+                - all:
+                    - any:
+                        - pattern: $CALL($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
+                        - pattern: $CALL.sync($BIN, [..., $FLAG, ..., $INPUT, ...], ...)
+                    - not:
+                        all:
+                          - any:
+                              - pattern: $CALL($BIN, [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...], ...)
+                              - pattern: $CALL.sync($BIN, [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...], ...)
+                        where:
+                          - metavariable: $FILEFLAG
+                            regex: (?i)^["'`]?[-/](?:f|fi|fil|file)["'`]?$
+                    - not:
+                        pattern: '$CALL($BIN, [...], { ..., shell: true, ... }, ...)'
+                    - not:
+                        pattern: '$CALL.sync($BIN, [...], { ..., shell: true, ... }, ...)'
+                  where:
+                    - focus: $INPUT
+                - all:
+                    - any:
+                        - inside: |
+                            const $ARGS = [..., $FLAG, ..., $INPUT, ...];
+                            ...
+                        - inside: |
+                            let $ARGS = [..., $FLAG, ..., $INPUT, ...];
+                            ...
+                        - inside: |
+                            var $ARGS = [..., $FLAG, ..., $INPUT, ...];
+                            ...
+                    - not:
+                        inside:
+                          all:
+                            - any:
+                                - pattern: |
+                                    const $ARGS = [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...];
+                                    ...
+                                - pattern: |
+                                    let $ARGS = [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...];
+                                    ...
+                                - pattern: |
+                                    var $ARGS = [..., $FILEFLAG, ..., $FLAG, ..., $INPUT, ...];
+                                    ...
+                          where:
+                            - metavariable: $FILEFLAG
+                              regex: (?i)^["'`]?[-/](?:f|fi|fil|file)["'`]?$
+                    - any:
+                        - pattern: $CALL($BIN, $ARGS, ...)
+                        - pattern: $CALL.sync($BIN, $ARGS, ...)
+                    - not:
+                        pattern: '$CALL($BIN, $ARGS, { ..., shell: true, ... }, ...)'
+                    - not:
+                        pattern: '$CALL.sync($BIN, $ARGS, { ..., shell: true, ... }, ...)'
+                  where:
+                    - focus: $ARGS
           where:
             - metavariable: $BIN
               pattern: '"..."'
             - metavariable: $BIN
               regex: (?i)^["'`]?(?:[^"'`]*[/\\])?(?:powershell|pwsh)(?:\.exe)?["'`]?$
             - metavariable: $FLAG
-              regex: (?i)^["'`]?-(?:c|command|e|ec|enc|encoded|encodedcommand)["'`]?$
-            - focus: $INPUT
+              regex: (?i)^["'`]?[-/](?:c|co|com|comm|comma|comman|command|e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)["'`]?$
       sanitizers:
-        # Only global single-quote escaping that covers ASCII ' plus the entire
-        # PowerShell smart-quote range U+2018-U+201B is a safe sanitizer.
-        # Escaped range form: /['\u2018-\u201b]/g
+        # Only global single-quote escaping covering ASCII ' plus U+2018-U+201B,
+        # strictly when interpolated inside single quotes '...' for a -Command argument
+        # (never double-quoted, never unquoted, never -EncodedCommand).
         - all:
             - any:
-                - pattern: $STR.replace($RE, $REPL)
-                - pattern: $STR.replaceAll($RE, $REPL)
-          where:
-            - focus: $STR
-            - metavariable: $RE
-              regex: (?i)^/(?=\[[^\]]*'[^\]]*\])(?=\[[^\]]*\\u2018-\\u201b[^\]]*\])[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
-            - metavariable: $REPL
-              regex: ^["'`]?(?:''|)["'`]?$
-        # Literal range form: /['‘-‛]/g
-        - all:
+                - inside: |
+                    const $ESCAPED = $STR.replace($RE, $REPL);
+                    ...
+                - inside: |
+                    let $ESCAPED = $STR.replace($RE, $REPL);
+                    ...
+                - inside: |
+                    var $ESCAPED = $STR.replace($RE, $REPL);
+                    ...
+                - inside: |
+                    const $ESCAPED = $STR.replaceAll($RE, $REPL);
+                    ...
+                - inside: |
+                    let $ESCAPED = $STR.replaceAll($RE, $REPL);
+                    ...
+                - inside: |
+                    var $ESCAPED = $STR.replaceAll($RE, $REPL);
+                    ...
+            - not:
+                inside: |
+                  $ESCAPED = ...;
+                  ...
+                  $ESCAPED = ...;
+                  ...
             - any:
-                - pattern: $STR.replace($RE, $REPL)
-                - pattern: $STR.replaceAll($RE, $REPL)
+                - all:
+                    - inside:
+                        all:
+                          - pattern: '`...`'
+                          - pattern: $TPL
+                          - inside:
+                              any:
+                                - pattern: $CALL($BIN, [..., $CMDFLAG, ..., $TPL, ...], ...)
+                                - pattern: $ARGS = [..., $CMDFLAG, ..., $TPL, ...]
+                        where:
+                          - metavariable: $CMDFLAG
+                            regex: (?i)^["'`]?[-/](?:c|co|com|comm|comma|comman|command)["'`]?$
+                    - pattern: $ESCAPED
+                  where:
+                    - comparison: re.match("(?s)^([A-Za-z_$][A-Za-z0-9_$]*):`(?:[^']|'[^']*')*'[^']*\\$\\{[ \\t]*\\1[ \\t]*\\}[^']*'(?:[^']|'[^']*')*`$", f"{$ESCAPED}:{$TPL}")
+                - all:
+                    - inside:
+                        all:
+                          - pattern: $LEFT + $ESCAPED + $RIGHT
+                          - inside:
+                              any:
+                                - pattern: $CALL($BIN, [..., $CMDFLAG, ..., $LEFT + $ESCAPED + $RIGHT, ...], ...)
+                                - pattern: $ARGS = [..., $CMDFLAG, ..., $LEFT + $ESCAPED + $RIGHT, ...]
+                        where:
+                          - metavariable: $CMDFLAG
+                            regex: (?i)^["'`]?[-/](?:c|co|com|comm|comma|comman|command)["'`]?$
+                          - metavariable: $LEFT
+                            regex: (?s)^["'`](?:[^']|'[^']*')*'[^']*["'`]$
+                          - metavariable: $RIGHT
+                            regex: (?s)^["'`][^']*'(?:[^']|'[^']*')*["'`]$
+                    - pattern: $ESCAPED
           where:
-            - focus: $STR
-            - metavariable: $RE
-              regex: ^/(?=\[[^\]]*'[^\]]*\])(?=\[[^\]]*‘-‛[^\]]*\])[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
             - metavariable: $REPL
               regex: ^["'`]?(?:''|)["'`]?$
-        # Individual escaped forms: \u2018, \u2019, \u201A, \u201B all present.
-        - all:
-            - any:
-                - pattern: $STR.replace($RE, $REPL)
-                - pattern: $STR.replaceAll($RE, $REPL)
-          where:
-            - focus: $STR
-            - metavariable: $RE
-              regex: (?i)^/(?=\[[^\]]*')(?=\[[^\]]*\\u2018)(?=\[[^\]]*\\u2019)(?=\[[^\]]*\\u201a)(?=\[[^\]]*\\u201b)[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
-            - metavariable: $REPL
-              regex: ^["'`]?(?:''|)["'`]?$
-        # Individual literal forms: ‘, ’, ‚, ‛ plus ASCII ' all present.
-        - all:
-            - any:
-                - pattern: $STR.replace($RE, $REPL)
-                - pattern: $STR.replaceAll($RE, $REPL)
-          where:
-            - focus: $STR
-            - metavariable: $RE
-              regex: ^/(?=\[[^\]]*')(?=\[[^\]]*‘)(?=\[[^\]]*’)(?=\[[^\]]*‚)(?=\[[^\]]*‛)[^/]*\[[^\]]*\][^/]*/[a-z]*g[a-z]*$
-            - metavariable: $REPL
-              regex: ^["'`]?(?:''|)["'`]?$
+            - comparison: >-
+                re.match("(?i)^/\\[(?!\\^)(?=[^\\]]*')(?=[^\\]]*\\\\u2018-\\\\u201b)[^\\]]+\\]/[iuv]*g[iuv]*$", f"{$RE}")
+                or re.match("^/\\[(?!\\^)(?=[^\\]]*')(?=[^\\]]*‘-‛)[^\\]]+\\]/[iuv]*g[iuv]*$", f"{$RE}")
+                or re.match("(?i)^/\\[(?!\\^)(?=[^\\]]*')(?=[^\\]]*\\\\u2018)(?=[^\\]]*\\\\u2019)(?=[^\\]]*\\\\u201a)(?=[^\\]]*\\\\u201b)[^\\]]+\\]/[iuv]*g[iuv]*$", f"{$RE}")
+                or re.match("^/\\[(?!\\^)(?=[^\\]]*')(?=[^\\]]*‘)(?=[^\\]]*’)(?=[^\\]]*‚)(?=[^\\]]*‛)[^\\]]+\\]/[iuv]*g[iuv]*$", f"{$RE}")
+          exact: true

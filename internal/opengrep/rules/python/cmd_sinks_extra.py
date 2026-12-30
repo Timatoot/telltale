@@ -61,3 +61,32 @@ def unsafe_git_var_argv_append(ref: str) -> str:
     argv += [ref]
     # ruleid: cmd-arg-sinks-extra
     return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def unsafe_git_var_argv_receive_pack(ref: str) -> str:
+    if ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    argv = ["git", "--receive-pack", ref]
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def unsafe_git_var_argv_seq_dash_c(ref: str) -> str:
+    if ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    argv = ["git", "-c"]
+    argv.append(ref)
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_git_var_argv_commit_message(msg: str) -> str:
+    argv = ["git", "-C", "/srv/repo", "commit", "-m", msg]
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def unsafe_git_var_argv_stash_list(msg: str) -> str:
+    argv = ["git", "stash", "list", "-m", msg]
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout

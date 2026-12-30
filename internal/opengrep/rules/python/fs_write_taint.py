@@ -246,6 +246,9 @@ def strict_filenames(name):
 
 HOME_REPORTS = Path.home() / ".librecrawl" / "reports"
 BAD_ENV_ROOT = Path(os.environ.get("REPORTS_DIR", "/"))
+UNTRUSTED_VAR = os.environ.get("REPORTS_DIR", "/var/lib/reports")
+BAD_VAR_ROOT = Path(UNTRUSTED_VAR).resolve()
+FILE_PARENT_ROOT = Path(__file__).resolve().parent
 
 
 def param_reuse_and_module_root(path):
@@ -327,3 +330,63 @@ def safe_confined_direct_return(repo_name):
     root = Path("/fixture/repos").resolve()
     # ok: fs-write-taint
     open((root / repo_name).resolve().relative_to(root) / "MERGE_HEAD", "w")
+
+
+def resolve_strict_reassigned_write(user_path, other):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / user_path).resolve(strict=False)
+    resolved = root / user_path
+    target = resolved.relative_to(root)
+    # ruleid: fs-write-taint
+    target.write_text("fixture")
+
+    p2 = (root / user_path).resolve(strict=True)
+    p2 = Path(other)
+    if not p2.is_relative_to(root):
+        return
+    # ruleid: fs-write-taint
+    open(p2, "w")
+
+
+def local_root_reassigned_write(name, other):
+    r1 = Path("/fixture/repos").resolve()
+    _, r1 = None, Path(other).resolve()
+    p1 = (r1 / name).resolve()
+    if p1.is_relative_to(r1):
+        # ruleid: fs-write-taint
+        open(p1, "w")
+
+    r2 = Path("/fixture/repos").resolve()
+    if (r2 := Path(other).resolve()):
+        p2 = (r2 / name).resolve()
+        if p2.is_relative_to(r2):
+            # ruleid: fs-write-taint
+            open(p2, "w")
+
+    r3 = Path("/fixture/repos").resolve()
+    for r3 in [Path(other).resolve()]:
+        p3 = (r3 / name).resolve()
+        if p3.is_relative_to(r3):
+            # ruleid: fs-write-taint
+            open(p3, "w")
+
+    r4 = Path("/fixture/repos").resolve()
+    with pick(other) as r4:
+        p4 = (r4 / name).resolve()
+        if p4.is_relative_to(r4):
+            # ruleid: fs-write-taint
+            open(p4, "w")
+
+
+def var_and_file_module_roots_write(name):
+    p_bad = (BAD_VAR_ROOT / name).resolve()
+    if not p_bad.is_relative_to(BAD_VAR_ROOT):
+        return
+    # ruleid: fs-write-taint
+    open(p_bad, "w")
+
+    p_ok = (FILE_PARENT_ROOT / name).resolve()
+    if not p_ok.is_relative_to(FILE_PARENT_ROOT):
+        return
+    # ok: fs-write-taint
+    open(p_ok, "w")

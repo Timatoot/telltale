@@ -205,9 +205,20 @@ def gitpython_message_values(repo, message):
     repo.git.log("-m", message)
 
 
-def gitpython_hexsha_value(repo, commit):
+def gitpython_hexsha_value(repo, rev):
+    commit = repo.commit(rev)
     # ok: cmd-arg-exec
     repo.git.show(commit.hexsha)
+    # ok: cmd-arg-exec
+    repo.git.show(repo.head.commit.hexsha)
+    for c in repo.iter_commits(rev):
+        # ok: cmd-arg-exec
+        repo.git.show(c.hexsha)
+
+
+def gitpython_arbitrary_hexsha(repo, req):
+    # ruleid: cmd-arg-exec
+    repo.git.show(req.hexsha)
 
 
 def gitpython_helper_between(repo, ref):
@@ -296,3 +307,56 @@ def fstring_prefix_reassigned(ref):
     prefix = "-" + ref
     # ruleid: cmd-arg-exec
     proc.run(["git", "log", f"{prefix}_{ref}"])
+
+
+def fstring_single_quote_prefix(ref):
+    prefix = "tag_"
+    # ok: cmd-arg-exec
+    proc.run(["git", "log", f'{prefix}_{ref}'])
+
+
+def _join_pair(a, b):
+    return a + ":" + b
+
+
+def guarded_alongside_tainted(checked_ref, evil_ref):
+    if checked_ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    out = _join_pair(checked_ref, evil_ref)
+    # ruleid: cmd-arg-exec
+    proc.run(["git", out])
+
+
+def guarded_alongside_literal(checked_ref):
+    if checked_ref.startswith("-"):
+        raise ValueError("Invalid argument")
+    out = _join_pair(checked_ref, "safe")
+    # ok: cmd-arg-exec
+    proc.run(["git", out])
+
+
+def guarded_return_attached_flag(ref):
+    if ref.startswith("-"):
+        return None
+    # ruleid: cmd-arg-exec
+    return proc.run(["git", f"--upload-pack={ref}"])
+
+
+def guarded_return_receive_pack(ref):
+    if ref.startswith("-"):
+        return None
+    # ruleid: cmd-arg-exec
+    return proc.run(["git", "--receive-pack", ref])
+
+
+def git_message_positional_checks(repo, message):
+    # ok: cmd-arg-exec
+    proc.run(["git", "-C", "/srv/repo", "commit", "-m", message])
+    # ok: cmd-arg-exec
+    proc.run(["git", "--git-dir=/srv/repo/.git", "commit", "--message", message])
+    # ruleid: cmd-arg-exec
+    proc.run(["git", "diff", "commit", "-m", message])
+    # ruleid: cmd-arg-exec
+    proc.run(["git", "stash", "list", "-m", message])
+    # ruleid: cmd-arg-exec
+    repo.git.stash("list", "-m", message)

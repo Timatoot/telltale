@@ -1,4 +1,9 @@
+import os
 from pathlib import Path
+
+UNTRUSTED_VAR = os.environ.get("REPORTS_DIR", "/var/lib/reports")
+BAD_VAR_ROOT = Path(UNTRUSTED_VAR).resolve()
+FILE_PARENT_ROOT = Path(__file__).resolve().parent
 
 
 def delete_joinpath_expanduser(name: str) -> None:
@@ -53,3 +58,32 @@ def safe_confined_two_step(repo_name):
     target = Path("/fixture/repos").joinpath(confined)
     # ok: fs-delete-sinks-extra
     target.unlink()
+
+
+def resolve_strict_reassigned_delete_extra(user_path, other):
+    root = Path("/fixture/repos").resolve()
+    resolved = (root / user_path).resolve(strict=False)
+    resolved = root / user_path
+    target = Path(resolved.relative_to(root))
+    # ruleid: fs-delete-sinks-extra
+    target.unlink()
+
+    r1 = Path("/fixture/repos").resolve()
+    for r1 in [Path(other).resolve()]:
+        p1 = (r1 / user_path).resolve()
+        if p1.is_relative_to(r1):
+            t1 = Path(p1)
+            # ruleid: fs-delete-sinks-extra
+            t1.unlink()
+
+    p_bad = (BAD_VAR_ROOT / user_path).resolve()
+    if p_bad.is_relative_to(BAD_VAR_ROOT):
+        t_bad = Path(p_bad)
+        # ruleid: fs-delete-sinks-extra
+        t_bad.unlink()
+
+    p_ok = (FILE_PARENT_ROOT / user_path).resolve()
+    if p_ok.is_relative_to(FILE_PARENT_ROOT):
+        t_ok = Path(p_ok)
+        # ok: fs-delete-sinks-extra
+        t_ok.unlink()

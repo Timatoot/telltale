@@ -641,7 +641,9 @@ rules:
         regex: ^(?:playwright|playwright-core|puppeteer|puppeteer-core)$
       - focus: $INPUT
     sanitizers:
-    # Fixed-base new URL pathname/search components cannot alter the origin.
+    # Fixed-base template/concat with fixed-base new URL pathname/search components.
+    # Standalone pathname is NOT sanitized because protocol-relative paths ("//evil.com")
+    # can hijack requests on baseURL-configured clients.
     - all:
       - not:
           inside:
@@ -730,169 +732,140 @@ rules:
       - any:
         - all:
           - any:
-            - pattern: $PARSED.pathname
-            - pattern: $PARSED.search
+            - pattern: '`${$BASE}${new URL($INPUT, $MOCK_BASE).pathname}${new URL($INPUT2, $MOCK_BASE2).search}`'
+            - pattern: $BASE + new URL($INPUT, $MOCK_BASE).pathname + new URL($INPUT2, $MOCK_BASE2).search
+          where:
+          - comparison: re.match("^https?://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($MOCK_BASE2))
+        - any:
+          - pattern: '`${$BASE}${new URL($INPUT, $MOCK_BASE).pathname}`'
+          - pattern: '`${$BASE}${new URL($INPUT, $MOCK_BASE).search}`'
+          - pattern: $BASE + new URL($INPUT, $MOCK_BASE).pathname
+          - pattern: $BASE + new URL($INPUT, $MOCK_BASE).search
+        - all:
+          - any:
+            - pattern: '`${$BASE}${$PARSED.pathname}${$PARSED.search}`'
+            - pattern: '`${$BASE}${$PARSED.search}${$PARSED.pathname}`'
+            - pattern: '`${$BASE}${$PARSED.pathname}`'
+            - pattern: '`${$BASE}${$PARSED.search}`'
+            - pattern: $BASE + $PARSED.pathname + $PARSED.search
+            - pattern: $BASE + $PARSED.search + $PARSED.pathname
+            - pattern: $BASE + $PARSED.pathname
+            - pattern: $BASE + $PARSED.search
           - inside: |
-              const $PARSED = new URL($INPUT, $BASE);
+              const $PARSED = new URL($INPUT, $MOCK_BASE);
               ...
           - not:
-              inside: |
-                $PARSED.$PROP = ...;
-                ...
+              inside:
+                any:
+                - pattern: |
+                    $PARSED.$PROP = ...;
+                    ...
+                - pattern: |
+                    $PARSED[$PROP] = ...;
+                    ...
+                - pattern: |
+                    Object.assign($PARSED, ...);
+                    ...
+                - pattern: function $F(..., $PARSED, ...) { ... }
+                - pattern: function (..., $PARSED, ...) { ... }
+                - pattern: (..., $PARSED, ...) => ...
         - all:
           - any:
-            - pattern: new URL($INPUT, $BASE).pathname
-            - pattern: new URL($INPUT, $BASE).search
+            - pattern: '`${$BASE}${$P}${$S}`'
+            - pattern: '`${$BASE}${$S}${$P}`'
+            - pattern: $BASE + $P + $S
+            - pattern: $BASE + $S + $P
+          - any:
+            - all:
+              - inside: |
+                  const { ..., pathname: $P, ... } = new URL($INPUT, $MOCK_BASE);
+                  ...
+              - inside: |
+                  const { ..., search: $S, ... } = new URL($INPUT, $MOCK_BASE);
+                  ...
+            - all:
+              - inside: |
+                  const $PARSED = new URL($INPUT, $MOCK_BASE);
+                  ...
+              - inside: |
+                  const { ..., pathname: $P, ... } = $PARSED;
+                  ...
+              - inside: |
+                  const { ..., search: $S, ... } = $PARSED;
+                  ...
+              - not:
+                  inside:
+                    any:
+                    - pattern: |
+                        $PARSED.$PROP = ...;
+                        ...
+                    - pattern: |
+                        $PARSED[$PROP] = ...;
+                        ...
+                    - pattern: |
+                        Object.assign($PARSED, ...);
+                        ...
+          - not:
+              inside:
+                any:
+                - pattern: function $F(..., $P, ...) { ... }
+                - pattern: function (..., $P, ...) { ... }
+                - pattern: (..., $P, ...) => ...
+                - pattern: function $F(..., $S, ...) { ... }
+                - pattern: function (..., $S, ...) { ... }
+                - pattern: (..., $S, ...) => ...
+                - pattern: |
+                    $P = ...;
+                    ...
+                - pattern: |
+                    $S = ...;
+                    ...
         - all:
-          - pattern: $PATH_VALUE
+          - any:
+            - pattern: '`${$BASE}${$P}`'
+            - pattern: $BASE + $P
           - any:
             - inside: |
-                const { pathname: $PATH_VALUE } = new URL($INPUT, $BASE);
+                const { ..., pathname: $P, ... } = new URL($INPUT, $MOCK_BASE);
                 ...
             - inside: |
-                const { search: $PATH_VALUE } = new URL($INPUT, $BASE);
+                const { ..., search: $P, ... } = new URL($INPUT, $MOCK_BASE);
                 ...
             - all:
               - inside: |
-                  const $PARSED = new URL($INPUT, $BASE);
+                  const $PARSED = new URL($INPUT, $MOCK_BASE);
                   ...
-              - inside: |
-                  const { pathname: $PATH_VALUE } = $PARSED;
-                  ...
-              - not:
-                  inside: |
-                    $PARSED.$PROP = ...;
+              - any:
+                - inside: |
+                    const { ..., pathname: $P, ... } = $PARSED;
                     ...
-            - all:
-              - inside: |
-                  const $PARSED = new URL($INPUT, $BASE);
-                  ...
-              - inside: |
-                  const { search: $PATH_VALUE } = $PARSED;
-                  ...
+                - inside: |
+                    const { ..., search: $P, ... } = $PARSED;
+                    ...
               - not:
-                  inside: |
-                    $PARSED.$PROP = ...;
+                  inside:
+                    any:
+                    - pattern: |
+                        $PARSED.$PROP = ...;
+                        ...
+                    - pattern: |
+                        $PARSED[$PROP] = ...;
+                        ...
+                    - pattern: |
+                        Object.assign($PARSED, ...);
+                        ...
+          - not:
+              inside:
+                any:
+                - pattern: function $F(..., $P, ...) { ... }
+                - pattern: function (..., $P, ...) { ... }
+                - pattern: (..., $P, ...) => ...
+                - pattern: |
+                    $P = ...;
                     ...
       where:
-      - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($BASE))
-      exact: true
-    # Fixed-base template/concat with destructured pathname/search.
-    - all:
-      - not:
-          inside:
-            any:
-            - pattern: function $F(..., URL, ...) { ... }
-            - pattern: function (..., URL, ...) { ... }
-            - pattern: (..., URL, ...) => ...
-            - pattern: class $C { ... $F(..., URL, ...) { ... } ... }
-            - pattern: function $F(..., { ..., URL, ... }, ...) { ... }
-            - pattern: function (..., { ..., URL, ... }, ...) { ... }
-            - pattern: (..., { ..., URL, ... }, ...) => ...
-            - pattern: 'function $F(..., { ..., $K: URL, ... }, ...) { ... }'
-            - pattern: 'function (..., { ..., $K: URL, ... }, ...) { ... }'
-            - pattern: '(..., { ..., $K: URL, ... }, ...) => ...'
-            - pattern: 'function $F(..., { ..., URL, ... }: $T, ...) { ... }'
-            - pattern: 'function (..., { ..., URL, ... }: $T, ...) { ... }'
-            - pattern: '(..., { ..., URL, ... }: $T, ...) => ...'
-            - pattern: 'function $F(..., { ..., $K: URL, ... }: $T, ...) { ... }'
-            - pattern: 'function (..., { ..., $K: URL, ... }: $T, ...) { ... }'
-            - pattern: '(..., { ..., $K: URL, ... }: $T, ...) => ...'
-      - not:
-          inside:
-            any:
-            - pattern: 'const URL = ...;
-
-                ...
-
-                '
-            - pattern: 'let URL = ...;
-
-                ...
-
-                '
-            - pattern: 'var URL = ...;
-
-                ...
-
-                '
-            - pattern: 'URL = ...;
-
-                ...
-
-                '
-      - not:
-          inside:
-            all:
-            - any:
-              - pattern: 'import URL from "$URLMOD";
-
-                  ...
-
-                  '
-              - pattern: 'import * as URL from "$URLMOD";
-
-                  ...
-
-                  '
-              - pattern: 'import { ..., URL, ... } from "$URLMOD";
-
-                  ...
-
-                  '
-              - pattern: 'import { ..., $ORIG as URL, ... } from "$URLMOD";
-
-                  ...
-
-                  '
-              - pattern: 'const { ..., URL, ... } = require("$URLMOD");
-
-                  ...
-
-                  '
-              - pattern: 'let { ..., URL, ... } = require("$URLMOD");
-
-                  ...
-
-                  '
-              - pattern: 'var { ..., URL, ... } = require("$URLMOD");
-
-                  ...
-
-                  '
-            where:
-            - metavariable: $URLMOD
-              regex: ^(?!node:url$|url$).+$
-      - any:
-        - all:
-          - any:
-            - pattern: '`${$BASE}${pathname}${search}`'
-            - pattern: '`${$BASE}${search}${pathname}`'
-            - pattern: $BASE + pathname + search
-            - pattern: $BASE + search + pathname
-          - inside: |
-              const { ..., pathname, ... } = new URL($INPUT, $MOCK_BASE);
-              ...
-          - inside: |
-              const { ..., search, ... } = new URL($INPUT, $MOCK_BASE);
-              ...
-        - all:
-          - any:
-            - pattern: '`${$BASE}${pathname}`'
-            - pattern: $BASE + pathname
-          - inside: |
-              const { ..., pathname, ... } = new URL($INPUT, $MOCK_BASE);
-              ...
-        - all:
-          - any:
-            - pattern: '`${$BASE}${search}`'
-            - pattern: $BASE + search
-          - inside: |
-              const { ..., search, ... } = new URL($INPUT, $MOCK_BASE);
-              ...
-      where:
-      - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($BASE))
-      - comparison: re.match("^https?://(?:[A-Za-z0-9.-]+|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($MOCK_BASE))
+      - comparison: re.match("^https?://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($BASE))
+      - comparison: re.match("^https?://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?(?:[/?#].*)?$", str($MOCK_BASE))
       exact: true
     - any:
       - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)

@@ -120,7 +120,10 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 					goto done
 				}
 			}
-		case "read_text", "read_binary", "open_text", "open_binary", "get_data":
+		case "read_text", "read_binary", "open_text", "open_binary", "get_data", "path":
+			if tokens[i].text == "path" && !importlibFilesCall(tokens, i) {
+				continue
+			}
 			close := matchingUIToken(tokens, i+1, "(", ")")
 			if close < 0 {
 				continue
@@ -129,8 +132,15 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 			if len(args) < 2 {
 				continue
 			}
-			pkg, ok := uiSingleStringArg(args[0])
-			if !ok {
+			base := ""
+			if pkg, ok := uiSingleStringArg(args[0]); ok {
+				base = pythonPackagePath(pkg)
+			} else if name, ok := uiSingleIdentArg(args[0]); ok && (name == "__package__" || name == "__name__") {
+				base = path.Dir(srcRel)
+				if base == "." {
+					base = ""
+				}
+			} else {
 				continue
 			}
 			resource, ok := uiSingleStringArg(args[1])
@@ -138,7 +148,6 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 				continue
 			}
 			line := args[1][0].line
-			base := pythonPackagePath(pkg)
 			if base == "" {
 				base = resource
 			} else {
@@ -186,17 +195,70 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 			if close < 0 {
 				continue
 			}
-			rel := path.Clean(srcRel)
-			j := close + 1
+			args := splitUIArgs(tokens, i+1, close)
+			rel := ""
+			anchoredToFile := false
 			segments := 0
 			lastLine := tokens[i].line
+			hasFileToken := false
+			hasDirnameCall := false
+			for _, arg := range args {
+				for k, tok := range arg {
+					if uiIdent(tok, "__file__") {
+						hasFileToken = true
+						if k >= 2 && uiIdent(arg[k-2], "dirname") && uiPunct(arg[k-1], "(") {
+							hasDirnameCall = true
+						}
+					}
+				}
+			}
+			invalidSeg := false
+			if hasFileToken {
+				anchoredToFile = true
+				rel = path.Clean(srcRel)
+				if hasDirnameCall {
+					rel = path.Dir(rel)
+					if rel == "." {
+						rel = ""
+					}
+				}
+			} else {
+				var parts []string
+				for _, arg := range args {
+					for _, tok := range arg {
+						if tok.kind == 's' {
+							if strings.HasPrefix(tok.text, "/") || strings.HasPrefix(tok.text, "\\") {
+								invalidSeg = true
+								break
+							}
+							parts = append(parts, tok.text)
+							lastLine = tok.line
+							segments++
+						}
+					}
+					if invalidSeg {
+						break
+					}
+				}
+				if invalidSeg {
+					continue
+				}
+				if len(parts) > 0 {
+					rel = path.Join(parts...)
+				}
+			}
+			j := close + 1
 			for j < len(tokens) {
 				if uiPunct(tokens[j], ".") && j+1 < len(tokens) && tokens[j+1].kind == 'i' {
 					method := tokens[j+1].text
 					if method == "parent" {
-						rel = path.Dir(rel)
-						if rel == "." {
+						if rel == "" || rel == "." {
 							rel = ""
+						} else {
+							rel = path.Dir(rel)
+							if rel == "." {
+								rel = ""
+							}
 						}
 						j += 2
 						continue
@@ -214,19 +276,26 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 						if methodClose < 0 {
 							break
 						}
-						args := splitUIArgs(tokens, j+2, methodClose)
+						methodArgs := splitUIArgs(tokens, j+2, methodClose)
 						added := false
-						for _, arg := range args {
+						for _, arg := range methodArgs {
 							for _, tok := range arg {
 								if tok.kind == 's' {
+									if strings.HasPrefix(tok.text, "/") || strings.HasPrefix(tok.text, "\\") {
+										invalidSeg = true
+										break
+									}
 									rel = path.Join(rel, tok.text)
 									lastLine = tok.line
 									segments++
 									added = true
 								}
 							}
+							if invalidSeg {
+								break
+							}
 						}
-						if !added {
+						if invalidSeg || !added {
 							break
 						}
 						j = methodClose + 1
@@ -235,6 +304,10 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 					break
 				}
 				if uiPunct(tokens[j], "/") && j+1 < len(tokens) && tokens[j+1].kind == 's' {
+					if strings.HasPrefix(tokens[j+1].text, "/") || strings.HasPrefix(tokens[j+1].text, "\\") {
+						invalidSeg = true
+						break
+					}
 					rel = path.Join(rel, tokens[j+1].text)
 					lastLine = tokens[j+1].line
 					segments++
@@ -243,9 +316,17 @@ func scanUIHTMLPathRefsFromTokens(srcRel string, tokens []uiToken) []UIHTMLPathR
 				}
 				break
 			}
-			if segments > 0 && looksLikeHTMLPath(rel) && validHTMLRel(rel) {
-				if !add(rel, lastLine, true) {
-					goto done
+			if !invalidSeg && segments > 0 && looksLikeHTMLPath(rel) {
+				if anchoredToFile {
+					if validHTMLRel(rel) && !add(rel, lastLine, true) {
+						goto done
+					}
+				} else {
+					for _, candidate := range resolveHTMLCandidate(srcRel, rel) {
+						if !add(candidate, lastLine, true) {
+							goto done
+						}
+					}
 				}
 			}
 		}

@@ -3,6 +3,7 @@ import { exec as run, spawnSync } from "child_process";
 import { execa, execaCommand } from "execa";
 import shell from "shelljs";
 import vm from "node:vm";
+import { Script as VmScript } from "node:vm";
 
 function commands(input: string) {
     // ruleid: cmd-exec
@@ -48,14 +49,33 @@ const compile = ({ source }) => {
     vm.runInNewContext(source, {});
     // ruleid: cmd-eval
     new vm.Script(source).runInNewContext({});
-    // ruleid: cmd-eval
     const executed = new vm.Script(source);
+    // ruleid: cmd-eval
     executed.runInContext({});
     // ok: cmd-eval
     new vm.Script(source);
     // ok: cmd-eval
     vm.runInNewContext("x", { x: source });
+    // ok: cmd-eval
+    new vm.Script("1 + 1").runInNewContext(source);
+    const literalScript = new vm.Script("1 + 1");
+    // ok: cmd-eval
+    literalScript.runInNewContext(source);
 };
+
+function compileHelper(src: string) {
+    return new vm.Script(src);
+}
+
+function crossFunctionAndAlias(code: string) {
+    // ruleid: cmd-eval
+    compileHelper(code).runInNewContext({});
+    const aliased = new VmScript(code);
+    // ruleid: cmd-eval
+    aliased.runInThisContext();
+    // ok: cmd-eval
+    new VmScript(code);
+}
 
 class Compiler {
     compile(code: string) {

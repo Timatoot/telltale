@@ -64,13 +64,17 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.AuthStreamableHTTPOnly = o.AuthStreamableHTTPOnly || other.AuthStreamableHTTPOnly
 	o.CustomStreamableHTTPPath = o.CustomStreamableHTTPPath || other.CustomStreamableHTTPPath
 	o.DNS = o.DNS || other.DNS
-	o.CORS = o.CORS || other.CORS
-	o.ReflectedCORS = o.ReflectedCORS || other.ReflectedCORS
-	o.CredentialsCORS = o.CredentialsCORS || (other.CredentialsCORS && (other.CORS || other.ReflectedCORS))
+	o.exposure(other)
 	o.FrameworkDefaultDNS = o.FrameworkDefaultDNS || other.FrameworkDefaultDNS
 	o.DNSDisabled = o.DNSDisabled || other.DNSDisabled
 	o.ExplicitHostOrigin = o.ExplicitHostOrigin || other.ExplicitHostOrigin
 	o.WildcardAllowedHosts = o.WildcardAllowedHosts || other.WildcardAllowedHosts
+}
+
+func (o *TransportOptions) exposure(other TransportOptions) {
+	o.CORS = o.CORS || other.CORS
+	o.ReflectedCORS = o.ReflectedCORS || other.ReflectedCORS
+	o.CredentialsCORS = o.CredentialsCORS || (other.CredentialsCORS && (other.CORS || other.ReflectedCORS))
 }
 
 // TransportSymbol identifies a named or default export in another snapshot file.
@@ -87,18 +91,20 @@ type TransportPredicateRef struct {
 
 // TransportScopeSummary is the CST-free representation of one local transport scope.
 type TransportScopeSummary struct {
-	ID                uint32
-	Options           TransportOptions
-	IsExpressOrNode   bool
-	RouteMount        bool
-	Parents           []uint32
-	MountParents      []uint32
-	Middleware        []uint32
-	ParentImports     []TransportSymbol
-	MiddlewareImports []TransportSymbol
-	MiddlewareCalls   []TransportSymbol
-	AuthPredicates    []TransportPredicateRef
-	LocalhostGuards   []TransportSymbol
+	ID                  uint32
+	Options             TransportOptions
+	IsExpressOrNode     bool
+	RouteMount          bool
+	Parents             []uint32
+	ExposureParents     []uint32
+	MountParents        []uint32
+	Middleware          []uint32
+	ParentImports       []TransportSymbol
+	MiddlewareImports   []TransportSymbol
+	MiddlewareCalls     []TransportSymbol
+	AuthPredicates      []TransportPredicateRef
+	LocalhostGuards     []TransportSymbol
+	LocalhostGuardCalls []TransportSymbol
 }
 
 // TransportExportEdge maps an exported symbol to a local scope or re-export target.
@@ -142,16 +148,18 @@ type TransportModuleSummary struct {
 
 type transportScope struct {
 	TransportOptions
-	isExpressOrNode   bool
-	routeMount        bool
-	parents           []uintptr
-	mountParents      []uintptr
-	middleware        []uintptr
-	parentImports     []TransportSymbol
-	middlewareImports []TransportSymbol
-	middlewareCalls   []TransportSymbol
-	authPredicates    []TransportPredicateRef
-	localhostGuards   []TransportSymbol
+	isExpressOrNode     bool
+	routeMount          bool
+	parents             []uintptr
+	exposureParents     []uintptr
+	mountParents        []uintptr
+	middleware          []uintptr
+	parentImports       []TransportSymbol
+	middlewareImports   []TransportSymbol
+	middlewareCalls     []TransportSymbol
+	authPredicates      []TransportPredicateRef
+	localhostGuards     []TransportSymbol
+	localhostGuardCalls []TransportSymbol
 }
 
 type transportSite struct {
@@ -255,6 +263,14 @@ func (t *TransportIndex) LocalhostGuardImport(id uintptr, target TransportSymbol
 	}
 }
 
+// LocalhostGuardCall defers a localhost host/origin guard factory call proof until linking.
+func (t *TransportIndex) LocalhostGuardCall(id uintptr, target TransportSymbol) {
+	if id != 0 && target.File != "" && target.Name != "" {
+		s := t.scope(id)
+		s.localhostGuardCalls = append(s.localhostGuardCalls, target)
+	}
+}
+
 func (t *TransportIndex) markLinked(id uintptr) {
 	if id == 0 {
 		return
@@ -276,6 +292,17 @@ func (t *TransportIndex) Inherit(id, parent uintptr) {
 		t.markLinked(parent)
 		s := t.scope(id)
 		s.parents = append(s.parents, parent)
+	}
+}
+
+// InheritExposureOnly propagates CORS exposure attributes without inheriting
+// security guards such as authentication or host/origin protection.
+func (t *TransportIndex) InheritExposureOnly(id, parent uintptr) {
+	if id != 0 && parent != 0 && id != parent {
+		t.markLinked(id)
+		t.markLinked(parent)
+		s := t.scope(id)
+		s.exposureParents = append(s.exposureParents, parent)
 	}
 }
 
@@ -419,21 +446,30 @@ func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary
 	for i, ptr := range t.scopeOrder {
 		s := t.scopes[ptr]
 		summary := TransportScopeSummary{
-			ID:                uint32(i + 1), //nolint:gosec // Bounded by in-file AST nodes.
-			Options:           s.TransportOptions,
-			IsExpressOrNode:   s.isExpressOrNode,
-			RouteMount:        s.routeMount,
-			ParentImports:     slices.Clone(s.parentImports),
-			MiddlewareImports: slices.Clone(s.middlewareImports),
-			MiddlewareCalls:   slices.Clone(s.middlewareCalls),
-			AuthPredicates:    slices.Clone(s.authPredicates),
-			LocalhostGuards:   slices.Clone(s.localhostGuards),
+			ID:                  uint32(i + 1), //nolint:gosec // Bounded by in-file AST nodes.
+			Options:             s.TransportOptions,
+			IsExpressOrNode:     s.isExpressOrNode,
+			RouteMount:          s.routeMount,
+			ParentImports:       slices.Clone(s.parentImports),
+			MiddlewareImports:   slices.Clone(s.middlewareImports),
+			MiddlewareCalls:     slices.Clone(s.middlewareCalls),
+			AuthPredicates:      slices.Clone(s.authPredicates),
+			LocalhostGuards:     slices.Clone(s.localhostGuards),
+			LocalhostGuardCalls: slices.Clone(s.localhostGuardCalls),
 		}
 		if len(s.parents) > 0 {
 			summary.Parents = make([]uint32, 0, len(s.parents))
 			for _, p := range s.parents {
 				if pid := idMap[p]; pid != 0 {
 					summary.Parents = append(summary.Parents, pid)
+				}
+			}
+		}
+		if len(s.exposureParents) > 0 {
+			summary.ExposureParents = make([]uint32, 0, len(s.exposureParents))
+			for _, p := range s.exposureParents {
+				if pid := idMap[p]; pid != 0 {
+					summary.ExposureParents = append(summary.ExposureParents, pid)
 				}
 			}
 		}
@@ -648,6 +684,49 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 		depth           int
 		middlewareOnly  bool
 		enteredByImport bool
+		exposureOnly    bool
+	}
+
+	var checkLocalhostGuard func(sym TransportSymbol, factoryCall bool, depth int) bool
+	checkLocalhostGuard = func(sym TransportSymbol, factoryCall bool, depth int) bool {
+		if depth > MaxTransportCrossFileDepth || *remaining < 0 || ctx.Err() != nil {
+			return false
+		}
+		*remaining -= 16
+		targetRef, exp, ok := resolveExportEdge(sym)
+		if !ok {
+			return false
+		}
+		if factoryCall {
+			if !exp.IsFactory {
+				return false
+			}
+		} else {
+			if exp.LocalhostGuard {
+				return true
+			}
+			if exp.IsFactory {
+				return false
+			}
+		}
+		targetSc := scopeAt(targetRef)
+		if targetSc == nil {
+			return false
+		}
+		if targetSc.Options.DNS && targetSc.Options.ExplicitHostOrigin {
+			return true
+		}
+		for _, inner := range targetSc.LocalhostGuards {
+			if checkLocalhostGuard(inner, false, depth+1) {
+				return true
+			}
+		}
+		for _, inner := range targetSc.LocalhostGuardCalls {
+			if checkLocalhostGuard(inner, true, depth+1) {
+				return true
+			}
+		}
+		return false
 	}
 
 	var out []model.TransportFact
@@ -688,20 +767,54 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					type fullVisit struct {
 						ref             scopeRef
 						enteredByImport bool
+						exposureOnly    bool
+					}
+					type guardVisit struct {
+						ref          scopeRef
+						exposureOnly bool
 					}
 					seenFull := make(map[fullVisit]int)
-					seenGuard := make(map[scopeRef]bool)
+					seenGuard := make(map[guardVisit]bool)
 					queue := []visitItem{{ref: siteRef, depth: 0}}
+					enqueueMiddleware := func(sc *TransportScopeSummary, item visitItem) {
+						for _, mid := range sc.Middleware {
+							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: mid}, depth: item.depth, middlewareOnly: true, exposureOnly: item.exposureOnly})
+						}
+						if item.depth >= MaxTransportCrossFileDepth {
+							return
+						}
+						for _, sym := range sc.MiddlewareImports {
+							if !item.exposureOnly {
+								if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddleware {
+									options.Auth = true
+								}
+							}
+							if target, _, ok := resolveExport(sym); ok {
+								queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true, exposureOnly: item.exposureOnly})
+							}
+						}
+						for _, sym := range sc.MiddlewareCalls {
+							if !item.exposureOnly {
+								if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddlewareFactory {
+									options.Auth = true
+								}
+							}
+							if target, _, ok := resolveExport(sym); ok {
+								queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true, exposureOnly: item.exposureOnly})
+							}
+						}
+					}
 					for len(queue) > 0 {
 						item := queue[0]
 						queue = queue[1:]
 						if item.middlewareOnly {
-							if seenGuard[item.ref] {
+							gkey := guardVisit{item.ref, item.exposureOnly}
+							if seenGuard[gkey] {
 								continue
 							}
-							seenGuard[item.ref] = true
+							seenGuard[gkey] = true
 						} else {
-							key := fullVisit{item.ref, item.enteredByImport}
+							key := fullVisit{item.ref, item.enteredByImport, item.exposureOnly}
 							if prevDepth, ok := seenFull[key]; ok && prevDepth <= item.depth {
 								continue
 							}
@@ -711,104 +824,80 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 						if sc == nil {
 							continue
 						}
-						*remaining -= 1 + len(sc.Parents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports) + len(sc.MiddlewareCalls) + len(sc.AuthPredicates) + len(sc.LocalhostGuards)
+						*remaining -= 1 + len(sc.Parents) + len(sc.ExposureParents) + len(sc.MountParents) + len(sc.Middleware) + len(sc.ParentImports) + len(sc.MiddlewareImports) + len(sc.MiddlewareCalls) + len(sc.AuthPredicates) + len(sc.LocalhostGuards) + len(sc.LocalhostGuardCalls)
 						if *remaining < 0 || ctx.Err() != nil {
 							return nil
 						}
-						if sc.RouteMount || sc.Options.DefaultLoopback || sc.Options.Host != nil || sc.Options.UnknownHost || sc.Options.ImplicitNodeHost {
-							mounted = true
-						}
-						options.guards(sc.Options)
-						if item.depth < MaxTransportCrossFileDepth {
-							for _, pred := range sc.AuthPredicates {
-								if _, exp, ok := resolveExportEdge(pred.Target); ok && exp.AuthPredicate && (!exp.AuthPredicateAsync || pred.Awaited) {
-									options.Auth = true
-								}
+						if item.exposureOnly {
+							options.exposure(sc.Options)
+						} else {
+							if sc.RouteMount || sc.Options.DefaultLoopback || sc.Options.Host != nil || sc.Options.UnknownHost || sc.Options.ImplicitNodeHost {
+								mounted = true
 							}
-							for _, sym := range sc.LocalhostGuards {
-								if _, exp, ok := resolveExportEdge(sym); ok && exp.LocalhostGuard {
-									options.DNS = true
-									options.ExplicitHostOrigin = true
+							options.guards(sc.Options)
+							if item.depth < MaxTransportCrossFileDepth {
+								for _, pred := range sc.AuthPredicates {
+									if _, exp, ok := resolveExportEdge(pred.Target); ok && exp.AuthPredicate && (!exp.AuthPredicateAsync || pred.Awaited) {
+										options.Auth = true
+									}
+								}
+								for _, sym := range sc.LocalhostGuards {
+									if checkLocalhostGuard(sym, false, item.depth+1) {
+										options.DNS = true
+										options.ExplicitHostOrigin = true
+									}
+								}
+								for _, sym := range sc.LocalhostGuardCalls {
+									if checkLocalhostGuard(sym, true, item.depth+1) {
+										options.DNS = true
+										options.ExplicitHostOrigin = true
+									}
 								}
 							}
 						}
 
 						if item.middlewareOnly {
-							for _, mid := range sc.Middleware {
-								queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: mid}, depth: item.depth, middlewareOnly: true})
-							}
-							if item.depth < MaxTransportCrossFileDepth {
-								for _, sym := range sc.MiddlewareImports {
-									if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddleware {
-										options.Auth = true
-									}
-									if target, _, ok := resolveExport(sym); ok {
-										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
-									}
-								}
-								for _, sym := range sc.MiddlewareCalls {
-									if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddlewareFactory {
-										options.Auth = true
-									}
-									if target, _, ok := resolveExport(sym); ok {
-										queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
-									}
-								}
-							}
+							enqueueMiddleware(sc, item)
 							continue
 						}
 
-						defaultLoopbackSeen = defaultLoopbackSeen || sc.Options.DefaultLoopback
-						if sc.IsExpressOrNode {
-							isExpressOrNode = true
-						}
-						if !override || item.ref == siteRef {
-							options.UnknownHost = options.UnknownHost || sc.Options.UnknownHost
-							if sc.Options.Host != nil {
-								if options.Host != nil && *options.Host != *sc.Options.Host {
-									options.UnknownHost = true
-								}
-								if options.Host == nil || *options.Host != *sc.Options.Host || sc.Options.HostSource == "" {
-									options.HostSource = sc.Options.HostSource
-								}
-								options.Host = sc.Options.Host
+						if !item.exposureOnly {
+							defaultLoopbackSeen = defaultLoopbackSeen || sc.Options.DefaultLoopback
+							if sc.IsExpressOrNode {
+								isExpressOrNode = true
 							}
-							if sc.Options.ImplicitNodeHost {
-								implicitNodeHostSeen = true
+							if !override || item.ref == siteRef {
+								options.UnknownHost = options.UnknownHost || sc.Options.UnknownHost
+								if sc.Options.Host != nil {
+									if options.Host != nil && *options.Host != *sc.Options.Host {
+										options.UnknownHost = true
+									}
+									if options.Host == nil || *options.Host != *sc.Options.Host || sc.Options.HostSource == "" {
+										options.HostSource = sc.Options.HostSource
+									}
+									options.Host = sc.Options.Host
+								}
+								if sc.Options.ImplicitNodeHost {
+									implicitNodeHostSeen = true
+								}
 							}
 						}
 
 						for _, pid := range sc.Parents {
-							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: pid}, depth: item.depth, enteredByImport: item.enteredByImport})
+							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: pid}, depth: item.depth, enteredByImport: item.enteredByImport, exposureOnly: item.exposureOnly})
 						}
-						for _, mid := range sc.Middleware {
-							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: mid}, depth: item.depth, middlewareOnly: true})
+						for _, pid := range sc.ExposureParents {
+							queue = append(queue, visitItem{ref: scopeRef{file: item.ref.file, id: pid}, depth: item.depth, enteredByImport: item.enteredByImport, exposureOnly: true})
 						}
+						enqueueMiddleware(sc, item)
 						if item.depth < MaxTransportCrossFileDepth {
 							for _, sym := range sc.ParentImports {
 								if target, isFactory, ok := resolveExport(sym); ok {
-									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, enteredByImport: isFactory})
+									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, enteredByImport: isFactory, exposureOnly: item.exposureOnly})
 								}
 							}
-							for _, sym := range sc.MiddlewareImports {
-								if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddleware {
-									options.Auth = true
-								}
-								if target, _, ok := resolveExport(sym); ok {
-									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
-								}
-							}
-							for _, sym := range sc.MiddlewareCalls {
-								if _, exp, ok := resolveExportEdge(sym); ok && exp.AuthMiddlewareFactory {
-									options.Auth = true
-								}
-								if target, _, ok := resolveExport(sym); ok {
-									queue = append(queue, visitItem{ref: target, depth: item.depth + 1, middlewareOnly: true})
-								}
-							}
-
 						}
-						if !item.enteredByImport {
+						if !item.exposureOnly && !item.enteredByImport {
 							parents := incomingMounts[item.ref]
 							if item.depth == MaxTransportCrossFileDepth {
 								parents = nil

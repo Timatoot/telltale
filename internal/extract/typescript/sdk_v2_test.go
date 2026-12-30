@@ -218,6 +218,104 @@ app.listen(3000, "127.0.0.1");`,
 		}
 	})
 
+	t.Run("hoisted guard factory variable in createServer", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { createServer } from "node:http";
+import { NodeStreamableHTTPServerTransport, localhostHostValidation } from "@modelcontextprotocol/node";
+const validateHost = makeHostGuard();
+createServer(async (req, res) => {
+  if (!validateHost(req, res)) return;
+  const transport = new NodeStreamableHTTPServerTransport({});
+  await transport.handleRequest(req, res);
+}).listen(3000, "127.0.0.1");
+function makeHostGuard() { return localhostHostValidation(); }`})
+		clean(t, r)
+		if len(r.Transports) != 1 || !r.Transports[0].DNSRebindingProtected || !r.Transports[0].ExplicitHostOrigin {
+			t.Fatalf("hoisted guard factory variable must protect createServer: %+v", r.Transports)
+		}
+
+		neg := scan(t, map[string]string{"app.ts": `
+import { createServer } from "node:http";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+const validateHost = makeHostGuard();
+createServer(async (req, res) => {
+  if (!validateHost(req, res)) return;
+  const transport = new NodeStreamableHTTPServerTransport({});
+  await transport.handleRequest(req, res);
+}).listen(3000, "127.0.0.1");
+function makeHostGuard() { return (req: any, res: any) => true; }`})
+		clean(t, neg)
+		if len(neg.Transports) != 1 || neg.Transports[0].DNSRebindingProtected || neg.Transports[0].ExplicitHostOrigin {
+			t.Fatalf("unrelated hoisted factory must not protect createServer: %+v", neg.Transports)
+		}
+	})
+
+	t.Run("cross-file guard and factory in createServer", func(t *testing.T) {
+		const guardModule = `
+import { localhostHostValidation, localhostOriginValidation } from "@modelcontextprotocol/node";
+export const validateHost = localhostHostValidation();
+export function makeOriginGuard() { return localhostOriginValidation(); }
+export function customHelper(req: any, res: any) { return true; }`
+
+		for _, tc := range []struct {
+			name, body string
+			want       bool
+		}{
+			{
+				name: "imported direct guard",
+				body: `if (!validateHost(req, res)) return;`,
+				want: true,
+			},
+			{
+				name: "imported factory immediate call",
+				body: `if (!makeOriginGuard()(req, res)) return;`,
+				want: true,
+			},
+			{
+				name: "imported factory bound variable",
+				body: `if (!boundOrigin(req, res)) return;`,
+				want: true,
+			},
+			{
+				name: "negative uncalled imported factory",
+				body: `if (!makeOriginGuard(req, res)) return;`,
+				want: false,
+			},
+			{
+				name: "negative unrelated imported helper",
+				body: `if (!customHelper(req, res)) return;`,
+				want: false,
+			},
+			{
+				name: "negative log-only imported guard",
+				body: `if (!validateHost(req, res)) console.warn("bad host");`,
+				want: false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := scan(t, map[string]string{
+					"guard.ts": guardModule,
+					"app.ts": `
+import { createServer } from "node:http";
+import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import { validateHost, makeOriginGuard, customHelper } from "./guard.js";
+const boundOrigin = makeOriginGuard();
+createServer(async (req, res) => {
+  ` + tc.body + `
+  const transport = new NodeStreamableHTTPServerTransport({});
+  await transport.handleRequest(req, res);
+}).listen(3000, "127.0.0.1");`,
+				})
+				clean(t, r)
+				if len(r.Transports) != 1 ||
+					r.Transports[0].DNSRebindingProtected != tc.want ||
+					r.Transports[0].ExplicitHostOrigin != tc.want {
+					t.Fatalf("%s: got %+v want=%v", tc.name, r.Transports, tc.want)
+				}
+			})
+		}
+	})
+
 	t.Run("negative unused or unrelated validators", func(t *testing.T) {
 		r := scan(t, map[string]string{"app.ts": `
 import express from "express";

@@ -97,6 +97,10 @@ func (f *sourceFile) recordIdentityExport(name string, node *sitter.Node, b bind
 	if f.identityExports == nil {
 		f.identityExports = make(map[string]identityExport)
 	}
+	if b.mutable {
+		f.identityExports[name] = identityExport{}
+		return
+	}
 	var fn *sitter.Node
 	switch {
 	case b.handler != nil:
@@ -231,6 +235,143 @@ func (f *sourceFile) unwrapToolValue(n *sitter.Node, allowImported, resolveConst
 	return n, refs
 }
 
+type declarativeMapStatus uint8
+
+const (
+	declMapFailed declarativeMapStatus = iota
+	declMapEnqueued
+	declMapNonTool
+)
+
+func hasToolDescriptorField(obj fields) bool {
+	for _, key := range []string{
+		"description",
+		"inputSchema", "schema", "parameters",
+		"handler", "execute", "callback", "fn",
+		"annotations", "title",
+	} {
+		if obj.values[key] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) isToolHelperCall(call *sitter.Node, trail constTrail) bool {
+	if kind(call) != "call_expression" {
+		return false
+	}
+	callee := unwrapExpr(call.ChildByFieldName("function"))
+	calleeName := ""
+	switch kind(callee) {
+	case "identifier":
+		calleeName = f.text(callee)
+	case "member_expression":
+		calleeName = f.text(callee.ChildByFieldName("property"))
+	}
+	if calleeName == "tool" || calleeName == "defineTool" {
+		return true
+	}
+	for arg := range children(call.ChildByFieldName("arguments")) {
+		if kind(arg) == "spread_element" {
+			continue
+		}
+		if f.isToolMapEntryLike(arg, trail) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) isToolMapEntryLike(n *sitter.Node, trail constTrail) bool {
+	if n == nil || f.remaining < 0 {
+		return false
+	}
+	resolved, ref, nextTrail := f.resolveConstOrImport(n, trail)
+	if ref.file != "" {
+		return true
+	}
+	if resolved == nil {
+		return false
+	}
+	usedIdentity := false
+	cur := resolved
+	for depth := 0; depth < maxConstDepth && cur != nil; depth++ {
+		if nextTrail.count < len(nextTrail.ids) {
+			u := unwrapExpr(cur)
+			if kind(u) == "identifier" || kind(u) == "shorthand_property_identifier" {
+				if v, _, nt := f.resolveConstOrImport(u, nextTrail); v != nil && v.Id() != u.Id() {
+					cur = v
+					nextTrail = nt
+					continue
+				}
+			}
+		}
+		cur = unwrapExpr(cur)
+		if cur == nil || kind(cur) != "call_expression" {
+			break
+		}
+		if f.objectFreezeCalls[cur.Id()] {
+			arg := onlyArgument(cur.ChildByFieldName("arguments"))
+			if arg == nil {
+				break
+			}
+			cur = arg
+			continue
+		}
+		if target := f.callTargets[cur.Id()]; target != nil && f.isIdentityFunction(target) {
+			arg := onlyArgument(cur.ChildByFieldName("arguments"))
+			if arg == nil {
+				break
+			}
+			usedIdentity = true
+			cur = arg
+			continue
+		}
+		callee := unwrapExpr(cur.ChildByFieldName("function"))
+		if iref := f.importedCalleeRef(callee); iref.file != "" {
+			arg := onlyArgument(cur.ChildByFieldName("arguments"))
+			if arg == nil {
+				break
+			}
+			usedIdentity = true
+			cur = arg
+			continue
+		}
+		break
+	}
+	cur = unwrapExpr(cur)
+	if kind(cur) == "object" {
+		if f.mutated[cur.Id()] {
+			return true
+		}
+		obj := f.object(cur)
+		if !obj.complete {
+			return true
+		}
+		return usedIdentity || hasToolDescriptorField(obj)
+	}
+	if usedIdentity {
+		return true
+	}
+	if kind(cur) == "call_expression" {
+		return f.isToolHelperCall(cur, nextTrail)
+	}
+	return false
+}
+
+func (f *sourceFile) hasDeclarativeToolSignal(obj fields) bool {
+	for _, key := range slices.Sorted(maps.Keys(obj.values)) {
+		if f.remaining < 0 {
+			return false
+		}
+		if f.isToolMapEntryLike(obj.values[key], constTrail{}) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *sourceFile) buildToolObjectMapExpr(n *sitter.Node, trail constTrail, depth int, loc model.Location) *toolListExpr {
 	if n == nil || depth > maxToolListDepth || f.remaining < 0 {
 		return nil
@@ -256,7 +397,11 @@ func (f *sourceFile) buildToolObjectMapExpr(n *sitter.Node, trail constTrail, de
 		if f.remaining < 0 {
 			return nil
 		}
-		desc := f.buildToolDesc(obj.values[key], nextTrail, min(depth+1, maxConstDepth-1), false)
+		val := obj.values[key]
+		if !f.isToolMapEntryLike(val, nextTrail) {
+			return nil
+		}
+		desc := f.buildToolDesc(val, nextTrail, min(depth+1, maxConstDepth-1), false)
 		if desc == nil {
 			return nil
 		}
@@ -273,61 +418,70 @@ func (f *sourceFile) buildToolObjectMapExpr(n *sitter.Node, trail constTrail, de
 	return &toolListExpr{kind: toolListArray, elements: elements, location: loc, identityRefs: wrapperRefs}
 }
 
-func (f *sourceFile) ftEnqueueDeclarativeMap(toolsNode *sitter.Node, seen map[uintptr]bool) bool {
+func (f *sourceFile) ftEnqueueDeclarativeMapStatus(toolsNode *sitter.Node, seen map[uintptr]bool) declarativeMapStatus {
 	if toolsNode == nil || f.remaining < 0 {
-		return false
+		return declMapFailed
 	}
 	if seen != nil {
 		if seen[toolsNode.Id()] {
-			return true
+			return declMapEnqueued
 		}
 		seen[toolsNode.Id()] = true
 	}
 	raw := f.constantValue(toolsNode)
 	if raw == nil {
-		return false
+		return declMapFailed
 	}
 	unwrapped, _ := f.unwrapToolValue(raw, false, true)
 	switch kind(unwrapped) {
 	case "array":
 		expr := f.buildToolListExpr(toolsNode, constTrail{}, 0, false)
 		if expr == nil {
-			return false
+			return declMapFailed
 		}
 		f.remaining -= 48
 		if f.remaining < 0 {
-			return false
+			return declMapFailed
 		}
 		f.pendingDeclarative = append(f.pendingDeclarative, pendingDeclarativeTool{
 			site: *f.location(toolsNode),
 			expr: expr,
 		})
-		return true
+		return declMapEnqueued
 	case "object":
 		if f.mutated[unwrapped.Id()] {
-			return false
+			return declMapFailed
 		}
 		obj := f.object(unwrapped)
-		if len(obj.values) == 0 {
-			return true
+		if obj.complete {
+			if len(obj.values) == 0 {
+				return declMapEnqueued
+			}
+			if !f.hasDeclarativeToolSignal(obj) {
+				return declMapNonTool
+			}
 		}
 		expr := f.buildToolObjectMapExpr(toolsNode, constTrail{}, 0, *f.location(toolsNode))
 		if expr == nil {
 			f.siteGap(toolsNode, "unresolved_registration")
-			return false
+			return declMapFailed
 		}
 		f.remaining -= 48
 		if f.remaining < 0 {
-			return false
+			return declMapFailed
 		}
 		f.pendingDeclarative = append(f.pendingDeclarative, pendingDeclarativeTool{
 			site: *f.location(toolsNode),
 			expr: expr,
 		})
-		return true
+		return declMapEnqueued
 	default:
-		return false
+		return declMapFailed
 	}
+}
+
+func (f *sourceFile) ftEnqueueDeclarativeMap(toolsNode *sitter.Node, seen map[uintptr]bool) bool {
+	return f.ftEnqueueDeclarativeMapStatus(toolsNode, seen) == declMapEnqueued
 }
 
 func (f *sourceFile) isServerFactoryFunction(fn *sitter.Node) bool {

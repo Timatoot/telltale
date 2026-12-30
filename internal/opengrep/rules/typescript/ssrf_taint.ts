@@ -855,3 +855,27 @@ function urlPartsAttackerBase(value: string, base: string) {
     // ruleid: ssrf-url
     fetch(`${fixedBaseNoSlash}${parsed.pathname}${parsed.search}`);
 }
+
+function urlPartsStandaloneAndShadowingBypasses(value: string) {
+    const parsed = new URL(value, "http://mock/");
+    // Standalone pathname can be protocol-relative ("//evil.com/secret") on baseURL clients.
+    // ruleid: ssrf-url
+    apiClient.get(parsed.pathname);
+    const { pathname: target } = new URL(value, "http://mock/");
+    // ruleid: ssrf-url
+    apiClient.get(target);
+    // Inner callback parameter shadowing must not inherit outer pathname sanitization.
+    const inner = (target: string) => {
+        // ruleid: ssrf-url
+        return fetch(`${fixedBaseNoSlash}${target}`);
+    };
+    // Computed property mutation invalidates parsed.pathname safety.
+    const mutated = new URL(value, "http://mock/");
+    mutated["pathname"] = value;
+    // ruleid: ssrf-url
+    fetch(`${fixedBaseNoSlash}${mutated.pathname}`);
+    // Degenerate dot host base must not sanitize.
+    // ruleid: ssrf-url
+    fetch(`${"https://."}${parsed.pathname}`);
+    return inner;
+}

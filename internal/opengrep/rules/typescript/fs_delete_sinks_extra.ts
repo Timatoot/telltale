@@ -80,3 +80,59 @@ export async function deleteUnsafeAttackerFsExtra(userPath: string) {
   // ruleid: fs-delete-sinks-extra
   await fsExtra.remove(path.dirname(userPath));
 }
+
+export async function deleteUnsafeTrailingSubdir(userSubdir: string, requestedFilePath?: string) {
+  const resolvedPath = requestedFilePath ?? path.join(await fs.promises.mkdtemp(path.join(tmpdir(), "mcp-temp-")), "sub", userSubdir);
+  if (requestedFilePath === undefined) {
+    // ruleid: fs-delete-sinks-extra
+    await removeAlias(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+}
+
+export async function deleteUnsafePostAssign(userPath: string, requestedFilePath?: string) {
+  let resolvedPath = requestedFilePath;
+  if (requestedFilePath === undefined) {
+    const tempDir = await fs.promises.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+    resolvedPath = path.join(tempDir, "payload.bin");
+  }
+  resolvedPath = userPath;
+  if (requestedFilePath === undefined) {
+    // ruleid: fs-delete-sinks-extra
+    await removeAlias(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+}
+
+export async function deleteUnsafeReqMutation(requestedFilePath?: string) {
+  const resolvedPath = requestedFilePath;
+  requestedFilePath = undefined;
+  if (requestedFilePath === undefined) {
+    // ruleid: fs-delete-sinks-extra
+    await removeAlias(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+}
+
+export const deleteSafeTempFallbackArrow = async (requestedFilePath?: string) => {
+  let resolvedPath = requestedFilePath;
+  if (requestedFilePath === undefined) {
+    const tempDir = await fs.promises.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+    resolvedPath = path.join(tempDir, "sub", "payload.bin");
+  }
+  if (requestedFilePath === undefined) {
+    // ok: fs-delete-sinks-extra
+    await removeAlias(path.dirname(resolvedPath), { recursive: true, force: true });
+  }
+};
+
+export class DeleteSafeTempCleaner {
+  async run(requestedFilePath?: string) {
+    let resolvedPath = requestedFilePath;
+    if (requestedFilePath === undefined) {
+      const tempDir = await fs.promises.mkdtemp(path.join(tmpdir(), "mcp-temp-"));
+      resolvedPath = path.join(tempDir, "payload.bin");
+    }
+    if (requestedFilePath === undefined) {
+      // ok: fs-delete-sinks-extra
+      await fsExtra.remove(path.dirname(resolvedPath));
+    }
+  }
+}

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
@@ -248,16 +249,26 @@ registerAll({
     postgrestRequest: tool({
       description: "Performs an HTTP request",
       parameters: z.object({ path: z.string().describe("Path") }),
-      execute: async ({ path }) => path,
+      execute: async ({ path }) =>
+        fetch(path),
     }),
   },
 });
 `
-		r := scan(t, map[string]string{"server.ts": src})
+		hit := opengrep.SinkMatch{
+			RuleID:           "ssrf-url",
+			Span:             sourceSpan(t, "server.ts", src, "fetch(path)", "path"),
+			TaintedParameter: "path",
+		}
+		r := scan(t, map[string]string{"server.ts": src}, hit)
+		clean(t, r)
 		if len(r.Tools) != 1 || r.Tools[0].Name != "postgrestRequest" ||
 			r.Tools[0].DeclaredDescription == nil || *r.Tools[0].DeclaredDescription != "Performs an HTTP request" ||
 			len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "path" {
 			t.Fatalf("tools = %+v, gaps = %+v", r.Tools, r.UnresolvedRegistrations)
+		}
+		if len(r.Matches) != 1 || r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[0].TaintedParameter != "path" {
+			t.Fatalf("matches = %+v, tool = %+v", r.Matches, r.Tools[0])
 		}
 	})
 
@@ -325,6 +336,142 @@ const server = new Server({
 		})
 		if len(r.Tools) != 0 {
 			t.Fatalf("imported non-identity helper must produce 0 tools: %+v", r.Tools)
+		}
+	})
+
+	t.Run("imported non-identity tool-list helper called with seed argument", func(t *testing.T) {
+		helperSrc := `export function buildTools(_seed: any) {
+  return [{
+    name: "real_tool",
+    description: "Real tool",
+    inputSchema: { type: "object", properties: { q: { type: "string", description: "Query" } } },
+  }];
+}
+`
+		serverSrc := `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { buildTools } from "./helpers.js";
+
+const server = new Server({ name: "builder", version: "1.0.0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: buildTools([{ name: "seed", inputSchema: {} }]),
+}));
+server.setRequestHandler(CallToolRequestSchema, async (req) => {
+  if (req.params.name === "real_tool") {
+    return req.params.arguments.q;
+  }
+});
+`
+		r := scan(t, map[string]string{
+			"helpers.ts": helperSrc,
+			"server.ts":  serverSrc,
+		})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "real_tool" {
+			t.Fatalf("expected real_tool, got %+v", r.Tools)
+		}
+	})
+
+	t.Run("incomplete and computed tools object maps emit unresolved_registration", func(t *testing.T) {
+		spreadSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({
+  name: "spread",
+  version: "1.0.0",
+  tools: { ...dynamicTools },
+});
+`
+		rSpread := scan(t, map[string]string{"server.ts": spreadSrc})
+		if len(rSpread.Tools) != 0 || !slices.ContainsFunc(rSpread.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_registration"
+		}) {
+			t.Fatalf("spread tools map must emit unresolved_registration: tools=%+v gaps=%+v", rSpread.Tools, rSpread.UnresolvedRegistrations)
+		}
+
+		computedSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+function tool<T>(def: T): T { return def; }
+const server = new McpServer({
+  name: "computed",
+  version: "1.0.0",
+  tools: { [computedKey]: tool({ description: "X", execute: async () => 1 }) },
+});
+`
+		rComp := scan(t, map[string]string{"server.ts": computedSrc})
+		if len(rComp.Tools) != 0 || !slices.ContainsFunc(rComp.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_registration"
+		}) {
+			t.Fatalf("computed tools map must emit unresolved_registration: tools=%+v gaps=%+v", rComp.Tools, rComp.UnresolvedRegistrations)
+		}
+
+		mixedSpreadSrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+function tool<T>(def: T): T { return def; }
+const server = new McpServer({
+  name: "mixed-spread",
+  version: "1.0.0",
+  tools: {
+    ...dynamicTools,
+    known: tool({ description: "Known", execute: async () => 1 }),
+  },
+});
+`
+		rMixed := scan(t, map[string]string{"server.ts": mixedSpreadSrc})
+		if len(rMixed.Tools) != 0 || !slices.ContainsFunc(rMixed.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_registration"
+		}) {
+			t.Fatalf("spread + explicit tools map must emit unresolved_registration: tools=%+v gaps=%+v", rMixed.Tools, rMixed.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("non-tool tools config options produce zero tools and zero gaps", func(t *testing.T) {
+		nestedCfg := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+function createServer(options: any) {
+  return new McpServer({ name: "app", version: "1.0.0", ...options });
+}
+createServer({ tools: { auth: { apiKey: "x" }, rateLimit: { max: 10 } } });
+`
+		rNested := scan(t, map[string]string{"server.ts": nestedCfg})
+		clean(t, rNested)
+		if len(rNested.Tools) != 0 {
+			t.Fatalf("non-tool nested config must produce 0 tools: %+v", rNested.Tools)
+		}
+
+		boolCfg := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+function createServer(options: any) {
+  return new McpServer({ name: "app", version: "1.0.0", ...options });
+}
+createServer({ tools: { enabled: true } });
+`
+		rBool := scan(t, map[string]string{"server.ts": boolCfg})
+		clean(t, rBool)
+		if len(rBool.Tools) != 0 {
+			t.Fatalf("non-tool bool config must produce 0 tools: %+v", rBool.Tools)
+		}
+	})
+
+	t.Run("mutable export let identity helper ignored", func(t *testing.T) {
+		helperSrc := `export let tool = <T>(def: T): T => def;
+`
+		serverSrc := `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { z } from "zod";
+import { tool } from "./helpers.js";
+
+const server = new Server({
+  name: "postgrest",
+  version: "1.0.0",
+  tools: {
+    postgrestRequest: tool({
+      description: "Performs an HTTP request",
+      parameters: z.object({ path: z.string() }),
+      execute: async ({ path }) => path,
+    }),
+  },
+});
+`
+		r := scan(t, map[string]string{
+			"helpers.ts": helperSrc,
+			"server.ts":  serverSrc,
+		})
+		if len(r.Tools) != 0 {
+			t.Fatalf("mutable export let helper must produce 0 tools: %+v", r.Tools)
 		}
 	})
 }

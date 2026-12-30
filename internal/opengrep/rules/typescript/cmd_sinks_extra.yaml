@@ -458,16 +458,54 @@ rules:
       # git -m/--message consume the next argv element only after message-taking subcommands.
       - patterns:
           - pattern-either:
-              - pattern: $CALL($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
-              - pattern: $CALL($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "-m", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, [..., $SUBCMD, ..., "--message", $INPUT, ...], ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CALL($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                  - metavariable-regex:
+                      metavariable: $SUBCMD
+                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+                      - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+                  - metavariable-regex:
+                      metavariable: $PREFLAG
+                      regex: ^["'`]?(?:-C[^"'`]+|--git-dir=[^"'`]+)["'`]?$
+                  - metavariable-regex:
+                      metavariable: $SUBCMD
+                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+              - pattern: $CALL($BIN, ["stash", "-m", $INPUT, ...], ...)
+              - pattern: $CALL($BIN, ["stash", "--message", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["stash", "-m", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["stash", "--message", $INPUT, ...], ...)
+              - pattern: $CALL($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
+              - pattern: $CALL($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
+              - pattern: $CALL($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
+              - pattern: $CALL($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
+              - pattern: $CALL.sync($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
           - metavariable-regex:
               metavariable: $BIN
               regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
-          - metavariable-regex:
-              metavariable: $SUBCMD
-              regex: ^["'`]?(?:commit|tag|merge|stash|notes)["'`]?$
           - focus-metavariable: $INPUT
         exact: true
       # Non-dash literal prefixes and fixed harmless git flags cannot inject options.

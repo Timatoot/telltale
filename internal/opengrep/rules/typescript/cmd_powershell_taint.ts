@@ -58,9 +58,37 @@ export function safeParameterization(value: string) {
     // ok: cmd-powershell-exec
     spawnSync("pwsh", ["-NoProfile", "-File", "/workspace/run.ps1", value]);
     // ok: cmd-powershell-exec
+    spawnSync("pwsh", ["-File", "script.ps1", "-Command", value]);
+    // ok: cmd-powershell-exec
     spawnSync("pwsh", ["-Command", "Write-Output $env:VALUE"], { env: { ...process.env, VALUE: value } });
     // ok: cmd-powershell-exec
     spawnSync("echo", ["-Command", value]);
+}
+
+export function reviewBypassRegressions(script: string) {
+    const negated = script.replace(/[^'\u2018-\u201b]/g, "''");
+    // ruleid: cmd-powershell-exec
+    spawnSync("pwsh", ["-Command", `Write-Output '${negated}'`]);
+
+    const anchored = script.replace(/^['\u2018-\u201b]/g, "''");
+    // ruleid: cmd-powershell-exec
+    spawnSync("pwsh", ["-Command", `Write-Output '${anchored}'`]);
+
+    const escaped = script.replace(/['\u2018-\u201b]/g, "''");
+    // Double-quoted interpolation allows $(...) / backtick execution.
+    // ruleid: cmd-powershell-exec
+    spawnSync("pwsh", ["-Command", `Write-Output "${escaped}"`]);
+    // Unquoted interpolation allows command chaining (; calc).
+    // ruleid: cmd-powershell-exec
+    spawnSync("pwsh", ["-Command", `Write-Output ${escaped}`]);
+    // -EncodedCommand is base64-decoded, not single-quoted.
+    // ruleid: cmd-powershell-exec
+    spawnSync("pwsh", ["-EncodedCommand", escaped]);
+
+    // Variable argv array and abbreviated flags must still fire.
+    const args = ["-co", script];
+    // ruleid: cmd-powershell-exec
+    spawnSync("pwsh", args);
 }
 
 export function shellModeUsesShellRule(input: string) {

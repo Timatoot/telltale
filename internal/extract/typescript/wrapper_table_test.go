@@ -1,6 +1,7 @@
 package typescript_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -351,6 +352,333 @@ ctx.customTool("cjs_custom", { beta: z.number() }, async ({ beta }) => beta);
 		}
 		if len(byName["cjs_custom"].Parameters) != 1 || byName["cjs_custom"].Parameters[0].DeclaredType != "number" {
 			t.Fatalf("cjs_custom params: %+v", byName["cjs_custom"])
+		}
+	})
+
+	t.Run("non-passthrough 1-hop delegating wrapper preserves static description, handlerPos, and taint", func(t *testing.T) {
+		source := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+const server = new McpServer({ name: "delegate-nonpass", version: "1.0.0" });
+
+function createRegistrationContext(server: McpServer) {
+  function registerTool(name: string, schema: any, handler: any) {
+    return server.registerTool(
+      name,
+      {
+        description: "Shared account description",
+        inputSchema: schema,
+        annotations: { readOnlyHint: true },
+      },
+      async (args, extra) => handler(extra, args),
+    );
+  }
+  function accountTool(name: string, schema: any, handler: any) {
+    return registerTool(name, schema, handler);
+  }
+  function swappedTool(handler: any, name: string, schema: any) {
+    return registerTool(name, schema, handler);
+  }
+  return { registerTool, accountTool, swappedTool };
+}
+
+const ctx = createRegistrationContext(server);
+ctx.accountTool(
+  "acct_lookup",
+  { accountId: z.string().describe("Account ID") },
+  async (_extra, { accountId }) =>
+    fetchAccount(accountId),
+);
+ctx.swappedTool(
+  async (_extra, { token }) =>
+    fetchToken(token),
+  "token_lookup",
+  { token: z.string() },
+);
+`
+		matches := []opengrep.SinkMatch{
+			{
+				RuleID:           "ssrf-url",
+				Span:             sourceSpan(t, "app.ts", source, "fetchAccount(accountId)", "accountId"),
+				TaintedParameter: "{ accountId }",
+				TaintTrace:       []model.Location{sourceSpan(t, "app.ts", source, "async (_extra, { accountId })", "accountId")},
+			},
+			{
+				RuleID:           "ssrf-url",
+				Span:             sourceSpan(t, "app.ts", source, "fetchToken(token)", "token"),
+				TaintedParameter: "{ token }",
+				TaintTrace:       []model.Location{sourceSpan(t, "app.ts", source, "async (_extra, { token })", "token")},
+			},
+		}
+		r := scan(t, map[string]string{"app.ts": source}, matches...)
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		acct := byName["acct_lookup"]
+		equalPtr(t, acct.DeclaredDescription, "Shared account description")
+		equalPtr(t, acct.Annotations.ReadOnlyHint, true)
+		if len(acct.Parameters) != 1 || acct.Parameters[0].Name != "accountId" || acct.Parameters[0].DeclaredType != "string" {
+			t.Fatalf("acct params: %+v", acct)
+		}
+		swapped := byName["token_lookup"]
+		equalPtr(t, swapped.DeclaredDescription, "Shared account description")
+		if len(swapped.Parameters) != 1 || swapped.Parameters[0].Name != "token" || swapped.Parameters[0].DeclaredType != "string" {
+			t.Fatalf("swapped params: %+v", swapped)
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected 2 attributed matches, got %+v", r.Matches)
+		}
+		matchedTools := map[string]string{}
+		for _, m := range r.Matches {
+			matchedTools[m.ToolID] = m.TaintedParameter
+		}
+		if matchedTools[acct.ToolID] != "accountId" || matchedTools[swapped.ToolID] != "token" {
+			t.Fatalf("unexpected match attribution: %+v", r.Matches)
+		}
+	})
+
+	t.Run("negative non-MCP plain object tables", func(t *testing.T) {
+		source := `const fakeServer = {
+  registerTool(name: string, config: any, handler: any) {
+    return { name, config, handler };
+  },
+};
+function makePlainTable(srv: typeof fakeServer) {
+  function registerTool(name: string, config: any, handler: any) {
+    return srv.registerTool(name, config, handler);
+  }
+  return { registerTool };
+}
+const plain = makePlainTable(fakeServer);
+plain.registerTool("not_mcp", { description: "Plain" }, async () => 1);
+const literalPlain = {
+  registerTool(name: string, config: any, handler: any) {
+    return fakeServer.registerTool(name, config, handler);
+  },
+};
+literalPlain.registerTool("also_not_mcp", { description: "Plain 2" }, async () => 2);
+`
+		r := scan(t, map[string]string{"plain.ts": source})
+		clean(t, r)
+		if len(r.Tools) != 0 {
+			t.Fatalf("non-MCP plain tables must produce 0 tools: %+v", r.Tools)
+		}
+	})
+
+	t.Run("negative uncalled delegating and escaped wrapper tables preserve inner gap", func(t *testing.T) {
+		uncalledSrc := `import { McpServer } from "@modelcontextprotocol/server";
+const server = new McpServer({ name: "uncalled", version: "1.0.0" });
+
+function createRegistrationContext(server: McpServer) {
+  function registerTool(name: string, schema: any, handler: any) {
+    return server.registerTool(name, { description: "Shared", inputSchema: schema }, handler);
+  }
+  function accountTool(name: string, schema: any, handler: any) {
+    return registerTool(name, schema, handler);
+  }
+  return { accountTool };
+}
+
+const ctx = createRegistrationContext(server);
+void ctx;
+`
+		rUncalled := scan(t, map[string]string{"app.ts": uncalledSrc})
+		if len(rUncalled.ParseErrors) != 0 ||
+			!slices.ContainsFunc(rUncalled.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+				return g.Reason == "computed_name"
+			}) {
+			t.Fatalf("uncalled delegating wrapper table must preserve computed_name gap: tools=%+v gaps=%+v", rUncalled.Tools, rUncalled.UnresolvedRegistrations)
+		}
+
+		escapedSrc := `import { McpServer } from "@modelcontextprotocol/server";
+const server = new McpServer({ name: "escaped", version: "1.0.0" });
+
+function createRegistrationContext(server: McpServer) {
+  function registerTool(name: string, config: any, handler: any) {
+    return server.registerTool(name, config, handler);
+  }
+  registerExternal(registerTool);
+  return { registerTool };
+}
+
+const ctx = createRegistrationContext(server);
+ctx.registerTool("called_tool", { inputSchema: {} }, async () => 1);
+`
+		rEscaped := scan(t, map[string]string{"app.ts": escapedSrc})
+		if len(rEscaped.ParseErrors) != 0 ||
+			!slices.ContainsFunc(rEscaped.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+				return g.Reason == "computed_name"
+			}) {
+			t.Fatalf("escaped wrapper method must retain computed_name gap: tools=%+v gaps=%+v", rEscaped.Tools, rEscaped.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("negative mutated wrapper tables and premature suppression", func(t *testing.T) {
+		mutatedFactory := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+const server = new McpServer({ name: "mut-factory", version: "1.0.0" });
+
+function createRegistrationContext(server: McpServer) {
+  function registerTool(name: string, config: any, handler: any) {
+    return server.registerTool(name, config, handler);
+  }
+  return { registerTool };
+}
+
+const ctx = createRegistrationContext(server);
+ctx.registerTool = dynamicFn;
+ctx.registerTool("mutated_factory_tool", { inputSchema: { x: z.string() } }, async ({ x }) => x);
+`
+		rMutFactory := scan(t, map[string]string{"app.ts": mutatedFactory})
+		for _, tool := range rMutFactory.Tools {
+			if tool.Name == "mutated_factory_tool" {
+				t.Fatalf("mutated factory table must not extract tool: %+v", rMutFactory.Tools)
+			}
+		}
+		if !slices.ContainsFunc(rMutFactory.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_server_receiver"
+		}) {
+			t.Fatalf("mutated factory table must report unresolved_server_receiver: %+v", rMutFactory.UnresolvedRegistrations)
+		}
+
+		mutatedObject := `import { McpServer } from "@modelcontextprotocol/server";
+const server = new McpServer({ name: "mut-obj", version: "1.0.0" });
+function registerTool(name: string, config: any, handler: any) {
+  return server.registerTool(name, config, handler);
+}
+const tbl = { registerTool };
+tbl.registerTool = dynamicFn;
+tbl.registerTool("mutated_obj_tool", { inputSchema: {} }, async () => 1);
+`
+		rMutObj := scan(t, map[string]string{"app.ts": mutatedObject})
+		for _, tool := range rMutObj.Tools {
+			if tool.Name == "mutated_obj_tool" {
+				t.Fatalf("mutated object table must not extract tool: %+v", rMutObj.Tools)
+			}
+		}
+		if !slices.ContainsFunc(rMutObj.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_server_receiver"
+		}) {
+			t.Fatalf("mutated object table must report unresolved_server_receiver: %+v", rMutObj.UnresolvedRegistrations)
+		}
+
+		unrecognizedProp := `import { McpServer } from "@modelcontextprotocol/server";
+const server = new McpServer({ name: "partial-table", version: "1.0.0" });
+function createRegistrationContext(server: McpServer) {
+  function customTool(name: string, schema: any, handler: any) {
+    return server.registerTool(name, { description: "Custom", inputSchema: schema }, handler);
+  }
+  return { customTool };
+}
+const ctx = createRegistrationContext(server);
+ctx.customTool("valid_custom", {}, async () => 1);
+ctx.registerTool("unrecognized_method", {}, async () => 1);
+`
+		rUnrec := scan(t, map[string]string{"app.ts": unrecognizedProp})
+		if len(rUnrec.Tools) != 1 || rUnrec.Tools[0].Name != "valid_custom" {
+			t.Fatalf("expected only valid_custom, got %+v", rUnrec.Tools)
+		}
+		if !slices.ContainsFunc(rUnrec.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_server_receiver"
+		}) {
+			t.Fatalf("unrecognized ctx.registerTool must not be prematurely suppressed: %+v", rUnrec.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("negative spread override shadowing", func(t *testing.T) {
+		source := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+const server = new McpServer({ name: "shadow", version: "1.0.0" });
+
+const nonWrapper = (_name: string, _config: any, _handler: any) => {};
+
+function createRegistrationContext(server: McpServer) {
+  const seed = {
+    seedTool(name: string, schema: any, handler: any) {
+      return server.registerTool(name, { description: "Seed", inputSchema: schema }, handler);
+    },
+    registerTool(name: string, config: any, handler: any) {
+      return server.registerTool(name, config, handler);
+    },
+  };
+  return { ...seed, registerTool: nonWrapper };
+}
+
+const ctx = createRegistrationContext(server);
+ctx.seedTool("kept_seed", { a: z.string() }, async ({ a }) => a);
+ctx.registerTool("shadowed_register", { inputSchema: { b: z.string() } }, async ({ b }) => b);
+`
+		r := scan(t, map[string]string{"app.ts": source})
+		hasKeptSeed := false
+		for _, tool := range r.Tools {
+			if tool.Name == "shadowed_register" {
+				t.Fatalf("shadowed registerTool must not leak seed.registerTool: tools=%+v", r.Tools)
+			}
+			if tool.Name == "kept_seed" {
+				hasKeptSeed = true
+			}
+		}
+		if !hasKeptSeed {
+			t.Fatalf("expected kept_seed to be extracted, got tools=%+v", r.Tools)
+		}
+		shadowCallLine := lineOf(t, source, `ctx.registerTool("shadowed_register"`)
+		if !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_server_receiver" && g.Line == shadowCallLine
+		}) {
+			t.Fatalf("shadowed registerTool call on line %d must report unresolved_server_receiver: %+v", shadowCallLine, r.UnresolvedRegistrations)
+		}
+
+		// Cross-file spread override shadowing via imported non-wrapper and nested spread.
+		seedFile := `import { McpServer } from "@modelcontextprotocol/server";
+export const server = new McpServer({ name: "cross-shadow", version: "1.0.0" });
+export const seed = {
+  seedTool(name: string, schema: any, handler: any) {
+    return server.registerTool(name, { description: "Seed", inputSchema: schema }, handler);
+  },
+  registerTool(name: string, config: any, handler: any) {
+    return server.registerTool(name, config, handler);
+  },
+};
+seed.registerTool("seed_direct", { inputSchema: {} }, async () => 1);
+`
+		helpersFile := `export const nonWrapper = (_name: string, _config: any, _handler: any) => {};
+export const override = { registerTool: nonWrapper };
+`
+		appFile := `import { z } from "zod";
+import { seed } from "./seed.js";
+import { nonWrapper, override } from "./helpers.js";
+
+const mergedDirect = { ...seed, registerTool: nonWrapper };
+mergedDirect.seedTool("kept_from_seed", { a: z.string() }, async ({ a }) => a);
+mergedDirect.registerTool("shadowed_direct", { inputSchema: { b: z.string() } }, async ({ b }) => b);
+
+const mergedSpread = { ...seed, ...override };
+mergedSpread.registerTool("shadowed_spread", { inputSchema: { c: z.string() } }, async ({ c }) => c);
+`
+		rCross := scan(t, map[string]string{
+			"seed.ts":    seedFile,
+			"helpers.ts": helpersFile,
+			"app.ts":     appFile,
+		})
+		for _, tool := range rCross.Tools {
+			if tool.Name == "shadowed_direct" || tool.Name == "shadowed_spread" {
+				t.Fatalf("cross-file shadowed registerTool must not extract %q: %+v", tool.Name, rCross.Tools)
+			}
+		}
+		if !slices.ContainsFunc(rCross.Tools, func(tool model.ToolFact) bool { return tool.Name == "kept_from_seed" }) {
+			t.Fatalf("expected kept_from_seed, got %+v", rCross.Tools)
+		}
+		for _, linePattern := range []string{`mergedDirect.registerTool("shadowed_direct"`, `mergedSpread.registerTool("shadowed_spread"`} {
+			wantLine := lineOf(t, appFile, linePattern)
+			if !slices.ContainsFunc(rCross.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+				return g.Path == "app.ts" && g.Line == wantLine && g.Reason == "unresolved_server_receiver"
+			}) {
+				t.Fatalf("expected unresolved_server_receiver at line %d (%s), got %+v", wantLine, linePattern, rCross.UnresolvedRegistrations)
+			}
 		}
 	})
 }

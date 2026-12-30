@@ -1,6 +1,11 @@
 package typescript
 
-import sitter "github.com/tree-sitter/go-tree-sitter"
+import (
+	"maps"
+	"slices"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+)
 
 func (f *sourceFile) ftToolObjectFields(n *sitter.Node) (fields, bool) {
 	if n == nil {
@@ -394,10 +399,17 @@ func (f *sourceFile) ftAppendNamedTool(site *sitter.Node, nameNode *sitter.Node,
 }
 
 func (f *sourceFile) ftTryToolElement(elem *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool) {
-	if elem == nil {
+	f.ftTryToolElementDepth(elem, localFns, existing, 0, make(map[uintptr]bool))
+}
+
+func (f *sourceFile) ftTryToolElementDepth(elem *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, depth int, seen map[uintptr]bool) {
+	if elem == nil || depth > maxToolListDepth || f.remaining <= 0 {
 		return
 	}
 	u := unwrapExpr(elem)
+	if u == nil {
+		return
+	}
 	if kind(u) == "identifier" {
 		if resolved := f.constantValue(u); resolved != nil {
 			resolved = unwrapExpr(resolved)
@@ -406,16 +418,20 @@ func (f *sourceFile) ftTryToolElement(elem *sitter.Node, localFns map[string]*si
 			}
 		}
 	}
+	if u == nil || seen[u.Id()] {
+		return
+	}
+	seen[u.Id()] = true
 	switch kind(u) {
 	case "ternary_expression":
 		if f.mutated[u.Id()] {
 			return
 		}
 		if consequence := u.ChildByFieldName("consequence"); consequence != nil {
-			f.ftTryToolElement(consequence, localFns, existing)
+			f.ftTryToolElementDepth(consequence, localFns, existing, depth+1, seen)
 		}
 		if alternative := u.ChildByFieldName("alternative"); alternative != nil {
-			f.ftTryToolElement(alternative, localFns, existing)
+			f.ftTryToolElementDepth(alternative, localFns, existing, depth+1, seen)
 		}
 	case "object":
 		obj := f.object(u)
@@ -447,7 +463,7 @@ func (f *sourceFile) ftTryToolElement(elem *sitter.Node, localFns map[string]*si
 	case "call_expression":
 		if target := f.callTargets[u.Id()]; target != nil && f.isIdentityFunction(target) {
 			if arg := onlyArgument(u.ChildByFieldName("arguments")); arg != nil {
-				f.ftTryToolElement(arg, localFns, existing)
+				f.ftTryToolElementDepth(arg, localFns, existing, depth+1, seen)
 			}
 			return
 		}
@@ -626,7 +642,48 @@ func (f *sourceFile) ftScanLoops(n *sitter.Node, localFns map[string]*sitter.Nod
 	}
 }
 
-func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, seen map[uintptr]bool) {
+type ftRegistrarTracker struct {
+	fnNodes   map[uintptr]*sitter.Node
+	succeeded map[uintptr]bool
+	failed    map[uintptr]bool
+}
+
+func (f *sourceFile) ftSuppressRegistrarLoopGaps(fnNode *sitter.Node) {
+	if fnNode == nil {
+		return
+	}
+	for _, reg := range f.registrations {
+		if reg.owner == nil || reg.owner.Id() != fnNode.Id() || reg.call == nil {
+			continue
+		}
+		site := *f.location(reg.call)
+		for i := range f.deferredRegs {
+			if !sameCallSite(f.deferredRegs[i].site, site) || len(f.deferredRegs[i].staged.unresolvedRegistrations) == 0 {
+				continue
+			}
+			kept := f.deferredRegs[i].staged.unresolvedRegistrations[:0]
+			for _, u := range f.deferredRegs[i].staged.unresolvedRegistrations {
+				if u.Reason == "loop_registration" {
+					continue
+				}
+				kept = append(kept, u)
+			}
+			f.deferredRegs[i].staged.unresolvedRegistrations = kept
+		}
+		if len(f.result.UnresolvedRegistrations) > 0 {
+			kept := f.result.UnresolvedRegistrations[:0]
+			for _, u := range f.result.UnresolvedRegistrations {
+				if u.Path == site.Path && u.Line == site.StartLine && u.Reason == "loop_registration" {
+					continue
+				}
+				kept = append(kept, u)
+			}
+			f.result.UnresolvedRegistrations = kept
+		}
+	}
+}
+
+func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, seen map[uintptr]bool, tracker *ftRegistrarTracker) {
 	callee := unwrapExpr(call.ChildByFieldName("function"))
 	if kind(callee) != "identifier" {
 		return
@@ -645,6 +702,9 @@ func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[stri
 				return
 			}
 		}
+	}
+	if tracker != nil {
+		tracker.fnNodes[fnNode.Id()] = fnNode
 	}
 	argsNode := call.ChildByFieldName("arguments")
 	var args []*sitter.Node
@@ -679,27 +739,36 @@ func (f *sourceFile) ftProcessRegistrarCall(call *sitter.Node, localFns map[stri
 			for _, elem := range elems {
 				f.ftTryToolElement(elem, localFns, existing)
 			}
+			if tracker != nil {
+				tracker.succeeded[fnNode.Id()] = true
+			}
 			return
 		}
-		if f.ftEnqueueDeclarativeMap(toolsNode, seen) {
+		if f.ftEnqueueDeclarativeMapStatus(toolsNode, seen) == declMapEnqueued {
+			if tracker != nil {
+				tracker.succeeded[fnNode.Id()] = true
+			}
 			return
 		}
 	}
+	if tracker != nil {
+		tracker.failed[fnNode.Id()] = true
+	}
 }
 
-func (f *sourceFile) ftScanCallSites(n *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, seen map[uintptr]bool, depth int) {
+func (f *sourceFile) ftScanCallSites(n *sitter.Node, localFns map[string]*sitter.Node, existing map[string]bool, seen map[uintptr]bool, tracker *ftRegistrarTracker, depth int) {
 	if n == nil || depth > maxDepth || f.remaining < 0 {
 		return
 	}
 	switch kind(n) {
 	case "call_expression":
-		f.ftProcessRegistrarCall(n, localFns, existing, seen)
+		f.ftProcessRegistrarCall(n, localFns, existing, seen, tracker)
 		f.ftProcessServerConfigCall(n, seen)
 	case "new_expression":
 		f.ftProcessServerConfigCall(n, seen)
 	}
 	for c := range children(n) {
-		f.ftScanCallSites(c, localFns, existing, seen, depth+1)
+		f.ftScanCallSites(c, localFns, existing, seen, tracker, depth+1)
 	}
 }
 
@@ -710,6 +779,16 @@ func (f *sourceFile) ftMaterializeFactoryLoopTools() {
 	existing := f.ftExistingToolNames()
 	localFns := f.ftCollectLocalFunctions(f.rootNode)
 	seen := make(map[uintptr]bool)
+	tracker := &ftRegistrarTracker{
+		fnNodes:   make(map[uintptr]*sitter.Node),
+		succeeded: make(map[uintptr]bool),
+		failed:    make(map[uintptr]bool),
+	}
 	f.ftScanLoops(f.rootNode, localFns, existing, 0)
-	f.ftScanCallSites(f.rootNode, localFns, existing, seen, 0)
+	f.ftScanCallSites(f.rootNode, localFns, existing, seen, tracker, 0)
+	for _, fnID := range slices.Sorted(maps.Keys(tracker.succeeded)) {
+		if !tracker.failed[fnID] {
+			f.ftSuppressRegistrarLoopGaps(tracker.fnNodes[fnID])
+		}
+	}
 }
