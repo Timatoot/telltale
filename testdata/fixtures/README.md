@@ -29,6 +29,18 @@ Run these fixtures from the repository root with `bash scripts/check-acceptance.
 | `rules` | Handler source shared by the hermetic rule-engine tests. |
 | `v3_transport_vuln` / `v3_transport_benign` | Static HTTP/SSE transport fixtures (`server.py` and `src/index.ts`): positive fixture emits `TRANSPORT-UNAUTH-EXPOSED`, `TRANSPORT-MISSING-AUTH`, `TRANSPORT-DNS-REBINDING`, and `TRANSPORT-WILDCARD-CORS` (5 findings total); benign fixture passes with auth, Host/Origin protection, and non-wildcard CORS. |
 
+### Discovery fixture suites
+
+These source-only fixtures cover static discovery beyond direct SDK registration. Their manifests, schemas, and handlers are synthetic; no target code is executed and external schema URIs use `.invalid` hosts.
+
+| Directory | Expected result |
+| --- | --- |
+| `tier2_discovery/tools_json_proxy` | TypeScript low-level `Server` proxy reads `ts/tools.json` (`search_documents` has a poisoned description and remote `$ref`; `lookup_document` is benign) and forwards `tools/call` generically; Python `Server(on_list_tools=..., on_call_tool=...)` resolves `python/pkg/tools.json` through `contract.py`, `ROUTES`, and `read_document` handler taint. 4 tools, 3 findings (`POISON-PROMPT-OVERRIDE`, `SCHEMA-REMOTE-REF`, `FS-PATH-TRAVERSAL`), one deduplicated `unresolved_dispatch` gap; both manifests stay in `Snapshot.ManifestFiles`, never in `Snapshot.Files` or Opengrep. |
+| `tier2_discovery/nestjs_mcp` | `@rekog/mcp-nest` `@McpController` + `@Tool` methods with `@Payload()`: vulnerable `run_diagnostic` (`CMD-INJECTION`) and `read_note` (`FS-PATH-TRAVERSAL`) invoke a constructor-injected cross-file `AnkiClient`, alongside benign `ping_sync`. 3 tools, 2 findings, zero extraction gaps. |
+| `tier2_discovery/py_class_registry` | Python class-instance dictionary registry (`TOOLS = {...}; TOOLS = filter_disabled_tools(TOOLS)`, inherited `BaseTool.execute` vs benign `EchoTool` override, `@server.list_tools()` / `@server.call_tool()`) and `self.modules` `.items()` loop with `if module_name == "dns":` narrowing (`DNSModule` vulnerable, `TCPModule` benign). 4 tools, 2 `CMD-INJECTION` findings, zero `loop_registration` or other gaps. |
+
+`TestTier2DiscoveryFixtures` (`internal/extract`) and `TestTier2DiscoveryFixtureAudit` (`internal/audit`) exercise all three directories end-to-end; `TestTier3ProxySpreadArgumentsNegativeControl`, `TestTier3ZeroCatalogProxyNegativeControl`, and `TestTier3ReflectiveStdlibJSONRPCNegativeControl` pin the explicit Tier 3 negative controls.
+
 ### v3 Stage 1 fixture pairs
 
 These synthetic fixtures model shell/code injection, workspace prefix-confusion, arbitrary URL fetching, SQL concatenation, and resource traversal patterns. They are source-only scanner inputs: no fixture dependencies are installed and no target code, subprocess, network request, or database operation is executed. Network literals use loopback. They model vulnerability primitives rather than claiming to reproduce a particular published CVE.

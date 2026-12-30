@@ -218,15 +218,15 @@ golangci-lint run ./internal/extract/python/...
 
 - **Depends on:** Slices 1, 2, 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` Positive & negative synthetic fixtures under `testdata/fixtures/tier2_discovery/`:
+  - [x] `[CREATE]` Positive & negative synthetic fixtures under `testdata/fixtures/tier2_discovery/`:
     - `tools_json_proxy/` (TS `tools.json` proxy with poisoned tool description -> `POISON-PROMPT-OVERRIDE` + benign control; Python `Server(on_list_tools=..., on_call_tool=...)` + `tools.json` + `ROUTES` with vulnerable tool).
     - `nestjs_mcp/` (`@rekog/mcp-nest` `@McpController` + `@Tool` with vulnerable tool and benign control).
     - `py_class_registry/` (`pal-mcp` class-instance dict + `mcpcap` `self.modules` loop with vulnerable and benign tools).
-  - [ ] `[CREATE]` Explicit Tier 3 negative-control unit tests verifying that:
+  - [x] `[CREATE]` Explicit Tier 3 negative-control unit tests verifying that:
     - JS `Proxy` variadic `...args` wrapping `server.tool` still emits `spread_arguments` cleanly.
     - Python zero-SDK `getattr(self, 't_' + name)` still emits `manual_jsonrpc_mcp_dispatch` cleanly.
     - Pure stdio-to-HTTP proxy with zero `tools.json` emits 0 tools and `unresolved_listing` (`[T2-RISK-06]`).
-  - [ ] `[MODIFY]` Living docs (in-place present-tense updates ONLY — no milestone/slice tags or `PLAN_*` links):
+  - [x] `[MODIFY]` Living docs (in-place present-tense updates ONLY — no milestone/slice tags or `PLAN_*` links):
     - `docs/architecture/static-pipeline.md` §1 & §2.1 (add bounded `tools.json` manifest snapshot contract, `@rekog/mcp-nest` decorator extraction, Python `Server(on_list_tools=..., on_call_tool=...)`, class-instance registries, and bound-method resolution).
     - `docs/architecture/cross-file-discovery.md` §4.1–§4.3 (document manifest-backed listings, filter-reassigned static dicts, polymorphic `.execute()` dispatch, and narrowed `.items()` dict loops).
 
