@@ -1448,14 +1448,10 @@ func (f *sourceFile) observeRouterCallAt(call *sitter.Node, env *scope, owner, t
 		return
 	}
 
-	if !isTop {
-		return
-	}
-
 	// Descend into inline thunk arguments of higher-order wrappers such as
 	// runWithCallAttribution(..., () => dispatchToolRequest(req)) even when the
 	// wrapper itself is imported or otherwise opaque.
-	if thunkDepth < maxRouterDepth {
+	if isTop && thunkDepth < maxRouterDepth {
 		f.observeThunkArguments(args, env, owner, thunkDepth+1)
 	}
 
@@ -1485,6 +1481,10 @@ func (f *sourceFile) observeRouterCallAt(call *sitter.Node, env *scope, owner, t
 			return
 		}
 		pos++
+		if b := f.value(arg, env); b.reqParamsOwner == owner.Id() {
+			del.paramFwds = append(del.paramFwds, paramForward{from: bindingReqPos(b), to: pos})
+			continue
+		}
 		kk, kp := f.dispatchSelector(arg, owner, env)
 		if kk == dispatchArgReqName {
 			del.hasReqName = true

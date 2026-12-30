@@ -399,6 +399,101 @@ func (f *sourceFile) materializeFunctionToolExports() {
 	}
 }
 
+func (f *sourceFile) resolveProjectionFunction(n *sitter.Node) *sitter.Node {
+	if n == nil {
+		return nil
+	}
+	u := unwrapExpr(n)
+	if isFunction(u) {
+		return u
+	}
+	if resolved := unwrapExpr(f.constantValue(u)); isFunction(resolved) {
+		return resolved
+	}
+	if fn := f.nodeFuncNodes[u.Id()]; fn != nil && isFunction(fn) {
+		return fn
+	}
+	return nil
+}
+
+func (f *sourceFile) projectionParamName(fn *sitter.Node, index int) string {
+	params := f.callbackParamPatterns(fn)
+	if index < 0 || index >= len(params) || params[index] == nil {
+		return ""
+	}
+	param := params[index]
+	if kind(param) == "assignment_pattern" || kind(param) == "object_assignment_pattern" {
+		param = param.ChildByFieldName("left")
+	}
+	if kind(param) != "identifier" {
+		return ""
+	}
+	return f.text(param)
+}
+
+func (f *sourceFile) returnProjectsToolName(ret *sitter.Node, paramName string, depth int) bool {
+	if ret == nil || paramName == "" || depth > 2 || f.remaining < 0 {
+		return false
+	}
+	ret = unwrapExpr(ret)
+	switch kind(ret) {
+	case "object":
+		obj := f.object(ret)
+		nameNode := obj.values["name"]
+		return nameNode != nil && f.memberPropNamed(nameNode, paramName, "name")
+	case "call_expression":
+		if depth >= 2 {
+			return false
+		}
+		arg := first(ret.ChildByFieldName("arguments"))
+		if arg == nil || kind(arg) == "spread_element" || !f.identifierNamed(arg, paramName) {
+			return false
+		}
+		helper := f.resolveProjectionFunction(ret.ChildByFieldName("function"))
+		if helper == nil {
+			return false
+		}
+		helperParam := f.projectionParamName(helper, 0)
+		if helperParam == "" {
+			return false
+		}
+		return f.functionProjectsToolName(helper, helperParam, depth+1)
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) functionProjectsToolName(fn *sitter.Node, paramName string, depth int) bool {
+	if fn == nil || paramName == "" || depth > 2 || f.remaining < 0 {
+		return false
+	}
+	returns, ok := f.functionReturnExprs(fn)
+	if !ok || len(returns) == 0 {
+		return false
+	}
+	for _, ret := range returns {
+		if !f.returnProjectsToolName(ret, paramName, depth) {
+			return false
+		}
+	}
+	return true
+}
+
+// validateToolListMapCallback accepts projections that preserve each descriptor's
+// own name identity, either directly (`t => ({ name: t.name, ... })`) or through
+// one local helper whose returns do the same. Dynamic name rewrites fail closed.
+func (f *sourceFile) validateToolListMapCallback(cb *sitter.Node) bool {
+	fn := f.resolveProjectionFunction(cb)
+	if fn == nil || f.remaining < 0 {
+		return false
+	}
+	paramName := f.projectionParamName(fn, 0)
+	if paramName == "" {
+		return false
+	}
+	return f.functionProjectsToolName(fn, paramName, 0)
+}
+
 func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, depth int, forExport bool, classID uint64, loc model.Location) *toolListExpr {
 	if call == nil || depth > maxToolListDepth || f.remaining < 0 {
 		return nil
@@ -418,21 +513,19 @@ func (f *sourceFile) buildCallToolListExpr(call *sitter.Node, trail constTrail, 
 		switch prop {
 		case "map":
 			obj := unwrapExpr(fn.ChildByFieldName("object"))
+			cb := onlyArgument(call.ChildByFieldName("arguments"))
 			if kind(obj) == "call_expression" {
 				if collKind, ok := f.objectCollectionCalls[obj.Id()]; ok {
-					cb := onlyArgument(call.ChildByFieldName("arguments"))
-					if cb != nil {
-						resolved := unwrapExpr(f.constantValue(cb))
-						if isFunction(resolved) {
-							cb = resolved
-						}
-						if isFunction(cb) {
-							return f.buildRecordCollectionToolList(obj, collKind, cb, trail, depth, forExport, loc)
-						}
+					if cbFn := f.resolveProjectionFunction(cb); cbFn != nil {
+						return f.buildRecordCollectionToolList(obj, collKind, cbFn, trail, depth, forExport, loc)
 					}
 					return nil
 				}
 			}
+			if cb == nil || !f.validateToolListMapCallback(cb) {
+				return nil
+			}
+			return f.buildToolListExprInClass(obj, trail, depth+1, forExport, classID)
 		case "filter":
 			return f.buildToolListExprInClass(fn.ChildByFieldName("object"), trail, depth+1, forExport, classID)
 		case "concat":

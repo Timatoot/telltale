@@ -861,6 +861,21 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 			b.graphOwner, b.graphSlot = owner.Id(), facts.Slot{Position: pos, Field: key}
 			env.names[local] = b
 		}
+		bindRequestField := func(local, key string) {
+			if local == "" {
+				return
+			}
+			b := env.names[local]
+			switch key {
+			case "name":
+				b.reqNameOwner, b.reqPos = owner.Id(), pos
+			case "arguments":
+				b.reqArgsOwner, b.reqPos = owner.Id(), pos
+			case "uri":
+				b.reqURIOwner, b.reqPos = owner.Id(), pos
+			}
+			env.names[local] = b
+		}
 		if name != "" {
 			bind(name, "")
 		}
@@ -869,6 +884,15 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 			if pos == 1 {
 				inlineTypes = f.extractInlineObjectTypes(formal)
 			}
+			patternHasKey := func(key string) bool {
+				for field := range children(param) {
+					if f.pairPatternKey(field) == key {
+						return true
+					}
+				}
+				return false
+			}
+			directParams := pos >= 2 || (pos == 1 && patternHasKey("name") && patternHasKey("arguments"))
 			seenKeys := make(map[string]bool)
 			for field := range children(param) {
 				key := f.pairPatternKey(field)
@@ -876,11 +900,26 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 				if kind(local) == "pair_pattern" {
 					local = local.ChildByFieldName("value")
 				}
-				if kind(local) == "assignment_pattern" || kind(local) == "object_assignment_pattern" {
-					local = local.ChildByFieldName("left")
-				}
-				if key != "" && (kind(local) == "shorthand_property_identifier_pattern" || kind(local) == "identifier") {
-					bind(f.text(local), key)
+				if key == "params" && kind(local) == "object_pattern" {
+					paramsBinding := binding{
+						paramOwner:     owner.Id(),
+						public:         "params",
+						reqParamsOwner: owner.Id(),
+						reqPos:         pos,
+						graphOwner:     owner.Id(),
+						graphSlot:      facts.Slot{Position: pos, Field: "params"},
+					}
+					f.bindNestedParamsPattern(env, local, owner, pos, paramsBinding)
+				} else {
+					if kind(local) == "assignment_pattern" || kind(local) == "object_assignment_pattern" {
+						local = local.ChildByFieldName("left")
+					}
+					if key != "" && (kind(local) == "shorthand_property_identifier_pattern" || kind(local) == "identifier") {
+						bind(f.text(local), key)
+						if directParams && (key == "name" || key == "arguments" || key == "uri") {
+							bindRequestField(f.text(local), key)
+						}
+					}
 				}
 				if pos == 1 && key != "" && !seenKeys[key] {
 					seenKeys[key] = true
@@ -905,6 +944,33 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 		for param := range children(owner.ChildByFieldName("parameters")) {
 			add(param)
 		}
+	}
+}
+
+// bindNestedParamsPattern binds one level of destructured request params such
+// as `async ({ params: { name, arguments: args } }) => ...`.
+func (f *sourceFile) bindNestedParamsPattern(env *scope, pattern, owner *sitter.Node, pos int, base binding) {
+	if pattern == nil || env == nil || owner == nil {
+		return
+	}
+	for field := range children(pattern) {
+		key := f.pairPatternKey(field)
+		local := field
+		if kind(local) == "pair_pattern" {
+			local = local.ChildByFieldName("value")
+		}
+		if kind(local) == "assignment_pattern" || kind(local) == "object_assignment_pattern" {
+			local = local.ChildByFieldName("left")
+		}
+		if key == "" || (kind(local) != "identifier" && kind(local) != "shorthand_property_identifier_pattern") {
+			continue
+		}
+		inner := member(base, key)
+		inner.graphOwner, inner.graphSlot = owner.Id(), facts.Slot{Position: pos, Field: key}
+		if inner.reqPos == 0 {
+			inner.reqPos = pos
+		}
+		env.names[f.text(local)] = inner
 	}
 }
 
