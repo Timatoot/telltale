@@ -229,9 +229,9 @@ golangci-lint run ./internal/extract/typescript/...
 
 - **Depends on:** Slices 1, 2, 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` Positive and negative synthetic fixtures under `testdata/fixtures/ts_sdk_v2_wrappers/` (covering `agents/mcp` + `McpRegistrationContext` `registerTool`/`accountTool` + `forEach` loop + `dialectNeutral` + `lenientString` + `P + '_guide'` + `toolName || "default"` + vendored `McpServer`, with a vulnerable `CMD-INJECTION` or `SSRF-UNRESTRICTED-URL` tool and a clean benign control).
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor_test.go` or dedicated `sdk_v2_wrappers_fixture_test.go` asserting end-to-end static audit findings and zero `unresolved_server_receiver` / `computed_name` / `unresolved_input_schema` on the synthetic fixture.
-  - [ ] `[MODIFY]` Living docs (in-place present-tense updates ONLY — no milestone/slice tags or `PLAN_*` links):
+  - [x] `[CREATE]` Positive and negative synthetic fixtures under `testdata/fixtures/ts_sdk_v2_wrappers/` (covering `agents/mcp` + `McpRegistrationContext` `registerTool`/`accountTool` + `forEach` loop + `dialectNeutral` + `lenientString` + `P + '_guide'` + `toolName || "default"` + vendored `McpServer`, with a vulnerable `CMD-INJECTION` or `SSRF-UNRESTRICTED-URL` tool and a clean benign control).
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor_test.go` or dedicated `sdk_v2_wrappers_fixture_test.go` asserting end-to-end static audit findings and zero `unresolved_server_receiver` / `computed_name` / `unresolved_input_schema` on the synthetic fixture.
+  - [x] `[MODIFY]` Living docs (in-place present-tense updates ONLY — no milestone/slice tags or `PLAN_*` links):
     - `docs/architecture/static-pipeline.md` §2.1 (add `@modelcontextprotocol/core`, `agents/mcp`, vendored `McpServer` structural recognition, monkey-patch hygiene).
     - `docs/architecture/cross-file-discovery.md` §2.1 & §3.1 & §3.3 (document typed wrapper-table interface association, options-callback & BFS wrapper-table propagation, `+` concat, `||`/`??` param fallback, `z.preprocess`, field-schema helpers, and 1-hop schema-preserving wrapper unwrapping).
 
