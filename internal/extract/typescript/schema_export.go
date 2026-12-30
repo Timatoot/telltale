@@ -90,6 +90,7 @@ type annotationSummary struct {
 	titleOpaque bool
 	titleExpr   *constExpr
 	unresolved  []string
+	ref         importRef
 }
 
 type pendingSchema struct {
@@ -1010,22 +1011,7 @@ func (m *moduleSummary) resolvePendingSchema(index moduleIndex, tool *model.Tool
 	if valid {
 		m.applySchemaSummary(index, tool, summary)
 		if p.mode == pendingOverloadTwo && p.annotations != nil {
-			tool.Annotations = p.annotations.annotations
-			tool.AnnotationTitleOpaque = p.annotations.titleOpaque
-			if p.annotations.titleExpr != nil {
-				if s := m.evalConstString(index, p.annotations.titleExpr); s != nil {
-					tool.Annotations.Title = s
-					tool.AnnotationTitleOpaque = false
-				} else {
-					tool.AnnotationTitleOpaque = true
-					m.remaining -= 64 + len(tool.ToolID) + len("annotation:title")
-					m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: "annotation:title"})
-				}
-			}
-			for _, field := range p.annotations.unresolved {
-				m.remaining -= 64 + len(tool.ToolID) + len(field)
-				m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{ToolID: tool.ToolID, Field: field})
-			}
+			m.applyAnnotationSummary(index, tool, p.annotations)
 		}
 		return
 	}
@@ -1073,6 +1059,15 @@ func (f *sourceFile) summarizeAnnotations(n *sitter.Node) *annotationSummary {
 	if n == nil {
 		return summary
 	}
+	if ref, found, invalid := f.annotationImportRef(n); found {
+		if !invalid {
+			summary.ref = ref
+			return summary
+		}
+		n = nil
+	} else {
+		n = f.constantValue(n)
+	}
 	obj := f.object(n)
 	title := f.constString(obj.values["title"])
 	if title == nil && (!obj.complete || obj.values["title"] != nil) {
@@ -1095,14 +1090,19 @@ func (f *sourceFile) summarizeAnnotations(n *sitter.Node) *annotationSummary {
 		{"readOnlyHint", &summary.annotations.ReadOnlyHint},
 		{"destructiveHint", &summary.annotations.DestructiveHint},
 		{"openWorldHint", &summary.annotations.OpenWorldHint},
+		{"idempotentHint", &summary.annotations.IdempotentHint},
 	} {
-		value := unwrapExpr(obj.values[hint.key])
+		raw := obj.values[hint.key]
+		value := unwrapExpr(raw)
+		if resolved := f.constantValue(raw); resolved != nil {
+			value = resolved
+		}
 		switch kind(value) {
 		case "true", "false":
 			b := value.Kind() == "true"
 			*hint.out = &b
 		case "":
-			if obj.complete {
+			if raw == nil && (obj.complete || hint.key == "idempotentHint") {
 				continue
 			}
 			fallthrough

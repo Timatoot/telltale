@@ -484,6 +484,9 @@ func (f *sourceFile) analyzeRegWrappers() {
 	}
 	regCount := make(map[uintptr]int)
 	for _, reg := range f.registrations {
+		if reg.call != nil && f.suppressedRegCalls[reg.call.Id()] {
+			continue
+		}
 		if reg.owner != nil {
 			regCount[reg.owner.Id()]++
 		}
@@ -493,6 +496,9 @@ func (f *sourceFile) analyzeRegWrappers() {
 			return
 		}
 		reg := &f.registrations[i]
+		if reg.call != nil && f.suppressedRegCalls[reg.call.Id()] {
+			continue
+		}
 		fn := reg.owner
 		if fn == nil || regCount[fn.Id()] != 1 {
 			continue
@@ -1542,6 +1548,7 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 	savedResourceReaders := f.resourceReaders
 	savedResourceLists := f.resourceLists
 	savedPendingDescs := f.pendingDescs
+	savedPendingAnnotations := f.pendingAnnotations
 	savedPendingToolNames := f.pendingToolNames
 	savedUnresolvedToolNames := f.unresolvedToolNames
 	savedPendingListings := f.pendingListings
@@ -1561,6 +1568,7 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
 	f.resourceLists = make(map[serverInstanceKey]bool)
 	f.pendingDescs = nil
+	f.pendingAnnotations = nil
 	f.pendingToolNames = make(map[int]*constExpr)
 	f.unresolvedToolNames = make(map[int]bool)
 	f.pendingListings = nil
@@ -1580,6 +1588,7 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 		resourceReaders:         f.resourceReaders,
 		resourceLists:           f.resourceLists,
 		pendingDescs:            f.pendingDescs,
+		pendingAnnotations:      f.pendingAnnotations,
 		pendingToolNames:        f.pendingToolNames,
 		unresolvedToolNames:     f.unresolvedToolNames,
 		pendingListings:         f.pendingListings,
@@ -1602,6 +1611,7 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 	f.resourceReaders = savedResourceReaders
 	f.resourceLists = savedResourceLists
 	f.pendingDescs = savedPendingDescs
+	f.pendingAnnotations = savedPendingAnnotations
 	f.pendingToolNames = savedPendingToolNames
 	f.unresolvedToolNames = savedUnresolvedToolNames
 	f.pendingListings = savedPendingListings
@@ -2360,6 +2370,7 @@ func (m *moduleSummary) stageImportedWrapperCall(iwc importedWrapperCall, spec *
 		targetPositions:         tmp.targetPositions,
 		pendingSchemas:          tmp.pendingSchemas,
 		pendingDescs:            tmp.pendingDescs,
+		pendingAnnotations:      tmp.pendingAnnotations,
 		pendingToolNames:        tmp.pendingToolNames,
 		unresolvedToolNames:     tmp.unresolvedToolNames,
 		unresolvedRegistrations: tmp.result.UnresolvedRegistrations,
@@ -2493,6 +2504,10 @@ func (m *moduleSummary) materializeImportedWrapperCall(iwc importedWrapperCall, 
 					})
 				}
 			}
+			return
+		}
+		if ann.ref.file != "" {
+			m.pendingAnnotations = append(m.pendingAnnotations, pendingAnnotation{toolIdx: toolIdx, ref: ann.ref})
 			return
 		}
 		t.Annotations = ann.annotations

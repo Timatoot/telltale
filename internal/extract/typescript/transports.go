@@ -560,7 +560,9 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		f.deferTransport(func() {
 			f.dnsOptionsFromArgs(id, args)
 		})
-	case "@modelcontextprotocol/server.createMcpHandler":
+	case "@modelcontextprotocol/server.createMcpHandler", "@modelcontextprotocol/core.createMcpHandler",
+		"@modelcontextprotocol/node.createMcpHandler",
+		"agents/mcp.createMcpHandler", "agents/mcp/server.createMcpHandler":
 		kindName = "streamable_http"
 		f.transports.Options(id).HelperOnly = true
 		f.deferTransport(func() {

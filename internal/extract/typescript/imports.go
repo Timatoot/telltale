@@ -123,6 +123,11 @@ type moduleSummary struct {
 	transportSummary      facts.TransportModuleSummary
 	result                facts.Result
 	receiverGaps          []model.UnresolvedRegistration
+	vendoredSDKClasses    map[string]role
+	isVendoredSDKFile     bool
+	vendoredClassUses     map[importRef]bool
+	annotationExports     map[string]*annotationSummary
+	pendingAnnotations    []pendingAnnotation
 }
 
 type importRef struct{ file, name string }
@@ -255,13 +260,16 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 		f.recordMCPImport(*spec, int(source.StartPosition().Row)+1)
 	}
 	b := binding{role: moduleRole(spec)}
-	for _, pkg := range []string{"@modelcontextprotocol/server", "@modelcontextprotocol/node", "@modelcontextprotocol/express"} {
+	for _, pkg := range []string{"@modelcontextprotocol/server", "@modelcontextprotocol/node", "@modelcontextprotocol/express", "@modelcontextprotocol/core", "agents/mcp"} {
 		if *spec == pkg || strings.HasPrefix(*spec, pkg+"/") {
 			b.qualified = pkg
 			if record && strings.HasPrefix(*spec, pkg+"/auth") {
 				f.result.OAuthScopeDetected = true
 			}
 		}
+	}
+	if *spec == "agents/mcp/server" {
+		b.qualified = *spec
 	}
 	switch strings.TrimPrefix(*spec, "node:") {
 	case "fs", "fs/promises", "path", "child_process", "http", "https", "http2", "url", "vm", "net", "tls", "dns/promises":
@@ -287,7 +295,10 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 
 func (f *sourceFile) recordMCPImport(spec string, line int) {
 	if strings.HasPrefix(spec, "@modelcontextprotocol/") ||
-		spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") {
+		spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") ||
+		spec == "tmcp" || strings.HasPrefix(spec, "tmcp/") ||
+		spec == "@remote-mcp/server" || strings.HasPrefix(spec, "@remote-mcp/server/") ||
+		spec == "agents/mcp" || strings.HasPrefix(spec, "agents/mcp/") {
 		if f.sdkLine == 0 || line < f.sdkLine {
 			f.sdkLine = line
 		}
@@ -361,7 +372,7 @@ func (f *sourceFile) finishMCPIndicators() {
 	for _, key := range slices.Sorted(maps.Keys(f.wrapperLines)) {
 		f.addMCPIndicator(f.wrapperLines[key], facts.MCPUnsupportedFramework, key)
 	}
-	if f.listLine != 0 && f.callLine != 0 {
+	if f.listLine != 0 && f.callLine != 0 && !f.isVendoredSDKFile {
 		f.addMCPIndicator(max(f.listLine, f.callLine), facts.MCPManualDispatch, "")
 	}
 }

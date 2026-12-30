@@ -16,6 +16,112 @@ import (
 
 const maxPropDepth = 4
 
+func isCreateMcpHandlerQualified(q string) bool {
+	switch q {
+	case "@modelcontextprotocol/server.createMcpHandler", "@modelcontextprotocol/core.createMcpHandler",
+		"@modelcontextprotocol/node.createMcpHandler",
+		"agents/mcp.createMcpHandler", "agents/mcp/server.createMcpHandler":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) observeCreateMcpHandlerCall(call *sitter.Node, ref binding) {
+	if call == nil || !isCreateMcpHandlerQualified(ref.qualified) {
+		return
+	}
+	cb := unwrapExpr(first(call.ChildByFieldName("arguments")))
+	if cb == nil || (kind(cb) != "arrow_function" && kind(cb) != "function_expression") {
+		return
+	}
+	if f.mcpHandlerCallbacks == nil {
+		f.mcpHandlerCallbacks = make(map[uintptr]serverInstanceKey)
+	}
+	if _, exists := f.mcpHandlerCallbacks[cb.Id()]; !exists {
+		f.mcpHandlerCallbacks[cb.Id()] = f.instanceKey(call.Id())
+	}
+}
+
+func (f *sourceFile) mcpHandlerCallbackBindsServer(fn, param *sitter.Node, pb binding) bool {
+	if pb.role != unknown || param == nil {
+		return false
+	}
+	var pattern, typeNode *sitter.Node
+	switch kind(param) {
+	case "required_parameter", "optional_parameter":
+		pattern = param.ChildByFieldName("pattern")
+		typeNode = param.ChildByFieldName("type")
+	case "identifier":
+		pattern = param
+	default:
+		return false
+	}
+	if kind(pattern) != "identifier" {
+		return false
+	}
+	name := f.text(pattern)
+	if f.callbackUsesRegistrationReceiver(fn, name) {
+		return true
+	}
+	if typeNode == nil {
+		return true
+	}
+	return !f.mcpHandlerRequestOrEnvType(typeNode)
+}
+
+func (f *sourceFile) mcpHandlerRequestOrEnvType(typeNode *sitter.Node) bool {
+	if typeNode == nil {
+		return false
+	}
+	for depth := 0; typeNode != nil && depth < 8; depth++ {
+		if kind(typeNode) == "type_identifier" {
+			break
+		}
+		typeNode = first(typeNode)
+	}
+	if typeNode == nil || kind(typeNode) != "type_identifier" {
+		return false
+	}
+	raw := strings.ToLower(f.text(typeNode))
+	return strings.Contains(raw, "request") || strings.Contains(raw, "env") ||
+		strings.Contains(raw, "context") || raw == "req" || raw == "ctx" ||
+		raw == "incomingmessage" || raw == "serverresponse"
+}
+
+func (f *sourceFile) callbackUsesRegistrationReceiver(fn *sitter.Node, paramName string) bool {
+	if fn == nil || paramName == "" {
+		return false
+	}
+	body := fn.ChildByFieldName("body")
+	found := false
+	var visit func(*sitter.Node, int)
+	visit = func(n *sitter.Node, depth int) {
+		if n == nil || found || depth > 64 || f.remaining < 0 {
+			return
+		}
+		f.remaining--
+		if isFunction(n) && n.Id() != fn.Id() {
+			return
+		}
+		if n.Kind() == "member_expression" {
+			obj := unwrapExpr(n.ChildByFieldName("object"))
+			if kind(obj) == "identifier" && f.text(obj) == paramName {
+				switch f.text(n.ChildByFieldName("property")) {
+				case "registerTool", "tool":
+					found = true
+					return
+				}
+			}
+		}
+		for child := range children(n) {
+			visit(child, depth+1)
+		}
+	}
+	visit(body, 0)
+	return found
+}
+
 type serverInstanceKey struct {
 	file string
 	id   uint64
@@ -129,6 +235,7 @@ type stagedModule struct {
 	resourceReaders         map[serverInstanceKey]handlerRef
 	resourceLists           map[serverInstanceKey]bool
 	pendingDescs            []pendingDesc
+	pendingAnnotations      []pendingAnnotation
 	pendingToolNames        map[int]*constExpr
 	unresolvedToolNames     map[int]bool
 	pendingListings         []pendingListing
@@ -531,6 +638,128 @@ func (f *sourceFile) materializeConstExports() {
 	}
 }
 
+func (f *sourceFile) materializeAnnotationExports() {
+	if len(f.exportConstCandidates) == 0 {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.exportConstCandidates)) {
+		if f.remaining < 0 {
+			return
+		}
+		cand := f.exportConstCandidates[name]
+		if cand.node == nil && cand.imported.file == "" {
+			continue
+		}
+		if cand.node != nil && f.mutated[cand.node.Id()] {
+			continue
+		}
+		if cand.imported.file != "" && f.isMutatedImport(cand.imported) {
+			continue
+		}
+		var summary *annotationSummary
+		switch {
+		case cand.node != nil:
+			if ref, found, invalid := f.annotationImportRef(cand.node); found {
+				if invalid {
+					continue
+				}
+				summary = &annotationSummary{ref: ref}
+			} else {
+				resolved := f.constantValue(cand.node)
+				if resolved == nil || kind(resolved) != "object" || f.mutated[resolved.Id()] {
+					continue
+				}
+				if !hasAnnotationKeys(f.object(resolved)) {
+					continue
+				}
+				summary = f.summarizeAnnotations(resolved)
+			}
+		case cand.imported.file != "":
+			summary = &annotationSummary{ref: cand.imported}
+		}
+		if summary == nil {
+			continue
+		}
+		if f.annotationExports == nil {
+			f.annotationExports = make(map[string]*annotationSummary)
+		}
+		f.remaining -= 48 + len(name)
+		if f.remaining < 0 {
+			return
+		}
+		f.annotationExports[name] = summary
+	}
+}
+
+func (m *moduleSummary) resolveAnnotationSummary(index moduleIndex, ann *annotationSummary, stack []importRef, depth int) (*annotationSummary, bool) {
+	if ann == nil {
+		return nil, false
+	}
+	if ann.ref.file == "" {
+		return ann, true
+	}
+	if depth > maxPropDepth || m.remaining < 0 {
+		return nil, false
+	}
+	m.remaining -= 16
+	if m.remaining < 0 || slices.Contains(stack, ann.ref) {
+		return nil, false
+	}
+	next := make([]importRef, len(stack)+1)
+	copy(next, stack)
+	next[len(stack)] = ann.ref
+	mod := index[ann.ref.file]
+	if mod == nil {
+		return nil, false
+	}
+	exp := mod.annotationExports[ann.ref.name]
+	if exp == nil {
+		return nil, false
+	}
+	if exp.ref.file != "" {
+		return m.resolveAnnotationSummary(index, exp, next, depth+1)
+	}
+	return exp, true
+}
+
+func (m *moduleSummary) markAnnotationsOpaque(tool *model.ToolFact) {
+	tool.AnnotationTitleOpaque = true
+	for _, field := range []string{"annotation:title", "annotation:readOnlyHint", "annotation:destructiveHint", "annotation:openWorldHint"} {
+		m.remaining -= 64 + len(tool.ToolID) + len(field)
+		m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
+			ToolID: tool.ToolID, Field: field,
+		})
+	}
+}
+
+func (m *moduleSummary) applyAnnotationSummary(index moduleIndex, tool *model.ToolFact, ann *annotationSummary) {
+	resolved, ok := m.resolveAnnotationSummary(index, ann, nil, 0)
+	if !ok || resolved == nil {
+		m.markAnnotationsOpaque(tool)
+		return
+	}
+	tool.Annotations = resolved.annotations
+	tool.AnnotationTitleOpaque = resolved.titleOpaque
+	if resolved.titleExpr != nil {
+		tool.AnnotationTitleOpaque = true
+		if s := m.evalConstString(index, resolved.titleExpr); s != nil {
+			tool.Annotations.Title = s
+			tool.AnnotationTitleOpaque = false
+		} else {
+			m.remaining -= 64 + len(tool.ToolID) + len("annotation:title")
+			m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
+				ToolID: tool.ToolID, Field: "annotation:title",
+			})
+		}
+	}
+	for _, field := range resolved.unresolved {
+		m.remaining -= 64 + len(tool.ToolID) + len(field)
+		m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
+			ToolID: tool.ToolID, Field: field,
+		})
+	}
+}
+
 func (m *moduleSummary) evalConstExpr(index moduleIndex, expr *constExpr, stack []importRef, depth int) (*constExpr, bool) {
 	m.remaining -= 16
 	if m.remaining < 0 || depth > 16 || expr == nil {
@@ -776,6 +1005,11 @@ func resolveTypeExportStack(index moduleIndex, ref importRef, stack []importRef,
 	if mod == nil || len(stack) >= maxPropDepth+1 || slices.Contains(stack, ref) {
 		return unknown
 	}
+	if mr, ok := mod.vendoredSDKClasses[ref.name]; ok {
+		if ctor := vendoredCtorFromModuleRole(mr); ctor != unknown {
+			return ctor
+		}
+	}
 	next := make([]importRef, len(stack)+1)
 	copy(next, stack)
 	next[len(stack)] = ref
@@ -821,6 +1055,167 @@ func resolveTypeExportStack(index moduleIndex, ref importRef, stack []importRef,
 		}
 	}
 	return found
+}
+
+func vendoredCtorFromModuleRole(r role) role {
+	switch r {
+	case sdkModule:
+		return constructor
+	case lowModule:
+		return lowConstructor
+	default:
+		return unknown
+	}
+}
+
+func vendoredServerFromModuleRole(r role) role {
+	switch r {
+	case sdkModule:
+		return server
+	case lowModule:
+		return lowServer
+	default:
+		return unknown
+	}
+}
+
+func cmpImportRef(a, b importRef) int {
+	if a.file != b.file {
+		return cmp.Compare(a.file, b.file)
+	}
+	return cmp.Compare(a.name, b.name)
+}
+
+// resolveVendoredClassRole follows bounded cross-file re-export chains to a
+// snapshot-internal class recognized as a vendored MCP SDK implementation.
+func resolveVendoredClassRole(index moduleIndex, ref importRef, stack []importRef, depth int, budget *int) role {
+	if depth > maxPropDepth || ref.file == "" || ref.name == "" || ref.name == "*" || budget == nil {
+		return unknown
+	}
+	*budget -= 16
+	if *budget < 0 {
+		return unknown
+	}
+	mod := index[ref.file]
+	if mod == nil || slices.Contains(stack, ref) {
+		return unknown
+	}
+	if mr, ok := mod.vendoredSDKClasses[ref.name]; ok && mr != unknown {
+		return mr
+	}
+	next := make([]importRef, len(stack)+1)
+	copy(next, stack)
+	next[len(stack)] = ref
+	if cls, ok := mod.classExports[ref.name]; ok {
+		if cls.imported.file != "" {
+			return resolveVendoredClassRole(index, cls.imported, next, depth+1, budget)
+		}
+		return unknown
+	}
+	if exp, ok := mod.typeExports[ref.name]; ok && exp.imported.file != "" {
+		return resolveVendoredClassRole(index, exp.imported, next, depth+1, budget)
+	}
+	if ref.name == "default" || ref.name == "" {
+		return unknown
+	}
+	var found role
+	checkStar := func(star string) bool {
+		r := resolveVendoredClassRole(index, importRef{file: star, name: ref.name}, next, depth+1, budget)
+		if *budget < 0 {
+			found = unknown
+			return false
+		}
+		if r != unknown {
+			if found != unknown && found != r {
+				found = unknown
+				return false
+			}
+			found = r
+		}
+		return true
+	}
+	for _, star := range mod.stars {
+		if !checkStar(star) {
+			return unknown
+		}
+	}
+	for _, star := range mod.typeStars {
+		if slices.Contains(mod.stars, star) {
+			continue
+		}
+		if !checkStar(star) {
+			return unknown
+		}
+	}
+	return found
+}
+
+func (m *moduleSummary) noteVendoredClassUse(ref importRef) {
+	if ref.file == "" || ref.name == "" || ref.name == "*" {
+		return
+	}
+	if m.vendoredClassUses == nil {
+		m.vendoredClassUses = make(map[importRef]bool)
+	}
+	if len(m.vendoredClassUses) >= 256 {
+		return
+	}
+	m.vendoredClassUses[ref] = true
+}
+
+func hasVendoredSDKUsage(files []string, index moduleIndex) bool {
+	for _, file := range files {
+		mod := index[file]
+		if mod == nil || mod.remaining < 0 {
+			continue
+		}
+		if mod.usesVendoredSDKClass(index) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *moduleSummary) usesVendoredSDKClass(index moduleIndex) bool {
+	check := func(ref importRef) bool {
+		if ref.file == "" || ref.name == "" || ref.name == "*" {
+			return false
+		}
+		return resolveVendoredClassRole(index, ref, nil, 0, &m.remaining) != unknown
+	}
+	for _, ref := range slices.SortedFunc(maps.Keys(m.vendoredClassUses), cmpImportRef) {
+		if m.remaining < 0 {
+			return false
+		}
+		if check(ref) {
+			return true
+		}
+	}
+	for _, ref := range m.typedParamTypeRefs {
+		if m.remaining < 0 {
+			return false
+		}
+		if check(ref.ref) {
+			return true
+		}
+	}
+	for _, ref := range m.typedFieldTypeRefs {
+		if m.remaining < 0 {
+			return false
+		}
+		if check(ref.ref) {
+			return true
+		}
+	}
+	for _, fnID := range slices.Sorted(maps.Keys(m.fnDeclaredTypeRefs)) {
+		if m.remaining < 0 {
+			return false
+		}
+		if check(m.fnDeclaredTypeRefs[fnID]) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveServerExport(index moduleIndex, ref importRef, budget *int) (*moduleSummary, serverExport) {
@@ -905,11 +1300,22 @@ func resolveFactoryRole(index moduleIndex, file string, fnID uint64, seen []prop
 			}
 		}
 	case originImport:
+		if mr := resolveVendoredClassRole(index, ret.ref, nil, 0, budget); mr != unknown {
+			if r := vendoredServerFromModuleRole(mr); r != unknown {
+				return r
+			}
+		}
 		tmod, exp := resolveServerExport(index, ret.ref, budget)
 		if tmod != nil {
 			switch exp.origin.kind {
 			case originConcrete:
 				return exp.origin.role
+			case originImport:
+				if mr := resolveVendoredClassRole(index, exp.origin.ref, nil, 0, budget); mr != unknown {
+					if r := vendoredServerFromModuleRole(mr); r != unknown {
+						return r
+					}
+				}
 			case originFactoryCall:
 				if exp.origin.localFnID != 0 {
 					return resolveFactoryRole(index, tmod.path, exp.origin.localFnID, seen, depth+1, budget)
@@ -995,6 +1401,11 @@ func propagateServers(ctx context.Context, files []string, index moduleIndex) {
 				return []propResolvedServer{{role: r, instance: inst, depth: 0}}
 			}
 		case originImport:
+			if mr := resolveVendoredClassRole(index, origin.ref, nil, 0, budget); mr != unknown {
+				if r, inst, ok := applyUnwrap(vendoredServerFromModuleRole(mr), origin.instance); ok {
+					return []propResolvedServer{{role: r, instance: inst, depth: 0}}
+				}
+			}
 			tmod, exp, nextSeen := resolveServerExportStack(index, origin.ref, seen, budget)
 			if tmod != nil && exp.origin.kind != originNone {
 				nested := resolveStaticOrigin(tmod, exp.origin, nextSeen, depth+1, budget)
@@ -1528,6 +1939,10 @@ func (m *moduleSummary) commitStaged(st stagedModule, inst serverInstanceKey, de
 		pd.toolIdx += baseTool
 		m.pendingDescs = append(m.pendingDescs, pd)
 	}
+	for _, pa := range st.pendingAnnotations {
+		pa.toolIdx += baseTool
+		m.pendingAnnotations = append(m.pendingAnnotations, pa)
+	}
 	for _, pl := range st.pendingListings {
 		if inst != (serverInstanceKey{}) {
 			pl.instance = inst
@@ -1672,6 +2087,16 @@ func (m *moduleSummary) resolvePendingConsts(index moduleIndex) {
 		m.recomputeToolIDs()
 	}
 
+	for _, pa := range m.pendingAnnotations {
+		if m.remaining < 0 {
+			return
+		}
+		if pa.toolIdx < 0 || pa.toolIdx >= len(m.result.Tools) {
+			continue
+		}
+		t := &m.result.Tools[pa.toolIdx]
+		m.applyAnnotationSummary(index, t, &annotationSummary{ref: pa.ref})
+	}
 	for _, pd := range m.pendingDescs {
 		if m.remaining < 0 {
 			return

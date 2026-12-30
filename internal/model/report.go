@@ -353,6 +353,7 @@ type Annotations struct {
 	ReadOnlyHint    *bool   `json:"read_only_hint"`
 	DestructiveHint *bool   `json:"destructive_hint"`
 	OpenWorldHint   *bool   `json:"open_world_hint"`
+	IdempotentHint  *bool   `json:"-"`
 }
 type Sink struct {
 	Category         string   `json:"category"`

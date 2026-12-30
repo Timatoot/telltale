@@ -363,6 +363,166 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 	f.registrations = append(f.registrations, reg)
 }
 
+func (f *sourceFile) functionParameterNames(fn *sitter.Node) map[string]bool {
+	out := make(map[string]bool)
+	if fn == nil {
+		return out
+	}
+	if params := fn.ChildByFieldName("parameters"); params != nil {
+		for param := range children(params) {
+			f.collectPatternNames(param, out, 0)
+		}
+	} else if param := fn.ChildByFieldName("parameter"); param != nil {
+		f.collectPatternNames(param, out, 0)
+	}
+	return out
+}
+
+// boundRegisterToolReceiver recognizes `receiver.registerTool.bind(receiver)`.
+func (f *sourceFile) boundRegisterToolReceiver(n *sitter.Node) string {
+	n = unwrapExpr(n)
+	if kind(n) != "call_expression" {
+		return ""
+	}
+	fn := unwrapExpr(n.ChildByFieldName("function"))
+	if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "bind" {
+		return ""
+	}
+	target := unwrapExpr(fn.ChildByFieldName("object"))
+	if kind(target) != "member_expression" || f.text(target.ChildByFieldName("property")) != "registerTool" {
+		return ""
+	}
+	recv := unwrapExpr(target.ChildByFieldName("object"))
+	if kind(recv) != "identifier" {
+		return ""
+	}
+	arg := unwrapExpr(first(n.ChildByFieldName("arguments")))
+	if kind(arg) != "identifier" || f.text(arg) != f.text(recv) {
+		return ""
+	}
+	return f.text(recv)
+}
+
+// Pass-through registration decorators bind the original SDK method, wrap it
+// with a forwarded name parameter, and reassign `server.registerTool = wrapped`.
+// The synthetic registration on `orig(name, ...)` is a decorator artifact.
+func (f *sourceFile) detectRegistrationMonkeyPatches() {
+	for _, fn := range f.functionNodes {
+		if f.remaining < 0 {
+			return
+		}
+		body := fn.ChildByFieldName("body")
+		if kind(body) != "statement_block" {
+			continue
+		}
+		origByReceiver := make(map[string]map[string]bool)
+		wrappers := make(map[string]*sitter.Node)
+		type reassignment struct {
+			receiver    string
+			wrapperName string
+			wrapperNode *sitter.Node
+		}
+		var reassignments []reassignment
+		for stmt := range children(body) {
+			switch stmt.Kind() {
+			case "lexical_declaration":
+				if kind(stmt.ChildByFieldName("kind")) != "const" {
+					continue
+				}
+				for decl := range children(stmt) {
+					if decl.Kind() != "variable_declarator" {
+						continue
+					}
+					name := decl.ChildByFieldName("name")
+					if kind(name) != "identifier" {
+						continue
+					}
+					localName := f.text(name)
+					value := decl.ChildByFieldName("value")
+					if receiver := f.boundRegisterToolReceiver(value); receiver != "" {
+						if origByReceiver[receiver] == nil {
+							origByReceiver[receiver] = make(map[string]bool)
+						}
+						origByReceiver[receiver][localName] = true
+					}
+					if unwrapped := unwrapExpr(value); isFunction(unwrapped) {
+						wrappers[localName] = unwrapped
+					}
+				}
+			case "function_declaration":
+				if name := stmt.ChildByFieldName("name"); kind(name) == "identifier" {
+					wrappers[f.text(name)] = stmt
+				}
+			case "expression_statement":
+				assign := first(stmt)
+				if kind(assign) != "assignment_expression" {
+					continue
+				}
+				left := unwrapExpr(assign.ChildByFieldName("left"))
+				right := unwrapExpr(assign.ChildByFieldName("right"))
+				if kind(left) != "member_expression" || f.text(left.ChildByFieldName("property")) != "registerTool" {
+					continue
+				}
+				obj := unwrapExpr(left.ChildByFieldName("object"))
+				if kind(obj) != "identifier" {
+					continue
+				}
+				ra := reassignment{receiver: f.text(obj)}
+				switch {
+				case kind(right) == "identifier":
+					ra.wrapperName = f.text(right)
+				case isFunction(right):
+					ra.wrapperNode = right
+				default:
+					continue
+				}
+				reassignments = append(reassignments, ra)
+			}
+		}
+		for _, ra := range reassignments {
+			origNames := origByReceiver[ra.receiver]
+			wrapper := ra.wrapperNode
+			if wrapper == nil {
+				wrapper = wrappers[ra.wrapperName]
+			}
+			if len(origNames) == 0 || wrapper == nil {
+				continue
+			}
+			params := f.functionParameterNames(wrapper)
+			if len(params) == 0 {
+				continue
+			}
+			wrappedBody := wrapper.ChildByFieldName("body")
+			var visit func(*sitter.Node, int)
+			visit = func(cur *sitter.Node, depth int) {
+				if cur == nil || depth > 64 || f.remaining < 0 {
+					return
+				}
+				f.remaining--
+				if isFunction(cur) && cur.Id() != wrapper.Id() {
+					return
+				}
+				if cur.Kind() == "call_expression" {
+					callee := unwrapExpr(cur.ChildByFieldName("function"))
+					if kind(callee) == "identifier" && origNames[f.text(callee)] {
+						arg := unwrapExpr(first(cur.ChildByFieldName("arguments")))
+						if kind(arg) == "identifier" && params[f.text(arg)] {
+							if f.suppressedRegCalls == nil {
+								f.suppressedRegCalls = make(map[uintptr]bool)
+							}
+							f.suppressedRegCalls[cur.Id()] = true
+						}
+					}
+				}
+				for child := range children(cur) {
+					visit(child, depth+1)
+				}
+			}
+			visit(wrappedBody, 0)
+		}
+	}
+}
+
 func (f *sourceFile) extractRegistration(reg registration) {
 	call := reg.call
 	args := call.ChildByFieldName("arguments")

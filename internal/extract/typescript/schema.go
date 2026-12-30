@@ -362,6 +362,11 @@ func (f *sourceFile) overload(tool *model.ToolFact, args []*sitter.Node) {
 			f.annotations(tool, n, false)
 		case obj.complete && len(obj.values) == 0:
 			// Either interpretation declares no parameters and no hints.
+		case hasDescription && kind(unwrapExpr(f.constantValue(n))) == "object":
+			// A described object literal is an input shape even when its fields
+			// use custom helpers the extractor cannot resolve.
+			tool.ParametersIncomplete = true
+			f.gap(tool, "unresolved_input_schema")
 		default:
 			f.ambiguous(tool, !hasDescription && kind(unwrapExpr(n)) != "object")
 		}

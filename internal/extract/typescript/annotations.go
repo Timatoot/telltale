@@ -2,11 +2,17 @@ package typescript
 
 import (
 	"maps"
+	"slices"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
 	"github.com/Timatoot/telltale/internal/model"
 )
+
+type pendingAnnotation struct {
+	toolIdx int
+	ref     importRef
+}
 
 type fields struct {
 	values   map[string]*sitter.Node
@@ -72,9 +78,60 @@ func (f *sourceFile) objectWithSpreads(n *sitter.Node, spread func(*sitter.Node)
 	return obj
 }
 
+// annotationImportRef resolves a local const alias chain to an imported
+// constant reference. The boolean reports whether the reference was found and
+// whether mutation invalidated it.
+func (f *sourceFile) annotationImportRef(n *sitter.Node) (importRef, bool, bool) {
+	var trail constTrail
+	for depth := 0; depth <= maxConstDepth; depth++ {
+		n = unwrapExpr(n)
+		if n == nil {
+			return importRef{}, false, false
+		}
+		switch kind(n) {
+		case "member_expression":
+			if ref, ok := f.importRefs[n.Id()]; ok && ref.file != "" {
+				invalid := f.mutated[n.Id()] || f.isMutatedImport(ref)
+				return ref, true, invalid
+			}
+			return importRef{}, false, false
+		case "identifier", "shorthand_property_identifier":
+			if ref, ok := f.importRefs[n.Id()]; ok && ref.file != "" && f.constRefs[n.Id()] == nil {
+				invalid := f.mutated[n.Id()] || f.isMutatedImport(ref)
+				return ref, true, invalid
+			}
+			value := f.constRefs[n.Id()]
+			if value == nil || f.mutated[value.Id()] || trail.count >= len(trail.ids) || slices.Contains(trail.ids[:trail.count], value.Id()) {
+				return importRef{}, false, false
+			}
+			trail.ids[trail.count] = value.Id()
+			trail.count++
+			f.remaining -= int(value.EndByte() - value.StartByte())
+			if f.remaining < 0 {
+				return importRef{}, false, false
+			}
+			n = value
+		default:
+			return importRef{}, false, false
+		}
+	}
+	return importRef{}, false, false
+}
+
 func (f *sourceFile) annotations(tool *model.ToolFact, n *sitter.Node, opaque bool) {
 	if n == nil && !opaque {
 		return
+	}
+	if n != nil {
+		if ref, found, invalid := f.annotationImportRef(n); found {
+			if !invalid {
+				f.pendingAnnotations = append(f.pendingAnnotations, pendingAnnotation{toolIdx: len(f.result.Tools), ref: ref})
+				return
+			}
+			n = nil
+		} else {
+			n = f.constantValue(n)
+		}
 	}
 	obj := f.object(n)
 	title, ok := f.description(tool, "annotation:title", obj.values["title"], !obj.complete)
@@ -86,14 +143,19 @@ func (f *sourceFile) annotations(tool *model.ToolFact, n *sitter.Node, opaque bo
 		{"readOnlyHint", &tool.Annotations.ReadOnlyHint},
 		{"destructiveHint", &tool.Annotations.DestructiveHint},
 		{"openWorldHint", &tool.Annotations.OpenWorldHint},
+		{"idempotentHint", &tool.Annotations.IdempotentHint},
 	} {
-		value := unwrapExpr(obj.values[hint.key])
+		raw := obj.values[hint.key]
+		value := unwrapExpr(raw)
+		if resolved := f.constantValue(raw); resolved != nil {
+			value = resolved
+		}
 		switch kind(value) {
 		case "true", "false":
 			b := value.Kind() == "true"
 			*hint.out = &b
 		case "":
-			if obj.complete {
+			if raw == nil && (obj.complete || hint.key == "idempotentHint") {
 				continue
 			}
 			fallthrough
@@ -101,4 +163,13 @@ func (f *sourceFile) annotations(tool *model.ToolFact, n *sitter.Node, opaque bo
 			f.description(tool, "annotation:"+hint.key, nil, true)
 		}
 	}
+}
+
+func hasAnnotationKeys(obj fields) bool {
+	for _, key := range []string{"title", "readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint"} {
+		if _, ok := obj.values[key]; ok {
+			return true
+		}
+	}
+	return false
 }

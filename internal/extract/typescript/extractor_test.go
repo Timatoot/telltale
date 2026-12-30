@@ -112,6 +112,40 @@ function handler() { return {}; }
 	}
 }
 
+func TestLocalAnnotationConstantAndDescribedCustomShapeOverload(t *testing.T) {
+	r := extractSource(t, "app.ts", setup+`
+const READ_ONLY = { readOnlyHint: true, idempotentHint: true };
+s.tool("const_ann", "desc", z.object({ p: z.string() }), READ_ONLY, () => 0);
+s.tool("described_custom", "desc", { p: customField() }, () => 0);
+function customField() { return 1; }
+`)
+	if len(r.ParseErrors) != 0 || len(r.Tools) != 2 || len(r.UnresolvedDescriptions) != 0 {
+		t.Fatalf("unexpected extraction: %+v", r)
+	}
+	ann := r.Tools[0]
+	if ann.Name != "const_ann" || len(ann.Parameters) != 1 || ann.Parameters[0].DeclaredType != "string" {
+		t.Fatalf("const_ann = %+v", ann)
+	}
+	equalPtr(t, ann.Annotations.ReadOnlyHint, true)
+	equalPtr(t, ann.Annotations.IdempotentHint, true)
+	custom := r.Tools[1]
+	if custom.Name != "described_custom" || !custom.ParametersIncomplete || custom.DeclaredDescription == nil || *custom.DeclaredDescription != "desc" {
+		t.Fatalf("described_custom = %+v", custom)
+	}
+	hasSchemaGap, hasAmbiguous := false, false
+	for _, gap := range r.UnresolvedRegistrations {
+		switch gap.Reason {
+		case "unresolved_input_schema":
+			hasSchemaGap = true
+		case "ambiguous_overload":
+			hasAmbiguous = true
+		}
+	}
+	if !hasSchemaGap || hasAmbiguous {
+		t.Fatalf("gaps = %+v", r.UnresolvedRegistrations)
+	}
+}
+
 func TestRegisterToolMetadata(t *testing.T) {
 	r := extractSource(t, "app.ts", setup+`const handle = function() {return 1;};
 s.registerTool("echo", {

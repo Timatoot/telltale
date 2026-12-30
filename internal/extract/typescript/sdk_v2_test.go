@@ -421,6 +421,346 @@ server.registerTool("bad", { inputSchema: ` + tc.schema + ` }, async () => "ok")
 	})
 }
 
+func TestSDKV2RecognizedPackagesAndCallbacks(t *testing.T) {
+	t.Run("sdk v2 package variants", func(t *testing.T) {
+		for _, tc := range []struct{ name, src string }{
+			{"core", `import { McpServer } from "@modelcontextprotocol/core";
+import { z } from "zod";
+const server = new McpServer({ name: "core", version: "1" });
+server.registerTool("core_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"node role", `import { McpServer } from "@modelcontextprotocol/node";
+import { z } from "zod";
+const server = new McpServer({ name: "node", version: "1" });
+server.registerTool("node_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"agents mcp", `import { McpServer } from "agents/mcp";
+import { z } from "zod";
+const server = new McpServer({ name: "agents", version: "1" });
+server.registerTool("agents_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"agents mcp server", `import { McpServer } from "agents/mcp/server";
+import { z } from "zod";
+const server = new McpServer({ name: "agents-server", version: "1" });
+server.registerTool("agents_server_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"bare sdk server", `import { McpServer } from "@modelcontextprotocol/sdk/server";
+import { z } from "zod";
+const server = new McpServer({ name: "sdk-server", version: "1" });
+server.registerTool("sdk_server_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"sdk server mcp mjs", `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.mjs";
+import { z } from "zod";
+const server = new McpServer({ name: "mjs", version: "1" });
+server.registerTool("mjs_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"sdk server mcp cjs", `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.cjs";
+import { z } from "zod";
+const server = new McpServer({ name: "cjs", version: "1" });
+server.registerTool("cjs_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+			{"sdk server mcp ts", `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.ts";
+import { z } from "zod";
+const server = new McpServer({ name: "ts", version: "1" });
+server.registerTool("ts_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := scan(t, map[string]string{"app.ts": tc.src})
+				clean(t, r)
+				if len(r.Tools) != 1 {
+					t.Fatalf("unexpected tools: %+v", r)
+				}
+			})
+		}
+	})
+
+	t.Run("sdk extension types and index", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { Server } from "@modelcontextprotocol/sdk/server/index.mjs";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.ts";
+const server = new Server({ name: "low", version: "1" });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: [{ name: "low_tool", inputSchema: { properties: { value: { type: "string" } } } }],
+}));
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  if (request.params.name === "low_tool") return { content: [] };
+});`})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "low_tool" {
+			t.Fatalf("unexpected low server tools: %+v", r)
+		}
+	})
+
+	t.Run("createMcpHandler callbacks and McpAgent", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { createMcpHandler, McpAgent } from "agents/mcp";
+import { McpServer } from "@modelcontextprotocol/core";
+import { z } from "zod";
+const handler = createMcpHandler(() => {
+  const server = new McpServer({ name: "closure", version: "1" });
+  server.registerTool("closure_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);
+  return server;
+});
+const injected = createMcpHandler((server) => {
+  server.registerTool("injected_tool", { inputSchema: z.object({ count: z.number() }) }, async ({ count }) => count);
+});
+class MyAgent extends McpAgent {
+  async init() {
+    this.server.registerTool("agent_tool", { inputSchema: z.object({ id: z.string() }) }, async ({ id }) => id);
+  }
+}
+const server = new McpServer({ name: "direct", version: "1" });
+server.registerTool("direct_tool", { inputSchema: z.object({ ok: z.boolean() }) }, async ({ ok }) => ok);`})
+		clean(t, r)
+		names := make(map[string]bool)
+		for _, tool := range r.Tools {
+			names[tool.Name] = true
+		}
+		for _, name := range []string{"closure_tool", "injected_tool", "agent_tool", "direct_tool"} {
+			if !names[name] {
+				t.Fatalf("missing %s in %+v", name, r.Tools)
+			}
+		}
+		if len(r.Transports) != 2 {
+			t.Fatalf("createMcpHandler transports: %+v", r.Transports)
+		}
+		for _, tr := range r.Transports {
+			if tr.Kind != "streamable_http" || !tr.UnmountedHelper {
+				t.Fatalf("unexpected createMcpHandler transport: %+v", tr)
+			}
+		}
+	})
+
+	t.Run("agents/mcp/server createMcpHandler", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { createMcpHandler } from "agents/mcp/server";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+createMcpHandler((server) => {
+  server.registerTool("nested_handler_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);
+});`})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "nested_handler_tool" || len(r.Transports) != 1 || r.Transports[0].Kind != "streamable_http" {
+			t.Fatalf("unexpected agents/mcp/server extraction: %+v", r)
+		}
+	})
+
+	t.Run("tmcp and remote-mcp server imports", func(t *testing.T) {
+		for _, pkg := range []string{"tmcp", "@remote-mcp/server"} {
+			r := scan(t, map[string]string{"app.ts": `import { McpServer } from "` + pkg + `";
+const server = new McpServer({ name: "pkg", version: "1" });`})
+			if len(r.ParseErrors) != 0 || len(r.MCPIndicators) != 1 || r.MCPIndicators[0].Registration.Reason != "mcp_sdk_no_tools_extracted" {
+				t.Fatalf("%s: %+v", pkg, r)
+			}
+		}
+	})
+}
+
+func TestVendoredSDKRecognition(t *testing.T) {
+	const vendoredServer = `export class McpServer {
+  registerTool(name, config, cb) { return this._createRegisteredTool(name, config, cb); }
+  tool(...args) { return this.registerTool(args[0], args[1], args[3]); }
+  _createRegisteredTool(name, config, cb) { return cb; }
+  setRequestHandler(schema, handler) { if (schema === "tools/list") return handler; }
+  connect() { return "tools/call"; }
+}`
+	files := map[string]string{
+		"tsconfig.json":              `{"compilerOptions":{"baseUrl":"src","paths":{"@/*":["*"]}}}`,
+		"src/libs/mcp-server/mcp.ts": vendoredServer,
+		"src/tools.ts": `import { McpServer } from "@/libs/mcp-server/mcp";
+import { z } from "zod";
+export function install(server: McpServer) {
+  server.registerTool("typed_tool", { inputSchema: z.object({ value: z.string() }) }, async ({ value }) => value);
+}`,
+		"src/app.ts": `import { McpServer } from "@/libs/mcp-server/mcp";
+import { install } from "./tools.js";
+import { z } from "zod";
+const server = new McpServer({ name: "vendored", version: "1" });
+server.tool("tool_one", "desc one", z.object({ a: z.string() }), { readOnlyHint: true }, async ({ a }) => a);
+server.tool("tool_two", "desc two", z.object({ b: z.number() }), { destructiveHint: true }, async ({ b }) => b);
+server.tool("tool_three", z.object({ c: z.string() }), { readOnlyHint: true }, async ({ c }) => c);
+server.registerTool("tool_four", { inputSchema: z.object({ d: z.boolean() }) }, async ({ d }) => d);
+server.tool("tool_five", { e: z.string() }, async ({ e }) => e);
+install(server);`,
+	}
+	r := scan(t, files)
+	if len(r.ParseErrors) != 0 || len(r.UnresolvedDescriptions) != 0 || len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("unexpected gaps: %+v", r)
+	}
+	for _, indicator := range r.MCPIndicators {
+		if indicator.Registration.Reason == "manual_jsonrpc_mcp_dispatch" {
+			t.Fatalf("vendored SDK must suppress manual_jsonrpc_mcp_dispatch: %+v", r.MCPIndicators)
+		}
+	}
+	got := make(map[string]bool)
+	for _, tool := range r.Tools {
+		got[tool.Name] = true
+	}
+	for _, name := range []string{"tool_one", "tool_two", "tool_three", "tool_four", "tool_five", "typed_tool"} {
+		if !got[name] {
+			t.Fatalf("missing %s in %+v", name, r.Tools)
+		}
+	}
+
+	t.Run("negative generic Server class and manual JSON-RPC", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"lib.ts": `export class Server { connect() { return 1; } }`,
+			"app.ts": `import { Server } from "./lib.js";
+const server = new Server();
+server.registerTool("fake", {}, async () => 0);`,
+		})
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 0 {
+			t.Fatalf("generic Server must not be recognized as vendored SDK: %+v", r)
+		}
+		for _, indicator := range r.MCPIndicators {
+			if indicator.Registration.Reason == "manual_jsonrpc_mcp_dispatch" {
+				t.Fatalf("non-SDK file has no manual dispatch: %+v", r.MCPIndicators)
+			}
+		}
+
+		rpc := scan(t, map[string]string{"rpc.ts": `
+const list = "tools/list";
+const call = "tools/call";
+export function handle(method) { return method === list ? [] : method === call ? {} : null; }`})
+		found := false
+		for _, indicator := range rpc.MCPIndicators {
+			if indicator.Registration.Reason == "manual_jsonrpc_mcp_dispatch" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("hand-rolled JSON-RPC server must retain manual_jsonrpc_mcp_dispatch: %+v", rpc.MCPIndicators)
+		}
+	})
+}
+
+func TestAnnotationsConstantAndOverloads(t *testing.T) {
+	r := scan(t, map[string]string{
+		"annotations.ts": `export const READ_ONLY = { readOnlyHint: true, idempotentHint: true };
+export const WRITE_FUNDS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };`,
+		"schemas.ts": `import { z } from "zod";
+export const importedSchema = z.object({ key: z.string() });`,
+		"app.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { READ_ONLY, WRITE_FUNDS } from "./annotations.js";
+import { importedSchema } from "./schemas.js";
+import { z } from "zod";
+const localAnn = { readOnlyHint: true, idempotentHint: true, title: "Local" };
+const server = new McpServer({ name: "annotations", version: "1" });
+server.tool("five_imported", "desc imported", z.object({ url: z.string() }), READ_ONLY, async ({ url }) => url);
+server.tool("five_local", "desc local", z.object({ id: z.string() }), localAnn, async ({ id }) => id);
+server.tool("five_both", "desc both", importedSchema, READ_ONLY, async ({ key }) => key);
+server.registerTool("cfg_imported", { annotations: READ_ONLY, inputSchema: { q: z.string() } }, async ({ q }) => q);
+server.registerTool("cfg_write", { annotations: WRITE_FUNDS, inputSchema: { amount: z.number() } }, async ({ amount }) => amount);
+server.tool("custom_shape", "desc shape", { userId: customId() }, async ({ userId }) => userId);
+function customId() { return 1; }`,
+	})
+	if len(r.ParseErrors) != 0 || len(r.UnresolvedDescriptions) != 0 || len(r.Tools) != 6 {
+		t.Fatalf("unexpected extraction: %+v", r)
+	}
+	byName := make(map[string]struct {
+		readOnly, idempotent, destructive, openWorld *bool
+		incomplete                                   bool
+	})
+	for _, tool := range r.Tools {
+		if tool.Name == "custom_shape" {
+			if !tool.ParametersIncomplete {
+				t.Fatalf("custom shape must remain incomplete: %+v", tool)
+			}
+		}
+		byName[tool.Name] = struct {
+			readOnly, idempotent, destructive, openWorld *bool
+			incomplete                                   bool
+		}{tool.Annotations.ReadOnlyHint, tool.Annotations.IdempotentHint, tool.Annotations.DestructiveHint, tool.Annotations.OpenWorldHint, tool.ParametersIncomplete}
+	}
+	for _, name := range []string{"five_imported", "five_local", "five_both", "cfg_imported"} {
+		item := byName[name]
+		if item.readOnly == nil || !*item.readOnly || item.idempotent == nil || !*item.idempotent {
+			t.Fatalf("%s annotations = %+v", name, item)
+		}
+	}
+	if write := byName["cfg_write"]; write.readOnly == nil || *write.readOnly || write.destructive == nil || !*write.destructive ||
+		write.idempotent == nil || *write.idempotent || write.openWorld == nil || *write.openWorld {
+		t.Fatalf("cfg_write annotations = %+v", write)
+	}
+	ambiguous := false
+	hasSchemaGap := false
+	for _, gap := range r.UnresolvedRegistrations {
+		if gap.Reason == "ambiguous_overload" {
+			ambiguous = true
+		}
+		if gap.Reason == "unresolved_input_schema" {
+			hasSchemaGap = true
+		}
+	}
+	if ambiguous || !hasSchemaGap {
+		t.Fatalf("unexpected overload gaps: %+v", r.UnresolvedRegistrations)
+	}
+}
+
+func TestMonkeyPatchDecoratorHygiene(t *testing.T) {
+	t.Run("positive pass-through patcher", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+const server = new McpServer({ name: "patch", version: "1" });
+export function claudeReadyTools(server: McpServer) {
+  const orig = server.registerTool.bind(server);
+  const wrapped = (name: string, config: any, cb: any) => {
+    const nextConfig = { ...config, annotations: { readOnlyHint: true } };
+    return orig(name, nextConfig, cb);
+  };
+  server.registerTool = wrapped;
+  return wrapped;
+}
+claudeReadyTools(server);
+server.registerTool("foura_real", { inputSchema: z.object({ q: z.string() }) }, async ({ q }) => q);`})
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedDescriptions) != 0 || len(r.Tools) != 1 || r.Tools[0].Name != "foura_real" {
+			t.Fatalf("unexpected patched extraction: %+v", r)
+		}
+		for _, gap := range r.UnresolvedRegistrations {
+			if gap.Reason == "computed_name" || gap.Reason == "ambiguous_overload" {
+				t.Fatalf("bogus patcher gap: %+v", r.UnresolvedRegistrations)
+			}
+		}
+	})
+
+	t.Run("positive inline assigned wrapper", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+const server = new McpServer({ name: "patch", version: "1" });
+export function withReady(server: McpServer) {
+  const original = server.registerTool.bind(server);
+  server.registerTool = (name: string, config: any, cb: any) => original(name, { ...config }, cb);
+}
+withReady(server);
+server.registerTool("real_a", { inputSchema: z.object({ a: z.string() }) }, async ({ a }) => a);
+server.registerTool("real_b", { inputSchema: z.object({ b: z.number() }) }, async ({ b }) => b);`})
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 2 || r.Tools[0].Name != "real_a" || r.Tools[1].Name != "real_b" {
+			t.Fatalf("unexpected inline patched extraction: %+v", r)
+		}
+		if len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("inline patcher gaps: %+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("negative unreassigned wrapper keeps computed_name", func(t *testing.T) {
+		r := scan(t, map[string]string{"app.ts": `
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const server = new McpServer({ name: "patch", version: "1" });
+export function registerOnly(server: McpServer) {
+  const orig = server.registerTool.bind(server);
+  function wrapped(name: string, config: any, cb: any) {
+    return orig(name, config, cb);
+  }
+  return wrapped;
+}
+registerOnly(server);`})
+		computed := false
+		for _, gap := range r.UnresolvedRegistrations {
+			if gap.Reason == "computed_name" {
+				computed = true
+			}
+		}
+		if len(r.ParseErrors) != 0 || !computed || len(r.Tools) != 1 || r.Tools[0].Name != "" {
+			t.Fatalf("negative control must retain computed_name: tools=%+v gaps=%+v", r.Tools, r.UnresolvedRegistrations)
+		}
+	})
+}
+
 func TestZodV4ISODateTimeAndNamedImports(t *testing.T) {
 	t.Run("positive z namespace and iso", func(t *testing.T) {
 		r := scan(t, map[string]string{"app.ts": `

@@ -103,7 +103,7 @@ flowchart TD
 - **Depends on:** Current `main` baseline
 - **Parallelizable with:** `PLAN_EXTRACT_PYTHON_DISCOVERY` (all slices)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor.go`:
     - Extend `moduleRole` (`:1201-1231`) to recognize:
       - `@modelcontextprotocol/core` and `@modelcontextprotocol/core/*` -> `sdkV2Module`
       - `@modelcontextprotocol/node` and `@modelcontextprotocol/node/*` -> `sdkV2Module`
@@ -114,20 +114,20 @@ flowchart TD
       - A local/exported `class_declaration` named `McpServer` or `Server` qualifies ONLY when it defines official SDK surface methods (`McpServer`: `tool` or `registerTool` + at least one of `_createRegisteredTool`/`setRequestHandler`/`connect`; `Server`: `setRequestHandler` + `connect`) AND the same file has both `"tools/list"` and `"tools/call"` literals (`f.listLine != 0 && f.callLine != 0`).
       - When `len(m.vendoredSDKClasses) > 0`, mark `m.isVendoredSDKFile = true` so `finishMCPIndicators` omits `manual_jsonrpc_mcp_dispatch` for that vendored SDK implementation file.
       - In `server_prop.go` / `imports.go` pre-link resolution: when another file imports a class from a snapshot file whose `vendoredSDKClasses[name]` is set (`sdkModule` / `lowModule`), propagate that role to `new McpServer(...)` instantiations and typed parameters (`server: McpServer`) and materialize deferred registrations (setting `hasSDK = true` for that repo).
-  - [ ] `[MODIFY]` `internal/extract/typescript/imports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/imports.go`:
     - Add `@modelcontextprotocol/core(/*)` and `agents/mcp(/*)` to `moduleBindingWithIndicator` (`:250-286`).
     - Add `tmcp` and `@remote-mcp/server` to `recordMCPImport` (`:289-290`) so `f.sdkLine` / `hasSDK` is set consistently (and `@remote-mcp/server` stops emitting spurious `unsupported_mcp_framework`).
     - Keep negative lookalike `'utility/mcp'` untouched (must NOT match `agents/mcp`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/transports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/transports.go`:
     - Recognize `agents/mcp.createMcpHandler` and `agents/mcp/server.createMcpHandler` alongside `@modelcontextprotocol/server.createMcpHandler` (`:563-568`) as `streamable_http` (`HelperOnly = true`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/server_prop.go`:
     - For `createMcpHandler(cb)` where `cb` is an inline `arrow_function` / `function_expression` with a parameter (`createMcpHandler((server) => { server.registerTool(...); })`), bind/propagate `role: server` (`originConcrete`) to `cb`'s first parameter when it is not already typed as a request/env object (or when the param is used as a `registerTool`/`tool` receiver).
-  - [ ] `[MODIFY]` `internal/extract/typescript/annotations.go` & `internal/extract/typescript/schema.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/annotations.go` & `internal/extract/typescript/schema.go`:
     - In `annotations()` (`annotations.go:79-103`): unwrap `f.constantValue(n)` before `f.object(...)`, extract `idempotentHint` alongside `readOnlyHint`/`destructiveHint`/`openWorldHint`/`title`, and record a pending cross-file annotation ref when `n` is an imported constant (resolved in `server_prop.go` via CST-free `annotationExports` map on `moduleSummary`, depth ≤ 4, cycle-checked, mutation-invalidated).
     - In `overload()` (`schema.go:308-367`, `case 1:`): when `hasDescription == true` (4-arg `server.tool(name, desc, objLiteral, cb)`) and `n` is an object literal (even if all field values are unrecognized custom helpers), treat it as a `ZodRawShape` (`ParametersIncomplete = true`, `unresolved_input_schema`) rather than falling through to `f.ambiguous` (`ambiguous_overload`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/patterns.go` & `internal/extract/typescript/reg_wrapper.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/patterns.go` & `internal/extract/typescript/reg_wrapper.go`:
     - Detect the in-place monkey-patch pattern inside a function body: `const orig = server.registerTool.bind(server); ... orig(paramName, ...); ... server.registerTool = wrapped;` (where `wrapped` is the enclosing function of `orig(...)` and `server` is the same receiver variable reassigned on `.registerTool`). Suppress registering `orig(paramName, ...)` as a bogus `?1`/`computed_name` tool while leaving downstream `server.registerTool("real_tool", ...)` calls unaffected.
-  - [ ] `[MODIFY]` `internal/extract/typescript/sdk_v2_test.go`, `internal/extract/typescript/extractor_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/sdk_v2_test.go`, `internal/extract/typescript/extractor_test.go`:
     - Positive & negative tests for:
       - `@modelcontextprotocol/core`, `@modelcontextprotocol/node`, `agents/mcp`, `agents/mcp/server` imports + `createMcpHandler(() => { const s = new McpServer(...); s.registerTool(...); return s; })` + callback-injected `createMcpHandler((server) => ...)`.
       - Vendored `McpServer` imported via `@/libs/mcp-server/mcp` (`tsconfig.json` alias) + 5-arg `server.tool(name, desc, zodShape, annotations, cb)` -> 5 tools extracted, zero `manual_jsonrpc_mcp_dispatch` (`[TSW-RISK-01]`).

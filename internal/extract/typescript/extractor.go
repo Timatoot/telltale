@@ -195,6 +195,9 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			}
 		}
 	}
+	if !hasSDK {
+		hasSDK = hasVendoredSDKUsage(files, modules)
+	}
 	if hasSDK {
 		for _, m := range modules {
 			if m == nil {
@@ -375,6 +378,8 @@ type sourceFile struct {
 	hasContractSinks         bool
 	contractProofs           map[uintptr]*tsContractProof
 	contractCallArgs         map[uintptr][]facts.ContractArg
+	functionNodes            []*sitter.Node
+	mcpHandlerCallbacks      map[uintptr]serverInstanceKey
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -456,6 +461,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
+	f.finalizeVendoredSDKClasses()
 	f.finishMCPIndicators()
 	for _, write := range f.writes {
 		if ctx.Err() != nil {
@@ -463,8 +469,10 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 		f.invalidateConstant(write)
 	}
+	f.detectRegistrationMonkeyPatches()
 	f.expandBoundMethodCalls()
 	f.materializeConstExports()
+	f.materializeAnnotationExports()
 	f.materializeSchemaExports()
 	f.materializeToolExports()
 	f.materializeHandlerMapExports()
@@ -523,6 +531,16 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	if ctx.Err() != nil {
 		return "timeout"
+	}
+	if f.isVendoredSDKFile {
+		f.receiverGaps = nil
+		filtered := f.result.UnresolvedRegistrations[:0]
+		for _, gap := range f.result.UnresolvedRegistrations {
+			if gap.Reason != "unresolved_server_receiver" {
+				filtered = append(filtered, gap)
+			}
+		}
+		f.result.UnresolvedRegistrations = filtered
 	}
 	return ""
 }
@@ -864,9 +882,15 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 	case "class_declaration", "class":
+		if n.Kind() == "class_declaration" {
+			f.recordVendoredSDKClass(n)
+		}
 		env = &scope{parent: env, names: make(map[string]binding), classFields: make(map[string]binding), ownReceiver: true}
 		f.shadowTypeParameters(n, env)
 		env.staticReceiver = &scope{parent: env.parent, classFields: make(map[string]binding), ownReceiver: true}
+		if f.classExtendsMcpAgent(n, env) {
+			env.setField("server", serverRoleBinding(constructor, f.instanceKey(n.Id())))
+		}
 		f.scanClassFields(n, n.ChildByFieldName("body"), env)
 	case "variable_declarator":
 		value, name := n.ChildByFieldName("value"), n.ChildByFieldName("name")
@@ -1038,6 +1062,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.recordCallTarget(n, fnExpr, env)
 		f.observeBoundMethodCall(n, env)
 		fnRef := f.reference(fnExpr, env)
+		f.observeCreateMcpHandlerCall(n, fnRef)
 		if fnRef.role == zodToJsonSchemaFn || fnRef.role == zodToJsonSchemaModule {
 			f.zodToJsonSchemaCalls[n.Id()] = true
 		} else if kind(fnExpr) == "identifier" && f.text(fnExpr) == "zodToJsonSchema" {
@@ -1111,6 +1136,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if isFunction(n) || n.Kind() == "catch_clause" {
 			if isFunction(n) {
 				f.fnScopes[n.Id()] = env
+				if len(f.functionNodes) < 8192 {
+					f.functionNodes = append(f.functionNodes, n)
+				}
 			}
 			env = &scope{parent: env, names: make(map[string]binding), function: isFunction(n)}
 			switch n.Kind() {
@@ -1130,9 +1158,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if isFunction(n) {
 				fnID = f.fnID(n)
 			}
+			callbackInstance, mcpCallback := f.mcpHandlerCallbacks[n.Id()]
 			pos := 0
 			for param := range children(n.ChildByFieldName("parameters")) {
 				pb, typeRef := f.parameterTypeBinding(param, env)
+				if mcpCallback && pos == 0 && f.mcpHandlerCallbackBindsServer(n, param, pb) {
+					pb = serverRoleBinding(constructor, callbackInstance)
+					typeRef = importRef{}
+				}
 				if pb.role == unknown && fnID != 0 {
 					pb.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: pos}
 					if typeRef.file != "" {
@@ -1152,6 +1185,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			var singleParamBinding binding
 			if fnID != 0 {
 				singleParamBinding.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: 0}
+			}
+			if singleParam := n.ChildByFieldName("parameter"); singleParam != nil && mcpCallback &&
+				f.mcpHandlerCallbackBindsServer(n, singleParam, binding{}) {
+				singleParamBinding = serverRoleBinding(constructor, callbackInstance)
 			}
 			f.bindPattern(env, n.ChildByFieldName("parameter"), singleParamBinding, 0)
 			if isFunction(n) {
@@ -1199,34 +1236,46 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 }
 
 func moduleRole(name *string) role {
-	if name != nil {
-		if *name == "@modelcontextprotocol/server" || strings.HasPrefix(*name, "@modelcontextprotocol/server/") {
+	if name == nil {
+		return unknown
+	}
+	raw := *name
+	for _, prefix := range []string{"@modelcontextprotocol/server", "@modelcontextprotocol/core", "@modelcontextprotocol/node", "agents/mcp"} {
+		if raw == prefix || strings.HasPrefix(raw, prefix+"/") {
 			return sdkV2Module
 		}
-		switch *name {
-		case "@modelcontextprotocol/sdk/server/mcp", "@modelcontextprotocol/sdk/server/mcp.js":
-			return sdkModule
-		case "@modelcontextprotocol/sdk/server/index", "@modelcontextprotocol/sdk/server/index.js":
-			return lowModule
-		case "@modelcontextprotocol/sdk/types", "@modelcontextprotocol/sdk/types.js":
-			return schemaModule
-		case "@modelcontextprotocol/express":
-			return sdkV2Module
-		case "fastmcp":
-			return fastModule
-		case "tmcp":
-			return sdkModule
-		case "@remote-mcp/server":
-			return fastModule
-		case "zod", "zod/v3", "zod/v4":
-			return zod
-		case "zod-to-json-schema":
-			return zodToJsonSchemaModule
-		default:
-			if strings.HasPrefix(*name, "zod-to-json-schema/") {
-				return zodToJsonSchemaModule
-			}
+	}
+	normalized := raw
+	for _, ext := range []string{".js", ".mjs", ".cjs", ".ts"} {
+		if strings.HasSuffix(normalized, ext) {
+			normalized = strings.TrimSuffix(normalized, ext)
+			break
 		}
+	}
+	switch normalized {
+	case "@modelcontextprotocol/sdk/server/mcp":
+		return sdkModule
+	case "@modelcontextprotocol/sdk/server/index":
+		return lowModule
+	case "@modelcontextprotocol/sdk/server":
+		return sdkV2Module
+	case "@modelcontextprotocol/sdk/types":
+		return schemaModule
+	case "@modelcontextprotocol/express":
+		return sdkV2Module
+	case "fastmcp":
+		return fastModule
+	case "tmcp":
+		return sdkModule
+	case "@remote-mcp/server":
+		return fastModule
+	case "zod", "zod/v3", "zod/v4":
+		return zod
+	case "zod-to-json-schema":
+		return zodToJsonSchemaModule
+	}
+	if strings.HasPrefix(raw, "zod-to-json-schema/") {
+		return zodToJsonSchemaModule
 	}
 	return unknown
 }
@@ -1238,6 +1287,10 @@ func member(module binding, name string) binding {
 			module.role = sdkModule
 		case "Server":
 			module.role = lowModule
+		case "McpAgent":
+			field := module.importMember(name)
+			field.role = sdkModule
+			return field
 		case "ListToolsRequestSchema", "CallToolRequestSchema", "ListResourcesRequestSchema", "ListResourceTemplatesRequestSchema", "ReadResourceRequestSchema":
 			module.role = schemaModule
 		}
@@ -1497,6 +1550,132 @@ func (f *sourceFile) resolveTypeNode(typeNode *sitter.Node, env *scope, depth, a
 	return typeExport{}
 }
 
+func isMcpAgentBinding(b binding) bool {
+	return b.role == sdkModule && strings.HasSuffix(b.qualified, ".McpAgent")
+}
+
+func (f *sourceFile) classExtendsMcpAgent(classNode *sitter.Node, env *scope) bool {
+	if classNode == nil {
+		return false
+	}
+	var extends *sitter.Node
+	var find func(*sitter.Node, int)
+	find = func(cur *sitter.Node, depth int) {
+		if cur == nil || extends != nil || depth > 8 {
+			return
+		}
+		if cur.Kind() == "extends_clause" {
+			extends = cur
+			return
+		}
+		if cur.Kind() == "class_body" {
+			return
+		}
+		for child := range children(cur) {
+			find(child, depth+1)
+			if extends != nil {
+				return
+			}
+		}
+	}
+	find(classNode, 0)
+	if extends == nil {
+		return false
+	}
+	for child := range children(extends) {
+		if kind(child) == "type_arguments" {
+			continue
+		}
+		if isMcpAgentBinding(f.reference(child, env)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) recordVendoredSDKClass(n *sitter.Node) {
+	if n == nil || n.Kind() != "class_declaration" {
+		return
+	}
+	nameNode := n.ChildByFieldName("name")
+	if nameNode == nil {
+		return
+	}
+	name := f.text(nameNode)
+	if name != "McpServer" && name != "Server" {
+		return
+	}
+	body := n.ChildByFieldName("body")
+	if kind(body) != "class_body" {
+		return
+	}
+	methods := make(map[string]bool)
+	for m := range children(body) {
+		var methodName *sitter.Node
+		switch m.Kind() {
+		case "method_definition":
+			methodName = m.ChildByFieldName("name")
+		case "public_field_definition", "field_definition":
+			methodName = m.ChildByFieldName("name")
+			if methodName == nil {
+				methodName = m.ChildByFieldName("property")
+			}
+			if !isFunction(unwrapExpr(m.ChildByFieldName("value"))) {
+				continue
+			}
+		default:
+			continue
+		}
+		if methodName == nil {
+			continue
+		}
+		if kind(methodName) != "property_identifier" && kind(methodName) != "private_property_identifier" {
+			continue
+		}
+		methods[f.text(methodName)] = true
+	}
+	var classRole role
+	switch name {
+	case "McpServer":
+		if (methods["tool"] || methods["registerTool"]) &&
+			(methods["_createRegisteredTool"] || methods["setRequestHandler"] || methods["connect"]) {
+			classRole = sdkModule
+		}
+	case "Server":
+		if methods["setRequestHandler"] && methods["connect"] {
+			classRole = lowModule
+		}
+	}
+	if classRole == unknown {
+		return
+	}
+	if f.vendoredSDKClasses == nil {
+		f.vendoredSDKClasses = make(map[string]role)
+	}
+	if prev, ok := f.vendoredSDKClasses[name]; ok && prev != classRole {
+		f.vendoredSDKClasses[name] = unknown
+		return
+	}
+	f.vendoredSDKClasses[name] = classRole
+}
+
+func (f *sourceFile) finalizeVendoredSDKClasses() {
+	if f.listLine == 0 || f.callLine == 0 || len(f.vendoredSDKClasses) == 0 {
+		f.vendoredSDKClasses = nil
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.vendoredSDKClasses)) {
+		if f.vendoredSDKClasses[name] == unknown {
+			delete(f.vendoredSDKClasses, name)
+		}
+	}
+	if len(f.vendoredSDKClasses) == 0 {
+		f.vendoredSDKClasses = nil
+		return
+	}
+	f.isVendoredSDKFile = true
+}
+
 func (f *sourceFile) classTiedToMCP(classNode *sitter.Node, env *scope) bool {
 	if classNode == nil || env == nil {
 		return false
@@ -1513,7 +1692,8 @@ func (f *sourceFile) classTiedToMCP(classNode *sitter.Node, env *scope) bool {
 				if kind(child) == "type_arguments" {
 					continue
 				}
-				if isServerCtorRole(f.reference(child, env).role) {
+				ref := f.reference(child, env)
+				if isServerCtorRole(ref.role) || isMcpAgentBinding(ref) {
 					tied = true
 					return
 				}
@@ -2115,7 +2295,13 @@ func (f *sourceFile) valueDepth(n *sitter.Node, env *scope, depth int) binding {
 				return binding{instanceClass: classRef{local: ctor.classSummary}}
 			}
 			if ctor.ref.file != "" && ctor.ref.name != "*" {
-				return binding{instanceClass: classRef{imported: ctor.ref}}
+				inst := f.instanceKey(n.Id())
+				f.noteVendoredClassUse(ctor.ref)
+				return binding{
+					instanceClass: classRef{imported: ctor.ref},
+					origin:        serverOrigin{kind: originImport, ref: ctor.ref, instance: inst},
+					instance:      inst,
+				}
 			}
 		}
 		return binding{}
