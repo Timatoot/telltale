@@ -65,12 +65,14 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 	}
 	byFile := make(map[string][]opengrep.SinkMatch)
 	bySource := make(map[string][]opengrep.SinkMatch)
+	sinkFiles := make(map[string]bool)
 	hasContractSinks := false
 	for _, m := range matches {
 		if !m.IsTaintRule() {
 			hasContractSinks = true
 		}
 		byFile[m.Span.Path] = append(byFile[m.Span.Path], m)
+		sinkFiles[m.Span.Path] = true
 		if m.IsTaintRule() && len(m.TaintTrace) > 0 {
 			bySource[m.TaintTrace[0].Path] = append(bySource[m.TaintTrace[0].Path], m)
 		}
@@ -107,35 +109,37 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			return
 		}
 		summary := &moduleSummary{
-			path:                 filename,
-			lang:                 lang,
-			remaining:            max(64<<10, 8*len(data)),
-			exports:              make(map[string]handlerRef),
-			classExports:         make(map[string]classRef),
-			instanceExports:      make(map[string]classRef),
-			schemaExports:        make(map[string]*schemaExpr),
-			fieldSchemaExports:   make(map[string]fieldSchemaSummary),
-			schemaWrapperExports: make(map[string]bool),
-			schemaWrapperImports: make(map[string]importRef),
-			constExports:         make(map[string]*constExpr),
-			serverExports:        make(map[string]serverExport),
-			fnReturnOrigins:      make(map[uint64]serverOrigin),
-			fnReturnConflict:     make(map[uint64]bool),
-			fnDeclaredRoles:      make(map[uint64]role),
-			classCtors:           make(map[uint64]uint64),
-			typedParamSlots:      make(map[serverInstanceKey]propParamSlot),
-			pendingToolNames:     make(map[int]*constExpr),
-			unresolvedToolNames:  make(map[int]bool),
-			targets:              make(map[int]handlerRef),
-			pendingSchemas:       make(map[int]pendingSchema),
-			listings:             make(map[int]dispatchKey),
-			dispatchers:          make(map[serverInstanceKey]handlerRef),
+			path:                  filename,
+			lang:                  lang,
+			remaining:             max(64<<10, 8*len(data)),
+			exports:               make(map[string]handlerRef),
+			classExports:          make(map[string]classRef),
+			instanceExports:       make(map[string]classRef),
+			schemaExports:         make(map[string]*schemaExpr),
+			fieldSchemaExports:    make(map[string]fieldSchemaSummary),
+			schemaWrapperExports:  make(map[string]bool),
+			schemaWrapperImports:  make(map[string]importRef),
+			constExports:          make(map[string]*constExpr),
+			serverExports:         make(map[string]serverExport),
+			fnReturnOrigins:       make(map[uint64]serverOrigin),
+			fnReturnConflict:      make(map[uint64]bool),
+			fnDeclaredRoles:       make(map[uint64]role),
+			classCtors:            make(map[uint64]uint64),
+			typedParamSlots:       make(map[serverInstanceKey]propParamSlot),
+			pendingToolNames:      make(map[int]*constExpr),
+			unresolvedToolNames:   make(map[int]bool),
+			targets:               make(map[int]handlerRef),
+			pendingSchemas:        make(map[int]pendingSchema),
+			listings:              make(map[int]dispatchKey),
+			dispatchers:           make(map[serverInstanceKey]handlerRef),
+			declaredTypes:         make(map[string]bool),
+			wrapperReturnTypeRefs: make(map[uint64]wrapperTypeRef),
 		}
 		f := sourceFile{
 			moduleSummary: summary, path: filename, lang: lang, data: data,
 			counts: make(map[string]int), bodies: make(map[uintptr]*handlerBody),
 			config: nearestConfig(filename, snap.TSConfigs), modules: modules, raw: byFile[filename], rawBySource: bySource[filename],
-			hasContractSinks: hasContractSinks,
+			hasContractSinks: hasContractSinks, sinkFiles: sinkFiles,
 		}
 		if reason := f.parse(ctx, p); reason != "" {
 			parsed[idx].reason = reason
@@ -224,6 +228,12 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 					}
 				}
 			}
+		}
+	}
+	typedTables := buildTypedWrapperTables(files, modules)
+	for _, m := range modules {
+		if m != nil {
+			m.typedWrapperTables = typedTables
 		}
 	}
 	resolveCrossFileWrapperCalls(files, modules, hasSDK)
@@ -380,6 +390,7 @@ type sourceFile struct {
 	fnScopes                 map[uintptr]*scope
 	rootScope                *scope
 	hasContractSinks         bool
+	sinkFiles                map[string]bool
 	contractProofs           map[uintptr]*tsContractProof
 	contractCallArgs         map[uintptr][]facts.ContractArg
 	functionNodes            []*sitter.Node
@@ -491,6 +502,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.materializeWrapperExports()
 	f.materializeImportedWrapperCalls()
 	f.materializeWrapperPropertyCalls()
+	f.stageWrapperDataflow()
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
@@ -874,6 +886,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			case "type_alias_declaration":
 				if name := stmt.ChildByFieldName("name"); name != nil {
+					f.noteDeclaredType(f.text(name))
 					if stmt.ChildByFieldName("type_parameters") == nil {
 						env.setTypeAlias(f.text(name), stmt)
 					} else {
@@ -882,6 +895,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			case "interface_declaration":
 				if name := stmt.ChildByFieldName("name"); name != nil {
+					f.noteDeclaredType(f.text(name))
 					env.setTypeAlias(f.text(name), nil)
 				}
 			case "class_declaration":
@@ -1143,6 +1157,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.observeServerCall(n, env, owner)
 		f.observeWrapperCall(n, env, owner)
 		f.observeWrapperPropertyCall(n, env, owner)
+		f.observeWrapperDataflowCall(n, env)
 		f.registrationCall(n, env, owner)
 	default:
 		if isFunction(n) || n.Kind() == "catch_clause" {
@@ -1174,6 +1189,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			pos := 0
 			for param := range children(n.ChildByFieldName("parameters")) {
 				pb, typeRef := f.parameterTypeBinding(param, env)
+				if fnID != 0 {
+					f.recordWrapperParamType(param, fnID, pos, env)
+				}
 				if mcpCallback && pos == 0 && f.mcpHandlerCallbackBindsServer(n, param, pb) {
 					pb = serverRoleBinding(constructor, callbackInstance)
 					typeRef = importRef{}
@@ -1198,9 +1216,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if fnID != 0 {
 				singleParamBinding.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: 0}
 			}
-			if singleParam := n.ChildByFieldName("parameter"); singleParam != nil && mcpCallback &&
-				f.mcpHandlerCallbackBindsServer(n, singleParam, binding{}) {
-				singleParamBinding = serverRoleBinding(constructor, callbackInstance)
+			if singleParam := n.ChildByFieldName("parameter"); singleParam != nil {
+				if fnID != 0 {
+					f.recordWrapperParamType(singleParam, fnID, 0, env)
+				}
+				if mcpCallback && f.mcpHandlerCallbackBindsServer(n, singleParam, binding{}) {
+					singleParamBinding = serverRoleBinding(constructor, callbackInstance)
+				}
 			}
 			f.bindPattern(env, n.ChildByFieldName("parameter"), singleParamBinding, 0)
 			if isFunction(n) {
@@ -2272,6 +2294,19 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 		f.bindPattern(env, first(n), binding{}, depth+1)
 	case "array_pattern", "object_pattern":
 		for field := range children(n) {
+			if n.Kind() == "object_pattern" && field.Kind() == "rest_pattern" {
+				var restBinding binding
+				switch b.origin.kind {
+				case originParam:
+					restBinding.origin = serverOrigin{kind: originParamProp, fnID: b.origin.fnID, paramIdx: b.origin.paramIdx, prop: "*"}
+				case originParamProp:
+					restBinding.origin = b.origin
+				}
+				restBinding.tableOrigin = b.tableOrigin
+				restBinding.tableProp = b.tableProp
+				f.bindPattern(env, first(field), restBinding, depth+1)
+				continue
+			}
 			target, key := field, field
 			if field.Kind() == "pair_pattern" {
 				target, key = field.ChildByFieldName("value"), field.ChildByFieldName("key")

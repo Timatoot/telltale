@@ -286,7 +286,7 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 		}
 	}
 	var schemaNode *sitter.Node
-	for _, key := range []string{"inputSchema", "schema", "parameters"} {
+	for _, key := range []string{"inputSchema", "schema", "parameters", "params"} {
 		if v := obj.values[key]; v != nil {
 			schemaNode = v
 			break
@@ -2035,7 +2035,7 @@ func mapDescriptorFieldName(key string) loopBodyField {
 		return loopFieldDescription
 	case "title":
 		return loopFieldTitle
-	case "inputSchema", "schema", "parameters":
+	case "inputSchema", "schema", "parameters", "params":
 		return loopFieldSchema
 	case "annotations":
 		return loopFieldAnnotations
@@ -2103,6 +2103,144 @@ func (f *sourceFile) findEnclosingStaticLoop(call *sitter.Node) *staticLoopCtx {
 		}
 	}
 	return found
+}
+
+func (f *sourceFile) classifyWrapperLoopExpr(n *sitter.Node, ctx *staticLoopCtx) loopBodyField {
+	if fld := f.classifyLoopExpr(n, ctx); fld != loopFieldNone {
+		return fld
+	}
+	u := unwrapExpr(n)
+	if kind(u) != "call_expression" {
+		return loopFieldNone
+	}
+	if info, ok := f.zodCalls[u.Id()]; ok && info.method == "object" {
+		inner := onlyArgument(u.ChildByFieldName("arguments"))
+		if inner != nil && f.classifyLoopExpr(inner, ctx) == loopFieldSchema {
+			return loopFieldSchema
+		}
+	}
+	return loopFieldNone
+}
+
+func (f *sourceFile) loopCallbackForwardsHandler(fn *sitter.Node, ctx *staticLoopCtx) bool {
+	if fn == nil || ctx == nil || bodyHasRiskyBehavior(f.bodies[fn.Id()]) {
+		return false
+	}
+	body := fn.ChildByFieldName("body")
+	if body == nil {
+		return false
+	}
+	found := false
+	var visit func(*sitter.Node, int)
+	visit = func(n *sitter.Node, depth int) {
+		if n == nil || found || depth > maxDepth || f.remaining < 0 {
+			return
+		}
+		f.remaining--
+		if n.Id() != fn.Id() && isFunction(n) {
+			return
+		}
+		if n.Kind() == "call_expression" {
+			callee := unwrapExpr(n.ChildByFieldName("function"))
+			if kind(callee) == "identifier" && ctx.destructured[f.text(callee)] == loopFieldHandler {
+				found = true
+				return
+			}
+			if kind(callee) == "member_expression" && ctx.itemVar != "" {
+				obj := unwrapExpr(callee.ChildByFieldName("object"))
+				if kind(obj) == "identifier" && f.text(obj) == ctx.itemVar &&
+					mapDescriptorFieldName(f.text(callee.ChildByFieldName("property"))) == loopFieldHandler {
+					found = true
+					return
+				}
+			}
+		}
+		for child := range children(n) {
+			visit(child, depth+1)
+		}
+	}
+	visit(body, 0)
+	return found
+}
+
+func (f *sourceFile) matchStaticWrapperLoopCall(call *sitter.Node) (*loopRegSpec, *toolListExpr) {
+	if call == nil || f.remaining < 0 {
+		return nil, nil
+	}
+	ctx := f.findEnclosingStaticLoop(call)
+	if ctx == nil {
+		return nil, nil
+	}
+	argsNode := call.ChildByFieldName("arguments")
+	if kind(argsNode) != "arguments" {
+		return nil, nil
+	}
+	var args []*sitter.Node
+	for arg := range children(argsNode) {
+		if kind(arg) == "spread_element" {
+			return nil, nil
+		}
+		args = append(args, arg)
+	}
+	if len(args) != 3 {
+		return nil, nil
+	}
+	if f.classifyWrapperLoopExpr(args[0], ctx) != loopFieldName {
+		return nil, nil
+	}
+	spec := &loopRegSpec{method: "registerTool"}
+	if f.classifyWrapperLoopExpr(args[1], ctx) == loopFieldWhole {
+		spec.hasConfig = true
+	} else {
+		cfgNode := unwrapExpr(args[1])
+		if kind(cfgNode) != "object" {
+			return nil, nil
+		}
+		obj := f.object(cfgNode)
+		if !obj.complete {
+			return nil, nil
+		}
+		for _, key := range slices.Sorted(maps.Keys(obj.values)) {
+			val := obj.values[key]
+			switch key {
+			case "description":
+				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldDescription {
+					return nil, nil
+				}
+				spec.hasDesc = true
+			case "title":
+				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldTitle {
+					return nil, nil
+				}
+				spec.hasTitle = true
+			case "inputSchema", "schema", "parameters":
+				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldSchema {
+					return nil, nil
+				}
+				spec.hasSchema = true
+			case "annotations":
+				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldAnnotations {
+					return nil, nil
+				}
+				spec.hasAnn = true
+			case "outputSchema", "_meta", "icons", "execution":
+			default:
+				return nil, nil
+			}
+		}
+	}
+	handler := args[2]
+	if f.classifyWrapperLoopExpr(handler, ctx) != loopFieldHandler {
+		u := unwrapExpr(handler)
+		if !isFunction(u) || !f.loopCallbackForwardsHandler(u, ctx) {
+			return nil, nil
+		}
+	}
+	listExpr := f.buildToolListExpr(ctx.listNode, constTrail{}, 0, false)
+	if listExpr == nil {
+		return nil, nil
+	}
+	return spec, listExpr
 }
 
 func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loopRegSpec, *sitter.Node) {

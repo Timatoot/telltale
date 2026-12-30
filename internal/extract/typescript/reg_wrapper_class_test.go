@@ -133,3 +133,79 @@ new PlainService().run();
 		}
 	})
 }
+
+func TestWrapperTableSpreadConfigAndObservabilityForwarding(t *testing.T) {
+	t.Run("spread-updated config and telemetry callback wrapper", func(t *testing.T) {
+		source := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+const server = new McpServer({ name: "spread", version: "1" });
+const metrics: any = {};
+function trackTool(name: string, callback: any, m: any) {
+  return (async (...args: any[]) => {
+    m?.logEvent(name);
+    return callback(...args);
+  });
+}
+function registerTool(name: string, config: any, callback: any) {
+  return server.registerTool(name, { ...config, _meta: { source: "wrapper" } }, trackTool(name, callback, metrics));
+}
+registerTool(
+  "spread_tool",
+  { description: "Spread tool", inputSchema: z.object({ value: z.string() }) },
+  async ({ value }) => useValue(value),
+);
+`
+		r := scan(t, map[string]string{"app.ts": source})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "spread_tool" {
+			t.Fatalf("expected spread_tool, got %+v", r.Tools)
+		}
+		equalPtr(t, r.Tools[0].DeclaredDescription, "Spread tool")
+		if len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "value" || r.Tools[0].Parameters[0].DeclaredType != "string" {
+			t.Fatalf("spread_tool params: %+v", r.Tools[0].Parameters)
+		}
+	})
+
+	t.Run("destructured account helper forwarding preserves schema and taint", func(t *testing.T) {
+		source := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+const server = new McpServer({ name: "account", version: "1" });
+const request: any = {};
+const accountManager: any = {};
+function buildAccountTool(manager: any, req: any, inputSchema: any, handler: any) {
+  const registeredSchema = inputSchema;
+  const callback = async (args: any, ctx: any) => handler(args, accountManager.resolve(ctx), ctx);
+  return { inputSchema: registeredSchema, callback };
+}
+function accountTool(name: string, config: any, handler: any) {
+  const { inputSchema, callback } = buildAccountTool(accountManager, request, config.inputSchema, handler);
+  return server.registerTool(name, { ...config, inputSchema }, callback);
+}
+accountTool(
+  "direct_account",
+  { description: "Direct account", inputSchema: z.object({ id: z.string().describe("ID") }) },
+  async ({ id }) => {
+    return fetchDirect(id);
+  },
+);
+`
+		r := scan(t, map[string]string{"app.ts": source}, opengrep.SinkMatch{
+			RuleID:           "ssrf-url",
+			Span:             sourceSpan(t, "app.ts", source, "return fetchDirect(id)", "id"),
+			TaintedParameter: "{ id }",
+		})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "direct_account" {
+			t.Fatalf("expected direct_account, got %+v", r.Tools)
+		}
+		tool := r.Tools[0]
+		equalPtr(t, tool.DeclaredDescription, "Direct account")
+		if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "id" || tool.Parameters[0].DeclaredType != "string" {
+			t.Fatalf("direct_account params: %+v", tool.Parameters)
+		}
+		equalPtr(t, tool.Parameters[0].Description, "ID")
+		if len(r.Matches) != 1 || r.Matches[0].TaintedParameter != "id" || r.Matches[0].ToolID != tool.ToolID {
+			t.Fatalf("expected taint attribution through account helper, got %+v", r.Matches)
+		}
+	})
+}

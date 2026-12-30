@@ -845,6 +845,7 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 		return n
 	}
 
+	paramAliases := make(map[string]wrapperArgSource)
 	resolveParam := func(n *sitter.Node) (wrapperArgSource, bool) {
 		n = resolveLocal(n)
 		if n == nil {
@@ -853,6 +854,9 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 		switch n.Kind() {
 		case "identifier", "shorthand_property_identifier":
 			if src, ok := paramMap[f.text(n)]; ok {
+				return src, true
+			}
+			if src, ok := paramAliases[f.text(n)]; ok {
 				return src, true
 			}
 		case "member_expression":
@@ -868,6 +872,7 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 		}
 		return wrapperArgSource{}, false
 	}
+	f.scanWrapperHelperDestructure(body, reg.call.StartByte(), resolveParam, paramAliases, paramNames, badNames)
 
 	// Unwrap `expr ?? fallback` (for string or `{}` defaults) and `expr || {}`
 	// (only for empty-object defaults, avoiding `"" || "fallback"` string ambiguity).
@@ -959,6 +964,10 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 				return nil
 			}
 		case kind(cfgNode) == "object":
+			if baseSrc, ok := f.spreadConfigBaseSource(cfgNode, resolveParam); ok {
+				spec.configWholeSrc = baseSrc
+				break
+			}
 			obj := f.object(cfgNode)
 			if !obj.complete {
 				return nil
@@ -1135,11 +1144,11 @@ func (f *sourceFile) matchHandlerWrapperCall(
 	foundArgIdx := -1
 	argCount := 0
 	for a := range children(call.ChildByFieldName("arguments")) {
-		if argCount >= 2 || kind(a) == "spread_element" {
+		if argCount >= maxWrapperCallArgs || kind(a) == "spread_element" {
 			return wrapperArgSource{}, 0, false
 		}
 		ua := unwrapExpr(a)
-		if kind(ua) == "call_expression" {
+		if kind(ua) == "call_expression" || kind(ua) == "new_expression" {
 			return wrapperArgSource{}, 0, false
 		}
 		if src, ok := resolveParam(ua); ok {
@@ -1152,7 +1161,7 @@ func (f *sourceFile) matchHandlerWrapperCall(
 			}
 		} else if f.constString(ua) == nil {
 			switch kind(ua) {
-			case "number", "true", "false", "null", "undefined":
+			case "number", "true", "false", "null", "undefined", "identifier", "member_expression", "subscript_expression":
 			default:
 				return wrapperArgSource{}, 0, false
 			}
@@ -1199,8 +1208,8 @@ func (f *sourceFile) matchHandlerWrapperCall(
 		return wrapperArgSource{}, 0, false
 	}
 
-	// Extract wrapFn's formal parameter receiving the handler; reject defaults,
-	// rest parameters, and destructured patterns.
+	// Extract wrapFn's formal parameter receiving the handler; reject defaults
+	// and destructured patterns.
 	var wrapParamName string
 	if single := wrapFn.ChildByFieldName("parameter"); single != nil {
 		if foundArgIdx != 0 || kind(single) != "identifier" {
@@ -1234,6 +1243,30 @@ func (f *sourceFile) matchHandlerWrapperCall(
 	if wrapBody == nil {
 		return wrapperArgSource{}, 0, false
 	}
+	// A telemetry wrapper often aliases the callback once before returning a
+	// forwarding closure (`const invoke = callback as ...`).
+	wrapAliases := make(map[string]bool)
+	var scanAliases func(*sitter.Node, int)
+	scanAliases = func(cur *sitter.Node, depth int) {
+		if cur == nil || depth > 8 || f.remaining < 0 {
+			return
+		}
+		f.remaining--
+		if cur.Id() != wrapFn.Id() && isFunction(cur) {
+			return
+		}
+		if cur.Kind() == "variable_declarator" {
+			name := cur.ChildByFieldName("name")
+			value := unwrapExpr(cur.ChildByFieldName("value"))
+			if kind(name) == "identifier" && kind(value) == "identifier" && f.text(value) == wrapParamName {
+				wrapAliases[f.text(name)] = true
+			}
+		}
+		for child := range children(cur) {
+			scanAliases(child, depth+1)
+		}
+	}
+	scanAliases(wrapBody, 0)
 	var retCb *sitter.Node
 	switch kind(wrapBody) {
 	case "arrow_function", "function_expression":
@@ -1314,12 +1347,13 @@ func (f *sourceFile) matchHandlerWrapperCall(
 
 	resolveWrapParam := func(node *sitter.Node) (wrapperArgSource, bool) {
 		node = unwrapExpr(node)
-		if kind(node) == "identifier" && f.text(node) == wrapParamName {
+		if kind(node) == "identifier" && (f.text(node) == wrapParamName || wrapAliases[f.text(node)]) {
 			return found, true
 		}
 		return wrapperArgSource{}, false
 	}
-	return f.matchForwardingCallback(retCb, resolveWrapParam)
+	src, pos, ok := f.matchForwardingCallback(retCb, resolveWrapParam)
+	return src, pos, ok
 }
 
 func bodyHasRiskyBehavior(b *handlerBody) bool {
@@ -1361,29 +1395,47 @@ func (f *sourceFile) matchForwardingCallback(cb *sitter.Node, resolveParam func(
 		return wrapperArgSource{}, 0, false
 	}
 	var p0 string
+	p0Rest := false
 	shadowed := make(map[string]bool)
+	paramFromNode := func(param *sitter.Node, isFirst bool) bool {
+		if param == nil {
+			return isFirst
+		}
+		f.collectPatternNames(param, shadowed, 0)
+		if !isFirst {
+			return true
+		}
+		pat := param
+		if kind(pat) == "required_parameter" || kind(pat) == "optional_parameter" {
+			if p := pat.ChildByFieldName("pattern"); p != nil {
+				pat = p
+			} else if firstChild := first(pat); firstChild != nil {
+				pat = firstChild
+			}
+		}
+		if kind(pat) == "assignment_pattern" {
+			pat = pat.ChildByFieldName("left")
+		}
+		if kind(pat) == "rest_pattern" {
+			pat = first(pat)
+			p0Rest = true
+		}
+		if kind(pat) != "identifier" {
+			return false
+		}
+		p0 = f.text(pat)
+		shadowed[p0] = true
+		return true
+	}
 	if single := cb.ChildByFieldName("parameter"); single != nil {
-		if kind(single) != "identifier" {
+		if !paramFromNode(single, true) {
 			return wrapperArgSource{}, 0, false
 		}
-		p0 = f.text(single)
-		shadowed[p0] = true
 	} else if params := cb.ChildByFieldName("parameters"); params != nil {
 		idx := 0
 		for param := range children(params) {
-			f.collectPatternNames(param, shadowed, 0)
-			if idx == 0 {
-				pat := param
-				if kind(pat) == "required_parameter" || kind(pat) == "optional_parameter" {
-					pat = pat.ChildByFieldName("pattern")
-				}
-				if kind(pat) == "assignment_pattern" {
-					pat = pat.ChildByFieldName("left")
-				}
-				if kind(pat) != "identifier" {
-					return wrapperArgSource{}, 0, false
-				}
-				p0 = f.text(pat)
+			if !paramFromNode(param, idx == 0) {
+				return wrapperArgSource{}, 0, false
 			}
 			idx++
 		}
@@ -1464,9 +1516,29 @@ func (f *sourceFile) matchForwardingCallback(cb *sitter.Node, resolveParam func(
 					return
 				}
 				pos := 0
-				if p0 == "" {
+				switch {
+				case p0 == "":
 					pos = 1
-				} else {
+				case p0Rest:
+					argCount := 0
+					matches := 0
+					for a := range children(argsNode) {
+						argCount++
+						if kind(a) != "spread_element" {
+							invalid = true
+							return
+						}
+						inner := unwrapExpr(first(a))
+						if kind(inner) == "identifier" && f.text(inner) == p0 {
+							matches++
+						}
+					}
+					if argCount != 1 || matches != 1 {
+						invalid = true
+						return
+					}
+					pos = 1
+				default:
 					idx := 0
 					matches := 0
 					for a := range children(argsNode) {
@@ -1475,9 +1547,30 @@ func (f *sourceFile) matchForwardingCallback(cb *sitter.Node, resolveParam func(
 							return
 						}
 						idx++
-						if ua := unwrapExpr(a); kind(ua) == "identifier" && f.text(ua) == p0 {
+						ua := unwrapExpr(a)
+						if kind(ua) == "identifier" && f.text(ua) == p0 {
 							pos = idx
 							matches++
+							continue
+						}
+						if kind(ua) == "object" {
+							localMatches := 0
+							for item := range children(ua) {
+								if item.Kind() != "spread_element" {
+									continue
+								}
+								if inner := unwrapExpr(first(item)); kind(inner) == "identifier" && f.text(inner) == p0 {
+									localMatches++
+								}
+							}
+							if localMatches > 1 {
+								invalid = true
+								return
+							}
+							if localMatches == 1 {
+								pos = idx
+								matches++
+							}
 						}
 					}
 					if matches != 1 {
@@ -2258,6 +2351,7 @@ func resolveCrossFileWrapperCalls(files []string, index moduleIndex, hasSDK bool
 	// Resolve factory-returned object-property wrapper calls before finalizing
 	// staged inner registrations so bound table methods suppress placeholders.
 	processWrapperPropertyCalls(files, index, called, hasSDK)
+	propagateWrapperTables(files, index, hasSDK, called)
 
 	// Finalize each wrapper's staged inner registration.
 	for _, file := range files {
@@ -2757,4 +2851,207 @@ func isUsableOverloadSchema(se *schemaExpr) bool {
 		return false
 	}
 	return isValidToolSchemaKind(se.summary.kind)
+}
+
+func (f *sourceFile) scanWrapperHelperDestructure(
+	body *sitter.Node,
+	callStartByte uint,
+	resolveParam func(*sitter.Node) (wrapperArgSource, bool),
+	aliases map[string]wrapperArgSource,
+	paramNames map[string]bool,
+	badNames map[string]bool,
+) {
+	if body == nil || kind(body) != "statement_block" || f.remaining < 0 {
+		return
+	}
+	stmts := 0
+	for stmt := range children(body) {
+		stmts++
+		if stmts > maxWrapperBodyStmts {
+			return
+		}
+		if callStartByte > 0 && stmt.EndByte() > callStartByte {
+			break
+		}
+		if stmt.Kind() != "lexical_declaration" || kind(stmt.ChildByFieldName("kind")) != "const" {
+			continue
+		}
+		for decl := range children(stmt) {
+			if decl.Kind() != "variable_declarator" {
+				continue
+			}
+			nameNode := decl.ChildByFieldName("name")
+			rawVal := decl.ChildByFieldName("value")
+			callNode := unwrapExpr(rawVal)
+			if kind(nameNode) != "object_pattern" || kind(callNode) != "call_expression" ||
+				f.mutated[rawVal.Id()] || f.mutated[callNode.Id()] {
+				continue
+			}
+			callee := unwrapExpr(callNode.ChildByFieldName("function"))
+			if kind(callee) != "identifier" {
+				continue
+			}
+			helperOK := false
+			if ref, ok := f.importRefs[callee.Id()]; ok && ref.file != "" && ref.name != "" && ref.name != "*" {
+				if _, exists := f.modules[ref.file]; exists && !f.sinkFiles[ref.file] {
+					helperOK = true
+				}
+			} else if fn := f.nodeFuncNodes[callee.Id()]; fn != nil &&
+				!f.mutatedFns[fn.Id()] && !f.mutated[fn.Id()] && !f.subtreeHasBodyRisk(fn, 0) {
+				helperOK = true
+			}
+			if !helperOK {
+				continue
+			}
+			argsNode := callNode.ChildByFieldName("arguments")
+			if kind(argsNode) != "arguments" {
+				continue
+			}
+			var schemaSrcs []wrapperArgSource
+			var handlerSrcs []wrapperArgSource
+			badCall := false
+			for arg := range children(argsNode) {
+				if kind(arg) == "spread_element" {
+					badCall = true
+					break
+				}
+				src, ok := resolveParam(unwrapExpr(arg))
+				if !ok {
+					continue
+				}
+				switch {
+				case src.kind == wrapSrcParamField &&
+					(src.field == "inputSchema" || src.field == "schema" || src.field == "parameters"):
+					if !slices.Contains(schemaSrcs, src) {
+						schemaSrcs = append(schemaSrcs, src)
+					}
+				case src.kind == wrapSrcParam:
+					if !slices.Contains(handlerSrcs, src) {
+						handlerSrcs = append(handlerSrcs, src)
+					}
+				}
+			}
+			if badCall || len(schemaSrcs) != 1 || len(handlerSrcs) != 1 {
+				continue
+			}
+			for field := range children(nameNode) {
+				if field.Kind() == "rest_pattern" {
+					continue
+				}
+				key := f.pairPatternKey(field)
+				local := field
+				if field.Kind() == "pair_pattern" {
+					local = field.ChildByFieldName("value")
+				}
+				if local == nil {
+					continue
+				}
+				localName := ""
+				switch kind(local) {
+				case "identifier", "shorthand_property_identifier_pattern":
+					localName = f.text(local)
+				case "assignment_pattern", "object_assignment_pattern":
+					if left := local.ChildByFieldName("left"); kind(left) == "identifier" {
+						localName = f.text(left)
+					}
+				}
+				if localName == "" || badNames[localName] || paramNames[localName] {
+					continue
+				}
+				switch key {
+				case "inputSchema", "schema", "parameters":
+					aliases[localName] = schemaSrcs[0]
+				case "callback", "handler":
+					aliases[localName] = handlerSrcs[0]
+				}
+			}
+			f.remaining -= 16
+			if f.remaining < 0 {
+				return
+			}
+		}
+	}
+}
+
+func (f *sourceFile) spreadConfigBaseSource(cfgNode *sitter.Node, resolveParam func(*sitter.Node) (wrapperArgSource, bool)) (wrapperArgSource, bool) {
+	cfgNode = unwrapExpr(cfgNode)
+	if cfgNode == nil || kind(cfgNode) != "object" || f.mutated[cfgNode.Id()] {
+		return wrapperArgSource{}, false
+	}
+	var baseSrc wrapperArgSource
+	sawSpread := false
+	sawExplicit := false
+	type explicitField struct {
+		key string
+		val *sitter.Node
+	}
+	var explicit []explicitField
+	for item := range children(cfgNode) {
+		if item.Kind() == "spread_element" {
+			if sawSpread || sawExplicit {
+				return wrapperArgSource{}, false
+			}
+			sawSpread = true
+			base := unwrapExpr(first(item))
+			src, ok := resolveParam(base)
+			if !ok || src.kind != wrapSrcParam {
+				return wrapperArgSource{}, false
+			}
+			baseSrc = src
+			continue
+		}
+		var key string
+		var val *sitter.Node
+		switch item.Kind() {
+		case "pair":
+			key = f.propertyKeyText(item.ChildByFieldName("key"))
+			val = item.ChildByFieldName("value")
+		case "shorthand_property_identifier":
+			key = f.text(item)
+			val = item
+		default:
+			return wrapperArgSource{}, false
+		}
+		if key == "" || val == nil {
+			return wrapperArgSource{}, false
+		}
+		sawExplicit = true
+		explicit = append(explicit, explicitField{key: key, val: val})
+	}
+	if !sawSpread {
+		return wrapperArgSource{}, false
+	}
+	isBaseSchemaField := func(src wrapperArgSource) bool {
+		return src.kind == wrapSrcParamField && src.paramIdx == baseSrc.paramIdx &&
+			(src.field == "inputSchema" || src.field == "schema" || src.field == "parameters")
+	}
+	for _, field := range explicit {
+		val := unwrapExpr(field.val)
+		switch field.key {
+		case "inputSchema", "schema", "parameters":
+			ok := false
+			if src, found := resolveParam(val); found && isBaseSchemaField(src) {
+				ok = true
+			}
+			if !ok {
+				if inner := f.unwrapZodObjectWrapperArg(val); inner != nil {
+					if src, found := resolveParam(inner); found && isBaseSchemaField(src) {
+						ok = true
+					}
+				}
+			}
+			if !ok {
+				return wrapperArgSource{}, false
+			}
+		case "description", "title", "annotations":
+			src, ok := resolveParam(val)
+			if !ok || src.kind != wrapSrcParamField || src.paramIdx != baseSrc.paramIdx || src.field != field.key {
+				return wrapperArgSource{}, false
+			}
+		case "outputSchema", "_meta", "icons", "execution":
+		default:
+			return wrapperArgSource{}, false
+		}
+	}
+	return baseSrc, true
 }
