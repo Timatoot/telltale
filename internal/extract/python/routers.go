@@ -195,6 +195,19 @@ type staticLoopCtx struct {
 	fnVar    string
 }
 
+// moduleListExpr is a CST-free description of an immutable list/tuple of
+// intra-repo module files, or a reference to another module's exported list.
+type moduleListExpr struct {
+	refs      []string
+	importRef symbol
+	imported  bool
+}
+
+type moduleLoopCtx struct {
+	varName string
+	list    *moduleListExpr
+}
+
 type pendingLoopReg struct {
 	site       model.Location
 	isItems    bool
@@ -1607,6 +1620,100 @@ func (f *sourceFile) buildLoopCollectionExpr(n *sitter.Node, env *scope, depth i
 		return &loopCollectionExpr{kind: loopCollConcat, left: left, right: right}
 	}
 	return nil
+}
+
+func (f *sourceFile) lookupModuleBinding(env *scope, name string) binding {
+	for s := env; s != nil; s = s.parent {
+		if s.writes != nil {
+			if reassigned, ok := s.writes[name]; ok && reassigned {
+				return binding{}
+			}
+		}
+		if b, ok := s.names[name]; ok {
+			if s.parent == nil && f.unstable[name] {
+				return binding{}
+			}
+			return b
+		}
+	}
+	return binding{}
+}
+
+func (f *sourceFile) buildModuleListExpr(n *sitter.Node, env *scope, depth int) *moduleListExpr {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil {
+		return nil
+	}
+	switch n.Kind() {
+	case "identifier":
+		b := f.lookupModuleBinding(env, f.text(n))
+		if b.moduleList != nil {
+			return b.moduleList
+		}
+		if b.imported.file != "" && b.imported.name != "" {
+			if !f.allowExpansion(32 + len(b.imported.name)) {
+				return nil
+			}
+			return &moduleListExpr{importRef: b.imported, imported: true}
+		}
+		return nil
+	case "attribute":
+		if sym := f.moduleAttrSymbol(n.ChildByFieldName("object"), f.text(n.ChildByFieldName("attribute")), env); sym.file != "" {
+			if !f.allowExpansion(32 + len(sym.name)) {
+				return nil
+			}
+			return &moduleListExpr{importRef: sym, imported: true}
+		}
+		return nil
+	case "list", "tuple":
+		var refs []string
+		for child := range children(n) {
+			if f.remaining < 0 {
+				return nil
+			}
+			if len(refs) >= maxStaticListItems {
+				return nil
+			}
+			item := child
+			for d := 0; item != nil && item.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+				item = firstChild(item)
+			}
+			if item == nil || item.Kind() != "identifier" {
+				return nil
+			}
+			b := f.lookupModuleBinding(env, f.text(item))
+			if b.moduleRef == "" {
+				return nil
+			}
+			refs = append(refs, b.moduleRef)
+		}
+		if len(refs) == 0 || !f.allowExpansion(32+len(refs)*16) {
+			return nil
+		}
+		return &moduleListExpr{refs: refs}
+	}
+	return nil
+}
+
+func (f *sourceFile) matchModuleForLoop(forNode *sitter.Node, env *scope) *moduleLoopCtx {
+	if forNode == nil || forNode.Kind() != "for_statement" {
+		return nil
+	}
+	left := forNode.ChildByFieldName("left")
+	right := forNode.ChildByFieldName("right")
+	if left == nil || right == nil || left.Kind() != "identifier" {
+		return nil
+	}
+	list := f.buildModuleListExpr(right, env, 0)
+	if list == nil {
+		return nil
+	}
+	return &moduleLoopCtx{varName: f.text(left), list: list}
 }
 
 func (f *sourceFile) matchStaticForLoop(forNode *sitter.Node, env *scope) *staticLoopCtx {

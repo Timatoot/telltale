@@ -145,7 +145,7 @@ golangci-lint run ./internal/extract/python/...
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/python/extractor.go`, `routers.go`, `server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/python/extractor.go`, `routers.go`, `server_prop.go`:
     - **Static imported-module lists (`_MODULES = [app, clipboard, ...]`):**
       - In `extractor.go` / `imports.go`: when `from pkg.tools import app` resolves `app` to an intra-repo snapshot module file (`pkg/tools/app.py` or `pkg/tools/app/__init__.py`), record `moduleRef: resolvedFile` on the binding even when `app` is a module rather than a single symbol export!
       - In `routers.go` / `server_prop.go`: summarize immutable lists/tuples of intra-repo module refs (`moduleListExport`, cap ≤ 128, invalidated by `f.unstable`) on `moduleSummary` (same-file and cross-file up to depth 4).
@@ -153,16 +153,16 @@ golangci-lint run ./internal/extract/python/...
       - In `observeServerCall` (`server_prop.go:752-824`):
         - When `callee` is `mod.register(...)` and `mod` matches `state.moduleLoop.varName`, emit one `serverCallEdge` per static module in `state.moduleLoop.modules` targeting `(modFile, "register")`!
         - Relax the `*args`/`**kwargs` early-abort in `observeServerCall` (`:793-824`): allow propagating concrete positional/keyword server arguments (e.g., `mod.register(mcp, get_desktop=..., get_analytics=...)`) when the server arg itself is passed directly as a positional or explicit keyword arg (still abort only if a `*args` precedes the positional server arg or `**kwargs` could collide with a keyword server arg, `[PYD-RISK-03]`).
-  - [ ] `[MODIFY]` `internal/extract/python/patterns.go`:
+  - [x] `[MODIFY]` `internal/extract/python/patterns.go`:
     - Allow `@staticmethod` / `@classmethod` stacked with another decorator in `methodDecoratorKind` (`:1637-1672`) when the non-method decorator is a recognized tool decorator (or skip non-conflict decorators safely).
     - Verify stacked intervening decorators (`@mcp.tool(...)` + `@with_analytics(...)` + `def app_tool`) inside nested `def register(mcp, *, get_desktop, get_analytics):` work seamlessly with both concrete and `originParam`-propagated `mcp` (`CursorTouch/Windows-MCP`).
-  - [ ] `[MODIFY]` `internal/extract/python/aliases.go`, `patterns.go`, `server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/python/aliases.go`, `patterns.go`, `server_prop.go`:
     - **1-hop local & cross-file decorator factories (`EasyDeploy-AI`):**
       - Summarize 1-hop decorator factory functions (`def _tool(annotations, **kwargs): return mcp.tool(title=annotations.title, annotations=annotations, **kwargs)`, plus multi-statement `d = mcp.tool(...); return d` and `def dec(fn): return mcp.tool(...)(fn); return dec`) as CST-free `decoratorFactorySummary` on `moduleSummary` (depth ≤ 4, cycle-checked, supporting both module-level and nested-in-`register(mcp)` factories!).
       - Record the factory's server receiver (`concrete` or `originParam`/`originImport` — when `originParam`, stage `@_tool(...)` calls via `deferFastTool` instead of registering eagerly! `[PYD-RISK-04]`).
       - Record forwarded kwargs/defaults from `mcp.tool(...)` inside the factory body (merging call-site `@_tool(...)` arguments with factory-body arguments; when `name=` is omitted in both, infer the tool name from the decorated `def` name instead of emitting `computed_name`!).
       - Summarize 1-hop annotation helper functions (`def _read_only(title): return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, ...)`, `def _write(title, destructive=True, idempotent=False): return ToolAnnotations(...)`) into CST-free `annotationHelperSummary` so `@_tool(_read_only("List projects"))` populates `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` accurately!
-  - [ ] `[MODIFY]` `internal/extract/python/extractor_gaps_test.go`, `internal/extract/python/extractor_test.go`:
+  - [x] `[MODIFY]` `internal/extract/python/extractor_gaps_test.go`, `internal/extract/python/extractor_test.go`:
     - Positive & negative tests covering:
       - Full `Windows-MCP` pattern: `tools/__init__.py` `_MODULES = [app, shell]` + `for mod in _MODULES: mod.register(mcp, get_desktop=..., get_analytics=...)` -> `tools/app.py` `def register(mcp, ...): @mcp.tool(name="App", ...) @with_analytics(...) def app_tool(...)` -> all tools extracted with taint attribution and zero `transport_without_surfaces`!
       - Full `EasyDeploy-AI` pattern: `def _tool(annotations, **kwargs): return mcp.tool(title=annotations.title, annotations=annotations, **kwargs)` + `@_tool(_read_only("List projects")) async def list_projects()` + `@_tool(_write("Create", destructive=True)) async def create_project()` -> zero `computed_name`, exact names (`list_projects`, `create_project`), exact `ToolAnnotations`, and `CONTRACT-*` precision (`[PYD-RISK-04]`).

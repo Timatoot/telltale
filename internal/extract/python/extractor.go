@@ -177,6 +177,7 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 		}
 		summaries[path] = parsed[i].summary
 	}
+	applyDecoratorFactories(ctx, summaries)
 	resolveCrossFileSubclasses(summaries)
 	propagateServers(ctx, files, summaries)
 	for _, path := range files {
@@ -290,6 +291,7 @@ type sourceFile struct {
 	hasContractSinks        bool
 	contractProofs          map[uintptr]*contractCallProof
 	contractCallArgs        map[uintptr][]facts.ContractArg
+	decoratorFactoryFns     map[uintptr]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -412,7 +414,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if f.remaining < 0 || !f.finishResourceCoverage() {
 		return "resource_limit"
 	}
-	if !f.indexInterfile(ctx, root) || !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.summarizeExports(ctx, global) {
+	if !f.indexInterfile(ctx, root) || !f.resolveHelpers(ctx) || !f.finishHandlers(ctx) || !f.finalizePendingFactoryTools() || !f.summarizeExports(ctx, global) {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
@@ -512,6 +514,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						}
 					} else {
 						b.constDepth = prev.constDepth + 1
+					}
+					if prev.moduleList != nil && !f.unstable[f.text(right)] {
+						b.moduleList = prev.moduleList
+						b.export = true
 					}
 				} else {
 					b.constant, b.constDepth = f.literal(right), 1
@@ -614,6 +620,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 							b.export = true
 						}
 					}
+					if ml := f.buildModuleListExpr(right, env, 0); ml != nil && !env.writes[name] {
+						b.moduleList = ml
+						if isModStmt {
+							b.export = true
+						}
+					}
 				case "dictionary":
 					if hm := f.buildHandlerMapExpr(right, env, 0); hm != nil {
 						b.handlerMap = hm
@@ -650,8 +662,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "for_statement":
 		if !state.loop {
 			state.staticLoop = f.matchStaticForLoop(n, env)
+			state.moduleLoop = f.matchModuleForLoop(n, env)
 		} else {
 			state.staticLoop = nil
+			state.moduleLoop = nil
 		}
 		state.loop = true
 		if target := n.ChildByFieldName("left"); target.Kind() == "identifier" {
@@ -662,7 +676,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		state.staticLoop = nil
 	case "call":
 		f.transportCall(n, env, state.body)
-		f.observeServerCall(n, env)
+		f.observeServerCall(n, env, state)
 		f.observeServerMount(n, env)
 		f.observePyRouterCall(n, env, state)
 		if !f.handleImperativeLowDecorator(n, env, state.loop) || !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
@@ -769,6 +783,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		case "function_definition":
 			f.transportDependencies(n, env)
 			b.fn = f.function(n, env)
+			f.summarizeDecoratorDefinitions(n, env)
 			f.fnDefsByID[b.fn.id] = b.fn
 			b.fn.annotation = f.serverType(n.ChildByFieldName("return_type"), env)
 			if b.fn.annotation != unknownServer {
@@ -1172,6 +1187,8 @@ type binding struct {
 	toolList        *toolListExpr
 	handlerMap      *handlerMapExpr
 	loopColl        *loopCollectionExpr
+	moduleList      *moduleListExpr
+	moduleRef       string
 	dispatchLookup  *pyDispatchLookup
 	imported        symbol
 	qualified       string
@@ -1801,6 +1818,25 @@ func (f *sourceFile) classMethodClass(fn *sitter.Node) *sitter.Node {
 	return nil
 }
 
+// importedModuleFile maps a from-import target that names an intra-repo
+// submodule (for example `from tools import app`) to its snapshot file.
+func (f *sourceFile) importedModuleFile(prefix, name string) string {
+	if prefix == "" || name == "" {
+		return ""
+	}
+	var candidate string
+	if strings.HasSuffix(prefix, ".") {
+		candidate = prefix + name
+	} else {
+		candidate = prefix + "." + name
+	}
+	resolved := f.moduleName(candidate, false)
+	if resolved == "" {
+		return ""
+	}
+	return f.modules[resolved]
+}
+
 func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 	module := n.ChildByFieldName("module_name")
 	prefix := f.text(module)
@@ -1828,6 +1864,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 				return false
 			}
 			b.imported = f.symbol(prefix, name)
+			if resolved := f.importedModuleFile(prefix, name); resolved != "" {
+				b.moduleRef = resolved
+			}
 			if b.imported.file != "" {
 				b.origin = serverOrigin{kind: originImport, ref: b.imported}
 				b.transportImport = facts.TransportSymbol{File: b.imported.file, Name: b.imported.name}
@@ -1840,6 +1879,9 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 			} else {
 				name = prefix + "." + name
 			}
+		} else if resolved := f.moduleName(name, false); resolved != "" {
+			// `import pkg.module as alias` refers to the module file itself.
+			b.moduleRef = f.modules[resolved]
 		}
 		if name == "mcp.server.auth" || strings.HasPrefix(name, "mcp.server.auth.") {
 			f.oauthScope = true

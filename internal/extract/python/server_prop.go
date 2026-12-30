@@ -104,6 +104,11 @@ type serverCallEdge struct {
 	args       []callArgOrigin
 }
 
+type moduleCallEdge struct {
+	list *moduleListExpr
+	edge serverCallEdge
+}
+
 type fieldAssignEdge struct {
 	classID uint64
 	field   string
@@ -757,13 +762,72 @@ func (f *sourceFile) recordFunctionParams(fnID uint64, fn *sitter.Node, skipFirs
 	}
 }
 
-func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope) {
+func (f *sourceFile) collectServerCallArgs(args *sitter.Node, env *scope) []callArgOrigin {
+	var out []callArgOrigin
+	pos := 0
+	listSplat := false
+	dictSplat := false
+	keywordServer := false
+	for arg := range children(args) {
+		switch arg.Kind() {
+		case "list_splat":
+			listSplat = true
+		case "dictionary_splat":
+			dictSplat = true
+		case "keyword_argument":
+			kw := f.text(arg.ChildByFieldName("name"))
+			ab := f.serverValue(arg.ChildByFieldName("value"), env)
+			before := len(out)
+			if ab.origin.kind != originNone {
+				out = append(out, callArgOrigin{paramIdx: -1, keyword: kw, origin: ab.origin})
+			}
+			for _, prop := range slices.Sorted(maps.Keys(ab.objOriginProps)) {
+				out = append(out, callArgOrigin{paramIdx: -1, keyword: kw, prop: prop, origin: ab.objOriginProps[prop]})
+			}
+			if len(out) > before {
+				keywordServer = true
+			}
+		default:
+			pos++
+			if listSplat {
+				continue
+			}
+			ab := f.serverValue(arg, env)
+			if ab.origin.kind != originNone {
+				out = append(out, callArgOrigin{paramIdx: pos - 1, origin: ab.origin})
+			}
+			for _, prop := range slices.Sorted(maps.Keys(ab.objOriginProps)) {
+				out = append(out, callArgOrigin{paramIdx: pos - 1, prop: prop, origin: ab.objOriginProps[prop]})
+			}
+		}
+	}
+	if dictSplat && keywordServer {
+		return nil
+	}
+	return out
+}
+
+func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, state walkState) {
 	if call == nil || f.remaining < 0 {
 		return
 	}
 	fn := call.ChildByFieldName("function")
 	if fn == nil {
 		return
+	}
+	if fn.Kind() == "attribute" && state.moduleLoop != nil {
+		obj := fn.ChildByFieldName("object")
+		if obj != nil && obj.Kind() == "identifier" && f.text(obj) == state.moduleLoop.varName &&
+			f.text(fn.ChildByFieldName("attribute")) == "register" {
+			args := f.collectServerCallArgs(call.ChildByFieldName("arguments"), env)
+			if len(args) > 0 && f.allowExpansion(32+len(args)*24) {
+				f.moduleCallEdges = append(f.moduleCallEdges, moduleCallEdge{
+					list: state.moduleLoop.list,
+					edge: serverCallEdge{args: args},
+				})
+			}
+			return
+		}
 	}
 	var edge serverCallEdge
 	forwardName := ""
@@ -793,32 +857,7 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope) {
 	default:
 		return
 	}
-	args := call.ChildByFieldName("arguments")
-	pos := 0
-	for arg := range children(args) {
-		switch arg.Kind() {
-		case "dictionary_splat", "list_splat":
-			return
-		case "keyword_argument":
-			kw := f.text(arg.ChildByFieldName("name"))
-			ab := f.serverValue(arg.ChildByFieldName("value"), env)
-			if ab.origin.kind != originNone {
-				edge.args = append(edge.args, callArgOrigin{paramIdx: -1, keyword: kw, origin: ab.origin})
-			}
-			for _, prop := range slices.Sorted(maps.Keys(ab.objOriginProps)) {
-				edge.args = append(edge.args, callArgOrigin{paramIdx: -1, keyword: kw, prop: prop, origin: ab.objOriginProps[prop]})
-			}
-		default:
-			ab := f.serverValue(arg, env)
-			if ab.origin.kind != originNone {
-				edge.args = append(edge.args, callArgOrigin{paramIdx: pos, origin: ab.origin})
-			}
-			for _, prop := range slices.Sorted(maps.Keys(ab.objOriginProps)) {
-				edge.args = append(edge.args, callArgOrigin{paramIdx: pos, prop: prop, origin: ab.objOriginProps[prop]})
-			}
-			pos++
-		}
-	}
+	edge.args = f.collectServerCallArgs(call.ChildByFieldName("arguments"), env)
 	if len(edge.args) == 0 {
 		return
 	}
@@ -827,6 +866,65 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope) {
 			f.forwardServerCalls = append(f.forwardServerCalls, forwardServerCall{fnName: forwardName, edge: edge})
 		} else {
 			f.serverCallEdges = append(f.serverCallEdges, edge)
+		}
+	}
+}
+
+func resolveModuleList(modules map[string]*moduleSummary, mod *moduleSummary, expr *moduleListExpr, seen []symbol, depth int, budget *int) []string {
+	if expr == nil || depth > maxPropDepth || *budget < 0 {
+		return nil
+	}
+	if !expr.imported {
+		if len(expr.refs) > maxStaticListItems {
+			return nil
+		}
+		return slices.Clone(expr.refs)
+	}
+	*budget -= 16
+	if *budget < 0 {
+		return nil
+	}
+	ref := expr.importRef
+	if ref.file == "" || ref.name == "" || slices.Contains(seen, ref) {
+		return nil
+	}
+	seen = append(seen, ref)
+	target := modules[ref.file]
+	if target == nil || !target.allowExpansion(16) {
+		return nil
+	}
+	e, ok := target.exports[ref.name]
+	if !ok || e.unstable {
+		return nil
+	}
+	if e.ref.file != "" {
+		return resolveModuleList(modules, mod, &moduleListExpr{importRef: e.ref, imported: true}, seen, depth+1, budget)
+	}
+	if e.moduleList != nil {
+		return resolveModuleList(modules, mod, e.moduleList, seen, depth+1, budget)
+	}
+	return nil
+}
+
+func expandModuleCallEdges(modules map[string]*moduleSummary) {
+	for _, file := range slices.Sorted(maps.Keys(modules)) {
+		mod := modules[file]
+		if mod == nil || len(mod.moduleCallEdges) == 0 {
+			continue
+		}
+		for _, mce := range mod.moduleCallEdges {
+			if mod.remaining < 0 {
+				return
+			}
+			targets := resolveModuleList(modules, mod, mce.list, nil, 0, &mod.remaining)
+			for _, targetFile := range targets {
+				if targetFile == "" || modules[targetFile] == nil || !mod.allowExpansion(32+len(targetFile)) {
+					continue
+				}
+				edge := mce.edge
+				edge.imported = symbol{file: targetFile, name: "register"}
+				mod.serverCallEdges = append(mod.serverCallEdges, edge)
+			}
 		}
 	}
 }
@@ -1184,6 +1282,7 @@ func resolveStaticServerOrigin(modules map[string]*moduleSummary, mod *moduleSum
 }
 
 func propagateServers(ctx context.Context, files []string, modules map[string]*moduleSummary) {
+	expandModuleCallEdges(modules)
 	paramBindings := make(map[propParamSlot][]propResolvedServer)
 	fieldBindings := make(map[propFieldSlot][]propResolvedServer)
 	type seenKey struct {

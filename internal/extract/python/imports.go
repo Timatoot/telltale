@@ -72,6 +72,7 @@ type moduleSummary struct {
 	deferredWrapperTools    []deferredWrapperTool
 	deferredResources       []deferredResourceReg
 	serverCallEdges         []serverCallEdge
+	moduleCallEdges         []moduleCallEdge
 	fieldAssignEdges        []fieldAssignEdge
 	fnReturnOrigins         map[uint64]serverOrigin
 	fnReturnConflict        map[uint64]bool
@@ -82,6 +83,10 @@ type moduleSummary struct {
 	localFunctions          map[string]*functionSummary
 	composedSurfaces        bool
 	serverMounts            []serverMountEdge
+	decoratorFactories      map[uint64]*decoratorFactorySummary
+	annotationHelpers       map[uint64]*annotationHelperSummary
+	pendingFactoryTools     []pendingFactoryTool
+	factoryGapCandidates    []factoryGapCandidate
 	materializedTools       bool
 	materializedResources   bool
 	registrations           []model.UnresolvedRegistration
@@ -166,6 +171,7 @@ type export struct {
 	toolList      *toolListExpr
 	handlerMap    *handlerMapExpr
 	loopColl      *loopCollectionExpr
+	moduleList    *moduleListExpr
 	constVal      *constExpr
 	origin        serverOrigin
 	classID       uint64
@@ -304,7 +310,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
+			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.moduleList != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
 				f.exports[name] = export{
 					class:         b.class,
 					instanceClass: b.instanceClass,
@@ -312,6 +318,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 					toolList:      b.toolList,
 					handlerMap:    b.handlerMap,
 					loopColl:      b.loopColl,
+					moduleList:    b.moduleList,
 					constVal:      b.constVal,
 					origin:        b.origin,
 					classID:       b.classID,

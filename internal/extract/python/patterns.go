@@ -17,6 +17,7 @@ import (
 type walkState struct {
 	loop       bool
 	staticLoop *staticLoopCtx
+	moduleLoop *moduleLoopCtx
 	body       uintptr
 	low        lowHandler
 	factory    *functionDef
@@ -192,6 +193,37 @@ func isLowLevelDecoratorMethod(method string) bool {
 	return false
 }
 
+func (f *sourceFile) decoratorFunction(fn *sitter.Node, env *scope) *functionDef {
+	def := f.function(fn, env)
+	if fn == nil || fn.Parent() == nil || fn.Parent().Kind() != "decorated_definition" || env == nil {
+		return def
+	}
+	if env.classSummary == nil && env.parent != nil {
+		return def
+	}
+	if env.classSummary == nil {
+		return def
+	}
+	parent := fn.Parent()
+	kind := f.methodDecoratorKind(parent, env)
+	if kind == "staticmethod" {
+		return def
+	}
+	if kind == "" && f.methodClass(fn) == nil {
+		return def
+	}
+	first := firstChild(fn.ChildByFieldName("parameters"))
+	if first == nil {
+		return def
+	}
+	ident := parameterName(first)
+	if ident == nil || len(def.params) == 0 || def.params[0].Name != f.text(ident) {
+		return def
+	}
+	def.params = def.params[1:]
+	return def
+}
+
 func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	def := dec.Parent()
 	fn := def.ChildByFieldName("definition")
@@ -204,39 +236,47 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		if method0 == "mcp_tool" {
 			obj0 := expr.ChildByFieldName("object")
 			if obj0 != nil && f.receiverIsKnownServer(obj0, env) {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, f.serverValue(obj0, env).origin, false)
+				return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, f.serverValue(obj0, env).origin, false)
 			}
 			return true
 		}
 		if method0 == "tool" && f.isTrustedImportedServer(expr.ChildByFieldName("object"), env) {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, f.serverValue(expr.ChildByFieldName("object"), env).origin, false)
+			return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, f.serverValue(expr.ChildByFieldName("object"), env).origin, false)
 		}
 	}
 	if expr.Kind() == "identifier" {
 		if f.isBareToolDecorator(f.text(expr), env, dec) {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, serverOrigin{}, false)
+			return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, serverOrigin{}, false)
 		}
 		return true
 	}
 	if expr.Kind() == "call" {
 		callee0 := expr.ChildByFieldName("function")
 		if callee0 != nil && callee0.Kind() == "identifier" {
+			if handled, ok := f.tryStageFactoryDecorator(dec, fn, callee0, expr.ChildByFieldName("arguments"), env, loop); handled {
+				return ok
+			}
 			if f.isBareToolDecorator(f.text(callee0), env, dec) {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, serverOrigin{}, false)
+				return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, serverOrigin{}, false)
 			}
 			return true
 		}
 		if callee0 != nil && callee0.Kind() == "attribute" {
 			m0 := f.text(callee0.ChildByFieldName("attribute"))
+			if m0 != "tool" && m0 != "mcp_tool" {
+				if handled, ok := f.tryStageFactoryDecorator(dec, fn, callee0, expr.ChildByFieldName("arguments"), env, loop); handled {
+					return ok
+				}
+			}
 			if m0 == "mcp_tool" {
 				obj0 := callee0.ChildByFieldName("object")
 				if obj0 != nil && f.receiverIsKnownServer(obj0, env) {
-					return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, f.serverValue(obj0, env).origin, false)
+					return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, f.serverValue(obj0, env).origin, false)
 				}
 				return true
 			}
 			if m0 == "tool" && f.isTrustedImportedServer(callee0.ChildByFieldName("object"), env) {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, f.serverValue(callee0.ChildByFieldName("object"), env).origin, false)
+				return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, f.serverValue(callee0.ChildByFieldName("object"), env).origin, false)
 			}
 		}
 	}
@@ -245,21 +285,21 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		method := f.text(expr.ChildByFieldName("attribute"))
 		if method == "tool" {
 			if receiver.qualified == serverInstance {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, false)
+				return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, receiver.origin, false)
 			}
 			if receiver.low == nil && receiver.origin.kind != originNone {
-				return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, "", false)
+				return f.deferFastTool(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, receiver.origin, "", false)
 			}
 		}
 		if receiver.low == nil && receiver.qualified != serverInstance && method != "resource" && !isLowLevelDecoratorMethod(method) {
 			if receiver.origin.wrapper != nil {
 				if receiver.origin.wrapper.toolMethod(method) {
-					return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, method)
+					return f.deferWrapperTool(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, receiver.origin, method)
 				}
 				return true
 			}
 			if receiver.origin.kind != originNone {
-				return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, method)
+				return f.deferWrapperTool(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, receiver.origin, method)
 			}
 		}
 		return true
@@ -275,10 +315,10 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	method := f.text(attr.ChildByFieldName("attribute"))
 	if method == "tool" {
 		if receiver.qualified == serverInstance {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, false)
+			return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, false)
 		}
 		if receiver.low == nil && receiver.origin.kind != originNone {
-			return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, "", false)
+			return f.deferFastTool(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, "", false)
 		}
 		return true
 	}
@@ -302,13 +342,13 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 			pendingURI = f.buildConstExpr(uriNode, env)
 		}
 		if receiver.qualified == serverInstance {
-			return f.recordResourceFull(dec, f.function(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
+			return f.recordResourceFull(dec, f.decoratorFunction(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
 		}
 		savedRes := f.resources
 		savedReg := f.registrations
 		f.resources = nil
 		f.registrations = nil
-		ok := f.recordResourceFull(dec, f.function(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
+		ok := f.recordResourceFull(dec, f.decoratorFunction(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
 		staged := f.resources
 		f.resources = savedRes
 		f.registrations = savedReg
@@ -323,12 +363,12 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	if receiver.low == nil && receiver.qualified != serverInstance && !isLowLevelDecoratorMethod(method) {
 		if receiver.origin.wrapper != nil {
 			if receiver.origin.wrapper.toolMethod(method) {
-				return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, method)
+				return f.deferWrapperTool(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, method)
 			}
 			return true
 		}
 		if receiver.origin.kind != originNone {
-			return f.deferWrapperTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, method)
+			return f.deferWrapperTool(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, method)
 		}
 	}
 	srv := receiver.low
@@ -401,6 +441,9 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 		}
 	default:
 		return true
+	}
+	if root, ok := f.enclosingFactoryRoot(call); ok {
+		return f.recordFactoryGapCandidate(call, root)
 	}
 	receiver := f.serverValue(callee.ChildByFieldName("object"), env)
 	deferred := receiver.qualified != serverInstance && receiver.low == nil && receiver.origin.kind != originNone
@@ -1686,12 +1729,10 @@ func (f *sourceFile) methodDecoratorKind(decorated *sitter.Node, env *scope) str
 		return ""
 	}
 	var decKind string
-	decCount := 0
 	for child := range children(decorated) {
 		if child.Kind() != "decorator" {
 			continue
 		}
-		decCount++
 		expr := firstChild(child)
 		if expr == nil {
 			return ""
@@ -1699,19 +1740,48 @@ func (f *sourceFile) methodDecoratorKind(decorated *sitter.Node, env *scope) str
 		txt := f.text(expr)
 		switch {
 		case (txt == "staticmethod" || txt == "classmethod") && (!env.isBound(txt) || env.resolve(txt) == "builtins."+txt) && !f.isVarMutated(txt, env):
+			if decKind != "" && decKind != txt {
+				return ""
+			}
 			decKind = txt
 		case env.resolve(txt) == "builtins.staticmethod":
+			if decKind != "" && decKind != "staticmethod" {
+				return ""
+			}
 			decKind = "staticmethod"
 		case env.resolve(txt) == "builtins.classmethod":
+			if decKind != "" && decKind != "classmethod" {
+				return ""
+			}
 			decKind = "classmethod"
 		default:
+			if f.isStackedToolDecorator(expr, env) {
+				continue
+			}
 			return ""
 		}
 	}
-	if decCount != 1 {
-		return ""
-	}
 	return decKind
+}
+
+func (f *sourceFile) isStackedToolDecorator(expr *sitter.Node, env *scope) bool {
+	for d := 0; expr != nil && expr.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		expr = firstChild(expr)
+	}
+	if expr == nil {
+		return false
+	}
+	if expr.Kind() == "call" {
+		callee := expr.ChildByFieldName("function")
+		if _, ok := f.decoratorFactoryCallRef(callee, env); ok {
+			return true
+		}
+		return f.isStackedToolDecorator(callee, env)
+	}
+	if _, ok := f.decoratorFactoryCallRef(expr, env); ok {
+		return true
+	}
+	return f.isToolDecoratorExpr(expr, env)
 }
 
 func (f *sourceFile) indexMethods(class *sitter.Node, env *scope) (map[string]*sitter.Node, map[string]*sitter.Node) {
