@@ -114,6 +114,7 @@ type moduleSummary struct {
 	bodiesList             []*handlerBody
 	materializedTools      bool
 	materializedResources  bool
+	manifestToolIndices    map[int]bool
 	fallbackResourceIDs    facts.ResourceIDs
 	stars                  []string
 	typeStars              []string
@@ -843,6 +844,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 	if !m.linkResources(ctx, index, globalReaders, globalLists) {
 		return false
 	}
+	manifestGapDone := false
 	for i := range m.result.Tools {
 		if ctx.Err() != nil || m.remaining < 0 {
 			return false
@@ -890,6 +892,19 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 			}
 		}
 		if body == nil {
+			if m.manifestToolIndices[i] {
+				if !manifestGapDone {
+					loc := t.DeclarationLocation
+					if loc == nil {
+						loc = t.SourceLocation
+					}
+					if loc != nil {
+						m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: loc.Path, Line: loc.StartLine, Reason: reason})
+					}
+					manifestGapDone = true
+				}
+				continue
+			}
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
 			continue
 		}

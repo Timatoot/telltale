@@ -91,6 +91,7 @@ type moduleSummary struct {
 	factoryGapCandidates    []factoryGapCandidate
 	materializedTools       bool
 	materializedResources   bool
+	manifestGapKeys         map[model.UnresolvedRegistration]bool
 	registrations           []model.UnresolvedRegistration
 	indicators              []facts.MCPIndicator
 	sinkSpanGap             bool
@@ -192,6 +193,7 @@ type bodySummary struct {
 }
 
 type toolDescriptor struct {
+	manifest              bool
 	name                  *string
 	declaredDescription   *string
 	descriptionResolved   bool
@@ -252,6 +254,8 @@ type functionSummary struct {
 
 type registration struct {
 	model.ToolFact
+	manifest                bool
+	gapSite                 *model.Location
 	name                    *string // nil distinguishes an unknown name from a literal empty name.
 	dispatch                bool
 	dispatchArgPos          int
@@ -482,7 +486,23 @@ func resolveExport(modules map[string]*moduleSummary, ref symbol, descriptor boo
 }
 
 func listingGap(gaps *[]model.UnresolvedRegistration, site *model.Location, reason string) {
+	if site == nil {
+		return
+	}
 	*gaps = append(*gaps, model.UnresolvedRegistration{Path: site.Path, Line: site.StartLine, Reason: reason})
+}
+
+func (t *registration) gapLocation() *model.Location {
+	if t.SourceLocation != nil {
+		return t.SourceLocation
+	}
+	if t.gapSite != nil {
+		return t.gapSite
+	}
+	if t.DeclarationLocation != nil {
+		return t.DeclarationLocation
+	}
+	return nil
 }
 
 func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]model.UnresolvedRegistration) registration {
@@ -493,14 +513,22 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 	}
 	t := registration{
 		ToolFact: model.ToolFact{
-			SourceLocation: site, DeclaredDescription: d.declaredDescription, DescriptionResolved: d.descriptionResolved,
+			DeclaredDescription: d.declaredDescription, DescriptionResolved: d.descriptionResolved,
 			DescriptionVisibleNUL: d.descriptionVisibleNUL,
 			Annotations:           d.annotations, DeclaredTitle: d.declaredTitle, TitleOpaque: d.titleOpaque,
 			AnnotationTitleOpaque: d.annotationTitleOpaque, Parameters: slices.Clone(d.parameters), ParametersIncomplete: d.parametersIncomplete,
-			RawInputSchema: d.rawInputSchema,
+			RawInputSchema: slices.Clone(d.rawInputSchema),
 		},
-		name: name, gaps: d.gaps,
+		name: name, gaps: slices.Clone(d.gaps),
 		pendingName: pendingName, pendingDesc: d.pendingDesc, pendingTitle: d.pendingTitle, pendingAnnTitle: d.pendingAnnTitle,
+	}
+	if d.manifest {
+		t.manifest = true
+		t.DeclarationLocation = pyCloneLocation(d.location)
+		t.SourceLocation = nil
+		t.gapSite = pyCloneLocation(site)
+	} else {
+		t.SourceLocation = site
 	}
 	if name != nil {
 		t.Name = *name
@@ -565,7 +593,13 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 		for _, p := range t.Parameters {
 			params[p.Name] = true
 		}
-		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation, Branch: t.branch}
+		var surfaceLoc model.Location
+		if loc := t.SourceLocation; loc != nil {
+			surfaceLoc = *loc
+		} else if loc := t.MetadataLocation(); loc != nil {
+			surfaceLoc = *loc
+		}
+		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: surfaceLoc, Branch: t.branch}
 		f.propagate(ctx, modules, &result, t.body.graph, s, params, t.dispatchArgPos)
 		if f.remaining < 0 {
 			return false
@@ -606,7 +640,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			k++
 			var evalItems []evalPyToolItem
 			var failed []model.Location
-			ok, overCap := f.evalToolList(modules, item.expr, nil, 0, &evalItems, &failed, true)
+			ok, overCap := f.evalToolList(modules, item.expr, nil, 0, 0, &evalItems, &failed, true)
 			if f.remaining < 0 {
 				return Result{}, false
 			}
@@ -666,7 +700,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			for _, list := range fn.listings {
 				var evalItems []evalPyToolItem
 				var failed []model.Location
-				ok, overCap := targetMod.evalToolList(modules, list, nil, 0, &evalItems, &failed, true)
+				ok, overCap := targetMod.evalToolList(modules, list, nil, 0, 0, &evalItems, &failed, true)
 				if f.remaining < 0 || targetMod.remaining < 0 {
 					return Result{}, false
 				}
@@ -739,8 +773,12 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 
 func (f *moduleSummary) bindHandler(t *registration, fn *functionSummary, result *Result) bool {
 	if fn == nil {
+		line := 0
+		if loc := t.gapLocation(); loc != nil {
+			line = loc.StartLine
+		}
 		result.UnresolvedRegistrations = append(result.UnresolvedRegistrations, model.UnresolvedRegistration{
-			Path: f.path, Line: t.SourceLocation.StartLine, Reason: "unresolved_handler",
+			Path: f.path, Line: line, Reason: "unresolved_handler",
 		})
 		if t.inheritDoc {
 			t.gaps = append(t.gaps, "description")
@@ -750,7 +788,11 @@ func (f *moduleSummary) bindHandler(t *registration, fn *functionSummary, result
 	if !f.allowExpansion(fn.metadataBytes) {
 		return false
 	}
-	t.DeclarationLocation, t.SourceLocation = t.SourceLocation, fn.location
+	if t.manifest {
+		t.SourceLocation = fn.location
+	} else {
+		t.DeclarationLocation, t.SourceLocation = t.SourceLocation, fn.location
+	}
 	t.Parameters, t.ParametersIncomplete = slices.Clone(fn.params), false
 	t.body = fn.body
 	t.parameterGaps()

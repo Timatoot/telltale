@@ -113,29 +113,29 @@ flowchart TD
 - **Depends on:** Tier 1 plans complete
 - **Parallelizable with:** Slice 2, Slice 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/ingest/tooljson.go` & `internal/ingest/tooljson_test.go`:
+  - [x] `[CREATE]` `internal/ingest/tooljson.go` & `internal/ingest/tooljson_test.go`:
     - Add `ManifestFiles []SnapshotFile` to `ingest.Snapshot` (`snapshot.go`, mirroring `HTMLFiles` / `SkillFiles`, never placed in `Snapshot.Files`).
     - Implement bounded static `.json` manifest candidate discovery from already-copied source files (reusing `uihtml.go`'s safe tokenization/path-ref pattern, max 512 KiB/file, max 32 manifest files per repo):
       - Recognize JS/TS: `readFileSync(new URL(".../*.json", import.meta.url))`, `readFileSync(path.join(__dirname, ".../*.json"))`, `readFileSync(path.resolve(__dirname, ".../*.json"))`, `fs.promises.readFile(...)`, and static `import manifest from ".../*.json"` / `require(".../*.json")` when the file contains MCP server/tool-listing indicators (`ListToolsRequestSchema`, `"tools/list"`, `McpServer`, `Server`, `FastMCP`).
       - Recognize Python: `open(".../*.json")`, `Path(__file__).parent / ".../*.json"`, `importlib.resources.files(...) / ".../*.json"` (and `.joinpath(...)`) when the file (or an importing module up to depth 2) contains MCP indicators (`Server`, `FastMCP`, `MCPServer`, `on_list_tools`, `"tools/list"`).
     - Enforce `validManifestRel` (`.json` suffix, no `\`, NUL, leading `/`, `..` escape), per-segment `Lstat` rejecting symlinks/non-regular files, `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, `io.LimitReader(f, maxManifestFileBytes+1)` (`[T2-RISK-01]`).
-  - [ ] `[CREATE]` `internal/extract/facts/manifest.go` & `internal/extract/facts/manifest_test.go`:
+  - [x] `[CREATE]` `internal/extract/facts/manifest.go` & `internal/extract/facts/manifest_test.go`:
     - Pure-Go `ParseToolManifestJSON(raw []byte, relPath string) ([]model.ToolFact, []model.ResourceFact, bool)`:
       - Decode via `encoding/json` with strict bounds (≤ 512 KiB, ≤ 256 tools, ≤ 256 resources).
       - Accept top-level `[{ "name": "...", "description": "...", "inputSchema": {...}, "annotations": {...} }]` OR `{ "tools": [...], "resources": [...] }`.
       - Require every tool entry to have a non-empty string `"name"` and either `"inputSchema"` or `"description"` so arbitrary non-tool JSON arrays are rejected (`[T2-RISK-02]`).
       - Populate `ToolFact` (`Name`, `DeclaredDescription`, `Parameters` from `inputSchema.properties`, `RawInputSchema` for `pkg/schemalint`, `Annotations`, `DeclarationLocation: {Path: relPath, StartLine: 1}`).
-  - [ ] `[MODIFY]` `internal/extract/extract.go` (pass `snap.ManifestFiles` read via `os.Root` to TS and Python extractors without changing existing offline boundaries).
-  - [ ] `[MODIFY]` `internal/extract/typescript/patterns.go`, `routers.go`, `extractor.go`:
+  - [x] `[MODIFY]` `internal/extract/extract.go` (pass `snap.ManifestFiles` read via `os.Root` to TS and Python extractors without changing existing offline boundaries).
+  - [x] `[MODIFY]` `internal/extract/typescript/patterns.go`, `routers.go`, `extractor.go`:
     - Track static manifest variable bindings (`const manifest = JSON.parse(readFileSync(new URL("../tools.json", import.meta.url), "utf8"))`) -> `toolListExport` loaded from `ManifestFiles` (resolved relative to the current file's directory!).
     - Support `manifest.tools` inside `ListToolsRequestSchema` (`buzzsearch`) and exported `MCP_TOOLS` arrays returned from `"tools/list"` branches in manual JSON-RPC handlers (`boxfor` `src/mcp-server.mjs`: `if (method === "tools/list") return { ..., result: { tools: MCP_TOOLS } }`).
-  - [ ] `[MODIFY]` `internal/extract/python/extractor.go`, `patterns.go`, `routers.go`:
+  - [x] `[MODIFY]` `internal/extract/python/extractor.go`, `patterns.go`, `routers.go`:
     - **Constructor callback kwargs (`JaxonAI/dsail`):** In `serverBinding` (`extractor.go:1196-1213`), inspect `Server(..., on_list_tools=fn1, on_call_tool=fn2, on_list_resources=fn3, on_read_resource=fn4)` kwargs and register `fn1`/`fn2`/`fn3`/`fn4` identically to `@server.list_tools()` / `@server.call_tool()` / `@server.list_resources()` / `@server.read_resource()`!
     - **Manifest & inline `json.loads(...)` (`dsail`, `boxfor`):**
       - Resolve `json.loads(r"""[...]""")` (static raw/triple-quoted string literal) via `facts.ParseToolManifestJSON` into a `toolListExpr` (`boxfor` `mcp_server.py`).
       - Resolve helper functions loading a static referenced `tools.json` (`contract.tools()["tools"]` -> `definitions()` -> `proxy_definitions() = definitions() + [OPEN_REVIEW_DEFINITION]`, depth ≤ 4) into `toolListExpr` (`dsail`), linking each tool to `ROUTES` dict dispatch via `on_call_tool`!
       - Recognize manual Python JSON-RPC `if method == "tools/list": return {"result": {"tools": MCP_TOOLS}}` when `MCP_TOOLS` resolves to a static manifest/list.
-  - [ ] `[MODIFY]` `internal/extract/typescript/patterns_test.go`, `internal/extract/python/patterns_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/patterns_test.go`, `internal/extract/python/patterns_test.go`:
     - Positive & negative tests for `buzzsearch` (`tools.json` + generic proxy), `boxfor` (JS `MCP_TOOLS` + Python `json.loads(r"""[...]""")`), `dsail` (`Server(on_list_tools=..., on_call_tool=...)` + `tools.json` + `ROUTES` dict with taint attribution), symlink/traversal/oversized `tools.json` rejection, and `POISON-*` + `SCHEMA-*` findings triggered on poisoned manifest descriptions/schemas (`[T2-RISK-01]`, `[T2-RISK-02]`).
 
 #### Verification

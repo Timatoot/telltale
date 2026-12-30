@@ -176,9 +176,11 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		t.Parameters = slices.Clone(t.Parameters)
 		t.InferredSinks = nil
 		var poisonFindings []model.Finding
-		if t.SourceLocation != nil {
+		if t.MetadataLocation() != nil {
 			poisonFindings = staticPoison(*t)
 			r.Findings = append(r.Findings, poisonFindings...)
+		}
+		if t.SourceLocation != nil {
 			hits := byHandler[handler{t.ToolID, *t.SourceLocation}]
 			if len(hits) > 0 {
 				paramTypes := make(map[string]string, len(t.Parameters))

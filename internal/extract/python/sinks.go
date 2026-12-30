@@ -538,7 +538,12 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 			f.taintPaths[m.Span.Path] = true
 			m.TaintedParameter = ""
 		}
-		m.ToolID, m.SurfaceID, m.HandlerSpan = t.ToolID, t.ToolID, *t.SourceLocation
+		m.ToolID, m.SurfaceID = t.ToolID, t.ToolID
+		if t.SourceLocation != nil {
+			m.HandlerSpan = *t.SourceLocation
+		} else if loc := t.MetadataLocation(); loc != nil {
+			m.HandlerSpan = *loc
+		}
 		result.Matches = append(result.Matches, m)
 	}
 	return true

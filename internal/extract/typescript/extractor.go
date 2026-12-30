@@ -55,8 +55,42 @@ func grammarFor(filename, lang string) *sitter.Language {
 	}
 }
 
+func loadSnapshotManifests(snap *ingest.Snapshot) (map[string][]byte, error) {
+	if snap == nil || snap.Root() == nil || len(snap.ManifestFiles) == 0 {
+		return nil, nil
+	}
+	out := make(map[string][]byte, len(snap.ManifestFiles))
+	for _, rel := range snap.ManifestFiles {
+		info, err := snap.Root().Lstat(rel)
+		if err != nil {
+			return nil, fmt.Errorf("stat snapshot manifest %q: %w", rel, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() > facts.MaxToolManifestBytes {
+			continue
+		}
+		data, err := snap.Root().ReadFile(rel)
+		if err != nil {
+			return nil, fmt.Errorf("read snapshot manifest %q: %w", rel, err)
+		}
+		if len(data) <= facts.MaxToolManifestBytes {
+			out[rel] = data
+		}
+	}
+	return out, nil
+}
+
 // ExtractWithMatches parses each manifest entry once, then links the Go summaries.
 func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []string, matches []opengrep.SinkMatch) (facts.Result, error) {
+	manifests, err := loadSnapshotManifests(snap)
+	if err != nil {
+		return facts.Result{}, err
+	}
+	return ExtractWithManifests(ctx, snap, files, matches, manifests)
+}
+
+// ExtractWithManifests consumes pre-read ManifestFiles bytes under the same
+// offline snapshot boundary as source files.
+func ExtractWithManifests(ctx context.Context, snap *ingest.Snapshot, files []string, matches []opengrep.SinkMatch, manifests map[string][]byte) (facts.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	modules := make(moduleIndex, len(files))
@@ -140,7 +174,7 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			moduleSummary: summary, path: filename, lang: lang, data: data,
 			counts: make(map[string]int), bodies: make(map[uintptr]*handlerBody),
 			config: nearestConfig(filename, snap.TSConfigs), modules: modules, raw: byFile[filename], rawBySource: bySource[filename],
-			hasContractSinks: hasContractSinks, sinkFiles: sinkFiles,
+			hasContractSinks: hasContractSinks, sinkFiles: sinkFiles, manifests: manifests,
 		}
 		if reason := f.parse(ctx, p); reason != "" {
 			parsed[idx].reason = reason
@@ -625,6 +659,9 @@ type sourceFile struct {
 	contractCallArgs         map[uintptr][]facts.ContractArg
 	functionNodes            []*sitter.Node
 	mcpHandlerCallbacks      map[uintptr]serverInstanceKey
+	manifests                map[string][]byte
+	manifestVars             map[string]*manifestData
+	manualListReturns        []manualListReturn
 	fallbackParamSlots       map[uintptr]propParamSlot
 	localFieldSchemas        map[uintptr]*fieldSchemaSummary
 	fieldSchemaBuilding      map[uintptr]bool
@@ -712,6 +749,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
+	f.processManualListReturns()
 	f.finalizeVendoredSDKClasses()
 	f.finishMCPIndicators()
 	for _, write := range f.writes {
@@ -961,6 +999,7 @@ type binding struct {
 	reqPos          int
 	dispatchLookup  *dispatchLookupBinding
 	httpFactory     *sitter.Node
+	manifest        *manifestData
 	mutable         bool
 }
 
@@ -1187,6 +1226,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		if !b.mutable && kind(name) == "identifier" {
 			b.constant = value
+			if value != nil {
+				if data, ok := f.parseManifestLoader(value); ok {
+					b.manifest = data
+					f.setManifestVar(f.text(name), data)
+				} else {
+					f.invalidateManifest(name)
+				}
+			}
 		}
 		f.bindPattern(env, name, b, 0)
 		if owner != nil && kind(name) == "object_pattern" {
@@ -1194,6 +1241,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
+		if b.manifest != nil && !b.mutable {
+			f.setManifestVar(f.text(n), b.manifest)
+		}
 		f.observeWrapperEscape(n, b, env)
 		if b.ref.file != "" && !b.mutable {
 			f.importRefs[n.Id()] = b.ref
@@ -1316,6 +1366,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.factoryReturnValue(owner, first(n), env)
 			f.recordFactoryTransportReturn(owner.Id(), first(n), env)
 		}
+		f.recordManualJSONRPCListReturn(n, env)
 	case "object":
 		f.deferTransport(func() {
 			f.inspectOAuthObject(n)
@@ -2422,6 +2473,25 @@ func hasTypeModifier(n *sitter.Node) bool {
 func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 	typeOnly := hasTypeModifier(n)
 	clause := first(n)
+	if !typeOnly && len(f.manifests) > 0 {
+		if source := n.ChildByFieldName("source"); source != nil {
+			if lit := f.literal(source); lit != nil && strings.HasSuffix(strings.ToLower(*lit), ".json") {
+				includeRoot := !strings.HasPrefix(*lit, "./") && !strings.HasPrefix(*lit, "../")
+				if data, ok := lookupManifest(f.manifests, f.path, *lit, includeRoot); ok && kind(clause) == "import_clause" {
+					bound := false
+					for item := range children(clause) {
+						if item.Kind() == "identifier" {
+							env.names[f.text(item)] = binding{manifest: data}
+							bound = true
+						}
+					}
+					if bound {
+						return
+					}
+				}
+			}
+		}
+	}
 	module := f.moduleBindingWithIndicator(n.ChildByFieldName("source"), !typeOnly && !allTypeSpecifiers(clause))
 	if kind(clause) != "import_clause" {
 		return
@@ -2748,6 +2818,7 @@ func (f *sourceFile) constantValue(n *sitter.Node) *sitter.Node {
 }
 
 func (f *sourceFile) recordWrite(n *sitter.Node) {
+	f.invalidateManifest(n)
 	n = unwrapExpr(n)
 	for i := 0; i < maxDepth && (kind(n) == "member_expression" || kind(n) == "subscript_expression"); i++ {
 		n = unwrapExpr(n.ChildByFieldName("object"))

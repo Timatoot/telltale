@@ -24,6 +24,8 @@ const (
 	toolListImport
 	toolListSeq
 	toolListConcat
+	toolListManifest
+	toolListHelperCall
 )
 
 type toolListElem struct {
@@ -34,14 +36,15 @@ type toolListElem struct {
 }
 
 type toolListExpr struct {
-	kind     toolListExprKind
-	desc     *toolDescriptor
-	ref      symbol
-	elements []toolListElem
-	left     *toolListExpr
-	right    *toolListExpr
-	opaque   bool
-	location model.Location
+	kind          toolListExprKind
+	desc          *toolDescriptor
+	ref           symbol
+	manifestTools []*toolDescriptor
+	elements      []toolListElem
+	left          *toolListExpr
+	right         *toolListExpr
+	opaque        bool
+	location      model.Location
 }
 
 type listedExprImport struct {
@@ -376,6 +379,31 @@ func (f *sourceFile) buildToolListExpr(n *sitter.Node, env *scope, depth int) *t
 			}
 			return &toolListExpr{kind: toolListItem, desc: desc, location: loc}
 		}
+		if data, ok := f.parseJSONManifestLoad(n, env); ok {
+			return f.manifestDataExpr(data, loc)
+		}
+		if sym, ok := f.toolListHelperSymbol(n, env); ok {
+			if !f.allowExpansion(32 + len(sym.file) + len(sym.name)) {
+				return nil
+			}
+			return &toolListExpr{kind: toolListHelperCall, ref: sym, location: loc}
+		}
+		return nil
+	case "dictionary":
+		if desc := f.descriptorFromManifestDict(n, env); desc != nil {
+			if !f.allowExpansion(desc.metadataBytes) {
+				return nil
+			}
+			return &toolListExpr{kind: toolListItem, desc: desc, location: loc}
+		}
+		return nil
+	case "subscript":
+		if key := f.metadataLiteral(n.ChildByFieldName("subscript"), env); key != nil && *key == "tools" {
+			base := f.buildToolListExpr(n.ChildByFieldName("value"), env, depth+1)
+			if base != nil {
+				return base
+			}
+		}
 		return nil
 	case "identifier":
 		b := f.lookupListing(env, f.text(n))
@@ -454,7 +482,7 @@ type evalPyToolItem struct {
 	location model.Location
 }
 
-func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *toolListExpr, stack []symbol, depth int, out *[]evalPyToolItem, failed *[]model.Location, requireSeq bool) (ok bool, overCap bool) {
+func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *toolListExpr, stack []symbol, depth, helperDepth int, out *[]evalPyToolItem, failed *[]model.Location, requireSeq bool) (ok bool, overCap bool) {
 	if !f.allowExpansion(16) || depth > 16 || expr == nil {
 		return false, false
 	}
@@ -471,6 +499,56 @@ func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *to
 		}
 		*out = append(*out, evalPyToolItem{desc: expr.desc, location: expr.location})
 		return true, false
+	case toolListManifest:
+		if len(expr.manifestTools) == 0 {
+			return false, false
+		}
+		for _, desc := range expr.manifestTools {
+			if f.remaining < 0 {
+				return false, false
+			}
+			if desc == nil {
+				return false, false
+			}
+			if len(*out) >= maxStaticListItems {
+				return false, true
+			}
+			*out = append(*out, evalPyToolItem{desc: desc, location: expr.location})
+		}
+		return true, false
+	case toolListHelperCall:
+		if helperDepth >= maxReExports || len(stack) >= maxReExports+1 || expr.ref.file == "" || expr.ref.name == "" || slices.Contains(stack, expr.ref) {
+			return false, false
+		}
+		mod := modules[expr.ref.file]
+		if mod == nil || !f.allowExpansion(16+len(expr.ref.name)) {
+			return false, false
+		}
+		var fn *functionSummary
+		if e, ok := mod.exports[expr.ref.name]; ok && !e.unstable {
+			fn = e.fn
+		}
+		if fn == nil {
+			fn = mod.localFunctions[expr.ref.name]
+		}
+		if fn == nil || len(fn.listings) == 0 {
+			return false, false
+		}
+		nextStack := append(slices.Clone(stack), expr.ref)
+		allOK := true
+		for _, list := range fn.listings {
+			if f.remaining < 0 || mod.remaining < 0 {
+				return false, false
+			}
+			lok, lOver := mod.evalToolList(modules, list, nextStack, depth+1, helperDepth+1, out, failed, requireSeq)
+			if lOver || len(*out) > maxStaticListItems {
+				return false, true
+			}
+			if !lok {
+				allOK = false
+			}
+		}
+		return allOK, false
 	case toolListImport:
 		if len(stack) >= maxReExports+1 || slices.Contains(stack, expr.ref) {
 			return false, false
@@ -485,7 +563,7 @@ func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *to
 			return false, false
 		}
 		if e.ref.file != "" {
-			return f.evalToolList(modules, &toolListExpr{kind: toolListImport, ref: e.ref, location: expr.location}, stack, depth+1, out, failed, requireSeq)
+			return f.evalToolList(modules, &toolListExpr{kind: toolListImport, ref: e.ref, location: expr.location}, stack, depth+1, helperDepth, out, failed, requireSeq)
 		}
 		if e.tool != nil {
 			if requireSeq {
@@ -498,7 +576,7 @@ func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *to
 			return true, false
 		}
 		if e.toolList != nil {
-			return f.evalToolList(modules, e.toolList, stack, depth+1, out, failed, requireSeq)
+			return f.evalToolList(modules, e.toolList, stack, depth+1, helperDepth, out, failed, requireSeq)
 		}
 		return false, false
 	case toolListSeq:
@@ -515,7 +593,7 @@ func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *to
 				continue
 			}
 			before := len(*out)
-			eok, eOver := f.evalToolList(modules, el.expr, stack, depth+1, out, failed, el.spread)
+			eok, eOver := f.evalToolList(modules, el.expr, stack, depth+1, helperDepth, out, failed, el.spread)
 			if eOver || len(*out) > maxStaticListItems {
 				return false, true
 			}
@@ -530,14 +608,14 @@ func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *to
 		}
 		return allOK, false
 	case toolListConcat:
-		lok, lOver := f.evalToolList(modules, expr.left, stack, depth+1, out, failed, true)
+		lok, lOver := f.evalToolList(modules, expr.left, stack, depth+1, helperDepth, out, failed, true)
 		if lOver || len(*out) > maxStaticListItems {
 			return false, true
 		}
 		if !lok {
 			return false, false
 		}
-		rok, rOver := f.evalToolList(modules, expr.right, stack, depth+1, out, failed, true)
+		rok, rOver := f.evalToolList(modules, expr.right, stack, depth+1, helperDepth, out, failed, true)
 		if rOver || len(*out) > maxStaticListItems {
 			return false, true
 		}
@@ -1381,12 +1459,36 @@ func (f *moduleSummary) resolveRouterDispatch(modules map[string]*moduleSummary,
 }
 
 func (f *moduleSummary) bindDispatch(modules map[string]*moduleSummary, ds *dispatchSummary, t *registration, gaps *[]model.UnresolvedRegistration) {
+	recordGap := func() {
+		loc := t.gapLocation()
+		if loc == nil {
+			return
+		}
+		if t.manifest {
+			key := model.UnresolvedRegistration{Path: loc.Path, Line: loc.StartLine, Reason: "unresolved_dispatch"}
+			if f.manifestGapKeys == nil {
+				f.manifestGapKeys = make(map[model.UnresolvedRegistration]bool)
+			}
+			if f.manifestGapKeys[key] {
+				return
+			}
+			f.manifestGapKeys[key] = true
+		}
+		listingGap(gaps, loc, "unresolved_dispatch")
+	}
+	setDispatchLocation := func(loc *model.Location) {
+		if t.manifest {
+			t.SourceLocation = loc
+		} else {
+			t.DeclarationLocation, t.SourceLocation = t.SourceLocation, loc
+		}
+	}
 	if ds == nil || ds.dispatchers != 1 {
-		listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
+		recordGap()
 		return
 	}
 	if branch, ok := ds.branches[t.Name]; ok && branch.location != nil {
-		t.DeclarationLocation, t.SourceLocation = t.SourceLocation, branch.location
+		setDispatchLocation(branch.location)
 		t.dispatch, t.dispatchArgPos, t.body = true, 2, branch.body
 		return
 	}
@@ -1396,7 +1498,7 @@ func (f *moduleSummary) bindDispatch(modules map[string]*moduleSummary, ds *disp
 	}
 	if router != nil {
 		if res, ok := f.resolveRouterDispatch(modules, router, t.Name, 1, 2, 0, nil); ok {
-			t.DeclarationLocation, t.SourceLocation = t.SourceLocation, res.location
+			setDispatchLocation(res.location)
 			t.dispatch = res.dispatchArgPos > 0
 			t.dispatchArgPos = res.dispatchArgPos
 			t.branch = res.branch
@@ -1404,7 +1506,7 @@ func (f *moduleSummary) bindDispatch(modules map[string]*moduleSummary, ds *disp
 			return
 		}
 	}
-	listingGap(gaps, t.SourceLocation, "unresolved_dispatch")
+	recordGap()
 }
 
 // --- Python Bounded Static-Array Loop Unrolling ---

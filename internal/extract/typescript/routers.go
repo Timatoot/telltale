@@ -35,6 +35,8 @@ type toolDescSummary struct {
 	identityRefs   []importRef
 	location       model.Location
 	metadataBytes  int
+	manifestFact   *model.ToolFact
+	manifestDecl   *model.Location
 }
 
 type toolListExprKind uint8
@@ -51,6 +53,7 @@ const (
 	toolListCategoryMember
 	toolListCategoryFlat
 	toolListCategoryValues
+	toolListManifest
 )
 
 type toolCategoryMapExport map[string]*toolListExpr
@@ -76,6 +79,7 @@ type toolListExpr struct {
 	parts        []*toolListExpr
 	opaque       bool
 	location     model.Location
+	manifest     *manifestData
 }
 
 type pendingListing struct {
@@ -564,6 +568,10 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 		classID = f.enclosingClassID(n)
 	}
 	loc := *f.location(n)
+	if data := f.manifestExprData(n); data != nil {
+		f.remaining -= 32 + len(data.path)
+		return &toolListExpr{kind: toolListManifest, manifest: data, location: loc}
+	}
 	resolved, ref, nextTrail := f.resolveConstOrImport(n, trail)
 	if ref.file != "" {
 		if f.isMutatedImport(ref) {
@@ -577,6 +585,10 @@ func (f *sourceFile) buildToolListExprInClass(n *sitter.Node, trail constTrail, 
 	}
 	switch kind(resolved) {
 	case "member_expression":
+		if data := f.manifestExprData(resolved); data != nil {
+			f.remaining -= 32 + len(data.path)
+			return &toolListExpr{kind: toolListManifest, manifest: data, location: loc}
+		}
 		if fieldExpr := f.buildClassFieldToolList(resolved, nextTrail, depth, forExport, classID); fieldExpr != nil {
 			return fieldExpr
 		}
@@ -725,6 +737,11 @@ func countToolListExprItems(expr *toolListExpr) (int, bool) {
 			}
 		}
 		return total, true
+	case toolListManifest:
+		if expr.manifest == nil {
+			return 0, false
+		}
+		return len(expr.manifest.tools), true
 	default:
 		return 0, false
 	}
@@ -1084,6 +1101,25 @@ func (m *moduleSummary) evalToolList(index moduleIndex, expr *toolListExpr, stac
 			}
 		}
 		return allOK, false
+	case toolListManifest:
+		if expr.manifest == nil {
+			return false, false
+		}
+		for i := range expr.manifest.tools {
+			if m.remaining < 0 {
+				return false, false
+			}
+			if len(*out) >= maxStaticListItems {
+				return false, true
+			}
+			fact := expr.manifest.tools[i]
+			desc := manifestToolDesc(&fact)
+			if desc == nil {
+				return false, false
+			}
+			*out = append(*out, evaluatedToolItem{desc: desc, site: expr.location})
+		}
+		return true, false
 	default:
 		return false, false
 	}
@@ -1211,6 +1247,31 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 	}
 	m.remaining -= 256 + desc.metadataBytes
 	if m.remaining < 0 {
+		return
+	}
+	if desc.manifestFact != nil {
+		toolIdx := len(m.result.Tools)
+		fact := *desc.manifestFact
+		fact.DeclarationLocation = cloneLocation(desc.manifestDecl)
+		if fact.DeclarationLocation == nil {
+			fact.DeclarationLocation = cloneLocation(&site)
+		}
+		fact.SourceLocation = nil
+		fact.Parameters = slices.Clone(fact.Parameters)
+		fact.RawInputSchema = slices.Clone(fact.RawInputSchema)
+		fact.ToolID = model.ToolIDForLanguage(m.lang, m.path, &fact.Name, toolIdx+1)
+		if isListing {
+			if m.listings == nil {
+				m.listings = make(map[int]dispatchKey)
+			}
+			m.listings[toolIdx] = dispatchKey{instance: instance, name: fact.Name}
+			if m.manifestToolIndices == nil {
+				m.manifestToolIndices = make(map[int]bool)
+			}
+			m.manifestToolIndices[toolIdx] = true
+		}
+		m.result.Tools = append(m.result.Tools, fact)
+		m.materializedTools = true
 		return
 	}
 	siteCopy := site
