@@ -215,8 +215,8 @@ golangci-lint run ./internal/extract/python/...
 
 - **Depends on:** Slices 1, 2, 3
 - **Implementation checklist:**
-  - [ ] `[CREATE]` Positive and negative synthetic fixtures under `testdata/fixtures/py_sdk_v2_discovery/` (covering `MCPServer` + conditional `server_type` + snake_case `ToolAnnotations` + `server.tool(...)(handler)`, cross-file `ErrorPreservingFastMCP(FastMCP[T])` + `mount(jira_mcp, namespace="jira")`, `_MODULES` loop + nested `register(mcp)` + `@with_analytics` stacked decorator, `@_tool(_read_only(...))` decorator factory, and `@mcp.tool(**_spec_kwargs("..."))`, with vulnerable and benign tools).
-  - [ ] `[MODIFY]` Living docs (in-place present-tense updates ONLY — no milestone/slice tags or `PLAN_*` links):
+  - [x] `[CREATE]` Positive and negative synthetic fixtures under `testdata/fixtures/py_sdk_v2_discovery/` (covering `MCPServer` + conditional `server_type` + snake_case `ToolAnnotations` + `server.tool(...)(handler)`, cross-file `ErrorPreservingFastMCP(FastMCP[T])` + `mount(jira_mcp, namespace="jira")`, `_MODULES` loop + nested `register(mcp)` + `@with_analytics` stacked decorator, `@_tool(_read_only(...))` decorator factory, and `@mcp.tool(**_spec_kwargs("..."))`, with vulnerable and benign tools).
+  - [x] `[MODIFY]` Living docs (in-place present-tense updates ONLY — no milestone/slice tags or `PLAN_*` links):
     - `docs/architecture/static-pipeline.md` §2.1 (add generic/cross-file subclasses, conditional server-class vars, `FastMCP.mount()` composition, snake_case `ToolAnnotations`, `FastMCP.http_app()`, 1-hop decorator factories, and `**kwargs` dict-helper resolution).
     - `docs/architecture/cross-file-discovery.md` §3.1 & §4.3 (document module-list `mod.register(mcp)` propagation and static dict-key helper loop unrolling).
 
