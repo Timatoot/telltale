@@ -189,7 +189,7 @@ golangci-lint run ./internal/extract/typescript/...
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 2 (coordinate cleanly on `server_prop.go`)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/typescript/literals.go` & `internal/extract/typescript/server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/literals.go` & `internal/extract/typescript/server_prop.go`:
     - **Binary `+` string concatenation:**
       - Add `constExprConcat` (`parts []*constExpr`) to `constExpr` in `server_prop.go` and handle `binary_expression` with operator `"+"` in `constStringDepth` (`:240-295`), `buildConstExpr` (`:393-507`), and `evalConstExpr` (`:531-606`), capped at `maxConstDepth = 4` and `maxConstStringBytes = 4096` (`[TSW-RISK-04]`).
       - Ensure `const P = PRODUCT.id; export const TOOLS = { guide: P + '_guide' } as const;` resolves both `TOOLS.guide` and `P + '-guide'` / `P + '://guide'` across same-file and cross-file tool & resource registrations (`foreverlearning`).
@@ -199,7 +199,7 @@ golangci-lint run ./internal/extract/typescript/...
       - In `server_prop.go` (`observeServerCall` / `propagateServers`): record literal string arguments passed at helper call sites (e.g., `registerWebFetchTool(server, cfg)` -> default `"web_fetch_exa"`; `registerWebFetchTool(server, cfg, "crawling_exa")` -> override `"crawling_exa"`), materializing distinct tools per distinct literal call-site argument (capped at 32 per helper), and falling back to the RHS default literal when called without that argument (`exa-labs`).
     - **Immutable object spreads in `const` name maps:**
       - In `constStringDepth` (`server_prop.go:283`) and `buildConstExpr` (`:455`): support `{ ...BASE_NAMES, B: "b" }` using `objectWithSpreads` when `BASE_NAMES` resolves to an immutable `constExprObject` (depth ≤ 4, cycle-checked, later keys override earlier keys).
-  - [ ] `[MODIFY]` `internal/extract/typescript/schema.go` & `internal/extract/typescript/schema_export.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/schema.go` & `internal/extract/typescript/schema_export.go`:
     - **`z.preprocess(fn, innerSchema)` unwrapping:**
       - In `zodCall` (`schema.go:75-130`) and `buildZodCallExpr` (`schema_export.go:335-419`): recognize `z.preprocess(fn, inner)` (2-arg call) and unwrap to `inner` (setting `TypeUncertain: true` if `fn` could widen scalar coercion, or preserving inner `DeclaredType` when `inner` is `z.string()` / `z.coerce.number()` / `z.boolean()` — check `[TSW-RISK-05]`: for scalar filtering safety, mark `z.preprocess(..., z.coerce.number())` with `DeclaredType: "number"` and `TypeUncertain: false` ONLY when `inner` is a direct `z.coerce.*` / scalar Zod type, or `TypeUncertain: true` when uncertain so string taint never gets falsely suppressed!).
     - **Local & exported field-schema helper functions (`moduleSummary.fieldSchemaExports`):**
@@ -209,7 +209,7 @@ golangci-lint run ./internal/extract/typescript/...
     - **1-hop schema-preserving wrapper unwrapping (`dialectNeutral(z.object(shape))`):**
       - Summarize 1-parameter local/exported functions in `moduleSummary.schemaWrapperExports` (`bool`) when the function either: (a) returns its parameter directly, (b) declares an identity generic return signature `<S ...>(schema: S): S`, or (c) returns an object literal wrapping `param["~standard"]` without adding/removing schema properties.
       - In `buildSchemaExpr` (`schema_export.go:240-322`) & `schema.go`: when a 1-arg `call_expression` `fn(arg)` is in schema position and `arg` parses as a valid `schemaExpr`, defer/resolve `fn` against `schemaWrapperExports` (same-file or imported ≤ 4 hops, cycle-checked) and unwrap to `arg` (`fouradata`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/const_resolution_test.go`, `internal/extract/typescript/schema_combinators_test.go`, `internal/extract/typescript/extractor_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/const_resolution_test.go`, `internal/extract/typescript/schema_combinators_test.go`, `internal/extract/typescript/extractor_test.go`:
     - Positive & negative tests for:
       - `const P = PRODUCT.id; export const TOOLS = { guide: P + '_guide' } as const` (tools + `P + '://guide'` resources).
       - `toolName || "web_fetch_exa"` with default call + aliased call `"crawling_exa"`; negative control `getToolName() || "fallback"` stays `computed_name` (`[TSW-RISK-04]`).

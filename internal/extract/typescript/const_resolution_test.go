@@ -2,6 +2,7 @@ package typescript_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -340,6 +341,199 @@ low.setRequestHandler(types.CallToolRequestSchema, req => {
 	if len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "x" {
 		t.Fatalf("tool[0] params = %+v", r.Tools[0].Parameters)
 	}
+}
+
+func TestConstantConcatSpreadAndFallbackToolNames(t *testing.T) {
+	t.Run("plus concatenation same-file and cross-file with resources", func(t *testing.T) {
+		files := map[string]string{
+			"constants.ts": `export const PRODUCT = { id: "forever" } as const;`,
+			"names.ts": `import { PRODUCT } from "./constants.js";
+export const P = PRODUCT.id;
+export const TOOLS = { guide: P + '_guide', uri: P + '://guide' } as const;
+const LOCAL = { base: "local" };
+const LOCAL_P = LOCAL.base;
+export const LOCAL_TOOLS = { run: LOCAL_P + '_run', uri: LOCAL_P + "://run" } as const;`,
+			"app.ts": setup + `import { P, TOOLS, LOCAL_TOOLS } from "./names.js";
+const LOCAL_PREFIX = "same";
+s.registerTool(TOOLS.guide, { inputSchema: {} }, async () => "ok");
+s.registerResource("cross_doc", TOOLS.uri, {}, async () => "doc");
+s.registerTool(P + "_direct", { inputSchema: {} }, async () => "ok");
+s.registerResource("cross_direct", P + "://direct", {}, async () => "doc");
+s.registerTool(LOCAL_TOOLS.run, { inputSchema: {} }, async () => "ok");
+s.registerResource("cross_run", LOCAL_TOOLS.uri, {}, async () => "doc");
+s.registerTool(LOCAL_PREFIX + "_tool", { inputSchema: {} }, async () => "ok");
+s.registerResource("same_doc", LOCAL_PREFIX + "://same", {}, async () => "doc");`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		if len(r.Tools) != 4 || len(r.Resources) != 4 {
+			t.Fatalf("tools=%+v resources=%+v", r.Tools, r.Resources)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"forever_direct", "forever_guide", "local_run", "same_tool"}) {
+			t.Fatalf("tool names=%v", names)
+		}
+		var uris []string
+		for _, res := range r.Resources {
+			uris = append(uris, res.URITemplate)
+		}
+		slices.Sort(uris)
+		if !slices.Equal(uris, []string{"forever://direct", "forever://guide", "local://run", "same://same"}) {
+			t.Fatalf("resource uris=%v", uris)
+		}
+	})
+
+	t.Run("dynamic and oversized concatenation stay unresolved", func(t *testing.T) {
+		big := strings.Repeat("x", 2100)
+		r := extractSource(t, "app.ts", setup+`
+let mutated = "a";
+mutated = "b";
+function dynamicName() { return "dyn"; }
+s.registerTool(dynamicName() + "_x", { inputSchema: {} }, async () => "ok");
+s.registerTool(mutated + "_x", { inputSchema: {} }, async () => "ok");
+s.registerTool("`+big+`" + "`+big+`", { inputSchema: {} }, async () => "ok");
+`)
+		if len(r.Tools) != 3 || len(r.ParseErrors) != 0 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		computed := 0
+		for _, gap := range r.UnresolvedRegistrations {
+			if gap.Reason == "computed_name" {
+				computed++
+			}
+		}
+		if computed != 3 {
+			t.Fatalf("expected 3 computed_name gaps, got %+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("immutable object spreads override and mutated/cyclic spreads fail closed", func(t *testing.T) {
+		src := setup + `
+const BASE_TOOLS = { alpha: "alpha_tool", beta: "beta_tool" } as const;
+const ALL_TOOLS = { ...BASE_TOOLS, extra: "extra_tool" } as const;
+const OVERRIDDEN = { ...BASE_TOOLS, alpha: "overridden_tool" } as const;
+s.registerTool(ALL_TOOLS.alpha, { inputSchema: {} }, async () => "ok");
+s.registerTool(ALL_TOOLS.extra, { inputSchema: {} }, async () => "ok");
+s.registerTool(OVERRIDDEN.alpha, { inputSchema: {} }, async () => "ok");
+const MUTATED_BASE = { alpha: "stale_tool" };
+MUTATED_BASE.alpha = "changed";
+const MUTATED_TOOLS = { ...MUTATED_BASE };
+s.registerTool(MUTATED_TOOLS.alpha, { inputSchema: {} }, async () => "ok");
+const CYCLE_A = { ...CYCLE_B };
+const CYCLE_B = { ...CYCLE_A };
+s.registerTool(CYCLE_A.missing, { inputSchema: {} }, async () => "ok");
+`
+		r := extractSource(t, "app.ts", src)
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 5 {
+			t.Fatalf("unexpected result: %+v", r)
+		}
+		names := map[string]bool{}
+		for _, tool := range r.Tools {
+			names[tool.Name] = true
+		}
+		for _, want := range []string{"alpha_tool", "extra_tool", "overridden_tool"} {
+			if !names[want] {
+				t.Fatalf("missing tool %q in %+v", want, r.Tools)
+			}
+		}
+		computed := 0
+		for _, gap := range r.UnresolvedRegistrations {
+			if gap.Reason == "computed_name" {
+				computed++
+			}
+		}
+		if computed != 2 {
+			t.Fatalf("expected mutated/cyclic spreads to remain unresolved, gaps=%+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("parameter logical fallback folds default and call-site literals", func(t *testing.T) {
+		src := setup + `
+function registerWebFetchTool(server, toolName) {
+  server.registerTool(toolName || "web_fetch_exa", { inputSchema: { q: z.string() } }, async ({ q }) => q);
+}
+function registerNullishTool(server, toolName) {
+  server.registerTool(toolName ?? "nullish_default", { inputSchema: {} }, async () => "ok");
+}
+function registerAliasTool(server, toolName) {
+  const requested = toolName;
+  server.registerTool(requested ?? "alias_default", { inputSchema: {} }, async () => "ok");
+}
+registerWebFetchTool(s);
+registerWebFetchTool(s, "crawling_exa");
+registerNullishTool(s);
+registerNullishTool(s, "explicit_nullish");
+registerAliasTool(s);
+registerAliasTool(s, "alias_explicit");
+function registerTypedWebTool(server: MCP, toolName?: string) {
+  server.registerTool(toolName ?? "typed_default", { inputSchema: {} }, async () => "ok");
+}
+registerTypedWebTool(s);
+registerTypedWebTool(s, "typed_override");
+function concreteHelper(toolName) {
+  s.registerTool(toolName ?? "concrete_default", { inputSchema: {} }, async () => "ok");
+}
+`
+		r := extractSource(t, "app.ts", src)
+		clean(t, r)
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		if len(r.Tools) != 9 {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		for _, want := range []string{"web_fetch_exa", "crawling_exa", "nullish_default", "explicit_nullish", "alias_default", "alias_explicit", "typed_default", "typed_override", "concrete_default"} {
+			if _, ok := byName[want]; !ok {
+				t.Fatalf("missing tool %q: %+v", want, r.Tools)
+			}
+		}
+		if len(byName["crawling_exa"].Parameters) != 1 || byName["crawling_exa"].Parameters[0].Name != "q" {
+			t.Fatalf("crawling_exa params=%+v", byName["crawling_exa"].Parameters)
+		}
+	})
+
+	t.Run("cross-file typed helper literal call-site overrides", func(t *testing.T) {
+		files := map[string]string{
+			"tools.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+export function registerTypedTool(server: McpServer, toolName?: string) {
+  server.registerTool(toolName ?? "cross_typed_default", { inputSchema: { q: z.string() } }, async ({ q }) => q);
+}`,
+			"app.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerTypedTool } from "./tools.js";
+const server = new McpServer({ name: "cross", version: "1" });
+registerTypedTool(server);
+registerTypedTool(server, "cross_typed_override");`,
+		}
+		r := scan(t, files)
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		names := []string{r.Tools[0].Name, r.Tools[1].Name}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"cross_typed_default", "cross_typed_override"}) {
+			t.Fatalf("tool names=%v", names)
+		}
+	})
+
+	t.Run("dynamic LHS fallback stays computed_name", func(t *testing.T) {
+		src := setup + `
+function getToolName() { return "dynamic"; }
+s.registerTool(getToolName() || "fallback", { inputSchema: {} }, async () => "ok");
+`
+		r := extractSource(t, "app.ts", src)
+		if len(r.Tools) != 1 || !slices.ContainsFunc(r.UnresolvedRegistrations, func(u model.UnresolvedRegistration) bool {
+			return u.Reason == "computed_name"
+		}) {
+			t.Fatalf("dynamic LHS fallback must stay computed_name: %+v", r)
+		}
+	})
 }
 
 func TestOpaqueJSONSchemaProperties(t *testing.T) {
