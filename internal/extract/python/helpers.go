@@ -350,7 +350,7 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 		if ref.instanceClass.local != nil || ref.instanceClass.imported.file != "" {
 			if ref.instanceClass.local != nil {
 				if method := ref.instanceClass.local.methods[ref.methodName]; method != nil {
-					edge.Local = method
+					edge.Local = method.body.graph
 					edge.Class = ref.instanceClass.local.name
 					edge.Export = ref.methodName
 				}
@@ -390,14 +390,14 @@ func (f *sourceFile) resolveHelpers(ctx context.Context) bool {
 			}
 		case ref.suffix != "" && !strings.Contains(ref.suffix, ".") && b.class != nil && !f.isVarMutated(ref.root, ref.scope):
 			if method := b.class.staticMethods[ref.suffix]; method != nil {
-				edge.Local = method
+				edge.Local = method.body.graph
 				edge.Class = b.class.name
 				edge.Export = ref.suffix
 				edge.Static = true
 			}
 		case ref.suffix != "" && !strings.Contains(ref.suffix, ".") && b.instanceClass.local != nil && !f.isVarMutated(ref.root, ref.scope):
 			if method := b.instanceClass.local.methods[ref.suffix]; method != nil {
-				edge.Local = method
+				edge.Local = method.body.graph
 				edge.Class = b.instanceClass.local.name
 				edge.Export = ref.suffix
 			}
@@ -486,7 +486,9 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 			return fn.body.graph
 		}
 		if cls := resolveExport(modules, symbol{file, name}, false).class; cls != nil {
-			return cls.methods["__init__"]
+			if init := cls.methods["__init__"]; init != nil {
+				return init.body.graph
+			}
 		}
 		return nil
 	}, result, &f.remaining)

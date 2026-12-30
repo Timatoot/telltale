@@ -19,6 +19,7 @@ type walkState struct {
 	staticLoop *staticLoopCtx
 	moduleLoop *moduleLoopCtx
 	keyLoop    *keyDictLoopCtx
+	classLoop  *classInstanceLoopCtx
 	body       uintptr
 	low        lowHandler
 	factory    *functionDef
@@ -123,14 +124,14 @@ func (f *sourceFile) function(fn *sitter.Node, env *scope) *functionDef {
 	return def
 }
 
-func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, origin serverOrigin, fallbackGap string, hoisted bool) bool {
+func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, origin serverOrigin, fallbackGap string, hoisted bool, classHandler ...*classMethodRef) bool {
 	savedTools := f.tools
 	savedReg := f.registrations
 	savedHandlers := f.handlers
 	f.tools = nil
 	f.registrations = nil
 	f.handlers = nil
-	ok := f.registerFunction(site, span, fn, imported, args, env, loop, origin, hoisted)
+	ok := f.registerFunction(site, span, fn, imported, args, env, loop, origin, hoisted, classHandler...)
 	stagedTools := f.tools
 	stagedHandlers := f.handlers
 	f.tools = savedTools
@@ -489,13 +490,13 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 			return f.remaining >= 0
 		}
 	}
-	fn, imported := f.handler(ref, env)
+	fn, imported, classHandler := f.resolveHandlerTarget(ref, env)
 	span := call
 	if fn != nil {
 		span = fn.node
 	}
 	hoisted := false
-	if fn == nil && imported.file == "" {
+	if fn == nil && imported.file == "" && classHandler == nil {
 		if sym, ok := f.hoistedFunctionRef(ref, env); ok {
 			imported = sym
 			hoisted = true
@@ -506,9 +507,9 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 		if method == "add_tool" && f.sdkLine != 0 {
 			fallbackGap = "unresolved_server_receiver"
 		}
-		return f.deferFastTool(call, span, fn, imported, args, env, loop, receiver.origin, fallbackGap, hoisted)
+		return f.deferFastTool(call, span, fn, imported, args, env, loop, receiver.origin, fallbackGap, hoisted, classHandler)
 	}
-	return f.registerFunction(call, span, fn, imported, args, env, loop, receiver.origin, hoisted)
+	return f.registerFunction(call, span, fn, imported, args, env, loop, receiver.origin, hoisted, classHandler)
 }
 
 func (f *sourceFile) hoistedFunctionRef(ref *sitter.Node, env *scope) (symbol, bool) {
@@ -808,19 +809,28 @@ func (f *sourceFile) allowRegistration() bool {
 	return f.allowExpansion(recordBytes + len(f.path))
 }
 
-func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, server serverOrigin, hoisted bool) bool {
+func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, server serverOrigin, hoisted bool, classHandler ...*classMethodRef) bool {
+	var classTarget *classMethodRef
+	if len(classHandler) > 0 {
+		classTarget = classHandler[0]
+	}
 	var name *string
 	reason := ""
 	if !f.allowRegistration() {
 		return false
 	}
-	if fn != nil {
+	switch {
+	case fn != nil:
 		if !f.allowExpansion(int(fn.node.EndByte() - fn.node.StartByte())) {
 			return false
 		}
 		defaultName := f.text(fn.node.ChildByFieldName("name"))
 		name = &defaultName
-	} else if imported.name == "" {
+	case classTarget != nil:
+		if classTarget.method == "" {
+			reason = "unresolved_handler"
+		}
+	case imported.name == "":
 		reason = "unresolved_handler"
 	}
 	helperRef, helperCandidate := summaryRef{}, false
@@ -861,6 +871,10 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	tool := f.newTool(name, site, span, reason)
 	tool.pendingName = pendingName
 	tool.localHoisted = hoisted
+	if classTarget != nil {
+		copyRef := *classTarget
+		tool.classHandler = &copyRef
+	}
 	if server.kind == originConcrete && server.instance != (serverInstanceKey{}) {
 		tool.serverKey = server.instance
 	}
@@ -883,7 +897,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 			}
 			if desc != nil || fn != nil {
 				tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
-			} else if imported.name == "" {
+			} else if imported.name == "" && classTarget == nil {
 				tool.gaps = append(tool.gaps, "description")
 			}
 		case fn != nil:
@@ -896,7 +910,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 			} else {
 				pendingHelper.fallbackDocResolved = true
 			}
-		case imported.name == "":
+		case imported.name == "" && classTarget == nil:
 			pendingHelper.noHandler = true
 		default:
 			tool.inheritDoc = true
@@ -916,7 +930,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		}
 		if desc != nil || fn != nil {
 			tool.DeclaredDescription, tool.DescriptionResolved = f.toolDescription(&tool, desc, env)
-		} else if imported.name == "" {
+		} else if imported.name == "" && classTarget == nil {
 			tool.gaps = append(tool.gaps, "description")
 		}
 		tool.Annotations, tool.DeclaredTitle, tool.TitleOpaque, tool.AnnotationTitleOpaque = f.readHints(&tool, args, env)
@@ -973,6 +987,23 @@ func (f *sourceFile) listReturn(n *sitter.Node, env *scope, state walkState) boo
 	seq := firstChild(n)
 	for depth := 0; seq != nil && seq.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
 		seq = firstChild(seq)
+	}
+	if seq != nil && seq.Kind() == "identifier" {
+		key := state.low.body
+		if key == 0 {
+			key = state.body
+		}
+		if builds := f.lowListBuilds[key]; builds != nil {
+			if expr := builds[f.text(seq)]; expr != nil {
+				if !f.allowRegistration() {
+					return false
+				}
+				f.listedExprs = append(f.listedExprs, listedExprImport{
+					expr: expr, location: f.location(n), serverKey: state.low.server.key, provisional: state.low.server.provisional, loop: state.loop, before: len(f.tools),
+				})
+				return f.remaining >= 0
+			}
+		}
 	}
 	if !f.isSimpleInlineListReturn(seq, env) {
 		if !f.allowRegistration() {
@@ -1623,12 +1654,26 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		if target == nil {
 			target = n.ChildByFieldName("name")
 		}
+		if target != nil && target.Kind() == "subscript" {
+			if base := serverFieldRootNode(target); base != nil {
+				f.recordMethodWrite(base)
+			}
+		}
 		f.observeSettingsHostMutation(n, target)
 		f.eachTarget(target, record, 0)
+		if module && n.Kind() == "assignment" {
+			f.observeStaticDictAssignment(n, target)
+		} else if module && target != nil && target.Kind() == "identifier" {
+			if st := f.filteredStaticStates[f.text(target)]; st != nil {
+				st.invalid = true
+				f.invalidateFilteredStatic(f.text(target))
+			}
+		}
 		if target != nil && (target.Kind() == "subscript" || target.Kind() == "attribute") {
 			if root := f.rootIdentifier(target); root != "" {
 				if _, local := seen[root]; module || !local {
 					f.unstable[root] = true
+					f.invalidateFilteredStatic(root)
 				} else {
 					seen[root] = true
 				}
@@ -1637,11 +1682,17 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 	case "delete_statement":
 		for target := range children(n) {
 			f.recordMethodWrite(target)
+			if target.Kind() == "subscript" {
+				if base := serverFieldRootNode(target); base != nil {
+					f.recordMethodWrite(base)
+				}
+			}
 			f.eachTarget(target, record, 0)
 			if target.Kind() == "subscript" || target.Kind() == "attribute" {
 				if root := f.rootIdentifier(target); root != "" {
 					if _, local := seen[root]; module || !local {
 						f.unstable[root] = true
+						f.invalidateFilteredStatic(root)
 					} else {
 						seen[root] = true
 					}
@@ -1653,9 +1704,13 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		if fn != nil && fn.Kind() == "attribute" {
 			switch f.text(fn.ChildByFieldName("attribute")) {
 			case "update", "pop", "popitem", "clear", "setdefault", "append", "extend", "insert", "remove":
+				if base := serverFieldRootNode(fn.ChildByFieldName("object")); base != nil {
+					f.recordMethodWrite(base)
+				}
 				if root := f.rootIdentifier(fn.ChildByFieldName("object")); root != "" {
 					if _, local := seen[root]; module || !local {
 						f.unstable[root] = true
+						f.invalidateFilteredStatic(root)
 					} else {
 						seen[root] = true
 					}
@@ -1668,6 +1723,7 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 					if root := f.rootIdentifier(arg); root != "" {
 						if _, local := seen[root]; module || !local {
 							f.unstable[root] = true
+							f.invalidateFilteredStatic(root)
 						} else {
 							seen[root] = true
 						}
@@ -1695,6 +1751,119 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		}
 	}
 	return ""
+}
+
+func (f *sourceFile) finalizeFilteredStatic() {
+	for name, st := range f.filteredStaticStates {
+		if st == nil || st.invalid || !st.filterAssigned || f.unstable[name] {
+			delete(f.filteredStatic, name)
+		}
+	}
+}
+
+func (f *sourceFile) invalidateFilteredStatic(name string) {
+	delete(f.filteredStatic, name)
+	if st := f.filteredStaticStates[name]; st != nil {
+		st.invalid = true
+	}
+}
+
+func (f *sourceFile) observeStaticDictAssignment(n, target *sitter.Node) {
+	if n == nil || target == nil || target.Kind() != "identifier" {
+		return
+	}
+	name := f.text(target)
+	st := f.filteredStaticStates[name]
+	right := n.ChildByFieldName("right")
+	if st == nil {
+		if !f.unstable[name] && f.isStaticDictCandidate(right) {
+			f.filteredStaticStates[name] = &filteredStaticState{dictAssigned: true}
+		}
+		return
+	}
+	if st.invalid || st.filterAssigned {
+		st.invalid = true
+		f.invalidateFilteredStatic(name)
+		return
+	}
+	if st.dictAssigned && right != nil && right.Kind() == "call" && f.isFilterCallOn(right, name) {
+		delete(f.unstable, name)
+		st.filterAssigned = true
+		f.filteredStatic[name] = true
+		return
+	}
+	st.invalid = true
+	f.invalidateFilteredStatic(name)
+}
+
+func (f *sourceFile) isFilterCallOn(call *sitter.Node, name string) bool {
+	if call == nil || call.Kind() != "call" || name == "" {
+		return false
+	}
+	fn := call.ChildByFieldName("function")
+	if fn == nil || (fn.Kind() != "identifier" && fn.Kind() != "attribute") {
+		return false
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return false
+	}
+	found := false
+	for arg := range children(args) {
+		if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+			return false
+		}
+		val := arg
+		if arg.Kind() == "keyword_argument" {
+			val = arg.ChildByFieldName("value")
+		}
+		if val != nil && val.Kind() == "identifier" && f.text(val) == name {
+			found = true
+		}
+	}
+	return found
+}
+
+func (f *sourceFile) isStaticDictCandidate(n *sitter.Node) bool {
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil || n.Kind() != "dictionary" || n.NamedChildCount() == 0 || n.NamedChildCount() > maxStaticListItems {
+		return false
+	}
+	for item := range children(n) {
+		if item.Kind() != "pair" {
+			return false
+		}
+		val := item.ChildByFieldName("value")
+		if val == nil {
+			return false
+		}
+		switch val.Kind() {
+		case "call", "identifier", "attribute":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func serverFieldRootNode(n *sitter.Node) *sitter.Node {
+	for d := 0; n != nil && d < maxDepth; d++ {
+		switch n.Kind() {
+		case "subscript":
+			n = n.ChildByFieldName("value")
+		case "attribute":
+			obj := n.ChildByFieldName("object")
+			if obj != nil && obj.Kind() == "identifier" {
+				return n
+			}
+			n = obj
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 func (f *sourceFile) eachTarget(n *sitter.Node, record func(string), depth int) {
@@ -1807,7 +1976,16 @@ func (f *sourceFile) methodDecoratorKind(decorated *sitter.Node, env *scope) str
 	if def == nil || def.Kind() != "function_definition" {
 		return ""
 	}
-	var decKind string
+	builtin := func(txt, name string) bool {
+		if f.isVarMutated(txt, env) {
+			return false
+		}
+		return (txt == name && (!env.isBound(txt) || env.resolve(txt) == "builtins."+name)) ||
+			env.resolve(txt) == "builtins."+name
+	}
+	access := ""
+	hasProperty := false
+	hasOverride := false
 	for child := range children(decorated) {
 		if child.Kind() != "decorator" {
 			continue
@@ -1816,23 +1994,30 @@ func (f *sourceFile) methodDecoratorKind(decorated *sitter.Node, env *scope) str
 		if expr == nil {
 			return ""
 		}
+		if expr.Kind() == "call" {
+			if f.isStackedToolDecorator(expr, env) {
+				continue
+			}
+			return ""
+		}
 		txt := f.text(expr)
+		resolved := env.resolve(txt)
 		switch {
-		case (txt == "staticmethod" || txt == "classmethod") && (!env.isBound(txt) || env.resolve(txt) == "builtins."+txt) && !f.isVarMutated(txt, env):
-			if decKind != "" && decKind != txt {
+		case builtin(txt, "staticmethod"):
+			if access != "" && access != "staticmethod" {
 				return ""
 			}
-			decKind = txt
-		case env.resolve(txt) == "builtins.staticmethod":
-			if decKind != "" && decKind != "staticmethod" {
+			access = "staticmethod"
+		case builtin(txt, "classmethod"):
+			if access != "" && access != "classmethod" {
 				return ""
 			}
-			decKind = "staticmethod"
-		case env.resolve(txt) == "builtins.classmethod":
-			if decKind != "" && decKind != "classmethod" {
-				return ""
-			}
-			decKind = "classmethod"
+			access = "classmethod"
+		case builtin(txt, "property"):
+			hasProperty = true
+		case resolved == "typing.override" || resolved == "typing_extensions.override" ||
+			(txt == "override" && !env.isBound("override")):
+			hasOverride = true
 		default:
 			if f.isStackedToolDecorator(expr, env) {
 				continue
@@ -1840,7 +2025,19 @@ func (f *sourceFile) methodDecoratorKind(decorated *sitter.Node, env *scope) str
 			return ""
 		}
 	}
-	return decKind
+	if access != "" {
+		if hasProperty {
+			return ""
+		}
+		return access
+	}
+	if hasProperty {
+		return "property"
+	}
+	if hasOverride {
+		return "override"
+	}
+	return ""
 }
 
 func (f *sourceFile) isStackedToolDecorator(expr *sitter.Node, env *scope) bool {
@@ -1877,9 +2074,9 @@ func (f *sourceFile) indexMethods(class *sitter.Node, env *scope) (map[string]*s
 			def := stmt.ChildByFieldName("definition")
 			if def != nil {
 				name = def.ChildByFieldName("name")
-				if kind := f.methodDecoratorKind(stmt, env); kind == "staticmethod" || kind == "classmethod" {
+				if kind := f.methodDecoratorKind(stmt, env); kind != "" {
 					fn = def
-					isStaticOrClass = true
+					isStaticOrClass = kind == "staticmethod" || kind == "classmethod"
 				}
 			}
 		case "expression_statement":
@@ -1898,7 +2095,7 @@ func (f *sourceFile) indexMethods(class *sitter.Node, env *scope) (map[string]*s
 		}
 	}
 	for name := range f.methodWrites[class.Id()] {
-		delete(methods, name)
+		methods[name] = nil
 		delete(staticMethods, name)
 	}
 	return methods, staticMethods
@@ -2044,6 +2241,14 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 						obj := left.ChildByFieldName("object")
 						attrName := f.text(left.ChildByFieldName("attribute"))
 						if obj != nil && obj.Kind() == "identifier" && f.text(obj) == f.text(parameterName(first)) {
+							if n.Kind() == "assignment" && !f.classFieldWrites[class.Id()][attrName] {
+								if dict, ok := f.classInstanceDictValue(n.ChildByFieldName("right"), initEnv); ok {
+									b.instanceDict = dict
+									if cls := env.classSummary; cls != nil {
+										cls.instanceDictFields[attrName] = dict
+									}
+								}
+							}
 							if f.classFieldWrites[class.Id()][attrName] {
 								b.instanceClass = classRef{}
 							}
@@ -2066,25 +2271,31 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 }
 
 func (f *sourceFile) handler(ref *sitter.Node, env *scope) (*functionDef, symbol) {
+	fn, imported, _ := f.resolveHandlerTarget(ref, env)
+	return fn, imported
+}
+
+func (f *sourceFile) resolveHandlerTarget(ref *sitter.Node, env *scope) (*functionDef, symbol, *classMethodRef) {
 	for depth := 0; ref != nil && ref.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
 		ref = firstChild(ref)
 	}
 	if ref == nil {
-		return nil, symbol{}
+		return nil, symbol{}, nil
 	}
 	switch ref.Kind() {
 	case "identifier":
 		b := env.lookup(f.text(ref))
-		return b.fn, b.imported
+		return b.fn, b.imported, nil
 	case "attribute":
-		obj, method := f.text(ref.ChildByFieldName("object")), f.text(ref.ChildByFieldName("attribute"))
+		objNode := ref.ChildByFieldName("object")
+		obj, method := f.text(objNode), f.text(ref.ChildByFieldName("attribute"))
 		if class := env.lookup(obj).receiver; class != nil {
 			node := class.methods[method]
 			if node == nil {
-				return nil, symbol{}
+				return nil, symbol{}, nil
 			}
 			if !f.allowExpansion(int(node.EndByte() - node.StartByte())) {
-				return nil, symbol{}
+				return nil, symbol{}, nil
 			}
 			// Resolve the signature at class scope, outside the registering method.
 			fn := f.function(node, class)
@@ -2092,11 +2303,337 @@ func (f *sourceFile) handler(ref *sitter.Node, env *scope) (*functionDef, symbol
 				fn.params[0].Name == f.text(parameterName(first)) {
 				fn.params = fn.params[1:]
 			}
-			return fn, symbol{}
+			return fn, symbol{}, nil
 		}
-		return nil, f.symbol(env.resolve(obj), method)
+		if inst := f.classInstanceValue(objNode, env); inst.local != nil || inst.imported.file != "" {
+			return nil, symbol{}, &classMethodRef{class: inst, method: method}
+		}
+		return nil, f.symbol(env.resolve(obj), method), nil
 	}
-	return nil, symbol{}
+	return nil, symbol{}, nil
+}
+
+func (f *sourceFile) classBases(classNode *sitter.Node, env *scope) []classRef {
+	var refs []classRef
+	for base := range children(classNode.ChildByFieldName("superclasses")) {
+		if len(refs) >= 8 || !f.allowExpansion(32) {
+			break
+		}
+		n := base
+		for d := 0; n != nil && (n.Kind() == "parenthesized_expression" || n.Kind() == "type") && d < maxDepth; d++ {
+			n = onlyChild(n)
+		}
+		if n == nil {
+			continue
+		}
+		if n.Kind() == "subscript" {
+			n = n.ChildByFieldName("value")
+		} else if n.Kind() == "generic_type" {
+			n = n.NamedChild(0)
+		}
+		if n == nil {
+			continue
+		}
+		ref := f.classTypeRef(n, env, 0)
+		if ref.local != nil || ref.imported.file != "" {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
+func (f *sourceFile) classConstAttrs(classNode *sitter.Node, env *scope) map[string]string {
+	out := make(map[string]string)
+	seen := make(map[string]bool)
+	duplicates := make(map[string]bool)
+	for stmt := range children(classNode.ChildByFieldName("body")) {
+		if stmt.Kind() != "expression_statement" {
+			continue
+		}
+		assignment := firstChild(stmt)
+		if assignment == nil || assignment.Kind() != "assignment" {
+			continue
+		}
+		left := assignment.ChildByFieldName("left")
+		if left == nil || left.Kind() != "identifier" {
+			continue
+		}
+		name := f.text(left)
+		if seen[name] {
+			duplicates[name] = true
+			delete(out, name)
+			continue
+		}
+		seen[name] = true
+		if val := f.metadataLiteral(assignment.ChildByFieldName("right"), env); val != nil {
+			out[name] = *val
+		}
+	}
+	for name := range f.methodWrites[classNode.Id()] {
+		delete(out, name)
+	}
+	for name := range f.classFieldWrites[classNode.Id()] {
+		delete(out, name)
+	}
+	return out
+}
+
+func (f *sourceFile) classMethodSummary(node *sitter.Node, cls *classSummary, name string, env *scope) (*functionSummary, uintptr) {
+	if node == nil || cls == nil {
+		return nil, 0
+	}
+	kind := ""
+	if node.Parent() != nil && node.Parent().Kind() == "decorated_definition" {
+		kind = f.methodDecoratorKind(node.Parent(), env)
+	}
+	def := f.function(node, env)
+	if kind != "staticmethod" && len(def.params) > 0 {
+		def.params = def.params[1:]
+	}
+	doc := f.literal(docstring(node))
+	fs := &functionSummary{
+		id:          f.fnID(node),
+		name:        name,
+		location:    f.location(node),
+		params:      def.params,
+		doc:         doc,
+		docResolved: docstring(node) == nil || doc != nil,
+	}
+	g := f.graph(node)
+	g.Class = cls.name
+	fs.body = bodySummary{graph: g}
+	fs.metadataBytes = len(name) + len(f.path)
+	if doc != nil {
+		fs.metadataBytes += len(*doc)
+	}
+	for _, p := range fs.params {
+		fs.metadataBytes += 64 + len(p.Name) + len(p.DeclaredType)
+		if p.Description != nil {
+			fs.metadataBytes += len(*p.Description)
+		}
+	}
+	var bodyID uintptr
+	if body := node.ChildByFieldName("body"); body != nil {
+		bodyID = body.Id()
+	}
+	return fs, bodyID
+}
+
+func (f *sourceFile) finalizeClassMethods() {
+	for _, pending := range f.pendingClassMethods {
+		if pending.fn != nil && pending.bodyID != 0 {
+			pending.fn.body = f.bodySummary(pending.bodyID)
+		}
+	}
+}
+
+func (f *sourceFile) methodEffectiveParams(node *sitter.Node, env *scope) int {
+	kind := ""
+	if node.Parent() != nil && node.Parent().Kind() == "decorated_definition" {
+		kind = f.methodDecoratorKind(node.Parent(), env)
+	}
+	count := 0
+	for param := range children(node.ChildByFieldName("parameters")) {
+		switch param.Kind() {
+		case "positional_separator", "keyword_separator":
+			continue
+		}
+		if parameterName(param) != nil {
+			count++
+		}
+	}
+	if kind != "staticmethod" && count > 0 {
+		count--
+	}
+	return count
+}
+
+func methodReturnExpr(node *sitter.Node) *sitter.Node {
+	body := node.ChildByFieldName("body")
+	if body == nil {
+		return nil
+	}
+	var ret *sitter.Node
+	first := true
+	for stmt := range children(body) {
+		if first && stmt.Kind() == "expression_statement" {
+			first = false
+			if doc := docstring(node); doc != nil {
+				continue
+			}
+		}
+		first = false
+		switch stmt.Kind() {
+		case "pass_statement":
+			continue
+		case "return_statement":
+			if ret != nil {
+				return nil
+			}
+			ret = firstChild(stmt)
+		default:
+			return nil
+		}
+	}
+	return ret
+}
+
+func (f *sourceFile) classConstMethodValue(node *sitter.Node, cls *classSummary, env *scope) (string, bool) {
+	if node == nil || cls == nil || f.methodEffectiveParams(node, env) != 0 {
+		return "", false
+	}
+	ret := methodReturnExpr(node)
+	if ret == nil {
+		return "", false
+	}
+	if s := f.metadataLiteral(ret, env); s != nil {
+		return *s, true
+	}
+	if ret.Kind() == "attribute" {
+		obj := ret.ChildByFieldName("object")
+		if obj != nil && obj.Kind() == "identifier" && f.text(obj) == "self" {
+			if val, ok := cls.constAttrs[f.text(ret.ChildByFieldName("attribute"))]; ok {
+				return val, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (f *sourceFile) classConstSchemaSummary(node *sitter.Node, env *scope) *classSchemaSummary {
+	if node == nil || f.methodEffectiveParams(node, env) != 0 {
+		return nil
+	}
+	ret := methodReturnExpr(node)
+	for d := 0; ret != nil && ret.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		ret = firstChild(ret)
+	}
+	if ret == nil || ret.Kind() != "dictionary" {
+		return nil
+	}
+	var temp registration
+	params, incomplete := f.schemaParameters(&temp, ret, env)
+	return &classSchemaSummary{
+		parameters:           params,
+		parametersIncomplete: incomplete,
+		rawInputSchema:       f.captureRawJSONSchema(ret),
+		gaps:                 slices.Clone(temp.gaps),
+	}
+}
+
+func (f *sourceFile) classInstanceDictValue(n *sitter.Node, env *scope) (map[string]classRef, bool) {
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil || n.Kind() != "dictionary" || n.NamedChildCount() == 0 || n.NamedChildCount() > maxStaticListItems {
+		return nil, false
+	}
+	out := make(map[string]classRef)
+	for item := range children(n) {
+		if item.Kind() != "pair" || !f.allowExpansion(16) {
+			return nil, false
+		}
+		key := f.metadataLiteral(item.ChildByFieldName("key"), env)
+		if key == nil {
+			return nil, false
+		}
+		if _, dup := out[*key]; dup {
+			return nil, false
+		}
+		ref := f.classInstanceValue(item.ChildByFieldName("value"), env)
+		if ref.local == nil && ref.imported.file == "" {
+			return nil, false
+		}
+		out[*key] = ref
+	}
+	return out, true
+}
+
+func (f *sourceFile) classInstanceDictOf(expr *sitter.Node, env *scope) map[string]classRef {
+	for d := 0; expr != nil && expr.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		expr = firstChild(expr)
+	}
+	if expr == nil {
+		return nil
+	}
+	switch expr.Kind() {
+	case "identifier":
+		return env.lookup(f.text(expr)).instanceDict
+	case "attribute":
+		if b := f.serverField(expr, env); len(b.instanceDict) > 0 {
+			return b.instanceDict
+		}
+		obj := expr.ChildByFieldName("object")
+		if obj != nil && obj.Kind() == "identifier" {
+			if recv := env.lookup(f.text(obj)).receiver; recv != nil && recv.classSummary != nil {
+				return recv.classSummary.instanceDictFields[f.text(expr.ChildByFieldName("attribute"))]
+			}
+		}
+	}
+	return nil
+}
+
+func (f *sourceFile) matchClassInstanceLoop(forNode *sitter.Node, env *scope) *classInstanceLoopCtx {
+	if forNode == nil || forNode.Kind() != "for_statement" {
+		return nil
+	}
+	left := forNode.ChildByFieldName("left")
+	right := forNode.ChildByFieldName("right")
+	if left == nil || right == nil {
+		return nil
+	}
+	if left.Kind() != "pattern_list" && left.Kind() != "tuple_pattern" && left.Kind() != "list_pattern" {
+		return nil
+	}
+	p0, p1 := nthChild(left, 0), nthChild(left, 1)
+	if p0 == nil || p1 == nil || nthChild(left, 2) != nil || p0.Kind() != "identifier" || p1.Kind() != "identifier" {
+		return nil
+	}
+	if right.Kind() != "call" {
+		return nil
+	}
+	fn := right.ChildByFieldName("function")
+	if fn == nil || fn.Kind() != "attribute" || f.text(fn.ChildByFieldName("attribute")) != "items" ||
+		firstChild(right.ChildByFieldName("arguments")) != nil {
+		return nil
+	}
+	entries := f.classInstanceDictOf(fn.ChildByFieldName("object"), env)
+	if len(entries) == 0 {
+		return nil
+	}
+	return &classInstanceLoopCtx{
+		keyVar:  f.text(p0),
+		valVar:  f.text(p1),
+		entries: entries,
+	}
+}
+
+func (f *sourceFile) narrowClassLoop(cond *sitter.Node, env *scope, state walkState) *classLoopNarrow {
+	if cond == nil || state.classLoop == nil {
+		return nil
+	}
+	for d := 0; cond != nil && cond.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		cond = firstChild(cond)
+	}
+	if cond == nil || cond.Kind() != "comparison_operator" || cond.ChildCount() != 3 || cond.Child(1).Kind() != "==" {
+		return nil
+	}
+	left, right := cond.Child(0), cond.Child(2)
+	var keyVal *string
+	switch {
+	case left != nil && left.Kind() == "identifier" && f.text(left) == state.classLoop.keyVar:
+		keyVal = f.metadataLiteral(right, env)
+	case right != nil && right.Kind() == "identifier" && f.text(right) == state.classLoop.keyVar:
+		keyVal = f.metadataLiteral(left, env)
+	}
+	if keyVal == nil {
+		return nil
+	}
+	ref, ok := state.classLoop.entries[*keyVal]
+	if !ok {
+		return nil
+	}
+	return &classLoopNarrow{key: *keyVal, classRef: ref}
 }
 
 // An instance field can shadow a method regardless of the order in which

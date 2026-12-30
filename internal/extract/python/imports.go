@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	maxReExports  = 4
-	maxConstDepth = 4
+	maxReExports             = 4
+	maxConstDepth            = 4
+	maxClassInheritanceDepth = 4
 )
 
 type sinkKey struct {
@@ -150,15 +151,34 @@ func (f *sourceFile) recordIndicator(line int, reason string) {
 }
 
 type classSummary struct {
-	name          string
-	methods       map[string]*facts.FunctionSummary
-	staticMethods map[string]*facts.FunctionSummary
-	wrapper       *fastWrapperClass
+	name               string
+	file               string
+	bases              []classRef
+	methods            map[string]*functionSummary
+	staticMethods      map[string]*functionSummary
+	blockedMethods     map[string]bool
+	constAttrs         map[string]string
+	constMethods       map[string]string
+	constSchemas       map[string]*classSchemaSummary
+	instanceDictFields map[string]map[string]classRef
+	wrapper            *fastWrapperClass
+}
+
+type classSchemaSummary struct {
+	parameters           []model.Parameter
+	parametersIncomplete bool
+	rawInputSchema       json.RawMessage
+	gaps                 []string
 }
 
 type classRef struct {
 	local    *classSummary
 	imported symbol
+}
+
+type classMethodRef struct {
+	class  classRef
+	method string
 }
 
 type classBaseRef struct {
@@ -273,6 +293,7 @@ type registration struct {
 	localHoisted            bool
 	serverKey               serverInstanceKey
 	pendingKwargsHelper     *pendingKwargsHelper
+	classHandler            *classMethodRef
 }
 
 func (f *moduleSummary) allowExpansion(size int) bool {
@@ -427,9 +448,9 @@ func resolveToolDescriptor(modules map[string]*moduleSummary, ref symbol) *toolD
 	return resolveExport(modules, ref, true).tool
 }
 
-func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method string, static bool) *facts.FunctionSummary {
-	if ref.file == "" || ref.name == "" || method == "" {
-		return nil
+func resolveExportedClassKind(modules map[string]*moduleSummary, ref symbol) (*classSummary, bool) {
+	if ref.file == "" || ref.name == "" {
+		return nil, false
 	}
 	var visited [maxReExports + 1]symbol
 	for i := range visited {
@@ -443,17 +464,13 @@ func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method st
 			break
 		}
 		if e.class != nil {
-			if static {
-				return e.class.staticMethods[method]
-			}
-			return e.class.methods[method]
+			return e.class, false
 		}
 		if e.instanceClass.local != nil {
-			return e.instanceClass.local.methods[method]
+			return e.instanceClass.local, true
 		}
 		if e.instanceClass.imported.file != "" {
 			ref = e.instanceClass.imported
-			static = false
 			continue
 		}
 		if e.ref.file != "" {
@@ -462,7 +479,154 @@ func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method st
 		}
 		break
 	}
+	return nil, false
+}
+
+func resolveExportedClass(modules map[string]*moduleSummary, ref symbol) *classSummary {
+	cls, _ := resolveExportedClassKind(modules, ref)
+	return cls
+}
+
+func resolveClassSummary(modules map[string]*moduleSummary, ref classRef, depth int) *classSummary {
+	if ref.local != nil {
+		return ref.local
+	}
+	if ref.imported.file == "" || depth > maxClassInheritanceDepth {
+		return nil
+	}
+	return resolveExportedClass(modules, ref.imported)
+}
+
+func classInheritanceValid(modules map[string]*moduleSummary, ref classRef, depth int, stack []*classSummary) bool {
+	if depth > maxClassInheritanceDepth {
+		return false
+	}
+	cls := resolveClassSummary(modules, ref, depth)
+	if cls == nil {
+		return depth > 0
+	}
+	if slices.Contains(stack, cls) {
+		return false
+	}
+	stack = append(stack, cls)
+	for _, base := range cls.bases {
+		if !classInheritanceValid(modules, base, depth+1, stack) {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveClassMethodSummary(modules map[string]*moduleSummary, ref classRef, method string, static bool, depth int, seen []*classSummary) *functionSummary {
+	if method == "" || depth > maxClassInheritanceDepth {
+		return nil
+	}
+	if depth == 0 && !classInheritanceValid(modules, ref, 0, nil) {
+		return nil
+	}
+	cls := resolveClassSummary(modules, ref, depth)
+	if cls == nil || slices.Contains(seen, cls) {
+		return nil
+	}
+	seen = append(seen, cls)
+	if cls.blockedMethods[method] {
+		return nil
+	}
+	methods := cls.methods
+	if static {
+		methods = cls.staticMethods
+	}
+	if fn, ok := methods[method]; ok {
+		return fn
+	}
+	if depth >= maxClassInheritanceDepth {
+		return nil
+	}
+	for _, base := range cls.bases {
+		if fn := resolveClassMethodSummary(modules, base, method, static, depth+1, seen); fn != nil {
+			return fn
+		}
+	}
 	return nil
+}
+
+func resolveClassStringMember(modules map[string]*moduleSummary, ref classRef, member string, method bool, depth int, seen []*classSummary) (string, bool) {
+	if member == "" || depth > maxClassInheritanceDepth {
+		return "", false
+	}
+	cls := resolveClassSummary(modules, ref, depth)
+	if cls == nil || slices.Contains(seen, cls) {
+		return "", false
+	}
+	seen = append(seen, cls)
+	if method {
+		if v, ok := cls.constMethods[member]; ok {
+			return v, true
+		}
+		if _, defined := cls.methods[member]; defined || cls.blockedMethods[member] {
+			return "", false
+		}
+	} else {
+		if v, ok := cls.constAttrs[member]; ok {
+			return v, true
+		}
+		if v, ok := cls.constMethods[member]; ok {
+			return v, true // @property returning a literal string
+		}
+		if _, defined := cls.methods[member]; defined || cls.blockedMethods[member] {
+			return "", false
+		}
+	}
+	if depth >= maxClassInheritanceDepth {
+		return "", false
+	}
+	for _, base := range cls.bases {
+		if v, ok := resolveClassStringMember(modules, base, member, method, depth+1, seen); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func resolveClassSchema(modules map[string]*moduleSummary, ref classRef, member string, depth int, seen []*classSummary) (*classSchemaSummary, bool) {
+	if member == "" || depth > maxClassInheritanceDepth {
+		return nil, false
+	}
+	cls := resolveClassSummary(modules, ref, depth)
+	if cls == nil || slices.Contains(seen, cls) {
+		return nil, false
+	}
+	seen = append(seen, cls)
+	if schema, ok := cls.constSchemas[member]; ok && schema != nil {
+		return schema, true
+	}
+	if _, defined := cls.methods[member]; defined || cls.blockedMethods[member] {
+		return nil, false
+	}
+	if depth >= maxClassInheritanceDepth {
+		return nil, false
+	}
+	for _, base := range cls.bases {
+		if schema, ok := resolveClassSchema(modules, base, member, depth+1, seen); ok {
+			return schema, true
+		}
+	}
+	return nil, false
+}
+
+func resolveClassMethod(modules map[string]*moduleSummary, ref symbol, method string, static bool) *facts.FunctionSummary {
+	cls, instance := resolveExportedClassKind(modules, ref)
+	if cls == nil {
+		return nil
+	}
+	if instance {
+		static = false
+	}
+	fn := resolveClassMethodSummary(modules, classRef{local: cls}, method, static, 0, nil)
+	if fn == nil || fn.body.graph == nil {
+		return nil
+	}
+	return fn.body.graph
 }
 
 func resolveExport(modules map[string]*moduleSummary, ref symbol, descriptor bool) export {
@@ -572,6 +736,11 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 			if fn == nil {
 				fn = resolveHandler(modules, t.imported)
 			}
+			if !f.bindHandler(&t, fn, &result) {
+				return false
+			}
+		} else if t.classHandler != nil {
+			fn := resolveClassMethodSummary(modules, t.classHandler.class, t.classHandler.method, false, 0, nil)
 			if !f.bindHandler(&t, fn, &result) {
 				return false
 			}

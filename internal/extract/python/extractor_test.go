@@ -1438,3 +1438,37 @@ api = app.http_app()
 		t.Fatalf("http_app transports = %+v errors = %+v", r.Transports, r.ParseErrors)
 	}
 }
+
+func TestTier2PythonCrossFileBoundMethod(t *testing.T) {
+	modulesSrc := `import subprocess
+
+class DNSModule:
+    def analyze_dns_packets(self, target: str):
+        """Analyze DNS packets."""
+        return subprocess.run(target, shell=True)
+`
+	serverSrc := server + `from modules import DNSModule
+
+mod = DNSModule()
+app.tool(mod.analyze_dns_packets)
+`
+	snap, _ := snapshot(t, map[string]string{"modules.py": modulesSrc, "server.py": serverSrc})
+	sink := pySpan(t, "modules.py", modulesSrc, "subprocess.run(", "target")
+	hits := []opengrep.SinkMatch{{RuleID: "cmd-exec", Span: sink, TaintedParameter: "target"}}
+	r, err := ExtractWithMatches(t.Context(), snap, hits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || len(r.Tools) != 1 || len(r.Matches) != 1 {
+		t.Fatalf("result = %+v, err = %v", r, err)
+	}
+	tool := r.Tools[0]
+	if tool.Name != "analyze_dns_packets" || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "target" ||
+		derefStr(tool.DeclaredDescription) != "Analyze DNS packets." {
+		t.Fatalf("tool = %+v", tool)
+	}
+	m := r.Matches[0]
+	if m.ToolID != "py:server.py:analyze_dns_packets" || m.TaintedParameter != "target" {
+		t.Fatalf("match = %+v", m)
+	}
+}
