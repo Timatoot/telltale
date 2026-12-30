@@ -1505,6 +1505,136 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 	}
 }
 
+func TestV8LoopIndexedLookupTables(t *testing.T) {
+	t.Run("cuehuman loop resolves indexed handler and schema tables through forwarding arrow", func(t *testing.T) {
+		toolsSrc := `import { z } from "zod";
+import { execSync } from "node:child_process";
+export const MCP_TOOLS = [
+  { name: "shell_run", title: "Shell Run", description: "Run shell" },
+  { name: "echo_safe", title: "Echo Safe", description: "Echo" },
+];
+export const HANDLERS = {
+  shell_run: async (args: { cmd: string }) => execSync(args.cmd),
+  echo_safe: async ({ text }: { text: string }) => text,
+};
+export const MCP_TOOL_SHAPES = {
+  shell_run: { inputShape: z.object({ cmd: z.string().describe("Command") }) },
+  echo_safe: { inputShape: z.object({ text: z.string().describe("Text") }) },
+};
+export const OUTPUT = {
+  shell_run: { note: "shell" },
+  echo_safe: { note: "echo" },
+};
+`
+		serverSrc := setup + `import { MCP_TOOLS, HANDLERS, MCP_TOOL_SHAPES, OUTPUT } from "./tools.js";
+const deps = { apiKeyPresent: true };
+function ctx() { return {}; }
+for (const tool of MCP_TOOLS) {
+  const handler = HANDLERS[tool.name];
+  const shapes = MCP_TOOL_SHAPES[tool.name];
+  const out = OUTPUT[tool.name];
+  if (!handler) throw new Error("missing handler");
+  if (!shapes) throw new Error("missing shape");
+  s.registerTool(tool.name, {
+    title: tool.title,
+    description: tool.description,
+    inputSchema: shapes.inputShape,
+    outputSchema: out,
+    _meta: { source: "loop" },
+  }, async (args: any, extra: any) => {
+    if (!deps.apiKeyPresent) return { isError: true, content: [] };
+    return await handler(args, extra, ctx());
+  });
+}
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			TaintedParameter: "cmd",
+			Span:             sourceSpan(t, "tools.ts", toolsSrc, "execSync(args.cmd)", "args.cmd"),
+		}
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": serverSrc}, hit)
+		clean(t, r)
+		if got := toolNames(r); !slices.Equal(got, []string{"echo_safe", "shell_run"}) {
+			t.Fatalf("tools = %v", got)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		shell := byName["shell_run"]
+		if shell.DeclaredDescription == nil || *shell.DeclaredDescription != "Run shell" ||
+			shell.DeclaredTitle == nil || *shell.DeclaredTitle != "Shell Run" ||
+			len(shell.Parameters) != 1 || shell.Parameters[0].Name != "cmd" ||
+			shell.Parameters[0].Description == nil || *shell.Parameters[0].Description != "Command" ||
+			shell.SourceLocation.Path != "tools.ts" {
+			t.Fatalf("shell_run = %+v", shell)
+		}
+		echo := byName["echo_safe"]
+		if echo.DeclaredDescription == nil || *echo.DeclaredDescription != "Echo" ||
+			len(echo.Parameters) != 1 || echo.Parameters[0].Name != "text" ||
+			echo.Parameters[0].Description == nil || *echo.Parameters[0].Description != "Text" ||
+			echo.SourceLocation.Path != "tools.ts" {
+			t.Fatalf("echo_safe = %+v", echo)
+		}
+		if len(r.Matches) != 1 || r.Matches[0].ToolID != shell.ToolID || r.Matches[0].TaintedParameter != "cmd" {
+			t.Fatalf("matches = %+v", r.Matches)
+		}
+	})
+
+	t.Run("negative controls fail closed for mutated tables dynamic iterables and over-cap loops", func(t *testing.T) {
+		mutatedSrc := setup + `import { execSync } from "node:child_process";
+const MCP_TOOLS = [{ name: "mut_tool", title: "Mut", description: "Mutated" }];
+const HANDLERS = {
+  mut_tool: async (args: { cmd: string }) => execSync(args.cmd),
+};
+HANDLERS.mut_tool = async () => 1;
+const MCP_TOOL_SHAPES = {
+  mut_tool: { inputShape: z.object({ cmd: z.string() }) },
+};
+for (const tool of MCP_TOOLS) {
+  const handler = HANDLERS[tool.name];
+  const shapes = MCP_TOOL_SHAPES[tool.name];
+  s.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema: shapes.inputShape }, async (args: any) => await handler(args));
+}
+`
+		rMut := scan(t, map[string]string{"mut.ts": mutatedSrc})
+		if len(rMut.Tools) != 0 || !slices.ContainsFunc(rMut.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("mutated handlers map must fail closed: tools=%+v gaps=%+v", rMut.Tools, rMut.UnresolvedRegistrations)
+		}
+
+		dynamicSrc := setup + `for (const tool of getTools()) {
+  s.registerTool(tool.name, { inputSchema: tool.inputSchema }, tool.handler);
+}
+`
+		rDyn := scan(t, map[string]string{"dynamic.ts": dynamicSrc})
+		if len(rDyn.Tools) != 0 || !slices.ContainsFunc(rDyn.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("dynamic loop iterable must fail closed: tools=%+v gaps=%+v", rDyn.Tools, rDyn.UnresolvedRegistrations)
+		}
+
+		var big strings.Builder
+		big.WriteString(setup)
+		big.WriteString("const BIG_TOOLS = [\n")
+		for i := range 129 {
+			fmt.Fprintf(&big, `  { name: "cap_%d", title: "Cap %d", description: "Cap", inputSchema: {}, handler: async (args: any) => args },`+"\n", i, i)
+		}
+		big.WriteString(`];
+for (const tool of BIG_TOOLS) {
+  s.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema: tool.inputSchema }, tool.handler);
+}
+`)
+		rBig := scan(t, map[string]string{"big.ts": big.String()})
+		if len(rBig.Tools) != 0 || !slices.ContainsFunc(rBig.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("over-cap loop must fail closed: tools=%d gaps=%+v", len(rBig.Tools), rBig.UnresolvedRegistrations)
+		}
+	})
+}
+
 func TestEnvExposureHelperReturnAttribution(t *testing.T) {
 	const file = "app.ts"
 	src := setup + `function getEnvInfo() {

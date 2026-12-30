@@ -172,7 +172,7 @@ golangci-lint run ./internal/extract/typescript/...
 
 - **Depends on:** Slice 2
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/typescript/routers.go` (`matchStaticLoopReg` `:2108-2244` & `resolvePendingListingsAndLoops` `:847-863`):
+  - [x] `[MODIFY]` `internal/extract/typescript/routers.go` (`matchStaticLoopReg` `:2108-2244` & `resolvePendingListingsAndLoops` `:847-863`):
     - **Straight-line loop-body `const` bindings (cap ≤ 16 bindings per loop body):**
       - Before classifying the `registerTool`/`tool` arguments inside a `for (const tool of TOOLS)` or `TOOLS.forEach(...)` body, scan direct `lexical_declaration` (`const`) statements in the loop body preceding the registration call:
         - `const handler = HANDLERS[tool.name]` -> `loopBindingIndexedHandler{tableExpr, keyField: "name"}`
@@ -186,7 +186,7 @@ golangci-lint run ./internal/extract/typescript/...
       - Extend `classifyLoopExpr` (`routers.go:2049-2070`) for the handler argument (`arg2`) to accept:
         1. Direct 1-level wrapper call `wrap(t.run)` / `withErrorHandling(handler)` where the wrapped arg resolves to `loopFieldHandler` or `loopBindingIndexedHandler` and `wrap` is a clean pass-through wrapper (reusing `matchHandlerWrapperCall` safety rules; if `wrap` is imported/unknown, still bind the inner `t.run` / `handler` if `wrap` is a single-arg call passing only `t.run` / `handler`, OR attach `wrap`'s sinks if local!).
         2. Inline forwarding arrow/function callback `async (args, extra) => { if (!deps.apiKeyPresent) return { isError: true, ... }; return await handler(args, extra, ctx); }` where `handler` is `loopFieldHandler` or `loopBindingIndexedHandler` and `args` (slot 1) is forwarded to `handler`'s first argument (reusing `matchForwardingCallback` safety rules so any sink inside the outer arrow is NEVER dropped, `[TSR-RISK-04]`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/rev8_test.go` & `internal/extract/typescript/patterns_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/rev8_test.go` & `internal/extract/typescript/patterns_test.go`:
     - Positive & negative tests for:
       - Full `cookwala` loop: `const tools = buildTools(cat); for (const t of tools) server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: z.object(t.shape).strict(), annotations: { title: t.title, ...t.annotations } }, wrap(t.run));` -> all tools extracted with schemas, descriptions, annotations, and Opengrep taint on `t.run`!
       - Full `cuehuman` loop: `for (const tool of MCP_TOOLS) { const handler = HANDLERS[tool.name]; const shapes = MCP_TOOL_SHAPES[tool.name]; server.registerTool(tool.name, { ..., inputSchema: shapes.inputShape }, async (args, extra) => { if (!deps.apiKeyPresent) return ...; return await handler(args, extra, ctx); }); }` -> all tools extracted with schemas and taint attribution!

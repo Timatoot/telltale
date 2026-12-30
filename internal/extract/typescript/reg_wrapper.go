@@ -1390,8 +1390,19 @@ func (f *sourceFile) subtreeHasBodyRisk(root *sitter.Node, depth int) bool {
 }
 
 func (f *sourceFile) matchForwardingCallback(cb *sitter.Node, resolveParam func(*sitter.Node) (wrapperArgSource, bool)) (wrapperArgSource, int, bool) {
+	return f.matchForwardingCallbackMode(cb, resolveParam, false)
+}
+
+func (f *sourceFile) matchForwardingCallbackAllowRisk(cb *sitter.Node, resolveParam func(*sitter.Node) (wrapperArgSource, bool)) (wrapperArgSource, int, bool) {
+	return f.matchForwardingCallbackMode(cb, resolveParam, true)
+}
+
+func (f *sourceFile) matchForwardingCallbackMode(cb *sitter.Node, resolveParam func(*sitter.Node) (wrapperArgSource, bool), allowRisk bool) (wrapperArgSource, int, bool) {
+	if cb == nil {
+		return wrapperArgSource{}, 0, false
+	}
 	// Never hide a direct sink, interfile sink, helper call edge, or nested-closure sink inside the wrapper callback.
-	if bodyHasRiskyBehavior(f.bodies[cb.Id()]) {
+	if !allowRisk && bodyHasRiskyBehavior(f.bodies[cb.Id()]) {
 		return wrapperArgSource{}, 0, false
 	}
 	var p0 string

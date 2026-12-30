@@ -116,6 +116,7 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			classExports:          make(map[string]classRef),
 			instanceExports:       make(map[string]classRef),
 			schemaExports:         make(map[string]*schemaExpr),
+			schemaTableExports:    make(map[string]schemaTableExport),
 			fieldSchemaExports:    make(map[string]fieldSchemaSummary),
 			schemaWrapperExports:  make(map[string]bool),
 			schemaWrapperImports:  make(map[string]importRef),
@@ -726,6 +727,7 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.materializeSchemaWrapperExports()
 	f.materializeAnnotationExports()
 	f.materializeSchemaExports()
+	f.materializeSchemaTableExports()
 	f.materializeToolExports()
 	f.materializeHandlerMapExports()
 	f.handlerObjMutated = f.mutated

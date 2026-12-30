@@ -382,6 +382,136 @@ s.registerTool("deep_sub", { description: G, inputSchema: {} }, () => 1);
 	})
 }
 
+func TestREV8LoopHandlerWrappingPassThroughs(t *testing.T) {
+	t.Run("cookwala factory loop unwraps wrap(t.run) with schema title and annotations", func(t *testing.T) {
+		toolsSrc := `import { z } from "zod";
+import { execSync } from "node:child_process";
+export function buildTools(_cat: string) {
+  return [
+    {
+      name: "cook_run",
+      title: "Cook Run",
+      description: "Run a command",
+      shape: z.object({ cmd: z.string().describe("Command") }),
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      run: async ({ cmd }: { cmd: string }) => {
+        return execSync(cmd);
+      },
+    },
+    {
+      name: "cook_safe",
+      title: "Cook Safe",
+      description: "Safe tool",
+      shape: { type: "object", properties: { q: { type: "string" } } },
+      annotations: { readOnlyHint: true },
+      run: async ({ q }: { q: string }) => q,
+    },
+  ];
+}
+`
+		serverSrc := setup + `import { buildTools } from "./tools.js";
+function wrap(handler: any) {
+  return async (args: any, extra: any) => {
+    return await handler(args, extra);
+  };
+}
+const tools = buildTools("all");
+for (const t of tools) {
+  s.registerTool(t.name, {
+    title: t.title,
+    description: t.description,
+    inputSchema: z.object(t.shape).strict(),
+    annotations: { title: t.title, ...t.annotations },
+  }, wrap(t.run));
+}
+`
+		hit := opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			TaintedParameter: "cmd",
+			Span:             sourceSpan(t, "tools.ts", toolsSrc, "return execSync(cmd);", "cmd"),
+		}
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": serverSrc}, hit)
+		clean(t, r)
+		if got := toolNames(r); !slices.Equal(got, []string{"cook_run", "cook_safe"}) {
+			t.Fatalf("tools = %v", got)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		run := byName["cook_run"]
+		if run.DeclaredDescription == nil || *run.DeclaredDescription != "Run a command" ||
+			run.DeclaredTitle == nil || *run.DeclaredTitle != "Cook Run" ||
+			len(run.Parameters) != 1 || run.Parameters[0].Name != "cmd" ||
+			run.Parameters[0].Description == nil || *run.Parameters[0].Description != "Command" ||
+			run.Annotations.ReadOnlyHint == nil || *run.Annotations.ReadOnlyHint ||
+			run.Annotations.DestructiveHint == nil || !*run.Annotations.DestructiveHint ||
+			run.Annotations.Title == nil || *run.Annotations.Title != "Cook Run" {
+			t.Fatalf("cook_run = %+v", run)
+		}
+		safe := byName["cook_safe"]
+		if safe.DeclaredDescription == nil || *safe.DeclaredDescription != "Safe tool" ||
+			len(safe.Parameters) != 1 || safe.Parameters[0].Name != "q" ||
+			safe.Annotations.ReadOnlyHint == nil || !*safe.Annotations.ReadOnlyHint ||
+			safe.Annotations.Title == nil || *safe.Annotations.Title != "Cook Safe" {
+			t.Fatalf("cook_safe = %+v", safe)
+		}
+		if len(r.Matches) != 1 || r.Matches[0].ToolID != run.ToolID || r.Matches[0].TaintedParameter != "cmd" {
+			t.Fatalf("matches = %+v, run = %+v", r.Matches, run)
+		}
+	})
+
+	t.Run("risky forwarding arrow keeps both wrapper and inner handler sinks", func(t *testing.T) {
+		src := setup + `import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const MCP_TOOLS = [{ name: "wrap_sink", title: "Wrap Sink", description: "Wrapped sink" }];
+const HANDLERS = {
+  wrap_sink: async (args: { path: string }) => readFileSync(args.path),
+};
+const MCP_TOOL_SHAPES = {
+  wrap_sink: { inputShape: z.object({ cmd: z.string().describe("Command"), path: z.string().describe("Path") }) },
+};
+for (const tool of MCP_TOOLS) {
+  const handler = HANDLERS[tool.name];
+  const shapes = MCP_TOOL_SHAPES[tool.name];
+  s.registerTool(tool.name, {
+    title: tool.title,
+    description: tool.description,
+    inputSchema: shapes.inputShape,
+  }, async (args: any, extra: any) => {
+    execSync(args.cmd);
+    return await handler(args, extra);
+  });
+}
+`
+		hits := []opengrep.SinkMatch{
+			{RuleID: "cmd-exec", TaintedParameter: "cmd", Span: sourceSpan(t, "app.ts", src, "execSync(args.cmd);", "args.cmd")},
+			{RuleID: "fs-read", TaintedParameter: "path", Span: sourceSpan(t, "app.ts", src, "readFileSync(args.path)", "args.path")},
+		}
+		r := scan(t, map[string]string{"app.ts": src}, hits...)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "wrap_sink" {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		if len(r.Tools[0].Parameters) != 2 || r.Tools[0].Parameters[0].Name != "cmd" || r.Tools[0].Parameters[1].Name != "path" {
+			t.Fatalf("params = %+v", r.Tools[0].Parameters)
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected wrapper and inner matches, got %+v", r.Matches)
+		}
+		seen := make(map[string]string, len(r.Matches))
+		for _, m := range r.Matches {
+			seen[m.RuleID] = m.TaintedParameter
+			if m.ToolID != r.Tools[0].ToolID {
+				t.Fatalf("match not attributed to tool: %+v", m)
+			}
+		}
+		if seen["cmd-exec"] != "cmd" || seen["fs-read"] != "path" {
+			t.Fatalf("matches = %+v", r.Matches)
+		}
+	})
+}
+
 func TestREV8ReviewBugRegressions(t *testing.T) {
 	t.Run("destructured and aliased req.params.arguments when reqPos >= 2", func(t *testing.T) {
 		const src = lowSetup + `import { readFileSync } from "node:fs";

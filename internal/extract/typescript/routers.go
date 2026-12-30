@@ -6,6 +6,7 @@ import (
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 )
 
@@ -53,6 +54,10 @@ const (
 )
 
 type toolCategoryMapExport map[string]*toolListExpr
+
+// schemaTableExport maps literal or constant tool names to their static input
+// schemas for immutable lookup tables indexed inside registration loops.
+type schemaTableExport map[string]*schemaExpr
 
 type toolListElement struct {
 	spread   bool
@@ -178,6 +183,60 @@ const (
 	loopFieldWhole
 )
 
+type loopBindingUse uint8
+
+const (
+	loopBindingUnused loopBindingUse = iota
+	loopBindingHandler
+	loopBindingSchema
+	loopBindingMetadata
+)
+
+type loopBinding struct {
+	name        string
+	keyField    string
+	use         loopBindingUse
+	handlerMap  *handlerMapExpr
+	schemaRef   importRef
+	schemaTable schemaTableExport
+}
+
+type loopHandlerWrapKind uint8
+
+const (
+	loopWrapDirect loopHandlerWrapKind = iota
+	loopWrapCall
+	loopWrapForwardingCallback
+)
+
+type loopHandlerPlan struct {
+	wrapKind     loopHandlerWrapKind
+	innerBinding string
+	innerField   bool
+	innerPos     int
+	wrapperBody  *handlerBody
+}
+
+type loopBindingDraft struct {
+	name      string
+	keyField  string
+	tableNode *sitter.Node
+	use       loopBindingUse
+}
+
+type loopWrapperDraft struct {
+	kind      loopHandlerWrapKind
+	node      *sitter.Node
+	innerNode *sitter.Node
+}
+
+type loopParseDraft struct {
+	ctx       *staticLoopCtx
+	bindings  []*loopBindingDraft
+	innerPlan loopHandlerPlan
+	wrapper   *loopWrapperDraft
+}
+
 type loopRegSpec struct {
 	method      string
 	hasDesc     bool
@@ -186,6 +245,15 @@ type loopRegSpec struct {
 	hasAnn      bool
 	hasConfig   bool
 	wholeObject bool
+
+	bindings                  []loopBinding
+	handlerPlan               loopHandlerPlan
+	schemaBinding             string
+	annotationsTitleFromTitle bool
+	invalid                   bool
+	// draft carries CST pointers only between registrationCall and
+	// extractRegistration; finalizeLoopSpec clears it before publication.
+	draft *loopParseDraft
 }
 
 type pendingLoopReg struct {
@@ -195,11 +263,12 @@ type pendingLoopReg struct {
 }
 
 type staticLoopCtx struct {
-	node         *sitter.Node
-	listNode     *sitter.Node
-	itemVar      string
-	destructured map[string]loopBodyField
-	bodyNode     *sitter.Node
+	node          *sitter.Node
+	listNode      *sitter.Node
+	itemVar       string
+	destructured  map[string]loopBodyField
+	bodyNode      *sitter.Node
+	bindingDrafts map[string]*loopBindingDraft
 }
 
 func (f *sourceFile) nodeHandlerRef(n *sitter.Node) (handlerRef, bool) {
@@ -1259,6 +1328,121 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 	m.materializedTools = true
 }
 
+func handlerRefEmpty(ref handlerRef) bool {
+	return ref.body == nil && ref.imported.file == "" && ref.handlerObj == nil && !ref.returnedHandler
+}
+
+func (m *moduleSummary) resolveLoopContext(index moduleIndex, spec *loopRegSpec) (map[string]*loopBinding, map[string]map[string]evalHandlerEntry, map[string]schemaTableExport, bool) {
+	bindings := make(map[string]*loopBinding, len(spec.bindings))
+	handlers := make(map[string]map[string]evalHandlerEntry)
+	schemas := make(map[string]schemaTableExport)
+	for i := range spec.bindings {
+		b := &spec.bindings[i]
+		bindings[b.name] = b
+		switch b.use {
+		case loopBindingHandler:
+			if b.handlerMap == nil {
+				return nil, nil, nil, false
+			}
+			tbl, ok := m.evalHandlerMap(index, b.handlerMap, nil, 0)
+			if !ok || len(tbl) == 0 || m.remaining < 0 {
+				return nil, nil, nil, false
+			}
+			handlers[b.name] = tbl
+		case loopBindingSchema:
+			if b.schemaRef.file != "" {
+				tbl, ok := m.resolveSchemaTableExport(index, b.schemaRef, nil, 0)
+				if !ok || len(tbl) == 0 || m.remaining < 0 {
+					return nil, nil, nil, false
+				}
+				schemas[b.name] = tbl
+			} else {
+				if len(b.schemaTable) == 0 {
+					return nil, nil, nil, false
+				}
+				schemas[b.name] = b.schemaTable
+			}
+		case loopBindingMetadata, loopBindingUnused:
+		}
+	}
+	return bindings, handlers, schemas, true
+}
+
+func (m *moduleSummary) loopItemField(index moduleIndex, desc *toolDescSummary, field string) (string, bool) {
+	if desc == nil {
+		return "", false
+	}
+	if field == "" {
+		field = "name"
+	}
+	switch field {
+	case "name":
+		if desc.name != nil && *desc.name != "" {
+			return *desc.name, true
+		}
+		if desc.nameExpr != nil {
+			if s := m.evalConstString(index, desc.nameExpr); s != nil && *s != "" {
+				return *s, true
+			}
+		}
+	case "title":
+		if desc.title != nil && *desc.title != "" {
+			return *desc.title, true
+		}
+		if desc.titleExpr != nil {
+			if s := m.evalConstString(index, desc.titleExpr); s != nil && *s != "" {
+				return *s, true
+			}
+		}
+	case "description":
+		if desc.desc != nil && *desc.desc != "" {
+			return *desc.desc, true
+		}
+		if desc.descExpr != nil {
+			if s := m.evalConstString(index, desc.descExpr); s != nil && *s != "" {
+				return *s, true
+			}
+		}
+	}
+	return "", false
+}
+
+func cloneLoopWrapperBody(wrapper, inner *handlerBody, innerPos int) *handlerBody {
+	if wrapper == nil || inner == nil {
+		return nil
+	}
+	if innerPos < 1 {
+		innerPos = 1
+	}
+	combined := *wrapper
+	combined.graph = wrapper.graph
+	combined.graph.Params = slices.Clone(wrapper.graph.Params)
+	combined.graph.Sinks = slices.Clone(wrapper.graph.Sinks)
+	combined.graph.Edges = slices.Clone(wrapper.graph.Edges)
+	combined.calls = slices.Clone(wrapper.calls)
+	combined.interfile = slices.Clone(wrapper.interfile)
+	combined.branches = maps.Clone(wrapper.branches)
+	combined.branchReqPos = maps.Clone(wrapper.branchReqPos)
+	combined.pendingBranches = slices.Clone(wrapper.pendingBranches)
+	combined.paramDispatches = slices.Clone(wrapper.paramDispatches)
+	combined.tableDispatches = slices.Clone(wrapper.tableDispatches)
+	combined.delegates = slices.Clone(wrapper.delegates)
+	combined.astParams = slices.Clone(wrapper.astParams)
+	combined.astAccesses = maps.Clone(wrapper.astAccesses)
+	combined.reqAstAccesses = slices.Clone(wrapper.reqAstAccesses)
+	combined.paramAstAccesses = slices.Clone(wrapper.paramAstAccesses)
+	span := model.Location{}
+	if wrapper.location != nil {
+		span = *wrapper.location
+	}
+	combined.graph.Edges = append(combined.graph.Edges, facts.CallEdge{
+		Local: &inner.graph,
+		Span:  span,
+		Args:  []facts.Forward{{From: facts.Slot{Position: 1}, To: facts.Slot{Position: innerPos}}},
+	})
+	return &combined
+}
+
 func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 	for _, pl := range m.pendingListings {
 		if m.remaining < 0 {
@@ -1305,6 +1489,13 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 		if m.remaining < 0 {
 			return
 		}
+		if loop.spec.invalid {
+			m.remaining -= 64 + len(loop.site.Path)
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+				Path: loop.site.Path, Line: loop.site.StartLine, Reason: "loop_registration",
+			})
+			continue
+		}
 		var items []evaluatedToolItem
 		ok, overCap := m.evalToolList(index, loop.listExpr, nil, 0, &items, nil, true)
 		if m.remaining < 0 {
@@ -1317,9 +1508,132 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 			})
 			continue
 		}
+		spec := loop.spec
+		if spec.handlerPlan.wrapKind == loopWrapDirect && spec.handlerPlan.innerBinding == "" && !spec.handlerPlan.innerField {
+			spec.handlerPlan.innerField = true
+			spec.handlerPlan.innerPos = 1
+		}
+		bindingMap, handlerTables, schemaTables, bindingsOK := m.resolveLoopContext(index, &spec)
+		if !bindingsOK || m.remaining < 0 {
+			if m.remaining < 0 {
+				return
+			}
+			m.remaining -= 64 + len(loop.site.Path)
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+				Path: loop.site.Path, Line: loop.site.StartLine, Reason: "loop_registration",
+			})
+			continue
+		}
+		prepared := make([]toolDescSummary, 0, len(items))
+		positions := make([]int, 0, len(items))
+		failed := false
 		for _, item := range items {
-			spec := loop.spec
-			m.materializeToolFromDesc(item.desc, loop.site, serverInstanceKey{}, false, &spec)
+			if item.desc == nil {
+				failed = true
+				break
+			}
+			desc := *item.desc
+			if desc.annotations != nil {
+				ann := *desc.annotations
+				desc.annotations = &ann
+			}
+			if spec.schemaBinding != "" {
+				b := bindingMap[spec.schemaBinding]
+				if b == nil {
+					failed = true
+					break
+				}
+				key, keyOK := m.loopItemField(index, &desc, b.keyField)
+				if !keyOK {
+					failed = true
+					break
+				}
+				se := schemaTables[spec.schemaBinding][key]
+				if se == nil {
+					failed = true
+					break
+				}
+				desc.schemaExpr = se
+				desc.hasSchemaField = true
+			}
+			plan := spec.handlerPlan
+			innerRef := desc.handlerRef
+			if plan.innerBinding != "" {
+				b := bindingMap[plan.innerBinding]
+				if b == nil {
+					failed = true
+					break
+				}
+				key, keyOK := m.loopItemField(index, &desc, b.keyField)
+				if !keyOK {
+					failed = true
+					break
+				}
+				entry, exists := handlerTables[plan.innerBinding][key]
+				if !exists || entry.ambiguous || handlerRefEmpty(entry.ref) {
+					failed = true
+					break
+				}
+				innerRef = entry.ref
+				desc.hasHandler = true
+			} else if !plan.innerField {
+				failed = true
+				break
+			}
+			if plan.innerBinding != "" || plan.innerField {
+				desc.handlerRef = innerRef
+				desc.hasHandler = !handlerRefEmpty(innerRef)
+			}
+			pos := plan.innerPos
+			if pos < 1 {
+				pos = 1
+			}
+			if plan.wrapperBody != nil {
+				innerBody, resolved := m.resolve(index, innerRef, nil)
+				if m.remaining < 0 {
+					return
+				}
+				if !resolved || innerBody == nil {
+					failed = true
+					break
+				}
+				combined := cloneLoopWrapperBody(plan.wrapperBody, innerBody, pos)
+				if combined == nil {
+					failed = true
+					break
+				}
+				desc.handlerRef = handlerRef{body: combined}
+				desc.hasHandler = true
+			}
+			if spec.annotationsTitleFromTitle && desc.title != nil {
+				if desc.annotations == nil {
+					desc.annotations = &annotationSummary{}
+				}
+				if desc.annotations.annotations.Title == nil {
+					desc.annotations.annotations.Title = desc.title
+				}
+				desc.hasAnnotations = true
+			}
+			prepared = append(prepared, desc)
+			positions = append(positions, pos)
+		}
+		if failed {
+			m.remaining -= 64 + len(loop.site.Path)
+			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{
+				Path: loop.site.Path, Line: loop.site.StartLine, Reason: "loop_registration",
+			})
+			continue
+		}
+		for i := range prepared {
+			desc := prepared[i]
+			toolIdx := len(m.result.Tools)
+			m.materializeToolFromDesc(&desc, loop.site, serverInstanceKey{}, false, &spec)
+			if positions[i] > 1 && len(m.result.Tools) > toolIdx {
+				if m.targetPositions == nil {
+					m.targetPositions = make(map[int]int)
+				}
+				m.targetPositions[toolIdx] = positions[i]
+			}
 		}
 	}
 
@@ -1552,6 +1866,138 @@ func (f *sourceFile) materializeHandlerMapExports() {
 		}
 		f.handlerMapExports[name] = expr
 	}
+}
+
+func (f *sourceFile) buildSchemaTableEntryExpr(val *sitter.Node, trail constTrail, depth int) *schemaExpr {
+	if val == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	resolved, ref, nextTrail := f.resolveConstOrImport(val, trail)
+	if ref.file == "" && resolved != nil && !f.mutated[resolved.Id()] {
+		unwrapped, _ := f.unwrapToolValue(resolved, false, false)
+		unwrapped = unwrapExpr(unwrapped)
+		if kind(unwrapped) == "object" && !f.mutated[unwrapped.Id()] {
+			obj := f.object(unwrapped)
+			if inputShape := obj.values["inputShape"]; inputShape != nil {
+				return f.buildSchemaExpr(inputShape, nextTrail, depth+1, false)
+			}
+		}
+	}
+	return f.buildSchemaExpr(val, trail, depth+1, false)
+}
+
+func (f *sourceFile) buildSchemaTableExportFromNode(n *sitter.Node, trail constTrail, depth int) schemaTableExport {
+	if n == nil || depth > maxConstDepth || f.remaining < 0 {
+		return nil
+	}
+	resolved, ref, nextTrail := f.resolveConstOrImport(n, trail)
+	if ref.file != "" || resolved == nil || f.mutated[resolved.Id()] {
+		return nil
+	}
+	unwrapped, _ := f.unwrapToolValue(resolved, false, false)
+	unwrapped = unwrapExpr(unwrapped)
+	if kind(unwrapped) != "object" || f.mutated[unwrapped.Id()] {
+		return nil
+	}
+	entries, ok := f.objectWithComputedKeys(unwrapped, nextTrail, depth+1)
+	if !ok || len(entries) == 0 || len(entries) > maxStaticListItems {
+		return nil
+	}
+	out := make(schemaTableExport, len(entries))
+	for _, entry := range entries {
+		if f.remaining < 0 {
+			return nil
+		}
+		if entry.key == "" || entry.keyExpr != nil {
+			return nil
+		}
+		se := f.buildSchemaTableEntryExpr(entry.value, nextTrail, depth+1)
+		if se == nil {
+			return nil
+		}
+		out[entry.key] = se
+		f.remaining -= 16 + len(entry.key)
+	}
+	if f.remaining < 0 || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (f *sourceFile) materializeSchemaTableExports() {
+	if f.remaining < 0 {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.exportConstCandidates)) {
+		if f.remaining < 0 {
+			return
+		}
+		cand := f.exportConstCandidates[name]
+		if cand.node == nil || cand.imported.file != "" || f.mutated[cand.node.Id()] {
+			continue
+		}
+		tbl := f.buildSchemaTableExportFromNode(cand.node, constTrail{}, 0)
+		if len(tbl) == 0 {
+			continue
+		}
+		f.remaining -= 48 + len(name)
+		if f.remaining < 0 {
+			return
+		}
+		if f.schemaTableExports == nil {
+			f.schemaTableExports = make(map[string]schemaTableExport)
+		}
+		f.schemaTableExports[name] = tbl
+	}
+}
+
+func (m *moduleSummary) resolveSchemaTableExport(index moduleIndex, ref importRef, stack []importRef, depth int) (schemaTableExport, bool) {
+	m.remaining -= 16
+	if m.remaining < 0 || depth > maxRouterDepth || ref.file == "" || ref.name == "" || ref.name == "*" {
+		return nil, false
+	}
+	for _, seen := range stack {
+		if seen == ref {
+			return nil, false
+		}
+	}
+	next := append(append([]importRef(nil), stack...), ref)
+	mod := index[ref.file]
+	if mod == nil {
+		return nil, false
+	}
+	if tbl, ok := mod.schemaTableExports[ref.name]; ok && len(tbl) > 0 {
+		return tbl, true
+	}
+	if target, ok := mod.exports[ref.name]; ok {
+		if target.imported.file != "" && !mod.objMutatedImports[target.imported] && !mod.objMutatedImports[importRef{file: target.imported.file, name: "*"}] {
+			return m.resolveSchemaTableExport(index, target.imported, next, depth+1)
+		}
+		return nil, false
+	}
+	if ref.name == "default" {
+		return nil, false
+	}
+	var found schemaTableExport
+	count := 0
+	for _, star := range mod.stars {
+		tbl, ok := m.resolveSchemaTableExport(index, importRef{file: star, name: ref.name}, next, depth+1)
+		if m.remaining < 0 {
+			return nil, false
+		}
+		if !ok || len(tbl) == 0 {
+			continue
+		}
+		count++
+		if count > 1 {
+			return nil, false
+		}
+		found = tbl
+	}
+	if count == 1 {
+		return found, true
+	}
+	return nil, false
 }
 
 type evalHandlerEntry struct {
@@ -2358,6 +2804,754 @@ func (m *moduleSummary) resolveDispatch(index moduleIndex, body *handlerBody, to
 
 // --- Static-Array Loop Unrolling ---
 
+func (f *sourceFile) scanLoopBodyBindings(call *sitter.Node, ctx *staticLoopCtx, draft *loopParseDraft) bool {
+	if call == nil || ctx == nil || draft == nil || f.remaining < 0 {
+		return false
+	}
+	ctx.bindingDrafts = make(map[string]*loopBindingDraft)
+	body := ctx.bodyNode
+	if kind(body) != "statement_block" {
+		return true
+	}
+	bindings := 0
+	for stmt := range children(body) {
+		if f.remaining < 0 {
+			return false
+		}
+		if stmt.StartByte() <= call.StartByte() && call.StartByte() < stmt.EndByte() {
+			break
+		}
+		if stmt.StartByte() > call.StartByte() {
+			break
+		}
+		f.remaining -= 4
+		switch stmt.Kind() {
+		case "lexical_declaration":
+			if kind(stmt.ChildByFieldName("kind")) != "const" {
+				return false
+			}
+			for decl := range children(stmt) {
+				if f.remaining < 0 {
+					return false
+				}
+				if decl.Kind() != "variable_declarator" {
+					return false
+				}
+				bindings++
+				if bindings > 16 {
+					return false
+				}
+				nameNode := decl.ChildByFieldName("name")
+				value := decl.ChildByFieldName("value")
+				if kind(nameNode) != "identifier" || value == nil {
+					continue
+				}
+				tableNode, keyField, ok := f.loopIndexedLookupExpr(value, ctx)
+				if !ok {
+					continue
+				}
+				bd := &loopBindingDraft{name: f.text(nameNode), keyField: keyField, tableNode: tableNode}
+				ctx.bindingDrafts[bd.name] = bd
+				draft.bindings = append(draft.bindings, bd)
+			}
+		case "if_statement":
+			if !f.isBenignLoopGuard(stmt) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (f *sourceFile) loopIndexedLookupExpr(n *sitter.Node, ctx *staticLoopCtx) (*sitter.Node, string, bool) {
+	u := unwrapExpr(n)
+	if u == nil || kind(u) != "subscript_expression" || u.ChildByFieldName("optional_chain") != nil {
+		return nil, "", false
+	}
+	obj := unwrapExpr(u.ChildByFieldName("object"))
+	if kind(obj) != "identifier" && kind(obj) != "member_expression" {
+		return nil, "", false
+	}
+	keyField, ok := f.loopIndexKeyField(u.ChildByFieldName("index"), ctx)
+	if !ok {
+		return nil, "", false
+	}
+	return obj, keyField, true
+}
+
+func (f *sourceFile) loopIndexKeyField(n *sitter.Node, ctx *staticLoopCtx) (string, bool) {
+	u := unwrapExpr(n)
+	if u == nil || ctx == nil {
+		return "", false
+	}
+	switch kind(u) {
+	case "identifier":
+		if ctx.itemVar != "" && f.text(u) == ctx.itemVar {
+			return "", false
+		}
+		switch ctx.destructured[f.text(u)] {
+		case loopFieldName:
+			return "name", true
+		case loopFieldTitle:
+			return "title", true
+		case loopFieldDescription:
+			return "description", true
+		default:
+			return "", false
+		}
+	case "member_expression":
+		obj := unwrapExpr(u.ChildByFieldName("object"))
+		if ctx.itemVar != "" && kind(obj) == "identifier" && f.text(obj) == ctx.itemVar {
+			switch f.text(u.ChildByFieldName("property")) {
+			case "name":
+				return "name", true
+			case "title":
+				return "title", true
+			case "description":
+				return "description", true
+			}
+		}
+	}
+	return "", false
+}
+
+func (f *sourceFile) isBenignLoopGuard(stmt *sitter.Node) bool {
+	if stmt == nil || kind(stmt) != "if_statement" || stmt.ChildByFieldName("alternative") != nil {
+		return false
+	}
+	cond := stmt.ChildByFieldName("condition")
+	if cond == nil || !f.loopGuardConditionSafe(cond, 0) {
+		return false
+	}
+	return f.loopGuardBodyExits(stmt.ChildByFieldName("consequence"))
+}
+
+func (f *sourceFile) loopGuardConditionSafe(n *sitter.Node, depth int) bool {
+	if n == nil || depth > 32 || f.remaining < 0 {
+		return false
+	}
+	f.remaining--
+	switch n.Kind() {
+	case "parenthesized_expression", "unary_expression", "binary_expression", "ternary_expression",
+		"identifier", "member_expression", "subscript_expression", "property_identifier",
+		"true", "false", "null", "undefined", "number", "string", "template_string",
+		"template_substitution", "non_null_expression", "as_expression", "satisfies_expression", "optional_chain":
+	case "call_expression", "new_expression", "assignment_expression", "augmented_assignment_expression",
+		"update_expression", "function_declaration", "function_expression", "arrow_function",
+		"class", "class_declaration", "await_expression", "yield_expression":
+		return false
+	default:
+		return false
+	}
+	for child := range children(n) {
+		if !f.loopGuardConditionSafe(child, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *sourceFile) loopGuardBodyExits(n *sitter.Node) bool {
+	if n == nil {
+		return false
+	}
+	switch n.Kind() {
+	case "throw_statement", "continue_statement", "return_statement", "break_statement":
+		return true
+	case "statement_block":
+		count := 0
+		for stmt := range children(n) {
+			count++
+			if count > 1 || !f.loopGuardBodyExits(stmt) {
+				return false
+			}
+		}
+		return count == 1
+	default:
+		return false
+	}
+}
+
+func (f *sourceFile) loopSchemaBindingFromExpr(u *sitter.Node, ctx *staticLoopCtx) (string, bool) {
+	if u == nil || ctx == nil || len(ctx.bindingDrafts) == 0 {
+		return "", false
+	}
+	switch kind(u) {
+	case "identifier":
+		b := ctx.bindingDrafts[f.text(u)]
+		if b == nil {
+			return "", false
+		}
+		if b.use != loopBindingUnused && b.use != loopBindingSchema {
+			return "", false
+		}
+		b.use = loopBindingSchema
+		return b.name, true
+	case "member_expression":
+		obj := unwrapExpr(u.ChildByFieldName("object"))
+		if kind(obj) != "identifier" {
+			return "", false
+		}
+		b := ctx.bindingDrafts[f.text(obj)]
+		if b == nil {
+			return "", false
+		}
+		switch f.text(u.ChildByFieldName("property")) {
+		case "inputShape", "inputSchema", "schema", "shape", "parameters":
+		default:
+			return "", false
+		}
+		if b.use != loopBindingUnused && b.use != loopBindingSchema {
+			return "", false
+		}
+		b.use = loopBindingSchema
+		return b.name, true
+	}
+	return "", false
+}
+
+func (f *sourceFile) classifyLoopSchemaExprDepth(n *sitter.Node, ctx *staticLoopCtx, depth int) (string, bool) {
+	if n == nil || depth > 8 || f.remaining < 0 {
+		return "", false
+	}
+	u := unwrapExpr(n)
+	if u == nil {
+		return "", false
+	}
+	if f.classifyLoopExpr(u, ctx) == loopFieldSchema {
+		return "", true
+	}
+	if binding, ok := f.loopSchemaBindingFromExpr(u, ctx); ok {
+		return binding, true
+	}
+	if kind(u) != "call_expression" {
+		return "", false
+	}
+	if info, ok := f.zodCalls[u.Id()]; ok && info.method == "object" {
+		return f.classifyLoopSchemaExprDepth(onlyArgument(u.ChildByFieldName("arguments")), ctx, depth+1)
+	}
+	fn := unwrapExpr(u.ChildByFieldName("function"))
+	if kind(fn) == "member_expression" {
+		method := f.text(fn.ChildByFieldName("property"))
+		if method == "object" {
+			if binding, ok := f.classifyLoopSchemaExprDepth(onlyArgument(u.ChildByFieldName("arguments")), ctx, depth+1); ok {
+				return binding, true
+			}
+		}
+		if f.isZodModifier(method) || method == "strict" || method == "passthrough" || method == "strip" {
+			return f.classifyLoopSchemaExprDepth(fn.ChildByFieldName("object"), ctx, depth+1)
+		}
+	}
+	return "", false
+}
+
+func (f *sourceFile) classifyLoopAnnotationsArg(n *sitter.Node, ctx *staticLoopCtx, spec *loopRegSpec) bool {
+	if n == nil || ctx == nil || f.remaining < 0 {
+		return false
+	}
+	u := unwrapExpr(n)
+	if u == nil {
+		return false
+	}
+	if f.classifyLoopExpr(u, ctx) == loopFieldAnnotations {
+		spec.hasAnn = true
+		return true
+	}
+	if kind(u) != "object" || f.mutated[u.Id()] {
+		return false
+	}
+	recognized := false
+	for item := range children(u) {
+		if f.remaining < 0 {
+			return false
+		}
+		switch item.Kind() {
+		case "spread_element":
+			if f.classifyLoopExpr(first(item), ctx) != loopFieldAnnotations {
+				return false
+			}
+			recognized = true
+		case "pair":
+			key := f.propertyKeyText(item.ChildByFieldName("key"))
+			val := item.ChildByFieldName("value")
+			switch key {
+			case "title":
+				switch {
+				case f.classifyLoopExpr(val, ctx) == loopFieldTitle:
+					spec.annotationsTitleFromTitle = true
+					recognized = true
+				case f.constString(val) != nil:
+					recognized = true
+				default:
+					return false
+				}
+			case "readOnlyHint", "destructiveHint", "openWorldHint", "idempotentHint":
+				if f.classifyLoopExpr(val, ctx) == loopFieldAnnotations {
+					recognized = true
+					continue
+				}
+				switch kind(unwrapExpr(val)) {
+				case "true", "false":
+					recognized = true
+				default:
+					return false
+				}
+			default:
+				return false
+			}
+		case "shorthand_property_identifier":
+			key := f.text(item)
+			if key == "title" && ctx.destructured[key] == loopFieldTitle {
+				spec.annotationsTitleFromTitle = true
+				recognized = true
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	if recognized {
+		spec.hasAnn = true
+	}
+	return recognized
+}
+
+func (f *sourceFile) loopHandlerRefExpr(n *sitter.Node, ctx *staticLoopCtx) (string, bool, bool) {
+	u := unwrapExpr(n)
+	if u == nil || ctx == nil {
+		return "", false, false
+	}
+	if kind(u) == "identifier" && ctx.bindingDrafts != nil {
+		if b := ctx.bindingDrafts[f.text(u)]; b != nil {
+			if b.use != loopBindingUnused && b.use != loopBindingHandler {
+				return "", false, false
+			}
+			b.use = loopBindingHandler
+			return b.name, false, true
+		}
+	}
+	if f.classifyLoopExpr(u, ctx) == loopFieldHandler {
+		return "", true, true
+	}
+	return "", false, false
+}
+
+func (f *sourceFile) findLoopHandlerRefInCallback(fn *sitter.Node, ctx *staticLoopCtx) (string, bool, bool) {
+	if fn == nil || ctx == nil || f.remaining < 0 {
+		return "", false, false
+	}
+	found := false
+	var binding string
+	var field bool
+	invalid := false
+	var visit func(*sitter.Node, int)
+	visit = func(n *sitter.Node, depth int) {
+		if n == nil || invalid || depth > maxDepth || f.remaining < 0 {
+			return
+		}
+		f.remaining--
+		if n.Id() != fn.Id() && (isFunction(n) || kind(n) == "class" || kind(n) == "class_declaration") {
+			return
+		}
+		if kind(n) == "call_expression" {
+			callee := unwrapExpr(n.ChildByFieldName("function"))
+			if b, fld, ok := f.loopHandlerRefExpr(callee, ctx); ok {
+				if found && (binding != b || field != fld) {
+					invalid = true
+					return
+				}
+				binding, field, found = b, fld, true
+			}
+		}
+		for child := range children(n) {
+			visit(child, depth+1)
+		}
+	}
+	visit(fn, 0)
+	if invalid || !found || f.remaining < 0 {
+		return "", false, false
+	}
+	return binding, field, true
+}
+
+func (f *sourceFile) classifyLoopHandlerArg(n *sitter.Node, ctx *staticLoopCtx, draft *loopParseDraft) bool {
+	if n == nil || ctx == nil || draft == nil || f.remaining < 0 {
+		return false
+	}
+	if binding, field, ok := f.loopHandlerRefExpr(n, ctx); ok {
+		draft.innerPlan = loopHandlerPlan{
+			wrapKind:     loopWrapDirect,
+			innerBinding: binding,
+			innerField:   field,
+			innerPos:     1,
+		}
+		return true
+	}
+	u := unwrapExpr(n)
+	if kind(u) == "call_expression" {
+		if u.ChildByFieldName("optional_chain") != nil {
+			return false
+		}
+		argsNode := u.ChildByFieldName("arguments")
+		if kind(argsNode) != "arguments" {
+			return false
+		}
+		var arg *sitter.Node
+		count := 0
+		for a := range children(argsNode) {
+			if kind(a) == "spread_element" {
+				return false
+			}
+			count++
+			arg = a
+		}
+		if count != 1 {
+			return false
+		}
+		binding, field, ok := f.loopHandlerRefExpr(arg, ctx)
+		if !ok {
+			return false
+		}
+		draft.innerPlan = loopHandlerPlan{
+			wrapKind:     loopWrapCall,
+			innerBinding: binding,
+			innerField:   field,
+			innerPos:     1,
+		}
+		draft.wrapper = &loopWrapperDraft{kind: loopWrapCall, node: u, innerNode: arg}
+		return true
+	}
+	if isFunction(u) {
+		binding, field, ok := f.findLoopHandlerRefInCallback(u, ctx)
+		if !ok {
+			return false
+		}
+		draft.innerPlan = loopHandlerPlan{
+			wrapKind:     loopWrapForwardingCallback,
+			innerBinding: binding,
+			innerField:   field,
+			innerPos:     1,
+		}
+		draft.wrapper = &loopWrapperDraft{kind: loopWrapForwardingCallback, node: u}
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) loopTableSourceInfo(n *sitter.Node) (importRef, bool, bool) {
+	if n == nil {
+		return importRef{}, false, false
+	}
+	u := unwrapExpr(n)
+	if kind(u) == "identifier" || kind(u) == "member_expression" {
+		if ref := f.importRefs[u.Id()]; ref.file != "" {
+			if f.isMutatedImport(ref) {
+				return importRef{}, true, false
+			}
+			return ref, true, true
+		}
+	}
+	resolved, ref, _ := f.resolveConstOrImport(u, constTrail{})
+	if ref.file != "" {
+		if f.isMutatedImport(ref) {
+			return importRef{}, true, false
+		}
+		return ref, true, true
+	}
+	if kind(u) == "member_expression" {
+		if ref := f.importRefs[u.Id()]; ref.file != "" {
+			if f.isMutatedImport(ref) {
+				return importRef{}, true, false
+			}
+			return ref, true, true
+		}
+	}
+	if resolved == nil {
+		return importRef{}, false, false
+	}
+	return importRef{}, false, true
+}
+
+func (f *sourceFile) finalizeLoopSpec(spec *loopRegSpec) (*loopRegSpec, bool) {
+	if spec == nil {
+		return nil, false
+	}
+	out := *spec
+	if spec.draft == nil {
+		out.draft = nil
+		return &out, true
+	}
+	draft := spec.draft
+	out.draft = nil
+	ctx := draft.ctx
+	out.bindings = make([]loopBinding, 0, len(draft.bindings))
+	bindingNames := make(map[string]loopBindingUse, len(draft.bindings))
+	for _, bd := range draft.bindings {
+		if bd == nil || bd.name == "" || bd.tableNode == nil || ctx == nil || ctx.bindingDrafts[bd.name] != bd {
+			continue
+		}
+		use := bd.use
+		if use == loopBindingUnused {
+			use = loopBindingMetadata
+		}
+		b := loopBinding{name: bd.name, keyField: bd.keyField, use: use}
+		switch use {
+		case loopBindingHandler:
+			hm := f.buildHandlerMapExpr(bd.tableNode, constTrail{}, 0, false)
+			if hm == nil {
+				return nil, false
+			}
+			b.handlerMap = hm
+		case loopBindingSchema:
+			ref, isImport, valid := f.loopTableSourceInfo(bd.tableNode)
+			if !valid {
+				return nil, false
+			}
+			if isImport {
+				b.schemaRef = ref
+			} else {
+				tbl := f.buildSchemaTableExportFromNode(bd.tableNode, constTrail{}, 0)
+				if len(tbl) == 0 {
+					return nil, false
+				}
+				b.schemaTable = tbl
+			}
+		}
+		out.bindings = append(out.bindings, b)
+		bindingNames[b.name] = use
+	}
+	plan := draft.innerPlan
+	if plan.wrapKind == loopWrapDirect && plan.innerBinding == "" && !plan.innerField {
+		plan.innerField = true
+		plan.innerPos = 1
+	}
+	if plan.innerBinding != "" {
+		if bindingNames[plan.innerBinding] != loopBindingHandler {
+			return nil, false
+		}
+	} else if !plan.innerField {
+		return nil, false
+	}
+	if plan.innerPos < 1 {
+		plan.innerPos = 1
+	}
+	if out.schemaBinding != "" && bindingNames[out.schemaBinding] != loopBindingSchema {
+		return nil, false
+	}
+	if draft.wrapper != nil {
+		var ok bool
+		switch draft.wrapper.kind {
+		case loopWrapCall:
+			plan, ok = f.finalizeLoopWrapperCall(draft.wrapper, ctx, plan)
+		case loopWrapForwardingCallback:
+			plan, ok = f.finalizeLoopForwardingCallback(draft.wrapper, ctx, plan)
+		default:
+			ok = false
+		}
+		if !ok {
+			return nil, false
+		}
+	}
+	out.handlerPlan = plan
+	return &out, true
+}
+
+func (f *sourceFile) loopHandlerResolver(ctx *staticLoopCtx, innerBinding string, innerField bool) func(*sitter.Node) (wrapperArgSource, bool) {
+	return func(n *sitter.Node) (wrapperArgSource, bool) {
+		u := unwrapExpr(n)
+		if u == nil || ctx == nil {
+			return wrapperArgSource{}, false
+		}
+		if innerBinding != "" {
+			if kind(u) == "identifier" && f.text(u) == innerBinding {
+				return wrapperArgSource{kind: wrapSrcParam}, true
+			}
+			return wrapperArgSource{}, false
+		}
+		if !innerField {
+			return wrapperArgSource{}, false
+		}
+		if kind(u) == "identifier" && ctx.destructured[f.text(u)] == loopFieldHandler {
+			return wrapperArgSource{kind: wrapSrcParam}, true
+		}
+		if kind(u) == "member_expression" && ctx.itemVar != "" {
+			obj := unwrapExpr(u.ChildByFieldName("object"))
+			if kind(obj) == "identifier" && f.text(obj) == ctx.itemVar &&
+				mapDescriptorFieldName(f.text(u.ChildByFieldName("property"))) == loopFieldHandler {
+				return wrapperArgSource{kind: wrapSrcParam}, true
+			}
+		}
+		return wrapperArgSource{}, false
+	}
+}
+
+func (f *sourceFile) loopWrapperParamName(fn *sitter.Node) string {
+	if fn == nil {
+		return ""
+	}
+	if single := fn.ChildByFieldName("parameter"); single != nil {
+		pat := single
+		if kind(pat) == "required_parameter" || kind(pat) == "optional_parameter" {
+			pat = pat.ChildByFieldName("pattern")
+		}
+		if kind(pat) == "identifier" {
+			return f.text(pat)
+		}
+		return ""
+	}
+	params := fn.ChildByFieldName("parameters")
+	if params == nil {
+		return ""
+	}
+	name := ""
+	count := 0
+	for param := range children(params) {
+		count++
+		pat := param
+		if kind(pat) == "required_parameter" || kind(pat) == "optional_parameter" {
+			pat = pat.ChildByFieldName("pattern")
+		}
+		if kind(pat) != "identifier" {
+			return ""
+		}
+		name = f.text(pat)
+	}
+	if count != 1 {
+		return ""
+	}
+	return name
+}
+
+func (f *sourceFile) finalizeLoopWrapperCall(draft *loopWrapperDraft, ctx *staticLoopCtx, plan loopHandlerPlan) (loopHandlerPlan, bool) {
+	if draft == nil || draft.node == nil || draft.innerNode == nil || ctx == nil || f.remaining < 0 {
+		return plan, false
+	}
+	call := unwrapExpr(draft.node)
+	if kind(call) != "call_expression" || call.ChildByFieldName("optional_chain") != nil {
+		return plan, false
+	}
+	resolver := f.loopHandlerResolver(ctx, plan.innerBinding, plan.innerField)
+	argsNode := call.ChildByFieldName("arguments")
+	if kind(argsNode) != "arguments" {
+		return plan, false
+	}
+	argCount := 0
+	var onlyArg *sitter.Node
+	for a := range children(argsNode) {
+		if kind(a) == "spread_element" {
+			return plan, false
+		}
+		argCount++
+		onlyArg = a
+	}
+	if argCount != 1 || onlyArg == nil || onlyArg.Id() != draft.innerNode.Id() {
+		return plan, false
+	}
+	if _, ok := resolver(onlyArg); !ok {
+		return plan, false
+	}
+	callee := unwrapExpr(call.ChildByFieldName("function"))
+	if callee == nil {
+		return plan, false
+	}
+	var localFn *sitter.Node
+	unknown := false
+	switch kind(callee) {
+	case "identifier":
+		if f.importRefs[callee.Id()].file != "" {
+			unknown = true
+		} else {
+			if fn := f.nodeFuncNodes[callee.Id()]; fn != nil && isFunction(fn) {
+				localFn = fn
+			}
+			if localFn == nil {
+				if cv := unwrapExpr(f.constantValue(callee)); cv != nil && isFunction(cv) {
+					localFn = cv
+				}
+			}
+			if localFn == nil {
+				unknown = true
+			}
+		}
+	case "member_expression":
+		unknown = true
+	default:
+		return plan, false
+	}
+	if unknown {
+		plan.innerPos = 1
+		plan.wrapperBody = nil
+		return plan, true
+	}
+	if f.mutated[localFn.Id()] || f.mutatedFns[localFn.Id()] {
+		return plan, false
+	}
+	nameSrc := wrapperArgSource{kind: wrapSrcParamField, field: "\x00"}
+	if _, pos, ok := f.matchHandlerWrapperCall(nil, call, unwrapExpr, resolver, nameSrc); ok && pos >= 1 {
+		plan.innerPos = pos
+		plan.wrapperBody = nil
+		return plan, true
+	}
+	if bodyHasRiskyBehavior(f.bodies[localFn.Id()]) {
+		return plan, false
+	}
+	retCb := unwrapExpr(f.singleReturnExpr(localFn))
+	if !isFunction(retCb) {
+		return plan, false
+	}
+	paramName := f.loopWrapperParamName(localFn)
+	if paramName == "" {
+		return plan, false
+	}
+	resolveWrapParam := func(n *sitter.Node) (wrapperArgSource, bool) {
+		u := unwrapExpr(n)
+		if kind(u) == "identifier" && f.text(u) == paramName {
+			return wrapperArgSource{kind: wrapSrcParam}, true
+		}
+		return wrapperArgSource{}, false
+	}
+	_, pos, ok := f.matchForwardingCallbackAllowRisk(retCb, resolveWrapParam)
+	if !ok || pos < 1 {
+		return plan, false
+	}
+	wb := f.bodies[retCb.Id()]
+	if wb == nil || !bodyHasRiskyBehavior(wb) {
+		return plan, false
+	}
+	plan.innerPos = pos
+	plan.wrapperBody = wb
+	return plan, true
+}
+
+func (f *sourceFile) finalizeLoopForwardingCallback(draft *loopWrapperDraft, ctx *staticLoopCtx, plan loopHandlerPlan) (loopHandlerPlan, bool) {
+	if draft == nil || draft.node == nil || ctx == nil || f.remaining < 0 {
+		return plan, false
+	}
+	cb := unwrapExpr(draft.node)
+	if !isFunction(cb) {
+		return plan, false
+	}
+	resolver := f.loopHandlerResolver(ctx, plan.innerBinding, plan.innerField)
+	_, pos, ok := f.matchForwardingCallbackAllowRisk(cb, resolver)
+	if !ok || pos < 1 {
+		return plan, false
+	}
+	body := f.bodies[cb.Id()]
+	if body == nil {
+		return plan, false
+	}
+	plan.innerPos = pos
+	if bodyHasRiskyBehavior(body) {
+		plan.wrapperBody = body
+	} else {
+		plan.wrapperBody = nil
+	}
+	return plan, true
+}
+
 func (f *sourceFile) matchStaticLoopForOf(n *sitter.Node) *staticLoopCtx {
 	if kind(n) != "for_in_statement" || !hasToken(n, "of") {
 		return nil
@@ -2556,8 +3750,17 @@ func (f *sourceFile) classifyWrapperLoopExpr(n *sitter.Node, ctx *staticLoopCtx)
 	}
 	if info, ok := f.zodCalls[u.Id()]; ok && info.method == "object" {
 		inner := onlyArgument(u.ChildByFieldName("arguments"))
-		if inner != nil && f.classifyLoopExpr(inner, ctx) == loopFieldSchema {
+		if inner != nil && f.classifyWrapperLoopExpr(inner, ctx) == loopFieldSchema {
 			return loopFieldSchema
+		}
+	}
+	fn := unwrapExpr(u.ChildByFieldName("function"))
+	if kind(fn) == "member_expression" {
+		method := f.text(fn.ChildByFieldName("property"))
+		if f.isZodModifier(method) || method == "strict" || method == "passthrough" || method == "strip" {
+			if f.classifyWrapperLoopExpr(fn.ChildByFieldName("object"), ctx) == loopFieldSchema {
+				return loopFieldSchema
+			}
 		}
 	}
 	return loopFieldNone
@@ -2684,6 +3887,10 @@ func (f *sourceFile) matchStaticWrapperLoopCall(call *sitter.Node) (*loopRegSpec
 	return spec, listExpr
 }
 
+func (f *sourceFile) classifyLoopSchemaArg(n *sitter.Node, ctx *staticLoopCtx) (string, bool) {
+	return f.classifyLoopSchemaExprDepth(n, ctx, 0)
+}
+
 func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loopRegSpec, *sitter.Node) {
 	if method != "registerTool" && method != "tool" && method != "addTool" {
 		return nil, nil
@@ -2703,7 +3910,21 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 		}
 		argNodes = append(argNodes, arg)
 	}
-	spec := &loopRegSpec{method: method}
+	draft := &loopParseDraft{ctx: ctx}
+	if !f.scanLoopBodyBindings(call, ctx, draft) {
+		return nil, nil
+	}
+	spec := &loopRegSpec{method: method, draft: draft}
+	setSchemaBinding := func(binding string) bool {
+		if binding == "" {
+			return true
+		}
+		if spec.schemaBinding != "" && spec.schemaBinding != binding {
+			return false
+		}
+		spec.schemaBinding = binding
+		return true
+	}
 	switch method {
 	case "addTool":
 		if len(argNodes) != 1 {
@@ -2717,13 +3938,13 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 			obj := f.object(argNodes[0])
 			handlerNode := descriptorHandlerNode(obj)
 			if !obj.complete || f.classifyLoopExpr(obj.values["name"], ctx) != loopFieldName ||
-				handlerNode == nil || f.classifyLoopExpr(handlerNode, ctx) != loopFieldHandler {
+				handlerNode == nil || !f.classifyLoopHandlerArg(handlerNode, ctx, draft) {
 				return nil, nil
 			}
-			for k, v := range obj.values {
+			for _, k := range slices.Sorted(maps.Keys(obj.values)) {
+				v := obj.values[k]
 				switch k {
-				case "name":
-				case "execute", "handler", "callback", "fn", "run", "call", "createHandler":
+				case "name", "execute", "handler", "callback", "fn", "run", "call", "createHandler":
 				case "description":
 					if f.classifyLoopExpr(v, ctx) != loopFieldDescription {
 						return nil, nil
@@ -2734,16 +3955,17 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 						return nil, nil
 					}
 					spec.hasTitle = true
-				case "parameters":
-					if f.classifyLoopExpr(v, ctx) != loopFieldSchema {
+				case "parameters", "inputSchema", "schema":
+					binding, ok := f.classifyLoopSchemaArg(v, ctx)
+					if !ok || !setSchemaBinding(binding) {
 						return nil, nil
 					}
 					spec.hasSchema = true
 				case "annotations":
-					if f.classifyLoopExpr(v, ctx) != loopFieldAnnotations {
+					if !f.classifyLoopAnnotationsArg(v, ctx, spec) {
 						return nil, nil
 					}
-					spec.hasAnn = true
+				case "outputSchema", "_meta", "icons", "execution":
 				default:
 					return nil, nil
 				}
@@ -2757,7 +3979,7 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 			return nil, nil
 		}
 		if f.classifyLoopExpr(argNodes[0], ctx) != loopFieldName ||
-			f.classifyLoopExpr(argNodes[2], ctx) != loopFieldHandler {
+			!f.classifyLoopHandlerArg(argNodes[2], ctx, draft) {
 			return nil, nil
 		}
 		if f.classifyLoopExpr(argNodes[1], ctx) == loopFieldWhole {
@@ -2769,7 +3991,8 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 			if !obj.complete {
 				return nil, nil
 			}
-			for k, v := range obj.values {
+			for _, k := range slices.Sorted(maps.Keys(obj.values)) {
+				v := obj.values[k]
 				switch k {
 				case "description":
 					if f.classifyLoopExpr(v, ctx) != loopFieldDescription {
@@ -2781,16 +4004,17 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 						return nil, nil
 					}
 					spec.hasTitle = true
-				case "inputSchema":
-					if f.classifyLoopExpr(v, ctx) != loopFieldSchema {
+				case "inputSchema", "schema", "parameters":
+					binding, ok := f.classifyLoopSchemaArg(v, ctx)
+					if !ok || !setSchemaBinding(binding) {
 						return nil, nil
 					}
 					spec.hasSchema = true
 				case "annotations":
-					if f.classifyLoopExpr(v, ctx) != loopFieldAnnotations {
+					if !f.classifyLoopAnnotationsArg(v, ctx, spec) {
 						return nil, nil
 					}
-					spec.hasAnn = true
+				case "outputSchema", "_meta", "icons", "execution":
 				default:
 					return nil, nil
 				}
@@ -2804,19 +4028,28 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 			return nil, nil
 		}
 		if f.classifyLoopExpr(argNodes[0], ctx) != loopFieldName ||
-			f.classifyLoopExpr(argNodes[len(argNodes)-1], ctx) != loopFieldHandler {
+			!f.classifyLoopHandlerArg(argNodes[len(argNodes)-1], ctx, draft) {
 			return nil, nil
 		}
 		for _, mid := range argNodes[1 : len(argNodes)-1] {
 			switch f.classifyLoopExpr(mid, ctx) {
 			case loopFieldDescription:
 				spec.hasDesc = true
+			case loopFieldTitle:
+				spec.hasTitle = true
 			case loopFieldSchema:
 				spec.hasSchema = true
 			case loopFieldAnnotations:
 				spec.hasAnn = true
 			default:
-				return nil, nil
+				if f.classifyLoopAnnotationsArg(mid, ctx, spec) {
+					continue
+				}
+				binding, ok := f.classifyLoopSchemaArg(mid, ctx)
+				if !ok || !setSchemaBinding(binding) {
+					return nil, nil
+				}
+				spec.hasSchema = true
 			}
 		}
 		return spec, ctx.listNode

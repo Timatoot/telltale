@@ -81,6 +81,7 @@ type moduleSummary struct {
 	constExports           map[string]*constExpr
 	toolListExports        map[string]*toolListExpr
 	toolCategoryExports    map[string]toolCategoryMapExport
+	schemaTableExports     map[string]schemaTableExport
 	handlerMapExports      map[string]*handlerMapExpr
 	handlerReturnExports   map[string]*handlerBody
 	handlerObjectExports   map[string]map[string]*handlerBody

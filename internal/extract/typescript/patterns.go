@@ -617,7 +617,21 @@ func (f *sourceFile) extractRegistration(reg registration) {
 		return
 	}
 	if reg.loopSpec != nil {
+		spec, ok := f.finalizeLoopSpec(reg.loopSpec)
 		listExpr := f.buildToolListExpr(reg.loopList, constTrail{}, 0, false)
+		if !ok || spec == nil {
+			if listExpr == nil {
+				f.siteGap(call, "loop_registration")
+				return
+			}
+			f.remaining -= 48
+			f.pendingLoops = append(f.pendingLoops, pendingLoopReg{
+				site:     *f.location(call),
+				listExpr: listExpr,
+				spec:     loopRegSpec{method: reg.loopSpec.method, invalid: true},
+			})
+			return
+		}
 		if listExpr == nil {
 			f.siteGap(call, "loop_registration")
 			return
@@ -626,7 +640,7 @@ func (f *sourceFile) extractRegistration(reg registration) {
 		f.pendingLoops = append(f.pendingLoops, pendingLoopReg{
 			site:     *f.location(call),
 			listExpr: listExpr,
-			spec:     *reg.loopSpec,
+			spec:     *spec,
 		})
 		return
 	}
