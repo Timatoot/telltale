@@ -628,6 +628,8 @@ type sourceFile struct {
 	localFieldSchemas        map[uintptr]*fieldSchemaSummary
 	fieldSchemaBuilding      map[uintptr]bool
 	localSchemaWrappers      map[uintptr]bool
+	handlerFactoryReturns    map[uintptr]*handlerFactoryReturns
+	factoryCandidateFns      map[uint64]*sitter.Node
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -726,6 +728,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.materializeSchemaExports()
 	f.materializeToolExports()
 	f.materializeHandlerMapExports()
+	f.handlerObjMutated = f.mutated
+	f.objMutatedImports = f.mutatedImports
+	f.materializeHandlerObjectExports()
 	f.analyzeRegWrappers()
 	f.buildWrapperTables()
 	f.materializeWrapperExports()
@@ -931,6 +936,8 @@ type binding struct {
 	origin          serverOrigin
 	tableOrigin     serverOrigin
 	tableProp       string
+	handlerObj      *handlerObjRef
+	initID          uintptr
 	objOriginProps  map[string]serverOrigin
 	classID         uint64
 	classSummary    *classSummary
@@ -1173,6 +1180,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		b.dispatchLookup = f.observeLookupBinding(value, owner, env)
 		b.constant = nil
 		b.mutable = kind(n.Parent().ChildByFieldName("kind")) != "const"
+		if value != nil {
+			b.initID = value.Id()
+		}
 		if !b.mutable && kind(name) == "identifier" {
 			b.constant = value
 		}
@@ -1195,6 +1205,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				fnNode := unwrapExpr(b.constant)
 				f.nodeHandlers[n.Id()] = handlerRef{body: f.body(fnNode)}
 				f.nodeFuncNodes[n.Id()] = fnNode
+			case b.handlerObj != nil:
+				f.nodeHandlers[n.Id()] = handlerRef{handlerObj: b.handlerObj}
 			case b.ref.file != "":
 				f.nodeHandlers[n.Id()] = handlerRef{imported: b.ref}
 			}
@@ -1266,9 +1278,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				if b.ref.file != "" {
 					f.importRefs[n.Id()] = b.ref
 				}
-				if b.handler != nil {
+				switch {
+				case b.handler != nil:
 					f.nodeHandlers[n.Id()] = handlerRef{body: f.body(b.handler)}
-				} else if b.ref.file != "" {
+				case b.handlerObj != nil:
+					f.nodeHandlers[n.Id()] = handlerRef{handlerObj: b.handlerObj}
+				case b.ref.file != "":
 					f.nodeHandlers[n.Id()] = handlerRef{imported: b.ref}
 				}
 			}
@@ -1295,6 +1310,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.observeServerCall(n, env, owner)
 	case "return_statement":
 		if owner != nil {
+			f.recordHandlerFactoryReturn(owner, first(n), env)
 			f.factoryReturnValue(owner, first(n), env)
 			f.recordFactoryTransportReturn(owner.Id(), first(n), env)
 		}
@@ -1459,6 +1475,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				f.bindInputs(env, n)
 				if n.Kind() == "arrow_function" {
 					if expr := n.ChildByFieldName("body"); kind(expr) != "statement_block" {
+						f.recordHandlerFactoryReturn(n, expr, env)
 						f.factoryReturnValue(n, expr, env)
 						f.recordFactoryTransportReturn(n.Id(), expr, env)
 					}
@@ -1640,6 +1657,25 @@ func member(module binding, name string) binding {
 		if module.graphOwner != 0 && module.graphSlot.Field == "" {
 			field.graphOwner, field.graphSlot = module.graphOwner, module.graphSlot
 			field.graphSlot.Field = name
+		}
+		if !module.mutable && name != "" && name != "*" {
+			switch {
+			case module.origin.kind == originFactoryCall && (module.origin.localFnID != 0 || module.origin.ref.file != ""):
+				field.handlerObj = &handlerObjRef{
+					kind:      handlerObjFactory,
+					ref:       module.origin.ref,
+					localFnID: module.origin.localFnID,
+					prop:      name,
+					initID:    module.initID,
+				}
+			case module.ref.file != "" && module.ref.name != "" && module.ref.name != "*":
+				field.handlerObj = &handlerObjRef{
+					kind:   handlerObjConst,
+					ref:    module.ref,
+					prop:   name,
+					initID: module.initID,
+				}
+			}
 		}
 		return field
 	}
@@ -2518,6 +2554,8 @@ func (f *sourceFile) bindPattern(env *scope, n *sitter.Node, b binding, depth in
 			defaultBinding.tableOrigin = b.tableOrigin
 			defaultBinding.tableProp = b.tableProp
 		}
+		defaultBinding.handlerObj = b.handlerObj
+		defaultBinding.initID = b.initID
 		f.bindPattern(env, n.ChildByFieldName("left"), defaultBinding, depth+1)
 	case "rest_pattern":
 		f.bindPattern(env, first(n), binding{}, depth+1)
@@ -2659,7 +2697,7 @@ func (f *sourceFile) baseDepth(n *sitter.Node, env *scope, depth int) binding {
 				return serverRoleBinding(ctor, f.instanceKey(n.Id()))
 			}
 			if b.handler != nil {
-				return binding{origin: serverOrigin{kind: originFactoryCall, localFnID: f.fnID(b.handler), instance: f.instanceKey(n.Id())}}
+				return binding{origin: serverOrigin{kind: originFactoryCall, localFnID: f.recordHandlerFactoryCandidate(b.handler), instance: f.instanceKey(n.Id())}}
 			}
 			if b.ref.file != "" && b.ref.name != "*" {
 				return binding{origin: serverOrigin{kind: originFactoryCall, ref: b.ref, instance: f.instanceKey(n.Id())}}
