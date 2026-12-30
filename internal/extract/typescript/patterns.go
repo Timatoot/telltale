@@ -221,6 +221,64 @@ func (f *sourceFile) boundRegistration(fn, arg *sitter.Node, env *scope, depth i
 	return binding{}
 }
 
+func requestRoleForMethod(method string) role {
+	switch method {
+	case "tools/list":
+		return listSchema
+	case "tools/call":
+		return callSchema
+	case "resources/list":
+		return listResourcesSchema
+	case "resources/read":
+		return readResourceSchema
+	case "resources/templates/list":
+		return listTemplatesSchema
+	default:
+		return unknown
+	}
+}
+
+func (f *sourceFile) setRequestHandlerRole(arg *sitter.Node) role {
+	if s := f.constString(arg); s != nil {
+		return requestRoleForMethod(*s)
+	}
+	arg = unwrapExpr(arg)
+	if kind(arg) != "call_expression" {
+		return unknown
+	}
+	fn := unwrapExpr(arg.ChildByFieldName("function"))
+	if kind(fn) != "member_expression" || f.text(fn.ChildByFieldName("property")) != "object" {
+		return unknown
+	}
+	receiver := unwrapExpr(fn.ChildByFieldName("object"))
+	if kind(receiver) != "identifier" || f.text(receiver) != "z" {
+		return unknown
+	}
+	cfg := unwrapExpr(onlyArgument(arg.ChildByFieldName("arguments")))
+	if kind(cfg) != "object" {
+		return unknown
+	}
+	method := f.object(cfg).values["method"]
+	if method == nil {
+		return unknown
+	}
+	if s := f.constString(method); s != nil {
+		return requestRoleForMethod(*s)
+	}
+	lit := unwrapExpr(method)
+	if kind(lit) != "call_expression" {
+		return unknown
+	}
+	litFn := unwrapExpr(lit.ChildByFieldName("function"))
+	if kind(litFn) != "member_expression" || f.text(litFn.ChildByFieldName("property")) != "literal" {
+		return unknown
+	}
+	if s := f.constString(onlyArgument(lit.ChildByFieldName("arguments"))); s != nil {
+		return requestRoleForMethod(*s)
+	}
+	return unknown
+}
+
 func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitter.Node) {
 	fn := unwrapExpr(call.ChildByFieldName("function"))
 	var method string
@@ -259,6 +317,9 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 	reg := registration{call: call, owner: owner, method: method, instance: receiver.instance}
 	if method == "setRequestHandler" {
 		reg.request = f.value(first(args), env).role
+		if reg.request == unknown && (receiver.role == lowServer || receiver.role == server) {
+			reg.request = f.setRequestHandlerRole(first(args))
+		}
 	}
 	if low && (reg.request == listResourcesSchema || reg.request == listTemplatesSchema) {
 		f.resourceLists[receiver.instance] = true
@@ -790,30 +851,54 @@ func (f *sourceFile) nameSelectorPos(n, fn *sitter.Node, env *scope) (int, bool)
 	return 0, false
 }
 
+// inDispatchScope accepts top-level dispatch blocks, try bodies, and switch/if
+// blocks nested at most two statement levels inside a top-level guard.
+func (f *sourceFile) inDispatchScope(stmt, fn *sitter.Node) bool {
+	if stmt == nil || fn == nil {
+		return false
+	}
+	fnBody := fn.ChildByFieldName("body")
+	if fnBody == nil {
+		return false
+	}
+	prev := stmt
+	cur := stmt.Parent()
+	steps := 0
+	for cur != nil {
+		if cur.Id() == fnBody.Id() {
+			return true
+		}
+		if cur.Kind() == "else_clause" {
+			prev = cur
+			cur = cur.Parent()
+			continue
+		}
+		switch cur.Kind() {
+		case "statement_block", "if_statement", "try_statement":
+			if cur.Kind() == "try_statement" && (prev == nil || cur.ChildByFieldName("body") == nil || cur.ChildByFieldName("body").Id() != prev.Id()) {
+				return false
+			}
+			steps++
+			if steps > 2 {
+				return false
+			}
+			prev = cur
+			cur = cur.Parent()
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // Summarize direct branches while their lexical bindings are in scope. A
 // dispatcher may be registered later, including in another snapshot file.
 func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 	if fn == nil {
 		return
 	}
-	parent := stmt.Parent()
-	for kind(parent) == "else_clause" {
-		if parent.Parent() == nil {
-			return
-		}
-		parent = parent.Parent().Parent()
-	}
-	fnBody := fn.ChildByFieldName("body")
-	if fnBody == nil || parent == nil {
+	if !f.inDispatchScope(stmt, fn) {
 		return
-	}
-	if parent.Id() != fnBody.Id() {
-		tryStmt := parent.Parent()
-		if kind(parent) != "statement_block" || kind(tryStmt) != "try_statement" ||
-			tryStmt.ChildByFieldName("body") == nil || tryStmt.ChildByFieldName("body").Id() != parent.Id() ||
-			tryStmt.Parent() == nil || tryStmt.Parent().Id() != fnBody.Id() {
-			return
-		}
 	}
 	selector := func(n *sitter.Node) (role, int) {
 		if b := f.reference(n, env); b.reqURIOwner == fn.Id() {
@@ -901,7 +986,11 @@ func (f *sourceFile) dispatch(stmt, fn *sitter.Node, env *scope) {
 			}
 			return
 		}
-		if kind(test) != "binary_expression" || kind(test.ChildByFieldName("operator")) != "===" {
+		if kind(test) != "binary_expression" {
+			return
+		}
+		operator := kind(test.ChildByFieldName("operator"))
+		if operator != "===" && operator != "==" {
 			return
 		}
 		left, right := test.ChildByFieldName("left"), test.ChildByFieldName("right")

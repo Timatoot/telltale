@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
 func TestConditionalListingReturns(t *testing.T) {
@@ -121,6 +122,139 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 	})
 	if len(rDupMap.UnresolvedRegistrations) != 1 || rDupMap.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" {
 		t.Fatalf("duplicate-key Map must fail closed: %+v", rDupMap.UnresolvedRegistrations)
+	}
+}
+
+func TestV8SpreadMapProjectionRetainsUnresolvedGap(t *testing.T) {
+	const file = "app.ts"
+	src := lowSetup + `import { readFileSync } from "node:fs";
+const tools = [
+  { name: "flow_a", description: "A", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+  { name: "flow_b", description: "B", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+];
+function getTools(): any[] { return unknownTools(); }
+function dispatchToolCall(api: string, request: any, extra: any) {
+  const { name, arguments: args } = request.params;
+  switch (name) {
+    case "flow_a": return readFileSync(args.path);
+    case "flow_b": return readFileSync(args.path);
+  }
+}
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: [...tools, ...getTools()].map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (request) => {
+  const ready = true;
+  if (ready) {
+    return dispatchToolCall("api", request, {});
+  }
+});
+`
+	hits := []opengrep.SinkMatch{
+		{RuleID: "fs-read", TaintedParameter: "args", Span: sourceSpan(t, file, src, `case "flow_a"`, "args.path")},
+		{RuleID: "fs-read", TaintedParameter: "args", Span: sourceSpan(t, file, src, `case "flow_b"`, "args.path")},
+	}
+	r := scan(t, map[string]string{file: src}, hits...)
+	if len(r.Tools) != 2 || r.Tools[0].Name != "flow_a" || r.Tools[1].Name != "flow_b" {
+		t.Fatalf("static tools under spread+map lost: tools=%+v gaps=%+v", r.Tools, r.UnresolvedRegistrations)
+	}
+	if len(r.Matches) != 2 || r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[1].ToolID != r.Tools[1].ToolID {
+		t.Fatalf("delegated guarded router attribution failed: matches=%+v tools=%+v", r.Matches, r.Tools)
+	}
+	if len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_listing" ||
+		r.UnresolvedRegistrations[0].Line != 19 {
+		t.Fatalf("dynamic spread gap must be retained: gaps=%+v", r.UnresolvedRegistrations)
+	}
+}
+
+func TestV8MultiEntrypointToolDedup(t *testing.T) {
+	sameHandler := lowSetup + `export const TOOLS = [
+  { name: "a", description: "A", inputSchema: { type: "object" } },
+  { name: "b", description: "B", inputSchema: { type: "object" } },
+  { name: "c", description: "C", inputSchema: { type: "object" } },
+];
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: TOOLS }));
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: TOOLS }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  return opaque(req);
+});
+`
+	r := scan(t, map[string]string{"app.ts": sameHandler})
+	if len(r.Tools) != 3 || r.Tools[0].Name != "a" || r.Tools[1].Name != "b" || r.Tools[2].Name != "c" {
+		t.Fatalf("identical entrypoints must dedup tools: %+v", r.Tools)
+	}
+	if len(r.UnresolvedRegistrations) != 3 {
+		t.Fatalf("duplicate unresolved_dispatch gaps must dedup: %+v", r.UnresolvedRegistrations)
+	}
+	for _, g := range r.UnresolvedRegistrations {
+		if g.Reason != "unresolved_dispatch" {
+			t.Fatalf("unexpected gap: %+v", g)
+		}
+	}
+
+	resolvedSrc := lowSetup + `import { execSync } from "node:child_process";
+export const TOOLS = [
+  { name: "a", description: "A", inputSchema: { type: "object", properties: { cmd: { type: "string" } } } },
+  { name: "b", description: "B", inputSchema: { type: "object" } },
+  { name: "c", description: "C", inputSchema: { type: "object" } },
+];
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: TOOLS }));
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: TOOLS }));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  switch (name) {
+    case "a": return execSync(args.cmd);
+    case "b": return 1;
+    case "c": return 2;
+  }
+});
+`
+	rResolved := scan(t, map[string]string{"resolved.ts": resolvedSrc}, opengrep.SinkMatch{
+		RuleID: "cmd-exec", TaintedParameter: "req",
+		Span: sourceSpan(t, "resolved.ts", resolvedSrc, `case "a": return execSync`, "args.cmd"),
+	})
+	if len(rResolved.Tools) != 3 || len(rResolved.Matches) != 1 || rResolved.Matches[0].ToolID != rResolved.Tools[0].ToolID {
+		t.Fatalf("identical resolved handler must dedup tools and matches: tools=%+v matches=%+v", rResolved.Tools, rResolved.Matches)
+	}
+
+	differentHandlers := lowSetup + `import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+export const TOOLS = [
+  { name: "a", description: "A", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+  { name: "b", description: "B", inputSchema: { type: "object" } },
+  { name: "c", description: "C", inputSchema: { type: "object" } },
+];
+const s1 = new Low({});
+s1.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: TOOLS }));
+s1.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  switch (name) {
+    case "a": return execSync(args.cmd);
+    case "b": return 1;
+    case "c": return 2;
+  }
+});
+const s2 = new Low({});
+s2.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: TOOLS }));
+s2.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  switch (name) {
+    case "a": return readFileSync(args.path);
+    case "b": return 1;
+    case "c": return 2;
+  }
+});
+`
+	hits := []opengrep.SinkMatch{
+		{RuleID: "cmd-exec", TaintedParameter: "req", Span: sourceSpan(t, "app.ts", differentHandlers, `case "a": return execSync`, "args.cmd")},
+		{RuleID: "fs-read", TaintedParameter: "req", Span: sourceSpan(t, "app.ts", differentHandlers, `case "a": return readFileSync`, "args.path")},
+	}
+	rDiff := scan(t, map[string]string{"app.ts": differentHandlers}, hits...)
+	if len(rDiff.Tools) != 6 || len(rDiff.Matches) != 2 {
+		t.Fatalf("different handlers must keep both entries: tools=%d matches=%+v gaps=%+v", len(rDiff.Tools), rDiff.Matches, rDiff.UnresolvedRegistrations)
+	}
+	if rDiff.Matches[0].ToolID == rDiff.Matches[1].ToolID {
+		t.Fatalf("distinct handlers must keep distinct tool attribution: %+v", rDiff.Matches)
 	}
 }
 

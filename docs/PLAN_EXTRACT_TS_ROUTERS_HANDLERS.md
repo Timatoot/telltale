@@ -105,22 +105,22 @@ flowchart TD
 
 - **Depends on:** `PLAN_EXTRACT_TS_SDK_WRAPPERS` Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/typescript/patterns.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/patterns.go`:
     - In `registrationCall` (`:223-260`): for `method == "setRequestHandler"` on a `lowServer`/`server` receiver, if `f.value(first(args), env).role == unknown`, check `f.constString(first(args), env)`: map `"tools/list"` -> `listSchema`, `"tools/call"` -> `callSchema`, `"resources/list"` -> `listResourcesSchema`, `"resources/read"` -> `readResourceSchema`, `"resources/templates/list"` -> `listResourceTemplatesSchema` (`apify` stateless server).
     - In `dispatch` (`:637-656`): allow `switch_statement` and `if_statement` dispatch blocks inside top-level `if` guards (e.g., `if (!initialized) throw ...; switch (name) { ... }` or `if (cond) { switch (name) { ... } }`, bounded statement walk depth ≤ 2 inside `fnBody`) as well as `try { ... }`.
     - In `dispatch` (`:730-755`): support `if (name == "...")` alongside `===` when LHS is the proven request name variable.
-  - [ ] `[MODIFY]` `internal/extract/typescript/ts_gaps.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/ts_gaps.go`:
     - In `buildCallToolListExpr` (`:414-433`, `case "map":`): extend beyond `f.objectCollectionCalls` to ANY receiver expression that resolves via `buildToolListExpr` (`allTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: ... }))`, `[...tools, ...dynamic()].map(...)`).
     - Validate that the `.map(...)` callback either passes through `tool.name` (literal identity projection of the parameter's `.name` field) OR delegates to a benign projection helper (`getToolPublicFieldOnly(tool, ...)` whose single return projects `tool.name` unchanged); otherwise return `nil` (fail closed to `unresolved_listing`, `[TSR-RISK-01]`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/routers.go` & `internal/extract/typescript/sinks.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/routers.go` & `internal/extract/typescript/sinks.go`:
     - In `observeRouterCallAt` (`routers.go:1380-1522`):
       - Allow `routerDelegate` inside simple `if` guard branches (`allowIfGuard = true`, matching `tableDispatch`).
       - Recognize `request.params` (`reqParamsOwner != 0`) forwarded as an argument to a delegated router (e.g., `dispatchToolCall(api, request.params)`), matching the callee's destructured `{ name, arguments: args }` parameter.
       - Support 2-level nested destructuring in `bindInputs` (`sinks.go:859-893`): `async ({ params: { name, arguments: args } }) => ...`.
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor.go` (post-merge deduplication before returning `facts.Result`):
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor.go` (post-merge deduplication before returning `facts.Result`):
     - Deduplicate identical `ToolFact`s across entrypoints when `(t.Name, t.DeclarationLocation)` match AND handler identity matches (both have `SourceLocation == nil` and identical `unresolved_dispatch`, OR both point to the exact same `SourceLocation` and `Parameters`), preserving the earliest sorted `ToolID` (`[TSR-RISK-02]`).
     - Deduplicate duplicate `UnresolvedRegistration{Reason: "unresolved_dispatch"}` entries pointing to the exact same `(Path, Line)` when the duplicate tool was collapsed (`keenableai`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/patterns_test.go`, `internal/extract/typescript/listing_regression_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/patterns_test.go`, `internal/extract/typescript/listing_regression_test.go`:
     - Positive & negative tests for:
       - `server.setRequestHandler("tools/list", ...)` + `server.setRequestHandler("tools/call", ...)` (`apify` stateless pattern) with sink attribution.
       - `allTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: ... }))` + `switch (name)` inside `CallToolRequestSchema` (`kawacode-ai` pattern).

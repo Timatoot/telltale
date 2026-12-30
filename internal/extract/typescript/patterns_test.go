@@ -1070,6 +1070,164 @@ s.registerTool("ops", {
 	}
 }
 
+func TestV8RawRequestHandlerStrings(t *testing.T) {
+	const file = "app.ts"
+	src := lowSetup + `import { z } from "zod";
+import { readFileSync } from "node:fs";
+s.setRequestHandler("tools/list", async () => ({
+  tools: [
+    { name: "read_a", description: "Read A", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+  ],
+}));
+s.setRequestHandler(z.object({ method: z.literal("tools/list") }), async () => ({
+  tools: [{ name: "z_tool", description: "Z tool", inputSchema: {} }],
+}));
+s.setRequestHandler("tools/call", async (req) => {
+  const { name, arguments: args } = req.params;
+  switch (name) {
+    case "read_a": return readFileSync(args.path);
+    case "z_tool": return 1;
+  }
+});
+`
+	hit := opengrep.SinkMatch{RuleID: "fs-read", TaintedParameter: "req", Span: sourceSpan(t, file, src, `case "read_a"`, "args.path")}
+	r := scan(t, map[string]string{file: src}, hit)
+	clean(t, r)
+	if len(r.Tools) != 2 || r.Tools[0].Name != "read_a" || r.Tools[1].Name != "z_tool" || len(r.Matches) != 1 ||
+		r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[0].TaintedParameter != "path" {
+		t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+	}
+
+	negative := lowSetup + `class Emitter { setRequestHandler(name: string, cb: any) {} }
+const emitter = new Emitter();
+emitter.setRequestHandler("tools/list", () => ({ tools: [{ name: "fake", inputSchema: {} }] }));
+emitter.setRequestHandler("tools/call", async () => 1);
+`
+	rNeg := scan(t, map[string]string{"emitter.ts": negative})
+	if len(rNeg.Tools) != 0 || len(rNeg.UnresolvedRegistrations) != 0 {
+		t.Fatalf("arbitrary emitter must stay unrecognized: tools=%+v gaps=%+v", rNeg.Tools, rNeg.UnresolvedRegistrations)
+	}
+}
+
+func TestV8MapProjectionAndGuardedSwitch(t *testing.T) {
+	const file = "app.ts"
+	src := lowSetup + `import { readFileSync } from "node:fs";
+function getToolPublicFieldOnly(tool: any) {
+  return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+}
+const allTools = [
+  { name: "read_a", description: "Read A", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+  { name: "read_b", description: "Read B", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+  { name: "read_c", description: "Read C", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+];
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: allTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+}));
+s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const { name, arguments: args } = req.params;
+  if (req.params.name == "read_c") return readFileSync(args.path);
+  if (enabled) {
+    switch (name) {
+      case "read_a": return readFileSync(args.path);
+      case "read_b": return readFileSync(args.path);
+    }
+  }
+});
+`
+	hits := []opengrep.SinkMatch{
+		{RuleID: "fs-read", TaintedParameter: "req", Span: sourceSpan(t, file, src, `case "read_a"`, "args.path")},
+		{RuleID: "fs-read", TaintedParameter: "req", Span: sourceSpan(t, file, src, `case "read_b"`, "args.path")},
+		{RuleID: "fs-read", TaintedParameter: "req", Span: sourceSpan(t, file, src, `== "read_c"`, "args.path")},
+	}
+	r := scan(t, map[string]string{file: src}, hits...)
+	clean(t, r)
+	if len(r.Tools) != 3 || r.Tools[0].Name != "read_a" || r.Tools[1].Name != "read_b" || r.Tools[2].Name != "read_c" {
+		t.Fatalf("tools=%+v", r.Tools)
+	}
+	for _, tool := range r.Tools {
+		if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "path" || tool.DeclaredDescription == nil {
+			t.Fatalf("descriptor fields not preserved: %+v", tool)
+		}
+	}
+	if len(r.Matches) != 3 {
+		t.Fatalf("expected 3 attributed matches, got %+v", r.Matches)
+	}
+
+	helperSrc := lowSetup + `const allTools = [
+  { name: "helper_tool", description: "Helper", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+];
+function getToolPublicFieldOnly(tool: any) {
+  return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+}
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: allTools.map(getToolPublicFieldOnly) }));
+`
+	rHelper := scan(t, map[string]string{"helper.ts": helperSrc})
+	if len(rHelper.Tools) != 1 || rHelper.Tools[0].Name != "helper_tool" || rHelper.Tools[0].DeclaredDescription == nil {
+		t.Fatalf("benign helper projection failed: tools=%+v gaps=%+v", rHelper.Tools, rHelper.UnresolvedRegistrations)
+	}
+
+	helperCallSrc := lowSetup + `const allTools = [
+  { name: "helper_call_tool", description: "Helper call", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+];
+function getToolPublicFieldOnly(tool: any) {
+  return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+}
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: allTools.map(tool => getToolPublicFieldOnly(tool)) }));
+`
+	rHelperCall := scan(t, map[string]string{"helper_call.ts": helperCallSrc})
+	if len(rHelperCall.Tools) != 1 || rHelperCall.Tools[0].Name != "helper_call_tool" {
+		t.Fatalf("benign helper call projection failed: tools=%+v gaps=%+v", rHelperCall.Tools, rHelperCall.UnresolvedRegistrations)
+	}
+
+	dynamicSrc := lowSetup + `const prefix = "p";
+const allTools = [{ name: "read_a", inputSchema: {} }];
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({
+  tools: allTools.map(tool => ({ name: ` + "`${prefix}_${tool.name}`" + `, inputSchema: tool.inputSchema })),
+}));
+`
+	rDyn := scan(t, map[string]string{"dynamic.ts": dynamicSrc})
+	if len(rDyn.Tools) != 0 || !slices.ContainsFunc(rDyn.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool { return g.Reason == "unresolved_listing" }) {
+		t.Fatalf("dynamic name rewrite must fail closed: tools=%+v gaps=%+v", rDyn.Tools, rDyn.UnresolvedRegistrations)
+	}
+}
+
+func TestV8GuardedDelegationAndForwardedParams(t *testing.T) {
+	const file = "app.ts"
+	src := lowSetup + `import { readFileSync } from "node:fs";
+function dispatchDirect(api: string, { name, arguments: args }: any) {
+  switch (name) {
+    case "nested_a": return readFileSync(args.path);
+  }
+}
+s.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "nested_a", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+] }));
+s.setRequestHandler(types.CallToolRequestSchema, async (request) => {
+  return dispatchDirect("api", request.params);
+});
+const s2 = new Low({});
+s2.setRequestHandler(types.ListToolsRequestSchema, () => ({ tools: [
+  { name: "nested_b", inputSchema: { type: "object", properties: { path: { type: "string" } } } },
+] }));
+s2.setRequestHandler(types.CallToolRequestSchema, async ({ params: { name, arguments: args } }) => {
+  if (ready) {
+    switch (name) {
+      case "nested_b": return readFileSync(args.path);
+    }
+  }
+});
+`
+	hits := []opengrep.SinkMatch{
+		{RuleID: "fs-read", TaintedParameter: "args", Span: sourceSpan(t, file, src, `case "nested_a"`, "args.path")},
+		{RuleID: "fs-read", TaintedParameter: "{ params: { name, arguments: args } }", Span: sourceSpan(t, file, src, `case "nested_b"`, "args.path")},
+	}
+	r := scan(t, map[string]string{file: src}, hits...)
+	clean(t, r)
+	if len(r.Tools) != 2 || r.Tools[0].Name != "nested_a" || r.Tools[1].Name != "nested_b" || len(r.Matches) != 2 {
+		t.Fatalf("tools=%+v matches=%+v gaps=%+v", r.Tools, r.Matches, r.UnresolvedRegistrations)
+	}
+}
+
 func TestEnvExposureHelperReturnAttribution(t *testing.T) {
 	const file = "app.ts"
 	src := setup + `function getEnvInfo() {

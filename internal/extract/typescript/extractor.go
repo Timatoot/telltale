@@ -283,10 +283,239 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, files []stri
 			result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: filename, Engine: "opengrep", Reason: "unresolved_taint_parameter"})
 		}
 	}
+	deduplicateToolFacts(&result)
 	if err := ctx.Err(); err != nil {
 		return facts.Result{}, err
 	}
 	return result, nil
+}
+
+type toolDedupKey struct {
+	name string
+	loc  model.Location
+}
+
+type dedupGapKey struct {
+	path string
+	line int
+}
+
+func samePointerLocation(a, b *model.Location) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func sameToolParameters(a, b []model.Parameter) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].TypeUncertain != b[i].TypeUncertain || a[i].Name != b[i].Name ||
+			a[i].DeclaredType != b[i].DeclaredType || a[i].DescriptionResolved != b[i].DescriptionResolved {
+			return false
+		}
+		if !samePointerString(a[i].Description, b[i].Description) {
+			return false
+		}
+	}
+	return true
+}
+
+func samePointerString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func toolUnresolvedDispatch(t *model.ToolFact, unresolved map[dedupGapKey]bool) bool {
+	if t.DeclarationLocation == nil {
+		return false
+	}
+	return unresolved[dedupGapKey{t.DeclarationLocation.Path, t.DeclarationLocation.StartLine}]
+}
+
+func sameToolHandlerIdentity(a, b *model.ToolFact, unresolved map[dedupGapKey]bool) bool {
+	if a.SourceLocation == nil || b.SourceLocation == nil {
+		return a.SourceLocation == nil && b.SourceLocation == nil &&
+			toolUnresolvedDispatch(a, unresolved) && toolUnresolvedDispatch(b, unresolved)
+	}
+	if !samePointerLocation(a.SourceLocation, b.SourceLocation) || !sameToolParameters(a.Parameters, b.Parameters) {
+		return false
+	}
+	aUnresolved := toolUnresolvedDispatch(a, unresolved) &&
+		a.DeclarationLocation != nil && *a.SourceLocation == *a.DeclarationLocation
+	bUnresolved := toolUnresolvedDispatch(b, unresolved) &&
+		b.DeclarationLocation != nil && *b.SourceLocation == *b.DeclarationLocation
+	return aUnresolved == bUnresolved
+}
+
+func sameSinkMatch(a, b opengrep.SinkMatch) bool {
+	if a.RuleID != b.RuleID || a.Span != b.Span || a.TaintedParameter != b.TaintedParameter ||
+		a.PathValueSpan != b.PathValueSpan || a.ToolID != b.ToolID || a.SurfaceID != b.SurfaceID ||
+		a.InterfileAttributed != b.InterfileAttributed || a.HandlerSpan != b.HandlerSpan ||
+		a.NormalizedCallee != b.NormalizedCallee || a.BinaryHint != b.BinaryHint ||
+		a.GuardReason != b.GuardReason || a.CallSpan != b.CallSpan ||
+		a.ContractReadOnlySafe != b.ContractReadOnlySafe || a.ContractNonDestructive != b.ContractNonDestructive ||
+		a.ContractIdempotentInit != b.ContractIdempotentInit || a.ContractUnreachableNetwork != b.ContractUnreachableNetwork {
+		return false
+	}
+	return slices.Equal(a.TaintTrace, b.TaintTrace) && slices.Equal(a.SourceCalls, b.SourceCalls) &&
+		slices.Equal(a.SinkParams, b.SinkParams) && slices.Equal(a.CallChain, b.CallChain)
+}
+
+func deduplicateToolFacts(result *facts.Result) {
+	if result == nil || len(result.Tools) == 0 {
+		return
+	}
+	unresolved := make(map[dedupGapKey]bool)
+	for _, gap := range result.UnresolvedRegistrations {
+		if gap.Reason == "unresolved_dispatch" {
+			unresolved[dedupGapKey{gap.Path, gap.Line}] = true
+		}
+	}
+	type toolGroup struct {
+		indices []int
+	}
+	groups := make(map[toolDedupKey]*toolGroup)
+	var keyOrder []toolDedupKey
+	for i := range result.Tools {
+		t := &result.Tools[i]
+		if t.DeclarationLocation == nil {
+			continue
+		}
+		key := toolDedupKey{name: t.Name, loc: *t.DeclarationLocation}
+		g := groups[key]
+		if g == nil {
+			g = &toolGroup{}
+			groups[key] = g
+			keyOrder = append(keyOrder, key)
+		}
+		g.indices = append(g.indices, i)
+	}
+	keep := make([]bool, len(result.Tools))
+	for i := range keep {
+		keep[i] = true
+	}
+	remapIDs := make(map[string]string)
+	collapsedDecls := make(map[dedupGapKey]bool)
+	collapsed := false
+	for _, key := range keyOrder {
+		idxs := groups[key].indices
+		if len(idxs) < 2 {
+			continue
+		}
+		used := make([]bool, len(idxs))
+		for a := range idxs {
+			if used[a] {
+				continue
+			}
+			class := []int{idxs[a]}
+			used[a] = true
+			for b := a + 1; b < len(idxs); b++ {
+				if used[b] {
+					continue
+				}
+				if sameToolHandlerIdentity(&result.Tools[idxs[a]], &result.Tools[idxs[b]], unresolved) {
+					class = append(class, idxs[b])
+					used[b] = true
+				}
+			}
+			if len(class) < 2 {
+				continue
+			}
+			rep := class[0]
+			for _, idx := range class[1:] {
+				if result.Tools[idx].ToolID < result.Tools[rep].ToolID ||
+					(result.Tools[idx].ToolID == result.Tools[rep].ToolID && idx < rep) {
+					rep = idx
+				}
+			}
+			for _, idx := range class {
+				if idx == rep {
+					continue
+				}
+				keep[idx] = false
+				collapsed = true
+				collapsedDecls[dedupGapKey{result.Tools[idx].DeclarationLocation.Path, result.Tools[idx].DeclarationLocation.StartLine}] = true
+				if result.Tools[idx].ToolID != result.Tools[rep].ToolID {
+					remapIDs[result.Tools[idx].ToolID] = result.Tools[rep].ToolID
+				}
+			}
+		}
+	}
+	if !collapsed {
+		return
+	}
+	kept := result.Tools[:0]
+	for i := range result.Tools {
+		if keep[i] {
+			kept = append(kept, result.Tools[i])
+		}
+	}
+	result.Tools = kept
+
+	if len(remapIDs) > 0 {
+		matches := make([]opengrep.SinkMatch, 0, len(result.Matches))
+		for _, m := range result.Matches {
+			remappedNow := false
+			if newID, ok := remapIDs[m.ToolID]; ok {
+				m.ToolID = newID
+				remappedNow = true
+			}
+			if newID, ok := remapIDs[m.SurfaceID]; ok {
+				m.SurfaceID = newID
+				remappedNow = true
+			}
+			if remappedNow {
+				dup := false
+				for _, existing := range matches {
+					if sameSinkMatch(existing, m) {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+			}
+			matches = append(matches, m)
+		}
+		result.Matches = matches
+
+		descs := make([]model.UnresolvedDescription, 0, len(result.UnresolvedDescriptions))
+		seenDesc := make(map[model.UnresolvedDescription]bool)
+		for _, d := range result.UnresolvedDescriptions {
+			if newID, ok := remapIDs[d.ToolID]; ok {
+				d.ToolID = newID
+			}
+			if !seenDesc[d] {
+				seenDesc[d] = true
+				descs = append(descs, d)
+			}
+		}
+		result.UnresolvedDescriptions = descs
+	}
+
+	if len(collapsedDecls) > 0 {
+		regs := make([]model.UnresolvedRegistration, 0, len(result.UnresolvedRegistrations))
+		seenGap := make(map[dedupGapKey]bool)
+		for _, g := range result.UnresolvedRegistrations {
+			if g.Reason == "unresolved_dispatch" {
+				key := dedupGapKey{g.Path, g.Line}
+				if collapsedDecls[key] {
+					if seenGap[key] {
+						continue
+					}
+					seenGap[key] = true
+				}
+			}
+			regs = append(regs, g)
+		}
+		result.UnresolvedRegistrations = regs
+	}
 }
 
 func readSource(root *os.Root, path string) ([]byte, error) {
