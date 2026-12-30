@@ -64,6 +64,7 @@ func hoistedConstructor(fn *sitter.Node) *sitter.Node {
 
 func (f *sourceFile) startFactory(fn *sitter.Node, env *scope) {
 	f.remaining -= 32
+	f.recordWrapperReturnType(fn, env)
 	res := f.resolveTypeAnnotation(fn.ChildByFieldName("return_type"), env)
 	f.factories[fn.Id()] = factoryReturn{annotation: res.ctor}
 	if r := roleFromCtor(res.ctor); r != unknown {

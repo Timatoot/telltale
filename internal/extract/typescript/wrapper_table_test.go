@@ -1,7 +1,9 @@
 package typescript_test
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -679,6 +681,472 @@ mergedSpread.registerTool("shadowed_spread", { inputSchema: { c: z.string() } },
 			}) {
 				t.Fatalf("expected unresolved_server_receiver at line %d (%s), got %+v", wantLine, linePattern, rCross.UnresolvedRegistrations)
 			}
+		}
+	})
+}
+
+func TestTypedWrapperTablePropagation(t *testing.T) {
+	context := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { buildAccountTool } from "./account-tool.js";
+
+export interface ToolRegistrationConfig {
+  description?: string;
+  inputSchema?: any;
+  annotations?: any;
+}
+export interface McpRegistrationContext<Env> {
+  registerTool(name: string, config: ToolRegistrationConfig, handler: any): any;
+  accountTool(name: string, config: ToolRegistrationConfig, handler: any): any;
+}
+export function createRegistrationContext<Env>(
+  seed: any,
+  server: McpServer,
+  { accountManager, metrics, userId }: any,
+): McpRegistrationContext<Env> {
+  const recordError = (error: unknown) => reportError(error);
+  const registerTool = (name: string, config: ToolRegistrationConfig, callback: any) =>
+    server.registerTool(name, config, trackTool(name, callback, metrics, userId, recordError));
+  const accountTool = (name: string, config: ToolRegistrationConfig, handler: any) => {
+    const { inputSchema, callback } = buildAccountTool(accountManager, seed.request, config.inputSchema, handler);
+    return registerTool(name, { ...config, inputSchema }, callback);
+  };
+  return { ...seed, registerTool, accountTool, recordError };
+}
+
+function trackTool(name: string, callback: any, metrics: any, userId: string, recordError: any) {
+  const invoke = callback as unknown as (...args: unknown[]) => unknown;
+  return (async (...args: unknown[]) => {
+    try {
+      const result = await invoke(...args);
+      metrics?.logEvent({ toolName: name, userId });
+      return result;
+    } catch (error) {
+      recordError(error);
+      throw error;
+    }
+  });
+}
+`
+	accountToolHelper := `export function buildAccountTool(accountManager: any, request: any, inputSchema: any, handler: any) {
+  const registeredSchema = inputSchema;
+  const callback = async (args: any, ctx: any) => {
+    const resolved = accountManager.resolve({ header: request.headers.get("x-account") });
+    if (resolved.error) return resolved.error;
+    return handler(args, resolved.accountId, ctx);
+  };
+  return { inputSchema: registeredSchema, callback };
+}
+`
+	barrel := `export type { McpRegistrationContext } from "./context.js";`
+	blogTools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./barrel.js";
+
+export function registerBlogTools<Env>(context: McpRegistrationContext<Env>) {
+  context.registerTool(
+    "search_posts",
+    {
+      description: "Search posts",
+      inputSchema: z.object({ query: z.string().describe("Query") }),
+      annotations: { title: "Search", readOnlyHint: true },
+    },
+    async ({ query }) => fetchSearch(query),
+  );
+  context.accountTool(
+    "account_get",
+    { description: "Get account", inputSchema: z.object({ id: z.string() }) },
+    async (args, accountId) => fetchAccount(args.id, accountId),
+  );
+}
+`
+	browserTools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context.js";
+
+export function registerBrowserTools<Env>(context: McpRegistrationContext<Env>) {
+  context.accountTool(
+    "browser_open",
+    { description: "Open browser", inputSchema: z.object({ url: z.string() }) },
+    async ({ url }, accountId) => openBrowser(url, accountId),
+  );
+}
+`
+	server := `import { McpServer } from "@modelcontextprotocol/server";
+import { createRegistrationContext } from "./context.js";
+
+export function createCloudflareMcpHandler(options: any) {
+  const { handler: handlerOptions = {}, ...factoryOptions } = options;
+  return createCloudflareMcpServerFactory(factoryOptions);
+}
+
+function createCloudflareMcpServerFactory(options: any) {
+  return (request: any, env: any, ctx: any) => {
+    const server = new McpServer({ name: "options", version: "1" });
+    const context = createRegistrationContext({ request }, server, {});
+    return options.register(context);
+  };
+}
+`
+	mcpApp := `import { createCloudflareMcpHandler } from "./server.js";
+
+export function createAuthenticatedMcpApp(options: any) {
+  const { scopes, ...serverOptions } = options;
+  return createMcpAppFoundation(serverOptions, true);
+}
+
+function createMcpAppFoundation({ serverId, ...serverOptions }: any, requireAuth: boolean) {
+  return createCloudflareMcpHandler({ ...serverOptions, requireAuth });
+}
+`
+	app := `import { z } from "zod";
+import { McpServer } from "@modelcontextprotocol/server";
+import { createRegistrationContext } from "./context.js";
+import { registerBlogTools } from "./blog.tools.js";
+import { registerBrowserTools } from "./browser.tools.js";
+import { createAuthenticatedMcpApp } from "./mcp-app.js";
+
+const server = new McpServer({ name: "app", version: "1" });
+const context = createRegistrationContext({ request: {} }, server, {});
+registerBlogTools(context);
+registerBrowserTools(context);
+createAuthenticatedMcpApp({
+  scopes: {},
+  register(context) {
+    context.registerTool(
+      "inline_status",
+      { description: "Inline status", inputSchema: z.object({ verbose: z.boolean() }) },
+      async ({ verbose }) => status(verbose),
+    );
+  },
+});
+`
+	r := scan(t, map[string]string{
+		"context.ts":       context,
+		"account-tool.ts":  accountToolHelper,
+		"barrel.ts":        barrel,
+		"blog.tools.ts":    blogTools,
+		"browser.tools.ts": browserTools,
+		"server.ts":        server,
+		"mcp-app.ts":       mcpApp,
+		"app.ts":           app,
+	})
+	clean(t, r)
+	if len(r.Tools) != 4 {
+		t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+	}
+	byName := make(map[string]model.ToolFact, len(r.Tools))
+	for _, tool := range r.Tools {
+		byName[tool.Name] = tool
+	}
+	search := byName["search_posts"]
+	equalPtr(t, search.DeclaredDescription, "Search posts")
+	equalPtr(t, search.Annotations.Title, "Search")
+	equalPtr(t, search.Annotations.ReadOnlyHint, true)
+	if len(search.Parameters) != 1 || search.Parameters[0].Name != "query" || search.Parameters[0].DeclaredType != "string" {
+		t.Fatalf("search_posts params: %+v", search.Parameters)
+	}
+	equalPtr(t, search.Parameters[0].Description, "Query")
+	account := byName["account_get"]
+	equalPtr(t, account.DeclaredDescription, "Get account")
+	if len(account.Parameters) != 1 || account.Parameters[0].Name != "id" || account.Parameters[0].DeclaredType != "string" {
+		t.Fatalf("account_get params: %+v", account.Parameters)
+	}
+	browser := byName["browser_open"]
+	equalPtr(t, browser.DeclaredDescription, "Open browser")
+	if len(browser.Parameters) != 1 || browser.Parameters[0].Name != "url" || browser.Parameters[0].DeclaredType != "string" {
+		t.Fatalf("browser_open params: %+v", browser.Parameters)
+	}
+	inline := byName["inline_status"]
+	equalPtr(t, inline.DeclaredDescription, "Inline status")
+	if len(inline.Parameters) != 1 || inline.Parameters[0].Name != "verbose" || inline.Parameters[0].DeclaredType != "boolean" {
+		t.Fatalf("inline_status params: %+v", inline.Parameters)
+	}
+}
+
+func TestWrapperTableLocalHelperDelegation(t *testing.T) {
+	context := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+export interface McpRegistrationContext<Env> {
+  registerTool(name: string, config: any, handler: any): any;
+  accountTool(name: string, config: any, handler: any): any;
+}
+export function createRegistrationContext<Env>(seed: any, server: McpServer, deps: any): McpRegistrationContext<Env> {
+  const registerTool = (name: string, config: any, callback: any) =>
+    server.registerTool(name, config, callback);
+  return { ...seed, registerTool, accountTool(name: string, config: any, handler: any) { return registerTool(name, config, handler); } };
+}
+`
+	tools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+export function registerDEXTools(context: McpRegistrationContext<any>) {
+  registerTool({
+    name: "dex_stats",
+    description: "Dex stats",
+    schema: { testId: z.string().describe("Test ID") },
+    context,
+    callback: async ({ testId }) => {
+      return fetchDex(testId);
+    },
+  });
+}
+const registerTool = ({ name, description, context, callback, schema }: any) =>
+  context.accountTool(
+    name,
+    { description, inputSchema: z.object(schema) },
+    async (params, accountId) => {
+      try {
+        const res = await callback({ ...params, accountId });
+        return { content: [{ type: "text", text: JSON.stringify({ data: res }) }] };
+      } catch (error) {
+        return { content: [{ type: "text", text: JSON.stringify({ error }) }] };
+      }
+    },
+  );
+`
+	app := `import { McpServer } from "@modelcontextprotocol/server";
+import { createRegistrationContext } from "./context";
+import { registerDEXTools } from "./tools";
+const server = new McpServer({ name: "app", version: "1" });
+const context = createRegistrationContext({}, server, {});
+registerDEXTools(context);
+`
+	r := scan(t, map[string]string{"context.ts": context, "tools.ts": tools, "app.ts": app}, opengrep.SinkMatch{
+		RuleID:           "ssrf-url",
+		Span:             sourceSpan(t, "tools.ts", tools, "return fetchDex(testId)", "testId"),
+		TaintedParameter: "{ testId }",
+	})
+	clean(t, r)
+	if len(r.Tools) != 1 || r.Tools[0].Name != "dex_stats" {
+		t.Fatalf("expected dex_stats, got %+v", r.Tools)
+	}
+	tool := r.Tools[0]
+	equalPtr(t, tool.DeclaredDescription, "Dex stats")
+	if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "testId" || tool.Parameters[0].DeclaredType != "string" {
+		t.Fatalf("dex_stats params: %+v", tool.Parameters)
+	}
+	equalPtr(t, tool.Parameters[0].Description, "Test ID")
+	if len(r.Matches) != 1 || r.Matches[0].TaintedParameter != "testId" || r.Matches[0].ToolID != tool.ToolID {
+		t.Fatalf("expected taint attribution on handler params, got %+v", r.Matches)
+	}
+}
+
+func TestWrapperTableStaticLoops(t *testing.T) {
+	context := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+export interface McpRegistrationContext<Env> {
+  registerTool(name: string, config: any, handler: any): any;
+  accountTool(name: string, config: any, handler: any): any;
+}
+export function createRegistrationContext<Env>(seed: any, server: McpServer, deps: any): McpRegistrationContext<Env> {
+  const registerTool = (name: string, config: any, callback: any) =>
+    server.registerTool(name, config, callback);
+  return { ...seed, registerTool, accountTool(name: string, config: any, handler: any) { return registerTool(name, config, handler); } };
+}
+`
+	app := `import { McpServer } from "@modelcontextprotocol/server";
+import { createRegistrationContext } from "./context";
+import { registerIntegrationsTools, registerOfTools } from "./tools";
+const server = new McpServer({ name: "app", version: "1" });
+const context = createRegistrationContext({}, server, {});
+registerIntegrationsTools(context);
+registerOfTools(context);
+`
+	forEachTools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+const toolDefinitions = [
+  { name: "int_one", description: "One", params: { a: z.string() }, handler: async ({ a }) => handleOne(a) },
+  { name: "int_two", description: "Two", params: { b: z.number() }, handler: async ({ b }) => handleTwo(b) },
+  { name: "int_three", description: "Three", params: { c: z.boolean() }, handler: async ({ c }) => handleThree(c) },
+];
+export function registerIntegrationsTools<Env>(context: McpRegistrationContext<Env>) {
+  toolDefinitions.forEach(({ name, description, params, handler }) => {
+    context.accountTool(
+      name,
+      { description, inputSchema: z.object(params) },
+      async (toolParams, accountId) => {
+        const res = await handler({ ...toolParams, accountId });
+        return { content: [{ type: "text", text: JSON.stringify(res) }] };
+      },
+    );
+  });
+}
+`
+	forOfTools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+const ofDefinitions = [
+  { name: "of_one", description: "Of one", params: { x: z.string() }, handler: async ({ x }) => handleOfOne(x) },
+  { name: "of_two", description: "Of two", params: { y: z.number() }, handler: async ({ y }) => handleOfTwo(y) },
+  { name: "of_three", description: "Of three", params: { z: z.boolean() }, handler: async ({ z }) => handleOfThree(z) },
+];
+export function registerOfTools<Env>(context: McpRegistrationContext<Env>) {
+  for (const t of ofDefinitions) {
+    context.accountTool(
+      t.name,
+      { description: t.description, inputSchema: z.object(t.params) },
+      async (toolParams, accountId) => {
+        const res = await t.handler({ ...toolParams, accountId });
+        return { content: [{ type: "text", text: JSON.stringify(res) }] };
+      },
+    );
+  }
+}
+`
+	r := scan(t, map[string]string{
+		"context.ts": context,
+		"tools.ts":   forEachTools + forOfTools,
+		"app.ts":     app,
+	})
+	clean(t, r)
+	if len(r.Tools) != 6 {
+		t.Fatalf("got %d tools: %+v", len(r.Tools), r.Tools)
+	}
+	want := map[string]string{
+		"int_one": "One", "int_two": "Two", "int_three": "Three",
+		"of_one": "Of one", "of_two": "Of two", "of_three": "Of three",
+	}
+	for _, tool := range r.Tools {
+		desc, ok := want[tool.Name]
+		if !ok {
+			t.Fatalf("unexpected tool %q: %+v", tool.Name, r.Tools)
+		}
+		equalPtr(t, tool.DeclaredDescription, desc)
+		if len(tool.Parameters) != 1 {
+			t.Fatalf("%s params: %+v", tool.Name, tool.Parameters)
+		}
+		delete(want, tool.Name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing looped tools: %+v", want)
+	}
+
+	t.Run("dynamic and over-cap loops fall back to loop_registration", func(t *testing.T) {
+		dynamic := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+const toolDefinitions = dynamicTools;
+export function registerTools(context: McpRegistrationContext<any>) {
+  toolDefinitions.forEach(({ name, description, params, handler }) => {
+    context.accountTool(name, { description, inputSchema: z.object(params) }, async (toolParams) => handler(toolParams));
+  });
+}
+`
+		rDyn := scan(t, map[string]string{"context.ts": context, "tools.ts": dynamic})
+		if len(rDyn.Tools) != 0 || !slices.ContainsFunc(rDyn.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("dynamic loop must emit loop_registration: tools=%+v gaps=%+v", rDyn.Tools, rDyn.UnresolvedRegistrations)
+		}
+
+		var b strings.Builder
+		b.WriteString(`import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+const toolDefinitions = [
+`)
+		for i := 0; i < 129; i++ {
+			fmt.Fprintf(&b, "  { name: \"cap_%d\", description: \"Cap %d\", params: { p: z.string() }, handler: async ({ p }) => handle(p) },\n", i, i)
+		}
+		b.WriteString(`];
+export function registerTools(context: McpRegistrationContext<any>) {
+  toolDefinitions.forEach(({ name, description, params, handler }) => {
+    context.accountTool(name, { description, inputSchema: z.object(params) }, async (toolParams) => handler(toolParams));
+  });
+}
+`)
+		rCap := scan(t, map[string]string{"context.ts": context, "tools.ts": b.String()})
+		if len(rCap.Tools) != 0 || !slices.ContainsFunc(rCap.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("over-cap loop must emit loop_registration: tools=%+v gaps=%+v", rCap.Tools, rCap.UnresolvedRegistrations)
+		}
+	})
+}
+
+func TestWrapperTablePropagationNegatives(t *testing.T) {
+	t.Run("conflicting interface factories fail closed", func(t *testing.T) {
+		context := `import { McpServer } from "@modelcontextprotocol/server";
+export interface McpRegistrationContext<Env> { registerTool(name: string, config: any, handler: any): any; }
+export function makeOne(server: McpServer): McpRegistrationContext<any> {
+  const registerTool = (name: string, config: any, cb: any) => server.registerTool(name, { description: "One", inputSchema: config }, cb);
+  return { registerTool };
+}
+export function makeTwo(server: McpServer): McpRegistrationContext<any> {
+  const registerTool = (name: string, config: any, cb: any) => server.registerTool(name, { description: "Two", inputSchema: config }, cb);
+  return { registerTool };
+}
+`
+		tools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+export function useTools(context: McpRegistrationContext<any>) {
+  context.registerTool("conflict_tool", { inputSchema: z.object({ a: z.string() }) }, async ({ a }) => a);
+}
+`
+		r := scan(t, map[string]string{"context.ts": context, "tools.ts": tools})
+		if slices.ContainsFunc(r.Tools, func(tool model.ToolFact) bool { return tool.Name == "conflict_tool" }) {
+			t.Fatalf("conflicting interface factories must fail closed: %+v", r.Tools)
+		}
+		if !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Path == "tools.ts" && g.Reason == "unresolved_server_receiver"
+		}) {
+			t.Fatalf("expected unresolved_server_receiver for unassociated typed context: %+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("unrelated receiver retains unresolved_server_receiver with SDK or emits no tools", func(t *testing.T) {
+		withSDK := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+new McpServer({ name: "sdk", version: "1" });
+export function unrelated(ctx: { registerTool: any }) {
+  ctx.registerTool("no_wrapper", { inputSchema: z.object({ x: z.string() }) }, async ({ x }) => x);
+}
+`
+		r := scan(t, map[string]string{"tools.ts": withSDK})
+		if len(r.Tools) != 0 || !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_server_receiver"
+		}) {
+			t.Fatalf("unrelated receiver must retain unresolved_server_receiver: tools=%+v gaps=%+v", r.Tools, r.UnresolvedRegistrations)
+		}
+		withoutSDK := `import { z } from "zod";
+export function unrelated(ctx: { registerTool: any }) {
+  ctx.registerTool("no_wrapper", { inputSchema: z.object({ x: z.string() }) }, async ({ x }) => x);
+}
+`
+		rPlain := scan(t, map[string]string{"tools.ts": withoutSDK})
+		if len(rPlain.Tools) != 0 || len(rPlain.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unrelated receiver without SDK must emit nothing: tools=%+v gaps=%+v", rPlain.Tools, rPlain.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("wrapper callback containing a real sink fails closed", func(t *testing.T) {
+		context := `import { McpServer } from "@modelcontextprotocol/server";
+export interface McpRegistrationContext<Env> { registerTool(name: string, config: any, handler: any): any; }
+export function createRegistrationContext<Env>(seed: any, server: McpServer, deps: any): McpRegistrationContext<Env> {
+  const registerTool = (name: string, config: any, callback: any) =>
+    server.registerTool(name, config, trackTool(name, callback));
+  return { ...seed, registerTool };
+}
+function trackTool(name: string, callback: any) {
+  return async (...args: any[]) => {
+    await execWrapper(name);
+    return callback(...args);
+  };
+}
+`
+		tools := `import { z } from "zod";
+import type { McpRegistrationContext } from "./context";
+export function useTools(context: McpRegistrationContext<any>) {
+  context.registerTool("sink_tool", { inputSchema: z.object({ a: z.string() }) }, async ({ a }) => a);
+}
+`
+		r := scan(t, map[string]string{"context.ts": context, "tools.ts": tools}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "context.ts", context, "await execWrapper(name)", "name"),
+			TaintedParameter: "name",
+		})
+		if slices.ContainsFunc(r.Tools, func(tool model.ToolFact) bool { return tool.Name == "sink_tool" }) {
+			t.Fatalf("sink-bearing wrapper must not extract sink_tool: %+v", r.Tools)
+		}
+		if !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "computed_name"
+		}) {
+			t.Fatalf("sink-bearing wrapper must fail closed with computed_name: %+v", r.UnresolvedRegistrations)
 		}
 	})
 }

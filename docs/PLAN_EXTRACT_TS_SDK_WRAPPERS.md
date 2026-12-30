@@ -148,7 +148,7 @@ golangci-lint run ./internal/extract/typescript/...
 - **Depends on:** Slice 1
 - **Parallelizable with:** Slice 3 (coordinate on `server_prop.go` imports/types)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/typescript/wrapper_table.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/wrapper_table.go`:
     - **Typed interface/type-alias association (`moduleSummary.typedWrapperTables`):**
       - When a factory function (`createRegistrationContext`) produces a valid CST-free `wrapperTable` AND has an explicit TypeScript return type annotation referencing a named `interface` or `type` (stripping generic type arguments like `<Env>`), resolve that type name to its canonical `(declFile, typeName)` (same-file or imported, depth ≤ 4).
       - Record `(declFile, typeName) -> wrapperTableSummary` in an index built before `propagateServers`. If two distinct factories produce conflicting `wrapperTable`s for the same `(declFile, typeName)`, mark that key ambiguous (`nil`) and fail closed (`[TSW-RISK-03]`).
@@ -162,14 +162,14 @@ golangci-lint run ./internal/extract/typescript/...
         2. Direct helper call arguments (`registerBlogTools(context)`).
         3. Options-object callback methods: when `createAuthenticatedMcpApp({ ..., register(context) { ... } })` passes an inline object literal with a method/arrow property `register`, and the callee (up to depth 4, including forwarding `{ ...serverOptions }` via `createMcpAppFoundation` -> `createCloudflareMcpHandler`) calls `options.register(context)` where `context` has a proven `wrapperTable`, propagate that `wrapperTable` into the inline `register(context)` parameter!
       - Clear `unresolved_server_receiver` gaps for every `context.registerTool(...)` / `context.accountTool(...)` call materialized via propagated `wrapperTable`.
-  - [ ] `[MODIFY]` `internal/extract/typescript/reg_wrapper.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/reg_wrapper.go`:
     - **1-hop local helpers delegating to a `wrapperTable` method (`cloudflare` `dex-analysis.tools.ts`):**
       - Allow a file-local helper (`const registerTool = ({ name, description, context, callback, schema }) => context.accountTool(name, { description, inputSchema: z.object(schema) }, async (params, accountId) => callback(...))`) to compose 1 hop over a `wrapperPropertyCall` (`context.accountTool` or `context.registerTool`) when `context` is passed in the helper's parameter/destructured options and resolves to a propagated `wrapperTable` (`maxWrapperCompositionDepth = 2`: local helper -> table method `accountTool` -> `server.registerTool`).
       - Preserve `handlerPos` mapping through the forwarding arrow callback (`async (params, accountId) => callback({ ...params, accountId })`) so Opengrep taint on `params` still attributes cleanly!
-  - [ ] `[MODIFY]` `internal/extract/typescript/routers.go` & `internal/extract/typescript/wrapper_table.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/routers.go` & `internal/extract/typescript/wrapper_table.go`:
     - **Static-array loops calling `wrapperTable` methods (`cloudflare` `integrations.tools.ts`):**
       - Allow `toolDefinitions.forEach(({ name, description, params, handler }) => context.accountTool(name, { description, inputSchema: z.object(params) }, ...))` and `for (const t of toolDefinitions) { context.accountTool(...); }` to unroll when `toolDefinitions` is an immutable static array ≤ 128 descriptors and `context.accountTool` resolves to a propagated `wrapperTable` entry (replacing the unconditional `loop_registration` reject at `wrapper_table.go:1375-1384, :1681` when the static loop descriptor match succeeds; dynamic/over-cap loops still emit `loop_registration`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/wrapper_table_test.go`, `internal/extract/typescript/reg_wrapper_class_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/wrapper_table_test.go`, `internal/extract/typescript/reg_wrapper_class_test.go`:
     - Positive & negative tests covering:
       - Full `McpRegistrationContext` reproduction: `createRegistrationContext(seed, server, deps): McpRegistrationContext<Env>` with `registerTool` (`trackTool`) + `accountTool` (`buildAccountTool` -> `registerTool`), called across files via typed `registerBlogTools(context: McpRegistrationContext<Env>)`, `registerBrowserTools(context: McpRegistrationContext<Env>)`, and untyped `createAuthenticatedMcpApp({ register(context) { ... } })`.
       - Local object-helper wrapper `registerTool({ name, description, schema, context, callback })` delegating to `context.accountTool(...)` with taint attribution on handler `params`.
