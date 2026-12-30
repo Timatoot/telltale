@@ -236,6 +236,28 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 	return result, nil
 }
 
+type filteredStaticState struct {
+	dictAssigned   bool
+	filterAssigned bool
+	invalid        bool
+}
+
+type pendingClassMethod struct {
+	fn     *functionSummary
+	bodyID uintptr
+}
+
+type classInstanceLoopCtx struct {
+	keyVar  string
+	valVar  string
+	entries map[string]classRef
+}
+
+type classLoopNarrow struct {
+	key      string
+	classRef classRef
+}
+
 type sourceFile struct {
 	*moduleSummary
 	rootNode       *sitter.Node
@@ -267,9 +289,13 @@ type sourceFile struct {
 	classFieldWrites        map[uintptr]map[string]bool
 	initFieldSeen           map[uintptr]map[string]bool
 	unstable                map[string]bool
+	filteredStatic          map[string]bool
+	filteredStaticStates    map[string]*filteredStaticState
 	localWrites             map[uintptr]map[string]bool
 	serverClasses           map[uintptr]serverKind
 	wrapperClasses          map[uintptr]*fastWrapperClass
+	pendingClassMethods     []pendingClassMethod
+	lowListBuilds           map[uintptr]map[string]*toolListExpr
 	lowInstances            map[uintptr]*lowServer
 	instanceIDs             map[uintptr]uint64
 	nextInstanceID          uint64
@@ -360,6 +386,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.classFieldWrites = make(map[uintptr]map[string]bool)
 	f.initFieldSeen = make(map[uintptr]map[string]bool)
 	f.unstable = make(map[string]bool)
+	f.filteredStatic = make(map[string]bool)
+	f.filteredStaticStates = make(map[string]*filteredStaticState)
+	f.lowListBuilds = make(map[uintptr]map[string]*toolListExpr)
 	f.localWrites = make(map[uintptr]map[string]bool)
 	if f.dispatches == nil {
 		f.dispatches = make(map[serverInstanceKey]*dispatchSummary)
@@ -392,11 +421,13 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.indexWrites(ctx, root, globalWrites, 0, true); reason != "" {
 		return reason
 	}
+	f.finalizeFilteredStatic()
 	maps.Copy(globalWrites, f.unstable)
 	global := &scope{names: make(map[string]binding), writes: globalWrites}
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
 	}
+	f.finalizeClassMethods()
 	if f.cliWildcardAllowedHosts {
 		f.transports.MarkWildcardAllowedHosts()
 	}
@@ -462,7 +493,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.inspectWIFAssignment(n, env)
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
 		if left.Kind() == "attribute" {
-			f.setServerField(left, env, f.fieldAssignment(n, env))
+			b := f.fieldAssignment(n, env)
+			if right != nil {
+				if dict, ok := f.classInstanceDictValue(right, env); ok {
+					b.instanceDict = dict
+				}
+			}
+			f.setServerField(left, env, b)
 		}
 		if left.Kind() == "subscript" {
 			f.responseHeaderAssign(left, right, env, state.body)
@@ -480,6 +517,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		if left.Kind() == "identifier" {
 			name := f.text(left)
+			filterReassign := env.parent == nil && moduleStatement(n.Parent()) &&
+				f.filteredStatic[name] && right != nil && f.isFilterCallOn(right, name)
 			if right != nil && right.Kind() == "call" {
 				callee := right.ChildByFieldName("function")
 				args := right.ChildByFieldName("arguments")
@@ -639,6 +678,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 							b.export = true
 						}
 					}
+					if dict, ok := f.classInstanceDictValue(right, env); ok {
+						b.instanceDict = dict
+						if isModStmt {
+							b.export = true
+						}
+					}
 					if sk := f.buildStaticKeyDictExpr(right, env, 0); sk != nil {
 						if !isModStmt {
 							sk.unstable = env.writes[name]
@@ -658,6 +703,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if !f.bindToolAssignment(&b, n, right, env, name) {
 				return "resource_limit"
 			}
+			if filterReassign {
+				prev := env.lookup(name)
+				prev.export = true
+				b = prev
+			}
 			b.toolDecorator = f.isToolDecoratorExpr(right, env)
 			env.bind(name, b)
 		}
@@ -676,18 +726,36 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 	case "for_statement":
+		if state.low.list && state.low.server != nil && !state.loop {
+			f.recordClassRegistryAppendLoop(n, env, state)
+		}
 		if !state.loop {
 			state.staticLoop = f.matchStaticForLoop(n, env)
 			state.moduleLoop = f.matchModuleForLoop(n, env)
 			state.keyLoop = f.matchKeyDictForLoop(n, env)
+			state.classLoop = f.matchClassInstanceLoop(n, env)
 		} else {
 			state.staticLoop = nil
 			state.moduleLoop = nil
 			state.keyLoop = nil
+			state.classLoop = nil
 		}
 		state.loop = true
-		if target := n.ChildByFieldName("left"); target.Kind() == "identifier" {
-			env.bind(f.text(target), binding{})
+		if target := n.ChildByFieldName("left"); target != nil {
+			switch target.Kind() {
+			case "identifier":
+				env.bind(f.text(target), binding{})
+			case "pattern_list", "tuple_pattern", "list_pattern":
+				for child := range children(target) {
+					if child.Kind() == "identifier" {
+						env.bind(f.text(child), binding{})
+					}
+				}
+			}
+		}
+		if state.classLoop != nil {
+			env.bind(state.classLoop.keyVar, binding{})
+			env.bind(state.classLoop.valVar, binding{})
 		}
 	case "while_statement", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression":
 		state.loop = true
@@ -812,6 +880,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			state.factory = b.fn
 			b.export = env.parent == nil && moduleStatement(n)
 		}
+		var classBases []classRef
+		if n.Kind() == "class_definition" {
+			classBases = f.classBases(n, env)
+		}
 		className := f.text(n.ChildByFieldName("name"))
 		env.bind(className, b)
 		parentScope := env
@@ -820,24 +892,53 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			var staticMethods map[string]*sitter.Node
 			env.methods, staticMethods = f.indexMethods(n, env)
 			cls := &classSummary{
-				name:          className,
-				methods:       make(map[string]*facts.FunctionSummary, len(env.methods)),
-				staticMethods: make(map[string]*facts.FunctionSummary, len(staticMethods)),
-			}
-			for _, mName := range slices.Sorted(maps.Keys(env.methods)) {
-				if mNode := env.methods[mName]; mNode != nil {
-					if !f.allowExpansion(32 + len(className) + len(mName)) {
-						return "resource_limit"
-					}
-					g := f.graph(mNode)
-					g.Class = className
-					cls.methods[mName] = g
-					if staticMethods[mName] == mNode {
-						cls.staticMethods[mName] = g
-					}
-				}
+				name:               className,
+				file:               f.path,
+				bases:              classBases,
+				methods:            make(map[string]*functionSummary, len(env.methods)),
+				staticMethods:      make(map[string]*functionSummary, len(staticMethods)),
+				blockedMethods:     make(map[string]bool),
+				constAttrs:         make(map[string]string),
+				constMethods:       make(map[string]string),
+				constSchemas:       make(map[string]*classSchemaSummary),
+				instanceDictFields: make(map[string]map[string]classRef),
 			}
 			env.classSummary = cls
+			cls.constAttrs = f.classConstAttrs(n, parentScope)
+			for _, mName := range slices.Sorted(maps.Keys(env.methods)) {
+				mNode := env.methods[mName]
+				if mNode == nil {
+					cls.blockedMethods[mName] = true
+					continue
+				}
+				if !f.allowExpansion(32 + len(className) + len(mName)) {
+					return "resource_limit"
+				}
+				fs, bodyID := f.classMethodSummary(mNode, cls, mName, env)
+				if fs == nil {
+					continue
+				}
+				cls.methods[mName] = fs
+				if staticMethods[mName] == mNode {
+					cls.staticMethods[mName] = fs
+				}
+				if bodyID != 0 {
+					f.pendingClassMethods = append(f.pendingClassMethods, pendingClassMethod{fn: fs, bodyID: bodyID})
+				}
+				if val, ok := f.classConstMethodValue(mNode, cls, env); ok {
+					cls.constMethods[mName] = val
+				}
+				if schema := f.classConstSchemaSummary(mNode, env); schema != nil {
+					cls.constSchemas[mName] = schema
+				}
+			}
+			for name := range f.methodWrites[n.Id()] {
+				cls.blockedMethods[name] = true
+				delete(cls.methods, name)
+				delete(cls.staticMethods, name)
+				delete(cls.constMethods, name)
+				delete(cls.constSchemas, name)
+			}
 			entry := parentScope.names[className]
 			entry.class = cls
 			parentScope.bind(className, entry)
@@ -989,6 +1090,7 @@ func (s *scope) bind(name string, b binding) {
 }
 
 func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, depth int, env *scope, state walkState) string {
+	ifClause := c.Node()
 	if !c.GotoFirstChild() {
 		return ""
 	}
@@ -998,10 +1100,20 @@ func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, 
 	var branchMaps []map[string]binding
 	lastBinding := make(map[string]binding)
 
-	walkBranch := func(branchDepth int) string {
+	walkBranch := func(branchDepth int, narrow *classLoopNarrow) string {
 		undo := make(map[string]branchUndo)
 		env.branchUndo = undo
-		reason := f.walk(ctx, c, branchDepth, env, state)
+		branchState := state
+		if narrow != nil && state.classLoop != nil {
+			key := narrow.key
+			env.bind(state.classLoop.keyVar, binding{constant: &key})
+			env.bind(state.classLoop.valVar, binding{instanceClass: narrow.classRef})
+			branchState.loop = false
+			branchState.staticLoop = nil
+			branchState.keyLoop = nil
+			branchState.classLoop = nil
+		}
+		reason := f.walk(ctx, c, branchDepth, env, branchState)
 		env.branchUndo = outerUndo
 		if reason != "" {
 			for name, u := range undo {
@@ -1033,13 +1145,17 @@ func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, 
 		child := c.Node()
 		switch child.Kind() {
 		case "block":
-			if reason := walkBranch(depth + 1); reason != "" {
+			var narrow *classLoopNarrow
+			if consequence := ifClause.ChildByFieldName("consequence"); consequence != nil && consequence.Id() == child.Id() {
+				narrow = f.narrowClassLoop(ifClause.ChildByFieldName("condition"), env, state)
+			}
+			if reason := walkBranch(depth+1, narrow); reason != "" {
 				c.GotoParent()
 				return reason
 			}
 		case "else_clause":
 			hasElse = true
-			if reason := walkBranch(depth + 1); reason != "" {
+			if reason := walkBranch(depth+1, nil); reason != "" {
 				c.GotoParent()
 				return reason
 			}
@@ -1048,12 +1164,13 @@ func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, 
 				c.GotoParent()
 				return "depth_exceeded"
 			}
+			narrow := f.narrowClassLoop(child.ChildByFieldName("condition"), env, state)
 			if c.GotoFirstChild() {
 				for {
 					ec := c.Node()
 					var reason string
 					if ec.Kind() == "block" {
-						reason = walkBranch(depth + 2)
+						reason = walkBranch(depth+2, narrow)
 					} else {
 						env.branchUndo = outerUndo
 						reason = f.walk(ctx, c, depth+2, env, state)
@@ -1226,6 +1343,7 @@ type binding struct {
 	httpClient      string
 	httpFollowRedir bool
 	toolDecorator   bool
+	instanceDict    map[string]classRef
 }
 
 func (s *scope) lookup(name string) binding {

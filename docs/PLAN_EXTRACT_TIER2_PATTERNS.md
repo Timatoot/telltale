@@ -181,7 +181,7 @@ golangci-lint run ./internal/extract/typescript/...
 - **Depends on:** Tier 1 (`PLAN_EXTRACT_PYTHON_DISCOVERY`) complete
 - **Parallelizable with:** Slice 1, Slice 2
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/python/imports.go`, `patterns.go`, `helpers.go`, `routers.go`, `extractor.go`:
+  - [x] `[MODIFY]` `internal/extract/python/imports.go`, `patterns.go`, `helpers.go`, `routers.go`, `extractor.go`:
     - **Class summaries with inheritance, constant attributes/methods & `@property`/`@override` (`pal-mcp-server`):**
       - Extend `classSummary` (`imports.go:140-145`) with CST-free:
         - `bases []symbolRef` (base class refs, resolved same-file and cross-file up to depth 4, cycle-checked, `[T2-RISK-04]`).
@@ -200,7 +200,7 @@ golangci-lint run ./internal/extract/typescript/...
       - In `indexServerFields` (`patterns.go:1737-1869`): index immutable `self.<field> = { "dns": DNSModule(), ... }` dict-of-instances into `classInstanceDictFields` on the enclosing class.
       - In `extractor.go:635-637` (`for_statement`): handle tuple-unpack `pattern_list` (`for module_name, module in self.modules.items():`) so `module_name` and `module` bind to the static `self.modules` dict entry!
       - In `walkIfStatement` (`extractor.go:931-1080`) + `matchStaticLoopAddTool` (`routers.go:1702-1750`): when inside a static `.items()` dict loop `(keyVar, valVar)` and an `if keyVar == "dns":` / `elif keyVar == "tcp":` branch narrows `keyVar` to a literal key present in the static dict, narrow `valVar` to that specific entry's `classRef` (`DNSModule` / `TCPModule`) inside that branch so `self.mcp.tool(module.analyze_dns_packets)` resolves directly to `DNSModule.analyze_dns_packets` (`mcpcap`, `[T2-RISK-05]`).
-  - [ ] `[MODIFY]` `internal/extract/python/patterns_test.go`, `internal/extract/python/extractor_test.go`:
+  - [x] `[MODIFY]` `internal/extract/python/patterns_test.go`, `internal/extract/python/extractor_test.go`:
     - Positive & negative tests covering:
       - Full `pal-mcp-server` pattern: `TOOLS = {"chat": ChatTool(), "secaudit": SecauditTool()}; TOOLS = filter_disabled_tools(TOOLS)` + `@server.list_tools()` iterating `TOOLS.values()` + `@server.call_tool()` calling `await tool.execute(arguments)` with inherited `SimpleTool.execute` containing a sink -> both tools extracted with taint attributed through `SimpleTool.execute`!
       - Standalone `mod = DNSModule(); mcp.tool(mod.analyze_dns_packets)` AND full `mcpcap` loop `self.modules = {"dns": DNSModule(), "tcp": TCPModule()}; for module_name, module in self.modules.items(): if module_name == "dns": self.mcp.tool(module.analyze_dns_packets)` -> all tools extracted with exact method names, zero `loop_registration`, and `self`-stripped parameter taint!

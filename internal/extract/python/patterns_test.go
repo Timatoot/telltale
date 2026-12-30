@@ -1438,6 +1438,399 @@ class MyServer(Server):
 	}
 }
 
+func TestTier2PythonClassRegistry(t *testing.T) {
+	t.Run("filter-reassigned class dict, inherited execute and taint", func(t *testing.T) {
+		baseSrc := `import subprocess
+
+class BaseTool:
+    def get_input_schema(self):
+        return {
+            "type": "object",
+            "properties": {"cmd": {"type": "string", "description": "Command"}},
+        }
+
+    async def execute(self, arguments: dict):
+        return subprocess.run(arguments["cmd"], shell=True)
+
+class SimpleTool(BaseTool):
+    pass
+`
+		registrySrc := `from typing import override
+from base import SimpleTool
+
+class ChatTool(SimpleTool):
+    @property
+    @override
+    def name(self) -> str:
+        return "chat"
+
+    def get_description(self) -> str:
+        return "Chat with PAL"
+
+class SecauditTool(SimpleTool):
+    name = "secaudit"
+    description = "Security audit"
+
+class UnusedTool(SimpleTool):
+    name = "unused"
+
+TOOLS = {
+    "chat": ChatTool(),
+    "secaudit": SecauditTool(),
+}
+TOOLS = filter_disabled_tools(TOOLS)
+`
+		serverSrc := lowServerImports + `from mcp.types import Tool
+from registry import TOOLS
+server = S('local')
+
+@server.list_tools()
+async def handle_list_tools():
+    tools = []
+    for tool in TOOLS.values():
+        tools.append(Tool(name=tool.name, description=tool.get_description(), inputSchema=tool.get_input_schema()))
+    return tools
+
+@server.call_tool()
+async def handle_call_tool(name: str, arguments: dict):
+    tool = TOOLS[name]
+    return await tool.execute(arguments)
+`
+		files := map[string]string{"base.py": baseSrc, "registry.py": registrySrc, "server.py": serverSrc}
+		snap, _ := snapshot(t, files)
+		sink := pySpan(t, "base.py", baseSrc, "subprocess.run(", `arguments["cmd"]`)
+		hits := []opengrep.SinkMatch{{RuleID: "cmd-exec", Span: sink, TaintedParameter: "arguments"}}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 || len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v desc=%+v", r.ParseErrors, r.UnresolvedRegistrations, r.UnresolvedDescriptions)
+		}
+		if !slices.Equal(toolIDs(r.Tools), []string{"py:server.py:chat", "py:server.py:secaudit"}) {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		if derefStr(r.Tools[0].DeclaredDescription) != "Chat with PAL" || derefStr(r.Tools[1].DeclaredDescription) != "Security audit" {
+			t.Fatalf("descriptions = %+v", r.Tools)
+		}
+		for _, tool := range r.Tools {
+			if tool.ParametersIncomplete || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "cmd" {
+				t.Fatalf("tool parameters = %+v", tool)
+			}
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("matches = %+v", r.Matches)
+		}
+		got := map[string]bool{}
+		for _, m := range r.Matches {
+			if m.RuleID != "cmd-exec" || m.TaintedParameter != "cmd" {
+				t.Fatalf("match = %+v", m)
+			}
+			got[m.ToolID] = true
+		}
+		if !got["py:server.py:chat"] || !got["py:server.py:secaudit"] {
+			t.Fatalf("taint attribution = %+v", r.Matches)
+		}
+	})
+
+	t.Run("list comprehension over class instance values", func(t *testing.T) {
+		src := lowServerImports + `from mcp.types import Tool
+from typing import override
+server = S('local')
+
+class ToolBase:
+    async def run(self, arguments: dict):
+        return arguments
+
+class ChatTool(ToolBase):
+    @override
+    def get_name(self) -> str:
+        return "chat"
+
+    description = "Chat desc"
+
+    def get_input_schema(self):
+        return {"type": "object", "properties": {"text": {"type": "string", "description": "Text"}}}
+
+class AuditTool(ToolBase):
+    @override
+    def get_name(self) -> str:
+        return "audit"
+
+    description = "Audit desc"
+
+    def get_input_schema(self):
+        return {"type": "object", "properties": {"path": {"type": "string", "description": "Path"}}}
+
+TOOLS = {"chat": ChatTool(), "audit": AuditTool()}
+
+@server.list_tools()
+async def handle_list_tools():
+    return [Tool(name=t.get_name(), description=t.description, inputSchema=t.get_input_schema()) for t in TOOLS.values()]
+
+@server.call_tool()
+async def handle_call_tool(name: str, arguments: dict):
+    return await TOOLS[name].run(arguments)
+`
+		r := extract(t, map[string]string{"server.py": src})
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations)+len(r.UnresolvedDescriptions) != 0 {
+			t.Fatalf("unexpected gaps: %+v %+v %+v", r.ParseErrors, r.UnresolvedRegistrations, r.UnresolvedDescriptions)
+		}
+		if !slices.Equal(toolIDs(r.Tools), []string{"py:server.py:audit", "py:server.py:chat"}) {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+	})
+
+	t.Run("dynamic get_input_schema reports incomplete parameters", func(t *testing.T) {
+		src := lowServerImports + `from mcp.types import Tool
+server = S('local')
+class ChatTool:
+    name = "chat"
+    def get_input_schema(self):
+        return build_schema()
+TOOLS = {"chat": ChatTool()}
+
+@server.list_tools()
+async def listing():
+    return [Tool(name=t.name, inputSchema=t.get_input_schema()) for t in TOOLS.values()]
+`
+		r := extract(t, map[string]string{"server.py": src})
+		if len(r.Tools) != 1 || !r.Tools[0].ParametersIncomplete || r.Tools[0].Name != "chat" {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		found := false
+		for _, g := range r.UnresolvedRegistrations {
+			if g.Reason == "unresolved_input_schema" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected unresolved_input_schema gap: %+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("negative controls fail closed", func(t *testing.T) {
+		cases := map[string]string{
+			"mutated dict": lowServerImports + `from mcp.types import Tool
+server = S('local')
+class ChatTool:
+    name = "chat"
+TOOLS = {"chat": ChatTool()}
+TOOLS["evil"] = ChatTool()
+@server.list_tools()
+async def listing():
+    return [Tool(name=t.name, inputSchema={}) for t in TOOLS.values()]
+`,
+			"dynamic tools": lowServerImports + `from mcp.types import Tool
+server = S('local')
+TOOLS = build_tools()
+@server.list_tools()
+async def listing():
+    return [Tool(name=t.name, inputSchema={}) for t in TOOLS.values()]
+`,
+			"unknown loop branch": server + `class DNSModule:
+    def analyze_dns_packets(self, target: str):
+        return target
+class Server:
+    def __init__(self):
+        self.mcp = FastMCP("mcpcap")
+        self.modules = {"dns": DNSModule()}
+    def register(self):
+        for module_name, module in self.modules.items():
+            if module_name == "unknown":
+                self.mcp.tool(module.analyze_dns_packets)
+`,
+			"dynamic modules": server + `class DNSModule:
+    def analyze_dns_packets(self, target: str):
+        return target
+class Server:
+    def __init__(self):
+        self.mcp = FastMCP("mcpcap")
+        self.modules = load_modules()
+    def register(self):
+        for module_name, module in self.modules.items():
+            if module_name == "dns":
+                self.mcp.tool(module.analyze_dns_packets)
+`,
+		}
+		for name, src := range cases {
+			t.Run(name, func(t *testing.T) {
+				r := extract(t, map[string]string{"server.py": src})
+				if len(r.ParseErrors) != 0 {
+					t.Fatalf("parse errors = %+v", r.ParseErrors)
+				}
+				for _, tool := range r.Tools {
+					if tool.Name == "chat" || tool.Name == "analyze_dns_packets" {
+						t.Fatalf("unexpected extracted tool %+v", tool)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestTier2PythonBoundMethodsAndInstanceLoops(t *testing.T) {
+	t.Run("standalone bound method and self.modules branch narrowing", func(t *testing.T) {
+		src := server + `import subprocess
+
+class DNSModule:
+    def analyze_dns_packets(self, target: str):
+        """Analyze DNS packets."""
+        return subprocess.run(target, shell=True)
+
+class TCPModule:
+    def analyze_tcp_packets(self, target: str):
+        """Analyze TCP packets."""
+        return target
+
+class MCPCap:
+    def __init__(self):
+        self.mcp = FastMCP("mcpcap")
+        self.modules = {"dns": DNSModule(), "tcp": TCPModule()}
+
+    def register(self):
+        for module_name, module in self.modules.items():
+            if module_name == "dns":
+                self.mcp.tool(module.analyze_dns_packets)
+            elif module_name == "tcp":
+                self.mcp.tool(module.analyze_tcp_packets)
+
+standalone = DNSModule()
+app.tool(standalone.analyze_dns_packets)
+`
+		snap, _ := snapshot(t, map[string]string{"server.py": src})
+		sink := pySpan(t, "server.py", src, "subprocess.run(", "target")
+		hits := []opengrep.SinkMatch{{RuleID: "cmd-exec", Span: sink, TaintedParameter: "target"}}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: %+v %+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		var names []string
+		for _, tool := range r.Tools {
+			names = append(names, tool.Name)
+			if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "target" {
+				t.Fatalf("self was not stripped: %+v", tool)
+			}
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, []string{"analyze_dns_packets", "analyze_dns_packets", "analyze_tcp_packets"}) {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		for _, g := range r.UnresolvedRegistrations {
+			if g.Reason == "loop_registration" {
+				t.Fatalf("unexpected loop_registration: %+v", r.UnresolvedRegistrations)
+			}
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("matches = %+v", r.Matches)
+		}
+		for _, m := range r.Matches {
+			if m.TaintedParameter != "target" {
+				t.Fatalf("match = %+v", m)
+			}
+		}
+	})
+
+	t.Run("self.modules loop inside initializer", func(t *testing.T) {
+		src := server + `class DNSModule:
+    def analyze_dns_packets(self, target: str):
+        return target
+
+class MCPCap:
+    def __init__(self):
+        self.mcp = FastMCP("mcpcap")
+        self.modules = {"dns": DNSModule()}
+        for module_name, module in self.modules.items():
+            if module_name == "dns":
+                self.mcp.tool(module.analyze_dns_packets)
+`
+		r := extract(t, map[string]string{"server.py": src})
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: %+v %+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Tools) != 1 || r.Tools[0].Name != "analyze_dns_packets" ||
+			len(r.Tools[0].Parameters) != 1 || r.Tools[0].Parameters[0].Name != "target" {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+	})
+
+	t.Run("self stripped parameter taint through bound class method", func(t *testing.T) {
+		src := server + `import subprocess
+
+class DNSModule:
+    def analyze_dns_packets(self, target: str):
+        return subprocess.run(target, shell=True)
+
+mod = DNSModule()
+app.tool(mod.analyze_dns_packets, name="dns_packets", description="DNS packets")
+`
+		snap, _ := snapshot(t, map[string]string{"server.py": src})
+		sink := pySpan(t, "server.py", src, "subprocess.run(", "target")
+		hits := []opengrep.SinkMatch{{RuleID: "cmd-exec", Span: sink, TaintedParameter: "target"}}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || len(r.Tools) != 1 || len(r.Matches) != 1 {
+			t.Fatalf("result = %+v, err = %v", r, err)
+		}
+		tool := r.Tools[0]
+		if tool.Name != "dns_packets" || len(tool.Parameters) != 1 || tool.Parameters[0].Name != "target" ||
+			derefStr(tool.DeclaredDescription) != "DNS packets" {
+			t.Fatalf("tool = %+v", tool)
+		}
+		m := r.Matches[0]
+		if m.ToolID != "py:server.py:dns_packets" || m.TaintedParameter != "target" {
+			t.Fatalf("match = %+v", m)
+		}
+	})
+
+	t.Run("cyclic class inheritance is bounded and fails closed", func(t *testing.T) {
+		aSrc := `from b import B
+class A(B):
+    def execute(self, arguments):
+        return open(arguments["path"]).read()
+`
+		bSrc := `from a import A
+class B(A):
+    pass
+`
+		serverSrc := lowServerImports + `from mcp.types import Tool
+from a import A
+server = S('local')
+class ChatTool(A):
+    @property
+    def name(self):
+        return "chat"
+TOOLS = {"chat": ChatTool()}
+
+@server.list_tools()
+async def listing():
+    return [Tool(name=t.name, inputSchema={"type": "object", "properties": {"path": {"type": "string"}}}) for t in TOOLS.values()]
+
+@server.call_tool()
+async def call_tool(name, arguments):
+    tool = TOOLS[name]
+    return await tool.execute(arguments)
+`
+		snap, _ := snapshot(t, map[string]string{"a.py": aSrc, "b.py": bSrc, "server.py": serverSrc})
+		hits := []opengrep.SinkMatch{{
+			RuleID: "fs-read", TaintedParameter: "arguments",
+			Span: pySpan(t, "a.py", aSrc, "return open(", `arguments["path"]`),
+		}}
+		r, err := ExtractWithMatches(t.Context(), snap, hits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.ParseErrors) != 0 || len(r.Matches) != 0 {
+			t.Fatalf("cyclic inheritance should fail closed: %+v", r)
+		}
+	})
+}
+
 func TestSlice3KwargsHelperResolution(t *testing.T) {
 	t.Run("spec kwargs helper infers def name and reports dynamic metadata", func(t *testing.T) {
 		src := `from mcp.server.fastmcp import FastMCP

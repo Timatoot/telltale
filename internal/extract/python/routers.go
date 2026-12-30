@@ -1,6 +1,7 @@
 package python
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -24,7 +25,26 @@ const (
 	toolListImport
 	toolListSeq
 	toolListConcat
+	toolListClassRegistry
 )
+
+type classToolFieldRef struct {
+	present bool
+	method  bool
+	name    string
+}
+
+type classToolTemplate struct {
+	loopVar            string
+	name               classToolFieldRef
+	description        classToolFieldRef
+	descriptionLiteral *string
+	schemaPresent      bool
+	schemaRef          classToolFieldRef
+	schemaDynamic      bool
+	location           model.Location
+	metadataBytes      int
+}
 
 type toolListElem struct {
 	spread   bool
@@ -40,6 +60,8 @@ type toolListExpr struct {
 	elements []toolListElem
 	left     *toolListExpr
 	right    *toolListExpr
+	registry *handlerMapExpr
+	template *classToolTemplate
 	opaque   bool
 	location model.Location
 }
@@ -72,6 +94,8 @@ type handlerMapEntry struct {
 	localFn    *functionSummary
 	imported   symbol
 	hasHandler bool
+	classRef   classRef
+	hasClass   bool
 	spread     *handlerMapExpr
 	opaque     bool
 }
@@ -97,6 +121,7 @@ type pyTableDispatch struct {
 	argsParamPos   int // 1-based formal param pos of arguments (0 if none)
 	targetArgPos   int // 1-based arg pos in target handler receiving arguments (0 if **kwargs)
 	isKwargsUnpack bool
+	method         string
 	tableExpr      *handlerMapExpr
 }
 
@@ -401,6 +426,8 @@ func (f *sourceFile) buildToolListExpr(n *sitter.Node, env *scope, depth int) *t
 			return &toolListExpr{kind: toolListImport, ref: b.imported, location: loc}
 		}
 		return nil
+	case "list_comprehension":
+		return f.buildClassRegistryComprehension(n, env)
 	case "list", "tuple", "expression_list":
 		var elems []toolListElem
 		for child := range children(n) {
@@ -542,9 +569,403 @@ func (f *moduleSummary) evalToolList(modules map[string]*moduleSummary, expr *to
 			return false, true
 		}
 		return rok, false
+	case toolListClassRegistry:
+		return f.evalClassRegistryToolList(modules, expr, out, failed)
 	default:
 		return false, false
 	}
+}
+
+func (f *sourceFile) classRegistryValuesExpr(n *sitter.Node, env *scope) *handlerMapExpr {
+	for d := 0; n != nil && n.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		n = firstChild(n)
+	}
+	if n == nil || n.Kind() != "call" {
+		return nil
+	}
+	fn := n.ChildByFieldName("function")
+	if fn == nil || fn.Kind() != "attribute" || f.text(fn.ChildByFieldName("attribute")) != "values" {
+		return nil
+	}
+	if firstChild(n.ChildByFieldName("arguments")) != nil {
+		return nil
+	}
+	return f.buildHandlerMapExpr(fn.ChildByFieldName("object"), env, 0)
+}
+
+func (f *sourceFile) classToolFieldRef(expr *sitter.Node, loopVar string) classToolFieldRef {
+	for d := 0; expr != nil && expr.Kind() == "parenthesized_expression" && d < maxDepth; d++ {
+		expr = firstChild(expr)
+	}
+	if expr == nil || loopVar == "" {
+		return classToolFieldRef{}
+	}
+	switch expr.Kind() {
+	case "attribute":
+		obj := expr.ChildByFieldName("object")
+		if obj != nil && obj.Kind() == "identifier" && f.text(obj) == loopVar {
+			return classToolFieldRef{present: true, name: f.text(expr.ChildByFieldName("attribute"))}
+		}
+	case "call":
+		fn := expr.ChildByFieldName("function")
+		if fn == nil || fn.Kind() != "attribute" {
+			return classToolFieldRef{}
+		}
+		obj := fn.ChildByFieldName("object")
+		if obj == nil || obj.Kind() != "identifier" || f.text(obj) != loopVar {
+			return classToolFieldRef{}
+		}
+		if firstChild(expr.ChildByFieldName("arguments")) != nil {
+			return classToolFieldRef{}
+		}
+		return classToolFieldRef{present: true, method: true, name: f.text(fn.ChildByFieldName("attribute"))}
+	}
+	return classToolFieldRef{}
+}
+
+func (f *sourceFile) parseClassToolTemplate(call *sitter.Node, loopVar string, env *scope) *classToolTemplate {
+	if call == nil || call.Kind() != "call" || loopVar == "" || env == nil {
+		return nil
+	}
+	if env.resolve(f.text(call.ChildByFieldName("function"))) != "mcp.types.Tool" {
+		return nil
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return nil
+	}
+	tpl := &classToolTemplate{loopVar: loopVar, location: *f.location(call)}
+	sawKeyword := false
+	for arg := range children(args) {
+		if arg.Kind() != "keyword_argument" {
+			return nil
+		}
+		sawKeyword = true
+		key := f.text(arg.ChildByFieldName("name"))
+		val := arg.ChildByFieldName("value")
+		if val == nil {
+			return nil
+		}
+		switch key {
+		case "name":
+			ref := f.classToolFieldRef(val, loopVar)
+			if !ref.present {
+				return nil
+			}
+			tpl.name = ref
+		case "description":
+			if val.Kind() == "none" {
+				tpl.description = classToolFieldRef{}
+				continue
+			}
+			if ref := f.classToolFieldRef(val, loopVar); ref.present {
+				tpl.description = ref
+			} else if lit := f.metadataLiteral(val, env); lit != nil {
+				tpl.descriptionLiteral = lit
+			} else {
+				tpl.description = classToolFieldRef{present: true}
+			}
+		case "inputSchema":
+			if val.Kind() == "none" {
+				tpl.schemaPresent = false
+				continue
+			}
+			tpl.schemaPresent = true
+			if ref := f.classToolFieldRef(val, loopVar); ref.present {
+				tpl.schemaRef = ref
+			} else {
+				tpl.schemaDynamic = true
+			}
+		}
+	}
+	if !sawKeyword {
+		return nil
+	}
+	tpl.metadataBytes = 128 + 2*len(loopVar) + len(tpl.name.name) + len(tpl.description.name)
+	if tpl.descriptionLiteral != nil {
+		tpl.metadataBytes += len(*tpl.descriptionLiteral)
+	}
+	if !f.allowExpansion(tpl.metadataBytes) {
+		return nil
+	}
+	return tpl
+}
+
+func (f *sourceFile) buildClassRegistryComprehension(n *sitter.Node, env *scope) *toolListExpr {
+	if n == nil || n.Kind() != "list_comprehension" || f.remaining < 0 {
+		return nil
+	}
+	body := n.ChildByFieldName("body")
+	if body == nil {
+		return nil
+	}
+	var forClause *sitter.Node
+	for child := range children(n) {
+		switch child.Kind() {
+		case "for_in_clause":
+			if forClause != nil {
+				return nil
+			}
+			forClause = child
+		case "if_clause":
+			return nil
+		}
+	}
+	if forClause == nil {
+		return nil
+	}
+	left := forClause.ChildByFieldName("left")
+	right := forClause.ChildByFieldName("right")
+	if left == nil || left.Kind() != "identifier" || right == nil {
+		return nil
+	}
+	loopVar := f.text(left)
+	registry := f.classRegistryValuesExpr(right, env)
+	if registry == nil {
+		return nil
+	}
+	tpl := f.parseClassToolTemplate(body, loopVar, env)
+	if tpl == nil {
+		return nil
+	}
+	return &toolListExpr{kind: toolListClassRegistry, registry: registry, template: tpl, location: *f.location(n)}
+}
+
+func (f *sourceFile) recordClassRegistryAppendLoop(forNode *sitter.Node, env *scope, state walkState) {
+	if forNode == nil || forNode.Kind() != "for_statement" {
+		return
+	}
+	left := forNode.ChildByFieldName("left")
+	right := forNode.ChildByFieldName("right")
+	if left == nil || left.Kind() != "identifier" || right == nil {
+		return
+	}
+	loopVar := f.text(left)
+	registry := f.classRegistryValuesExpr(right, env)
+	if registry == nil {
+		return
+	}
+	body := forNode.ChildByFieldName("body")
+	if body == nil {
+		return
+	}
+	targetVar := ""
+	var tpl *classToolTemplate
+	count := 0
+	var scan func(*sitter.Node, int) bool
+	scan = func(n *sitter.Node, depth int) bool {
+		if n == nil || depth > 16 {
+			return true
+		}
+		switch n.Kind() {
+		case "function_definition", "class_definition", "lambda":
+			return true
+		}
+		if n.Kind() == "call" {
+			fn := n.ChildByFieldName("function")
+			if fn != nil && fn.Kind() == "attribute" && f.text(fn.ChildByFieldName("attribute")) == "append" {
+				obj := fn.ChildByFieldName("object")
+				if obj != nil && obj.Kind() == "identifier" {
+					args := n.ChildByFieldName("arguments")
+					var vals []*sitter.Node
+					for arg := range children(args) {
+						if arg.Kind() == "keyword_argument" || arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+							return false
+						}
+						vals = append(vals, arg)
+					}
+					if len(vals) == 1 {
+						if parsed := f.parseClassToolTemplate(vals[0], loopVar, env); parsed != nil {
+							count++
+							if count > 1 {
+								return false
+							}
+							targetVar = f.text(obj)
+							tpl = parsed
+						}
+					}
+				}
+			}
+		}
+		for child := range children(n) {
+			if !scan(child, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	if !scan(body, 0) || count != 1 || tpl == nil || targetVar == "" {
+		return
+	}
+	if !f.allowExpansion(32 + tpl.metadataBytes) {
+		return
+	}
+	expr := &toolListExpr{kind: toolListClassRegistry, registry: registry, template: tpl, location: *f.location(forNode)}
+	if f.lowListBuilds[state.low.body] == nil {
+		f.lowListBuilds[state.low.body] = make(map[string]*toolListExpr)
+	}
+	if existing := f.lowListBuilds[state.low.body][targetVar]; existing != nil {
+		delete(f.lowListBuilds[state.low.body], targetVar)
+		return
+	}
+	f.lowListBuilds[state.low.body][targetVar] = expr
+}
+
+func (f *moduleSummary) evalClassRegistryToolList(modules map[string]*moduleSummary, expr *toolListExpr, out *[]evalPyToolItem, failed *[]model.Location) (bool, bool) {
+	if expr == nil || expr.registry == nil || expr.template == nil || !f.allowExpansion(16) {
+		return false, false
+	}
+	entries, ok := f.evalHandlerMap(modules, expr.registry, nil, 0)
+	if !ok {
+		if failed != nil {
+			*failed = append(*failed, expr.location)
+		}
+		return false, false
+	}
+	if len(entries) > maxStaticListItems {
+		return false, true
+	}
+	for _, key := range slices.Sorted(maps.Keys(entries)) {
+		if f.remaining < 0 {
+			return false, false
+		}
+		entry := entries[key]
+		if entry.ambiguous || entry.class == nil {
+			if failed != nil {
+				*failed = append(*failed, expr.location)
+			}
+			return false, false
+		}
+		desc, ok := f.classRegistryToolDescriptor(modules, entry.class, key, expr.template)
+		if !ok {
+			if failed != nil {
+				*failed = append(*failed, expr.location)
+			}
+			return false, false
+		}
+		if len(*out) >= maxStaticListItems {
+			return false, true
+		}
+		*out = append(*out, evalPyToolItem{desc: desc, location: expr.template.location})
+	}
+	return true, false
+}
+
+func resolveClassDescription(modules map[string]*moduleSummary, ref classRef, field classToolFieldRef) (string, bool) {
+	if field.name == "" {
+		return "", false
+	}
+	if v, ok := resolveClassStringMember(modules, ref, field.name, field.method, 0, nil); ok {
+		return v, true
+	}
+	if field.method {
+		return resolveClassStringMember(modules, ref, "description", false, 0, nil)
+	}
+	if v, ok := resolveClassStringMember(modules, ref, "get_description", true, 0, nil); ok {
+		return v, true
+	}
+	return resolveClassStringMember(modules, ref, field.name, true, 0, nil)
+}
+
+func (f *moduleSummary) classRegistryToolDescriptor(modules map[string]*moduleSummary, cls *classSummary, key string, tpl *classToolTemplate) (*toolDescriptor, bool) {
+	if cls == nil || tpl == nil {
+		return nil, false
+	}
+	ref := classRef{local: cls}
+	if !classInheritanceValid(modules, ref, 0, nil) {
+		return nil, false
+	}
+	nameStr := ""
+	nameFound := false
+	if tpl.name.present && tpl.name.name != "" {
+		if v, ok := resolveClassStringMember(modules, ref, tpl.name.name, tpl.name.method, 0, nil); ok {
+			nameStr, nameFound = v, true
+		} else if !tpl.name.method {
+			if v, ok := resolveClassStringMember(modules, ref, tpl.name.name, true, 0, nil); ok {
+				nameStr, nameFound = v, true
+			}
+		}
+	}
+	if !nameFound && nameStr == "" {
+		if v, ok := resolveClassStringMember(modules, ref, "get_name", true, 0, nil); ok {
+			nameStr, nameFound = v, true
+		} else if v, ok := resolveClassStringMember(modules, ref, "name", false, 0, nil); ok {
+			nameStr, nameFound = v, true
+		}
+	}
+	if !nameFound || nameStr == "" {
+		nameStr = key
+	}
+	var declaredDescription *string
+	descriptionResolved := true
+	var gaps []string
+	if tpl.description.present {
+		if desc, ok := resolveClassDescription(modules, ref, tpl.description); ok {
+			declaredDescription = &desc
+		} else {
+			descriptionResolved = false
+			gaps = append(gaps, "description")
+		}
+	} else if tpl.descriptionLiteral != nil {
+		declaredDescription = tpl.descriptionLiteral
+	}
+	parametersIncomplete := false
+	var parameters []model.Parameter
+	var rawInputSchema json.RawMessage
+	schemaGap := false
+	if tpl.schemaPresent {
+		if tpl.schemaDynamic || tpl.schemaRef.name == "" {
+			parametersIncomplete = true
+			schemaGap = true
+		} else if schema, ok := resolveClassSchema(modules, ref, tpl.schemaRef.name, 0, nil); ok {
+			parameters = slices.Clone(schema.parameters)
+			parametersIncomplete = schema.parametersIncomplete
+			rawInputSchema = schema.rawInputSchema
+			gaps = append(gaps, schema.gaps...)
+			schemaGap = parametersIncomplete
+		} else if schema, ok := resolveClassSchema(modules, ref, "get_input_schema", 0, nil); ok {
+			parameters = slices.Clone(schema.parameters)
+			parametersIncomplete = schema.parametersIncomplete
+			rawInputSchema = schema.rawInputSchema
+			gaps = append(gaps, schema.gaps...)
+			schemaGap = parametersIncomplete
+		} else {
+			parametersIncomplete = true
+			schemaGap = true
+		}
+	} else {
+		parametersIncomplete = true
+		schemaGap = true
+	}
+	loc := tpl.location
+	d := &toolDescriptor{
+		name:                 &nameStr,
+		declaredDescription:  declaredDescription,
+		descriptionResolved:  descriptionResolved,
+		parameters:           parameters,
+		parametersIncomplete: parametersIncomplete,
+		rawInputSchema:       rawInputSchema,
+		gaps:                 gaps,
+		schemaGap:            schemaGap,
+		location:             &loc,
+	}
+	d.metadataBytes = len(nameStr) + len(loc.Path) + 64
+	if declaredDescription != nil {
+		d.metadataBytes += len(*declaredDescription)
+	}
+	for _, p := range parameters {
+		d.metadataBytes += 64 + len(p.Name) + len(p.DeclaredType)
+		if p.Description != nil {
+			d.metadataBytes += len(*p.Description)
+		}
+	}
+	for _, gap := range gaps {
+		d.metadataBytes += 16 + len(gap)
+	}
+	if !f.allowExpansion(d.metadataBytes) {
+		return nil, false
+	}
+	return d, true
 }
 
 // --- Static Handler Lookup Table Builder & Evaluator ---
@@ -657,6 +1078,10 @@ func (f *sourceFile) buildHandlerMapExpr(n *sitter.Node, env *scope, depth int) 
 				entry.imported = imp
 				entry.hasHandler = true
 				hasAnyHandler = true
+			} else if inst := f.classInstanceValue(vNode, env); inst.local != nil || inst.imported.file != "" {
+				entry.classRef = inst
+				entry.hasClass = true
+				hasAnyHandler = true
 			}
 			entries = append(entries, entry)
 		}
@@ -673,6 +1098,7 @@ func (f *sourceFile) buildHandlerMapExpr(n *sitter.Node, env *scope, depth int) 
 
 type evalPyHandlerEntry struct {
 	fn        *functionSummary
+	class     *classSummary
 	ambiguous bool
 }
 
@@ -733,6 +1159,18 @@ func (f *moduleSummary) evalHandlerMap(modules map[string]*moduleSummary, expr *
 				return nil, false
 			}
 			key = *s
+		}
+		if entry.hasClass {
+			cls := entry.classRef.local
+			if cls == nil && entry.classRef.imported.file != "" {
+				cls = resolveExportedClass(modules, entry.classRef.imported)
+			}
+			if cls == nil {
+				put(key, evalPyHandlerEntry{ambiguous: true})
+				continue
+			}
+			put(key, evalPyHandlerEntry{class: cls})
+			continue
 		}
 		if !entry.hasHandler {
 			put(key, evalPyHandlerEntry{ambiguous: true})
@@ -1016,18 +1454,38 @@ func (f *sourceFile) observePyRouterCall(call *sitter.Node, env *scope, state wa
 		return
 	}
 
-	// 1. Static handler lookup table call: HANDLERS[name](arguments) or handler(arguments).
-	tbl, kPos := f.matchPyTableLookup(fnNode, env, owner)
-	if tbl == nil && fnNode.Kind() == "identifier" {
-		if b := env.lookup(f.text(fnNode)); b.dispatchLookup != nil && b.dispatchLookup.bodyID == bodyID {
-			tbl = b.dispatchLookup.tableExpr
-			kPos = b.dispatchLookup.keyParamPos
+	// 1. Static handler lookup table call: HANDLERS[name](arguments), handler(arguments),
+	// or polymorphic method dispatch: tool = TOOLS[name]; tool.execute(arguments).
+	var tbl *handlerMapExpr
+	var kPos int
+	method := ""
+	if fnNode.Kind() == "attribute" {
+		attr := f.text(fnNode.ChildByFieldName("attribute"))
+		if attr == "execute" || attr == "run" || attr == "call" {
+			obj := fnNode.ChildByFieldName("object")
+			if sub, key := f.matchPyTableLookup(obj, env, owner); sub != nil {
+				tbl, kPos, method = sub, key, attr
+			} else if obj != nil && obj.Kind() == "identifier" {
+				if b := env.lookup(f.text(obj)); b.dispatchLookup != nil && b.dispatchLookup.bodyID == bodyID {
+					tbl, kPos, method = b.dispatchLookup.tableExpr, b.dispatchLookup.keyParamPos, attr
+				}
+			}
+		}
+	}
+	if tbl == nil {
+		tbl, kPos = f.matchPyTableLookup(fnNode, env, owner)
+		if tbl == nil && fnNode.Kind() == "identifier" {
+			if b := env.lookup(f.text(fnNode)); b.dispatchLookup != nil && b.dispatchLookup.bodyID == bodyID {
+				tbl = b.dispatchLookup.tableExpr
+				kPos = b.dispatchLookup.keyParamPos
+			}
 		}
 	}
 	if tbl != nil {
 		td := pyTableDispatch{
 			keyParamPos: kPos,
 			tableExpr:   tbl,
+			method:      method,
 		}
 		pos := 0
 		for arg := range children(args) {
@@ -1305,7 +1763,7 @@ func (f *moduleSummary) resolveRouterDispatch(modules map[string]*moduleSummary,
 		if !exists {
 			continue
 		}
-		if entry.ambiguous || entry.fn == nil {
+		if entry.ambiguous {
 			ambig = true
 			continue
 		}
@@ -1319,6 +1777,28 @@ func (f *moduleSummary) resolveRouterDispatch(modules map[string]*moduleSummary,
 			default:
 				argPos = 1
 			}
+		}
+		if td.method != "" {
+			if entry.class == nil {
+				ambig = true
+				continue
+			}
+			method := resolveClassMethodSummary(modules, classRef{local: entry.class}, td.method, false, 0, nil)
+			if method == nil || method.location == nil {
+				ambig = true
+				continue
+			}
+			record(resolvedPyDispatch{
+				location:       method.location,
+				body:           method.body,
+				branch:         nil,
+				dispatchArgPos: argPos,
+			})
+			continue
+		}
+		if entry.class != nil || entry.fn == nil {
+			ambig = true
+			continue
 		}
 		record(resolvedPyDispatch{
 			location:       entry.fn.location,
