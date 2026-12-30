@@ -81,6 +81,11 @@ type moduleSummary struct {
 	constExports           map[string]*constExpr
 	toolListExports        map[string]*toolListExpr
 	handlerMapExports      map[string]*handlerMapExpr
+	handlerObjectExports   map[string]map[string]*handlerBody
+	handlerFactoryExports  map[string]map[string]*handlerBody
+	handlerFactoryFns      map[uint64]map[string]*handlerBody
+	handlerObjMutated      map[uintptr]bool
+	objMutatedImports      map[importRef]bool
 	serverExports          map[string]serverExport
 	serverCallEdges        []serverCallEdge
 	fieldAssignEdges       []fieldAssignEdge
@@ -145,8 +150,9 @@ type moduleSummary struct {
 type importRef struct{ file, name string }
 
 type handlerRef struct {
-	imported importRef
-	body     *handlerBody
+	imported   importRef
+	body       *handlerBody
+	handlerObj *handlerObjRef
 }
 
 func nearestConfig(file string, configs []ingest.TSConfigAliases) *ingest.TSConfigAliases {
@@ -429,6 +435,9 @@ func (f *sourceFile) body(n *sitter.Node) *handlerBody {
 func (f *sourceFile) handlerReference(b binding) handlerRef {
 	if b.handler != nil {
 		return handlerRef{body: f.body(b.handler)}
+	}
+	if b.handlerObj != nil && b.handlerObj.prop != "" {
+		return handlerRef{handlerObj: b.handlerObj}
 	}
 	return handlerRef{imported: b.ref}
 }
@@ -737,6 +746,10 @@ func (m *moduleSummary) resolve(index moduleIndex, ref handlerRef, stack []impor
 	if ref.body != nil {
 		return ref.body, true
 	}
+	if ref.handlerObj != nil && ref.handlerObj.prop != "" {
+		body, _ := m.resolveHandlerObjectProp(index, *ref.handlerObj, ref.handlerObj.prop, 0, nil)
+		return body, body != nil
+	}
 	r := ref.imported
 	mod := index[r.file]
 	if mod == nil || len(stack) >= 5 {
@@ -863,7 +876,11 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		case !exists:
 			continue
 		default:
-			body, _ = m.resolve(index, ref, nil)
+			if ref.handlerObj != nil && ref.handlerObj.prop != "" {
+				body, _ = m.resolveHandlerObjectProp(index, *ref.handlerObj, ref.handlerObj.prop, 0, nil)
+			} else {
+				body, _ = m.resolve(index, ref, nil)
+			}
 		}
 		if body == nil {
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})

@@ -205,18 +205,18 @@ golangci-lint run ./internal/extract/typescript/...
 - **Depends on:** `PLAN_EXTRACT_TS_SDK_WRAPPERS` Slice 1
 - **Parallelizable with:** Slices 1, 2, 3 (coordinate on `imports.go` struct fields)
 - **Implementation checklist:**
-  - [ ] `[CREATE]` `internal/extract/typescript/handler_object.go`:
+  - [x] `[CREATE]` `internal/extract/typescript/handler_object.go`:
     - Define CST-free summary types on `moduleSummary`:
       - `handlerObjectExports map[string]map[string]*bodySummary` (for `export const handlers = { list_escrows: async (...) => ... }`, cap ≤ 128 props per object).
       - `handlerFactoryExports map[string]map[string]*bodySummary` (for `export function makeReadHandlers(...) { return { list_escrows: async (...) => ... }; }`, cap ≤ 128 props per factory, supporting arrow/function expressions, object shorthand `{ list_escrows }`, and `method_definition`s inside the returned object literal).
       - Respect `f.mutated` / `f.mutatedImports`: mutated objects or factory return vars are never published.
       - Support barrel re-exports (`export { makeReadHandlers } from "./tools"`, `export * from "./tools"`) up to `maxReExports = 4` with cycle detection and `m.remaining` budget charging.
     - Helper `resolveHandlerObjectProp(index, ref, prop, depth, seen) (*bodySummary, string)` resolving both direct exported objects (`handlers.list_escrows`) and factory-call return objects (`const reads = makeReadHandlers(...); reads.list_escrows`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor.go`, `patterns.go`, `imports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor.go`, `patterns.go`, `imports.go`:
     - In `extractor.go:1320-1323` (`member`): when accessing `obj.prop` where `obj` has `originFactoryCall` (e.g., `const reads = makeReadHandlers(...)`) OR `obj` is an imported named object (`import { handlers } from "./tools"`), preserve a pure-Go `handlerObjRef{kind: handlerObjFactory | handlerObjConst, ref: importRef, prop: prop}` on the `binding` (distinct from `wrapperTable` so they never collide, `[TSR-RISK-05]`).
     - Check `f.mutated[obj.initNodeID]` so `reads.list_escrows = other` invalidates `reads` cleanly (`[TSR-RISK-05]`).
     - In `imports.go:406-411` (`handlerReference`) & `:829-838` (`link`): store `handlerObjRef` on `handlerRef`; during `link()`, when `ref.objProp != ""`, resolve via `resolveHandlerObjectProp(...)` BEFORE `joinBodyPos` and `propagate`, populating `tool.SourceLocation`, merging `handlerASTParams` if needed, attributing Opengrep sinks & call chains, and eliminating `unresolved_handler`!
-  - [ ] `[CREATE]` `internal/extract/typescript/handler_object_test.go`:
+  - [x] `[CREATE]` `internal/extract/typescript/handler_object_test.go`:
     - Positive & negative tests covering:
       - Cross-file `const reads = makeReadHandlers(api); server.registerTool("list_escrows", { inputSchema }, reads.list_escrows)` (and `makeWriteHandlers` with a vulnerable `SSRF-UNRESTRICTED-URL` / `CMD-INJECTION` handler inside `./tools.ts`) -> zero `unresolved_handler`, exact `SourceLocation` in `tools.ts`, and full taint attribution!
       - Barrel re-export chain (`index.ts` -> `tools/index.ts` -> `tools/read.ts`, depth 3).

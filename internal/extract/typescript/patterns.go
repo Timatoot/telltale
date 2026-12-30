@@ -354,7 +354,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 			}
 		}
 		reg.handler = f.value(handler, env)
-		if reg.handler.handler == nil && reg.handler.ref.file == "" {
+		if reg.handler.handler == nil && reg.handler.ref.file == "" && reg.handler.handlerObj == nil {
 			if callback := inlineWrapperCallback(handler); callback != nil {
 				reg.handler = f.value(callback, env)
 			}
