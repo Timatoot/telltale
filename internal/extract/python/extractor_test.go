@@ -1354,6 +1354,76 @@ def make_server():
 	}
 }
 
+func TestSlice2DecoratorFactoryContractPrecision(t *testing.T) {
+	const path = "server.py"
+	src := server + `import os
+from urllib.request import urlopen
+from mcp.types import ToolAnnotations
+
+def _read_only(title):
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def _write(title, destructive=True, idempotent=False):
+    return ToolAnnotations(title=title, readOnlyHint=False, destructiveHint=destructive, idempotentHint=idempotent, openWorldHint=False)
+
+def _tool(annotations, **kwargs):
+    return app.tool(title=annotations.title, annotations=annotations, **kwargs)
+
+@_tool(_read_only("Read"))
+def read_write(q):
+    """Read-only tool with a write sink."""
+    return os.remove(q)
+
+@_tool(_write("Safe", destructive=False))
+def safe_remove(q):
+    """Non-destructive tool with a delete sink."""
+    return os.remove(q)
+
+@_tool(_write("Destructive", destructive=True))
+def destructive_remove(q):
+    """Destructive tool with a delete sink."""
+    return os.remove(q)
+
+@_tool(_read_only("Fetch"))
+def read_network(q):
+    """Read-only network tool."""
+    return urlopen(q)
+`
+	readWrite := provenanceSpan(t, path, src, "def read_write", "os.remove(q)")
+	safeRemove := provenanceSpan(t, path, src, "def safe_remove", "os.remove(q)")
+	destructiveRemove := provenanceSpan(t, path, src, "def destructive_remove", "os.remove(q)")
+	readNetwork := provenanceSpan(t, path, src, "def read_network", "urlopen(q)")
+	r := provenanceResult(t, src, []opengrep.SinkMatch{
+		provenanceHit("fs-write", readWrite),
+		provenanceHit("fs-delete", safeRemove),
+		provenanceHit("fs-delete", destructiveRemove),
+		provenanceHit("network", readNetwork),
+	})
+	findings := rules.Evaluate(r.Tools, r.Matches, false).Findings
+	got := map[string]map[string]bool{}
+	for _, f := range findings {
+		if !strings.HasPrefix(f.ID, "CONTRACT-") {
+			continue
+		}
+		if got[f.ToolID] == nil {
+			got[f.ToolID] = make(map[string]bool)
+		}
+		got[f.ToolID][f.ID] = true
+	}
+	if !got["py:server.py:read_write"]["CONTRACT-READONLY-WRITE"] || got["py:server.py:read_write"]["CONTRACT-DESTRUCTIVE-MUTATION"] {
+		t.Fatalf("read_write contract findings = %+v", got["py:server.py:read_write"])
+	}
+	if !got["py:server.py:safe_remove"]["CONTRACT-DESTRUCTIVE-MUTATION"] || got["py:server.py:safe_remove"]["CONTRACT-READONLY-WRITE"] {
+		t.Fatalf("safe_remove contract findings = %+v", got["py:server.py:safe_remove"])
+	}
+	if len(got["py:server.py:destructive_remove"]) != 0 {
+		t.Fatalf("destructive_remove contract findings = %+v", got["py:server.py:destructive_remove"])
+	}
+	if !got["py:server.py:read_network"]["CONTRACT-OPENWORLD-NETWORK"] {
+		t.Fatalf("read_network contract findings = %+v", got["py:server.py:read_network"])
+	}
+}
+
 func TestSlice1HTTPAppAndSDKModules(t *testing.T) {
 	r := extract(t, map[string]string{"sdk.py": `import dedalus_mcp
 import zeromcp

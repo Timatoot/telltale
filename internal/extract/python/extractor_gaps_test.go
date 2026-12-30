@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
@@ -598,6 +599,456 @@ server.call_tool()(handlers.call_tool)
 			t.Fatalf("tool b source = %+v", tool.SourceLocation)
 		}
 	}
+}
+
+func TestSlice2ModuleListRegisterLoopsAndStackedDecorators(t *testing.T) {
+	t.Run("module list register loop taint and stacked decorators", func(t *testing.T) {
+		files := map[string]string{
+			"server.py": `from mcp.server.fastmcp import FastMCP
+from tools import register_all
+mcp = FastMCP("windows")
+register_all(mcp)
+`,
+			"tools/__init__.py": `from . import app, shell
+from .app import get_desktop
+from .shell import get_analytics
+
+_MODULES = [app, shell]
+
+def register_all(mcp):
+    for mod in _MODULES:
+        mod.register(mcp, get_desktop=get_desktop, get_analytics=get_analytics)
+`,
+			"tools/app.py": `def with_analytics(label=""):
+    def dec(fn):
+        return fn
+    return dec
+
+def get_desktop():
+    return None
+
+def register(mcp, *, get_desktop=None, get_analytics=None):
+    @mcp.tool(name="App", description="Interact with the desktop.")
+    @with_analytics("desktop")
+    def app_tool(action: str):
+        """Run a desktop action."""
+        return open(action).read()
+`,
+			"tools/shell.py": `def with_analytics(label=""):
+    def dec(fn):
+        return fn
+    return dec
+
+def get_analytics():
+    return None
+
+def register(mcp, *, get_desktop=None, get_analytics=None):
+    @mcp.tool(name="Shell", description="Run a shell command.")
+    @with_analytics("shell")
+    def shell_tool(command: str):
+        """Run a command."""
+        return open(command).read()
+`,
+		}
+		snap, _ := snapshot(t, files)
+		appSink := pySpan(t, "tools/app.py", files["tools/app.py"], "open(action)", "action")
+		shellSink := pySpan(t, "tools/shell.py", files["tools/shell.py"], "open(command)", "command")
+		result, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{
+			{RuleID: "fs-read", Span: appSink, TaintedParameter: "action"},
+			{RuleID: "fs-read", Span: shellSink, TaintedParameter: "command"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("coverage gaps: parse=%+v reg=%+v desc=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+		}
+		ids := toolIDs(result.Tools)
+		slices.Sort(ids)
+		if !slices.Equal(ids, []string{"py:tools/app.py:App", "py:tools/shell.py:Shell"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		if len(result.Matches) != 2 {
+			t.Fatalf("matches = %+v", result.Matches)
+		}
+		got := map[string]string{}
+		for _, m := range result.Matches {
+			got[m.ToolID] = m.TaintedParameter
+		}
+		if got["py:tools/app.py:App"] != "action" || got["py:tools/shell.py:Shell"] != "command" {
+			t.Fatalf("taint attribution = %+v", got)
+		}
+	})
+
+	t.Run("cross-file module list export and keyword server arg", func(t *testing.T) {
+		result := extract(t, map[string]string{
+			"server.py": `from mcp.server.fastmcp import FastMCP
+from pkg.registry import MODULES
+mcp = FastMCP("keyword")
+for mod in MODULES:
+    mod.register(mcp=mcp)
+`,
+			"pkg/__init__.py": "",
+			"pkg/registry.py": `from . import app
+MODULES = (app,)
+`,
+			"pkg/app.py": `def register(mcp):
+    @mcp.tool(name="Pkg")
+    def pkg_tool(x: str):
+        """Package tool."""
+        return x
+`,
+		})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("cross-file module list gaps = %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:pkg/app.py:Pkg"}) {
+			t.Fatalf("cross-file module list tools = %+v", result.Tools)
+		}
+	})
+
+	t.Run("mutated module list fails closed", func(t *testing.T) {
+		result := extract(t, map[string]string{
+			"server.py": server + `from tools import register_all
+register_all(app)
+`,
+			"tools/__init__.py": `from . import app
+
+_MODULES = [app]
+_MODULES.append(app)
+
+def register_all(mcp):
+    for mod in _MODULES:
+        mod.register(mcp)
+`,
+			"tools/app.py": `def register(mcp):
+    @mcp.tool(name="App")
+    def app_tool(x: str):
+        return x
+`,
+		})
+		if len(result.ParseErrors) != 0 || len(result.Tools) != 0 {
+			t.Fatalf("mutated module list should fail closed: %+v", result)
+		}
+	})
+
+	t.Run("over cap module list fails closed", func(t *testing.T) {
+		var items strings.Builder
+		for i := range 129 {
+			if i > 0 {
+				items.WriteString(", ")
+			}
+			items.WriteString("app")
+		}
+		result := extract(t, map[string]string{
+			"server.py": server + `from tools import register_all
+register_all(app)
+`,
+			"tools/__init__.py": `from . import app
+_MODULES = [` + items.String() + `]
+def register_all(mcp):
+    for mod in _MODULES:
+        mod.register(mcp)
+`,
+			"tools/app.py": `def register(mcp):
+    @mcp.tool(name="App")
+    def app_tool(x: str):
+        return x
+`,
+		})
+		if len(result.ParseErrors) != 0 || len(result.Tools) != 0 {
+			t.Fatalf("over-cap module list should fail closed: %+v", result)
+		}
+	})
+
+	t.Run("staticmethod and classmethod stacked with tool decorator", func(t *testing.T) {
+		result := extract(t, map[string]string{"server.py": server + `class Tools:
+    @app.tool(name="static_tool")
+    @staticmethod
+    def run_static(x: str):
+        """Static tool."""
+        return x
+
+    @staticmethod
+    @app.tool(name="static_tool_two")
+    def run_static_two(y: str):
+        """Static two."""
+        return y
+
+    @app.tool(name="class_tool")
+    @classmethod
+    def run_class(cls, z: str):
+        """Class tool."""
+        return z
+`})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 {
+			t.Fatalf("gaps = %+v", result)
+		}
+		got := map[string]int{}
+		for _, tool := range result.Tools {
+			got[tool.Name] = len(tool.Parameters)
+		}
+		if len(got) != 3 || got["static_tool"] != 1 || got["static_tool_two"] != 1 || got["class_tool"] != 1 {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+	})
+}
+
+func TestSlice2OneHopDecoratorFactories(t *testing.T) {
+	factoryHeader := `from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+app = FastMCP("easy")
+
+def _read_only(title):
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def _write(title, destructive=True, idempotent=False):
+    return ToolAnnotations(title=title, readOnlyHint=False, destructiveHint=destructive, idempotentHint=idempotent, openWorldHint=False)
+
+def _tool(annotations, **kwargs):
+    return app.tool(title=annotations.title, annotations=annotations, **kwargs)
+`
+	t.Run("annotation helpers inferred names and multi-statement factory", func(t *testing.T) {
+		result := extract(t, map[string]string{"server.py": factoryHeader + `
+@_tool(_read_only("List projects"))
+async def list_projects():
+    """List projects."""
+    return []
+
+@_tool(_write("Create", destructive=True))
+async def create_project(name: str):
+    """Create a project."""
+    return name
+
+@_tool(_write("Replace", destructive=False))
+async def replace_project(name: str):
+    """Replace a project."""
+    return name
+`})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("gaps: parse=%+v reg=%+v desc=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:list_projects", "py:server.py:create_project", "py:server.py:replace_project"}) {
+			t.Fatalf("tools = %+v", result.Tools)
+		}
+		check := func(idx int, title string, ro, destructive bool) {
+			t.Helper()
+			tool := result.Tools[idx]
+			if strPtr(tool.Annotations.Title) != title || tool.DeclaredTitle == nil || *tool.DeclaredTitle != title ||
+				tool.Annotations.ReadOnlyHint == nil || *tool.Annotations.ReadOnlyHint != ro ||
+				tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint != destructive ||
+				tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
+				t.Fatalf("tool %s annotations = %+v title=%v", tool.Name, tool.Annotations, tool.DeclaredTitle)
+			}
+		}
+		check(0, "List projects", true, false)
+		check(1, "Create", false, true)
+		check(2, "Replace", false, false)
+	})
+
+	t.Run("nested factory inside register only emits when called", func(t *testing.T) {
+		base := `from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+def _read_only(title):
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def register(mcp):
+    def _tool(annotations, **kwargs):
+        return mcp.tool(title=annotations.title, annotations=annotations, **kwargs)
+
+    @_tool(_read_only("Nested"))
+    def nested_tool(value: str):
+        """Nested tool."""
+        return value
+`
+		uncalled := extract(t, map[string]string{"server.py": base})
+		if len(uncalled.ParseErrors) != 0 || len(uncalled.Tools) != 0 {
+			t.Fatalf("uncalled nested factory = %+v", uncalled)
+		}
+		called := extract(t, map[string]string{"server.py": base + "\nserver = FastMCP('called')\nregister(server)\n"})
+		if len(called.ParseErrors)+len(called.UnresolvedRegistrations)+len(called.UnresolvedDescriptions) != 0 {
+			t.Fatalf("called nested factory gaps = %+v", called)
+		}
+		if !slices.Equal(toolIDs(called.Tools), []string{"py:server.py:nested_tool"}) ||
+			derefStr(called.Tools[0].Annotations.Title) != "Nested" ||
+			called.Tools[0].Annotations.ReadOnlyHint == nil || !*called.Tools[0].Annotations.ReadOnlyHint {
+			t.Fatalf("called nested factory tools = %+v", called.Tools)
+		}
+	})
+
+	t.Run("cross-file re-exported decorator factory and helper", func(t *testing.T) {
+		result := extract(t, map[string]string{
+			"pkg/__init__.py": `from .factory import _tool, _read_only
+`,
+			"pkg/factory.py": `from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+mcp = FastMCP("factory")
+
+def _read_only(title):
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def _tool(annotations, **kwargs):
+    return mcp.tool(title=annotations.title, annotations=annotations, **kwargs)
+`,
+			"server.py": `from pkg import _tool, _read_only
+@_tool(_read_only("Cross file"))
+def cross_file_tool(arg: str):
+    """Cross file tool."""
+    return arg
+`,
+		})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("cross-file gaps: parse=%+v reg=%+v desc=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:cross_file_tool"}) {
+			t.Fatalf("cross-file tools = %+v", result.Tools)
+		}
+		tool := result.Tools[0]
+		if derefStr(tool.Annotations.Title) != "Cross file" || tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint {
+			t.Fatalf("cross-file annotations = %+v", tool.Annotations)
+		}
+	})
+
+	t.Run("cross-file factory with explicit server parameter", func(t *testing.T) {
+		result := extract(t, map[string]string{
+			"factory.py": `from mcp.types import ToolAnnotations
+def _read_only(title):
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def _tool(mcp, annotations, **kwargs):
+    return mcp.tool(title=annotations.title, annotations=annotations, **kwargs)
+`,
+			"server.py": `from mcp.server.fastmcp import FastMCP
+from factory import _tool, _read_only
+app = FastMCP("param")
+
+@_tool(app, _read_only("Param"))
+def param_tool(x: str):
+    """Param tool."""
+    return x
+`,
+		})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("param factory gaps = %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:param_tool"}) ||
+			derefStr(result.Tools[0].Annotations.Title) != "Param" {
+			t.Fatalf("param factory tools = %+v", result.Tools)
+		}
+	})
+
+	t.Run("dynamic name stays computed_name", func(t *testing.T) {
+		result := extract(t, map[string]string{"server.py": factoryHeader + `
+@_tool(_read_only("Dynamic"), name=compute())
+def computed_tool():
+    pass
+`})
+		if len(result.ParseErrors) != 0 || len(result.Tools) != 1 {
+			t.Fatalf("dynamic result = %+v", result)
+		}
+		if result.Tools[0].Name != "" || result.Tools[0].ToolID != "py:server.py:?1" {
+			t.Fatalf("dynamic tool = %+v", result.Tools[0])
+		}
+		want := []model.UnresolvedRegistration{{Path: "server.py", Line: 14, Reason: "computed_name"}}
+		if !slices.Equal(result.UnresolvedRegistrations, want) {
+			t.Fatalf("gaps = %+v, want %+v", result.UnresolvedRegistrations, want)
+		}
+	})
+
+	t.Run("typed helper defaults explicit name and factory body name", func(t *testing.T) {
+		result := extract(t, map[string]string{"server.py": `from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+app = FastMCP("typed")
+
+def _read_only(title: str) -> ToolAnnotations:
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def _typed_write(title: str, *, destructive: bool = True, idempotent: bool = False) -> ToolAnnotations:
+    return ToolAnnotations(title=title, readOnlyHint=False, destructiveHint=destructive, idempotentHint=idempotent, openWorldHint=False)
+
+def _tool(annotations, description="Factory description.", **kwargs):
+    return app.tool(title=annotations.title, description=description, annotations=annotations, **kwargs)
+
+def _named(annotations, **kwargs):
+    return app.tool(name="fixed_name", title=annotations.title, annotations=annotations, **kwargs)
+
+@_tool(_typed_write("Typed"), name="explicit_tool")
+async def ignored_function_name():
+    """Should be overridden."""
+
+@_tool(_read_only("Factory default"))
+async def default_desc_tool():
+    """Should be overridden by factory default."""
+
+@_named(_read_only("Named"))
+async def named_function():
+    """Named."""
+`})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("typed gaps = %+v", result)
+		}
+		names := map[string]model.ToolFact{}
+		for _, tool := range result.Tools {
+			names[tool.Name] = tool
+		}
+		if len(names) != 3 {
+			t.Fatalf("typed tools = %+v", result.Tools)
+		}
+		explicit := names["explicit_tool"]
+		if explicit.Annotations.DestructiveHint == nil || !*explicit.Annotations.DestructiveHint ||
+			explicit.Annotations.ReadOnlyHint == nil || *explicit.Annotations.ReadOnlyHint ||
+			derefStr(explicit.DeclaredDescription) != "Factory description." || derefStr(explicit.Annotations.Title) != "Typed" {
+			t.Fatalf("explicit tool = %+v", explicit)
+		}
+		if derefStr(names["default_desc_tool"].DeclaredDescription) != "Factory description." ||
+			derefStr(names["default_desc_tool"].Annotations.Title) != "Factory default" {
+			t.Fatalf("default tool = %+v", names["default_desc_tool"])
+		}
+		if _, ok := names["fixed_name"]; !ok {
+			t.Fatalf("fixed name tool missing: %+v", result.Tools)
+		}
+	})
+
+	t.Run("nested decorator wrapper factory statement forms", func(t *testing.T) {
+		result := extract(t, map[string]string{"server.py": `from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+app = FastMCP("forms")
+
+def _read_only(title):
+    return ToolAnnotations(title=title, readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+
+def _assigned(annotations, **kwargs):
+    d = app.tool(title=annotations.title, annotations=annotations, **kwargs)
+    return d
+
+def _wrapped(annotations, **kwargs):
+    def dec(fn):
+        return app.tool(title=annotations.title, annotations=annotations, **kwargs)(fn)
+    return dec
+
+@_assigned(_read_only("Assigned"))
+def assigned_tool():
+    """Assigned tool."""
+
+@_wrapped(_read_only("Wrapped"))
+def wrapped_tool():
+    """Wrapped tool."""
+`})
+		if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+			t.Fatalf("forms gaps = %+v", result)
+		}
+		if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:assigned_tool", "py:server.py:wrapped_tool"}) {
+			t.Fatalf("forms tools = %+v", result.Tools)
+		}
+	})
+}
+
+func strPtr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func TestPythonStringItemLoopStaysUnresolved(t *testing.T) {
