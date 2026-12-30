@@ -71,16 +71,18 @@ func isTestSource(name, lang string) bool {
 }
 
 type Snapshot struct {
-	root         *os.Root
-	htmlFiles    int
-	Files        []string          // sorted repo-relative POSIX source paths
-	SkillFiles   []string          // sorted repo-relative POSIX paths of copied SKILL.md bundles
-	HTMLFiles    []string          // sorted repo-relative POSIX paths of copied referenced UI HTML assets
-	Languages    []string          // sorted canonical languages of copied files
-	TSConfigs    []TSConfigAliases // sorted by snapshot-relative config directory
-	FilesSkipped []model.SkippedFile
-	closeOnce    sync.Once
-	closeErr     error
+	root          *os.Root
+	htmlFiles     int
+	manifestFiles int
+	Files         []string          // sorted repo-relative POSIX source paths
+	SkillFiles    []string          // sorted repo-relative POSIX paths of copied SKILL.md bundles
+	HTMLFiles     []string          // sorted repo-relative POSIX paths of copied referenced UI HTML assets
+	ManifestFiles []string          // sorted repo-relative POSIX paths of copied referenced tools.json manifests
+	Languages     []string          // sorted canonical languages of copied files
+	TSConfigs     []TSConfigAliases // sorted by snapshot-relative config directory
+	FilesSkipped  []model.SkippedFile
+	closeOnce     sync.Once
+	closeErr      error
 }
 
 func (s *Snapshot) Root() *os.Root { return s.root }
@@ -107,6 +109,9 @@ func (s *Snapshot) RepoRelPath(snapshotPath string) (string, bool) {
 		return cleaned, true
 	}
 	if _, ok := slices.BinarySearch(s.HTMLFiles, cleaned); ok {
+		return cleaned, true
+	}
+	if _, ok := slices.BinarySearch(s.ManifestFiles, cleaned); ok {
 		return cleaned, true
 	}
 	return "", false
@@ -205,9 +210,13 @@ func CreateSnapshotWithOptions(ctx context.Context, repoPath string, opts Option
 	if err := w.includeUIHTMLRefs(ctx, repo); err != nil {
 		return nil, fmt.Errorf("ingest referenced UI HTML: %w", err)
 	}
+	if err := w.includeManifestRefs(ctx, repo); err != nil {
+		return nil, fmt.Errorf("ingest referenced JSON manifests: %w", err)
+	}
 	slices.Sort(s.Files)
 	slices.Sort(s.SkillFiles)
 	slices.Sort(s.HTMLFiles)
+	slices.Sort(s.ManifestFiles)
 	slices.Sort(s.Languages)
 	slices.SortFunc(s.TSConfigs, func(a, b TSConfigAliases) int { return cmp.Compare(a.Dir, b.Dir) })
 	slices.SortFunc(s.FilesSkipped, func(a, b model.SkippedFile) int { return cmp.Compare(a.Path, b.Path) })

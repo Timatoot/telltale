@@ -25,17 +25,18 @@ type walkState struct {
 }
 
 type lowServer struct {
-	key             serverInstanceKey
-	provisional     bool
-	origin          serverOrigin
-	branches        map[string]*sitter.Node
-	pendingBranches []pendingLowBranch
-	dispatchers     int
-	callFnID        uint64
-	callRef         serverRef
-	listWires       []lowListWire
-	readWires       []lowReadWire
-	resources       *resourceDispatch
+	key              serverInstanceKey
+	provisional      bool
+	constructorWired bool
+	origin           serverOrigin
+	branches         map[string]*sitter.Node
+	pendingBranches  []pendingLowBranch
+	dispatchers      int
+	callFnID         uint64
+	callRef          serverRef
+	listWires        []lowListWire
+	readWires        []lowReadWire
+	resources        *resourceDispatch
 }
 
 type serverRef struct {
@@ -685,7 +686,24 @@ func (f *sourceFile) looksLikeToolListing(n *sitter.Node, env *scope, depth int)
 		}
 	case "call":
 		fn := n.ChildByFieldName("function")
-		return fn != nil && env.resolve(f.text(fn)) == "mcp.types.Tool"
+		if fn != nil && env.resolve(f.text(fn)) == "mcp.types.Tool" {
+			return true
+		}
+		if _, ok := f.parseJSONManifestLoad(n, env); ok {
+			return true
+		}
+		_, ok := f.toolListHelperSymbol(n, env)
+		return ok
+	case "subscript":
+		if key := f.metadataLiteral(n.ChildByFieldName("subscript"), env); key != nil && *key == "tools" {
+			base := n.ChildByFieldName("value")
+			if base != nil && (base.Kind() == "call" || base.Kind() == "identifier") {
+				return f.looksLikeToolListing(base, env, depth+1)
+			}
+		}
+		return false
+	case "dictionary":
+		return f.descriptorFromManifestDict(n, env) != nil
 	case "identifier":
 		b := f.lookupListing(env, f.text(n))
 		return b.tool != nil || b.toolList != nil || b.imported.file != ""
@@ -1919,7 +1937,7 @@ func (f *sourceFile) fieldAssignment(n *sitter.Node, env *scope) binding {
 		}
 		return b
 	}
-	b := f.serverBinding(f.serverType(n.ChildByFieldName("type"), env), n)
+	b := f.serverBinding(f.serverType(n.ChildByFieldName("type"), env), n, env)
 	if inst := f.classTypeRef(n.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
 		b.instanceClass = inst
 	}
@@ -1990,7 +2008,7 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 				continue
 			}
 			paramType := param.ChildByFieldName("type")
-			pb := f.serverBinding(f.serverType(paramType, env), param)
+			pb := f.serverBinding(f.serverType(paramType, env), param, env)
 			if pb.serverKind() == unknownServer {
 				if ref := f.serverTypeSymbol(paramType, env, 0); ref.file != "" {
 					pb.origin = serverOrigin{kind: originImport, ref: ref}

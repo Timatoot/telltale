@@ -38,6 +38,30 @@ func Extract(ctx context.Context, snap *ingest.Snapshot) (Result, error) {
 	return ExtractWithMatches(ctx, snap, nil)
 }
 
+func loadSnapshotManifests(snap *ingest.Snapshot) (map[string][]byte, error) {
+	if snap == nil || snap.Root() == nil || len(snap.ManifestFiles) == 0 {
+		return nil, nil
+	}
+	out := make(map[string][]byte, len(snap.ManifestFiles))
+	for _, rel := range snap.ManifestFiles {
+		info, err := snap.Root().Lstat(rel)
+		if err != nil {
+			return nil, fmt.Errorf("stat snapshot manifest %q: %w", rel, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() > facts.MaxToolManifestBytes {
+			continue
+		}
+		data, err := snap.Root().ReadFile(rel)
+		if err != nil {
+			return nil, fmt.Errorf("read snapshot manifest %q: %w", rel, err)
+		}
+		if len(data) <= facts.MaxToolManifestBytes {
+			out[rel] = data
+		}
+	}
+	return out, nil
+}
+
 // ExtractWithMatches joins engine spans while each snapshot file's CST is open.
 func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []opengrep.SinkMatch) (Result, error) {
 	var files []string
@@ -46,7 +70,11 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 			files = append(files, path)
 		}
 	}
-	return ExtractFiles(ctx, snap.Root(), files, matches)
+	manifests, err := loadSnapshotManifests(snap)
+	if err != nil {
+		return Result{}, err
+	}
+	return ExtractFilesWithManifests(ctx, snap.Root(), files, matches, manifests)
 }
 
 var pythonLanguage = sync.OnceValue(func() *sitter.Language {
@@ -55,6 +83,12 @@ var pythonLanguage = sync.OnceValue(func() *sitter.Language {
 
 // ExtractFiles processes the Python partition of a snapshot manifest.
 func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch) (Result, error) {
+	return ExtractFilesWithManifests(ctx, root, files, matches, nil)
+}
+
+// ExtractFilesWithManifests consumes pre-read ManifestFiles bytes under the
+// same offline snapshot boundary as source files.
+func ExtractFilesWithManifests(ctx context.Context, root *os.Root, files []string, matches []opengrep.SinkMatch, manifests map[string][]byte) (Result, error) {
 	byFile := make(map[string][]opengrep.SinkMatch)
 	bySource := make(map[string][]opengrep.SinkMatch)
 	hasContractSinks := false
@@ -111,6 +145,7 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 			rawSinks:         byFile[path],
 			sourceSinks:      bySource[path],
 			hasContractSinks: hasContractSinks,
+			manifests:        manifests,
 		}
 		if reason := f.parse(ctx, p); reason != "" {
 			parsed[idx].reason = reason
@@ -254,6 +289,7 @@ type sourceFile struct {
 
 	data       []byte
 	modules    map[string]string
+	manifests  map[string][]byte
 	helperRefs []helperReference
 
 	handlers                []handlerUse
@@ -611,7 +647,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			if right != nil && ((isModStmt && !f.unstable[name]) || (!isModStmt && !env.writes[name])) {
 				switch right.Kind() {
-				case "list", "tuple", "binary_operator":
+				case "list", "tuple", "binary_operator", "call", "subscript":
 					if tl := f.buildToolListExpr(right, env, 0); tl != nil {
 						b.toolList = tl
 						if isModStmt {
@@ -632,6 +668,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						}
 					}
 				case "dictionary":
+					if desc := f.descriptorFromManifestDict(right, env); desc != nil {
+						b.tool = desc
+						if isModStmt {
+							b.export = true
+						}
+					}
 					if hm := f.buildHandlerMapExpr(right, env, 0); hm != nil {
 						b.handlerMap = hm
 						f.allHandlerMaps = append(f.allHandlerMaps, hm)
@@ -721,6 +763,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			return "resource_limit"
 		}
 	case "return_statement":
+		if !state.low.list && !state.low.resource {
+			if !f.recordManualJSONRPCListReturn(n, env) {
+				return "resource_limit"
+			}
+		}
 		if state.factory != nil {
 			f.recordFactoryTransportReturn(state.factory.id, firstChild(n), env)
 			retVal := f.serverValue(firstChild(n), env)
@@ -893,7 +940,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					keywordOnly = keywordOnly || variadic
 					graph.Params = append(graph.Params, facts.Formal{Name: ident, Span: *f.location(param), NoPositional: keywordOnly, NoKeyword: variadic})
 					paramType := param.ChildByFieldName("type")
-					pb := f.serverBinding(f.serverType(paramType, signature), param)
+					pb := f.serverBinding(f.serverType(paramType, signature), param, env)
 					if pb.serverKind() == unknownServer && fnID != 0 {
 						if ref := f.serverTypeSymbol(paramType, signature, 0); ref.file != "" {
 							pb.origin = serverOrigin{kind: originImport, ref: ref}
@@ -924,7 +971,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				if first != nil &&
 					first.Kind() != "list_splat_pattern" && first.Kind() != "dictionary_splat_pattern" {
 					if ident := parameterName(first); ident != nil {
-						b := f.serverBinding(f.serverClasses[receiverClass.Id()], receiverClass)
+						b := f.serverBinding(f.serverClasses[receiverClass.Id()], receiverClass, env)
 						b.receiver = env.parent
 						b.receiverFields = make(map[string]binding)
 						if f.text(n.ChildByFieldName("name")) == "__init__" {
@@ -1299,7 +1346,7 @@ func (b binding) serverKind() serverKind {
 	return unknownServer
 }
 
-func (f *sourceFile) serverBinding(kind serverKind, site *sitter.Node) binding {
+func (f *sourceFile) serverBinding(kind serverKind, site *sitter.Node, env *scope) binding {
 	key := f.instanceKey(site.Id())
 	switch kind {
 	case fastServer:
@@ -1313,9 +1360,71 @@ func (f *sourceFile) serverBinding(kind serverKind, site *sitter.Node) binding {
 			low = &lowServer{key: key, branches: make(map[string]*sitter.Node), resources: new(resourceDispatch)}
 			f.lowInstances[site.Id()] = low
 		}
+		if !low.constructorWired {
+			low.constructorWired = true
+			f.wireConstructorCallbacks(low, site, env)
+		}
 		return binding{low: low, origin: serverOrigin{kind: originConcrete, role: lowLevelServer, instance: low.key}}
 	}
 	return binding{}
+}
+
+func (f *sourceFile) wireConstructorCallbacks(low *lowServer, site *sitter.Node, env *scope) {
+	if low == nil || env == nil || site == nil || site.Kind() != "call" {
+		return
+	}
+	args := site.ChildByFieldName("arguments")
+	if args == nil {
+		return
+	}
+	for arg := range children(args) {
+		if arg.Kind() != "keyword_argument" {
+			continue
+		}
+		name := f.text(arg.ChildByFieldName("name"))
+		switch name {
+		case "on_list_tools", "on_call_tool", "on_list_resources", "on_read_resource":
+		default:
+			continue
+		}
+		if !f.allowExpansion(64 + len(name) + len(f.path)) {
+			return
+		}
+		value := arg.ChildByFieldName("value")
+		ref, ok := f.wiredHandlerRef(value, env)
+		loc := *f.location(site)
+		switch name {
+		case "on_list_tools":
+			if !ok {
+				f.registrationGap(site, "dynamic_listing")
+				continue
+			}
+			low.listWires = append(low.listWires, lowListWire{ref: ref, location: loc, method: "list_tools", before: len(f.tools)})
+		case "on_list_resources":
+			if !ok {
+				f.registrationGap(site, "unresolved_resource")
+				continue
+			}
+			low.resources.hasListing = true
+			low.listWires = append(low.listWires, lowListWire{ref: ref, location: loc, method: "list_resources", before: len(f.tools)})
+		case "on_read_resource":
+			if !ok {
+				f.registrationGap(site, "unresolved_resource")
+				continue
+			}
+			low.resources.readers++
+			low.readWires = append(low.readWires, lowReadWire{ref: ref, location: loc})
+		case "on_call_tool":
+			low.dispatchers++
+			if ok {
+				if ref.localFnID != 0 {
+					low.callFnID = ref.localFnID
+				} else {
+					low.callRef = ref
+				}
+			}
+		}
+	}
 }
 
 func (f *sourceFile) namedServer(name string, env *scope) serverKind {
@@ -1748,7 +1857,7 @@ func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
 			kind = def.returnKind()
 		}
 		if kind != unknownServer {
-			b := f.serverBinding(kind, n)
+			b := f.serverBinding(kind, n, env)
 			b.transportNode = n.Id()
 			return b
 		}
