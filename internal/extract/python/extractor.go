@@ -177,6 +177,7 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 		}
 		summaries[path] = parsed[i].summary
 	}
+	resolveCrossFileSubclasses(summaries)
 	propagateServers(ctx, files, summaries)
 	for _, path := range files {
 		if s := summaries[path]; s != nil {
@@ -188,6 +189,7 @@ func ExtractFiles(ctx context.Context, root *os.Root, files []string, matches []
 			s.resolvePendingConsts(summaries)
 		}
 	}
+	applyServerMounts(summaries)
 	globalDispatches, globalResources := buildGlobalDispatchMaps(files, summaries)
 	for _, path := range files {
 		if s := summaries[path]; s != nil {
@@ -526,6 +528,23 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				previous := env.lookup(f.text(right))
 				b.fn = previous.fn
 			}
+			if right != nil && (right.Kind() == "identifier" || right.Kind() == "attribute" || right.Kind() == "parenthesized_expression") {
+				if kind := f.serverType(right, env); kind != unknownServer {
+					b.subclass = kind
+					b.origin = serverOrigin{}
+					b.low = nil
+					b.qualified = ""
+				}
+			}
+			if typeNode := n.ChildByFieldName("type"); typeNode != nil {
+				if kind := f.typeVarServerKind(typeNode, env, 0); kind != unknownServer &&
+					(b.subclass == unknownServer || b.subclass == kind) {
+					b.subclass = kind
+				}
+			}
+			if b.subclass != unknownServer && isModStmt && !f.unstable[name] {
+				b.export = true
+			}
 			if right != nil && state.body != 0 {
 				owner := f.graphs[state.body]
 				if state.low.body != 0 {
@@ -644,6 +663,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "call":
 		f.transportCall(n, env, state.body)
 		f.observeServerCall(n, env)
+		f.observeServerMount(n, env)
 		f.observePyRouterCall(n, env, state)
 		if !f.handleImperativeLowDecorator(n, env, state.loop) || !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
@@ -739,6 +759,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				}
 			}
 			b.subclass = f.serverSubclass(n, env)
+			b.baseClasses = f.classBaseClasses(n, env)
 			f.serverClasses[n.Id()] = b.subclass
 			b.classID = f.classID(n)
 			b.export = env.parent == nil && moduleStatement(n)
@@ -837,9 +858,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					variadic := pattern.Kind() == "list_splat_pattern" || pattern.Kind() == "dictionary_splat_pattern"
 					keywordOnly = keywordOnly || variadic
 					graph.Params = append(graph.Params, facts.Formal{Name: ident, Span: *f.location(param), NoPositional: keywordOnly, NoKeyword: variadic})
-					pb := f.serverBinding(f.serverType(param.ChildByFieldName("type"), signature), param)
+					paramType := param.ChildByFieldName("type")
+					pb := f.serverBinding(f.serverType(paramType, signature), param)
 					if pb.serverKind() == unknownServer && fnID != 0 {
-						pb.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: paramPos}
+						if ref := f.serverTypeSymbol(paramType, signature, 0); ref.file != "" {
+							pb.origin = serverOrigin{kind: originImport, ref: ref}
+						} else {
+							pb.origin = serverOrigin{kind: originParam, fnID: fnID, paramIdx: paramPos}
+						}
 					} else if pb.low != nil && fnID != 0 {
 						f.typedParamSlots[pb.low.key] = propParamSlot{file: f.path, fnID: fnID, paramIdx: paramPos}
 					}
@@ -864,7 +890,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				if first != nil &&
 					first.Kind() != "list_splat_pattern" && first.Kind() != "dictionary_splat_pattern" {
 					if ident := parameterName(first); ident != nil {
-						b := f.serverBinding(f.serverClasses[receiverClass.Id()], first)
+						b := f.serverBinding(f.serverClasses[receiverClass.Id()], receiverClass)
 						b.receiver = env.parent
 						b.receiverFields = make(map[string]binding)
 						if f.text(n.ChildByFieldName("name")) == "__init__" {
@@ -1071,12 +1097,54 @@ func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, 
 				merged.transportImport = imports[0]
 			}
 		}
+		if mergedKind, sawClass := mergeBranchSubclass(name, branchMaps, merged, pre, hasElse); sawClass {
+			merged.subclass = mergedKind
+		}
 		env.bind(name, merged)
 	}
 	if f.remaining < 0 {
 		return "resource_limit"
 	}
 	return ""
+}
+
+func mergeBranchSubclass(name string, branchMaps []map[string]binding, merged, pre binding, hasElse bool) (serverKind, bool) {
+	sawClass := pre.subclass != unknownServer || merged.subclass != unknownServer
+	for _, bm := range branchMaps {
+		if b, ok := bm[name]; ok && b.subclass != unknownServer {
+			sawClass = true
+		}
+	}
+	if !sawClass {
+		return merged.subclass, false
+	}
+	candidate := unknownServer
+	valid := true
+	consider := func(b binding) {
+		if b.subclass == unknownServer {
+			valid = false
+			return
+		}
+		if candidate == unknownServer {
+			candidate = b.subclass
+		} else if candidate != b.subclass {
+			valid = false
+		}
+	}
+	for _, bm := range branchMaps {
+		if b, ok := bm[name]; ok {
+			consider(b)
+		} else {
+			consider(pre)
+		}
+	}
+	if !hasElse {
+		consider(pre)
+	}
+	if !valid || candidate == unknownServer {
+		return unknownServer, true
+	}
+	return candidate, true
 }
 
 const serverInstance = "<MCP instance>"
@@ -1111,6 +1179,7 @@ type binding struct {
 	low             *lowServer
 	dispatch        *lowServer
 	subclass        serverKind
+	baseClasses     []classBaseRef
 	origin          serverOrigin
 	objOriginProps  map[string]serverOrigin
 	class           *classSummary
@@ -1274,6 +1343,11 @@ func (f *sourceFile) serverTypeDepth(n *sitter.Node, env *scope, depth int) serv
 				}
 			}
 		}
+		// Generic-subscripted server classes and generic bases: unwrap to the
+		// subscripted head (for example FastMCP[LifespanResultT] -> FastMCP).
+		if kind := f.serverTypeDepth(head, env, depth+1); kind != unknownServer {
+			return kind
+		}
 	case "binary_operator":
 		if op := n.ChildByFieldName("operator"); op == nil || f.text(op) != "|" {
 			return unknownServer
@@ -1296,6 +1370,216 @@ func (f *sourceFile) serverSubclass(n *sitter.Node, env *scope) serverKind {
 		}
 	}
 	return unknownServer
+}
+
+func (f *sourceFile) classBaseClasses(n *sitter.Node, env *scope) []classBaseRef {
+	var refs []classBaseRef
+	for base := range children(n.ChildByFieldName("superclasses")) {
+		if len(refs) >= 8 || !f.allowExpansion(32) {
+			break
+		}
+		if ref, ok := f.classBaseRef(base, env, 0); ok {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
+func (f *sourceFile) classBaseRef(n *sitter.Node, env *scope, depth int) (classBaseRef, bool) {
+	if n == nil || depth > maxDepth || n.EndByte()-n.StartByte() > 1024 {
+		return classBaseRef{}, false
+	}
+	for n != nil && (n.Kind() == "parenthesized_expression" || n.Kind() == "type") {
+		n = onlyChild(n)
+		depth++
+		if depth > maxDepth {
+			return classBaseRef{}, false
+		}
+	}
+	if n == nil {
+		return classBaseRef{}, false
+	}
+	if kind := f.serverTypeDepth(n, env, depth); kind != unknownServer {
+		return classBaseRef{kind: kind}, true
+	}
+	switch n.Kind() {
+	case "subscript", "generic_type":
+		var head *sitter.Node
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+		} else {
+			head = n.ChildByFieldName("value")
+		}
+		if head != nil {
+			return f.classBaseRef(head, env, depth+1)
+		}
+	case "identifier":
+		name := f.text(n)
+		b := env.lookup(name)
+		if b.imported.file != "" {
+			return classBaseRef{ref: b.imported}, true
+		}
+		if b.class != nil && b.export {
+			return classBaseRef{ref: symbol{file: f.path, name: b.class.name}}, true
+		}
+		if b.qualified == "" && b.fn == nil && b.low == nil && b.origin.kind == originNone &&
+			b.imported.file == "" && b.class == nil && !b.parameter {
+			return classBaseRef{ref: symbol{file: f.path, name: name}}, true
+		}
+	case "attribute":
+		if sym := f.moduleAttrSymbol(n.ChildByFieldName("object"), f.text(n.ChildByFieldName("attribute")), env); sym.file != "" {
+			return classBaseRef{ref: sym}, true
+		}
+	case "string":
+		if name := f.literal(n); name != nil {
+			b := env.lookup(*name)
+			if b.imported.file != "" {
+				return classBaseRef{ref: b.imported}, true
+			}
+			if b.class != nil && b.export {
+				return classBaseRef{ref: symbol{file: f.path, name: b.class.name}}, true
+			}
+		}
+	}
+	return classBaseRef{}, false
+}
+
+func (f *sourceFile) typeVarServerKind(n *sitter.Node, env *scope, depth int) serverKind {
+	if n == nil || depth > maxDepth || n.EndByte()-n.StartByte() > 1024 {
+		return unknownServer
+	}
+	switch n.Kind() {
+	case "type", "parenthesized_expression":
+		return f.typeVarServerKind(onlyChild(n), env, depth+1)
+	case "generic_type", "subscript":
+		var head *sitter.Node
+		var items iter.Seq[*sitter.Node]
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+			items = children(n.NamedChild(1))
+		} else {
+			head = n.ChildByFieldName("value")
+			items = children(n)
+		}
+		if head == nil {
+			return unknownServer
+		}
+		if !f.isTypeAnnotationBase(head, env) {
+			return unknownServer
+		}
+		for item := range items {
+			if item.StartByte() == head.StartByte() {
+				continue
+			}
+			return f.serverTypeDepth(item, env, depth+1)
+		}
+	}
+	return unknownServer
+}
+
+func (f *sourceFile) isTypeAnnotationBase(head *sitter.Node, env *scope) bool {
+	if head == nil {
+		return false
+	}
+	if head.Kind() == "identifier" {
+		txt := f.text(head)
+		if txt == "type" && (!env.isBound("type") || env.resolve("type") == "builtins.type") {
+			return true
+		}
+	}
+	switch env.resolve(f.text(head)) {
+	case "builtins.type", "typing.Type", "typing_extensions.Type":
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) serverTypeSymbol(n *sitter.Node, env *scope, depth int) symbol {
+	if n == nil || depth > maxDepth || n.EndByte()-n.StartByte() > 1024 {
+		return symbol{}
+	}
+	switch n.Kind() {
+	case "type", "parenthesized_expression":
+		return f.serverTypeSymbol(onlyChild(n), env, depth+1)
+	case "identifier":
+		name := f.text(n)
+		if f.isVarMutated(name, env) {
+			return symbol{}
+		}
+		b := env.lookup(name)
+		if b.imported.file != "" {
+			if f.allowExpansion(32 + len(b.imported.name)) {
+				return b.imported
+			}
+		}
+		if b.class != nil && b.export {
+			return symbol{file: f.path, name: b.class.name}
+		}
+	case "attribute":
+		if sym := f.moduleAttrSymbol(n.ChildByFieldName("object"), f.text(n.ChildByFieldName("attribute")), env); sym.file != "" {
+			return sym
+		}
+	case "string":
+		if name := f.literal(n); name != nil {
+			b := env.lookup(*name)
+			if b.imported.file != "" {
+				return b.imported
+			}
+			if b.class != nil && b.export {
+				return symbol{file: f.path, name: b.class.name}
+			}
+		}
+	case "generic_type", "subscript":
+		var head *sitter.Node
+		var items iter.Seq[*sitter.Node]
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+			items = children(n.NamedChild(1))
+		} else {
+			head = n.ChildByFieldName("value")
+			items = children(n)
+		}
+		if head == nil {
+			return symbol{}
+		}
+		switch env.resolve(f.text(head)) {
+		case "typing.Annotated", "typing_extensions.Annotated", "typing.Optional", "typing_extensions.Optional":
+			for item := range items {
+				if item.StartByte() == head.StartByte() {
+					continue
+				}
+				return f.serverTypeSymbol(item, env, depth+1)
+			}
+		case "typing.Union", "typing_extensions.Union":
+			var args []*sitter.Node
+			for item := range items {
+				if item.StartByte() == head.StartByte() {
+					continue
+				}
+				args = append(args, item)
+			}
+			if len(args) == 2 {
+				if isNoneType(args[0]) {
+					return f.serverTypeSymbol(args[1], env, depth+1)
+				}
+				if isNoneType(args[1]) {
+					return f.serverTypeSymbol(args[0], env, depth+1)
+				}
+			}
+		}
+		return f.serverTypeSymbol(head, env, depth+1)
+	case "binary_operator":
+		if op := n.ChildByFieldName("operator"); op != nil && f.text(op) == "|" {
+			left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+			if isNoneType(left) {
+				return f.serverTypeSymbol(right, env, depth+1)
+			}
+			if isNoneType(right) {
+				return f.serverTypeSymbol(left, env, depth+1)
+			}
+		}
+	}
+	return symbol{}
 }
 
 func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
@@ -1438,6 +1722,9 @@ func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
 			}
 			if fb.imported.file != "" {
 				return binding{origin: serverOrigin{kind: originFactoryCall, ref: fb.imported, instance: f.instanceKey(n.Id())}, transportNode: n.Id()}
+			}
+			if fb.class != nil && fb.export {
+				return binding{origin: serverOrigin{kind: originFactoryCall, ref: symbol{file: f.path, name: fb.class.name}, instance: f.instanceKey(n.Id())}, transportNode: n.Id()}
 			}
 		} else if fn.Kind() == "attribute" {
 			if sym := f.moduleAttrSymbol(fn.ChildByFieldName("object"), f.text(fn.ChildByFieldName("attribute")), env); sym.file != "" {

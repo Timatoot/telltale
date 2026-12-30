@@ -1007,3 +1007,364 @@ async def listing():
 		}
 	})
 }
+
+func TestSlice1MainbookSDKv2Reproduction(t *testing.T) {
+	r := extract(t, map[string]string{"mainbook.py": `from mcp.server import MCPServer
+from mcp_types import ToolAnnotations
+
+class StatelessHTTPMCPServer(MCPServer):
+    pass
+
+class OAuthAwareMCPServer(StatelessHTTPMCPServer):
+    pass
+
+def create_server():
+    server_type: type[MCPServer]
+    if transport_mode == "http":
+        server_type = OAuthAwareMCPServer
+    elif transport_mode == "sse":
+        server_type = StatelessHTTPMCPServer
+    else:
+        server_type = MCPServer
+    server = server_type("mainbook")
+    @server.tool(name="one", annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False))
+    def one(x: str):
+        """One."""
+        return x
+    @server.tool(name="two", annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False))
+    def two(y: int):
+        """Two."""
+        return y
+    return server
+
+server = create_server()
+
+@server.tool(name="three")
+def three(z: bool):
+    """Three."""
+    return z
+
+server.tool(name="four", description="Four.")(four)
+def four(a: str):
+    """Four doc."""
+    return a
+
+if enabled:
+    server.tool(name="five")((five))
+def five(b: str):
+    """Five."""
+    return b
+`})
+	if len(r.ParseErrors)+len(r.UnresolvedRegistrations)+len(r.UnresolvedDescriptions) != 0 {
+		t.Fatalf("unexpected coverage: parse=%+v reg=%+v desc=%+v", r.ParseErrors, r.UnresolvedRegistrations, r.UnresolvedDescriptions)
+	}
+	var names []string
+	for _, tool := range r.Tools {
+		names = append(names, tool.Name)
+	}
+	wantNames := []string{"one", "two", "three", "four", "five"}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("tools = %v, want %v", names, wantNames)
+	}
+	yes, no := true, false
+	if !reflect.DeepEqual(r.Tools[0].Annotations, model.Annotations{ReadOnlyHint: &yes, DestructiveHint: &no, OpenWorldHint: &no}) {
+		t.Fatalf("one annotations = %+v", r.Tools[0].Annotations)
+	}
+	if !reflect.DeepEqual(r.Tools[1].Annotations, model.Annotations{ReadOnlyHint: &no, DestructiveHint: &yes, OpenWorldHint: &no}) {
+		t.Fatalf("two annotations = %+v", r.Tools[1].Annotations)
+	}
+	for i, wantParam := range []string{"x", "y", "z", "a", "b"} {
+		if len(r.Tools[i].Parameters) != 1 || r.Tools[i].Parameters[0].Name != wantParam {
+			t.Fatalf("tool %s params = %+v", r.Tools[i].Name, r.Tools[i].Parameters)
+		}
+	}
+}
+
+func TestSlice1CrossFileSubclassMountsAndTaint(t *testing.T) {
+	errorHandling := `from typing import Generic, TypeVar
+from mcp.server.fastmcp import FastMCP
+
+T = TypeVar("T")
+
+class ErrorPreservingFastMCP(FastMCP[T], Generic[T]):
+    pass
+`
+	jiraSrc := `from error_handling import ErrorPreservingFastMCP
+
+jira_mcp = ErrorPreservingFastMCP("jira")
+
+@jira_mcp.tool(name="get_issue", description="Get issue.")
+def get_issue(key: str):
+    with open(key) as handle:
+        return handle.read()
+`
+	confluenceSrc := `from error_handling import ErrorPreservingFastMCP
+
+confluence_mcp = ErrorPreservingFastMCP("confluence")
+
+def check_write_access(fn):
+    return fn
+
+@confluence_mcp.tool(name="create_page", description="Create page.")
+@check_write_access
+def create_page(title: str):
+    return title
+`
+	snap, _ := snapshot(t, map[string]string{
+		"error_handling.py": errorHandling,
+		"jira.py":           jiraSrc,
+		"confluence.py":     confluenceSrc,
+		"main.py": `from mcp.server.fastmcp import FastMCP
+from jira import jira_mcp
+from confluence import confluence_mcp
+
+main_mcp = FastMCP("main")
+main_mcp.mount(jira_mcp, namespace="jira")
+main_mcp.mount(confluence_mcp, namespace="confluence")
+`,
+	})
+	sink := pySpan(t, "jira.py", jiraSrc, "with open(key)", "key")
+	result, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{{
+		RuleID: "fs-read", Span: sink, TaintedParameter: "key",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ParseErrors)+len(result.UnresolvedRegistrations)+len(result.UnresolvedDescriptions) != 0 {
+		t.Fatalf("unexpected coverage: parse=%+v reg=%+v desc=%+v", result.ParseErrors, result.UnresolvedRegistrations, result.UnresolvedDescriptions)
+	}
+	byName := make(map[string]model.ToolFact)
+	for _, tool := range result.Tools {
+		byName[tool.Name] = tool
+	}
+	if len(byName) != 2 || byName["jira_get_issue"].Name == "" || byName["confluence_create_page"].Name == "" {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	jiraTool := byName["jira_get_issue"]
+	if jiraTool.ToolID != "py:jira.py:jira_get_issue" || jiraTool.SourceLocation == nil ||
+		jiraTool.SourceLocation.Path != "jira.py" || len(jiraTool.Parameters) != 1 || jiraTool.Parameters[0].Name != "key" {
+		t.Fatalf("jira tool = %+v", jiraTool)
+	}
+	if len(result.Matches) != 1 || result.Matches[0].ToolID != jiraTool.ToolID ||
+		result.Matches[0].Span != sink || result.Matches[0].TaintedParameter != "key" {
+		t.Fatalf("matches = %+v", result.Matches)
+	}
+	for _, indicator := range result.MCPIndicators {
+		if indicator.Registration.Path == "main.py" && indicator.Registration.Reason == facts.MCPNoTools {
+			t.Fatalf("root composition triggered %s: %+v", facts.MCPNoTools, indicator)
+		}
+	}
+}
+
+func TestSlice1CrossFileMultiLevelTypedParamsAndConditionalNegatives(t *testing.T) {
+	r := extract(t, map[string]string{
+		"base.py": `from typing import Generic, TypeVar
+from mcp.server.fastmcp import FastMCP
+
+T = TypeVar("T")
+
+class BaseMCP(FastMCP[T], Generic[T]):
+    pass
+`,
+		"mid.py": `from base import BaseMCP
+
+class MidMCP(BaseMCP):
+    pass
+`,
+		"tools.py": `from mid import MidMCP
+
+def register(s: MidMCP):
+    @s.tool(name="typed_tool")
+    def typed_tool(value: str):
+        return value
+`,
+	})
+	if len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 || !slices.Equal(toolIDs(r.Tools), []string{"py:tools.py:typed_tool"}) {
+		t.Fatalf("cross-file typed param result = %+v", r)
+	}
+
+	negative := extract(t, map[string]string{"cycles.py": `from mcp.server import MCPServer
+from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel import Server
+
+class A(B):
+    pass
+
+class B(A):
+    pass
+
+a_mcp = A("a")
+b_mcp = B("b")
+a_mcp.mount(b_mcp, namespace="b")
+b_mcp.mount(a_mcp, namespace="a")
+
+first = FastMCP("first")
+second = FastMCP("second")
+first.mount(second, namespace="second")
+second.mount(first, namespace="first")
+
+@second.tool(name="cycle_tool")
+def cycle_tool():
+    pass
+
+class Good(MCPServer):
+    pass
+
+class NotServer:
+    pass
+
+class Low(Server):
+    pass
+
+def mixed():
+    server_type: type[MCPServer]
+    if flag:
+        server_type = Good
+    else:
+        server_type = NotServer
+    server = server_type("mixed")
+    @server.tool(name="hidden")
+    def hidden():
+        pass
+    return server
+
+def mixed_low():
+    server_type: type[MCPServer]
+    if flag:
+        server_type = Good
+    else:
+        server_type = Low
+    server = server_type("mixed-low")
+    @server.tool(name="hidden_low")
+    def hidden_low():
+        pass
+    return server
+`})
+	if len(negative.ParseErrors) != 0 {
+		t.Fatalf("negative parse errors: %+v", negative.ParseErrors)
+	}
+	if len(negative.Tools) != 1 || negative.Tools[0].Name != "cycle_tool" {
+		t.Fatalf("negative tools = %+v", negative.Tools)
+	}
+
+	starlette := extract(t, map[string]string{"asgi.py": `from mcp.server.fastmcp import FastMCP
+from starlette.applications import Starlette
+
+mcp = FastMCP("m")
+
+@mcp.tool(name="asgi_tool")
+def asgi_tool():
+    pass
+
+sub_app = Starlette()
+app = Starlette()
+app.mount("/mcp", sub_app)
+app.mount("/sse", mcp.streamable_http_app())
+`})
+	if len(starlette.ParseErrors)+len(starlette.UnresolvedRegistrations) != 0 ||
+		len(starlette.Tools) != 1 || starlette.Tools[0].Name != "asgi_tool" {
+		t.Fatalf("starlette mount result = %+v", starlette)
+	}
+}
+
+func TestSlice1MountFormsComputedNamespaceAndMultipleRoots(t *testing.T) {
+	r := extract(t, map[string]string{"mounts.py": `from mcp.server.fastmcp import FastMCP
+
+sub = FastMCP("sub")
+
+@sub.tool(name="read", description="Read.")
+def read():
+    return 1
+
+root = FastMCP("root")
+root.mount("jira", sub)
+
+pos = FastMCP("pos")
+pos.mount(sub, "posns")
+
+prefix = FastMCP("prefix")
+prefix.import_server(sub, prefix="imported")
+
+dynamic = FastMCP("dynamic")
+dynamic.mount(sub, namespace=get_namespace())
+`})
+	if len(r.ParseErrors) != 0 {
+		t.Fatalf("parse errors = %+v", r.ParseErrors)
+	}
+	var names []string
+	for _, tool := range r.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	want := []string{"imported_read", "jira_read", "posns_read", "read"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("mounted names = %v, want %v", names, want)
+	}
+	wantGap := model.UnresolvedRegistration{Path: "mounts.py", Line: 19, Reason: "computed_name"}
+	if !slices.Contains(r.UnresolvedRegistrations, wantGap) {
+		t.Fatalf("computed namespace gaps = %+v", r.UnresolvedRegistrations)
+	}
+	for _, tool := range r.Tools {
+		if tool.SourceLocation == nil || tool.SourceLocation.Path != "mounts.py" {
+			t.Fatalf("tool source location = %+v", tool)
+		}
+	}
+}
+
+func TestSlice1ServerClassVarAnnotationAndMultiLevelInstantiation(t *testing.T) {
+	r := extract(t, map[string]string{
+		"base.py": `from typing import Generic, TypeVar
+from mcp.server.fastmcp import FastMCP
+
+T = TypeVar("T")
+
+class BaseMCP(FastMCP[T], Generic[T]):
+    pass
+`,
+		"mid.py": `from base import BaseMCP
+
+class MidMCP(BaseMCP):
+    pass
+`,
+		"app.py": `from mid import MidMCP
+from mcp.server import MCPServer
+
+mcp = MidMCP("mid")
+
+@mcp.tool(name="deep_tool")
+def deep_tool(value: str):
+    return value
+
+def make_server():
+    server_type: type[MCPServer]
+    server = server_type("annotated")
+    @server.tool(name="annotated_tool")
+    def annotated_tool(flag: bool):
+        return flag
+    return server
+`})
+	if len(r.ParseErrors)+len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("coverage = %+v %+v", r.ParseErrors, r.UnresolvedRegistrations)
+	}
+	ids := toolIDs(r.Tools)
+	slices.Sort(ids)
+	want := []string{"py:app.py:annotated_tool", "py:app.py:deep_tool"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("tools = %v, want %v", ids, want)
+	}
+}
+
+func TestSlice1HTTPAppAndSDKModules(t *testing.T) {
+	r := extract(t, map[string]string{"sdk.py": `import dedalus_mcp
+import zeromcp
+from mcp.server.fastmcp import FastMCP
+
+server = dedalus_mcp.MCPServer("dedalus")
+zero = zeromcp.McpServer("zero")
+app = FastMCP("http")
+api = app.http_app()
+`})
+	if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || r.Transports[0].Kind != "streamable_http" {
+		t.Fatalf("http_app transports = %+v errors = %+v", r.Transports, r.ParseErrors)
+	}
+}

@@ -358,7 +358,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		receiverSym = f.transportSymbol(obj, env)
 		method = f.text(fn.ChildByFieldName("attribute"))
 		switch method {
-		case "run", "sse_app", "streamable_http_app":
+		case "run", "sse_app", "streamable_http_app", "http_app":
 			if f.serverValue(obj, env).qualified == serverInstance {
 				name = serverInstance + "." + method
 			}
@@ -422,10 +422,10 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		kind = "sse"
 	case name == "mcp.server.streamable_http_manager.StreamableHTTPSessionManager":
 		kind = "streamable_http"
-	case name == serverInstance+".sse_app" || name == serverInstance+".streamable_http_app":
+	case name == serverInstance+".sse_app" || name == serverInstance+".streamable_http_app" || name == serverInstance+".http_app":
 		f.transportAppOptions(id, args, env)
 		kind = "sse"
-		if method == "streamable_http_app" {
+		if method == "streamable_http_app" || method == "http_app" {
 			kind = "streamable_http"
 			if f.keyword(args, "host") == nil && keywordSplat(args) == nil {
 				if f.settingsHostMutated {

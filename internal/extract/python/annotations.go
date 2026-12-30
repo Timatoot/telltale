@@ -9,6 +9,27 @@ import (
 )
 
 var hintKeys = [...]string{"readOnlyHint", "destructiveHint", "openWorldHint"}
+var hintSnakeKeys = [...]string{"read_only_hint", "destructive_hint", "open_world_hint"}
+
+func isToolAnnotationsClass(class string) bool {
+	if !strings.HasSuffix(class, ".ToolAnnotations") {
+		return false
+	}
+	return strings.HasPrefix(class, "mcp.") || strings.HasPrefix(class, "mcp_types.") || strings.HasPrefix(class, "fastmcp.")
+}
+
+func keywordHint(args *sitter.Node, f *sourceFile, camel, snake string) *sitter.Node {
+	if args == nil {
+		return nil
+	}
+	if value := f.keyword(args, camel); value != nil {
+		return value
+	}
+	if snake != "" {
+		return f.keyword(args, snake)
+	}
+	return nil
+}
 
 // A missing hint stays nil. An unevaluable hint also gets a coverage record.
 func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope) (hints model.Annotations, declaredTitle *string, titleOpaque, annotationTitleOpaque bool) {
@@ -17,7 +38,7 @@ func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope
 	var nested *sitter.Node
 	if annotation != nil && annotation.Kind() == "call" {
 		class := env.resolve(f.text(annotation.ChildByFieldName("function")))
-		if strings.HasPrefix(class, "mcp.") && strings.HasSuffix(class, ".ToolAnnotations") {
+		if isToolAnnotationsClass(class) {
 			nested = annotation.ChildByFieldName("arguments")
 		}
 	}
@@ -59,9 +80,10 @@ func (f *sourceFile) readHints(tool *registration, args *sitter.Node, env *scope
 	}
 	opaque := hasSplat || (annotation != nil && annotation.Kind() != "none" && nested == nil)
 	for i, key := range hintKeys {
-		value := f.keyword(args, key)
+		snake := hintSnakeKeys[i]
+		value := keywordHint(args, f, key, snake)
 		if value == nil {
-			value = f.keyword(nested, key)
+			value = keywordHint(nested, f, key, snake)
 		}
 		if !opaque {
 			if value == nil || value.Kind() == "none" {

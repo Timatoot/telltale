@@ -110,6 +110,14 @@ type fieldAssignEdge struct {
 	origin  serverOrigin
 }
 
+type serverMountEdge struct {
+	parentOrigin serverOrigin
+	childOrigin  serverOrigin
+	namespace    *constExpr
+	hasNamespace bool
+	location     model.Location
+}
+
 type propParamSlot struct {
 	file     string
 	fnID     uint64
@@ -823,6 +831,118 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope) {
 	}
 }
 
+func (f *sourceFile) observeServerMount(call *sitter.Node, env *scope) {
+	if call == nil || f.remaining < 0 {
+		return
+	}
+	fn := call.ChildByFieldName("function")
+	if fn == nil || fn.Kind() != "attribute" {
+		return
+	}
+	method := f.text(fn.ChildByFieldName("attribute"))
+	if method != "mount" && method != "import_server" {
+		return
+	}
+	receiver := f.serverValue(fn.ChildByFieldName("object"), env)
+	if receiver.low != nil || (receiver.qualified != serverInstance && receiver.origin.kind == originNone) {
+		return
+	}
+	if receiver.origin.kind == originNone && receiver.qualified != serverInstance {
+		return
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return
+	}
+	var namespaceNode *sitter.Node
+	var namedServerArg *sitter.Node
+	hasNamespace := false
+	var pos []*sitter.Node
+	for arg := range children(args) {
+		switch arg.Kind() {
+		case "keyword_argument":
+			name := f.text(arg.ChildByFieldName("name"))
+			value := arg.ChildByFieldName("value")
+			switch name {
+			case "namespace", "prefix":
+				if !hasNamespace {
+					namespaceNode = value
+					hasNamespace = true
+				}
+			case "server", "child":
+				namedServerArg = value
+			}
+		case "list_splat", "dictionary_splat":
+			return
+		default:
+			pos = append(pos, arg)
+		}
+	}
+	isServerArg := func(n *sitter.Node) bool {
+		if n == nil {
+			return false
+		}
+		v := f.serverValue(n, env)
+		return v.qualified == serverInstance || v.low != nil || v.origin.kind != originNone
+	}
+	childNode := namedServerArg
+	if childNode == nil {
+		switch len(pos) {
+		case 0:
+			return
+		case 1:
+			if !isServerArg(pos[0]) {
+				return
+			}
+			childNode = pos[0]
+		default:
+			firstServer, secondServer := isServerArg(pos[0]), isServerArg(pos[1])
+			switch {
+			case firstServer && !secondServer && !hasNamespace:
+				childNode, namespaceNode, hasNamespace = pos[0], pos[1], true
+			case !firstServer && secondServer && !hasNamespace:
+				childNode, namespaceNode, hasNamespace = pos[1], pos[0], true
+			case firstServer:
+				childNode = pos[0]
+			case secondServer:
+				childNode = pos[1]
+				if !hasNamespace {
+					namespaceNode, hasNamespace = pos[0], true
+				}
+			default:
+				return
+			}
+		}
+	}
+	child := f.serverValue(childNode, env)
+	if child.origin.kind == originNone {
+		return
+	}
+	parent := receiver
+	if parent.origin.kind == originNone {
+		return
+	}
+	var namespaceExpr *constExpr
+	if hasNamespace && namespaceNode != nil {
+		if lit := f.metadataLiteral(namespaceNode, env); lit != nil {
+			namespaceExpr = &constExpr{kind: constExprString, str: *lit}
+		} else {
+			namespaceExpr = f.buildConstExpr(namespaceNode, env)
+		}
+	}
+	loc := *f.location(call)
+	if !f.allowExpansion(64 + len(loc.Path)) {
+		return
+	}
+	f.serverMounts = append(f.serverMounts, serverMountEdge{
+		parentOrigin: parent.origin,
+		childOrigin:  child.origin,
+		namespace:    namespaceExpr,
+		hasNamespace: hasNamespace,
+		location:     loc,
+	})
+}
+
 func (f *sourceFile) resolveForwardServerCalls(global *scope) {
 	for _, fc := range f.forwardServerCalls {
 		b := global.names[fc.fnName]
@@ -927,6 +1047,13 @@ func resolveFactoryTarget(modules map[string]*moduleSummary, file string, fnID u
 				if exp.class != nil && exp.class.wrapper != nil {
 					return fastServer, exp.class.wrapper
 				}
+				if exp.subclass != unknownServer {
+					var wrapper *fastWrapperClass
+					if exp.class != nil {
+						wrapper = exp.class.wrapper
+					}
+					return exp.subclass, wrapper
+				}
 				if exp.fn != nil && exp.fn.id != 0 {
 					return resolveFactoryTarget(modules, tmod.path, exp.fn.id, seen, depth+1, budget)
 				}
@@ -937,6 +1064,13 @@ func resolveFactoryTarget(modules map[string]*moduleSummary, file string, fnID u
 		if tmod != nil {
 			if exp.class != nil && exp.class.wrapper != nil {
 				return fastServer, exp.class.wrapper
+			}
+			if exp.subclass != unknownServer {
+				var wrapper *fastWrapperClass
+				if exp.class != nil {
+					wrapper = exp.class.wrapper
+				}
+				return exp.subclass, wrapper
 			}
 			if exp.fn != nil && exp.fn.id != 0 {
 				return resolveFactoryTarget(modules, tmod.path, exp.fn.id, seen, depth+1, budget)
@@ -954,6 +1088,13 @@ func resolveFactoryTarget(modules map[string]*moduleSummary, file string, fnID u
 						if rexp.class != nil && rexp.class.wrapper != nil {
 							return fastServer, rexp.class.wrapper
 						}
+						if rexp.subclass != unknownServer {
+							var wrapper *fastWrapperClass
+							if rexp.class != nil {
+								wrapper = rexp.class.wrapper
+							}
+							return rexp.subclass, wrapper
+						}
 						if rexp.fn != nil && rexp.fn.id != 0 {
 							return resolveFactoryTarget(modules, rmod.path, rexp.fn.id, seen, depth+1, budget)
 						}
@@ -970,6 +1111,76 @@ func resolveFactoryTarget(modules map[string]*moduleSummary, file string, fnID u
 		}
 	}
 	return unknownServer, nil
+}
+
+func resolveStaticServerOrigin(modules map[string]*moduleSummary, mod *moduleSummary, origin serverOrigin, seenRefs []symbol, depth int) []propResolvedServer {
+	if depth > maxPropDepth || mod == nil {
+		return nil
+	}
+	switch origin.kind {
+	case originConcrete:
+		if origin.role != unknownServer || origin.wrapper != nil {
+			role := origin.role
+			if role == unknownServer && origin.wrapper != nil {
+				role = fastServer
+			}
+			return []propResolvedServer{{role: role, instance: origin.instance, depth: 0, wrapper: origin.wrapper}}
+		}
+	case originImport:
+		if slices.Contains(seenRefs, origin.ref) {
+			return nil
+		}
+		seenRefs = append(seenRefs, origin.ref)
+		tmod, exp := resolveServerExport(modules, origin.ref, &mod.remaining)
+		if tmod != nil {
+			if exp.subclass != unknownServer {
+				var wrapper *fastWrapperClass
+				if exp.class != nil {
+					wrapper = exp.class.wrapper
+				}
+				return []propResolvedServer{{role: exp.subclass, instance: origin.instance, depth: 0, wrapper: wrapper}}
+			}
+			if exp.origin.kind != originNone {
+				return resolveStaticServerOrigin(modules, tmod, exp.origin, seenRefs, depth+1)
+			}
+		}
+	case originFactoryCall:
+		var r serverKind
+		var wrapper *fastWrapperClass
+		if origin.localFnID != 0 {
+			r, wrapper = resolveFactoryTarget(modules, mod.path, origin.localFnID, nil, 0, &mod.remaining)
+		} else if origin.ref.file != "" {
+			tmod, exp := resolveServerExport(modules, origin.ref, &mod.remaining)
+			if tmod != nil {
+				switch {
+				case exp.class != nil && exp.class.wrapper != nil:
+					r, wrapper = fastServer, exp.class.wrapper
+				case exp.subclass != unknownServer:
+					r = exp.subclass
+					if exp.class != nil {
+						wrapper = exp.class.wrapper
+					}
+				case exp.fn != nil && exp.fn.id != 0:
+					r, wrapper = resolveFactoryTarget(modules, tmod.path, exp.fn.id, nil, 0, &mod.remaining)
+				case exp.origin.kind != originNone:
+					if resolved := resolveStaticServerOrigin(modules, tmod, exp.origin, seenRefs, depth+1); len(resolved) > 0 {
+						role := resolved[0].role
+						if role == unknownServer && resolved[0].wrapper != nil {
+							role = fastServer
+						}
+						return []propResolvedServer{{role: role, instance: origin.instance, depth: 0, wrapper: resolved[0].wrapper}}
+					}
+				}
+			}
+		}
+		if r != unknownServer || wrapper != nil {
+			if r == unknownServer {
+				r = fastServer
+			}
+			return []propResolvedServer{{role: r, instance: origin.instance, depth: 0, wrapper: wrapper}}
+		}
+	}
+	return nil
 }
 
 func propagateServers(ctx context.Context, files []string, modules map[string]*moduleSummary) {
@@ -1016,61 +1227,8 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 		queue = append(queue, propQueueItem{isField: true, field: slot, val: val})
 	}
 
-	var resolveStaticOrigin func(mod *moduleSummary, origin serverOrigin, seenRefs []symbol, depth int) []propResolvedServer
-	resolveStaticOrigin = func(mod *moduleSummary, origin serverOrigin, seenRefs []symbol, depth int) []propResolvedServer {
-		if depth > maxPropDepth || mod == nil {
-			return nil
-		}
-		switch origin.kind {
-		case originConcrete:
-			if origin.role != unknownServer || origin.wrapper != nil {
-				role := origin.role
-				if role == unknownServer && origin.wrapper != nil {
-					role = fastServer
-				}
-				return []propResolvedServer{{role: role, instance: origin.instance, depth: 0, wrapper: origin.wrapper}}
-			}
-		case originImport:
-			if slices.Contains(seenRefs, origin.ref) {
-				return nil
-			}
-			seenRefs = append(seenRefs, origin.ref)
-			tmod, exp := resolveServerExport(modules, origin.ref, &mod.remaining)
-			if tmod != nil && exp.origin.kind != originNone {
-				return resolveStaticOrigin(tmod, exp.origin, seenRefs, depth+1)
-			}
-		case originFactoryCall:
-			var r serverKind
-			var wrapper *fastWrapperClass
-			if origin.localFnID != 0 {
-				r, wrapper = resolveFactoryTarget(modules, mod.path, origin.localFnID, nil, 0, &mod.remaining)
-			} else if origin.ref.file != "" {
-				tmod, exp := resolveServerExport(modules, origin.ref, &mod.remaining)
-				if tmod != nil {
-					switch {
-					case exp.class != nil && exp.class.wrapper != nil:
-						r, wrapper = fastServer, exp.class.wrapper
-					case exp.fn != nil && exp.fn.id != 0:
-						r, wrapper = resolveFactoryTarget(modules, tmod.path, exp.fn.id, nil, 0, &mod.remaining)
-					case exp.origin.kind != originNone:
-						if resolved := resolveStaticOrigin(tmod, exp.origin, seenRefs, depth+1); len(resolved) > 0 {
-							role := resolved[0].role
-							if role == unknownServer && resolved[0].wrapper != nil {
-								role = fastServer
-							}
-							return []propResolvedServer{{role: role, instance: origin.instance, depth: 0, wrapper: resolved[0].wrapper}}
-						}
-					}
-				}
-			}
-			if r != unknownServer || wrapper != nil {
-				if r == unknownServer {
-					r = fastServer
-				}
-				return []propResolvedServer{{role: r, instance: origin.instance, depth: 0, wrapper: wrapper}}
-			}
-		}
-		return nil
+	resolveStaticOrigin := func(mod *moduleSummary, origin serverOrigin, seenRefs []symbol, depth int) []propResolvedServer {
+		return resolveStaticServerOrigin(modules, mod, origin, seenRefs, depth)
 	}
 
 	resolveCallTarget := func(mod *moduleSummary, edge serverCallEdge) (*moduleSummary, uint64) {
@@ -1296,10 +1454,18 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			}
 			resolved := resolveOriginBindings(mod, dt.origin)
 			matched := false
+			var owner serverInstanceKey
+			ambiguousOwner := false
 			for _, v := range resolved {
 				if v.role == fastServer {
 					matched = true
-					break
+					if v.instance != (serverInstanceKey{}) {
+						if owner == (serverInstanceKey{}) {
+							owner = v.instance
+						} else if owner != v.instance {
+							ambiguousOwner = true
+						}
+					}
 				}
 			}
 			if !matched {
@@ -1312,6 +1478,9 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 				continue
 			}
 			mod.materializedTools = true
+			if owner != (serverInstanceKey{}) && !ambiguousOwner {
+				dt.reg.serverKey = owner
+			}
 			mod.tools = append(mod.tools, dt.reg)
 		}
 
@@ -1322,16 +1491,27 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			}
 			resolved := resolveOriginBindings(mod, dw.origin)
 			matched := false
+			var owner serverInstanceKey
+			ambiguousOwner := false
 			for _, v := range resolved {
 				if v.role == fastServer && v.wrapper != nil && v.wrapper.toolMethod(dw.method) {
 					matched = true
-					break
+					if v.instance != (serverInstanceKey{}) {
+						if owner == (serverInstanceKey{}) {
+							owner = v.instance
+						} else if owner != v.instance {
+							ambiguousOwner = true
+						}
+					}
 				}
 			}
 			if !matched {
 				continue
 			}
 			mod.materializedTools = true
+			if owner != (serverInstanceKey{}) && !ambiguousOwner {
+				dw.reg.serverKey = owner
+			}
 			mod.tools = append(mod.tools, dw.reg)
 		}
 
@@ -1410,6 +1590,173 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			slices.SortStableFunc(mod.registrations, func(a, b model.UnresolvedRegistration) int {
 				return cmp.Compare(a.Line, b.Line)
 			})
+		}
+	}
+}
+
+type resolvedMountEdge struct {
+	parent  serverInstanceKey
+	child   serverInstanceKey
+	segment string
+}
+
+func applyServerMounts(modules map[string]*moduleSummary) {
+	sortedFiles := slices.Sorted(maps.Keys(modules))
+	type nodeInfo struct {
+		incoming int
+		outgoing []resolvedMountEdge
+	}
+	nodes := make(map[serverInstanceKey]*nodeInfo)
+	ensureNode := func(k serverInstanceKey) *nodeInfo {
+		if n := nodes[k]; n != nil {
+			return n
+		}
+		n := &nodeInfo{}
+		nodes[k] = n
+		return n
+	}
+	for _, file := range sortedFiles {
+		mod := modules[file]
+		if mod == nil || len(mod.serverMounts) == 0 {
+			continue
+		}
+		for _, edge := range mod.serverMounts {
+			segment := ""
+			literal := false
+			if edge.hasNamespace {
+				if edge.namespace != nil {
+					if s := mod.evalConstString(modules, edge.namespace); s != nil {
+						segment = *s
+						literal = true
+					}
+				}
+				if !literal && mod.allowExpansion(64+len(edge.location.Path)) {
+					mod.registrations = append(mod.registrations, model.UnresolvedRegistration{
+						Path: edge.location.Path, Line: edge.location.StartLine, Reason: "computed_name",
+					})
+				}
+			}
+			parents := resolveStaticServerOrigin(modules, mod, edge.parentOrigin, nil, 0)
+			children := resolveStaticServerOrigin(modules, mod, edge.childOrigin, nil, 0)
+			for _, p := range parents {
+				if p.role != fastServer {
+					continue
+				}
+				for _, c := range children {
+					if c.role != fastServer || c.instance == (serverInstanceKey{}) || p.instance == (serverInstanceKey{}) {
+						continue
+					}
+					if p.instance == c.instance {
+						continue
+					}
+					pn := ensureNode(p.instance)
+					cn := ensureNode(c.instance)
+					pn.outgoing = append(pn.outgoing, resolvedMountEdge{parent: p.instance, child: c.instance, segment: segment})
+					cn.incoming++
+					mod.composedSurfaces = true
+				}
+			}
+		}
+	}
+	if len(nodes) == 0 {
+		return
+	}
+	prefixes := make(map[serverInstanceKey]map[string]bool)
+	addPrefix := func(k serverInstanceKey, prefix string) bool {
+		set := prefixes[k]
+		if set == nil {
+			set = make(map[string]bool)
+			prefixes[k] = set
+		}
+		if set[prefix] {
+			return false
+		}
+		if len(set) >= 32 {
+			return false
+		}
+		set[prefix] = true
+		return true
+	}
+	// Roots are server instances not mounted onto any other server.
+	rootKeys := make([]serverInstanceKey, 0, len(nodes))
+	for k, n := range nodes {
+		if n.incoming == 0 {
+			rootKeys = append(rootKeys, k)
+		}
+	}
+	slices.SortFunc(rootKeys, cmpInstanceKey)
+	joinMountPrefix := func(parent, segment string) string {
+		if segment == "" {
+			return parent
+		}
+		if parent == "" {
+			return segment
+		}
+		return parent + "_" + segment
+	}
+	type visitKey struct {
+		node   serverInstanceKey
+		prefix string
+	}
+	visited := make(map[visitKey]bool)
+	var walk func(node serverInstanceKey, prefix string, depth int, path map[serverInstanceKey]bool)
+	walk = func(node serverInstanceKey, prefix string, depth int, path map[serverInstanceKey]bool) {
+		info := nodes[node]
+		if info == nil || depth > maxPropDepth || visited[visitKey{node, prefix}] {
+			return
+		}
+		visited[visitKey{node, prefix}] = true
+		path[node] = true
+		defer delete(path, node)
+		for _, edge := range info.outgoing {
+			if path[edge.child] || depth+1 > maxPropDepth {
+				continue
+			}
+			nextPrefix := joinMountPrefix(prefix, edge.segment)
+			addPrefix(edge.child, nextPrefix)
+			walk(edge.child, nextPrefix, depth+1, path)
+		}
+	}
+	for _, root := range rootKeys {
+		addPrefix(root, "")
+		walk(root, "", 0, make(map[serverInstanceKey]bool))
+	}
+	// Apply each distinct prefix once per owned tool. Servers with no root
+	// path (for example pure mount cycles) retain their base names.
+	for _, file := range sortedFiles {
+		mod := modules[file]
+		if mod == nil || len(mod.tools) == 0 {
+			continue
+		}
+		var rewritten []registration
+		changed := false
+		for _, t := range mod.tools {
+			set, mounted := prefixes[t.serverKey]
+			if !mounted || len(set) == 0 {
+				rewritten = append(rewritten, t)
+				continue
+			}
+			keys := slices.Sorted(maps.Keys(set))
+			if t.name == nil {
+				rewritten = append(rewritten, t)
+				continue
+			}
+			for _, prefix := range keys {
+				nt := t
+				if prefix != "" {
+					name := prefix + "_" + *t.name
+					if !mod.allowExpansion(64 + len(name)) {
+						break
+					}
+					nt.name = new(name)
+					nt.Name = name
+					changed = true
+				}
+				rewritten = append(rewritten, nt)
+			}
+		}
+		if changed {
+			mod.tools = rewritten
 		}
 	}
 }

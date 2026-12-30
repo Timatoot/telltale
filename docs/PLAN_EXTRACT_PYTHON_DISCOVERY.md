@@ -110,24 +110,24 @@ flowchart TD
 - **Depends on:** Current `main` baseline
 - **Parallelizable with:** `PLAN_EXTRACT_TS_SDK_WRAPPERS`, `PLAN_EXTRACT_TS_ROUTERS_HANDLERS`
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/python/extractor.go`:
+  - [x] `[MODIFY]` `internal/extract/python/extractor.go`:
     - In `serverTypeDepth` (`:1215-1290`): unwrap `subscript` nodes (e.g., `FastMCP[LifespanResultT]` -> `n.ChildByFieldName("value")` = `FastMCP`) and `type[MCPServer]` annotations (`subscript` where base is `type` / `typing.Type` -> sets a `classRefKind` flag on the binding so instantiating `server = server_type(...)` yields a `serverInstance`!).
     - Track conditional server-class variable assignments across `if`/`elif`/`else` (`server_type = OAuthAwareMCPServer ... elif ...: server_type = StatelessHTTPMCPServer ... else: server_type = MCPServer`): when all assigned candidates have the same non-`unknownServer` `subclass` / constructor kind (and no unknown branch), bind `server_type` to that `serverClassKind` so `server = server_type(...)` binds `serverInstance` (`human-beyond/mainbook-mcp`, `[PYD-RISK-01]`).
     - Fix low-level `Server` subclass `self` identity (`extractor.go:866`, `:1196-1213`): key `self` on `receiverClass.Id()` (the enclosing class node ID) rather than `first.Id()` (the per-method `self` parameter node ID), so separate `list_tools` and `call_tool` methods on a `Server` subclass share the same `serverInstanceKey` and join dispatch cleanly.
-  - [ ] `[MODIFY]` `internal/extract/python/imports.go` & `internal/extract/python/server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/python/imports.go` & `internal/extract/python/server_prop.go`:
     - Add `dedalus_mcp` and `zeromcp` to `sdkModuleName` (`imports.go:114-117`).
     - Add `subclass serverKind` to `export` (`imports.go:152-166`) and populate it in `summarizeExports` (`:275-310`), plus `baseClasses []symbolRef` so multi-level cross-file subclass chains (`OAuthAwareMCPServer -> StatelessHTTPMCPServer -> MCPServer`, `ErrorPreservingFastMCP -> FastMCP[T]`, `AtlassianMCP -> FastMCP`) resolve in a bounded pre-propagation pass (depth ≤ 4, cycle-checked, sorted keys, `[PYD-RISK-01]`).
     - Resolve cross-file subclass instantiations (`jira_mcp = ErrorPreservingFastMCP(...)`), cross-file typed params (`def reg(s: ErrorPreservingFastMCP)`), and cross-file `class Sub(ImportedBase):` in `server_prop.go` (`resolveStaticOrigin` / `propagateServers`).
-  - [ ] `[MODIFY]` `internal/extract/python/annotations.go`, `routers.go`, `transports.go`:
+  - [x] `[MODIFY]` `internal/extract/python/annotations.go`, `routers.go`, `transports.go`:
     - In `readHints` (`annotations.go:20`) and `readAnnotationNode` (`routers.go:1354`): recognize `mcp_types.ToolAnnotations` and `fastmcp.*.ToolAnnotations` alongside `mcp.*.ToolAnnotations`, and accept snake_case kwargs (`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint`) alongside camelCase (`readOnlyHint`, etc.) (`mainbook-mcp`).
     - In `transports.go:286`: recognize FastMCP v2 `.http_app()` alongside `.run`, `.sse_app`, `.streamable_http_app`.
-  - [ ] `[MODIFY]` `internal/extract/python/patterns.go` & `internal/extract/python/server_prop.go`:
+  - [x] `[MODIFY]` `internal/extract/python/patterns.go` & `internal/extract/python/server_prop.go`:
     - **Forward-referenced callable handlers:** In `addTool` (`patterns.go:372-454`) / `f.handler` (`:1871-1902`), fall back to module-level hoisted function lookup (matching `resolveHandlerRef` in `routers.go:501-518`) so `server.tool(...)(output_folder)` works even if `output_folder` is defined later or inside a conditional branch; also unwrap parenthesized outer arg and `fn=` kwarg.
     - **FastMCP `mount()` / `import_server()` composition (`sooperset/mcp-atlassian`):**
       - Record CST-free `serverMountEdge{parentOrigin, childOrigin, namespaceExpr, location}` on `moduleSummary` ONLY when the receiver is a FastMCP/MCPServer (NOT a Starlette/FastAPI ASGI `app`, keeping `transports.go:567` untouched, `[PYD-RISK-02]`).
       - Support `main_mcp.mount(jira_mcp, namespace="jira")`, `main_mcp.mount(jira_mcp, prefix="jira")`, `main_mcp.mount("jira", jira_mcp)`, and `main_mcp.import_server(jira_mcp, prefix="jira")`.
       - During `propagateServers` (depth ≤ 4, cycle-checked, sorted keys): resolve mounted child server instances across files, apply literal namespace prefix `<ns>_<toolName>` in-place to the child server's tools (avoiding duplicate unprefixed + prefixed copies when a subserver is mounted onto a single root, `[PYD-RISK-02]`; if mounted under multiple distinct namespaces, emit one copy per distinct namespace cleanly), and mark the root file as having composed surfaces so it does not emit `mcp_sdk_no_tools_extracted`.
-  - [ ] `[MODIFY]` `internal/extract/python/extractor_test.go`, `internal/extract/python/patterns_test.go`:
+  - [x] `[MODIFY]` `internal/extract/python/extractor_test.go`, `internal/extract/python/patterns_test.go`:
     - Positive & negative tests covering:
       - Full `mainbook-mcp` reproduction: `from mcp.server import MCPServer`, `from mcp_types import ToolAnnotations`, 2-level subclass `OAuthAwareMCPServer(StatelessHTTPMCPServer(MCPServer))`, conditional `server_type` inside `create_server()`, nested `@server.tool(...)` with snake_case `ToolAnnotations`, and conditional `server.tool(...)(output_folder)` -> all 5 tools extracted with annotations and parameters!
       - Full `mcp-atlassian` reproduction: cross-file `class ErrorPreservingFastMCP(FastMCP[LifespanResultT], Generic[LifespanResultT]):`, `jira_mcp = ErrorPreservingFastMCP(...)`, `@jira_mcp.tool(...)`, `@confluence_mcp.tool(...)` + `@check_write_access`, and `main_mcp.mount(jira_mcp, namespace="jira")` -> tools prefixed `jira_*` / `confluence_*` with zero `mcp_sdk_no_tools_extracted` and original `jira.py` taint attribution preserved!

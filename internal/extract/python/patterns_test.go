@@ -1361,3 +1361,79 @@ def plain():
 		t.Fatalf("unexpected visible NUL metadata on plain docstring: %+v", plain)
 	}
 }
+
+func TestSlice1ForwardHandlersAndSnakeCaseAnnotations(t *testing.T) {
+	result := extract(t, map[string]string{"handlers.py": server + `from mcp_types import ToolAnnotations
+
+app.tool(name="paren")((later_one))
+app.tool(name="kw")(fn=later_two)
+
+def later_one(path: str):
+    """Later one."""
+    return path
+
+def later_two(count: int):
+    """Later two."""
+    return count
+
+@app.tool(name="snake_direct", read_only_hint=True, destructive_hint=False, open_world_hint=False)
+def snake_direct():
+    pass
+
+@app.tool(name="snake_nested", annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False))
+def snake_nested():
+    pass
+`})
+	if len(result.ParseErrors)+len(result.UnresolvedRegistrations) != 0 {
+		t.Fatalf("coverage = %+v", result)
+	}
+	byName := make(map[string]model.ToolFact)
+	for _, tool := range result.Tools {
+		byName[tool.Name] = tool
+	}
+	if len(byName) != 4 {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	if tool := byName["paren"]; len(tool.Parameters) != 1 || tool.Parameters[0].Name != "path" || derefStr(tool.DeclaredDescription) != "Later one." {
+		t.Fatalf("paren tool = %+v", tool)
+	}
+	if tool := byName["kw"]; len(tool.Parameters) != 1 || tool.Parameters[0].Name != "count" || derefStr(tool.DeclaredDescription) != "Later two." {
+		t.Fatalf("kw tool = %+v", tool)
+	}
+	yes, no := true, false
+	for _, name := range []string{"snake_direct", "snake_nested"} {
+		tool := byName[name]
+		if tool.Annotations.ReadOnlyHint == nil || !*tool.Annotations.ReadOnlyHint ||
+			tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint ||
+			tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
+			t.Fatalf("%s annotations = %+v (want %+v/%+v)", name, tool.Annotations, yes, no)
+		}
+	}
+}
+
+func TestSlice1LowLevelServerSubclassSelfIdentity(t *testing.T) {
+	result := extract(t, map[string]string{"server.py": `from mcp.server.lowlevel import Server
+from mcp.types import Tool
+
+class MyServer(Server):
+    def setup_list(self):
+        @self.list_tools()
+        async def listing():
+            return [Tool(name="ping", description="Ping.", inputSchema={"type": "object", "properties": {"target": {"type": "string", "description": "Target"}}})]
+
+    def setup_call(self):
+        @self.call_tool()
+        async def dispatch(name, arguments):
+            if name == "ping":
+                return arguments["target"]
+`})
+	if len(result.ParseErrors) != 0 || len(result.UnresolvedRegistrations) != 0 {
+		t.Fatalf("coverage = %+v %+v", result.ParseErrors, result.UnresolvedRegistrations)
+	}
+	if !slices.Equal(toolIDs(result.Tools), []string{"py:server.py:ping"}) {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	if len(result.Tools[0].Parameters) != 1 || result.Tools[0].Parameters[0].Name != "target" {
+		t.Fatalf("tool = %+v", result.Tools[0])
+	}
+}

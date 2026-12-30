@@ -3,7 +3,6 @@ package python
 import (
 	"maps"
 	"slices"
-	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -1351,7 +1350,7 @@ func (f *sourceFile) readAnnotationNode(tool *registration, annotation *sitter.N
 	var nested *sitter.Node
 	if annotation.Kind() == "call" {
 		class := env.resolve(f.text(annotation.ChildByFieldName("function")))
-		if strings.HasPrefix(class, "mcp.") && strings.HasSuffix(class, ".ToolAnnotations") {
+		if isToolAnnotationsClass(class) {
 			nested = annotation.ChildByFieldName("arguments")
 		}
 	}
@@ -1379,11 +1378,15 @@ func (f *sourceFile) readAnnotationNode(tool *registration, annotation *sitter.N
 	}
 	opaque := hasSplat || (nested == nil && annotation.Kind() != "dictionary") || !dictComplete
 	for i, key := range hintKeys {
+		snake := hintSnakeKeys[i]
 		var value *sitter.Node
 		if nested != nil {
-			value = f.keyword(nested, key)
+			value = keywordHint(nested, f, key, snake)
 		} else if dictFields != nil {
 			value = dictFields[key]
+			if value == nil {
+				value = dictFields[snake]
+			}
 		}
 		if !opaque {
 			if value == nil || value.Kind() == "none" {

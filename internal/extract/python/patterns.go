@@ -120,14 +120,14 @@ func (f *sourceFile) function(fn *sitter.Node, env *scope) *functionDef {
 	return def
 }
 
-func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, origin serverOrigin, fallbackGap string) bool {
+func (f *sourceFile) deferFastTool(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, origin serverOrigin, fallbackGap string, hoisted bool) bool {
 	savedTools := f.tools
 	savedReg := f.registrations
 	savedHandlers := f.handlers
 	f.tools = nil
 	f.registrations = nil
 	f.handlers = nil
-	ok := f.registerFunction(site, span, fn, imported, args, env, loop)
+	ok := f.registerFunction(site, span, fn, imported, args, env, loop, origin, hoisted)
 	stagedTools := f.tools
 	stagedHandlers := f.handlers
 	f.tools = savedTools
@@ -159,7 +159,7 @@ func (f *sourceFile) deferWrapperTool(site, span *sitter.Node, fn *functionDef, 
 	f.tools = nil
 	f.registrations = nil
 	f.handlers = nil
-	ok := f.registerFunction(site, span, fn, imported, args, env, loop)
+	ok := f.registerFunction(site, span, fn, imported, args, env, loop, origin, false)
 	stagedTools := f.tools
 	stagedHandlers := f.handlers
 	f.tools = savedTools
@@ -204,17 +204,17 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		if method0 == "mcp_tool" {
 			obj0 := expr.ChildByFieldName("object")
 			if obj0 != nil && f.receiverIsKnownServer(obj0, env) {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, f.serverValue(obj0, env).origin, false)
 			}
 			return true
 		}
 		if method0 == "tool" && f.isTrustedImportedServer(expr.ChildByFieldName("object"), env) {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, f.serverValue(expr.ChildByFieldName("object"), env).origin, false)
 		}
 	}
 	if expr.Kind() == "identifier" {
 		if f.isBareToolDecorator(f.text(expr), env, dec) {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, serverOrigin{}, false)
 		}
 		return true
 	}
@@ -222,7 +222,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		callee0 := expr.ChildByFieldName("function")
 		if callee0 != nil && callee0.Kind() == "identifier" {
 			if f.isBareToolDecorator(f.text(callee0), env, dec) {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, serverOrigin{}, false)
 			}
 			return true
 		}
@@ -231,12 +231,12 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 			if m0 == "mcp_tool" {
 				obj0 := callee0.ChildByFieldName("object")
 				if obj0 != nil && f.receiverIsKnownServer(obj0, env) {
-					return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+					return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, f.serverValue(obj0, env).origin, false)
 				}
 				return true
 			}
 			if m0 == "tool" && f.isTrustedImportedServer(callee0.ChildByFieldName("object"), env) {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, f.serverValue(callee0.ChildByFieldName("object"), env).origin, false)
 			}
 		}
 	}
@@ -245,10 +245,10 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		method := f.text(expr.ChildByFieldName("attribute"))
 		if method == "tool" {
 			if receiver.qualified == serverInstance {
-				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop)
+				return f.registerFunction(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, false)
 			}
 			if receiver.low == nil && receiver.origin.kind != originNone {
-				return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, "")
+				return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, nil, env, loop, receiver.origin, "", false)
 			}
 		}
 		if receiver.low == nil && receiver.qualified != serverInstance && method != "resource" && !isLowLevelDecoratorMethod(method) {
@@ -275,10 +275,10 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	method := f.text(attr.ChildByFieldName("attribute"))
 	if method == "tool" {
 		if receiver.qualified == serverInstance {
-			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop)
+			return f.registerFunction(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, false)
 		}
 		if receiver.low == nil && receiver.origin.kind != originNone {
-			return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, "")
+			return f.deferFastTool(dec, def, f.function(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, "", false)
 		}
 		return true
 	}
@@ -382,7 +382,10 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 	var ref *sitter.Node
 	factory := callee.Kind() == "call"
 	if factory {
-		ref = firstChild(args)
+		ref = f.keyword(args, "fn")
+		if ref == nil {
+			ref = firstChild(args)
+		}
 		args = callee.ChildByFieldName("arguments")
 		callee = callee.ChildByFieldName("function")
 	}
@@ -443,14 +446,50 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 	if fn != nil {
 		span = fn.node
 	}
+	hoisted := false
+	if fn == nil && imported.file == "" {
+		if sym, ok := f.hoistedFunctionRef(ref, env); ok {
+			imported = sym
+			hoisted = true
+		}
+	}
 	if deferred {
 		fallbackGap := ""
 		if method == "add_tool" && f.sdkLine != 0 {
 			fallbackGap = "unresolved_server_receiver"
 		}
-		return f.deferFastTool(call, span, fn, imported, args, env, loop, receiver.origin, fallbackGap)
+		return f.deferFastTool(call, span, fn, imported, args, env, loop, receiver.origin, fallbackGap, hoisted)
 	}
-	return f.registerFunction(call, span, fn, imported, args, env, loop)
+	return f.registerFunction(call, span, fn, imported, args, env, loop, receiver.origin, hoisted)
+}
+
+func (f *sourceFile) hoistedFunctionRef(ref *sitter.Node, env *scope) (symbol, bool) {
+	for depth := 0; ref != nil && ref.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		ref = firstChild(ref)
+	}
+	if ref == nil || ref.Kind() != "identifier" {
+		return symbol{}, false
+	}
+	name := f.text(ref)
+	if f.unstable[name] {
+		return symbol{}, false
+	}
+	for s := env; s != nil; s = s.parent {
+		if _, bound := s.names[name]; bound {
+			return symbol{}, false
+		}
+		if s.parent != nil {
+			if _, local := s.writes[name]; local {
+				return symbol{}, false
+			}
+			continue
+		}
+		if reassigned, ok := s.writes[name]; ok && !reassigned {
+			return symbol{file: f.path, name: name}, true
+		}
+		return symbol{}, false
+	}
+	return symbol{}, false
 }
 
 func (f *sourceFile) wiredHandlerRef(ref *sitter.Node, env *scope) (serverRef, bool) {
@@ -704,7 +743,7 @@ func (f *sourceFile) allowRegistration() bool {
 	return f.allowExpansion(recordBytes + len(f.path))
 }
 
-func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool) bool {
+func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, imported symbol, args *sitter.Node, env *scope, loop bool, server serverOrigin, hoisted bool) bool {
 	var name *string
 	reason := ""
 	if !f.allowRegistration() {
@@ -736,6 +775,10 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	}
 	tool := f.newTool(name, site, span, reason)
 	tool.pendingName = pendingName
+	tool.localHoisted = hoisted
+	if server.kind == originConcrete && server.instance != (serverInstanceKey{}) {
+		tool.serverKey = server.instance
+	}
 	if site.Kind() == "call" && fn != nil {
 		tool.DeclarationLocation = f.location(site)
 	}
@@ -1815,9 +1858,14 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 				initEnv.names[ident] = binding{receiverFields: fields}
 				continue
 			}
-			pb := f.serverBinding(f.serverType(param.ChildByFieldName("type"), env), param)
+			paramType := param.ChildByFieldName("type")
+			pb := f.serverBinding(f.serverType(paramType, env), param)
 			if pb.serverKind() == unknownServer {
-				pb.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: paramPos}
+				if ref := f.serverTypeSymbol(paramType, env, 0); ref.file != "" {
+					pb.origin = serverOrigin{kind: originImport, ref: ref}
+				} else {
+					pb.origin = serverOrigin{kind: originParam, fnID: ctorFnID, paramIdx: paramPos}
+				}
 			}
 			if inst := f.classTypeRef(param.ChildByFieldName("type"), env, 0); inst.local != nil || inst.imported.file != "" {
 				pb.instanceClass = inst
@@ -1869,6 +1917,9 @@ func (f *sourceFile) indexServerFields(class *sitter.Node, env *scope) map[strin
 }
 
 func (f *sourceFile) handler(ref *sitter.Node, env *scope) (*functionDef, symbol) {
+	for depth := 0; ref != nil && ref.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
+		ref = firstChild(ref)
+	}
 	if ref == nil {
 		return nil, symbol{}
 	}

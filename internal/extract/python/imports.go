@@ -3,6 +3,7 @@ package python
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -78,6 +79,9 @@ type moduleSummary struct {
 	fnParamNames            map[uint64][]string
 	classCtors              map[uint64]uint64
 	typedParamSlots         map[serverInstanceKey]propParamSlot
+	localFunctions          map[string]*functionSummary
+	composedSurfaces        bool
+	serverMounts            []serverMountEdge
 	materializedTools       bool
 	materializedResources   bool
 	registrations           []model.UnresolvedRegistration
@@ -113,7 +117,7 @@ func (f *sourceFile) recordSDKImport(n *sitter.Node) {
 
 func sdkModuleName(name string) bool {
 	pkg, _, _ := strings.Cut(name, ".")
-	return pkg == "mcp" || pkg == "fastmcp"
+	return pkg == "mcp" || pkg == "fastmcp" || pkg == "dedalus_mcp" || pkg == "zeromcp"
 }
 
 func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
@@ -149,6 +153,11 @@ type classRef struct {
 	imported symbol
 }
 
+type classBaseRef struct {
+	ref  symbol
+	kind serverKind
+}
+
 type export struct {
 	fn            *functionSummary
 	class         *classSummary
@@ -161,6 +170,8 @@ type export struct {
 	origin        serverOrigin
 	classID       uint64
 	ctorFnID      uint64
+	subclass      serverKind
+	baseClasses   []classBaseRef
 	ref           symbol
 	unstable      bool
 }
@@ -246,6 +257,8 @@ type registration struct {
 	pendingDesc             *constExpr
 	pendingTitle            *constExpr
 	pendingAnnTitle         *constExpr
+	localHoisted            bool
+	serverKey               serverInstanceKey
 }
 
 func (f *moduleSummary) allowExpansion(size int) bool {
@@ -274,15 +287,24 @@ func (f *sourceFile) bodySummary(body uintptr) bodySummary {
 
 func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 	f.exports = make(map[string]export)
-	for name, b := range global.names {
+	f.localFunctions = make(map[string]*functionSummary)
+	for _, name := range slices.Sorted(maps.Keys(global.names)) {
+		b := global.names[name]
 		if ctx.Err() != nil {
 			return false
 		}
 		if !b.export {
+			if b.fn != nil && !f.unstable[name] {
+				fn := f.buildLocalFunctionSummary(b.fn)
+				if !f.allowExpansion(128 + fn.metadataBytes) {
+					return false
+				}
+				f.localFunctions[name] = fn
+			}
 			continue
 		}
 		if b.fn == nil {
-			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 {
+			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
 				f.exports[name] = export{
 					class:         b.class,
 					instanceClass: b.instanceClass,
@@ -294,6 +316,8 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 					origin:        b.origin,
 					classID:       b.classID,
 					ctorFnID:      b.ctorFnID,
+					subclass:      b.subclass,
+					baseClasses:   slices.Clone(b.baseClasses),
 					ref:           b.imported,
 					unstable:      f.unstable[name],
 				}
@@ -305,8 +329,78 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			return false
 		}
 		f.exports[name] = export{fn: fn}
+		if !f.unstable[name] {
+			f.localFunctions[name] = fn
+		}
 	}
 	return true
+}
+
+// resolveCrossFileSubclasses resolves multi-level class inheritance chains that
+// cross module boundaries. Depth is capped, cycles fail closed, and every key
+// is processed in sorted order for deterministic results.
+func resolveCrossFileSubclasses(modules map[string]*moduleSummary) {
+	sortedFiles := slices.Sorted(maps.Keys(modules))
+	var resolve func(mod *moduleSummary, file, name string, seen []symbol, depth int) serverKind
+	resolve = func(mod *moduleSummary, file, name string, seen []symbol, depth int) serverKind {
+		if mod == nil || depth > maxPropDepth || !mod.allowExpansion(16+len(name)) {
+			return unknownServer
+		}
+		key := symbol{file: file, name: name}
+		if slices.Contains(seen, key) {
+			return unknownServer
+		}
+		seen = append(seen, key)
+		e, ok := mod.exports[name]
+		if !ok || e.unstable {
+			return unknownServer
+		}
+		if e.subclass != unknownServer {
+			return e.subclass
+		}
+		if e.class == nil && e.classID == 0 && len(e.baseClasses) == 0 {
+			return unknownServer
+		}
+		var resolved serverKind
+		for _, base := range e.baseClasses {
+			if base.kind != unknownServer {
+				resolved = base.kind
+				break
+			}
+			if base.ref.file == "" || base.ref.name == "" {
+				continue
+			}
+			target := modules[base.ref.file]
+			if target == nil {
+				continue
+			}
+			if k := resolve(target, base.ref.file, base.ref.name, seen, depth+1); k != unknownServer {
+				resolved = k
+				break
+			}
+		}
+		if resolved != unknownServer {
+			if !mod.allowExpansion(16 + len(name)) {
+				return unknownServer
+			}
+			e.subclass = resolved
+			mod.exports[name] = e
+		}
+		return resolved
+	}
+	for _, file := range sortedFiles {
+		mod := modules[file]
+		if mod == nil {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(mod.exports)) {
+			e := mod.exports[name]
+			if e.subclass != unknownServer || (e.class == nil && e.classID == 0 && len(e.baseClasses) == 0) {
+				continue
+			}
+			resolve(mod, file, name, nil, 0)
+		}
+	}
 }
 
 func resolveHandler(modules map[string]*moduleSummary, ref symbol) *functionSummary {
@@ -411,11 +505,18 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
 func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary, globalDispatches map[serverInstanceKey]*dispatchSummary, globalResources map[serverInstanceKey]*resourceDispatch) (Result, bool) {
+	indicators := f.indicators
+	if f.composedSurfaces {
+		indicators = slices.Clone(indicators)
+		indicators = slices.DeleteFunc(indicators, func(indicator facts.MCPIndicator) bool {
+			return indicator.Registration.Reason == facts.MCPNoTools
+		})
+	}
 	result := Result{
 		OAuthConfigIssues:       f.oauthIssues,
 		OAuthScopeDetected:      f.oauthScope,
 		UnresolvedRegistrations: f.registrations,
-		MCPIndicators:           f.indicators,
+		MCPIndicators:           indicators,
 	}
 	if !f.prepareImperativeResources(ctx, modules, globalResources, &result) || !f.linkResources(ctx, modules, globalResources, &result) {
 		return Result{}, false
@@ -423,8 +524,17 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	ordinals := make(map[string]int)
 	unknown := 0
 	emitTool := func(t registration) bool {
-		if t.imported.name != "" && !f.bindHandler(&t, resolveHandler(modules, t.imported), &result) {
-			return false
+		if t.imported.name != "" {
+			var fn *functionSummary
+			if t.localHoisted && t.imported.file == f.path {
+				fn = f.localFunctions[t.imported.name]
+			}
+			if fn == nil {
+				fn = resolveHandler(modules, t.imported)
+			}
+			if !f.bindHandler(&t, fn, &result) {
+				return false
+			}
 		}
 		if t.name == nil {
 			unknown++
