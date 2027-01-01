@@ -125,21 +125,21 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go`:
+  - [x] `[MODIFY]` `internal/model/report.go`:
     - Add `RawOutputSchema json.RawMessage` (`json:"-"`) to `ToolFact` alongside `RawInputSchema`.
-  - [ ] `[MODIFY]` `internal/extract/python/patterns.go` & `internal/extract/python/schema_capture.go` (or existing schema capture helper):
+  - [x] `[MODIFY]` `internal/extract/python/patterns.go` & `internal/extract/python/schema_capture.go` (or existing schema capture helper):
     - Capture explicit `output_schema=` / `outputSchema=` dict/JSON-schema literals on `FastMCP` / `MCPServer` `@mcp.tool(...)` and `add_tool(...)` into `ToolFact.RawOutputSchema` (using the same bounded literal serializer as `RawInputSchema`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/reg_wrapper.go`, `internal/extract/typescript/routers.go`, `internal/extract/typescript/wrapper_table.go`, `internal/extract/typescript/patterns.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/reg_wrapper.go`, `internal/extract/typescript/routers.go`, `internal/extract/typescript/wrapper_table.go`, `internal/extract/typescript/patterns.go`:
     - Remove `"outputSchema"` from the ignored config-key cases (`reg_wrapper.go:1028,3062`, `routers.go:3939,4037,4086`, `wrapper_table.go:842,2834`, `[PRB-RISK-01]`).
     - Extract explicit JSON Schema literal objects (and bounded static const references) assigned to `outputSchema` into `ToolFact.RawOutputSchema` (leave Zod expressions cleanly skipped without parse errors, matching `inputSchema` behavior).
-  - [ ] `[MODIFY]` `pkg/schemalint/lint.go` & `pkg/schemalint/refs.go`:
+  - [x] `[MODIFY]` `pkg/schemalint/lint.go` & `pkg/schemalint/refs.go`:
     - Add `LintOutputSchema(surface string, raw json.RawMessage, opts Options) []linttypes.Finding` (or `OutputSchema json.RawMessage` on `ToolInput` so `LintTool` lints both `inputSchema` and `outputSchema`, prefixing `outputSchema` finding `FieldPath`s with `"outputSchema"` / `"outputSchema.<path>"` while keeping `inputSchema` anchors unchanged!).
     - In `pkg/schemalint/refs.go`, walk `$id` string properties across the schema tree (bounded to `opts.MaxDepth+8`, never touching `$schema`, `[PRB-RISK-02]`): when `$id` is an absolute or remote URI (`strings.Contains(val, "://") || strings.HasPrefix(val, "//")` or non-fragment relative path modifying base URI), emit `remoteRefFinding(surface, fieldPath, "remote $id URI "+...+" alters base-URI resolution", excerpt)` (`SCHEMA-REMOTE-REF`, `high`, CWE-918/CWE-611).
-  - [ ] `[MODIFY]` `internal/rules/pkg_adapter.go` & `internal/rules/engine.go`:
+  - [x] `[MODIFY]` `internal/rules/pkg_adapter.go` & `internal/rules/engine.go`:
     - Pass `tool.RawOutputSchema` alongside `tool.RawInputSchema` into `pkg/schemalint` during static evaluation.
-  - [ ] `[MODIFY]` `internal/probe/schema.go` & `internal/probe/schema_test.go`:
+  - [x] `[MODIFY]` `internal/probe/schema.go` & `internal/probe/schema_test.go`:
     - Decode optional `OutputSchema json.RawMessage` (`json:"outputSchema,omitempty"`) on each `tools/list` entry and pass it to `schemalint` with the `"outputSchema"` anchor (`SCH-01`).
-  - [ ] `[ADD]` Unit tests in `pkg/schemalint/schemalint_test.go`, `internal/extract/{python,typescript}/`, and `internal/probe/schema_test.go` covering: `outputSchema` remote `$ref`, `outputSchema` ReDoS pattern, absolute/remote `$id` (`https://evil.example/base.json`), local fragment `$id` (`#foo`, clean), and benign `$schema` (`https://json-schema.org/draft/2020-12/schema`, clean).
+  - [x] `[ADD]` Unit tests in `pkg/schemalint/schemalint_test.go`, `internal/extract/{python,typescript}/`, and `internal/probe/schema_test.go` covering: `outputSchema` remote `$ref`, `outputSchema` ReDoS pattern, absolute/remote `$id` (`https://evil.example/base.json`), local fragment `$id` (`#foo`, clean), and benign `$schema` (`https://json-schema.org/draft/2020-12/schema`, clean).
 - **Verification:**
   ```bash
   CGO_ENABLED=1 go test -race -count=1 ./pkg/schemalint/... ./internal/extract/... ./internal/rules/... ./internal/probe/...
@@ -151,13 +151,13 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/rawprobe/client.go`:
+  - [x] `[MODIFY]` `internal/rawprobe/client.go`:
     - Add `DoParallel(ctx context.Context, reqs []Request) ([]*Response, []error)` (capped at e.g. 16 concurrent requests, synchronized via a start barrier `close(start)` so paired requests arrive simultaneously, returning results in deterministic input index order without data races).
     - Add unit tests in `internal/rawprobe/client_test.go` verifying synchronized dispatch and clean cancellation.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go` & `internal/probe/runner.go`:
+  - [x] `[MODIFY]` `internal/probe/catalog.go` & `internal/probe/runner.go`:
     - Register `findingHTTPCrossClientLeak = "HTTP-CROSS-CLIENT-LEAK"` (`CheckID: "HTTP-08"`, `Severity: model.Critical`, `Family: model.FamilyHTTPConformance`, `CWE: []string{"CWE-362", "CWE-200"}`, `OWASP: []string{"MCP01", "MCP07"}`, `NormativeLevel: model.NormativeMUST`).
     - Register `{Name: "http-concurrent-isolation", CheckID: "HTTP-08", RequiresOptIn: true, RequiresDiscovery: true, Run: CheckConcurrentIsolation}` in `DefaultChecks()` (`[PRB-RISK-07]`).
-  - [ ] `[MODIFY]` `internal/probe/http_transport.go` & `internal/probe/http_transport_test.go`:
+  - [x] `[MODIFY]` `internal/probe/http_transport.go` & `internal/probe/http_transport_test.go`:
     - Implement `CheckConcurrentIsolation(cc *CheckContext) CheckResult`:
       - Choose two disjoint read-only JSON-RPC methods with identical `"id": 1`: primary pair `tools/list` (expecting JSON result object containing `"tools"` array) and `ping` (expecting empty JSON result object `{}` without `"tools"`), or `prompts/list` (expecting `"prompts"`) when advertised.
       - On stateful `2025-11-25`, initialize two distinct sessions via `initialize` (with best-effort `DELETE /mcp` cleanup via `defer`) so Stream A and Stream B carry independent `Mcp-Session-Id` headers.
@@ -174,16 +174,16 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/config/probe.go`, `internal/config/probe_test.go`, `cmd/telltale/probe.go`, `cmd/telltale/probe_test.go`:
+  - [x] `[MODIFY]` `internal/config/probe.go`, `internal/config/probe_test.go`, `cmd/telltale/probe.go`, `cmd/telltale/probe_test.go`:
     - Add `WrongAudToken`, `WrongAudTokenEnv`, `WrongAudTokenFile` fields and CLI flags `--wrong-aud-token`, `--wrong-aud-token-env`, `--wrong-aud-token-file` (mutually exclusive, max 16 KiB regular file, whitespace trimmed).
     - Wire `WrongAudToken` into `Config.RedactedProbeSecrets()` with identical raw/base64/URL/JWT-payload variant expansion (`[PRB-RISK-05]`) and pass `WrongAudToken` into `probe.Config` and `probe.CheckContext`.
-  - [ ] `[MODIFY]` `internal/probe/http_transport.go` & `internal/probe/http_transport_test.go`:
+  - [x] `[MODIFY]` `internal/probe/http_transport.go` & `internal/probe/http_transport_test.go`:
     - In `CheckDNSRebinding` (`HTTP-01`), add read-only POST probes carrying `Content-Type: text/plain` (and `Content-Type: application/x-www-form-urlencoded`) with a JSON-RPC body and spoofed `Origin: http://evil.example`.
     - Flag `200`/`202` JSON-RPC execution responses via `probeExecuted(resp)` under `HTTP-DNS-REBINDING-ORIGIN` with anchor `"content-type:text/plain:origin:" + badProbeOrigin` (and `"content-type:form:origin:" + badProbeOrigin`). Treat `400`/`401`/`403`/`415` as benign.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`:
+  - [x] `[MODIFY]` `internal/probe/catalog.go`:
     - Register `findingAuthAudienceBypass = "AUTH-AUDIENCE-BYPASS"` (`CheckID: "AUTH-03"`, `Severity: model.Critical`, `Family: model.FamilyAuthSecurity`, `CWE: []string{"CWE-287", "CWE-346"}`, `OWASP: []string{"MCP07"}`, `SpecRefs: []string{"RFC-8707", "RFC-6750"}`, `NormativeLevel: model.NormativeMUST`).
     - Register `findingAuthDCRSSRFJWKS = "AUTH-DCR-SSRF-JWKS"` (`CheckID: "AUTH-05"`, `Severity: model.High`, `Family: model.FamilyAuthSecurity`, `CWE: []string{"CWE-918", "CWE-345"}`, `OWASP: []string{"MCP07"}`, `SpecRefs: []string{"RFC-7591", "SEP-991"}`, `NormativeLevel: model.NormativeMUST`).
-  - [ ] `[MODIFY]` `internal/probe/oauth.go` & `internal/probe/oauth_test.go`:
+  - [x] `[MODIFY]` `internal/probe/oauth.go` & `internal/probe/oauth_test.go`:
     - **`AUTH-01` (`isAbsoluteOAuthURL`, line 908):** Tighten to require `strings.EqualFold(parsed.Scheme, "https")` (reject plain `http://` `resource_metadata` URLs under `AUTH-PRM-INVALID`, anchor `"insecure_resource_metadata_scheme"`). Update existing `httptest` fixtures in `oauth_test.go` to TLS where benign PRM is expected and add an explicit positive test confirming plain-HTTP `resource_metadata` emits `AUTH-PRM-INVALID` (`[PRB-RISK-04]`).
     - **`AUTH-03` (`CheckOAuthTokenValidation`):** When `cc.WrongAudToken != ""`, send an MCP request with `Authorization: Bearer <WrongAudToken>`; if the server accepts (`200`/`202` JSON-RPC execution), emit `AUTH-AUDIENCE-BYPASS` (`critical`); if `401`/`403`, record clean; if `WrongAudToken == ""`, skip cleanly (never `inconclusive`).
     - **`AUTH-04` (`cimdNegativeClientIDs`, line 874):** Expand with loopback (`https://127.0.0.1/client.json`, `https://[::1]/client.json`), RFC 1918 private IPs (`https://10.0.0.1/client.json`, `https://172.16.0.1/client.json`, `https://192.168.1.1/client.json`), and private DNS targets (`https://localhost/client.json`, `https://metadata.google.internal/client.json`).
@@ -199,12 +199,12 @@ flowchart TD
 
 - **Depends on:** Slice 3
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/probe/tasks.go`:
+  - [x] `[MODIFY]` `internal/probe/tasks.go`:
     - Extract/rename `analyzeTaskIDPredictability` (`tasks.go:709`) into shared package-internal helper `analyzeIDPredictability(ids []string, now time.Time) (string, bool)` (keep a thin `analyzeTaskIDPredictability` wrapper if referenced by `tasks_test.go`).
-  - [ ] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go`, `internal/probe/types.go`:
+  - [x] `[MODIFY]` `internal/probe/catalog.go`, `internal/probe/runner.go`, `internal/probe/types.go`:
     - Register `findingAuthSessionAsAuth = "AUTH-SESSION-AS-AUTH"` (`critical`, CWE-287), `findingAuthSessionCrossPrincipalHijack = "AUTH-SESSION-CROSS-PRINCIPAL-HIJACK"` (`high`, CWE-639/CWE-863), and `findingAuthSessionIDPredictable = "AUTH-SESSION-ID-PREDICTABLE"` (`high`, CWE-330) all under `CheckID: "AUTH-09"`, `Family: model.FamilyAuthSecurity`, `Era: model.Era20251125`, `NormativeLevel: model.NormativeMUST`.
     - Register `{Name: "oauth-session-security", CheckID: "AUTH-09", RequiresOptIn: true, RequiresDiscovery: true, Run: CheckSessionSecurity}` in `DefaultChecks()`.
-  - [ ] `[ADD]` `internal/probe/session.go` & `internal/probe/session_test.go`:
+  - [x] `[ADD]` `internal/probe/session.go` & `internal/probe/session_test.go`:
     - Implement `CheckSessionSecurity(cc *CheckContext) CheckResult`:
       - Gate strictly on `cc.Era == model.Era20251125 && cc.Negotiation.SessionID != ""`; otherwise return `CheckResult{Status: StatusCompleted, Detail: "not_applicable: stateless era or no Mcp-Session-Id"}` (`[PRB-RISK-06]`).
       - **Sub-check 1 (`AUTH-SESSION-AS-AUTH`):** When `cc.Negotiation.AuthRequired && cc.HasTokenA()` (or unauthenticated baseline returns 401), replay Principal A's `Mcp-Session-Id` on a read-only `tools/list` / `ping` request **without** `Authorization`. If `probeExecuted(resp)`, emit `AUTH-SESSION-AS-AUTH` (`critical`).
@@ -222,10 +222,10 @@ flowchart TD
 
 - **Depends on:** Slices 1–4
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/probe/p2_sarif_acceptance_test.go` (or add `p3_sarif_acceptance_test.go`):
+  - [x] `[MODIFY]` `internal/probe/p2_sarif_acceptance_test.go` (or add `p3_sarif_acceptance_test.go`):
     - Validate SARIF `2.1.0` schema compliance (`check-jsonschema`) across every new finding ID (`HTTP-CROSS-CLIENT-LEAK`, `AUTH-AUDIENCE-BYPASS`, `AUTH-DCR-SSRF-JWKS`, `AUTH-SESSION-AS-AUTH`, `AUTH-SESSION-CROSS-PRINCIPAL-HIJACK`, `AUTH-SESSION-ID-PREDICTABLE`).
-  - [ ] `[ADD]` Static positive & negative `outputSchema` / `$id` fixtures under `testdata/fixtures/output_schema/`.
-  - [ ] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/test-matrix.md`.
+  - [x] `[ADD]` Static positive & negative `outputSchema` / `$id` fixtures under `testdata/fixtures/output_schema/`.
+  - [x] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/test-matrix.md`.
 
 ---
 

@@ -127,7 +127,7 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go`:
+  - [x] `[MODIFY]` `internal/model/report.go`:
     - Add `PromptFact`, `PromptArgument`, and `InstructionFact`:
       ```go
       type PromptArgument struct {
@@ -159,12 +159,12 @@ flowchart TD
       ```
     - Add `Prompts []PromptFact` (`json:"prompts,omitempty"`) and `ServerInstructions []InstructionFact` (`json:"server_instructions,omitempty"`) to `ScanReport`, and `PromptsDiscovered int` (`json:"prompts_discovered,omitempty"`) to `Coverage`.
     - Update `ScanReport.Sort()` to sort `Prompts` by `PromptID` (and inner `Arguments` by `Name`, `InferredSinks` via `sortSinks`) and `ServerInstructions` by `InstructionID`.
-  - [ ] `[MODIFY]` `internal/model/identity.go`:
+  - [x] `[MODIFY]` `internal/model/identity.go`:
     - Add `PromptIDForLanguage(lang, path string, name *string, ordinal int) string` (`"prompt:" + ToolIDForLanguage(lang, EncodeSurfaceIDPath(path), name, ordinal)`), `LivePromptID(name string) string` (`"live-prompt:" + name`), and `InstructionIDForLanguage(lang, path string, ordinal int) string` (`"instr:" + languagePrefix(lang) + EncodeSurfaceIDPath(path) + "#" + strconv.Itoa(ordinal)`).
     - Add `PromptPoisonFingerprint(ruleID, path, promptID, field, matchedContent string) string` and `InstructionPoisonFingerprint(ruleID, path, instructionID, matchedContent string) string` using `Fingerprint(...)`.
-  - [ ] `[MODIFY]` `internal/extract/facts/facts.go`:
+  - [x] `[MODIFY]` `internal/extract/facts/facts.go`:
     - Add `Prompts []model.PromptFact` and `ServerInstructions []model.InstructionFact` to `facts.Result` and merge them cleanly in multi-language aggregation (`internal/extract/extract.go`).
-  - [ ] `[MODIFY]` `internal/report/json.go`, `internal/report/html.go`, `internal/report/terminal.go`:
+  - [x] `[MODIFY]` `internal/report/json.go`, `internal/report/html.go`, `internal/report/terminal.go`:
     - Project and sanitize `r.Prompts` and `r.ServerInstructions` in `presentation.report()` (keep `nil` when empty so `omitempty` preserves byte-identical `1.2` output, `[PRM-RISK-01]`, `[PRM-RISK-06]`).
     - Render prompt/instruction counts in Terminal/HTML summaries only when non-zero.
 - **Verification:**
@@ -178,16 +178,16 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/python/extractor.go` & `internal/extract/python/patterns.go`:
+  - [x] `[MODIFY]` `internal/extract/python/extractor.go` & `internal/extract/python/patterns.go`:
     - Extract `instructions=` keyword argument on `FastMCP(..., instructions=...)` and `MCPServer(..., instructions=...)` (resolving string literals and bounded constant/concatenation aliases via existing constant resolver); emit `InstructionFact` when resolved (or `Resolved: false` if dynamic, without breaking non-strict runs).
     - Extract `@mcp.prompt(...)` / `@server.prompt(...)` decorators (with optional `name=`, `title=`, `description=`, docstring fallback, function parameters as `PromptArgument`s, handler span as `SourceLocation`, and bounded static return string/f-string constant parts into `TemplateLiterals`, max 16 × 32 KiB).
     - Extract low-level `@server.list_prompts()` and `@server.get_prompt()` registrations and join by literal prompt name when resolvable.
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor.go`, `internal/extract/typescript/patterns.go`, `internal/extract/typescript/routers.go`, `internal/extract/typescript/nestjs.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor.go`, `internal/extract/typescript/patterns.go`, `internal/extract/typescript/routers.go`, `internal/extract/typescript/nestjs.go`:
     - Extract `instructions` property from `new McpServer(info, { instructions })` and `new Server(info, { instructions })` second argument options object (literal/template-literal/const alias) into `ServerInstructions`.
     - Extract `server.prompt(name, ...)` and `server.registerPrompt(name, config, handler)` (including `title`, `description`, `argsSchema` argument names/required flags, handler span, and static string/template return literals into `TemplateLiterals`).
     - Extract low-level `server.setRequestHandler(ListPromptsRequestSchema, ...)` and `server.setRequestHandler(GetPromptRequestSchema, ...)` handlers (mirroring `ListResourcesRequestSchema` / `ReadResourceRequestSchema` dispatch extraction).
     - Extract NestJS `@Prompt({ name, description, ... })` methods in `internal/extract/typescript/nestjs.go` into `Prompts` (including `@Payload()` / parameter extraction and handler span).
-  - [ ] `[MODIFY]` `internal/extract/typescript/nestjs_test.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/nestjs_test.go`:
     - Update `PromptOnly` test (`nestjs_test.go:412`) to assert `len(r.Prompts) == 1` (`name: "summary"`, `description: "Summary prompt"`), `len(r.Tools) == 0`, `len(r.Resources) == 0`, and zero `MCPNoTools` / `MCPUnsupportedFramework` false gaps (`[PRM-RISK-05]`).
 - **Verification:**
   ```bash
@@ -200,15 +200,15 @@ flowchart TD
 
 - **Depends on:** Slice 2
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/poison.go`, `internal/rules/transport.go`:
+  - [x] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/poison.go`, `internal/rules/transport.go`:
     - Add rule constants `PoisonServerInstructions = "POISON-SERVER-INSTRUCTIONS"` and `PoisonPromptTemplate = "POISON-PROMPT-TEMPLATE"` to `internal/rules/` (registered in an additive v1.3 rule map alongside `wifCatalog` so frozen Schema `1.2` `catalog` tests stay intact, with `staticRuleV13Metadata` entries: `checkID: "POI-01"`, `owasp: ["MCP03", "MCP06"]`, `normativeLevel: model.NormativeMUST`).
     - Add `EvaluatePromptsAndInstructions(prompts []model.PromptFact, instructions []model.InstructionFact, matches []opengrep.SinkMatch, verify bool) ([]model.PromptFact, []model.Finding, []VerificationHypothesis)`:
       - Run `evalPoisonText("description", instr.Text, false)` over each resolved `InstructionFact` (preserving multiline layout + 64-byte negation lookbehind, `[PRM-RISK-02]`). Emit `POISON-SERVER-INSTRUCTIONS` (`high`; `StaticStatus: model.Proven` + `ConfidenceHigh` if `m.RuleID == invisible`, else `Suspected` + `ConfidenceMedium`; `SurfaceID: instr.InstructionID`, `ToolID: ""`, `Evidence.Detail: "instructions:" + triggerClass(m.RuleID)`).
       - Run `evalPoisonText(...)` over each `PromptFact` field (`name`, `title`, `description`, `arg:<name>.description`, and each `template[i]` in `TemplateLiterals`, treating `description`/`template` as multiline). Emit `POISON-PROMPT-TEMPLATE` (`high`; `Proven` on invisible Unicode else `Suspected`; `SurfaceID: p.PromptID`, `ToolID: ""`, `Evidence.Detail: field + ":" + triggerClass(m.RuleID)`).
       - Evaluate attributed `SinkMatch`es whose `SurfaceID == p.PromptID` through the existing FS/CMD/SSRF/SQL taint evaluators (mirroring resource taint evaluation in `EvaluateSurfaces`), populating `p.InferredSinks` and emitting standard findings with `ToolID: ""`, `SurfaceID: p.PromptID`.
-  - [ ] `[MODIFY]` `internal/extract/python/sinks.go` & `internal/extract/typescript/sinks.go`:
+  - [x] `[MODIFY]` `internal/extract/python/sinks.go` & `internal/extract/typescript/sinks.go`:
     - Wire `PromptFact` handler spans into `joinBody` and Go depth-4 helper call-chain propagation so Opengrep matches for FS/CMD/SSRF/SQL rules inside prompt handlers (or helpers called up to depth 4 by prompt handlers) set `match.SurfaceID = prompt.PromptID` and validate parameter names against `prompt.Arguments` (`[PRM-RISK-04]`).
-  - [ ] `[MODIFY]` `internal/audit/static.go`:
+  - [x] `[MODIFY]` `internal/audit/static.go`:
     - Pass `result.Prompts` and `result.ServerInstructions` into `rules.EvaluatePromptsAndInstructions(...)`, attach `Prompts` / `ServerInstructions` / `Coverage.PromptsDiscovered` onto `ScanReport`.
     - Update `promoteZeroSurfaceCoverage` (`static.go:196`) and `unattributed_leads` condition (`static.go:142`) so `len(result.Prompts) > 0` counts as a discovered surface (`[PRM-RISK-05]`).
 - **Verification:**
@@ -222,15 +222,15 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/mcpclient/types.go` & `internal/mcpclient/client.go`:
+  - [x] `[MODIFY]` `internal/mcpclient/types.go` & `internal/mcpclient/client.go`:
     - Extend `initializeResult` to decode optional `Instructions *string` (`json:"instructions,omitempty"`) and `Capabilities struct { Prompts json.RawMessage `json:"prompts,omitempty"` }` (`json:"capabilities,omitempty"`). Expose `ServerInstructions() *string` and `SupportsPrompts() bool` on `*Client`.
     - Add `LivePrompt`, `LivePromptArgument`, `PromptMessage`, and `GetPromptResult` types.
     - Add `ListPrompts(ctx context.Context) ([]LivePrompt, error)` (paginated with `nextCursor`, capped identically to `ListTools` / `ListResources`, handling `-32601` gracefully via a typed `ErrMethodNotSupported` sentinel when unadvertised, `[PRM-RISK-03]`).
     - Add `GetPrompt(ctx context.Context, name string, args map[string]string) (GetPromptResult, error)` (bounded frame size, read-only).
-  - [ ] `[MODIFY]` `internal/verify/rugpull.go`:
+  - [x] `[MODIFY]` `internal/verify/rugpull.go`:
     - Capture `instructions` and paginated `prompts/list` in the baseline and post-turn snapshots inside `RunRugPullFuzz` (skipping `prompts/list` cleanly when `!client.SupportsPrompts()` or on `-32601`).
     - Hash canonicalized `instructions` and `prompts/list` alongside `tools/list` and `resources/list`; emit `POISON-STATEFUL-RUG-PULL` on mid-session mutation (including diffing new prompt descriptions/instructions through `rules.EvalPoisonText`).
-  - [ ] `[MODIFY]` `internal/verify/orchestrator.go` & `internal/verify/poison.go` (or dedicated prompt poison verifier helper):
+  - [x] `[MODIFY]` `internal/verify/orchestrator.go` & `internal/verify/poison.go` (or dedicated prompt poison verifier helper):
     - During Stage 1 `--verify` runtime discovery, evaluate live `initialize.instructions`, `prompts/list` metadata, and read-only `prompts/get` message text (zero-required-arg prompts + `"sample"` for simple required string args; skip >8 required args or non-string args; cap at 16 calls per run, `[PRM-RISK-04]`) through `rules.EvalPoisonText`.
     - Emit runtime-confirmed `POISON-SERVER-INSTRUCTIONS` / `POISON-PROMPT-TEMPLATE` findings when live-only poisoning is detected, or attach `confirmed` evidence to matching static findings.
 - **Verification:**
@@ -244,19 +244,19 @@ flowchart TD
 
 - **Depends on:** Slices 3 & 4
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/rawprobe/negotiate.go`:
+  - [x] `[MODIFY]` `internal/rawprobe/negotiate.go`:
     - Capture optional `Instructions string` and `SupportsPrompts bool` on `EraNegotiation` from `initialize` (2025-11-25) and `server/discover` (2026-07-28 / 2027-draft) responses without breaking existing negotiation fields.
-  - [ ] `[MODIFY]` `internal/probe/catalog.go` & `internal/probe/runner.go`:
+  - [x] `[MODIFY]` `internal/probe/catalog.go` & `internal/probe/runner.go`:
     - Register `POISON-SERVER-INSTRUCTIONS` and `POISON-PROMPT-TEMPLATE` in `findingCatalog` with `CheckID: "POI-01"`, `Severity: model.High`, `Family: model.FamilyPoisoning`, `CWE: []string{"CWE-74", "CWE-116"}`, `OWASP: []string{"MCP03", "MCP06"}`, `NormativeLevel: model.NormativeMUST`.
     - Register `{Name: "prompt-instruction-poison", CheckID: "POI-01", RequiresDiscovery: true, Run: CheckPromptAndInstructionPoison}` in `DefaultChecks()` (read-only, `RequiresOptIn: false`).
-  - [ ] `[ADD]` `internal/probe/prompts.go` & `internal/probe/prompts_test.go`:
+  - [x] `[ADD]` `internal/probe/prompts.go` & `internal/probe/prompts_test.go`:
     - Implement `CheckPromptAndInstructionPoison(cc *CheckContext) CheckResult`:
       - Evaluate `cc.Negotiation.Instructions` via `rules.EvalPoisonText("description", ...)`, emitting `POISON-SERVER-INSTRUCTIONS` via `cc.probeFinding(...)` (`ProbeFingerprint`).
       - When `cc.Negotiation.SupportsPrompts` (or probing `prompts/list` with `-32601` treated as benign unimplemented), paginate `prompts/list` (max 50 pages, 1 MiB cap) and inspect prompt `name`, `title`, `description`, `arguments[].description` via `rules.EvalPoisonText`, emitting `POISON-PROMPT-TEMPLATE`.
       - For up to 16 zero-required-arg prompts, send read-only `prompts/get` with `arguments: {}` and inspect returned text messages via `rules.EvalPoisonText` (treating `-32601`/`-32602` cleanly as non-fatal).
     - Test 100% offline with `httptest.NewServer` covering: poisoned instructions, benign negated instructions (zero findings), poisoned `prompts/list`, poisoned `prompts/get`, `-32601` unadvertised prompts (clean `completed`), and pagination/truncation safety.
-  - [ ] `[ADD]` Positive & negative static fixtures under `testdata/fixtures/prompts_instructions/` (Python `FastMCP`/`MCPServer` + TypeScript `McpServer`/`registerPrompt`/NestJS `@Prompt`, covering poisoned instructions, poisoned prompt template, negated benign instructions, tainted prompt handler FS/CMD sink, and clean prompt handler).
-  - [ ] `[MODIFY]` Living docs (present tense only, no milestone banners): `docs/SPEC.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/cross-file-discovery.md`, `docs/architecture/dynamic-verify.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
+  - [x] `[ADD]` Positive & negative static fixtures under `testdata/fixtures/prompts_instructions/` (Python `FastMCP`/`MCPServer` + TypeScript `McpServer`/`registerPrompt`/NestJS `@Prompt`, covering poisoned instructions, poisoned prompt template, negated benign instructions, tainted prompt handler FS/CMD sink, and clean prompt handler).
+  - [x] `[MODIFY]` Living docs (present tense only, no milestone banners): `docs/SPEC.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/cross-file-discovery.md`, `docs/architecture/dynamic-verify.md`, `docs/architecture/live-probe.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
 
 ---
 

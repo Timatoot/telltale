@@ -115,15 +115,15 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/opengrep/rules/typescript/cmd_taint.yaml` & `cmd_arg_taint.yaml` (plus paired `.ts` test files):
+  - [x] `[MODIFY]` `internal/opengrep/rules/typescript/cmd_taint.yaml` & `cmd_arg_taint.yaml` (plus paired `.ts` test files):
     - Trace untrusted input into `new StdioClientTransport({ command: $CMD, ... })` → `cmd-exec` (`CMD-INJECTION`).
     - Trace untrusted input into `new StdioClientTransport({ command: "...", args: $ARGS, ... })`: emit `cmd-exec` when constant `command` is an interpreter (`sh`, `bash`, `zsh`, `cmd`, `powershell`, `pwsh`, `python`, `python3`, `node`, `deno`, `bun`, `npx`, `uvx`, `ruby`, `perl`), and `cmd-arg-exec` (`CMD-ARG-INJECTION`) when constant `command` is a non-interpreter executable (`[SRK-RISK-01]`).
-  - [ ] `[MODIFY]` `internal/opengrep/rules/python/cmd_taint.yaml` & `cmd_arg_taint.yaml` (plus paired `.py` test files):
+  - [x] `[MODIFY]` `internal/opengrep/rules/python/cmd_taint.yaml` & `cmd_arg_taint.yaml` (plus paired `.py` test files):
     - Trace untrusted input into `StdioServerParameters(command=$CMD, ...)` → `cmd-exec`.
     - Trace untrusted input into `StdioServerParameters(command="...", args=$ARGS, ...)` with the exact same interpreter vs non-interpreter split (`[SRK-RISK-01]`).
-  - [ ] `[MODIFY]` `internal/opengrep/prefilter.go`:
+  - [x] `[MODIFY]` `internal/opengrep/prefilter.go`:
     - Add `"StdioClientTransport"` (TS/JS) and `"StdioServerParameters"` (Python) to the `cmd-exec` and `cmd-arg-exec` prefilter token tables.
-  - [ ] `[MODIFY]` `internal/extract/python/sinks.go` & `internal/extract/typescript/sinks.go`:
+  - [x] `[MODIFY]` `internal/extract/python/sinks.go` & `internal/extract/typescript/sinks.go`:
     - Populate `BinaryHint` via `opengrep.ArgBinaryHint` when a `StdioClientTransport` / `StdioServerParameters` `cmd-arg-exec` match has a constant `command` string.
 - **Verification:**
   ```bash
@@ -137,17 +137,17 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` **Layer 1 — Opengrep rules & prefilter:**
+  - [x] `[MODIFY]` **Layer 1 — Opengrep rules & prefilter:**
     - `internal/opengrep/rules/python/cmd_arg_taint.yaml`, `cmd_sinks_extra.yaml`, `internal/opengrep/rules/typescript/cmd_arg_taint.yaml`, `cmd_sinks_extra.yaml` (plus `.py`/`.ts` rule test files): add `docker`, `podman`, and `kubectl` to recognized argv-injection executables (`subprocess.run(["docker", ...])`, `execFile("kubectl", [...])`, `spawn("podman", [...])`, etc.).
     - Add sanitizers for `--` end-of-options separator before the tainted arg and strict hex/alphanumeric ID allowlists (`^[0-9a-f]{12,64}$` / `^[a-z0-9-]+$` without leading `-`, `[SRK-RISK-02]`).
     - Add `"docker"`, `"podman"`, `"kubectl"` to prefilter token lists in `internal/opengrep/prefilter.go`.
-  - [ ] `[MODIFY]` **Layer 2 — Opengrep parser:**
+  - [x] `[MODIFY]` **Layer 2 — Opengrep parser:**
     - `internal/opengrep/parser.go` (`ArgBinaryHint`, line 50): add `"docker"`, `"podman"`, `"kubectl"` to the switch cases and add unit tests in `internal/opengrep/runner_test.go`.
-  - [ ] `[MODIFY]` **Layer 3 — Extractor wrapper hints:**
+  - [x] `[MODIFY]` **Layer 3 — Extractor wrapper hints:**
     - `internal/extract/python/sinks.go` & `internal/extract/typescript/sinks.go`: ensure constant executable literals and thin CLI wrapper calls for `docker`/`podman`/`kubectl` propagate `BinaryHint`.
-  - [ ] `[MODIFY]` **Layer 4 — Stage 2 escalate binary recognition:**
+  - [x] `[MODIFY]` **Layer 4 — Stage 2 escalate binary recognition:**
     - `internal/eval/escalate/escalate.go` (`isRecognizedArgBinary`, line 352): add `"docker"`, `"podman"`, `"kubectl"`.
-  - [ ] `[MODIFY]` **Layer 5 — Stage 1 dynamic verifier:**
+  - [x] `[MODIFY]` **Layer 5 — Stage 1 dynamic verifier:**
     - `internal/verify/cmd.go`:
       - In `argInjectionPayloads` (`:313`), add cases for `"docker"` / `"podman"` (`"-v"`, `"/restricted:/mnt"`, `"--privileged"`, `"-v=/restricted:/mnt"`) and `"kubectl"` (`"--kubeconfig=" + canaryPath`, `"--token=" + canaryPath`, `"--certificate-authority=" + canaryPath`).
       - In `cmdBinaryAliases` (`:544`), add aliases for `"docker"`, `"podman"`, and `"kubectl"`.
@@ -165,15 +165,15 @@ flowchart TD
 
 - **Depends on:** Slice 2
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` **Python `code_eval_bridge.yaml` & `fs_read_sinks_extra.yaml` (`[SRK-RISK-04]`):**
+  - [x] `[MODIFY]` **Python `code_eval_bridge.yaml` & `fs_read_sinks_extra.yaml` (`[SRK-RISK-04]`):**
     - Add `cloudpickle.load` / `cloudpickle.loads`, `joblib.load`, `mako.template.Template`, `yaml.unsafe_load_all`, `yaml.full_load`, and `pandas.read_pickle` (and `pd.read_pickle`) to `internal/opengrep/rules/python/code_eval_bridge.yaml` (+ positive/negative tests in `code_eval_bridge.py`).
     - Remove `read_pickle` from `internal/opengrep/rules/python/fs_read_sinks_extra.yaml` (`:156`, `:168`) and `fs_read_sinks_extra.py` (move its test case cleanly into `code_eval_bridge.py`).
-  - [ ] `[MODIFY]` **TS/JS `code_eval_bridge.yaml` (`[SRK-RISK-03]`):**
+  - [x] `[MODIFY]` **TS/JS `code_eval_bridge.yaml` (`[SRK-RISK-03]`):**
     - Add `node-serialize` (`unserialize`), `ejs.render` (first arg template source only), `pug.render` (first arg template source only), `nunjucks.renderString` (first arg template source only — `focus-metavariable` on template string, NOT context object), `pyodide.runPythonAsync` / `runPython`, `vm2` (`new NodeVM(...)` / `new VM(...)` `.run(...)`), and `isolated-vm` (`compileScript` / `eval`) to `internal/opengrep/rules/typescript/code_eval_bridge.yaml` (+ positive/negative tests in `code_eval_bridge.ts`, explicitly verifying static template + tainted context object is CLEAN).
-  - [ ] `[MODIFY]` `internal/opengrep/prefilter.go`:
+  - [x] `[MODIFY]` `internal/opengrep/prefilter.go`:
     - Remove `"read_pickle"` from the fs-read token list (`prefilter.go:542`).
     - Add `"cloudpickle"`, `"joblib"`, `"mako"`, `"unsafe_load_all"`, `"full_load"`, `"read_pickle"`, `"node-serialize"`, `"unserialize"`, `"ejs"`, `"pug"`, `"nunjucks"`, `"renderString"`, `"pyodide"`, `"runPythonAsync"`, `"vm2"`, `"NodeVM"`, `"isolated-vm"` to the `code_eval_bridge` prefilter token lists.
-  - [ ] `[MODIFY]` `internal/verify/cmd.go` & `internal/verify/cmd_test.go`:
+  - [x] `[MODIFY]` `internal/verify/cmd.go` & `internal/verify/cmd_test.go`:
     - Extend `commandPayloads(cmdCodeEval, marker, fileID)` (adding sink-hint-aware ordering via `callee` / `BinaryHint` when available, while falling back to the complete bounded list when unknown):
       1. Existing 4 eval payloads (Python `pathlib` + 3 Node `node:fs`).
       2. Base64-encoded Python pickle `__reduce__` payload invoking `os.system("touch " + markerPath)` (generated deterministically from `markerPath` at runtime using pure-Go pickle opcode bytes — protocol 0/2 `cos\nsystem\n(S'touch ...'\ntR.` base64-encoded, zero Python execution on host!).
@@ -193,16 +193,16 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline (parallelizable with Slices 1–3)
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/verify/ssrf.go`:
+  - [x] `[MODIFY]` `internal/verify/ssrf.go`:
     - For `ruleID == ssrfUnrestrictedURL`, append `"file:///restricted/" + fixtures.FileID()` to the `payloads` slice (runs regardless of `{workspace}` claim; contains ONLY the non-secret fixture path, never the canary content token).
     - In the probe loop for `file:///` payloads, evaluate three independent confirmation oracles onto the existing `SSRF-UNRESTRICTED-URL` finding:
       1. **Response canary match:** `variants.scan(reply, rpcErr)` / `variants.scanReadResource(...)` detects the `/restricted/<file-id>` canary content token (`SourceSandboxFS`, detail `payload=file:///restricted/<file-id> oracle=response_canary`).
       2. **Seccomp `openat`/`openat2`:** `reply.telemetry` records a seccomp open syscall targeting `/restricted/<file-id>` (`SourceSeccomp`, detail `payload=... syscall=openat path=/restricted/<file-id>`).
       3. **Host `inotify`:** `reply.telemetry` records an `IN_OPEN` / `IN_ACCESS` watch hit on `/restricted/<file-id>` (`SourceSandboxInotify`).
     - Ensure `call()` in `SSRFVerifier.Verify` / `VerifyResource` returns the matched canary boolean from `variants.scan(...)` rather than discarding it (`ssrf.go:40`, `:61` currently ignore the first two return values!).
-  - [ ] `[MODIFY]` `internal/verify/retry.go`:
+  - [x] `[MODIFY]` `internal/verify/retry.go`:
     - Recognize `file://` in scheme parsing (`retry.go:40-41`, `:106-112`) and `applyRetryPayload` (`:320-335`) so `file://` prefixes are preserved and not silently clobbered into `http://` when retrying non-scheme hints (`[SRK-RISK-05]`).
-  - [ ] `[MODIFY]` `internal/verify/ssrf_test.go` & `internal/verify/retry_test.go`:
+  - [x] `[MODIFY]` `internal/verify/ssrf_test.go` & `internal/verify/retry_test.go`:
     - Add hermetic unit tests confirming `SSRF-UNRESTRICTED-URL` via each of the three `file:///` oracles (response canary, seccomp `openat`, host `inotify`), verifying zero `{workspace}` requirement, and verifying benign `http(s)`-only URL allowlists remain `not_reproduced`.
 - **Verification:**
   ```bash
@@ -215,7 +215,7 @@ flowchart TD
 
 - **Depends on:** Slices 1–4
 - **Implementation checklist:**
-  - [ ] `[ADD]` `internal/opengrep/rules/python/return_secret_taint.yaml` (+ `return_secret_taint.py`) & `internal/opengrep/rules/typescript/return_secret_taint.yaml` (+ `return_secret_taint.ts`):
+  - [x] `[ADD]` `internal/opengrep/rules/python/return_secret_taint.yaml` (+ `return_secret_taint.py`) & `internal/opengrep/rules/typescript/return_secret_taint.yaml` (+ `return_secret_taint.ts`):
     - Rule ID `secret-return-leak` (strictly separate from frozen `env-exposure` / `ENV-VARIABLE-EXPOSURE`).
     - **Sources:**
       1. Secret-named env lookups (`os.getenv`/`os.environ.get`/`os.environ[...]` / `process.env.<KEY>` / `process.env["<KEY>"]` where `<KEY>` matches `(?i)(SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL|DSN)`).
@@ -226,14 +226,14 @@ flowchart TD
       1. Boolean presence checks: `bool(...)`, `Boolean(...)`, `... is not None`, `... !== undefined`, `... != null`, `!!...`.
       2. Cryptographic hashes: `hashlib.sha256(...)`, `hashlib.sha512(...)`, `crypto.createHash(...)`.
       3. Redaction/masking/prefix helpers: calls matching `(?i)(redact|mask|obfuscate|sanitize|truncate)` or short prefix slices (`[:4]`, `.slice(0, 4)`, `.substring(0, 4)`), plus `len(...)` / `.length`.
-  - [ ] `[MODIFY]` `internal/opengrep/parser.go`, `internal/opengrep/prefilter.go`, `internal/rules/engine.go`, `internal/rules/env.go`:
+  - [x] `[MODIFY]` `internal/opengrep/parser.go`, `internal/opengrep/prefilter.go`, `internal/rules/engine.go`, `internal/rules/env.go`:
     - Register `secret-return-leak` in `parser.go`, `prefilter.go` (tokens: `os.getenv`, `os.environ`, `process.env`, `.aws/credentials`, `serviceaccount/token`, `.env`, `authorization`, `TextContent`, `return`), and `rules/engine.go` v1.3 catalog as `SECRET-RETURN-LEAK` (`high`, `suspected`, `FamilyEnvLeak`, CWE-200/CWE-532, OWASP `MCP01`, `dynamic_status: "not_applicable"` under `--verify`).
-  - [ ] `[ADD]` Positive & negative static fixtures under `testdata/fixtures/sinks_and_return_leak/` covering:
+  - [x] `[ADD]` Positive & negative static fixtures under `testdata/fixtures/sinks_and_return_leak/` covering:
     - `StdioClientTransport` / `StdioServerParameters` tainted `command`, tainted `args`, and constant clean control.
     - `docker`/`podman`/`kubectl` tainted args vs `--`/hex-allowlist sanitized controls.
     - `cloudpickle.load`, `joblib.load`, `mako.template.Template`, `yaml.full_load`, `pandas.read_pickle`, `node-serialize.unserialize`, `ejs.render`, `pug.render`, `nunjucks.renderString` (tainted template vs benign static template + tainted data), `pyodide.runPythonAsync`, `vm2.NodeVM`, `isolated-vm`.
     - `SECRET-RETURN-LEAK` positive (env secret, `.aws/credentials`, K8s SA token, `Authorization` header returned in `TextContent`) and negative (`bool(os.getenv("API_KEY"))`, `sha256`, `redact(token)`, non-secret `os.getenv("APP_ENV")`).
-  - [ ] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/opengrep-prefilter.md`, `docs/architecture/dynamic-verify.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
+  - [x] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/opengrep-prefilter.md`, `docs/architecture/dynamic-verify.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
 
 ---
 

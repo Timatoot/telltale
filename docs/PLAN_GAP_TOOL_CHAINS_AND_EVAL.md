@@ -121,7 +121,7 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go`:
+  - [x] `[MODIFY]` `internal/model/report.go`:
     - Add `FamilyToolChain Family = "tool_chain"`.
     - Add additive Schema `1.3` types:
       ```go
@@ -157,9 +157,9 @@ flowchart TD
       ```
     - Add `ChainCandidates []ChainCandidate` (`json:"chain_candidates,omitempty"`) and `EvalSummary *EvalSummary` (`json:"eval_summary,omitempty"`) to `ScanReport`.
     - Update `ScanReport.Sort()` to sort `ChainCandidates` deterministically (and inner `ProducerTools`, `TrifectaBits`) and `EvalSummary.DependencyEdges` by `(ProducerTool, ConsumerTool, Source, Reason)`.
-  - [ ] `[MODIFY]` `internal/model/identity.go`:
+  - [x] `[MODIFY]` `internal/model/identity.go`:
     - Add `ChainFingerprint(ruleID, path, producerID, consumerID, anchor string) string`.
-  - [ ] `[MODIFY]` `internal/report/json.go`, `internal/report/html.go`, `internal/report/terminal.go`:
+  - [x] `[MODIFY]` `internal/report/json.go`, `internal/report/html.go`, `internal/report/terminal.go`:
     - Project and sanitize `r.ChainCandidates` and `r.EvalSummary` through `presentation.text()` / `presentation.ident()` (leaving both `nil` when empty so existing reports stay byte-identical, `[CHN-RISK-06]`).
     - Render optional concise EvalSummary metrics in Terminal/HTML when non-nil.
 - **Verification:**
@@ -173,7 +173,7 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/extract/facts/facts.go`:
+  - [x] `[MODIFY]` `internal/extract/facts/facts.go`:
     - Define CST-free structs (`[CHN-RISK-03]`):
       ```go
       type StateWrite struct {
@@ -205,14 +205,14 @@ flowchart TD
       }
       ```
     - Add `StateWrites []StateWrite`, `StateReadsToSink []StateReadToSink`, and `ToolCapabilities []ToolCapabilitySummary` to `facts.Result` (merged cleanly across languages in `internal/extract/extract.go`).
-  - [ ] `[MODIFY]` `internal/extract/python/extractor.go` (or dedicated `internal/extract/python/chains.go`):
+  - [x] `[MODIFY]` `internal/extract/python/extractor.go` (or dedicated `internal/extract/python/chains.go`):
     - During `sourceFile.parse()`, record bounded (cap 64 per tool) plain-data `StateWrite`s for tool-parameter writes into module-level dicts/lists/globals (`STATE["key"] = param`, `global_cfg = param`) or class attributes (`self.attr = param`, `self.cache["key"] = param`), tagging `IsScalar = true` when the parameter has declared type `bool`/`integer`/`number` or the assigned expression is a literal/boolean (`[CHN-RISK-02]`).
     - Record bounded `StateReadToSink`s when a tool reads a matching module-level variable/dict key or `self.<attr>` and passes it into an attributed FS/CMD/SSRF/SQL sink call (or local variable propagated to that sink).
     - Populate `ToolCapabilitySummary`:
       - `WritesWorkspaceFile`: tool has an attributed `fs-write-taint` or unconstrained `open(..., "w")` / `Path.write_text` / `write_bytes` sink.
       - `ExecutesWorkspaceArtifact`: tool invokes `subprocess`/`os.system` running python/sh/node scripts or `git` in workspace, OR `importlib.import_module` / `runpy` / `exec(open(...).read())` on workspace paths.
       - 3-bit Lethal Trifecta flags: `ReadsPrivateData` (FS read / DB query / env read / resource read), `IngestsUntrustedInput` (network fetch / external API / user-supplied URL/content), `ExternalEgress` (outbound HTTP POST/PUT/GET or email/webhook/network sink).
-  - [ ] `[MODIFY]` `internal/extract/typescript/extractor.go` (or dedicated `internal/extract/typescript/chains.go`):
+  - [x] `[MODIFY]` `internal/extract/typescript/extractor.go` (or dedicated `internal/extract/typescript/chains.go`):
     - Mirror the exact same CST-free `StateWrite` (`Map.set("key", param)`, `obj["key"] = param`, `this.prop = param`), `StateReadToSink` (`Map.get("key")`, `obj["key"]`, `this.prop` flowing to FS/CMD/SSRF/SQL sink), and `ToolCapabilitySummary` (`fs.writeFile*`, `child_process` script/`git`, dynamic `import(...)`/`require(...)`, and 3-bit Trifecta flags) extraction, capped at 64 entries per tool.
 - **Verification:**
   ```bash
@@ -225,7 +225,7 @@ flowchart TD
 
 - **Depends on:** Slice 2
 - **Implementation checklist:**
-  - [ ] `[ADD]` `internal/rules/chains.go` & `internal/rules/chains_test.go`:
+  - [x] `[ADD]` `internal/rules/chains.go` & `internal/rules/chains_test.go`:
     - Register `chainSharedStateSink = "CHAIN-SHARED-STATE-SINK"` (`high`, `FamilyToolChain`, CWE-20/CWE-284, OWASP `MCP02`/`MCP06`, `NormativeSHOULD`) and `chainWriteExec = "CHAIN-WRITE-EXEC"` (`high`, `FamilyToolChain`, CWE-94/CWE-434, OWASP `MCP02`/`MCP05`, `NormativeMUST`) in the v1.3 catalog.
     - Implement `EvaluateToolChains(tools []model.ToolFact, writes []facts.StateWrite, reads []facts.StateReadToSink, caps []facts.ToolCapabilitySummary, verify bool) ([]model.Finding, []model.ChainCandidate)`:
       - Deterministically sort tools by `ToolID` and cap analyzed tools at **256** (`[CHN-RISK-01]`).
@@ -233,7 +233,7 @@ flowchart TD
       - **Join 2 (`CHAIN-WRITE-EXEC`):** Pair tools with `WritesWorkspaceFile == true` against distinct tools with `ExecutesWorkspaceArtifact == true`. Emit `CHAIN-WRITE-EXEC` (`high`, `suspected`, evidence naming writer tool and executor tool + `WorkspaceExecKind`) AND append a `"write_exec"` `ChainCandidate`.
       - **Join 3 (Intra-Server 3-Bit Lethal Trifecta — strictly non-gating, `[CHN-RISK-04]`):** If the server contains tools covering all three bits (`ReadsPrivateData`, `IngestsUntrustedInput`, `ExternalEgress`), emit bounded `"lethal_trifecta"` `ChainCandidate` entries listing the participating `ProducerTools` and `TrifectaBits` (ZERO `findings[]` emitted for Trifecta!).
       - Enforce the hard **512-edge** global cap with deterministic sorting prior to truncation.
-  - [ ] `[MODIFY]` `internal/audit/static.go`:
+  - [x] `[MODIFY]` `internal/audit/static.go`:
     - Call `rules.EvaluateToolChains(...)`, append returned `CHAIN-*` findings to `findings`, and assign `scan.ChainCandidates` (leaving `nil` when empty).
 - **Verification:**
   ```bash
@@ -246,14 +246,14 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/eval/escalate/dep_map.go` & `internal/eval/escalate/dep_map_test.go`:
+  - [x] `[MODIFY]` `internal/eval/escalate/dep_map.go` & `internal/eval/escalate/dep_map_test.go`:
     - Add deterministic `SeedDependencyMapFromChains(scan *model.ScanReport) DependencyMap` converting `scan.ChainCandidates` (`shared_state_sink` and `write_exec` edges) into `DependencyEdge`s tagged `Source: "static_chain"` (carrying `ProducerTool`, `ConsumerTool`, and concise `Reason` including `SharedSymbol`/`LiteralKey`/`SourceParam`/`TaintContext`).
     - Update `BuildDependencyMap` to initialize from `SeedDependencyMapFromChains(scan)` first, include static chain summary context in the LLM prompt (bounded), merge LLM-proposed edges without duplicating static edges, and enforce the existing edge cap (preserving static edges over LLM guesses).
     - When `scan.ChainCandidates` already provides edges for all selected candidates (or if the LLM returns invalid JSON), static edges survive cleanly instead of degrading to empty!
-  - [ ] `[MODIFY]` `internal/eval/escalate/escalate.go` & `internal/eval/escalate/escalate_test.go`:
+  - [x] `[MODIFY]` `internal/eval/escalate/escalate.go` & `internal/eval/escalate/escalate_test.go`:
     - Update `SelectCandidates(scan *model.ScanReport, maxCandidates int)` so findings whose `ToolID`/`SurfaceID` participate as consumers in `scan.ChainCandidates` (including `CHAIN-SHARED-STATE-SINK` / `CHAIN-WRITE-EXEC` consumer findings when mapped to an escalatable sink) are prioritized deterministically ahead of unchained findings of equal severity, while respecting `--max-candidates`.
     - Return the resolved `DependencyMap` alongside `EscalationSummary` (or include `DependencyEdges []model.EvalDependencyEdge` directly on `EscalationSummary`) so `internal/eval/runner.go` receives both.
-  - [ ] `[MODIFY]` `internal/eval/runner.go` & `internal/eval/runner_test.go`:
+  - [x] `[MODIFY]` `internal/eval/runner.go` & `internal/eval/runner_test.go`:
     - Fix line 220 (`_, escalationErr := escalate.RunEscalation(...)`) to capture `summary, escalationErr := escalate.RunEscalation(...)` and persist it onto `scan.EvalSummary` (`CandidatesSelected`, `CandidatesAttempted`, `ConfirmedCount`, `ExhaustedCount`, `SkippedCount`, `TokensUsed`, and capped `DependencyEdges`, max 64).
     - Verify `internal/eval/isolation_test.go` still passes (`[CHN-RISK-05]`) and add unit tests in `internal/eval/runner_test.go` asserting `result.Report.EvalSummary != nil` with populated counts + edges and fail-closed redaction (`[CHN-RISK-06]`).
 - **Verification:**
@@ -267,16 +267,16 @@ flowchart TD
 
 - **Depends on:** Slices 3 & 4
 - **Implementation checklist:**
-  - [ ] `[ADD]` Positive & negative static fixtures under `testdata/fixtures/tool_chains/`:
+  - [x] `[ADD]` Positive & negative static fixtures under `testdata/fixtures/tool_chains/`:
     - Python & TS positive `CHAIN-SHARED-STATE-SINK` (Tool A writes `STATE["target"] = param` or `self.cmd = param`; Tool B reads it into `subprocess.run` / `fs.readFileSync`).
     - Python & TS negative scalar control (Tool A writes boolean `self.verbose = flag`; Tool B reads `self.verbose` — zero findings).
     - Python & TS positive `CHAIN-WRITE-EXEC` (Tool A writes arbitrary file in workspace; Tool B runs `python`/`node` script or `git` or dynamic `import()`).
     - Positive non-gating 3-bit Lethal Trifecta fixture asserting `len(report.ChainCandidates) > 0` and `len(report.Findings) == 0` (non-gating).
-  - [ ] `[ADD]` End-to-end offline test (`internal/eval/runner_test.go`) loading a static `ScanReport` with `chain_candidates[]` into `telltale eval --eval-mode escalate` against a mock `httptest` LLM, proving:
+  - [x] `[ADD]` End-to-end offline test (`internal/eval/runner_test.go`) loading a static `ScanReport` with `chain_candidates[]` into `telltale eval --eval-mode escalate` against a mock `httptest` LLM, proving:
     - `BuildDependencyMap` seeds edges from `chain_candidates[]`,
     - `SelectCandidates` prioritizes chained targets, and
     - the published Canonical JSON `1.3` report contains `eval_summary` with both counts and `dependency_edges[]`.
-  - [ ] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/cross-file-discovery.md`, `docs/architecture/dynamic-verify.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
+  - [x] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/cross-file-discovery.md`, `docs/architecture/dynamic-verify.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
 
 ---
 

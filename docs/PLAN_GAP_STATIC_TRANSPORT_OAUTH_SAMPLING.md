@@ -124,20 +124,20 @@ flowchart TD
 
 - **Depends on:** Current `main` baseline
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go`:
+  - [x] `[MODIFY]` `internal/model/report.go`:
     - Add `SharedServerInstance bool` (`json:"shared_server_instance,omitempty"`) and `SharedTransportInstance bool` (`json:"shared_transport_instance,omitempty"`) to `TransportFact`.
-  - [ ] `[MODIFY]` `internal/extract/typescript/transports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/transports.go`:
     - Inspect mounted HTTP/SSE route handlers (`app.post(...)`, `app.get(...)`, `app.all(...)`, `router.post(...)`, `http.createServer(...)`, `fastify.post(...)`, `hono.post(...)`).
     - When `transport.handleRequest(...)` or `server.connect(...)` is invoked inside a route handler, resolve the receiver/argument binding:
       - Mark `SharedServerInstance = true` if the `McpServer`/`Server` instance resolves to a module-scoped variable or cross-file imported singleton (not handler-local `new ...`, not a factory call return inside the handler, and not a `Map.get(...)` / `Record[...]` / object property session lookup).
       - Mark `SharedTransportInstance = true` under the same rule for `StreamableHTTPServerTransport` / `SSEServerTransport` (explicitly exempting `StdioServerTransport`, `[TOS-RISK-01]`).
-  - [ ] `[MODIFY]` `internal/extract/python/transports.go`:
+  - [x] `[MODIFY]` `internal/extract/python/transports.go`:
     - Inspect mounted Starlette/FastAPI/ASGI route handlers (`@app.post`, `@app.route`, `Route(...)`, `Mount(...)`, `async def handle_mcp(scope, receive, send)`).
     - Detect manually constructed module-scoped / imported singleton `StreamableHTTPServerTransport` or low-level `Server` instances passed to `transport.handle_request(...)` / `server.run(...)` across ASGI requests. Explicitly exempt `FastMCP.streamable_http_app()`, `stdio_server()`, handler-local construction, factory returns, and dict-keyed session lookups (`[TOS-RISK-01]`).
-  - [ ] `[MODIFY]` `internal/rules/engine.go` & `internal/rules/transport.go`:
+  - [x] `[MODIFY]` `internal/rules/engine.go` & `internal/rules/transport.go`:
     - Register `sharedServerInstance = "TRANSPORT-SHARED-SERVER-INSTANCE"` (`high`, `FamilyTransportSecurity`, CWE-362, CWE-200, OWASP `MCP01`, `MCP07`, `NormativeMUST`).
     - In `EvaluateTransports`, when `t.SharedServerInstance || t.SharedTransportInstance`, emit `TRANSPORT-SHARED-SERVER-INSTANCE` with trigger `"shared_server_instance"` (or `"shared_transport_instance"` / `"shared_server_and_transport"`), preserving deterministic `TransportFingerprint`.
-  - [ ] `[MODIFY]` `cmd/telltale/wave4_static_e2e_test.go`:
+  - [x] `[MODIFY]` `cmd/telltale/wave4_static_e2e_test.go`:
     - Inspect `testdata/fixtures/wave4_fp_transport_scoped/ts_dns_create_mcp_express_app.ts` and update the pinned `want` map at `wave4_static_e2e_test.go:264` to include `"transport:ts:ts_dns_create_mcp_express_app.ts:streamable_http#1|TRANSPORT-SHARED-SERVER-INSTANCE": true` (`[TOS-RISK-02]`).
 - **Verification:**
   ```bash
@@ -150,9 +150,9 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go` (or `facts.Result`):
+  - [x] `[MODIFY]` `internal/model/report.go` (or `facts.Result`):
     - Add `TransportAuthIssues []model.OAuthIssue` (or reuse `model.OAuthIssue` with an explicit `RequiresOAuthScope bool` field so non-OAuth HTTP/SSE transport auth issues evaluate whenever any HTTP/SSE transport is present, while OAuth-specific issues remain behind `EvaluateOAuth`'s 3-trigger guard).
-  - [ ] `[MODIFY]` `internal/extract/typescript/transports.go` & `internal/extract/python/transports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/transports.go` & `internal/extract/python/transports.go`:
     - **OAuth 2.1 Audience Binding (`TRANSPORT-OAUTH-MISSING-AUDIENCE`, `RequiresOAuthScope: true`):**
       - TS: Detect `requireBearerAuth({...})` / `verifyBearerToken(...)` calls omitting `expectedResource` / `resourceMetadataUrl` audience binding; `verifyAccessToken` implementations omitting checks on `authInfo.resource` / `aud`; `jwt.verify(...)` / `jwt.decode(...)` / `jose.jwtVerify(...)` omitting `audience` option.
       - Python: Detect `jwt.decode(...)` with `options={"verify_aud": False}` or missing `audience=` kwarg; `verify_token` / `verify_access_token` omitting `aud`/`resource` checks.
@@ -166,9 +166,9 @@ flowchart TD
     - **Fix Python `headerGuard` (`internal/extract/python/transports.go:1209`, `[TOS-RISK-05]`):**
       - Track env-default variables initialized via `os.environ.get("...", "")` / `os.getenv("...", "")` (empty-string fallback without an unconditional fail-closed non-empty guard).
       - In `headerGuard`, do NOT set `AuthDetected = true` when the header is compared against an unguarded empty-default env secret (both direct inline `os.environ.get("TOKEN", "")` and via a tracked local/module variable).
-  - [ ] `[MODIFY]` `internal/extract/python/transport_auth_test.go`:
+  - [x] `[MODIFY]` `internal/extract/python/transport_auth_test.go`:
     - Update assertions for the empty-default `os.environ.get("TOKEN", "")` case to confirm `AuthDetected == false`, and add positive/negative tests confirming non-empty fail-closed `os.environ["TOKEN"]` and `if not expected: raise` still set `AuthDetected == true`.
-  - [ ] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/transport.go`, `internal/audit/static.go`:
+  - [x] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/transport.go`, `internal/audit/static.go`:
     - Register `TRANSPORT-OAUTH-MISSING-AUDIENCE`, `TRANSPORT-OAUTH-QUERY-TOKEN`, and `TRANSPORT-AUTH-FAIL-OPEN-SECRET` in the v1.3 rule catalog and emit them via `EvaluateOAuth` / `EvaluateTransportAuthIssues`.
 - **Verification:**
   ```bash
@@ -181,16 +181,16 @@ flowchart TD
 
 - **Depends on:** Slice 1
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go`:
+  - [x] `[MODIFY]` `internal/model/report.go`:
     - Add `KindWebSocket = "websocket"` constant (or document alongside `"stdio"`, `"streamable_http"`, `"sse"`).
-  - [ ] `[MODIFY]` `internal/extract/typescript/transports.go` & `internal/extract/python/transports.go`:
+  - [x] `[MODIFY]` `internal/extract/typescript/transports.go` & `internal/extract/python/transports.go`:
     - **Session-ID Generator Inspection (`TRANSPORT-SESSION-ID-WEAK`):**
       - TS: Inspect `sessionIdGenerator` option on `StreamableHTTPServerTransport({...})` (inline arrow/function expression or same-file helper function reference up to depth 2). Flag non-CSPRNG primitives: `Math.random`, `Date.now`, `new Date().getTime()`, module-scoped incrementing counter (`++counter`/`counter += 1`), or `uuidv1`/`uuid.v1`. Allow `crypto.randomUUID()`, `randomBytes`, `uuidv4`, `nanoid`, `ulid`.
       - Python: Inspect `session_id_generator` kwarg/attribute on StreamableHTTP/session managers. Flag `random.randint`, `random.random`, `random.choice`, `random.randrange`, `uuid.uuid1`, `time.time`, or incrementing counter. Allow `secrets.token_*`, `uuid.uuid4`, `os.urandom`.
     - **WebSocket MCP Transport Extraction (`TRANSPORT-WS-MISSING-ORIGIN`, `[TOS-RISK-07]`):**
       - Python: Recognize `mcp.server.websocket.websocket_server` (and Starlette/FastAPI `@app.websocket` routes calling `websocket_server` / `server.run`). Extract `TransportFact{Kind: "websocket", ...}`, checking whether `websocket.headers.get("origin")` / `"host"` is validated before `accept()` or MCP dispatch.
       - TS: Recognize `new WebSocketServer(...)` (`ws` library) / `wss.on("connection", ...)` when MCP-mounted (same file/module wires an MCP `Server`/`McpServer` or custom WS MCP transport). Extract `TransportFact{Kind: "websocket", ...}`, setting `DNSRebindingProtected = true` when `verifyClient` or the `upgrade`/`connection` handler inspects `req.headers.origin` or `req.headers.host`.
-  - [ ] `[MODIFY]` `internal/rules/transport.go` & `internal/rules/engine.go`:
+  - [x] `[MODIFY]` `internal/rules/transport.go` & `internal/rules/engine.go`:
     - Register `TRANSPORT-SESSION-ID-WEAK` (`medium`, CWE-330) and `TRANSPORT-WS-MISSING-ORIGIN` (`high`, CWE-346).
     - In `EvaluateTransports`, handle `t.Kind == "websocket"`: emit `TRANSPORT-WS-MISSING-ORIGIN` (`high`, trigger `"ws_missing_origin"`) whenever `!t.DNSRebindingProtected` regardless of whether `BindHost` is loopback or wildcard.
 - **Verification:**
@@ -204,15 +204,15 @@ flowchart TD
 
 - **Depends on:** Slice 2
 - **Implementation checklist:**
-  - [ ] `[MODIFY]` `internal/model/report.go`:
+  - [x] `[MODIFY]` `internal/model/report.go`:
     - Add `FamilySamplingSecurity Family = "sampling_security"` to `model.Family` constants.
     - Add `SamplingIssue` struct (or reuse structured static issue type in `facts.Result`) carrying `Lang`, `RuleID`, `Trigger`, `Location`, `SurfaceID`, `Detail`, `Excerpt`.
-  - [ ] `[ADD]` `internal/opengrep/rules/python/sampling_taint.yaml` (+ `.py` rule tests) & `internal/opengrep/rules/typescript/sampling_taint.yaml` (+ `.ts` rule tests):
+  - [x] `[ADD]` `internal/opengrep/rules/python/sampling_taint.yaml` (+ `.py` rule tests) & `internal/opengrep/rules/typescript/sampling_taint.yaml` (+ `.ts` rule tests):
     - Taint rule ID `sampling-system-prompt` tracing tool/resource/prompt inputs into `create_message(..., system_prompt=$INPUT)` / `ctx.sample(..., system_prompt=$INPUT)` (Python) and `createMessage({ ..., systemPrompt: $INPUT })` / `server.server.createMessage(...)` (TS/JS).
     - Leave constant/hardcoded `system_prompt` clean.
-  - [ ] `[MODIFY]` `internal/opengrep/parser.go` & `internal/opengrep/prefilter.go`:
+  - [x] `[MODIFY]` `internal/opengrep/parser.go` & `internal/opengrep/prefilter.go`:
     - Register `sampling-system-prompt` rule ID and prefilter tokens (`create_message`, `createMessage`, `system_prompt`, `systemPrompt`, `sample`).
-  - [ ] `[MODIFY]` `internal/extract/python/transports.go` (or dedicated `sampling.go`) & `internal/extract/typescript/transports.go` (or `sampling.go`):
+  - [x] `[MODIFY]` `internal/extract/python/transports.go` (or dedicated `sampling.go`) & `internal/extract/typescript/transports.go` (or `sampling.go`):
     - **Sampling Context Overshare:** Inspect `create_message` / `createMessage` / `ctx.sample` calls for literal `include_context` / `includeContext`:
       - `"allServers"` → `SAMPLING-CONTEXT-OVERSHARE` (`high`).
       - `"thisServer"` without a nearby guard/approval check → `SAMPLING-CONTEXT-THISSERVER` (`low`).
@@ -222,7 +222,7 @@ flowchart TD
       - Flag Python FastMCP `tool_concurrency=0` configuration as `SAMPLING-UNBOUNDED-TOOL-LOOP` (`medium`).
     - **OAuth Consent-Cookie Hygiene (`TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK`, inside 3-trigger OAuth guard):**
       - In `/authorize` or `/consent` HTTP route handlers (TS `res.cookie(name, val, opts)` / `Set-Cookie`; Python `response.set_cookie(name, val, ...)`), emit `TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK` (`medium`, CWE-614/CWE-1004) when the cookie is missing any of: `__Host-` name prefix, `secure: true` / `secure=True`, `httpOnly: true` / `httponly=True`, or explicit `sameSite` / `samesite` (`"lax"` or `"strict"`, rejecting `"none"`).
-  - [ ] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/transport.go`, `internal/audit/static.go`:
+  - [x] `[MODIFY]` `internal/rules/engine.go`, `internal/rules/transport.go`, `internal/audit/static.go`:
     - Register all four `SAMPLING-*` rules and `TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK` in the v1.3 rule catalog; map `sampling-system-prompt` Opengrep taint matches to `SAMPLING-SYSTEM-PROMPT-TAINT` (`high`, `FamilySamplingSecurity`).
 - **Verification:**
   ```bash
@@ -236,7 +236,7 @@ flowchart TD
 
 - **Depends on:** Slices 1–4
 - **Implementation checklist:**
-  - [ ] `[ADD]` Positive and negative fixtures under `testdata/fixtures/transport_oauth_sampling/`:
+  - [x] `[ADD]` Positive and negative fixtures under `testdata/fixtures/transport_oauth_sampling/`:
     - Shared singleton vs per-request factory vs session-Map TS & Python ASGI fixtures + `FastMCP.streamable_http_app()` benign control.
     - OAuth missing audience vs `expectedResource` / `aud` check / RFC 7662 introspection benign controls.
     - Query-string `access_token` auth predicate vs `next_token`/`cursor` pagination benign control.
@@ -245,7 +245,7 @@ flowchart TD
     - WebSocket MCP server without vs with Origin check (both loopback and `0.0.0.0`).
     - Sampling `"allServers"`, unguarded `"thisServer"`, tainted `system_prompt`, unbounded `while True` + `tool_concurrency=0` vs `"none"`, constant `system_prompt`, and bounded `range(5)`/`for (let i=0; i<5; i++)` benign controls.
     - OAuth `/consent` cookie missing `__Host-`/`Secure`/`HttpOnly`/`SameSite` vs hardened `__Host-` cookie benign control.
-  - [ ] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/transport-and-oauth.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
+  - [x] `[MODIFY]` Living docs (present tense only): `docs/SPEC.md`, `docs/architecture/transport-and-oauth.md`, `docs/architecture/static-pipeline.md`, `docs/architecture/contracts-and-reporting.md`, `docs/architecture/test-matrix.md`.
 
 ---
 
