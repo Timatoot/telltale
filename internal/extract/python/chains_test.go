@@ -10,6 +10,8 @@ import (
 	grammar "github.com/tree-sitter/tree-sitter-python/bindings/go"
 
 	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
 func chainStateWriteFor(t *testing.T, r Result, toolID, symbolID, literalKey string) facts.StateWrite {
@@ -567,5 +569,46 @@ func TestPyChainCapabilityEventsBounded(t *testing.T) {
 	}
 	if seen != maxChainCapEvents || !sawWrite {
 		t.Fatalf("cap events seen=%d sawWrite=%v", seen, sawWrite)
+	}
+}
+
+func TestPyChainTempWriteNotOverriddenByFSWriteTaint(t *testing.T) {
+	src := server + `import tempfile
+import os
+
+@app.tool()
+def write_tmp_param(name: str, data: str):
+    with open(f"/tmp/{name}", "w") as fh:
+        fh.write(data)
+
+@app.tool()
+def write_workspace_param(name: str, data: str):
+    with open(os.path.join("/srv/data", name), "w") as fh:
+        fh.write(data)
+`
+	snap, _ := snapshot(t, map[string]string{"server.py": src})
+	tmpLine := strings.Index(src, `open(f"/tmp/{name}", "w")`)
+	wsLine := strings.Index(src, `open(os.path.join("/srv/data", name), "w")`)
+	spanAt := func(offset int, text string) model.Location {
+		line := 1 + strings.Count(src[:offset], "\n")
+		col := offset - strings.LastIndex(src[:offset], "\n")
+		return model.Location{Path: "server.py", StartLine: line, StartColumn: col, EndLine: line, EndColumn: col + len(text)}
+	}
+	r, err := ExtractWithMatches(t.Context(), snap, []opengrep.SinkMatch{
+		{RuleID: "fs-write-taint", Span: spanAt(tmpLine, `open(f"/tmp/{name}", "w")`), TaintedParameter: "name"},
+		{RuleID: "fs-write-taint", Span: spanAt(wsLine, `open(os.path.join("/srv/data", name), "w")`), TaintedParameter: "name"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := map[string]facts.ToolCapabilitySummary{}
+	for _, c := range r.ToolCapabilities {
+		caps[c.ToolID] = c
+	}
+	if c := caps["py:server.py:write_tmp_param"]; c.WritesWorkspaceFile {
+		t.Fatalf("fs-write-taint hit overrode /tmp exclusion: %+v", c)
+	}
+	if c := caps["py:server.py:write_workspace_param"]; !c.WritesWorkspaceFile {
+		t.Fatalf("non-temp fs-write-taint did not mark workspace write: %+v", c)
 	}
 }

@@ -8,6 +8,8 @@ import (
 
 	"github.com/Timatoot/telltale/internal/extract"
 	"github.com/Timatoot/telltale/internal/extract/facts"
+	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/opengrep"
 )
 
 func tsChainWriteFor(t *testing.T, r extract.Result, toolID, symbolID, literalKey string) facts.StateWrite {
@@ -302,4 +304,42 @@ func tsChainCapForID(r extract.Result, toolID string) facts.ToolCapabilitySummar
 		}
 	}
 	return facts.ToolCapabilitySummary{}
+}
+
+func TestTSChainTempWriteNotOverriddenByFSWriteTaint(t *testing.T) {
+	src := setup + `import { writeFileSync } from 'node:fs';
+import os from 'node:os';
+s.tool("write_tmp_param", { name: z.string(), data: z.string() }, async ({ name, data }) => {
+  writeFileSync(` + "`/tmp/${name}`" + `, data);
+});
+s.tool("write_tmpdir_param", { name: z.string(), data: z.string() }, async ({ name, data }) => {
+  writeFileSync(` + "`${os.tmpdir()}/${name}`" + `, data);
+});
+s.tool("write_workspace_param", { name: z.string(), data: z.string() }, async ({ name, data }) => {
+  writeFileSync("/srv/data/" + name, data);
+});
+`
+	spanOf := func(needle string) model.Location {
+		offset := strings.Index(src, needle)
+		if offset < 0 {
+			t.Fatalf("missing needle %q", needle)
+		}
+		line := 1 + strings.Count(src[:offset], "\n")
+		col := offset - strings.LastIndex(src[:offset], "\n")
+		return model.Location{Path: "server.ts", StartLine: line, StartColumn: col, EndLine: line, EndColumn: col + len(needle)}
+	}
+	r := scan(t, map[string]string{"server.ts": src},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: spanOf("writeFileSync(`/tmp/${name}`, data)"), TaintedParameter: "name"},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: spanOf("writeFileSync(`${os.tmpdir()}/${name}`, data)"), TaintedParameter: "name"},
+		opengrep.SinkMatch{RuleID: "fs-write-taint", Span: spanOf(`writeFileSync("/srv/data/" + name, data)`), TaintedParameter: "name"},
+	)
+	if c := tsChainCapForID(r, "ts:server.ts:write_tmp_param"); c.WritesWorkspaceFile {
+		t.Fatalf("fs-write-taint hit overrode /tmp exclusion: %+v", c)
+	}
+	if c := tsChainCapForID(r, "ts:server.ts:write_tmpdir_param"); c.WritesWorkspaceFile {
+		t.Fatalf("fs-write-taint hit overrode os.tmpdir() exclusion: %+v", c)
+	}
+	if c := tsChainCapForID(r, "ts:server.ts:write_workspace_param"); !c.WritesWorkspaceFile {
+		t.Fatalf("non-temp fs-write-taint did not mark workspace write: %+v", c)
+	}
 }

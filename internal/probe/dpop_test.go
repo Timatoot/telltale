@@ -535,6 +535,9 @@ func TestDPoPNegativeMatrixGatingAndNotAdvertised(t *testing.T) {
 		if result.Status != StatusCompleted || len(result.Findings) != 0 || probeCount.Load() != 7 {
 			t.Fatalf("dpop_bound_access_tokens_required result = %+v probes=%d", result, probeCount.Load())
 		}
+		if len(result.RedactionSecrets) < 10 {
+			t.Fatalf("DPoP CheckResult.RedactionSecrets len = %d, want >= 10 encoded private key variants for both keys", len(result.RedactionSecrets))
+		}
 	})
 }
 

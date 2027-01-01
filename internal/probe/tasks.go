@@ -418,7 +418,7 @@ func taskSelectSafeTool(cc *CheckContext) (string, bool, string, bool) {
 	}
 	seenCursors := make(map[string]bool)
 	cursor := ""
-	var preferredTaskZeroArg, fallbackZeroArg, fallbackTaskSupport string
+	var preferredTaskZeroArg, fallbackZeroArg string
 	for page := 0; page < taskMaxToolsPages; page++ {
 		var params any
 		if cursor != "" {
@@ -468,14 +468,14 @@ func taskSelectSafeTool(cc *CheckContext) (string, bool, string, bool) {
 			}
 			taskSupport := cmp.Or(tool.Execution.TaskSupport, tool.TaskSupport)
 			declaredTaskSupport := taskSupport == "optional" || taskSupport == "required"
-			zeroArgs := taskZeroRequiredParams(tool.InputSchema)
+			if !taskZeroRequiredParams(tool.InputSchema) {
+				continue
+			}
 			switch {
-			case declaredTaskSupport && zeroArgs && preferredTaskZeroArg == "":
+			case declaredTaskSupport && preferredTaskZeroArg == "":
 				preferredTaskZeroArg = tool.Name
-			case zeroArgs && fallbackZeroArg == "":
+			case fallbackZeroArg == "":
 				fallbackZeroArg = tool.Name
-			case declaredTaskSupport && fallbackTaskSupport == "":
-				fallbackTaskSupport = tool.Name
 			}
 		}
 		if preferredTaskZeroArg != "" {
@@ -487,7 +487,7 @@ func taskSelectSafeTool(cc *CheckContext) (string, bool, string, bool) {
 		seenCursors[result.NextCursor] = true
 		cursor = result.NextCursor
 	}
-	if chosen := cmp.Or(preferredTaskZeroArg, fallbackZeroArg, fallbackTaskSupport); chosen != "" {
+	if chosen := cmp.Or(preferredTaskZeroArg, fallbackZeroArg); chosen != "" {
 		return chosen, true, "", false
 	}
 	return "", false, taskNoSafeToolDetail, false

@@ -942,12 +942,45 @@ func (f *sourceFile) pyExprFixedTempPath(expr *sitter.Node, env *scope, depth in
 		}
 	case "string", "concatenated_string":
 		for child := range children(expr) {
+			if child.Kind() == "string_content" {
+				lower := strings.ToLower(strings.TrimSpace(f.text(child)))
+				if strings.HasPrefix(lower, "/tmp") || strings.HasPrefix(lower, "/var/tmp") ||
+					strings.HasPrefix(lower, `/tmp\`) || strings.HasPrefix(lower, `\temp`) {
+					return true
+				}
+			}
 			if child.Kind() == "interpolation" && f.pyExprFixedTempPath(child, env, depth+1) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func (f *sourceFile) pyCallFixedTempWritePath(call *sitter.Node, env *scope) bool {
+	if call == nil {
+		return false
+	}
+	fnNode := call.ChildByFieldName("function")
+	if fnNode == nil {
+		return false
+	}
+	callee := f.calleeName(fnNode, env, 0)
+	if callee == "" {
+		callee = f.text(fnNode)
+	}
+	lower := strings.ToLower(callee)
+	last := lower
+	if i := strings.LastIndexByte(last, '.'); i >= 0 {
+		last = last[i+1:]
+	}
+	if openKind := f.pyOpenCallKind(callee); openKind == "function" || openKind == "path_method" {
+		return f.pyExprFixedTempPath(f.pyOpenPathArg(call, fnNode, openKind, env), env, 0)
+	}
+	if arg := f.pyWritePathArg(call, env, last); arg != nil && f.pyExprFixedTempPath(arg, env, 0) {
+		return true
+	}
+	return f.pyExprFixedTempPath(f.pyCallPathArg(call, env, 0, "file", "path", "dst", "dest", "filename"), env, 0)
 }
 
 func (f *sourceFile) pyWritePathTainted(expr *sitter.Node, env *scope, params pyFunctionParams, depth int) bool {
@@ -1328,7 +1361,7 @@ func (f *sourceFile) recordPyChainCall(n *sitter.Node, env *scope, state walkSta
 	var rules []string
 	for _, hit := range f.callSinks[n.Id()] {
 		rule := hit.match.RuleID
-		if rule == "fs-write-taint" {
+		if rule == "fs-write-taint" && !f.pyCallFixedTempWritePath(n, env) {
 			info.writesFile = true
 		}
 		if rule == "fs-read" {

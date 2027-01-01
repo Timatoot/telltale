@@ -1311,6 +1311,31 @@ func TestTaskSelectSafeToolPrefersZeroArgReadOnlyOverRequiredParams(t *testing.T
 	}
 }
 
+func TestTasksSafeToolSelectionRejectsRequiredParams(t *testing.T) {
+	mock := newTasksMockServer(t, func(w http.ResponseWriter, call tasksTestCall) {
+		if call.Method != "tools/list" {
+			t.Errorf("unexpected method %q", call.Method)
+			writeTasksRPCError(w, http.StatusOK, -32601, "unexpected")
+			return
+		}
+		writeTasksRPCOK(w, http.StatusOK, map[string]any{
+			"tools": []any{
+				map[string]any{
+					"name":        "needs_arg",
+					"annotations": map[string]any{"readOnlyHint": true},
+					"execution":   map[string]any{"taskSupport": "optional"},
+					"inputSchema": map[string]any{"type": "object", "required": []string{"id"}},
+				},
+			},
+		})
+	})
+	cc := newTasksCheckContext(t, mock.server.URL, model.Era20260728, true, "", "", true, "", 16)
+	tool, ok, detail, inconclusive := taskSelectSafeTool(cc)
+	if ok || inconclusive || tool != "" || detail != taskNoSafeToolDetail {
+		t.Fatalf("selected tool = %q ok=%t inconclusive=%t detail=%q, want skipped (%q)", tool, ok, inconclusive, detail, taskNoSafeToolDetail)
+	}
+}
+
 func TestTasksReadOnlyInconclusivePreservesRemovedMethodFinding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

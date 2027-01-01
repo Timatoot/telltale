@@ -152,6 +152,62 @@ wss.on("connection", (ws) => { ws.send("reload"); });
 `,
 			wantTransports: 0,
 		},
+		{
+			name: "connection_mere_header_logging_unprotected",
+			src: header + `const wss = new WebSocketServer({ port: 8765, host: "127.0.0.1" });
+wss.on("connection", (ws, req) => {
+  console.log(req.headers.origin, req.headers["host"]);
+  server.connect(createTransport(ws));
+});
+`,
+			wantTransports: 1, wantProtected: false, wantFinding: true,
+		},
+		{
+			name: "connection_origin_named_logger_unprotected",
+			src: header + `const wss = new WebSocketServer({ port: 8765, host: "127.0.0.1" });
+wss.on("connection", (ws, req) => {
+  logOrigin(req);
+  server.connect(createTransport(ws));
+});
+`,
+			wantTransports: 1, wantProtected: false, wantFinding: true,
+		},
+		{
+			name: "verify_client_param_name_without_check_unprotected",
+			src: header + `const wss = new WebSocketServer({
+  port: 8765,
+  host: "127.0.0.1",
+  verifyClient: ({ origin }) => {
+    console.log(origin);
+    return true;
+  },
+});
+wss.on("connection", (ws) => { server.connect(createTransport(ws)); });
+`,
+			wantTransports: 1, wantProtected: false, wantFinding: true,
+		},
+		{
+			name: "verify_client_destructured_origin_validated",
+			src: header + `const wss = new WebSocketServer({
+  port: 8765,
+  host: "127.0.0.1",
+  verifyClient: ({ origin }) => allowedOrigins.includes(origin),
+});
+wss.on("connection", (ws) => { server.connect(createTransport(ws)); });
+`,
+			wantTransports: 1, wantProtected: true,
+		},
+		{
+			name: "connection_local_var_origin_validated",
+			src: header + `const wss = new WebSocketServer({ port: 8765, host: "127.0.0.1" });
+wss.on("connection", (ws, req) => {
+  const { origin } = req.headers;
+  if (!allowedOrigins.has(origin)) return;
+  server.connect(createTransport(ws));
+});
+`,
+			wantTransports: 1, wantProtected: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := scan(t, map[string]string{"server.ts": tc.src})

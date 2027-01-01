@@ -201,6 +201,8 @@ func validateEvalConfig(cfg *Config, ec *EvalConfig, seen map[string]bool, apiKe
 		return err
 	}
 	ec.LLMBaseURL = normalizedBaseURL
+	parsedBaseURL, _ := url.Parse(normalizedBaseURL)
+	allowEmptyKey := ec.AllowLocalLLM && parsedBaseURL != nil && isLoopbackLLMHost(parsedBaseURL.Hostname())
 
 	needsLLM := ec.EvalMode != EvalModeRugPull
 	if ec.LLMModel != "" && !validLLMModel(ec.LLMModel) {
@@ -223,7 +225,7 @@ func validateEvalConfig(cfg *Config, ec *EvalConfig, seen map[string]bool, apiKe
 		if !ok {
 			return errors.New("--llm-api-key-env: environment variable is not set")
 		}
-		apiKey, err = normalizeLLMAPIKey(value, ec.AllowLocalLLM)
+		apiKey, err = normalizeLLMAPIKey(value, allowEmptyKey)
 		if err != nil {
 			return fmt.Errorf("--llm-api-key-env: %w", err)
 		}
@@ -235,13 +237,13 @@ func validateEvalConfig(cfg *Config, ec *EvalConfig, seen map[string]bool, apiKe
 		if err != nil {
 			return fmt.Errorf("--llm-api-key-file: %w", err)
 		}
-		apiKey, err = normalizeLLMAPIKey(value, ec.AllowLocalLLM)
+		apiKey, err = normalizeLLMAPIKey(value, allowEmptyKey)
 		if err != nil {
 			return fmt.Errorf("--llm-api-key-file: %w", err)
 		}
 	}
-	if needsLLM && apiKey == "" && !ec.AllowLocalLLM {
-		return errors.New("LLM API key is required: use --llm-api-key-env or --llm-api-key-file, or --allow-local-llm for local servers")
+	if needsLLM && apiKey == "" && !allowEmptyKey {
+		return errors.New("LLM API key is required: use --llm-api-key-env or --llm-api-key-file, or --allow-local-llm with a loopback --llm-base-url for local servers")
 	}
 	ec.LLMAPIKey = apiKey
 
@@ -404,7 +406,7 @@ func readLLMAPIKeyFile(path string) (string, error) {
 	return string(data), nil
 }
 
-func normalizeLLMAPIKey(raw string, allowLocal bool) (string, error) {
+func normalizeLLMAPIKey(raw string, allowEmpty bool) (string, error) {
 	value := strings.TrimRight(raw, "\r\n")
 	if len(value) > maxLLMAPIKeyBytes {
 		return "", errors.New("API key exceeds 16 KiB")
@@ -415,8 +417,8 @@ func normalizeLLMAPIKey(raw string, allowLocal bool) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		value = ""
 	}
-	if value == "" && !allowLocal {
-		return "", errors.New("API key must not be empty unless --allow-local-llm")
+	if value == "" && !allowEmpty {
+		return "", errors.New("API key must not be empty unless --allow-local-llm with a loopback --llm-base-url")
 	}
 	return value, nil
 }

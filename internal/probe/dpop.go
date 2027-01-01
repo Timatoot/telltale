@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -248,8 +250,13 @@ func CheckDPoP(cc *CheckContext) CheckResult {
 	}
 	unassociatedKey, err := GenerateDPoPKey()
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "DPoP unassociated key generation failed"}
+		return CheckResult{
+			Status:           StatusInconclusive,
+			Detail:           "DPoP unassociated key generation failed",
+			RedactionSecrets: dpopPrivateKeySecrets(primaryKey),
+		}
 	}
+	redactionSecrets := dpopPrivateKeySecrets(primaryKey, unassociatedKey)
 	now := time.Now()
 	targetURI := dpopHTU(probeTargetURL(cc))
 	probes := []struct {
@@ -286,7 +293,11 @@ func CheckDPoP(cc *CheckContext) CheckResult {
 	for i := range probes {
 		proof, proofErr := proofFor(i)
 		if proofErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "DPoP proof generation failed"}
+			return CheckResult{
+				Status:           StatusInconclusive,
+				Detail:           "DPoP proof generation failed",
+				RedactionSecrets: redactionSecrets,
+			}
 		}
 		probes[i].proof = proof
 	}
@@ -296,10 +307,14 @@ func CheckDPoP(cc *CheckContext) CheckResult {
 	for _, probe := range probes {
 		resp, probeErr := cc.doDPoPProbe(spec, probe)
 		if probeErr != nil {
-			return inconclusiveProbeResult("oauth DPoP negative probe failed", findings)
+			res := inconclusiveProbeResult("oauth DPoP negative probe failed", findings)
+			res.RedactionSecrets = redactionSecrets
+			return res
 		}
 		if resp.Truncated {
-			return inconclusiveProbeResult("truncated oauth DPoP negative probe response", findings)
+			res := inconclusiveProbeResult("truncated oauth DPoP negative probe response", findings)
+			res.RedactionSecrets = redactionSecrets
+			return res
 		}
 		if !dpopRequestAccepted(resp) {
 			continue
@@ -312,7 +327,33 @@ func CheckDPoP(cc *CheckContext) CheckResult {
 		))
 	}
 	sortProbeFindings(findings)
-	return CheckResult{Status: StatusCompleted, Findings: findings}
+	return CheckResult{Status: StatusCompleted, Findings: findings, RedactionSecrets: redactionSecrets}
+}
+
+func dpopPrivateKeySecrets(keys ...*ecdsa.PrivateKey) []string {
+	var secrets []string
+	add := func(value string) {
+		if value != "" && !slices.Contains(secrets, value) {
+			secrets = append(secrets, value)
+		}
+	}
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		if dBytes, err := key.Bytes(); err == nil {
+			add(hex.EncodeToString(dBytes))
+			add(base64.StdEncoding.EncodeToString(dBytes))
+			add(base64.RawURLEncoding.EncodeToString(dBytes))
+		}
+		if der, err := x509.MarshalECPrivateKey(key); err == nil {
+			add(base64.StdEncoding.EncodeToString(der))
+		}
+		if pkcs8, err := x509.MarshalPKCS8PrivateKey(key); err == nil {
+			add(base64.StdEncoding.EncodeToString(pkcs8))
+		}
+	}
+	return secrets
 }
 
 func oauthDPoPAdvertised(cc *CheckContext, flow *oauthFlow) bool {

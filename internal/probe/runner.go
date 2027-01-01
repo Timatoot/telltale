@@ -290,16 +290,36 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 			return nil, fmt.Errorf("probe interrupted: %w", err)
 		}
 		if !negotiation.AuthRequired {
+			var earlyResults []CheckResult
+			if negotiation.StaleErrorCode == rawprobe.ErrCodeDraftUnsupportedVersion {
+				cc := &CheckContext{
+					Endpoint:    endpoint,
+					TargetURL:   cfg.TargetURL,
+					Era:         era,
+					Negotiation: negotiation,
+				}
+				earlyResults = []CheckResult{{
+					Name:     "http-header-smuggling",
+					CheckID:  "HTTP-04",
+					Status:   StatusInconclusive,
+					Detail:   "protocol era negotiation failed after server emitted stale draft error code -32004",
+					Findings: []model.Finding{staleNegotiationVersionFinding(cc)},
+				}}
+			}
 			builder := &ProbeReportBuilder{
 				Endpoint:     endpoint,
 				ProtocolEra:  era,
+				Results:      earlyResults,
 				Inconclusive: true,
 			}
 			report := builder.Build(cfg.Policy)
+			if earlyResults == nil {
+				earlyResults = []CheckResult{}
+			}
 			return &Result{
 				Report:           report,
 				Negotiation:      negotiation,
-				Checks:           []CheckResult{},
+				Checks:           earlyResults,
 				NegotiationError: negErr,
 			}, nil
 		}

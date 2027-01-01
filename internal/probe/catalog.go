@@ -216,9 +216,9 @@ var findingCatalog = map[string]catalogEntry{
 		OWASP:          []string{"MCP07"},
 		SpecRefs:       []string{"2026-07-28"},
 		NormativeLevel: model.NormativeMUST,
-		Title:          "HTTP header mismatch returned a stale draft error code",
-		Summary:        "The MCP HTTP endpoint rejected a header/body mismatch with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.",
-		Remediation:    "Replace draft header mismatch error -32001 with the finalized ErrCodeHeaderMismatch code -32020.",
+		Title:          "HTTP endpoint returned a stale draft error code",
+		Summary:        "The MCP HTTP endpoint returned a pre-finalization draft JSON-RPC error code (-32001, -32002, or -32004) instead of the finalized 2026-07-28 wire code (-32020, -32602, or -32022).",
+		Remediation:    "Replace pre-finalization draft JSON-RPC error codes with their finalized 2026-07-28 equivalents (-32020 for header mismatches, -32022 for unsupported protocol versions, and -32602 for unknown resources).",
 	},
 	findingHTTPCacheContractInvalid: {
 		CheckID:        "HTTP-06",

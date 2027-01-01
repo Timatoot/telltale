@@ -175,6 +175,7 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 		}
 		if method != "server/discover" && method != "tools/list" &&
 			method != "prompts/list" && method != "resources/list" && method != "resources/templates/list" &&
+			method != "resources/read" &&
 			method != "skills/list" && method != "tasks/list" && method != "tasks/result" {
 			writeInvalid := func() {
 				w.Header().Set("Content-Type", "application/json")
@@ -219,6 +220,8 @@ func TestProbeCLIDiscoveryPublishesReports(t *testing.T) {
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resources":[]}}`)
 		case "resources/templates/list":
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
+		case "resources/read":
+			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"resource not found"}}`)
 		case "skills/list":
 			writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"skills":[]}}`)
 		case "tasks/list", "tasks/result":

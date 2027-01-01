@@ -136,3 +136,30 @@ export class DeleteSafeTempCleaner {
     }
   }
 }
+
+import { fileTypeFromBuffer } from "file-type";
+
+export async function deleteSafeRealpathConfined(name: string) {
+  const realRoot = fs.realpathSync("/srv/data");
+  const target = fs.realpathSync(path.resolve(realRoot, name));
+  if (target !== realRoot && !target.startsWith(realRoot + path.sep)) {
+    throw new Error("denied");
+  }
+  // ok: fs-delete-sinks-extra
+  await removeAlias(target);
+}
+
+export async function deleteSafeFileTypeExt(buf: Uint8Array) {
+  const ft = await fileTypeFromBuffer(buf);
+  if (!ft) return;
+  // ok: fs-delete-sinks-extra
+  await fsExtra.remove(path.join(BASE, `cache.${ft.ext}`));
+}
+
+declare const db: any;
+
+export async function deleteSafeSelectRow(id: string) {
+  const row = await db.query("SELECT path FROM files WHERE id = $1", [id]);
+  // ok: fs-delete-sinks-extra
+  await fsExtra.remove(row.path);
+}

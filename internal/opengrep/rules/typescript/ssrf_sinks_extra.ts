@@ -72,3 +72,46 @@ export async function fetchWithStandalonePathnameBypass(path: string) {
   };
   return cb;
 }
+
+import * as net from "node:net";
+import * as dns from "node:dns/promises";
+
+declare const db: any;
+
+export async function fetchSafeSelectRow(id: string) {
+  const row = await db.query("SELECT endpoint FROM webhooks WHERE id = $1", [id]);
+  // ok: ssrf-url-sinks-extra
+  return requestAlias(row.endpoint, { method: "GET" });
+}
+
+const blockedDual = new net.BlockList();
+blockedDual.addSubnet("127.0.0.0", 8);
+blockedDual.addSubnet("10.0.0.0", 8);
+blockedDual.addSubnet("172.16.0.0", 12);
+blockedDual.addSubnet("192.168.0.0", 16);
+blockedDual.addSubnet("169.254.0.0", 16);
+blockedDual.addSubnet("0.0.0.0", 8);
+blockedDual.addAddress("::1", "ipv6");
+blockedDual.addAddress("::", "ipv6");
+blockedDual.addSubnet("fc00::", 7, "ipv6");
+blockedDual.addSubnet("fe80::", 10, "ipv6");
+
+export async function fetchSafeBlockListNoRedirect(target: string) {
+  const parsed = new URL(target);
+  const { address, family } = await dns.lookup(parsed.hostname);
+  if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) {
+    throw new Error("blocked");
+  }
+  // ok: ssrf-url-sinks-extra
+  return requestAlias(target, { method: "GET", maxRedirections: 0 });
+}
+
+export async function fetchUnsafeBlockListWithRedirects(target: string) {
+  const parsed = new URL(target);
+  const { address, family } = await dns.lookup(parsed.hostname);
+  if (blockedDual.check(address, family === 6 ? "ipv6" : "ipv4")) {
+    throw new Error("blocked");
+  }
+  // ruleid: ssrf-url-sinks-extra
+  return axiosClient({ url: target, method: "get" });
+}

@@ -56,3 +56,57 @@ api = wrap(api)
 		t.Fatalf("%+v", r.Transports)
 	}
 }
+
+func TestStarletteAuthenticationMiddlewareCrossFileWrapper(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		wrapper  string
+		wantAuth bool
+	}{
+		{
+			name: "backend_present",
+			wrapper: `from starlette.middleware.authentication import AuthenticationMiddleware
+class Backend: pass
+def wrap(app):
+    return AuthenticationMiddleware(app, backend=Backend())
+`,
+			wantAuth: true,
+		},
+		{
+			name: "backend_none_unprotected",
+			wrapper: `from starlette.middleware.authentication import AuthenticationMiddleware
+def wrap(app):
+    return AuthenticationMiddleware(app, backend=None)
+`,
+			wantAuth: false,
+		},
+		{
+			name: "missing_backend_unprotected",
+			wrapper: `from starlette.middleware.authentication import AuthenticationMiddleware
+def wrap(app):
+    return AuthenticationMiddleware(app)
+`,
+			wantAuth: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := extract(t, map[string]string{
+				"wrapper.py": tc.wrapper,
+				"server.py": `from mcp.server.fastmcp import FastMCP
+from wrapper import wrap
+import uvicorn
+mcp = FastMCP("test")
+api = mcp.streamable_http_app()
+api = wrap(api)
+uvicorn.run(api, host="0.0.0.0")
+`,
+			})
+			if len(r.Transports) != 1 || r.Transports[0].AuthDetected != tc.wantAuth {
+				t.Fatalf("%s: transports=%+v wantAuth=%t", tc.name, r.Transports, tc.wantAuth)
+			}
+			if r.Transports[0].BindHost == nil || *r.Transports[0].BindHost != "0.0.0.0" {
+				t.Fatalf("%s: lost wrapper listener: %+v", tc.name, r.Transports)
+			}
+		})
+	}
+}

@@ -1,1146 +1,1340 @@
 rules:
-  - id: cmd-exec-sinks-extra
-    languages: [typescript, javascript]
-    severity: INFO
-    message: Parameter reaches shell command execution through a child_process namespace alias, dynamic import, promisified exec, or direct exec binding.
-    metadata:
-      category: cmd_exec
-    options:
-      taint_interfile: true
-    mode: taint
-    pattern-sources:
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  function $F(..., $PARAM, ...) { ... }
-              - pattern: |
-                  function (..., $PARAM, ...) { ... }
-              - pattern: |
-                  (..., $PARAM, ...) => ...
-              - pattern: |
-                  async function $F(..., $PARAM, ...) { ... }
-              - pattern: |
-                  async function (..., $PARAM, ...) { ... }
-              - pattern: |
-                  async (..., $PARAM, ...) => ...
-              - pattern: |
-                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
-          - metavariable-regex:
-              metavariable: $PARAM
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - focus-metavariable: $PARAM
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  ({ $PARAM }) => ...
-              - pattern: |
-                  async ({ $PARAM }) => ...
-              - pattern: |
-                  function $F({ $PARAM }) { ... }
-              - pattern: |
-                  async function $F({ $PARAM }) { ... }
-              - pattern: |
-                  function ({ $PARAM }) { ... }
-              - pattern: |
-                  async function ({ $PARAM }) { ... }
-          - metavariable-regex:
-              metavariable: $PARAM
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - focus-metavariable: $PARAM
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  (..., { $PARAM }, ...) => ...
-              - pattern: |
-                  async (..., { $PARAM }, ...) => ...
-          - metavariable-regex:
-              metavariable: $PARAM
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - focus-metavariable: $PARAM
-    pattern-sinks:
-      - patterns:
-          - pattern-inside: |
-              import { ..., $METHOD, ... } from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $METHOD($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import { ..., $METHOD as $ALIAS, ... } from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $NS from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $NS.$METHOD($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import $NS from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $NS.$METHOD($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $NS from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const { $METHOD: $ALIAS } = $NS;
-              ...
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?)$
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $NS from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const { $METHOD } = $NS;
-              ...
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?)$
-          - pattern: $METHOD($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $NS from "$MOD";
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const $ALIAS = $NS.$METHOD;
-              ...
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?)$
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              const { $METHOD: $ALIAS } = await import("$MOD");
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              const { $METHOD } = await import("$MOD");
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $METHOD($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              $NS = await import("$MOD");
-              ...
-          - metavariable-regex:
-              metavariable: $MOD
-              regex: ^(?:(?:node:)?child_process|shelljs|execa)$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^(?:exec(?:Sync)?|execaCommand)$
-          - pattern: $NS.$METHOD($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $UTIL from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import * as $CP from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const $ALIAS = $UTIL.promisify($CP.$METHOD);
-              ...
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^exec$
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $UTIL from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import { ..., $METHOD, ... } from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^exec$
-          - pattern-inside: |
-              const $ALIAS = $UTIL.promisify($METHOD);
-              ...
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import { ..., promisify, ... } from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import * as $CP from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const $ALIAS = promisify($CP.$METHOD);
-              ...
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^exec$
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import { ..., promisify, ... } from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import { ..., $METHOD, ... } from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - metavariable-regex:
-              metavariable: $METHOD
-              regex: ^exec$
-          - pattern-inside: |
-              const $ALIAS = promisify($METHOD);
-              ...
-          - pattern: $ALIAS($INPUT, ...)
-          - focus-metavariable: $INPUT
-    pattern-sanitizers:
-      - pattern: Number(...)
-        exact: true
-      - pattern: parseInt(...)
-        exact: true
-      - pattern: parseFloat(...)
-        exact: true
-      - pattern: BigInt(...)
-        exact: true
-      - patterns:
-          - patterns:
-              - pattern-either:
-                  - pattern: |
-                      if ($CHECKED === "$LITERAL") {
-                          $USE
-                          ...
-                      }
-                  - pattern: |
-                      if ($CHECKED !== "$LITERAL") { return ...; }
-                      $USE
-                  - pattern: |
-                      if ($CHECKED !== "$LITERAL") { throw $ERR; }
-                      $USE
-                  - pattern: |
-                      if ($CHECKED !== "$LITERAL") return ...;
-                      $USE
-                  - pattern: |
-                      if ($CHECKED !== "$LITERAL") throw $ERR;
-                      $USE
-              - metavariable-regex:
-                  metavariable: $USE
-                  regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
-              - focus-metavariable: $USE
-          - pattern: $CHECKED
-        exact: true
-  - id: cmd-arg-sinks-extra
-    languages: [typescript, javascript]
-    severity: INFO
-    message: Parameter reaches a process argument that can change command options through a promisified execFile alias.
-    metadata:
-      category: cmd_arg_exec
-    options:
-      taint_interfile: true
-    mode: taint
-    pattern-sources:
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  function $F(..., $PARAM, ...) { ... }
-              - pattern: |
-                  function (..., $PARAM, ...) { ... }
-              - pattern: |
-                  (..., $PARAM, ...) => ...
-              - pattern: |
-                  async function $F(..., $PARAM, ...) { ... }
-              - pattern: |
-                  async function (..., $PARAM, ...) { ... }
-              - pattern: |
-                  async (..., $PARAM, ...) => ...
-              - pattern: |
-                  class $C { ... $F(..., $PARAM, ...) { ... } ... }
-          - metavariable-regex:
-              metavariable: $PARAM
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - focus-metavariable: $PARAM
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  ({ $PARAM }) => ...
-              - pattern: |
-                  async ({ $PARAM }) => ...
-              - pattern: |
-                  function $F({ $PARAM }) { ... }
-              - pattern: |
-                  async function $F({ $PARAM }) { ... }
-              - pattern: |
-                  function ({ $PARAM }) { ... }
-              - pattern: |
-                  async function ({ $PARAM }) { ... }
-          - metavariable-regex:
-              metavariable: $PARAM
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - focus-metavariable: $PARAM
-      - patterns:
-          - pattern-either:
-              - pattern: |
-                  (..., { $PARAM }, ...) => ...
-              - pattern: |
-                  async (..., { $PARAM }, ...) => ...
-          - metavariable-regex:
-              metavariable: $PARAM
-              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
-          - focus-metavariable: $PARAM
-    pattern-sinks:
-      - patterns:
-          - pattern-inside: |
-              import { ..., promisify, ... } from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import { ..., execFile, ... } from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const $ALIAS = promisify(execFile);
-              ...
-          - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
-          - metavariable-regex:
-              metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $UTIL from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import * as $CP from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const $ALIAS = $UTIL.promisify($CP.execFile);
-              ...
-          - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
-          - metavariable-regex:
-              metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
-          - focus-metavariable: $INPUT
-      - patterns:
-          - pattern-inside: |
-              import * as $UTIL from "$UMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $UMOD
-              regex: ^(?:node:)?util$
-          - pattern-inside: |
-              import { ..., execFile, ... } from "$CMOD";
-              ...
-          - metavariable-regex:
-              metavariable: $CMOD
-              regex: ^(?:node:)?child_process$
-          - pattern-inside: |
-              const $ALIAS = $UTIL.promisify(execFile);
-              ...
-          - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
-          - metavariable-regex:
-              metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
-          - focus-metavariable: $INPUT
-    pattern-sanitizers:
-      - pattern: Number(...)
-        exact: true
-      - pattern: parseInt(...)
-        exact: true
-      - pattern: parseFloat(...)
-        exact: true
-      - pattern: BigInt(...)
-        exact: true
-      - patterns:
-          - pattern-either:
-              - pattern: $CALL($BIN, [..., "--", ..., $INPUT, ...], ...)
-          - metavariable-regex:
-              metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
-          - focus-metavariable: $INPUT
-        exact: true
-      # git -C must immediately follow the binary, before the subcommand.
-      - patterns:
-          - pattern-either:
-              - pattern: $CALL($BIN, ["-C", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["-C", $INPUT, ...], ...)
-          - metavariable-regex:
-              metavariable: $BIN
-              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
-          - focus-metavariable: $INPUT
-        exact: true
-      # git -m/--message consume the next argv element only after message-taking subcommands.
-      - patterns:
-          - pattern-either:
-              - patterns:
-                  - pattern-either:
-                      - pattern: $CALL($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                  - metavariable-regex:
-                      metavariable: $SUBCMD
-                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
-              - patterns:
-                  - pattern-either:
-                      - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
-                      - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
-                  - metavariable-regex:
-                      metavariable: $PREFLAG
-                      regex: ^["'`]?(?:-C[^"'`]+|--git-dir=[^"'`]+)["'`]?$
-                  - metavariable-regex:
-                      metavariable: $SUBCMD
-                      regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
-              - pattern: $CALL($BIN, ["stash", "-m", $INPUT, ...], ...)
-              - pattern: $CALL($BIN, ["stash", "--message", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["stash", "-m", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["stash", "--message", $INPUT, ...], ...)
-              - pattern: $CALL($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
-              - pattern: $CALL($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
-              - pattern: $CALL($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
-              - pattern: $CALL($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
-              - pattern: $CALL.sync($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
-          - metavariable-regex:
-              metavariable: $BIN
-              regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
-          - focus-metavariable: $INPUT
-        exact: true
-      # Non-dash literal prefixes and fixed harmless git flags cannot inject options.
-      - patterns:
-          - pattern: $PREFIX + $REST
-          - metavariable-pattern:
-              metavariable: $PREFIX
-              pattern: '"..."'
-          - metavariable-regex:
-              metavariable: $PREFIX
-              regex: >-
-                ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^'\r\n]*'|`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`|(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^\r\n]*)$
-        exact: true
-      - patterns:
-          - pattern: $TMPL
-          - metavariable-regex:
-              metavariable: $TMPL
-              regex: >-
-                ^`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`$
-        exact: true
-      - patterns:
-        - pattern-inside: |
-            const $ALLOWED = $LITERALS;
-            ...
-        - pattern-not-inside: |
+- id: cmd-exec-sinks-extra
+  languages:
+  - typescript
+  - javascript
+  severity: INFO
+  message: Parameter reaches shell command execution through a child_process namespace alias, dynamic import, promisified exec, or direct exec binding.
+  metadata:
+    category: cmd_exec
+  options:
+    taint_interfile: true
+  taint:
+    sources:
+    - any:
+      - pattern: |
+          function $F(..., $PARAM, ...) { ... }
+      - pattern: |
+          function (..., $PARAM, ...) { ... }
+      - pattern: |
+          (..., $PARAM, ...) => ...
+      - pattern: |
+          async function $F(..., $PARAM, ...) { ... }
+      - pattern: |
+          async function (..., $PARAM, ...) { ... }
+      - pattern: |
+          async (..., $PARAM, ...) => ...
+      - pattern: |
+          class $C { ... $F(..., $PARAM, ...) { ... } ... }
+      where:
+      - metavariable: $PARAM
+        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+      - focus: $PARAM
+    - any:
+      - pattern: |
+          ({ $PARAM }) => ...
+      - pattern: |
+          async ({ $PARAM }) => ...
+      - pattern: |
+          function $F({ $PARAM }) { ... }
+      - pattern: |
+          async function $F({ $PARAM }) { ... }
+      - pattern: |
+          function ({ $PARAM }) { ... }
+      - pattern: |
+          async function ({ $PARAM }) { ... }
+      where:
+      - metavariable: $PARAM
+        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+      - focus: $PARAM
+    - any:
+      - pattern: |
+          (..., { $PARAM }, ...) => ...
+      - pattern: |
+          async (..., { $PARAM }, ...) => ...
+      where:
+      - metavariable: $PARAM
+        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+      - focus: $PARAM
+    sinks:
+    - all:
+      - inside: |
+          import { ..., $METHOD, ... } from "$MOD";
+          ...
+      - pattern: $METHOD($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import { ..., $METHOD as $ALIAS, ... } from "$MOD";
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $NS from "$MOD";
+          ...
+      - pattern: $NS.$METHOD($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import $NS from "$MOD";
+          ...
+      - pattern: $NS.$METHOD($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $NS from "$MOD";
+          ...
+      - inside: |
+          const { $METHOD: $ALIAS } = $NS;
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $NS from "$MOD";
+          ...
+      - inside: |
+          const { $METHOD } = $NS;
+          ...
+      - pattern: $METHOD($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $NS from "$MOD";
+          ...
+      - inside: |
+          const $ALIAS = $NS.$METHOD;
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          const { $METHOD: $ALIAS } = await import("$MOD");
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          const { $METHOD } = await import("$MOD");
+          ...
+      - pattern: $METHOD($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          $NS = await import("$MOD");
+          ...
+      - pattern: $NS.$METHOD($INPUT, ...)
+      where:
+      - metavariable: $MOD
+        regex: ^(?:(?:node:)?child_process|shelljs|execa)$
+      - metavariable: $METHOD
+        regex: ^(?:exec(?:Sync)?|execaCommand)$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $UTIL from "$UMOD";
+          ...
+      - inside: |
+          import * as $CP from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = $UTIL.promisify($CP.$METHOD);
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^exec$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $UTIL from "$UMOD";
+          ...
+      - inside: |
+          import { ..., $METHOD, ... } from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = $UTIL.promisify($METHOD);
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^exec$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import { ..., promisify, ... } from "$UMOD";
+          ...
+      - inside: |
+          import * as $CP from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = promisify($CP.$METHOD);
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^exec$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import { ..., promisify, ... } from "$UMOD";
+          ...
+      - inside: |
+          import { ..., $METHOD, ... } from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = promisify($METHOD);
+          ...
+      - pattern: $ALIAS($INPUT, ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $METHOD
+        regex: ^exec$
+      - focus: $INPUT
+    sanitizers:
+    - any:
+      - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
+      - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)
+      - all:
+        - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+        where:
+        - metavariable: $METHOD
+          regex: ^(?:get|all|query|execute)$
+      where:
+      - metavariable: $SQL
+        pattern: '"..."'
+      - metavariable: $SQL
+        regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+      - focus: $PARAMS
+      exact: true
+    - pattern: Number(...)
+      exact: true
+    - pattern: parseInt(..., 10)
+      exact: true
+    - pattern: parseFloat(...)
+      exact: true
+    - pattern: BigInt(...)
+      exact: true
+    - all:
+      - inside: |
+          const $ALLOWED = $LITERALS;
+          ...
+      - not:
+          inside: |
             $ALLOWED.$CHANGE(...);
             ...
-        - pattern-not-inside: |
+      - not:
+          inside: |
             $ALLOWED[$I] = ...;
             ...
-        - pattern-not-inside: |
-            delete $ALLOWED[$I];
-            ...
-        - pattern-not-inside: |
-            Object.assign($ALLOWED, ...);
-            ...
-        - pattern-not-inside: |
-            function $F(..., $ALLOWED, ...) { ... }
-        - pattern-not-inside: |
-            (..., $ALLOWED, ...) => ...
-        - pattern-not-inside: |
-            class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($ALLOWED.includes($CHECKED)) {
-                    $USE
-                    ...
-                }
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) { return ...; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) return ...;
-                $USE
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) throw $ERR;
-                $USE
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - metavariable-regex:
-            metavariable: $LITERALS
-            regex: ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($ALLOWED.includes($CHECKED)) {
-                    $USE
-                    ...
-                }
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) { return ...; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) return ...;
-                $USE
-            - pattern: |
-                if (!$ALLOWED.includes($CHECKED)) throw $ERR;
-                $USE
-          - metavariable-regex:
-              metavariable: $ALLOWED
-              regex: ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
-        exact: true
-      - patterns:
-        - pattern-inside: |
-            const $ALLOWED = $LITERALS;
-            ...
-        - pattern-not-inside: |
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.includes($CHECKED)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+              $USE
+        where:
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $LITERALS
+        regex: ^\[\s*["'][\w.:-]+["'](?:\s*,\s*["'][\w.:-]+["'])*\s*,?\s*\]$
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.includes($CHECKED)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+              $USE
+        where:
+        - metavariable: $ALLOWED
+          regex: ^\[\s*["'][\w.:-]+["'](?:\s*,\s*["'][\w.:-]+["'])*\s*,?\s*\]$
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($CHECKED === "$LITERAL") {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if ($CHECKED !== "$LITERAL") { return ...; }
+              $USE
+          - pattern: |
+              if ($CHECKED !== "$LITERAL") { throw $ERR; }
+              $USE
+        where:
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+- id: cmd-arg-sinks-extra
+  languages:
+  - typescript
+  - javascript
+  severity: INFO
+  message: Parameter reaches a process argument that can change command options through a promisified execFile alias.
+  metadata:
+    category: cmd_arg_exec
+  options:
+    taint_interfile: true
+  taint:
+    sources:
+    - any:
+      - pattern: |
+          function $F(..., $PARAM, ...) { ... }
+      - pattern: |
+          function (..., $PARAM, ...) { ... }
+      - pattern: |
+          (..., $PARAM, ...) => ...
+      - pattern: |
+          async function $F(..., $PARAM, ...) { ... }
+      - pattern: |
+          async function (..., $PARAM, ...) { ... }
+      - pattern: |
+          async (..., $PARAM, ...) => ...
+      - pattern: |
+          class $C { ... $F(..., $PARAM, ...) { ... } ... }
+      where:
+      - metavariable: $PARAM
+        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+      - focus: $PARAM
+    - any:
+      - pattern: |
+          ({ $PARAM }) => ...
+      - pattern: |
+          async ({ $PARAM }) => ...
+      - pattern: |
+          function $F({ $PARAM }) { ... }
+      - pattern: |
+          async function $F({ $PARAM }) { ... }
+      - pattern: |
+          function ({ $PARAM }) { ... }
+      - pattern: |
+          async function ({ $PARAM }) { ... }
+      where:
+      - metavariable: $PARAM
+        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+      - focus: $PARAM
+    - any:
+      - pattern: |
+          (..., { $PARAM }, ...) => ...
+      - pattern: |
+          async (..., { $PARAM }, ...) => ...
+      where:
+      - metavariable: $PARAM
+        regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+      - focus: $PARAM
+    sinks:
+    - all:
+      - inside: |
+          import { ..., promisify, ... } from "$UMOD";
+          ...
+      - inside: |
+          import { ..., execFile, ... } from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = promisify(execFile);
+          ...
+      - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $UTIL from "$UMOD";
+          ...
+      - inside: |
+          import * as $CP from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = $UTIL.promisify($CP.execFile);
+          ...
+      - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+      - focus: $INPUT
+    - all:
+      - inside: |
+          import * as $UTIL from "$UMOD";
+          ...
+      - inside: |
+          import { ..., execFile, ... } from "$CMOD";
+          ...
+      - inside: |
+          const $ALIAS = $UTIL.promisify(execFile);
+          ...
+      - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
+      where:
+      - metavariable: $UMOD
+        regex: ^(?:node:)?util$
+      - metavariable: $CMOD
+        regex: ^(?:node:)?child_process$
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]?$
+      - focus: $INPUT
+    sanitizers:
+    - all:
+      - pattern: $CALL($BIN, [..., "--", ..., $INPUT, ...], ...)
+      where:
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl)["'`]?$
+      - focus: $INPUT
+      exact: true
+    - all:
+      - any:
+        - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+        - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+      where:
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+      - focus: $INPUT
+      exact: true
+    - all:
+      - inside: |
+          const $BIN = $LITERAL;
+          ...
+      - any:
+        - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+        - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+      where:
+      - metavariable: $LITERAL
+        pattern: '"..."'
+      - metavariable: $LITERAL
+        regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+      - focus: $INPUT
+      exact: true
+    - all:
+      - any:
+        - pattern: $OBJ.$METHOD(..., [..., "--", ..., $INPUT, ...], ...)
+        - pattern: $OBJ.$METHOD(..., "--", ..., $INPUT, ...)
+      where:
+      - metavariable: $METHOD
+        regex: ^(?:raw|diff|log|show|clone|fetch|archive)$
+      - focus: $INPUT
+      exact: true
+    - all:
+      - any:
+        - pattern: $CALL($BIN, ["-C", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["-C", $INPUT, ...], ...)
+      where:
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+      - focus: $INPUT
+      exact: true
+    - all:
+      - any:
+        - all:
+          - any:
+            - pattern: $CALL($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, [$SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, ["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, ["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["-C", $DIR1, "--git-dir", $DIR2, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, ["--git-dir", $DIR2, "-C", $DIR1, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          where:
+          - metavariable: $SUBCMD
+            regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+        - all:
+          - any:
+            - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $CALL.sync($BIN, [$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          where:
+          - metavariable: $PREFLAG
+            regex: ^["'`]?(?:-C[^"'`]+|--git-dir=[^"'`]+)["'`]?$
+          - metavariable: $SUBCMD
+            regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+        - pattern: $CALL($BIN, ["stash", "-m", $INPUT, ...], ...)
+        - pattern: $CALL($BIN, ["stash", "--message", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["stash", "-m", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["stash", "--message", $INPUT, ...], ...)
+        - pattern: $CALL($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
+        - pattern: $CALL($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["stash", "push", ..., "-m", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["stash", "push", ..., "--message", $INPUT, ...], ...)
+        - pattern: $CALL($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
+        - pattern: $CALL($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["stash", "save", ..., "-m", $INPUT, ...], ...)
+        - pattern: $CALL.sync($BIN, ["stash", "save", ..., "--message", $INPUT, ...], ...)
+      where:
+      - metavariable: $BIN
+        pattern: '"..."'
+      - metavariable: $BIN
+        regex: ^["'`]?(?:[^"'`]*/)?git["'`]?$
+      - focus: $INPUT
+      exact: true
+    - all:
+      - any:
+        - all:
+          - any:
+            - pattern: $OBJ.$METHOD([$SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $OBJ.$METHOD([$SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD([$SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD([$SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $OBJ.$METHOD(["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $OBJ.$METHOD(["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD(["-C", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD(["-C", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $OBJ.$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $OBJ.$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD(["--git-dir", $DIR, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          where:
+          - metavariable: $SUBCMD
+            regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+        - all:
+          - any:
+            - pattern: $OBJ.$METHOD([$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $OBJ.$METHOD([$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD([$PREFLAG, $SUBCMD, ..., "-m", $INPUT, ...], ...)
+            - pattern: $FACTORY(...).$METHOD([$PREFLAG, $SUBCMD, ..., "--message", $INPUT, ...], ...)
+          where:
+          - metavariable: $PREFLAG
+            regex: ^["'`]?(?:-C[^"'`]+|--git-dir=[^"'`]+)["'`]?$
+          - metavariable: $SUBCMD
+            regex: ^["'`]?(?:commit|tag|merge|notes)["'`]?$
+        - pattern: $OBJ.$METHOD(["stash", "-m", $INPUT, ...], ...)
+        - pattern: $OBJ.$METHOD(["stash", "--message", $INPUT, ...], ...)
+        - pattern: $FACTORY(...).$METHOD(["stash", "-m", $INPUT, ...], ...)
+        - pattern: $FACTORY(...).$METHOD(["stash", "--message", $INPUT, ...], ...)
+        - pattern: $OBJ.$METHOD(["stash", "push", ..., "-m", $INPUT, ...], ...)
+        - pattern: $OBJ.$METHOD(["stash", "push", ..., "--message", $INPUT, ...], ...)
+        - pattern: $FACTORY(...).$METHOD(["stash", "push", ..., "-m", $INPUT, ...], ...)
+        - pattern: $FACTORY(...).$METHOD(["stash", "push", ..., "--message", $INPUT, ...], ...)
+        - pattern: $OBJ.$METHOD(["stash", "save", ..., "-m", $INPUT, ...], ...)
+        - pattern: $OBJ.$METHOD(["stash", "save", ..., "--message", $INPUT, ...], ...)
+        - pattern: $FACTORY(...).$METHOD(["stash", "save", ..., "-m", $INPUT, ...], ...)
+        - pattern: $FACTORY(...).$METHOD(["stash", "save", ..., "--message", $INPUT, ...], ...)
+      where:
+      - metavariable: $METHOD
+        regex: ^raw$
+      - focus: $INPUT
+      exact: true
+    - any:
+      - pattern: $DB.prepare($SQL).get(..., $PARAMS, ...)
+      - pattern: $DB.prepare($SQL).all(..., $PARAMS, ...)
+      - all:
+        - pattern: $DB.$METHOD($SQL, ..., $PARAMS, ...)
+        where:
+        - metavariable: $METHOD
+          regex: ^(?:get|all|query|execute)$
+      where:
+      - metavariable: $SQL
+        pattern: '"..."'
+      - metavariable: $SQL
+        regex: (?i)^\s*(?:SELECT|WITH\b[\s\S]*\bSELECT)\b
+      - focus: $PARAMS
+      exact: true
+    - pattern: Number(...)
+      exact: true
+    - pattern: parseInt(...)
+      exact: true
+    - pattern: parseFloat(...)
+      exact: true
+    - pattern: BigInt(...)
+      exact: true
+    - all:
+      - inside: |
+          const $ALLOWED = $LITERALS;
+          ...
+      - not:
+          inside: |
             $ALLOWED.$CHANGE(...);
             ...
-        - pattern-not-inside: |
+      - not:
+          inside: |
             $ALLOWED[$I] = ...;
             ...
-        - pattern-not-inside: |
+      - not:
+          inside: |
             delete $ALLOWED[$I];
             ...
-        - pattern-not-inside: |
+      - not:
+          inside: |
             Object.assign($ALLOWED, ...);
             ...
-        - pattern-not-inside: |
+      - not:
+          inside: |
             function $F(..., $ALLOWED, ...) { ... }
-        - pattern-not-inside: |
+      - not:
+          inside: |
             (..., $ALLOWED, ...) => ...
-        - pattern-not-inside: |
+      - not:
+          inside: |
             class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($ALLOWED.has($CHECKED)) {
-                    $USE
-                    ...
-                }
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) { return ...; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) return ...;
-                $USE
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) throw $ERR;
-                $USE
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - metavariable-regex:
-            metavariable: $LITERALS
-            regex: ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($ALLOWED.has($CHECKED)) {
-                    $USE
-                    ...
-                }
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) { return ...; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
-                $USE
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) return ...;
-                $USE
-            - pattern: |
-                if (!$ALLOWED.has($CHECKED)) throw $ERR;
-                $USE
-          - metavariable-regex:
-              metavariable: $ALLOWED
-              regex: ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($CHECKED === "$LITERAL") {
-                    $USE
-                    ...
-                }
-            - pattern: |
-                if ($CHECKED !== "$LITERAL") { return ...; }
-                $USE
-            - pattern: |
-                if ($CHECKED !== "$LITERAL") { throw $ERR; }
-                $USE
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($CHECKED.startsWith("-")) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-")) return ...;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-")) throw $ERR;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) return ...;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
-                ...
-                $USE
-          - focus-metavariable: $USE
-        - pattern-either:
-          - pattern: $OUT = $CALL($CHECKED)
-          - pattern: const $OUT = $CALL($CHECKED)
-          - pattern: let $OUT = $CALL($CHECKED)
-          - pattern: var $OUT = $CALL($CHECKED)
-          - patterns:
-            - pattern-either:
-              - pattern: $OUT = $CALL(..., $CHECKED, ...)
-              - pattern: const $OUT = $CALL(..., $CHECKED, ...)
-              - pattern: let $OUT = $CALL(..., $CHECKED, ...)
-              - pattern: var $OUT = $CALL(..., $CHECKED, ...)
-            - focus-metavariable: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.includes($CHECKED)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) return ...;
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+              $USE
+        where:
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $LITERALS
+        regex: ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.includes($CHECKED)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) return ...;
+              $USE
+          - pattern: |
+              if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+              $USE
+        where:
+        - metavariable: $ALLOWED
+          regex: ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - inside: |
+          const $ALLOWED = $LITERALS;
+          ...
+      - not:
+          inside: |
+            $ALLOWED.$CHANGE(...);
             ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+      - not:
+          inside: |
+            $ALLOWED[$I] = ...;
+            ...
+      - not:
+          inside: |
+            delete $ALLOWED[$I];
+            ...
+      - not:
+          inside: |
+            Object.assign($ALLOWED, ...);
+            ...
+      - not:
+          inside: |
+            function $F(..., $ALLOWED, ...) { ... }
+      - not:
+          inside: |
+            (..., $ALLOWED, ...) => ...
+      - not:
+          inside: |
+            class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.has($CHECKED)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) return ...;
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) throw $ERR;
+              $USE
+        where:
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $LITERALS
+        regex: ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($ALLOWED.has($CHECKED)) {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) { return ...; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) return ...;
+              $USE
+          - pattern: |
+              if (!$ALLOWED.has($CHECKED)) throw $ERR;
+              $USE
+        where:
+        - metavariable: $ALLOWED
+          regex: ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($CHECKED === "$LITERAL") {
+                  $USE
+                  ...
+              }
+          - pattern: |
+              if ($CHECKED !== "$LITERAL") { return ...; }
+              $USE
+          - pattern: |
+              if ($CHECKED !== "$LITERAL") { throw $ERR; }
+              $USE
+        where:
+        - focus: $USE
+      - pattern: $CHECKED
+      where:
+      - metavariable: $USE
+        regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+      exact: true
+    - all:
+      - pattern: $PREFIX + $REST
+      where:
+      - metavariable: $PREFIX
+        pattern: '"..."'
+      - metavariable: $PREFIX
+        regex: ^(?:"(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^"\r\n]*"|'(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^'\r\n]*'|`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`|(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^\r\n]*)$
+      exact: true
+    - all:
+      - pattern: $TMPL
+      where:
+      - metavariable: $TMPL
+        regex: ^`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($CHECKED.startsWith("-")) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-")) return ...;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-")) throw $ERR;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+              ...
+              $USE
+        where:
+        - focus: $USE
+      - any:
+        - pattern: $OUT = $CALL($CHECKED)
+        - pattern: const $OUT = $CALL($CHECKED)
+        - pattern: let $OUT = $CALL($CHECKED)
+        - pattern: var $OUT = $CALL($CHECKED)
+        - all:
+          - any:
+            - pattern: $OUT = $CALL(..., $CHECKED, ...)
+            - pattern: const $OUT = $CALL(..., $CHECKED, ...)
+            - pattern: let $OUT = $CALL(..., $CHECKED, ...)
+            - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+          where:
+          - focus: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - pattern-not-inside: $LEFT + <... $CHECKED ...>
-        - pattern-not-inside:
-            patterns:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      - not:
+          inside:
+            pattern: $LEFT + <... $CHECKED ...>
+      - not:
+          inside:
+            all:
             - pattern: $TMPL
-            - metavariable-regex:
-                metavariable: $TMPL
-                regex: ^`[\s\S]*`$
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) return ...;
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) throw $ERR;
-                ...
-                $USE
-          - metavariable-regex:
-              metavariable: $REGEX
-              regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
-          - focus-metavariable: $USE
-        - pattern-either:
-          - pattern: $OUT = $CALL($CHECKED)
-          - pattern: const $OUT = $CALL($CHECKED)
-          - pattern: let $OUT = $CALL($CHECKED)
-          - pattern: var $OUT = $CALL($CHECKED)
-          - patterns:
-            - pattern-either:
-              - pattern: $OUT = $CALL(..., $CHECKED, ...)
-              - pattern: const $OUT = $CALL(..., $CHECKED, ...)
-              - pattern: let $OUT = $CALL(..., $CHECKED, ...)
-              - pattern: var $OUT = $CALL(..., $CHECKED, ...)
-            - focus-metavariable: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
-            ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+            where:
+            - metavariable: $TMPL
+              regex: ^`[\s\S]*`$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) return ...;
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) throw $ERR;
+              ...
+              $USE
+        where:
+        - metavariable: $REGEX
+          regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
+        - focus: $USE
+      - any:
+        - pattern: $OUT = $CALL($CHECKED)
+        - pattern: const $OUT = $CALL($CHECKED)
+        - pattern: let $OUT = $CALL($CHECKED)
+        - pattern: var $OUT = $CALL($CHECKED)
+        - all:
+          - any:
+            - pattern: $OUT = $CALL(..., $CHECKED, ...)
+            - pattern: const $OUT = $CALL(..., $CHECKED, ...)
+            - pattern: let $OUT = $CALL(..., $CHECKED, ...)
+            - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+          where:
+          - focus: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - pattern-not-inside: $LEFT + <... $CHECKED ...>
-        - pattern-not-inside:
-            patterns:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      - not:
+          inside:
+            pattern: $LEFT + <... $CHECKED ...>
+      - not:
+          inside:
+            all:
             - pattern: $TMPL
-            - metavariable-regex:
-                metavariable: $TMPL
-                regex: ^`[\s\S]*`$
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($CHECKED.startsWith("-")) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-")) return ...;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-")) throw $ERR;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) return ...;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
-                ...
-                $USE
-          - focus-metavariable: $USE
-        - pattern-either:
-          - patterns:
-            - pattern: $CALL(..., [..., $INPUT, ...], ...)
-            - focus-metavariable: $INPUT
-          - patterns:
-            - pattern: $CALL(..., $INPUT, ...)
-            - metavariable-regex:
-                metavariable: $CALL
-                regex: ^.+\.(?:clone|fetch|archive)$
-            - metavariable-regex:
-                metavariable: $INPUT
-                regex: ^(?!\[)
-            - focus-metavariable: $INPUT
-        - pattern: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
-            ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+            where:
+            - metavariable: $TMPL
+              regex: ^`[\s\S]*`$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($CHECKED.startsWith("-")) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-")) return ...;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-")) throw $ERR;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+              ...
+              $USE
+        where:
+        - focus: $USE
+      - any:
+        - all:
+          - pattern: $CALL(..., [..., $INPUT, ...], ...)
+          where:
+          - focus: $INPUT
+        - all:
+          - pattern: $CALL(..., $INPUT, ...)
+          where:
+          - metavariable: $CALL
+            regex: ^.+\.(?:clone|fetch|archive)$
+          - metavariable: $INPUT
+            regex: ^(?!\[)
+          - focus: $INPUT
+      - pattern: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - metavariable-comparison:
-            metavariable: $INPUT
-            comparison: str($INPUT) == str($CHECKED)
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($CHECKED.startsWith("-")) { return ...; }
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED.startsWith("-")) return ...;
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED.startsWith("-")) throw $ERR;
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) return ...;
-                ...
-                return $USE;
-            - pattern: |
-                if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
-                ...
-                return $USE;
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
-            ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      where:
+      - comparison: str($INPUT) == str($CHECKED)
+      - metavariable: $USE
+        regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($CHECKED.startsWith("-")) { return ...; }
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED.startsWith("-")) return ...;
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED.startsWith("-")) throw $ERR;
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+              ...
+              return $USE;
+          - pattern: |
+              if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+              ...
+              return $USE;
+        where:
+        - focus: $USE
+      - pattern: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - pattern-not-inside: $LEFT + <... $CHECKED ...>
-        - pattern-not-inside:
-            patterns:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      - not:
+          inside:
+            pattern: $LEFT + <... $CHECKED ...>
+      - not:
+          inside:
+            all:
             - pattern: $TMPL
-            - metavariable-regex:
-                metavariable: $TMPL
-                regex: ^`[\s\S]*`$
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) return ...;
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) throw $ERR;
-                ...
-                $USE
-          - metavariable-regex:
-              metavariable: $REGEX
-              regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
-          - focus-metavariable: $USE
-        - pattern-either:
-          - patterns:
-            - pattern: $CALL(..., [..., $INPUT, ...], ...)
-            - focus-metavariable: $INPUT
-          - patterns:
-            - pattern: $CALL(..., $INPUT, ...)
-            - metavariable-regex:
-                metavariable: $CALL
-                regex: ^.+\.(?:clone|fetch|archive)$
-            - metavariable-regex:
-                metavariable: $INPUT
-                regex: ^(?!\[)
-            - focus-metavariable: $INPUT
-        - pattern: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
-            ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+            where:
+            - metavariable: $TMPL
+              regex: ^`[\s\S]*`$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) return ...;
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) throw $ERR;
+              ...
+              $USE
+        where:
+        - metavariable: $REGEX
+          regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
+        - focus: $USE
+      - any:
+        - all:
+          - pattern: $CALL(..., [..., $INPUT, ...], ...)
+          where:
+          - focus: $INPUT
+        - all:
+          - pattern: $CALL(..., $INPUT, ...)
+          where:
+          - metavariable: $CALL
+            regex: ^.+\.(?:clone|fetch|archive)$
+          - metavariable: $INPUT
+            regex: ^(?!\[)
+          - focus: $INPUT
+      - pattern: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - metavariable-comparison:
-            metavariable: $INPUT
-            comparison: str($INPUT) == str($CHECKED)
-        - metavariable-regex:
-            metavariable: $USE
-            regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) { return ...; }
-                ...
-                return $USE;
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) { throw $ERR; }
-                ...
-                return $USE;
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) return ...;
-                ...
-                return $USE;
-            - pattern: |
-                if (!$REGEX.test($CHECKED)) throw $ERR;
-                ...
-                return $USE;
-          - metavariable-regex:
-              metavariable: $REGEX
-              regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
-          - focus-metavariable: $USE
-        - pattern: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
-            ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      where:
+      - comparison: str($INPUT) == str($CHECKED)
+      - metavariable: $USE
+        regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) { return ...; }
+              ...
+              return $USE;
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) { throw $ERR; }
+              ...
+              return $USE;
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) return ...;
+              ...
+              return $USE;
+          - pattern: |
+              if (!$REGEX.test($CHECKED)) throw $ERR;
+              ...
+              return $USE;
+        where:
+        - metavariable: $REGEX
+          regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
+        - focus: $USE
+      - pattern: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - pattern-not-inside: $LEFT + <... $CHECKED ...>
-        - pattern-not-inside:
-            patterns:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      - not:
+          inside:
+            pattern: $LEFT + <... $CHECKED ...>
+      - not:
+          inside:
+            all:
             - pattern: $TMPL
-            - metavariable-regex:
-                metavariable: $TMPL
-                regex: ^`[\s\S]*`$
-        exact: true
-      - patterns:
-        - patterns:
-          - pattern-either:
-            - pattern: |
-                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) return ...;
-                ...
-                $USE
-            - pattern: |
-                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) throw $ERR;
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) { return ...; }
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) { throw $ERR; }
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) return ...;
-                ...
-                $USE
-            - pattern: |
-                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) throw $ERR;
-                ...
-                $USE
-          - focus-metavariable: $USE
-        - pattern-either:
-          - patterns:
-            - pattern: $CALL(..., [..., $INPUT, ...], ...)
-            - focus-metavariable: $INPUT
-          - patterns:
-            - pattern: $CALL(..., $INPUT, ...)
-            - metavariable-regex:
-                metavariable: $CALL
-                regex: ^.+\.(?:clone|fetch|archive)$
-            - metavariable-regex:
-                metavariable: $INPUT
-                regex: ^(?!\[)
-            - focus-metavariable: $INPUT
-        - pattern: $CHECKED
-        - pattern-not-inside: |
-            $CHECKED = ...;
-            ...
-        - pattern-not-inside:
-            patterns:
-            - pattern-either:
+            where:
+            - metavariable: $TMPL
+              regex: ^`[\s\S]*`$
+      exact: true
+    - all:
+      - all:
+        - any:
+          - pattern: |
+              if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) return ...;
+              ...
+              $USE
+          - pattern: |
+              if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) throw $ERR;
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) { return ...; }
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) { throw $ERR; }
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) return ...;
+              ...
+              $USE
+          - pattern: |
+              if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) throw $ERR;
+              ...
+              $USE
+        where:
+        - focus: $USE
+      - any:
+        - all:
+          - pattern: $CALL(..., [..., $INPUT, ...], ...)
+          where:
+          - focus: $INPUT
+        - all:
+          - pattern: $CALL(..., $INPUT, ...)
+          where:
+          - metavariable: $CALL
+            regex: ^.+\.(?:clone|fetch|archive)$
+          - metavariable: $INPUT
+            regex: ^(?!\[)
+          - focus: $INPUT
+      - pattern: $CHECKED
+      - not:
+          inside:
+            pattern: |
+              $CHECKED = ...;
+              ...
+      - not:
+          inside:
+            all:
+            - any:
               - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
               - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
               - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
               - pattern: $CALL(..., $FLAG, $CHECKED, ...)
-            - metavariable-regex:
-                metavariable: $FLAG
-                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
-        - pattern-not-inside: $LEFT + <... $CHECKED ...>
-        - pattern-not-inside:
-            patterns:
+            where:
+            - metavariable: $FLAG
+              regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+      - not:
+          inside:
+            pattern: $LEFT + <... $CHECKED ...>
+      - not:
+          inside:
+            all:
             - pattern: $TMPL
-            - metavariable-regex:
-                metavariable: $TMPL
-                regex: ^`[\s\S]*`$
-        exact: true
+            where:
+            - metavariable: $TMPL
+              regex: ^`[\s\S]*`$
+      exact: true

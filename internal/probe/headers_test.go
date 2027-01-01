@@ -131,6 +131,8 @@ func newHeaderSmugglingServer(t *testing.T, opts headerSmugglingServerOptions) (
 			calledTools = append(calledTools, envelope.Params.Name)
 			mu.Unlock()
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":4,"result":{"content":[]}}`)
+		case "resources/read":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"resource not found"}}`)
 		default:
 			rejectHeader()
 		}
@@ -146,8 +148,8 @@ func TestHeaderSmugglingCompliantServer(t *testing.T) {
 	if result.Status != StatusCompleted || len(result.Findings) != 0 {
 		t.Fatalf("compliant server result = %+v", result)
 	}
-	if *requests != 8 {
-		t.Fatalf("requests = %d, want 8 (7 negative probes + lowercase header-name check)", *requests)
+	if *requests != 9 {
+		t.Fatalf("requests = %d, want 9 (7 negative probes + lowercase header-name check + nonexistent resource probe)", *requests)
 	}
 	if len(*calledTools) != 0 {
 		t.Fatalf("compliant server executed tool calls: %v", *calledTools)
@@ -639,6 +641,98 @@ func TestHeaderSmugglingInconclusivePreservesFindings(t *testing.T) {
 			!strings.Contains(stale[0].Evidence[0].Detail, "missing_mcp_method") ||
 			!strings.Contains(stale[0].Evidence[0].Detail, "uppercase_base64_sentinel") {
 			t.Fatalf("stale findings = %+v, want all stale probes preserved", result.Findings)
+		}
+	})
+}
+
+func TestHeaderSmugglingStaleDraftVersionAndResourceNotFound(t *testing.T) {
+	t.Run("stale -32004 on protocol version probe and -32002 on nonexistent resource probe", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var env struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(body, &env)
+			w.Header().Set("Content-Type", "application/json")
+			if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":5,"error":{"code":-32004,"message":"draft unsupported version"}}`)
+				return
+			}
+			if r.Header.Get("Mcp-Method") != env.Method || (env.Method == "tools/call" && r.Header.Get("Mcp-Name") != "telltale_probe_nonexistent") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"header mismatch"}}`)
+				return
+			}
+			if r.Header.Get("Mcp-Param-X") != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":6,"error":{"code":-32020,"message":"header mismatch"}}`)
+				return
+			}
+			if env.Method == "resources/read" {
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":9,"error":{"code":-32002,"message":"draft resource not found"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":8,"result":{"tools":[]}}`)
+		}))
+		t.Cleanup(srv.Close)
+
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		stale := findingsByID(result.Findings, findingHTTPStaleDraftErrorCode)
+		if len(stale) != 2 {
+			t.Fatalf("stale findings = %d (%+v), want 2 (-32004 and -32002)", len(stale), stale)
+		}
+		var sawVersion, sawResource bool
+		for _, f := range stale {
+			if f.SurfaceID == "protocol_version_error_code" && strings.Contains(f.Evidence[0].Detail, "-32004") {
+				sawVersion = true
+			}
+			if f.SurfaceID == "resource_not_found_error_code" && strings.Contains(f.Evidence[0].Detail, "-32002") {
+				sawResource = true
+			}
+		}
+		if !sawVersion || !sawResource {
+			t.Fatalf("missing expected stale findings: sawVersion=%t sawResource=%t findings=%+v", sawVersion, sawResource, stale)
+		}
+	})
+
+	t.Run("stale -32004 captured during negotiation fallback to 2025-11-25", func(t *testing.T) {
+		srv, requests, _ := newHeaderSmugglingServer(t, headerSmugglingServerOptions{})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, "")
+		cc.Negotiation.StaleErrorCode = rawprobe.ErrCodeDraftUnsupportedVersion
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusCompleted || *requests != 0 {
+			t.Fatalf("result=%+v requests=%d", result, *requests)
+		}
+		stale := findingsByID(result.Findings, findingHTTPStaleDraftErrorCode)
+		if len(stale) != 1 || stale[0].SurfaceID != "protocol_version_error_code" || !strings.Contains(stale[0].Evidence[0].Detail, "-32004") {
+			t.Fatalf("stale findings = %+v", stale)
+		}
+	})
+
+	t.Run("stale -32004 surfaced when forced 2026-07-28 negotiation fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"draft unsupported version","data":{"supported":["2025-11-25"]}}}`)
+		}))
+		t.Cleanup(srv.Close)
+
+		res, err := Run(t.Context(), Config{
+			TargetURL:          srv.URL + "/mcp",
+			Era:                string(model.Era20260728),
+			AllowPrivateTarget: true,
+		})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		stale := findingsByID(res.Report.Findings, findingHTTPStaleDraftErrorCode)
+		if len(stale) != 1 || stale[0].SurfaceID != "protocol_version_error_code" || !strings.Contains(stale[0].Evidence[0].Detail, "-32004") {
+			t.Fatalf("forced negotiation stale findings = %+v", stale)
 		}
 	})
 }

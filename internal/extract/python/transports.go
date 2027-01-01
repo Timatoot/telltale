@@ -702,10 +702,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		if sym := f.transportSymbol(first, env); sym.File != "" {
 			f.transports.InheritImport(id, sym)
 		}
-	case name == "mcp.server.auth.middleware.bearer_auth.RequireAuthMiddleware" ||
-		name == "mcp.server.auth.middleware.auth_context.AuthContextMiddleware" ||
-		name == "starlette.middleware.cors.CORSMiddleware" || name == "fastapi.middleware.cors.CORSMiddleware" ||
-		name == "starlette.middleware.trustedhost.TrustedHostMiddleware" || name == "fastapi.middleware.trustedhost.TrustedHostMiddleware":
+	case knownAppWrapper(name):
 		f.transports.Options(id)
 		f.transportMiddleware(id, name, args, env)
 		if app := f.keyword(args, "app"); app != nil {
@@ -1019,7 +1016,7 @@ func (f *sourceFile) transportMiddleware(id uintptr, name string, args *sitter.N
 			opts.ExplicitHostOrigin = true
 		}
 	case "starlette.middleware.authentication.AuthenticationMiddleware":
-		if f.keyword(args, "backend") != nil {
+		if backend := f.keyword(args, "backend"); backend != nil && backend.Kind() != "none" {
 			f.transports.Options(id).Auth = true
 		}
 	}
@@ -2274,6 +2271,7 @@ func knownAppWrapper(name string) bool {
 	switch name {
 	case "mcp.server.auth.middleware.bearer_auth.RequireAuthMiddleware",
 		"mcp.server.auth.middleware.auth_context.AuthContextMiddleware",
+		"starlette.middleware.authentication.AuthenticationMiddleware",
 		"starlette.middleware.cors.CORSMiddleware", "fastapi.middleware.cors.CORSMiddleware",
 		"starlette.middleware.trustedhost.TrustedHostMiddleware", "fastapi.middleware.trustedhost.TrustedHostMiddleware":
 		return true

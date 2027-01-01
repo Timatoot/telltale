@@ -18,6 +18,8 @@ func TestImportedSchemaCombinators(t *testing.T) {
 		{`base.partial().required().deepPartial().catchall(z.string()).meta({title:"fixture"})`, []string{"device", "url"}},
 		{`z.object(shape)`, []string{"date", "text"}},
 		{`base.pipe(z.object({url:z.string()}))`, []string{"device", "url"}},
+		{`base.transform(v => v)`, []string{"device", "url"}},
+		{`base.transform(v => v).optional()`, []string{"device", "url"}},
 	} {
 		t.Run(tc.expr, func(t *testing.T) {
 			r := scan(t, map[string]string{
@@ -36,15 +38,30 @@ func TestImportedSchemaCombinators(t *testing.T) {
 			if !slices.Equal(names, tc.names) {
 				t.Fatalf("parameters=%+v want=%v", r.Tools[0].Parameters, tc.names)
 			}
-			if tc.expr == `base.pipe(z.object({url:z.string()}))` {
+			if tc.expr == `base.pipe(z.object({url:z.string()}))` || tc.expr == `base.transform(v => v)` || tc.expr == `base.transform(v => v).optional()` {
 				for _, p := range r.Tools[0].Parameters {
 					if !p.TypeUncertain {
-						t.Fatalf("pipeline parameter must be uncertain: %+v", p)
+						t.Fatalf("pipeline/transform parameter must be uncertain: %+v", p)
 					}
 				}
 			}
 		})
 	}
+	t.Run("local object transform sets TypeUncertain", func(t *testing.T) {
+		r := extractSource(t, "server.ts", setup+`
+const input = z.object({ url: z.string(), count: z.number() }).transform((v) => v);
+s.registerTool("local_transform", { inputSchema: input }, async (args) => args);
+`)
+		clean(t, r)
+		if len(r.Tools) != 1 || len(r.Tools[0].Parameters) != 2 {
+			t.Fatalf("tools=%+v", r.Tools)
+		}
+		for _, p := range r.Tools[0].Parameters {
+			if !p.TypeUncertain {
+				t.Fatalf("local object .transform() parameter must be uncertain: %+v", p)
+			}
+		}
+	})
 	for _, expr := range []string{`base.pick(dynamicMask)`, `base.omit({...dynamicMask})`, `base.pick({url:dynamicValue})`} {
 		r := scan(t, map[string]string{"server.ts": setup + `const base=z.object({url:z.string()}); s.registerTool("test",{inputSchema:` + expr + `},async args=>args);`})
 		if len(r.Tools) != 1 || !r.Tools[0].ParametersIncomplete {

@@ -9,12 +9,13 @@ import (
 )
 
 func (f *sourceFile) buildSchemaCombinator(call, object *sitter.Node, method string, trail constTrail, depth int, forExport bool) *schemaExpr {
-	base := f.buildSchemaExpr(object, trail, depth+1, forExport && method == "pipe")
+	isTransform := method == "pipe" || method == "transform"
+	base := f.buildSchemaExpr(object, trail, depth+1, forExport && isTransform)
 	if base == nil {
 		return nil
 	}
 	expr := &schemaExpr{kind: schemaExprPipe, base: base}
-	if method != "pipe" {
+	if !isTransform {
 		mask, _ := f.resolveConst(onlyArgument(call.ChildByFieldName("arguments")), trail)
 		fields := f.object(mask)
 		if kind(mask) != "object" || !fields.complete {

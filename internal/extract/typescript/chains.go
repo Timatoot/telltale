@@ -959,9 +959,32 @@ func (f *sourceFile) tsExprFixedTempPath(expr *sitter.Node, env *scope, depth in
 					return true
 				}
 			}
+			if child.Kind() == "template_substitution" {
+				if inner := first(child); inner != nil && f.tsExprFixedTempPath(inner, env, depth+1) {
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+func (f *sourceFile) tsCallFixedTempWritePath(call *sitter.Node, env *scope) bool {
+	if call == nil {
+		return false
+	}
+	fnNode := unwrapExpr(call.ChildByFieldName("function"))
+	callee := ""
+	if fnNode != nil {
+		callee = f.calleeName(fnNode, env, 0)
+		if callee == "" {
+			callee = f.text(fnNode)
+		}
+	}
+	lower := strings.ToLower(strings.TrimPrefix(callee, "node:"))
+	parts := strings.Split(lower, ".")
+	method := parts[len(parts)-1]
+	return f.tsExprFixedTempPath(f.tsWritePathArg(call, method), env, 0)
 }
 
 func (f *sourceFile) tsExprRequestArgsAccess(expr *sitter.Node, env *scope, owner *sitter.Node) bool {
@@ -1276,7 +1299,7 @@ func (f *sourceFile) recordTSChainCall(n *sitter.Node, env *scope, owner *sitter
 	var rules []string
 	for _, hit := range f.hits[n.Id()] {
 		rule := hit.match.RuleID
-		if rule == "fs-write-taint" {
+		if rule == "fs-write-taint" && !f.tsCallFixedTempWritePath(n, env) {
 			info.writesFile = true
 		}
 		if rule == "fs-read" {

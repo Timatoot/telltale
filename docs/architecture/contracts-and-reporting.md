@@ -100,7 +100,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong
 | `--llm-base-url <url>` | provider default | Defaults: `https://api.openai.com`, `https://api.anthropic.com`, `https://generativelanguage.googleapis.com`. Remote URLs require `https://`; loopback `http://` on `localhost`, `127.0.0.1`, or `::1` requires `--allow-local-llm`. No userinfo/query/fragment. |
 | `--allow-local-llm` | `false` | Permits `--llm-base-url` on `localhost`, `127.0.0.1`, or `::1` (including `http://`) and empty API key for local servers. |
 | `--llm-model <id>` | required for LLM modes | `1–128` bytes matching `[A-Za-z0-9._:/-]+`. Required when mode includes `escalate` or `poison`. |
-| `--llm-api-key-env` / `--llm-api-key-file` | `""` | Mutually exclusive API-key sources (max `16 KiB`, trimmed `\r\n`, non-empty unless `--allow-local-llm`). Literal `--llm-api-key` exits `2`. |
+| `--llm-api-key-env` / `--llm-api-key-file` | `""` | Mutually exclusive API-key sources (max `16 KiB`, trimmed `\r\n`, non-empty unless `--allow-local-llm` with a loopback `--llm-base-url`). Literal `--llm-api-key` exits `2`. |
 | `--max-turns <n>` | `4` | Escalation turns per candidate, bounds `[1, 8]`. |
 | `--max-tokens <n>` | `50000` | Cumulative prompt+completion token budget, bounds `[1000, 1000000]`. |
 | `--max-candidates <n>` | `10` | Max high/critical findings escalated, bounds `[1, 50]`. |

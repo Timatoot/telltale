@@ -119,7 +119,7 @@ func classifyHeaderProbe(resp *rawprobe.Response) (headerProbeVerdict, int) {
 	if err == nil && rpc.Error != nil {
 		code = rpc.Error.Code
 		switch code {
-		case rawprobe.ErrCodeDraftHeaderMismatch:
+		case rawprobe.ErrCodeDraftHeaderMismatch, rawprobe.ErrCodeDraftUnsupportedVersion:
 			return headerProbeStaleDraft, code
 		case rawprobe.ErrCodeMethodNotFound, rawprobe.ErrCodeInvalidParams:
 			return headerProbeSmuggled, code
@@ -161,32 +161,68 @@ func (cc *CheckContext) doSmugglingProbe(body string, headers [][2]string) (*raw
 
 // CheckHeaderSmuggling implements HTTP-04: it sends SEP-2243 header/body
 // mismatch, case-sensitivity, and malformed Base64 sentinel probes that must be
-// rejected at the header boundary with HTTP 400 and JSON-RPC -32020. A 2xx
-// result or dispatcher-level -32601/-32602 error means the request bypassed
-// header/body validation; a draft -32001 rejection emits the stale-code finding.
+// rejected at the header boundary with HTTP 400 and JSON-RPC -32020 (or -32022
+// for unsupported protocol versions), plus a read-only nonexistent resource
+// read probe for stale draft error code -32002. A 2xx result or
+// dispatcher-level -32601/-32602 error on smuggling probes means the request
+// bypassed header/body validation; pre-finalization draft codes (-32001,
+// -32002, -32004) emit the stale-code finding.
 func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 	if cc == nil || cc.Client == nil {
 		return CheckResult{Status: StatusInconclusive, Detail: "missing probe context"}
 	}
 	if cc.Era == model.Era20251125 {
+		if cc.Negotiation.StaleErrorCode == rawprobe.ErrCodeDraftUnsupportedVersion {
+			return CheckResult{
+				Status: StatusCompleted,
+				Detail: "header smuggling checks not applicable to 2025-11-25; recorded stale negotiation error code",
+				Findings: []model.Finding{
+					staleNegotiationVersionFinding(cc),
+				},
+			}
+		}
 		return CheckResult{Status: StatusCompleted, Detail: "header smuggling checks not applicable to 2025-11-25"}
 	}
 
 	var findings []model.Finding
-	var staleProbes []string
+	var staleHeaderProbes []string
+	var staleVersionProbes []string
+	staleResourceNotFound := false
+	negotiationStaleVersion := cc.Negotiation.StaleErrorCode == rawprobe.ErrCodeDraftUnsupportedVersion
 	findingsWithStale := func() []model.Finding {
 		out := slices.Clone(findings)
-		if len(staleProbes) == 0 {
-			return out
+		if len(staleHeaderProbes) > 0 {
+			probes := slices.Clone(staleHeaderProbes)
+			slices.Sort(probes)
+			out = append(out, cc.probeFinding(
+				findingHTTPStaleDraftErrorCode,
+				"header_error_code",
+				"stale_draft_error_code",
+				fmt.Sprintf("Header mismatch probes %s were rejected with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.", strings.Join(probes, ", ")),
+			))
 		}
-		probes := slices.Clone(staleProbes)
-		slices.Sort(probes)
-		return append(out, cc.probeFinding(
-			findingHTTPStaleDraftErrorCode,
-			"header_error_code",
-			"stale_draft_error_code",
-			fmt.Sprintf("Header mismatch probes %s were rejected with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.", strings.Join(probes, ", ")),
-		))
+		if len(staleVersionProbes) > 0 || negotiationStaleVersion {
+			sources := slices.Clone(staleVersionProbes)
+			if negotiationStaleVersion {
+				sources = append(sources, "negotiate_server_discover")
+			}
+			slices.Sort(sources)
+			out = append(out, cc.probeFinding(
+				findingHTTPStaleDraftErrorCode,
+				"protocol_version_error_code",
+				"stale_draft_unsupported_version",
+				fmt.Sprintf("Unsupported protocol version probes %s were rejected with the pre-finalization draft error code -32004 instead of the finalized 2026-07-28 code -32022.", strings.Join(sources, ", ")),
+			))
+		}
+		if staleResourceNotFound {
+			out = append(out, cc.probeFinding(
+				findingHTTPStaleDraftErrorCode,
+				"resource_not_found_error_code",
+				"stale_draft_resource_not_found",
+				"Read-only nonexistent resources/read probe was rejected with the pre-finalization draft error code -32002 instead of the finalized 2026-07-28 code -32602.",
+			))
+		}
+		return out
 	}
 	for _, probe := range headerSmugglingProbesForEra(cc.Era) {
 		resp, err := cc.doSmugglingProbe(probe.body, probe.headers)
@@ -212,7 +248,11 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 				detail,
 			))
 		case headerProbeStaleDraft:
-			staleProbes = append(staleProbes, probe.name)
+			if code == rawprobe.ErrCodeDraftUnsupportedVersion {
+				staleVersionProbes = append(staleVersionProbes, probe.name)
+			} else {
+				staleHeaderProbes = append(staleHeaderProbes, probe.name)
+			}
 		}
 	}
 
@@ -252,9 +292,38 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 		))
 	}
 
+	// Read-only nonexistent resource probe: 2026-07-28 replaces stale draft
+	// -32002 (Resource Not Found) with finalized -32602 (Invalid Params).
+	resResp, err := cc.doSmugglingProbe(
+		`{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"telltale://probe/nonexistent"}}`,
+		[][2]string{
+			{"Mcp-Method", "resources/read"},
+			{"MCP-Protocol-Version", protocolVersion},
+		},
+	)
+	if err != nil {
+		return inconclusiveProbeResult("nonexistent resource probe failed", findingsWithStale())
+	}
+	if resResp.Truncated {
+		return inconclusiveProbeResult("truncated nonexistent resource probe response", findingsWithStale())
+	}
+	if rpc, decodeErr := rawprobe.DecodeRPCResponse(resResp.Body); decodeErr == nil &&
+		rpc.Error != nil && rpc.Error.Code == rawprobe.ErrCodeDraftResourceNotFound {
+		staleResourceNotFound = true
+	}
+
 	findings = findingsWithStale()
 	sortProbeFindings(findings)
 	return CheckResult{Status: StatusCompleted, Findings: findings}
+}
+
+func staleNegotiationVersionFinding(cc *CheckContext) model.Finding {
+	return cc.probeFinding(
+		findingHTTPStaleDraftErrorCode,
+		"protocol_version_error_code",
+		"stale_draft_unsupported_version",
+		"Unsupported protocol version probe negotiate_server_discover was rejected with the pre-finalization draft error code -32004 instead of the finalized 2026-07-28 code -32022.",
+	)
 }
 
 // CheckXMCPHeader implements HTTP-05 live validation: it lists tools from the

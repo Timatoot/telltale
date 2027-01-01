@@ -474,7 +474,7 @@ func (f *sourceFile) buildZodCallExpr(n *sitter.Node, trail constTrail, depth in
 			}
 			break
 		}
-		if method == "pick" || method == "omit" || method == "pipe" {
+		if method == "pick" || method == "omit" || method == "pipe" || method == "transform" {
 			return f.buildSchemaCombinator(cur, obj, method, trail, depth, forExport)
 		}
 		if method == "extend" || method == "merge" {

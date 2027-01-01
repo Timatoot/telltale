@@ -47,6 +47,10 @@ func TestParseEvalDefaults(t *testing.T) {
 
 func TestParseEvalProviderDefaultsAndBaseURL(t *testing.T) {
 	t.Parallel()
+	keyFile := filepath.Join(t.TempDir(), "key.txt")
+	if err := os.WriteFile(keyFile, []byte("sk-eval-base-url-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for provider, want := range map[string]string{
 		LLMProviderOpenAI:    "https://api.openai.com",
 		LLMProviderAnthropic: "https://api.anthropic.com",
@@ -54,7 +58,7 @@ func TestParseEvalProviderDefaultsAndBaseURL(t *testing.T) {
 	} {
 		cfg, err := Parse([]string{
 			"eval", "--image", "localhost/mcp:v1", "--eval-mode", "poison",
-			"--allow-local-llm", "--llm-provider", provider, "--llm-model", "model-1",
+			"--llm-api-key-file", keyFile, "--llm-provider", provider, "--llm-model", "model-1",
 		})
 		if err != nil {
 			t.Fatalf("provider %s: %v", provider, err)
@@ -65,7 +69,7 @@ func TestParseEvalProviderDefaultsAndBaseURL(t *testing.T) {
 	}
 	cfg, err := Parse([]string{
 		"eval", "--image", "localhost/mcp:v1", "--eval-mode", "poison",
-		"--allow-local-llm", "--llm-model", "model-1",
+		"--llm-api-key-file", keyFile, "--llm-model", "model-1",
 		"--llm-base-url", "https://llm.example.test/v1/",
 	})
 	if err != nil {
@@ -203,14 +207,15 @@ func TestParseEvalAPIKeySources(t *testing.T) {
 		})
 	}
 
-	if _, err := Parse(append(append([]string(nil), base...), "--allow-local-llm")); err != nil {
-		t.Fatalf("allow-local empty key rejected: %v", err)
+	localBase := append(append([]string(nil), base...), "--allow-local-llm", "--llm-base-url", "http://127.0.0.1:11434")
+	if _, err := Parse(localBase); err != nil {
+		t.Fatalf("allow-local loopback empty key rejected: %v", err)
 	}
-	if _, err := Parse(append(append([]string(nil), base...), "--allow-local-llm", "--llm-api-key-file", emptyFile)); err != nil {
-		t.Fatalf("allow-local empty key file rejected: %v", err)
+	if _, err := Parse(append(append([]string(nil), localBase...), "--llm-api-key-file", emptyFile)); err != nil {
+		t.Fatalf("allow-local loopback empty key file rejected: %v", err)
 	}
-	if _, err := Parse(append(append([]string(nil), base...), "--allow-local-llm", "--llm-api-key-env", "TT_EVAL_EMPTY_KEY")); err != nil {
-		t.Fatalf("allow-local empty env key rejected: %v", err)
+	if _, err := Parse(append(append([]string(nil), localBase...), "--llm-api-key-env", "TT_EVAL_EMPTY_KEY")); err != nil {
+		t.Fatalf("allow-local loopback empty env key rejected: %v", err)
 	}
 
 	const literalValue = "example-literal-value-123"
@@ -227,6 +232,9 @@ func TestParseEvalAPIKeySources(t *testing.T) {
 		{name: "unset env", args: []string{"--llm-api-key-env", "TT_EVAL_UNSET_KEY"}, errContains: "not set"},
 		{name: "empty env without local", args: []string{"--llm-api-key-env", "TT_EVAL_EMPTY_KEY"}, errContains: "must not be empty"},
 		{name: "empty file without local", args: []string{"--llm-api-key-file", emptyFile}, errContains: "must not be empty"},
+		{name: "allow-local with remote default url missing key", args: []string{"--allow-local-llm"}, errContains: "LLM API key is required"},
+		{name: "allow-local with remote default url empty env", args: []string{"--allow-local-llm", "--llm-api-key-env", "TT_EVAL_EMPTY_KEY"}, errContains: "must not be empty"},
+		{name: "allow-local with explicit remote url empty file", args: []string{"--allow-local-llm", "--llm-base-url", "https://llm.example.com", "--llm-api-key-file", emptyFile}, errContains: "must not be empty"},
 		{name: "empty file path", args: []string{"--llm-api-key-file", "  "}, errContains: "non-empty path"},
 		{name: "missing file", args: []string{"--llm-api-key-file", filepath.Join(dir, "missing.txt")}, errContains: "cannot read API key file", notContains: filepath.Join(dir, "missing.txt")},
 		{name: "oversize file", args: []string{"--llm-api-key-file", oversize}, errContains: "16 KiB"},
@@ -293,13 +301,18 @@ func TestRedactedEvalSecrets(t *testing.T) {
 
 func TestParseEvalBaseURLValidation(t *testing.T) {
 	t.Parallel()
+	keyFile := filepath.Join(t.TempDir(), "key.txt")
+	if err := os.WriteFile(keyFile, []byte("sk-eval-url-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	valid := []struct {
 		name       string
 		baseURL    string
 		allowLocal bool
+		needKey    bool
 		want       string
 	}{
-		{name: "remote https", baseURL: "https://llm.example.test/v1", allowLocal: true, want: "https://llm.example.test/v1"},
+		{name: "remote https", baseURL: "https://llm.example.test/v1", allowLocal: false, needKey: true, want: "https://llm.example.test/v1"},
 		{name: "loopback http allowed", baseURL: "http://127.0.0.1:11434", allowLocal: true, want: "http://127.0.0.1:11434"},
 		{name: "localhost http allowed", baseURL: "http://localhost:8080/", allowLocal: true, want: "http://localhost:8080"},
 		{name: "ipv6 loopback http allowed", baseURL: "http://[::1]:8080", allowLocal: true, want: "http://[::1]:8080"},
@@ -311,6 +324,9 @@ func TestParseEvalBaseURLValidation(t *testing.T) {
 				"eval", "--image", "localhost/mcp:v1", "--eval-mode", "poison",
 				"--allow-local-llm=" + boolString(tc.allowLocal), "--llm-model", "model-1",
 				"--llm-base-url", tc.baseURL,
+			}
+			if tc.needKey {
+				args = append(args, "--llm-api-key-file", keyFile)
 			}
 			cfg, err := Parse(args)
 			if err != nil {

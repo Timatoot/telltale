@@ -796,7 +796,7 @@ func TestRunnerEscalateZeroCandidatesPersistsSeededSummary(t *testing.T) {
 	reportPath := writeRunnerReport(t, scan)
 	cfg, err := config.Parse([]string{
 		"eval", "--image", "localhost/mcp:eval", "--report", reportPath, "--eval-mode", "escalate",
-		"--allow-local-llm", "--llm-model", "mock", "--max-tokens", "10000",
+		"--allow-local-llm", "--llm-base-url", "http://127.0.0.1:11434", "--llm-model", "mock", "--max-tokens", "10000",
 	})
 	if err != nil {
 		t.Fatalf("Parse: %v", err)

@@ -502,6 +502,9 @@ func TestValidBlockRejectsNonStrictBase64(t *testing.T) {
 		{"missing resource_link name", `{"type":"resource_link","uri":"file:///a"}`},
 		{"missing audio mimeType", `{"type":"audio","data":"QUJD"}`},
 		{"resource without text or blob", `{"type":"resource","resource":{"uri":"file:///a"}}`},
+		{"resource with both text and blob", `{"type":"resource","resource":{"uri":"file:///a","text":"ok","blob":"QUJD"}}`},
+		{"resource with text and invalid blob", `{"type":"resource","resource":{"uri":"file:///a","text":"ok","blob":"QUJD=extra"}}`},
+		{"resource with non-string mimeType", `{"type":"resource","resource":{"uri":"file:///a","mimeType":123,"text":"ok"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -515,6 +518,8 @@ func TestValidBlockRejectsNonStrictBase64(t *testing.T) {
 		`{"type":"image","mimeType":"image/png","data":"QUJD"}`,
 		`{"type":"audio","mimeType":"audio/wav","data":"-_8="}`,
 		`{"type":"resource","resource":{"uri":"file:///a","blob":"AA"}}`,
+		`{"type":"resource","resource":{"uri":"file:///a","text":"hello"}}`,
+		`{"type":"resource","resource":{"uri":"file:///a","text":"hello","blob":null}}`,
 	} {
 		if !validBlock(json.RawMessage(okRaw)) {
 			t.Fatalf("validBlock(%s) = false, want true", okRaw)

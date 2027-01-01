@@ -77,3 +77,11 @@ export async function guardedPromisifiedKubectlCombinedReversed(ref: string) {
   // ok: cmd-arg-sinks-extra
   return execFileAsync("kubectl", ["get", "pod", ref]);
 }
+
+declare const db: any;
+
+export async function safeSelectRowExec(id: string) {
+  const row = await db.query("SELECT cmd FROM jobs WHERE id = $1", [id]);
+  // ok: cmd-exec-sinks-extra
+  return execSync(row.cmd, { encoding: "utf8" });
+}

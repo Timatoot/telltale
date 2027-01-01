@@ -298,9 +298,8 @@ func validBlock(raw json.RawMessage) bool {
 	case "resource_link":
 		return isJSONString(block["uri"]) && isJSONString(block["name"])
 	case "resource":
-		var resource map[string]json.RawMessage
-		return json.Unmarshal(block["resource"], &resource) == nil && isJSONString(resource["uri"]) &&
-			(isJSONString(resource["text"]) || isBase64(resource["blob"]))
+		var resource ResourceContent
+		return json.Unmarshal(block["resource"], &resource) == nil
 	default:
 		return false
 	}
