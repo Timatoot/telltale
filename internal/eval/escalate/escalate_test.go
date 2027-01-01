@@ -1031,6 +1031,325 @@ func TestStage1SandboxRunnerPrepareFixtures(t *testing.T) {
 	}
 }
 
+func TestSelectCandidatesPrioritizesChainConsumers(t *testing.T) {
+	critical := testFinding("CMD-CRIT", "tool-unchained", "fp-crit", model.NotRun, "cmd")
+	critical.Severity = model.Critical
+	scan := &model.ScanReport{
+		Inventory: []model.ToolFact{
+			{ToolID: "tool-unchained", Name: "unchained", SourceLocation: &model.Location{Path: "server.py", StartLine: 1}},
+			{ToolID: "tool-consumer", Name: "consumer", SourceLocation: &model.Location{Path: "server.py", StartLine: 2}},
+			{ToolID: "tool-other", Name: "other", SourceLocation: &model.Location{Path: "server.py", StartLine: 3}},
+		},
+		Findings: []model.Finding{
+			testFinding("FS-A", "tool-unchained", "fp-a", model.NotRun, "path"),
+			testFinding("FS-Z", "tool-consumer", "fp-z", model.NotRun, "path"),
+			critical,
+			testFinding("CHAIN-SHARED-STATE-SINK", "tool-consumer", "fp-chain-shared", model.NotRun, ""),
+			testFinding("CHAIN-WRITE-EXEC", "tool-consumer", "fp-chain-exec", model.NotRun, ""),
+			testFinding("CHAIN-SHARED-STATE-SINK", "tool-other", "fp-chain-shared-sql", model.NotRun, ""),
+			testFinding("CHAIN-WRITE-EXEC", "tool-other", "fp-chain-exec-sql", model.NotRun, ""),
+		},
+		ChainCandidates: []model.ChainCandidate{
+			{
+				Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-consumer", SharedSymbol: "server:STATE", SinkRuleID: "CMD-INJECTION",
+			},
+			{
+				Kind: "write_exec", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-consumer", TaintContext: "script", SinkRuleID: "CMD-CODE-EVAL",
+			},
+			{
+				Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-other", SharedSymbol: "server:STATE", SinkRuleID: "SQL-INJECTION",
+			},
+			{
+				Kind: "write_exec", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-other", SinkRuleID: "SQL-INJECTION",
+			},
+		},
+	}
+
+	var ids, fps []string
+	for _, candidate := range SelectCandidates(scan, 10) {
+		ids = append(ids, candidate.Finding.ID)
+		fps = append(fps, candidate.Finding.Fingerprint)
+	}
+	wantIDs := []string{"CMD-CRIT", "FS-Z", "CHAIN-SHARED-STATE-SINK", "CHAIN-WRITE-EXEC", "FS-A"}
+	wantFPs := []string{"fp-crit", "fp-z", "fp-chain-shared", "fp-chain-exec", "fp-a"}
+	if !slices.Equal(ids, wantIDs) || !slices.Equal(fps, wantFPs) {
+		t.Fatalf("candidates = %v / %v, want %v / %v", ids, fps, wantIDs, wantFPs)
+	}
+
+	capped := SelectCandidates(scan, 4)
+	ids = ids[:0]
+	for _, candidate := range capped {
+		ids = append(ids, candidate.Finding.ID)
+	}
+	if !slices.Equal(ids, wantIDs[:4]) {
+		t.Fatalf("capped candidates = %v, want %v", ids, wantIDs[:4])
+	}
+
+	reversed := *scan
+	reversed.ChainCandidates = slices.Clone(scan.ChainCandidates)
+	slices.Reverse(reversed.ChainCandidates)
+	again := SelectCandidates(&reversed, 10)
+	ids = ids[:0]
+	for _, candidate := range again {
+		ids = append(ids, candidate.Finding.ID)
+	}
+	if !slices.Equal(ids, wantIDs) {
+		t.Fatalf("candidate order changed with reversed chain candidates: %v", ids)
+	}
+
+	unchained := *scan
+	unchained.ChainCandidates = nil
+	ids = ids[:0]
+	for _, candidate := range SelectCandidates(&unchained, 10) {
+		ids = append(ids, candidate.Finding.ID)
+	}
+	wantUnchained := []string{"CMD-CRIT", "FS-A", "FS-Z"}
+	if !slices.Equal(ids, wantUnchained) {
+		t.Fatalf("empty-chain candidates = %v, want %v", ids, wantUnchained)
+	}
+}
+
+func TestSelectCandidatesChainDoesNotCrowdOutConfirmableSink(t *testing.T) {
+	scan := &model.ScanReport{
+		Inventory: []model.ToolFact{{
+			ToolID: "tool-cmd", Name: "run_cmd",
+			SourceLocation: &model.Location{Path: "server.py", StartLine: 1},
+		}},
+		Findings: []model.Finding{
+			testFinding("CHAIN-SHARED-STATE-SINK", "tool-cmd", "fp-chain", model.NotRun, "cmd"),
+			testFinding("CMD-INJECTION", "tool-cmd", "fp-cmd", model.NotRun, "cmd"),
+		},
+		ChainCandidates: []model.ChainCandidate{{
+			Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+			ConsumerTool: "tool-cmd", SharedSymbol: "server:STATE",
+			SourceParam: "cmd", SinkRuleID: "CMD-INJECTION",
+		}},
+	}
+	capped := SelectCandidates(scan, 1)
+	if len(capped) != 1 || capped[0].Finding.ID != "CMD-INJECTION" {
+		t.Fatalf("max-candidates=1 selected %+v, want CMD-INJECTION over CHAIN-*", capped)
+	}
+	all := SelectCandidates(scan, 2)
+	if len(all) != 2 || all[0].Finding.ID != "CMD-INJECTION" ||
+		all[1].Finding.ID != "CHAIN-SHARED-STATE-SINK" || all[1].OracleRuleID != "CMD-INJECTION" {
+		t.Fatalf("ordered candidates = %+v", all)
+	}
+
+	runner := &scriptedRunner{prepare: func(context.Context, Candidate) (SandboxAttempt, error) {
+		return &fakeAttempt{
+			canaries: CanaryTokens{FS: strings.Repeat("a", 64), Env: strings.Repeat("b", 64)},
+			runFn: func(context.Context, []Step) (OracleResult, error) {
+				return OracleResult{Summary: "no hit"}, nil
+			},
+		}, nil
+	}}
+	provider := &scriptedProvider{fn: func(_ context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+		if strings.Contains(req.System, "producer-to-consumer") {
+			return llm.CompletionResponse{Content: `{"edges":[]}`}, nil
+		}
+		return llm.CompletionResponse{Content: `{"steps":[{"tool_name":"run_cmd","arguments":{"cmd":"safe"}}]}`}, nil
+	}}
+	summary, err := RunEscalation(t.Context(), provider, llm.NewTokenBudget(10000), runner, scan, nil, nil, EscalationConfig{MaxTurns: 1, MaxCandidates: 1})
+	if err != nil {
+		t.Fatalf("RunEscalation: %v", err)
+	}
+	if len(summary.Candidates) != 1 || summary.Candidates[0].Finding.ID != "CMD-INJECTION" {
+		t.Fatalf("escalation candidates = %+v", summary.Candidates)
+	}
+	if summary.Attempted != 1 || summary.TurnsUsed != 1 || len(summary.Unconfirmed) != 1 ||
+		summary.Unconfirmed[0].Finding.ID != "CMD-INJECTION" {
+		t.Fatalf("escalation summary = %+v", summary)
+	}
+	if len(runner.candidates) != 1 || runner.candidates[0].Finding.ID != "CMD-INJECTION" {
+		t.Fatalf("prepared candidates = %+v", runner.candidates)
+	}
+}
+
+func TestSelectCandidatesVerifyModeChainFindings(t *testing.T) {
+	scan := &model.ScanReport{
+		Inventory: []model.ToolFact{
+			{ToolID: "tool-consumer", Name: "consumer", SourceLocation: &model.Location{Path: "server.py", StartLine: 2}},
+			{ToolID: "tool-other", Name: "other", SourceLocation: &model.Location{Path: "server.py", StartLine: 3}},
+		},
+		Findings: []model.Finding{
+			testFinding("CHAIN-SHARED-STATE-SINK", "tool-consumer", "fp-chain-shared", model.NotApplicable, ""),
+			testFinding("CHAIN-WRITE-EXEC", "tool-consumer", "fp-chain-exec", model.NotApplicable, ""),
+			testFinding("FS-Z", "tool-consumer", "fp-z", model.NotRun, "path"),
+			testFinding("FS-A", "tool-other", "fp-a", model.NotRun, "path"),
+		},
+		ChainCandidates: []model.ChainCandidate{
+			{
+				Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-consumer", SharedSymbol: "server:STATE", SinkRuleID: "CMD-INJECTION",
+			},
+			{
+				Kind: "write_exec", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-consumer", SinkRuleID: "CMD-CODE-EVAL",
+			},
+		},
+	}
+	var ids []string
+	for _, candidate := range SelectCandidates(scan, 10) {
+		ids = append(ids, candidate.Finding.ID)
+	}
+	want := []string{"FS-Z", "CHAIN-SHARED-STATE-SINK", "CHAIN-WRITE-EXEC", "FS-A"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("verify-mode candidates = %v, want %v", ids, want)
+	}
+
+	writeOnly := &model.ScanReport{
+		Inventory: scan.Inventory,
+		Findings:  []model.Finding{testFinding("CHAIN-WRITE-EXEC", "tool-consumer", "fp-chain-exec", model.NotRun, "")},
+		ChainCandidates: []model.ChainCandidate{{
+			Kind: "write_exec", ProducerTools: []string{"tool-producer"},
+			ConsumerTool: "tool-consumer",
+		}},
+	}
+	if got := SelectCandidates(writeOnly, 10); len(got) != 0 {
+		t.Fatalf("write_exec without verifiable SinkRuleID selected %+v", got)
+	}
+}
+
+func TestChainCandidateResolvesOracleStrategy(t *testing.T) {
+	scan := &model.ScanReport{
+		Inventory: []model.ToolFact{{
+			ToolID: "tool-cmd", Name: "run_cmd",
+			SourceLocation: &model.Location{Path: "server.py", StartLine: 1},
+		}},
+		Findings: []model.Finding{
+			testFinding("CHAIN-SHARED-STATE-SINK", "tool-cmd", "fp-chain", model.NotRun, "cmd"),
+		},
+		ChainCandidates: []model.ChainCandidate{{
+			Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+			ConsumerTool: "tool-cmd", SharedSymbol: "server:STATE",
+			SourceParam: "cmd", SinkRuleID: "CMD-INJECTION",
+		}},
+	}
+	candidates := SelectCandidates(scan, 1)
+	if len(candidates) != 1 || candidates[0].OracleRuleID != "CMD-INJECTION" {
+		t.Fatalf("chain candidate = %+v", candidates)
+	}
+	marker := ".telltale-cmd-chain"
+	before := sandbox.WorkspaceSnapshot{"seed": {Mode: 0o755}}
+	after := sandbox.WorkspaceSnapshot{"seed": {Mode: 0o755}, marker: {Mode: 0o600}}
+	snapshotCalls := 0
+	snapshot := func(context.Context) (sandbox.WorkspaceSnapshot, error) {
+		snapshotCalls++
+		if snapshotCalls <= 2 {
+			return before, nil
+		}
+		return after, nil
+	}
+	session := &scriptedSession{ctx: t.Context()}
+	result, err := executeSequence(t.Context(), oracleContext{
+		candidate:         candidates[0],
+		targets:           TargetInfo{RestrictedFileID: strings.Repeat("c3", 16), CMDMarker: marker},
+		fsToken:           strings.Repeat("a1", 32),
+		envToken:          strings.Repeat("b2", 32),
+		session:           session,
+		snapshotWorkspace: snapshot,
+	}, []Step{{ToolName: "run_cmd", Arguments: map[string]any{"cmd": "touch"}}})
+	if err != nil || !result.Confirmed || len(result.Evidence) != 1 || result.Evidence[0].Source != model.SourceSandboxFS {
+		t.Fatalf("chain oracle result = %+v, err=%v", result, err)
+	}
+}
+
+func TestRunEscalationReturnsResolvedDependencyEdges(t *testing.T) {
+	newScan := func() *model.ScanReport {
+		return &model.ScanReport{
+			Inventory: []model.ToolFact{{
+				ToolID: "tool-consumer", Name: "run_cmd",
+				SourceLocation: &model.Location{Path: "server.py", StartLine: 1},
+			}},
+			Findings: []model.Finding{
+				testFinding("CMD-INJECTION", "tool-consumer", "fp-chain-run", model.NotReproduced, "cmd"),
+			},
+			ChainCandidates: []model.ChainCandidate{{
+				Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+				ConsumerTool: "tool-consumer", SharedSymbol: "server:STATE",
+				LiteralKey: "target", SourceParam: "cmd", TaintContext: "control",
+				SinkRuleID: "CMD-INJECTION", SinkCallee: "subprocess.run",
+			}},
+		}
+	}
+	prepare := func(context.Context, Candidate) (SandboxAttempt, error) {
+		return &fakeAttempt{
+			canaries: CanaryTokens{FS: strings.Repeat("a", 64), Env: strings.Repeat("b", 64)},
+			runFn: func(context.Context, []Step) (OracleResult, error) {
+				return OracleResult{Summary: "no hit"}, nil
+			},
+		}, nil
+	}
+
+	t.Run("invalid LLM JSON keeps static edges", func(t *testing.T) {
+		scan := newScan()
+		provider := &scriptedProvider{fn: func(_ context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+			if strings.Contains(req.System, "producer-to-consumer") {
+				return llm.CompletionResponse{Content: "not-json"}, nil
+			}
+			return llm.CompletionResponse{Content: `{"steps":[{"tool_name":"run_cmd","arguments":{}}]}`}, nil
+		}}
+		summary, err := RunEscalation(t.Context(), provider, llm.NewTokenBudget(10000), &scriptedRunner{prepare: prepare}, scan, nil, nil, EscalationConfig{MaxTurns: 1, MaxCandidates: 1})
+		if err != nil {
+			t.Fatalf("RunEscalation: %v", err)
+		}
+		if len(summary.DependencyMap.Edges) != 1 || summary.DependencyMap.Edges[0].Source != "static_chain" {
+			t.Fatalf("dependency map = %+v", summary.DependencyMap)
+		}
+		if len(summary.DependencyEdges) != 1 {
+			t.Fatalf("dependency edges = %+v, want 1 static edge", summary.DependencyEdges)
+		}
+		edge := summary.DependencyEdges[0]
+		if edge.ProducerTool != "tool-producer" || edge.ConsumerTool != "tool-consumer" ||
+			edge.Source != "static_chain" || !strings.Contains(edge.Reason, "symbol=server:STATE") ||
+			!strings.Contains(edge.Reason, "key=target") || !strings.Contains(edge.Reason, "source_param=cmd") ||
+			!strings.Contains(edge.Reason, "taint=control") {
+			t.Fatalf("dependency edge = %+v", edge)
+		}
+		var escalationPrompt string
+		for _, request := range provider.captured() {
+			if strings.Contains(request.System, "producer-to-consumer") {
+				continue
+			}
+			escalationPrompt = request.Messages[0].Content
+		}
+		if !strings.Contains(escalationPrompt, "producer=tool-producer") || !strings.Contains(escalationPrompt, "consumer=tool-consumer") {
+			t.Fatalf("static edge missing from escalation prompt: %s", escalationPrompt)
+		}
+	})
+
+	t.Run("valid LLM edges merge with static provenance", func(t *testing.T) {
+		scan := newScan()
+		provider := &scriptedProvider{fn: func(_ context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+			if strings.Contains(req.System, "producer-to-consumer") {
+				return llm.CompletionResponse{Content: `{"edges":[
+					{"producer_tool":"tool-producer","output_hint":"dup","consumer_tool":"tool-consumer","input_param":"dup"},
+					{"producer_tool":"tool-other","output_hint":"hint","consumer_tool":"tool-consumer","input_param":"input"}
+				]}`}, nil
+			}
+			return llm.CompletionResponse{Content: `{"steps":[{"tool_name":"run_cmd","arguments":{}}]}`}, nil
+		}}
+		summary, err := RunEscalation(t.Context(), provider, llm.NewTokenBudget(10000), &scriptedRunner{prepare: prepare}, scan, nil, nil, EscalationConfig{MaxTurns: 1, MaxCandidates: 1})
+		if err != nil {
+			t.Fatalf("RunEscalation: %v", err)
+		}
+		if len(summary.DependencyMap.Edges) != 2 || len(summary.DependencyEdges) != 2 {
+			t.Fatalf("summary = %+v", summary)
+		}
+		sources := make(map[string]string, 2)
+		for _, edge := range summary.DependencyEdges {
+			sources[edge.ProducerTool] = edge.Source
+		}
+		if sources["tool-producer"] != "static_chain" || sources["tool-other"] != "llm" {
+			t.Fatalf("edge sources = %+v", sources)
+		}
+	})
+}
+
 func TestEscalationRegressionFixes(t *testing.T) {
 	t.Run("CMD-ARG-INJECTION confirms via seccomp execve with binary hint and flag arg", func(t *testing.T) {
 		fsToken := strings.Repeat("a", 64)

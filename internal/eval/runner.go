@@ -184,6 +184,7 @@ func (r *Runner) Run(ctx context.Context, cfg config.Config) (result Result, err
 
 		case config.EvalModeEscalate:
 			if len(escalate.SelectCandidates(scan, cfg.Eval.MaxCandidates)) == 0 {
+				applyEscalationSummary(scan, escalate.SeedEscalationSummary(scan), nil)
 				continue
 			}
 			escalationProvider, providerErr := providerFor()
@@ -218,10 +219,11 @@ func (r *Runner) Run(ctx context.Context, cfg config.Config) (result Result, err
 				fsToken, envToken := cp.Canaries()
 				addCanaries(&secrets, fsToken, envToken)
 			}
-			_, escalationErr := escalate.RunEscalation(evalCtx, escalationProvider, budget, runner, scan, liveTools, liveResources, escalate.EscalationConfig{
+			summary, escalationErr := escalate.RunEscalation(evalCtx, escalationProvider, budget, runner, scan, liveTools, liveResources, escalate.EscalationConfig{
 				MaxTurns:      cfg.Eval.MaxTurns,
 				MaxCandidates: cfg.Eval.MaxCandidates,
 			})
+			applyEscalationSummary(scan, summary, budget)
 			closeErr := closeRunner()
 			combined := errors.Join(escalationErr, closeErr)
 			phaseStop, mapped := r.phaseOutcome(ctx, evalCtx, combined)
@@ -269,6 +271,58 @@ func (r *Runner) Run(ctx context.Context, cfg config.Config) (result Result, err
 		Verify:       true,
 	})
 	return Result{Report: scan, Secrets: secrets}, nil
+}
+
+const maxEvalSummaryDependencyEdges = 64
+
+func applyEscalationSummary(scan *model.ScanReport, summary escalate.EscalationSummary, budget *llm.TokenBudget) {
+	if scan == nil {
+		return
+	}
+	evalSummary := &model.EvalSummary{
+		CandidatesSelected:  len(summary.Candidates),
+		CandidatesAttempted: summary.Attempted,
+		ConfirmedCount:      summary.ConfirmedCount,
+		ExhaustedCount:      len(summary.Unconfirmed),
+		SkippedCount:        len(summary.Remaining),
+	}
+	if budget != nil {
+		evalSummary.TokensUsed = budget.Used()
+	}
+	edges := cappedEvalDependencyEdges(summary.DependencyEdges, maxEvalSummaryDependencyEdges)
+	if len(edges) > 0 {
+		evalSummary.DependencyEdges = edges
+	}
+	scan.EvalSummary = evalSummary
+}
+
+func cappedEvalDependencyEdges(edges []model.EvalDependencyEdge, limit int) []model.EvalDependencyEdge {
+	if limit <= 0 || len(edges) == 0 {
+		return nil
+	}
+	if len(edges) <= limit {
+		return slices.Clone(edges)
+	}
+	capped := make([]model.EvalDependencyEdge, 0, limit)
+	for _, edge := range edges {
+		if edge.Source != "static_chain" {
+			continue
+		}
+		capped = append(capped, edge)
+		if len(capped) == limit {
+			return capped
+		}
+	}
+	for _, edge := range edges {
+		if edge.Source == "static_chain" {
+			continue
+		}
+		capped = append(capped, edge)
+		if len(capped) == limit {
+			return capped
+		}
+	}
+	return capped
 }
 
 func evalModes(mode string) []string {

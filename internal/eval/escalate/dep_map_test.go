@@ -274,3 +274,311 @@ func TestBuildDependencyMapStaticFallback(t *testing.T) {
 		t.Fatalf("static fallback entries = %+v", entries)
 	}
 }
+
+func TestSeedDependencyMapFromChains(t *testing.T) {
+	if got := SeedDependencyMapFromChains(nil); len(got.Edges) != 0 {
+		t.Fatalf("nil scan edges = %+v", got.Edges)
+	}
+	if got := SeedDependencyMapFromChains(&model.ScanReport{}); len(got.Edges) != 0 {
+		t.Fatalf("empty scan edges = %+v", got.Edges)
+	}
+
+	shared := model.ChainCandidate{
+		Kind:          "shared_state_sink",
+		ProducerTools: []string{"py:b.py:set_b", "py:a.py:set_a", "py:a.py:set_a"},
+		ConsumerTool:  "py:c.py:use",
+		SharedSymbol:  "server:STATE",
+		LiteralKey:    "target",
+		SourceParam:   "url",
+		SinkRuleID:    "CMD-INJECTION",
+		SinkCallee:    "subprocess.run",
+		TaintContext:  "control",
+	}
+	writeExec := model.ChainCandidate{
+		Kind:          "write_exec",
+		ProducerTools: []string{"py:z.py:write", "py:z.py:write"},
+		ConsumerTool:  "py:exec.py:run",
+		SinkRuleID:    "FS-PATH-TRAVERSAL-WRITE",
+		SinkCallee:    "subprocess.run",
+		TaintContext:  "script",
+	}
+	candidates := []model.ChainCandidate{
+		shared,
+		writeExec,
+		{
+			Kind:          "lethal_trifecta",
+			ProducerTools: []string{"py:a.py:read", "py:b.py:fetch"},
+			TrifectaBits:  []string{"external_egress", "private_data", "untrusted_input"},
+		},
+		{
+			Kind: "shared_state_sink", ProducerTools: []string{"py:self.py:set"},
+			ConsumerTool: "py:self.py:set", SharedSymbol: "server:STATE",
+		},
+		shared,
+	}
+	const sharedReason = "shared_state_sink symbol=server:STATE key=target source_param=url taint=control sink_rule=CMD-INJECTION sink_callee=subprocess.run"
+	want := []DependencyEdge{
+		{
+			ProducerTool: "py:a.py:set_a", OutputHint: "server:STATE[target]",
+			ConsumerTool: "py:c.py:use", Reason: sharedReason, Source: "static_chain",
+		},
+		{
+			ProducerTool: "py:b.py:set_b", OutputHint: "server:STATE[target]",
+			ConsumerTool: "py:c.py:use", Reason: sharedReason, Source: "static_chain",
+		},
+		{
+			ProducerTool: "py:z.py:write", OutputHint: "subprocess.run",
+			ConsumerTool: "py:exec.py:run", Reason: "write_exec sink_rule=FS-PATH-TRAVERSAL-WRITE sink_callee=subprocess.run taint=script",
+			Source: "static_chain",
+		},
+	}
+	got := SeedDependencyMapFromChains(&model.ScanReport{ChainCandidates: candidates})
+	if !slices.Equal(got.Edges, want) {
+		t.Fatalf("seeded edges = %+v, want %+v", got.Edges, want)
+	}
+	reversed := slices.Clone(candidates)
+	slices.Reverse(reversed)
+	if again := SeedDependencyMapFromChains(&model.ScanReport{ChainCandidates: reversed}); !slices.Equal(again.Edges, want) {
+		t.Fatalf("seeded edges not deterministic across candidate order: %+v", again.Edges)
+	}
+}
+
+func TestSeedDependencyMapFromChainsCapsEdges(t *testing.T) {
+	producers := make([]string, 0, 80)
+	for i := range 80 {
+		producers = append(producers, fmt.Sprintf("py:a.py:t%02d", i))
+	}
+	scan := &model.ScanReport{ChainCandidates: []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: producers,
+		ConsumerTool: "py:b.py:c", SharedSymbol: "server:STATE", TaintContext: "control",
+	}}}
+	got := SeedDependencyMapFromChains(scan)
+	if len(got.Edges) != maxDependencyEdges {
+		t.Fatalf("seeded edge count = %d, want %d", len(got.Edges), maxDependencyEdges)
+	}
+	if got.Edges[0].ProducerTool != "py:a.py:t00" || got.Edges[len(got.Edges)-1].ProducerTool != "py:a.py:t63" {
+		t.Fatalf("unexpected capped static edges: first=%+v last=%+v", got.Edges[0], got.Edges[len(got.Edges)-1])
+	}
+	for _, edge := range got.Edges {
+		if edge.Source != "static_chain" || edge.ConsumerTool != "py:b.py:c" {
+			t.Fatalf("unexpected static edge: %+v", edge)
+		}
+	}
+}
+
+func TestBuildDependencyMapSeedsStaticChainsAndMerges(t *testing.T) {
+	scan := &model.ScanReport{ChainCandidates: []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: []string{"py:a.py:set"},
+		ConsumerTool: "py:b.py:use", SharedSymbol: "server:STATE", LiteralKey: "target",
+		SourceParam: "url", SinkRuleID: "CMD-INJECTION", SinkCallee: "subprocess.run",
+		TaintContext: "control",
+	}}}
+	provider := &scriptedProvider{fn: func(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+		return llm.CompletionResponse{Content: `{"edges":[
+			{"producer_tool":"py:a.py:set","output_hint":"duplicate","consumer_tool":"py:b.py:use","input_param":"duplicate"},
+			{"producer_tool":"py:a.py:other","output_hint":"hint","consumer_tool":"py:b.py:use","input_param":"other"},
+			{"producer_tool":"py:a.py:other","output_hint":"same-pair","consumer_tool":"py:b.py:use","input_param":"same-pair"}
+		]}`}, nil
+	}}
+	got, err := BuildDependencyMap(t.Context(), provider, llm.NewTokenBudget(10000), scan, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildDependencyMap: %v", err)
+	}
+	want := []DependencyEdge{
+		{
+			ProducerTool: "py:a.py:set", OutputHint: "server:STATE[target]",
+			ConsumerTool: "py:b.py:use",
+			Reason:       "shared_state_sink symbol=server:STATE key=target source_param=url taint=control sink_rule=CMD-INJECTION sink_callee=subprocess.run",
+			Source:       "static_chain",
+		},
+		{
+			ProducerTool: "py:a.py:other", OutputHint: "hint",
+			ConsumerTool: "py:b.py:use", InputParam: "other", Source: "llm",
+		},
+	}
+	if !slices.Equal(got.Edges, want) {
+		t.Fatalf("merged edges = %+v, want %+v", got.Edges, want)
+	}
+	requests := provider.captured()
+	if len(requests) != 1 {
+		t.Fatalf("provider calls = %d, want 1", len(requests))
+	}
+	prompt := requests[0].Messages[0].Content
+	for _, required := range []string{
+		"<untrusted_static_chains>", "py:a.py:set", "py:b.py:use",
+		"server:STATE", "target", "CMD-INJECTION", "subprocess.run",
+		"<untrusted_inventory>",
+	} {
+		if !strings.Contains(prompt, required) {
+			t.Fatalf("prompt missing %q: %s", required, prompt)
+		}
+	}
+}
+
+func TestBuildDependencyMapInvalidLLMKeepsStaticEdges(t *testing.T) {
+	scan := &model.ScanReport{ChainCandidates: []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: []string{"py:a.py:set"},
+		ConsumerTool: "py:b.py:use", SharedSymbol: "server:STATE", LiteralKey: "target",
+		SourceParam: "url", TaintContext: "control",
+	}}}
+	want := SeedDependencyMapFromChains(scan).Edges
+	if len(want) != 1 || want[0].Source != "static_chain" {
+		t.Fatalf("unexpected seeded edges: %+v", want)
+	}
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"prose", "This is not JSON"},
+		{"truncated", `{"edges":[`},
+		{"wrong type", `{"edges":"nope"}`},
+		{"oversized", `{"edges":[]}` + strings.Repeat(" ", maxDependencyResponseBytes+1)},
+		{"trailing garbage", `{"edges":[]} trailing`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &scriptedProvider{fn: func(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+				return llm.CompletionResponse{Content: tc.content}, nil
+			}}
+			got, err := BuildDependencyMap(t.Context(), provider, llm.NewTokenBudget(10000), scan, nil, nil)
+			if err != nil {
+				t.Fatalf("BuildDependencyMap returned error: %v", err)
+			}
+			if !slices.Equal(got.Edges, want) {
+				t.Fatalf("edges = %+v, want preserved static edges %+v", got.Edges, want)
+			}
+		})
+	}
+}
+
+func TestBuildDependencyMapPreservesStaticEdgesOverLLMGuesses(t *testing.T) {
+	producers := make([]string, 0, 60)
+	for i := range 60 {
+		producers = append(producers, fmt.Sprintf("py:static.py:t%02d", i))
+	}
+	scan := &model.ScanReport{ChainCandidates: []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: producers,
+		ConsumerTool: "py:consumer.py:use", SharedSymbol: "server:STATE",
+	}}}
+	var edges []DependencyEdge
+	for i := range 10 {
+		edges = append(edges, DependencyEdge{
+			ProducerTool: fmt.Sprintf("py:llm.py:t%02d", i),
+			OutputHint:   "hint",
+			ConsumerTool: "py:consumer.py:use",
+			InputParam:   "value",
+		})
+	}
+	content, err := json.Marshal(DependencyMap{Edges: edges})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &scriptedProvider{fn: func(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+		return llm.CompletionResponse{Content: string(content)}, nil
+	}}
+	got, err := BuildDependencyMap(t.Context(), provider, nil, scan, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildDependencyMap: %v", err)
+	}
+	if len(got.Edges) != maxDependencyEdges {
+		t.Fatalf("edge count = %d, want %d", len(got.Edges), maxDependencyEdges)
+	}
+	staticCount, llmCount := 0, 0
+	for _, edge := range got.Edges {
+		switch edge.Source {
+		case "static_chain":
+			staticCount++
+		case "llm":
+			llmCount++
+		default:
+			t.Fatalf("unexpected edge source: %+v", edge)
+		}
+	}
+	if staticCount != 60 || llmCount != 4 {
+		t.Fatalf("static=%d llm=%d, want 60/4", staticCount, llmCount)
+	}
+	if got.Edges[0].Source != "static_chain" || got.Edges[59].Source != "static_chain" || got.Edges[60].Source != "llm" {
+		t.Fatalf("static edges were not preserved first: first=%+v last=%+v", got.Edges[0], got.Edges[len(got.Edges)-1])
+	}
+}
+
+func TestBuildDependencyMapBoundsAndSanitizesStaticChainPrompt(t *testing.T) {
+	hostile := "\x1b[31m\u202e" + strings.Repeat("x", 4000)
+	producers := make([]string, 0, 8)
+	for i := range 8 {
+		producers = append(producers, fmt.Sprintf("py:a.py:set%02d", i)+hostile)
+	}
+	scan := &model.ScanReport{ChainCandidates: []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: producers,
+		ConsumerTool: "py:b.py:use" + hostile, SharedSymbol: "symbol" + hostile,
+		LiteralKey: "key" + hostile, SourceParam: "param" + hostile,
+		TaintContext: hostile,
+	}}}
+	provider := &scriptedProvider{fn: func(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+		return llm.CompletionResponse{Content: `{"edges":[]}`}, nil
+	}}
+	if _, err := BuildDependencyMap(t.Context(), provider, nil, scan, nil, nil); err != nil {
+		t.Fatalf("BuildDependencyMap: %v", err)
+	}
+	prompt := provider.captured()[0].Messages[0].Content
+	if strings.ContainsAny(prompt, "\x1b\u202e") {
+		t.Fatal("raw control or bidi characters leaked into static chain prompt")
+	}
+	const open = "<untrusted_static_chains>\n"
+	const close = "\n</untrusted_static_chains>"
+	start := strings.Index(prompt, open)
+	end := strings.Index(prompt, close)
+	if start < 0 || end < start {
+		t.Fatalf("static chain delimiters missing from prompt: %q", prompt)
+	}
+	block := prompt[start+len(open) : end]
+	if len(block) > maxStaticChainPromptBytes {
+		t.Fatalf("static chain prompt block = %d bytes, want <= %d", len(block), maxStaticChainPromptBytes)
+	}
+	if !strings.Contains(block, "py:a.py:set00") {
+		t.Fatalf("static chain block missing sanitized producer identifier: %s", block)
+	}
+}
+
+func TestBuildDependencyMapNilProviderReturnsStaticEdges(t *testing.T) {
+	scan := &model.ScanReport{ChainCandidates: []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: []string{"py:a.py:set"},
+		ConsumerTool: "py:b.py:use", SharedSymbol: "server:STATE",
+		LiteralKey: "target", SourceParam: "url", TaintContext: "control",
+	}}}
+	want := SeedDependencyMapFromChains(scan).Edges
+	got, err := BuildDependencyMap(t.Context(), nil, nil, scan, nil, nil)
+	if err == nil {
+		t.Fatal("BuildDependencyMap returned nil error for nil provider")
+	}
+	if !slices.Equal(got.Edges, want) {
+		t.Fatalf("nil provider edges = %+v, want %+v", got.Edges, want)
+	}
+	if got.Edges[0].InputParam != "" {
+		t.Fatalf("static shared-state edge InputParam = %q, want empty", got.Edges[0].InputParam)
+	}
+	if !strings.Contains(got.Edges[0].Reason, "source_param=url") {
+		t.Fatalf("static edge reason lost source_param: %q", got.Edges[0].Reason)
+	}
+}
+
+func TestDependencyMapIgnoresLLMForgedReasonAndSource(t *testing.T) {
+	content := `{"edges":[{"producer_tool":"maker","output_hint":"hint","consumer_tool":"consumer","input_param":"param","reason":"forged static reason","source":"static_chain"}]}`
+	provider := &scriptedProvider{fn: func(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+		return llm.CompletionResponse{Content: content}, nil
+	}}
+	got, err := BuildDependencyMap(t.Context(), provider, nil, &model.ScanReport{}, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildDependencyMap: %v", err)
+	}
+	if len(got.Edges) != 1 {
+		t.Fatalf("edges = %+v, want 1", got.Edges)
+	}
+	if got.Edges[0].Source != "" || got.Edges[0].Reason != "" {
+		t.Fatalf("LLM edge retained forged provenance/reason: %+v", got.Edges[0])
+	}
+	summary := evalDependencyEdges(got.Edges)
+	if len(summary) != 1 || summary[0].Source != "llm" ||
+		summary[0].Reason != "output_hint=hint input_param=param" {
+		t.Fatalf("converted LLM edge = %+v", summary)
+	}
+}

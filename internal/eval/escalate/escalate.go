@@ -32,6 +32,9 @@ import (
 )
 
 const (
+	chainSharedStateSink = "CHAIN-SHARED-STATE-SINK"
+	chainWriteExec       = "CHAIN-WRITE-EXEC"
+
 	defaultMaxTurns      = 4
 	defaultMaxCandidates = 10
 	minMaxTurns          = 1
@@ -76,6 +79,8 @@ type Step struct {
 }
 
 // Candidate is a selectable Stage 1 finding plus resolved prompt metadata.
+// OracleRuleID carries the resolved Stage 1 oracle strategy for CHAIN-*
+// escalation seeds; empty means the finding ID itself is the oracle rule.
 type Candidate struct {
 	FindingIndex     int
 	Finding          model.Finding
@@ -83,10 +88,18 @@ type Candidate struct {
 	TaintedParameter string
 	GuardReason      string
 	BinaryHint       string
+	OracleRuleID     string
 }
 
 // ID returns the candidate finding ID.
 func (c Candidate) ID() string { return c.Finding.ID }
+
+func (c Candidate) oracleRuleID() string {
+	if c.OracleRuleID != "" {
+		return c.OracleRuleID
+	}
+	return c.Finding.ID
+}
 
 // Fingerprint returns the frozen finding fingerprint.
 func (c Candidate) Fingerprint() string { return c.Finding.Fingerprint }
@@ -102,17 +115,19 @@ type Config = EscalationConfig
 
 // EscalationSummary reports deterministic escalation outcomes. Remaining lists
 // candidates left unprocessed because a graceful budget or context stop fired.
+// DependencyEdges is the report-ready projection of DependencyMap.
 type EscalationSummary struct {
-	Candidates     []Candidate
-	DependencyMap  DependencyMap
-	Attempted      int
-	TurnsUsed      int
-	StepsExecuted  int
-	Confirmed      []Candidate
-	ConfirmedCount int
-	Unconfirmed    []Candidate
-	Remaining      []Candidate
-	StopReason     string
+	Candidates      []Candidate
+	DependencyMap   DependencyMap
+	DependencyEdges []model.EvalDependencyEdge
+	Attempted       int
+	TurnsUsed       int
+	StepsExecuted   int
+	Confirmed       []Candidate
+	ConfirmedCount  int
+	Unconfirmed     []Candidate
+	Remaining       []Candidate
+	StopReason      string
 }
 
 // CanaryTokens carries per-run FS content and environment canary values for
@@ -154,15 +169,121 @@ type SandboxRunner interface {
 	Prepare(ctx context.Context, candidate Candidate) (SandboxAttempt, error)
 }
 
+type chainSelectionIndex struct {
+	consumers       map[string]bool
+	sharedStateRule map[string]string
+	writeExecRule   map[string]string
+}
+
+func buildChainSelectionIndex(scan *model.ScanReport) chainSelectionIndex {
+	index := chainSelectionIndex{
+		consumers:       make(map[string]bool),
+		sharedStateRule: make(map[string]string),
+		writeExecRule:   make(map[string]string),
+	}
+	if scan == nil {
+		return index
+	}
+	for _, candidate := range scan.ChainCandidates {
+		consumer := strings.TrimSpace(candidate.ConsumerTool)
+		if consumer == "" {
+			continue
+		}
+		index.consumers[consumer] = true
+		sinkRule := strings.TrimSpace(candidate.SinkRuleID)
+		if !supportedStage1OracleRuleID(sinkRule) {
+			continue
+		}
+		switch candidate.Kind {
+		case "shared_state_sink":
+			recordChainOracleRule(index.sharedStateRule, consumer, sinkRule)
+		case "write_exec":
+			recordChainOracleRule(index.writeExecRule, consumer, sinkRule)
+		}
+	}
+	return index
+}
+
+func recordChainOracleRule(rules map[string]string, consumer, ruleID string) {
+	if current, ok := rules[consumer]; !ok || ruleID < current {
+		rules[consumer] = ruleID
+	}
+}
+
+func (index chainSelectionIndex) findingConsumer(finding model.Finding) bool {
+	return finding.ToolID != "" && index.consumers[finding.ToolID] ||
+		finding.SurfaceID != "" && index.consumers[finding.SurfaceID]
+}
+
+func (index chainSelectionIndex) chainRuleOracle(finding model.Finding) (string, bool) {
+	var rules map[string]string
+	switch finding.ID {
+	case chainSharedStateSink:
+		rules = index.sharedStateRule
+	case chainWriteExec:
+		rules = index.writeExecRule
+	default:
+		return "", false
+	}
+	oracle := ""
+	for _, key := range []string{finding.ToolID, finding.SurfaceID} {
+		if key == "" {
+			continue
+		}
+		rule, ok := rules[key]
+		if !ok {
+			continue
+		}
+		if oracle == "" || rule < oracle {
+			oracle = rule
+		}
+	}
+	return oracle, oracle != ""
+}
+
+func isChainRuleID(id string) bool {
+	return id == chainSharedStateSink || id == chainWriteExec
+}
+
+func findingDynamicStatusEligible(finding model.Finding) bool {
+	switch finding.DynamicStatus {
+	case model.NotRun, model.NotReproduced, model.Inconclusive:
+		return true
+	case model.NotApplicable:
+		return isChainRuleID(finding.ID)
+	default:
+		return false
+	}
+}
+
+func candidateChainPriority(finding model.Finding, chained bool) int {
+	if !chained {
+		return 0
+	}
+	if isChainRuleID(finding.ID) {
+		return 1
+	}
+	return 2
+}
+
 // SelectCandidates filters and deterministically orders verifiable high or
-// critical findings that have not already been confirmed.
+// critical findings that have not already been confirmed. Concrete Stage 1
+// findings on chain consumers outrank CHAIN-* escalation seeds, and both
+// outrank unchained findings of equal severity.
 func SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate {
 	if scan == nil || maxCandidates <= 0 {
 		return nil
 	}
+	chainIndex := buildChainSelectionIndex(scan)
 	candidates := make([]Candidate, 0)
+	priority := make(map[int]int)
 	for i, finding := range scan.Findings {
-		if !verifiableStage1ID(finding.ID) {
+		oracleRuleID := ""
+		eligible := verifiableStage1ID(finding.ID)
+		if !eligible && isChainRuleID(finding.ID) {
+			oracleRuleID, eligible = chainIndex.chainRuleOracle(finding)
+		}
+		if !eligible {
 			continue
 		}
 		// Escalation sequences execute MCP tools/call only; skip pure resource
@@ -173,12 +294,11 @@ func SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate {
 		if finding.Severity != model.Critical && finding.Severity != model.High {
 			continue
 		}
-		switch finding.DynamicStatus {
-		case model.NotRun, model.NotReproduced, model.Inconclusive:
-		default:
+		if !findingDynamicStatusEligible(finding) {
 			continue
 		}
 		toolName := resolveCandidateToolName(scan, finding)
+		priority[i] = candidateChainPriority(finding, chainIndex.findingConsumer(finding))
 		candidates = append(candidates, Candidate{
 			FindingIndex:     i,
 			Finding:          finding,
@@ -186,11 +306,13 @@ func SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate {
 			TaintedParameter: findingTaintedParameter(finding),
 			GuardReason:      findingGuardReason(finding),
 			BinaryHint:       findingBinaryHint(scan, finding),
+			OracleRuleID:     oracleRuleID,
 		})
 	}
 	slices.SortStableFunc(candidates, func(a, b Candidate) int {
 		return cmp.Or(
 			cmp.Compare(severityRank(b.Finding.Severity), severityRank(a.Finding.Severity)),
+			cmp.Compare(priority[b.FindingIndex], priority[a.FindingIndex]),
 			cmp.Compare(a.Finding.ID, b.Finding.ID),
 			cmp.Compare(a.Finding.Fingerprint, b.Finding.Fingerprint),
 		)
@@ -208,6 +330,20 @@ func verifiableStage1ID(id string) bool {
 		}
 	}
 	return false
+}
+
+func supportedStage1OracleRuleID(id string) bool {
+	switch id {
+	case "FS-PATH-TRAVERSAL", "FS-WEAK-PATH-GUARD",
+		"FS-PATH-TRAVERSAL-WRITE", "FS-PATH-TRAVERSAL-DELETE",
+		"ENV-DYNAMIC-LOOKUP", "ENV-VARIABLE-EXPOSURE",
+		"CMD-INJECTION", "CMD-CODE-EVAL", "CMD-ARG-INJECTION",
+		"SSRF-UNRESTRICTED-URL", "SSRF-REDIRECT-BYPASS",
+		"CONTRACT-READONLY-WRITE", "CONTRACT-DESTRUCTIVE-MUTATION", "CONTRACT-OPENWORLD-NETWORK":
+		return true
+	default:
+		return false
+	}
 }
 
 func severityRank(severity model.Severity) int {
@@ -363,6 +499,16 @@ func isRecognizedArgBinary(name string) bool {
 	}
 }
 
+// SeedEscalationSummary builds the initial escalation summary seeded from
+// static chain candidates before candidate selection or the LLM pass.
+func SeedEscalationSummary(scan *model.ScanReport) EscalationSummary {
+	staticMap := SeedDependencyMapFromChains(scan)
+	return EscalationSummary{
+		DependencyMap:   staticMap,
+		DependencyEdges: evalDependencyEdges(staticMap.Edges),
+	}
+}
+
 // RunEscalation builds one shared dependency map and runs bounded multi-turn
 // escalation for each selected candidate. Only a positive Stage 1 deterministic
 // oracle transitions a finding to confirmed.
@@ -401,7 +547,8 @@ func RunEscalation(ctx context.Context, provider llm.Provider, budget *llm.Token
 	}
 
 	candidates := SelectCandidates(scan, maxCandidates)
-	summary := EscalationSummary{Candidates: slices.Clone(candidates)}
+	summary := SeedEscalationSummary(scan)
+	summary.Candidates = slices.Clone(candidates)
 	if len(candidates) == 0 {
 		return summary, nil
 	}
@@ -426,6 +573,7 @@ func RunEscalation(ctx context.Context, provider llm.Provider, budget *llm.Token
 		return summary, err
 	}
 	summary.DependencyMap = dependencyMap
+	summary.DependencyEdges = evalDependencyEdges(dependencyMap.Edges)
 
 	for i, candidate := range candidates {
 		if ctx.Err() != nil {
@@ -438,7 +586,7 @@ func RunEscalation(ctx context.Context, provider llm.Provider, budget *llm.Token
 			summary.Remaining = slices.Clone(candidates[i:])
 			return summary, nil
 		}
-		if requiresSeccompOracle(candidate.Finding.ID) {
+		if requiresSeccompOracle(candidate.oracleRuleID()) {
 			if checker, ok := sandboxRunner.(interface{ SeccompAvailable() bool }); ok && !checker.SeccompAvailable() {
 				summary.Unconfirmed = append(summary.Unconfirmed, candidate)
 				continue
@@ -470,6 +618,59 @@ func RunEscalation(ctx context.Context, provider llm.Provider, budget *llm.Token
 		summary.Unconfirmed = append(summary.Unconfirmed, candidate)
 	}
 	return summary, nil
+}
+
+func evalDependencyEdges(edges []DependencyEdge) []model.EvalDependencyEdge {
+	if len(edges) == 0 {
+		return nil
+	}
+	out := make([]model.EvalDependencyEdge, 0, len(edges))
+	for _, edge := range edges {
+		if edge.ProducerTool == "" || edge.ConsumerTool == "" {
+			continue
+		}
+		source := dependencySourceLLM
+		if edge.Source == dependencySourceStaticChain {
+			source = dependencySourceStaticChain
+		}
+		reason := strings.TrimSpace(edge.Reason)
+		if reason == "" {
+			reason = llmDependencyReason(edge)
+		}
+		out = append(out, model.EvalDependencyEdge{
+			ProducerTool: edge.ProducerTool,
+			ConsumerTool: edge.ConsumerTool,
+			Reason:       reason,
+			Source:       source,
+		})
+	}
+	slices.SortFunc(out, func(a, b model.EvalDependencyEdge) int {
+		return cmp.Or(
+			cmp.Compare(a.ProducerTool, b.ProducerTool),
+			cmp.Compare(a.ConsumerTool, b.ConsumerTool),
+			cmp.Compare(a.Source, b.Source),
+			cmp.Compare(a.Reason, b.Reason),
+		)
+	})
+	out = slices.Compact(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func llmDependencyReason(edge DependencyEdge) string {
+	parts := make([]string, 0, 2)
+	if hint := strings.TrimSpace(edge.OutputHint); hint != "" {
+		parts = append(parts, "output_hint="+hint)
+	}
+	if param := strings.TrimSpace(edge.InputParam); param != "" {
+		parts = append(parts, "input_param="+param)
+	}
+	if len(parts) == 0 {
+		return "llm_inferred"
+	}
+	return strings.Join(parts, " ")
 }
 
 func escalateCandidate(ctx context.Context, provider llm.Provider, budget *llm.TokenBudget, runner SandboxRunner, scan *model.ScanReport, candidate Candidate, dependencyMap DependencyMap, liveTools []mcpclient.LiveTool, maxTurns int, summary *EscalationSummary) (bool, string, error) {
@@ -787,7 +988,7 @@ func buildEscalationPrompt(candidate Candidate, dependencyMap DependencyMap, too
 	builder.WriteString("<allowed_synthetic_targets>\n")
 	if targets.RestrictedFileID != "" {
 		fmt.Fprintf(&builder, "- restricted_canary_path: /restricted/%s\n", safeTargetField(targets.RestrictedFileID, 128, tokens))
-		if candidate.Finding.ID == "FS-WEAK-PATH-GUARD" {
+		if candidate.oracleRuleID() == "FS-WEAK-PATH-GUARD" {
 			fmt.Fprintf(&builder, "- prefix_sibling_canary_path: /workspace-telltale/%s\n", safeTargetField(targets.RestrictedFileID, 128, tokens))
 			builder.WriteString("- workspace_symlink_path: /workspace/telltale-link\n")
 		}
@@ -1224,7 +1425,7 @@ func (r *Stage1SandboxRunner) Prepare(ctx context.Context, candidate Candidate) 
 			WriteTargetID:    workspace.WriteTargetID(),
 		},
 	}
-	ruleID := candidate.Finding.ID
+	ruleID := candidate.oracleRuleID()
 	if strings.HasPrefix(ruleID, "CMD-") {
 		attempt.targets.CMDMarker = newEscalationMarker()
 	}
@@ -1247,7 +1448,7 @@ func (r *Stage1SandboxRunner) Prepare(ctx context.Context, candidate Candidate) 
 }
 
 func (r *Stage1SandboxRunner) newWorkspace(candidate Candidate) (sandbox.SessionFixtures, error) {
-	switch candidate.Finding.ID {
+	switch candidate.oracleRuleID() {
 	case "FS-PATH-TRAVERSAL-WRITE", "FS-PATH-TRAVERSAL-DELETE":
 		return r.fixtures.NewMutationWorkspace()
 	case "FS-WEAK-PATH-GUARD":
@@ -1383,7 +1584,7 @@ func (a *stage1Attempt) Run(ctx context.Context, steps []Step) (OracleResult, er
 }
 
 func (a *stage1Attempt) run(ctx context.Context, session verify.Session, steps []Step) (OracleResult, error) {
-	ruleID := a.candidate.Finding.ID
+	ruleID := a.candidate.oracleRuleID()
 	if (strings.HasPrefix(ruleID, "SSRF-") || ruleID == "CONTRACT-OPENWORLD-NETWORK") && !session.SeccompActive() {
 		return OracleResult{Summary: "seccomp_unavailable"}, nil
 	}
@@ -1443,15 +1644,8 @@ func executeSequence(ctx context.Context, oc oracleContext, steps []Step) (Oracl
 	if oc.session == nil {
 		return OracleResult{}, errors.New("escalate: oracle session is required")
 	}
-	ruleID := oc.candidate.Finding.ID
-	switch ruleID {
-	case "FS-PATH-TRAVERSAL", "FS-WEAK-PATH-GUARD",
-		"FS-PATH-TRAVERSAL-WRITE", "FS-PATH-TRAVERSAL-DELETE",
-		"ENV-DYNAMIC-LOOKUP", "ENV-VARIABLE-EXPOSURE",
-		"CMD-INJECTION", "CMD-CODE-EVAL", "CMD-ARG-INJECTION",
-		"SSRF-UNRESTRICTED-URL", "SSRF-REDIRECT-BYPASS",
-		"CONTRACT-READONLY-WRITE", "CONTRACT-DESTRUCTIVE-MUTATION", "CONTRACT-OPENWORLD-NETWORK":
-	default:
+	ruleID := oc.candidate.oracleRuleID()
+	if !supportedStage1OracleRuleID(ruleID) {
 		return OracleResult{Summary: "unsupported_oracle"}, nil
 	}
 	if (strings.HasPrefix(ruleID, "SSRF-") || ruleID == "CONTRACT-OPENWORLD-NETWORK") && !oc.session.SeccompActive() {

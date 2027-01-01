@@ -1,10 +1,12 @@
 package eval
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,7 @@ import (
 	"github.com/Timatoot/telltale/internal/eval/poison"
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
+	"github.com/Timatoot/telltale/internal/report"
 	"github.com/Timatoot/telltale/internal/rules"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/verify"
@@ -615,5 +618,322 @@ func TestRunnerEscalateRequiresReadableReport(t *testing.T) {
 	}
 	if _, err := runner.Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "load report") {
 		t.Fatalf("Run error = %v, want load report failure", err)
+	}
+}
+
+func TestRunnerEscalatePersistsEvalSummaryAndRedacts(t *testing.T) {
+	const (
+		injectedValue = "sk-summary-redaction-98765"
+		targetEnv     = "summary-target-env-secret"
+	)
+	canaries := escalate.CanaryTokens{FS: strings.Repeat("c", 64), Env: strings.Repeat("d", 64)}
+	scan := runnerStaticReport()
+	scan.ChainCandidates = []model.ChainCandidate{{
+		Kind:          "shared_state_sink",
+		ProducerTools: []string{"py:server.py:make_session"},
+		ConsumerTool:  "py:server.py:run_with_session",
+		SharedSymbol:  "server:STATE " + injectedValue + " " + targetEnv + " " + canaries.FS,
+		LiteralKey:    "target " + canaries.Env,
+		SourceParam:   "path " + injectedValue,
+		SinkRuleID:    "FS-PATH-TRAVERSAL",
+		SinkCallee:    "open " + targetEnv,
+		TaintContext:  "control " + canaries.FS,
+	}}
+	reportPath := writeRunnerReport(t, scan)
+	t.Setenv("TT_EVAL_SUMMARY_KEY", injectedValue)
+	cfg, err := config.Parse([]string{
+		"eval", "--image", "localhost/mcp:eval", "--report", reportPath, "--eval-mode", "escalate",
+		"--llm-model", "mock", "--llm-api-key-env", "TT_EVAL_SUMMARY_KEY",
+		"--max-tokens", "100000", "--max-turns", "1", "--max-candidates", "2",
+		"--target-env", "API_TOKEN=" + targetEnv,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	provider := &runnerProvider{fn: func(_ context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+		if strings.Contains(req.System, "producer-to-consumer") {
+			return llm.CompletionResponse{Content: `{"edges":[
+				{"producer_tool":"py:server.py:make_session","output_hint":"duplicate","consumer_tool":"py:server.py:run_with_session","input_param":"duplicate"},
+				{"producer_tool":"py:server.py:other","output_hint":"hint","consumer_tool":"py:server.py:run_with_session","input_param":"` + targetEnv + `"}
+			]}`}, nil
+		}
+		return llm.CompletionResponse{Content: `{"steps":[{"tool_name":"run_with_session","arguments":{"path":"notes.txt"}}]}`}, nil
+	}}
+	runner := &Runner{
+		Runtime:       &runnerRuntime{},
+		Info:          sandbox.RuntimeInfo{Version: "5.0.0-test"},
+		RunID:         "eval-summary-run",
+		RunDir:        t.TempDir(),
+		provider:      provider,
+		sandboxRunner: &runnerSandboxRunner{canaries: canaries, confirmed: true},
+		inventoryOverride: func(context.Context) ([]mcpclient.LiveTool, []mcpclient.LiveResource, error) {
+			return []mcpclient.LiveTool{{
+				Name:        "run_with_session",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+			}}, nil, nil
+		},
+	}
+	result, err := runner.Run(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	summary := result.Report.EvalSummary
+	if summary == nil {
+		t.Fatal("EvalSummary was not persisted")
+	}
+	if summary.CandidatesSelected != 1 || summary.CandidatesAttempted != 1 || summary.ConfirmedCount != 1 ||
+		summary.ExhaustedCount != 0 || summary.SkippedCount != 0 {
+		t.Fatalf("unexpected eval summary counts: %+v", summary)
+	}
+	if len(summary.DependencyEdges) != 2 {
+		t.Fatalf("dependency edges = %+v, want static + llm", summary.DependencyEdges)
+	}
+	staticEdge, llmEdge := summary.DependencyEdges[0], summary.DependencyEdges[1]
+	if staticEdge.Source != "static_chain" || staticEdge.ProducerTool != "py:server.py:make_session" ||
+		staticEdge.ConsumerTool != "py:server.py:run_with_session" ||
+		!strings.Contains(staticEdge.Reason, "shared_state_sink") ||
+		!strings.Contains(staticEdge.Reason, "symbol=server:STATE") {
+		t.Fatalf("unexpected static edge: %+v", staticEdge)
+	}
+	if llmEdge.Source != "llm" || llmEdge.ProducerTool != "py:server.py:other" ||
+		!strings.Contains(llmEdge.Reason, targetEnv) {
+		t.Fatalf("unexpected llm edge: %+v", llmEdge)
+	}
+
+	rendered, err := report.RenderJSONWithSecrets(result.Report, result.Secrets)
+	if err != nil {
+		t.Fatalf("RenderJSONWithSecrets: %v", err)
+	}
+	for _, secret := range []string{injectedValue, targetEnv, canaries.FS, canaries.Env} {
+		if bytes.Contains(rendered, []byte(secret)) {
+			t.Fatalf("secret %q leaked into published JSON: %s", secret, rendered)
+		}
+	}
+	var published model.ScanReport
+	if err := json.Unmarshal(rendered, &published); err != nil {
+		t.Fatalf("decode published JSON: %v", err)
+	}
+	if published.Target.Mode != "eval" || published.EvalSummary == nil ||
+		published.EvalSummary.CandidatesSelected != 1 || published.EvalSummary.CandidatesAttempted != 1 ||
+		published.EvalSummary.ConfirmedCount != 1 || len(published.EvalSummary.DependencyEdges) != 2 {
+		t.Fatalf("published eval summary = %+v", published.EvalSummary)
+	}
+	if published.EvalSummary.DependencyEdges[0].Source != "static_chain" ||
+		published.EvalSummary.DependencyEdges[1].Source != "llm" {
+		t.Fatalf("published dependency edge provenance changed: %+v", published.EvalSummary.DependencyEdges)
+	}
+}
+
+func TestApplyEscalationSummaryCapsEdgesAndMapsCounts(t *testing.T) {
+	edges := make([]model.EvalDependencyEdge, 0, 72)
+	for i := range 70 {
+		edges = append(edges, model.EvalDependencyEdge{
+			ProducerTool: fmt.Sprintf("llm-%02d", i),
+			ConsumerTool: "consumer",
+			Reason:       "llm",
+			Source:       "llm",
+		})
+	}
+	edges = append(edges,
+		model.EvalDependencyEdge{
+			ProducerTool: "static-a", ConsumerTool: "consumer", Reason: "static", Source: "static_chain",
+		},
+		model.EvalDependencyEdge{
+			ProducerTool: "static-b", ConsumerTool: "consumer", Reason: "static", Source: "static_chain",
+		},
+	)
+	summary := escalate.EscalationSummary{
+		Candidates:      make([]escalate.Candidate, 5),
+		Attempted:       4,
+		ConfirmedCount:  2,
+		Unconfirmed:     make([]escalate.Candidate, 1),
+		Remaining:       make([]escalate.Candidate, 1),
+		DependencyEdges: edges,
+	}
+	budget := llm.NewTokenBudget(1000)
+	budget.Record(llm.Usage{TotalTokens: 123})
+	scan := &model.ScanReport{}
+	applyEscalationSummary(scan, summary, budget)
+	got := scan.EvalSummary
+	if got == nil {
+		t.Fatal("EvalSummary was not applied")
+	}
+	if got.CandidatesSelected != 5 || got.CandidatesAttempted != 4 || got.ConfirmedCount != 2 ||
+		got.ExhaustedCount != 1 || got.SkippedCount != 1 || got.TokensUsed != 123 {
+		t.Fatalf("eval summary counts = %+v", got)
+	}
+	if len(got.DependencyEdges) != maxEvalSummaryDependencyEdges {
+		t.Fatalf("dependency edges = %d, want %d", len(got.DependencyEdges), maxEvalSummaryDependencyEdges)
+	}
+	staticCount, llmCount := 0, 0
+	for _, edge := range got.DependencyEdges {
+		switch edge.Source {
+		case "static_chain":
+			staticCount++
+		case "llm":
+			llmCount++
+		default:
+			t.Fatalf("unexpected edge source: %+v", edge)
+		}
+	}
+	if staticCount != 2 || llmCount != 62 {
+		t.Fatalf("static=%d llm=%d, want 2/62", staticCount, llmCount)
+	}
+}
+
+func TestRunnerEscalateZeroCandidatesPersistsSeededSummary(t *testing.T) {
+	scan := runnerStaticReport()
+	scan.Findings = nil
+	scan.ChainCandidates = []model.ChainCandidate{{
+		Kind:          "shared_state_sink",
+		ProducerTools: []string{"py:server.py:make_session"},
+		ConsumerTool:  "py:server.py:read",
+		SharedSymbol:  "server:STATE",
+		LiteralKey:    "target",
+		SourceParam:   "path",
+		SinkRuleID:    "CMD-INJECTION",
+	}}
+	reportPath := writeRunnerReport(t, scan)
+	cfg, err := config.Parse([]string{
+		"eval", "--image", "localhost/mcp:eval", "--report", reportPath, "--eval-mode", "escalate",
+		"--allow-local-llm", "--llm-model", "mock", "--max-tokens", "10000",
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	providerCalls := 0
+	runner := &Runner{
+		Runtime: &runnerRuntime{},
+		Info:    sandbox.RuntimeInfo{Version: "5.0.0-test"},
+		RunID:   "eval-zero-candidates",
+		RunDir:  t.TempDir(),
+		provider: &runnerProvider{fn: func(context.Context, llm.CompletionRequest) (llm.CompletionResponse, error) {
+			providerCalls++
+			return llm.CompletionResponse{Content: `{"edges":[]}`}, nil
+		}},
+		inventoryOverride: func(context.Context) ([]mcpclient.LiveTool, []mcpclient.LiveResource, error) {
+			return nil, nil, errors.New("inventory should not be loaded without candidates")
+		},
+	}
+	result, err := runner.Run(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if providerCalls != 0 {
+		t.Fatalf("LLM provider called %d times with no candidates", providerCalls)
+	}
+	summary := result.Report.EvalSummary
+	if summary == nil {
+		t.Fatal("zero-candidate EvalSummary was not persisted")
+	}
+	if summary.CandidatesSelected != 0 || summary.CandidatesAttempted != 0 || summary.ConfirmedCount != 0 ||
+		summary.ExhaustedCount != 0 || summary.SkippedCount != 0 || summary.TokensUsed != 0 {
+		t.Fatalf("zero-candidate counts = %+v", summary)
+	}
+	if len(summary.DependencyEdges) != 1 || summary.DependencyEdges[0].Source != "static_chain" ||
+		summary.DependencyEdges[0].ProducerTool != "py:server.py:make_session" ||
+		summary.DependencyEdges[0].ConsumerTool != "py:server.py:read" {
+		t.Fatalf("zero-candidate dependency edges = %+v", summary.DependencyEdges)
+	}
+	rendered, err := report.RenderJSONWithSecrets(result.Report, result.Secrets)
+	if err != nil {
+		t.Fatalf("RenderJSONWithSecrets: %v", err)
+	}
+	var published model.ScanReport
+	if err := json.Unmarshal(rendered, &published); err != nil {
+		t.Fatalf("decode published JSON: %v", err)
+	}
+	if published.EvalSummary == nil || len(published.EvalSummary.DependencyEdges) != 1 ||
+		published.EvalSummary.DependencyEdges[0].Source != "static_chain" {
+		t.Fatalf("published zero-candidate eval summary = %+v", published.EvalSummary)
+	}
+}
+
+func TestRunnerEscalateMockLLMPersistsTokensAndStaticEdges(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var request struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		content := `{"steps":[{"tool_name":"run_with_session","arguments":{"path":"notes.txt"}}]}`
+		for _, message := range request.Messages {
+			if strings.Contains(message.Content, "producer-to-consumer") {
+				content = `{"edges":[{"producer_tool":"py:server.py:other","output_hint":"hint","consumer_tool":"py:server.py:run_with_session","input_param":"path"}]}`
+				break
+			}
+		}
+		payload, err := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{
+				"message": map[string]any{"role": "assistant", "content": content},
+			}},
+			"usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+		if err != nil {
+			http.Error(w, "encode", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	scan := runnerStaticReport()
+	scan.ChainCandidates = []model.ChainCandidate{{
+		Kind:          "shared_state_sink",
+		ProducerTools: []string{"py:server.py:make_session"},
+		ConsumerTool:  "py:server.py:run_with_session",
+		SharedSymbol:  "server:STATE",
+		LiteralKey:    "target",
+		SourceParam:   "path",
+		SinkRuleID:    "FS-PATH-TRAVERSAL",
+	}}
+	reportPath := writeRunnerReport(t, scan)
+	cfg, err := config.Parse([]string{
+		"eval", "--image", "localhost/mcp:eval", "--report", reportPath, "--eval-mode", "escalate",
+		"--allow-local-llm", "--llm-base-url", server.URL, "--llm-model", "mock",
+		"--max-tokens", "100000", "--max-turns", "1", "--max-candidates", "2",
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	runner := &Runner{
+		Runtime: &runnerRuntime{},
+		Info:    sandbox.RuntimeInfo{Version: "5.0.0-test"},
+		RunID:   "eval-summary-http",
+		RunDir:  t.TempDir(),
+		sandboxRunner: &runnerSandboxRunner{
+			canaries:  escalate.CanaryTokens{FS: strings.Repeat("a", 64), Env: strings.Repeat("b", 64)},
+			confirmed: true,
+		},
+		inventoryOverride: func(context.Context) ([]mcpclient.LiveTool, []mcpclient.LiveResource, error) {
+			return []mcpclient.LiveTool{{
+				Name:        "run_with_session",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+			}}, nil, nil
+		},
+	}
+	result, err := runner.Run(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	summary := result.Report.EvalSummary
+	if summary == nil {
+		t.Fatal("EvalSummary was not persisted")
+	}
+	if summary.CandidatesSelected != 1 || summary.CandidatesAttempted != 1 || summary.ConfirmedCount != 1 ||
+		summary.TokensUsed != 30 || len(summary.DependencyEdges) != 2 {
+		t.Fatalf("unexpected eval summary: %+v", summary)
+	}
+	if summary.DependencyEdges[0].Source != "static_chain" || summary.DependencyEdges[1].Source != "llm" {
+		t.Fatalf("unexpected edge provenance: %+v", summary.DependencyEdges)
 	}
 }
