@@ -105,7 +105,7 @@ A separate strictly offline Go binary keeping `cmd/telltale` single-repo and sta
   * Per-repo failures/timeouts do not abort remaining repos; sweep publishes the summary and exits `2` if any repo failed/timed out, else `1` on gating findings and `0` otherwise. Parent `SIGINT`/`SIGTERM` always exits `2`.
 
 ### 2.3 Live Probe CLI (`telltale probe`)
-All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, webhook harness, and `--h2-stdio` flags and validation rules are specified in [live-probe.md §2](live-probe.md#2-cli-surface--execution-model-telltale-probe-url).
+All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong-aud-token*`, task/MRTR, webhook harness, and `--h2-stdio` flags and validation rules are specified in [live-probe.md §2](live-probe.md#2-cli-surface--execution-model-telltale-probe-url).
 
 ### 2.4 Opt-In Evaluation CLI (`telltale eval`)
 `telltale eval [flags]` runs the Stage 2 networked evaluation harness against a pre-existing local OCI image and publishes a Schema `1.3` `ScanReport` with `target.mode: "eval"` through the shared Terminal/JSON/SARIF/HTML pipeline and exit-code precedence `2 > 1 > 3 > 0`. `telltale help eval` and `telltale eval --help` print usage to `stdout` and exit `0`; invalid flags/modes/values exit `2` before preflight.
@@ -152,7 +152,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, token, task/MRTR, web
 * **Formats:** Terminal summary, Canonical JSON (`1.2`/`1.3`), SARIF `2.1.0` (`message.text` only; UTF-8 byte columns converted to Unicode code-point columns using the snapshot; eval reports use an in-memory ASCII column-preserving snapshot for loaded source locations), and standalone HTML (auto-escaped plain strings via `html/template`, embedded CSS, zero JS/external assets, badges for severity/gating/`Static:`/`Dynamic:` statuses, structured observed telemetry, `engine_warnings`, and non-gating `Unattributed Leads`). Non-nil `behavioral_anomaly` records render as concise Terminal/HTML badges/notes (absent reports are byte-identical) and emit `behavioral_anomaly` + `source_attribution` SARIF `results[].properties`.
 * **Sanitization & fail-closed redaction:**
   * Control, bidi, and zero-width codepoints render as visible `<U+XXXX>` across terminal, HTML, and SARIF; raw ANSI from target data is never emitted.
-  * Exact secret scrubbing (filesystem and env canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b` variants, ephemeral webhook secrets, Stage 2 LLM provider credentials and their encoded/URL-escaped variants, per-run `decoy_fs` honeytokens and encoded variants, and labeled credentials) runs across **all** fields—including every `behavioral_anomaly` string field—before the heuristic high-entropy pass.
+  * Exact secret scrubbing (filesystem and env canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b`/`--wrong-aud-token` variants, ephemeral webhook secrets, Stage 2 LLM provider credentials and their encoded/URL-escaped variants, per-run `decoy_fs` honeytokens and encoded variants, and labeled credentials) runs across **all** fields—including every `behavioral_anomaly` string field—before the heuristic high-entropy pass.
   * Heuristic high-entropy scrubbing runs on free-text fields, `live-res:` URIs, static surface-ID suffixes, and `unattributed_leads` callee/parameter fields, while preserving non-secret fixture path tokens (`/restricted/<32-hex>`, `/restricted-mut/<32-hex>`, `/workspace-telltale/<32-hex>`) and the synthetic `TELLTALE_CANARY_<8-hex>` environment key name. Structured identifiers and paths skip heuristic scrubbing via `SanitizeIdentifier` so identifiers aren't mangled, while still enforcing exact secret scrubbing and the fail-closed guard.
   * If any protected secret survives into rendered output bytes, reporting aborts with exit `2` before publication.
 * **Atomic publication state machine (`internal/report/publish.go`):**
@@ -236,6 +236,8 @@ Additive Schema `1.3` HTTP conformance, OAuth/CIMD, and JSON Schema hygiene find
 | `SCHEMA-URI-TEMPLATE-AMBIGUOUS` | `SCH-02` | `medium` | `warning` | `CWE-1333`, `CWE-20` | `MCP05` | `RFC-6570` | `SHOULD` |
 | `SCHEMA-HYGIENE-VIOLATION` | `SCH-03` | `medium` | `warning` | `CWE-20`, `CWE-116` | `MCP03`, `MCP05` | `SEP-986`, `SEP-2106` | `MUST` |
 
+`SCHEMA-REMOTE-REF` also flags non-fragment `$id` values (absolute, protocol-relative, or relative base-URI changes) at any schema depth and applies to explicit `outputSchema` documents with `outputSchema`-prefixed field-path anchors; benign `$schema` dialect identifiers are never flagged.
+
 ### P1 Finding IDs
 
 Additive Schema `1.3` Agent Skills, MCP Apps, Tasks, and MRTR/Elicitation findings. Static `pkg/skillaudit`/`pkg/appaudit` findings emit `origin: "static"` (`proven`, or `suspected` for `SKILL-LETHAL-TRIFECTA`).
@@ -284,6 +286,19 @@ Additive Schema `1.3` Server Card/AI Catalog, Events/Webhooks, H2-over-stdio, DP
 | `AUTH-IDJAG-REFRESH-ISSUED` | `AUTH-07` | `high` | `error` | `CWE-287`, `CWE-613` | `MCP07` | `SEP-990` | `MUST` |
 | `AUTH-WIF-SPIFFE-INVALID` | `AUTH-08` | `medium` | `warning` | `CWE-20`, `CWE-287` | `MCP07` | `SEP-1933` | `MUST` |
 | `TRANSPORT-WIF-STATIC-SECRET` | `AUTH-08` | `high` | `error` | `CWE-798` | `MCP01`, `MCP07` | `SEP-1933` | `SHOULD` |
+
+### Probe Hardening & Output-Schema Finding IDs
+
+Additive Schema `1.3` findings for concurrent client isolation, wrong-audience token validation, DCR `jwks_uri` SSRF, and stateful session security. Live findings emit `origin: "runtime"`, `static_status: "none"`, `dynamic_status: "confirmed"`, `location: nil`; `AUTH-SESSION-*` findings are emitted only on stateful `2025-11-25` targets.
+
+| Finding ID | Check ID | Severity | SARIF level | CWE | OWASP | Spec / RFC refs | Normative |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `HTTP-CROSS-CLIENT-LEAK` | `HTTP-08` | `critical` | `error` | `CWE-362`, `CWE-200` | `MCP01`, `MCP07` | `2025-11-25`, `2026-07-28` | `MUST` |
+| `AUTH-AUDIENCE-BYPASS` | `AUTH-03` | `critical` | `error` | `CWE-287`, `CWE-346` | `MCP07` | `RFC-8707`, `RFC-6750` | `MUST` |
+| `AUTH-DCR-SSRF-JWKS` | `AUTH-05` | `high` | `error` | `CWE-918`, `CWE-345` | `MCP07` | `RFC-7591`, `SEP-991` | `MUST` |
+| `AUTH-SESSION-AS-AUTH` | `AUTH-09` | `critical` | `error` | `CWE-287` | `MCP07` | `2025-11-25` | `MUST` |
+| `AUTH-SESSION-CROSS-PRINCIPAL-HIJACK` | `AUTH-09` | `high` | `error` | `CWE-639`, `CWE-863` | `MCP01`, `MCP07` | `2025-11-25` | `MUST` |
+| `AUTH-SESSION-ID-PREDICTABLE` | `AUTH-09` | `high` | `error` | `CWE-330` | `MCP07` | `2025-11-25` | `MUST` |
 
 ### Dynamic Verification & Evaluation Finding IDs
 
