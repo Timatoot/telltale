@@ -342,6 +342,9 @@ type sourceFile struct {
 	transports               facts.TransportIndex
 	transportRouteHandlers   map[uintptr]bool
 	transportSharedChecks    []func()
+	samplingChecks           []func()
+	authRouteFunctionIDs     map[uintptr]bool
+	authRouteFunctionNames   map[string]bool
 	pyWebSocketRouteBodies   map[uintptr]bool
 	pyWebSocketRouteParents  map[uintptr]uintptr
 	pyWebSocketContextBodies map[uintptr]bool
@@ -525,6 +528,16 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 	}
 	f.transportSharedChecks = nil
+	for _, apply := range f.samplingChecks {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		apply()
+		if f.remaining < 0 {
+			return "resource_limit"
+		}
+	}
+	f.samplingChecks = nil
 	f.finalizeClassMethods()
 	if f.cliWildcardAllowedHosts {
 		f.transports.MarkWildcardAllowedHosts()
@@ -610,6 +623,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "assignment":
 		f.inspectWIFAssignment(n, env)
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		f.inspectPySamplingAssignment(n, left, right, env)
+		f.inspectPyConsentCookieAssign(n, left, right, env)
 		f.recordPyChainAssignment(n, left, right, env, state)
 		if left.Kind() == "attribute" {
 			f.inspectPySessionAttributeAssignment(left, right, env)
@@ -912,11 +927,16 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			env.bind(state.classLoop.valVar, binding{})
 		}
 	case "while_statement", "list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression":
+		if n.Kind() == "while_statement" {
+			f.inspectPySamplingLoop(n, env)
+		}
 		state.loop = true
 		state.staticLoop = nil
 		state.keyLoop = nil
 	case "call":
 		f.transportCall(n, env, state.body)
+		f.inspectPySamplingCall(n, env)
+		f.inspectPyConsentCookieCall(n, env)
 		f.inspectPyQueryTokenExtraction(n, env)
 		if !f.recordInstructions(n, env) {
 			return "resource_limit"

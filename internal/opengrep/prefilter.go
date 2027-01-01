@@ -531,6 +531,8 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 			containsAnySQLKeyword(src)
 	case "typescript/oauth_taint.yaml":
 		return containsAny(src, "redirect", "Location", "location", "Authorization", "authorization", "Bearer", "bearer")
+	case "typescript/sampling_taint.yaml":
+		return containsAny(src, "create_message", "createMessage", "system_prompt", "systemPrompt", "sample")
 	case "typescript/ssrf_redirect_taint.yaml":
 		return hasTSHTTPClient(src) && hasTSIPGuard(src)
 	case "typescript/ssrf_taint.yaml", "typescript/ssrf_sinks_extra.yaml":
@@ -603,6 +605,8 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 			containsAnySQLKeyword(src)
 	case "python/oauth_taint.yaml":
 		return containsAny(src, "Redirect", "redirect", "Location", "location", "Authorization", "authorization", "Bearer", "bearer")
+	case "python/sampling_taint.yaml":
+		return containsAny(src, "create_message", "createMessage", "system_prompt", "systemPrompt", "sample")
 	case "python/ssrf_redirect_taint.yaml":
 		return hasPyHTTPClient(src) && hasPyIPGuard(src)
 	case "python/ssrf_taint.yaml":

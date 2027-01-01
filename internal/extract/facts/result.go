@@ -51,6 +51,7 @@ type Result struct {
 	TransportSummaries      []TransportModuleSummary
 	OAuthConfigIssues       []model.OAuthIssue
 	TransportAuthIssues     []model.OAuthIssue
+	SamplingIssues          []model.SamplingIssue
 	OAuthScopeDetected      bool
 	Tools                   []model.ToolFact
 	Resources               []model.ResourceFact
@@ -75,6 +76,7 @@ func (r *Result) Merge(part Result) {
 	r.TransportSummaries = append(r.TransportSummaries, part.TransportSummaries...)
 	r.OAuthConfigIssues = append(r.OAuthConfigIssues, part.OAuthConfigIssues...)
 	r.TransportAuthIssues = append(r.TransportAuthIssues, part.TransportAuthIssues...)
+	r.SamplingIssues = append(r.SamplingIssues, part.SamplingIssues...)
 	r.OAuthScopeDetected = r.OAuthScopeDetected || part.OAuthScopeDetected
 	r.Resources = append(r.Resources, part.Resources...)
 	r.Prompts = append(r.Prompts, part.Prompts...)

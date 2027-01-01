@@ -1,0 +1,36 @@
+rules:
+  - id: sampling-system-prompt
+    languages: [typescript, javascript]
+    severity: INFO
+    message: Untrusted tool, resource, or prompt input flows into an MCP sampling system prompt.
+    metadata:
+      category: sampling_system_prompt
+    options:
+      taint_interfile: true
+      taint_intrafile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: function $F(..., $PARAM, ...) { ... }
+              - pattern: async function $F(..., $PARAM, ...) { ... }
+              - pattern: function (..., $PARAM, ...) { ... }
+              - pattern: (..., $PARAM, ...) => ...
+              - pattern: async (..., $PARAM, ...) => ...
+              - pattern: class $C { ... $F(..., $PARAM, ...) { ... } ... }
+          - focus-metavariable: $PARAM
+      - pattern-either:
+          - pattern: $REQ.params.arguments
+          - pattern: $REQ.params.arguments.$FIELD
+          - pattern: $REQ.params.arguments[$KEY]
+          - pattern: $REQ.params.uri
+          - pattern: $REQ.params.name
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: '$OBJ.createMessage({ ..., systemPrompt: $INPUT, ... })'
+              - pattern: 'createMessage({ ..., systemPrompt: $INPUT, ... })'
+              - pattern: '$OBJ.create_message({ ..., systemPrompt: $INPUT, ... })'
+              - pattern: '$OBJ.createMessage({ ..., system_prompt: $INPUT, ... })'
+              - pattern: '$OBJ.sample({ ..., systemPrompt: $INPUT, ... })'
+          - focus-metavariable: $INPUT

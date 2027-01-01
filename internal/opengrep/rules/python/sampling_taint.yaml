@@ -1,0 +1,42 @@
+rules:
+  - id: sampling-system-prompt
+    languages: [python]
+    severity: INFO
+    message: Untrusted tool, resource, or prompt input flows into an MCP sampling system prompt.
+    metadata:
+      category: sampling_system_prompt
+    options:
+      taint_interfile: true
+      taint_intrafile: true
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $HANDLER(..., $PARAM, ...):
+                      ...
+              - pattern: |
+                  async def $HANDLER(..., $PARAM, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $PARAM
+              regex: ^(?!(?:self|cls)$)
+          - focus-metavariable: $PARAM
+      - pattern-either:
+          - pattern: $REQ.params.arguments
+          - pattern: $REQ.params.arguments.$FIELD
+          - pattern: $REQ.params.arguments[$KEY]
+          - pattern: $REQ.params.uri
+          - pattern: $REQ.params.name
+          - pattern: $CTX.request.params.arguments
+          - pattern: $CTX.request.params.arguments.$FIELD
+          - pattern: $CTX.request.params.arguments[$KEY]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $CTX.sample(..., system_prompt=$INPUT, ...)
+              - pattern: sample(..., system_prompt=$INPUT, ...)
+              - pattern: $CLIENT.create_message(..., system_prompt=$INPUT, ...)
+              - pattern: create_message(..., system_prompt=$INPUT, ...)
+              - pattern: $CLIENT.createMessage(..., system_prompt=$INPUT, ...)
+          - focus-metavariable: $INPUT

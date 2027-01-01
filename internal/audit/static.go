@@ -103,6 +103,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
 	prompts, promptFindings, promptHypotheses := rules.EvaluatePromptsAndInstructions(result.Prompts, result.ServerInstructions, result.Matches, cfg.Verify)
+	samplingFindings := rules.EvaluateSamplingIssues(result.SamplingIssues, sinks.Matches, cfg.Verify)
 	uiFindings := evaluateAppUI(snap, &result)
 	skillFindings, err := evaluateSkills(snap)
 	if err != nil {
@@ -121,6 +122,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		rules.EvaluateTransports(result.Transports, cfg.Verify),
 		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
 		rules.EvaluateTransportAuthIssues(result.Transports, result.TransportAuthIssues, cfg.Verify),
+		samplingFindings,
 		uiFindings,
 		skillFindings,
 		chainFindings,

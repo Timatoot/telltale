@@ -180,3 +180,18 @@ func TransportFingerprint(ruleID, path, kind, trigger string, ordinal int) strin
 func OAuthFingerprint(ruleID, path, trigger string, ordinal int) string {
 	return TransportFingerprint(ruleID, path, "oauth", trigger, ordinal)
 }
+
+// SamplingFingerprint identifies a static sampling finding independently of
+// source line and column shifts.
+func SamplingFingerprint(ruleID, path, trigger string, ordinal int) string {
+	return Fingerprint(ruleID, path, "sampling", strings.Join([]string{trigger, strconv.Itoa(ordinal)}, "\x00"))
+}
+
+// SamplingIDForLanguage formats a synthetic per-file sampling surface ID.
+func SamplingIDForLanguage(lang, path string, ordinal int) string {
+	prefix := languagePrefix(lang)
+	if prefix == "" {
+		return ""
+	}
+	return "sampling:" + prefix + EncodeSurfaceIDPath(path) + "#" + strconv.Itoa(ordinal)
+}

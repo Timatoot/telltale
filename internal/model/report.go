@@ -67,6 +67,7 @@ const (
 	FamilyAppSecurity       Family = "app_security"
 	FamilyExtensionSec      Family = "extension_security"
 	FamilyToolChain         Family = "tool_chain"
+	FamilySamplingSecurity  Family = "sampling_security"
 )
 
 type Confidence string
@@ -378,6 +379,18 @@ type TransportFact struct {
 	CredentialsCORS              bool     `json:"credentials_cors,omitempty"`
 	SharedServerInstance         bool     `json:"shared_server_instance,omitempty"`
 	SharedTransportInstance      bool     `json:"shared_transport_instance,omitempty"`
+}
+
+// SamplingIssue carries a static Tree-sitter sampling configuration finding
+// from extraction to rule evaluation without exposing an internal JSON schema.
+type SamplingIssue struct {
+	Lang      string
+	RuleID    string
+	Trigger   string
+	Location  Location
+	SurfaceID string
+	Detail    string
+	Excerpt   string
 }
 
 // OAuthIssue carries a static Tree-sitter OAuth configuration or metadata finding

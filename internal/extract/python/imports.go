@@ -53,6 +53,7 @@ type moduleSummary struct {
 	transportSummary        facts.TransportModuleSummary
 	oauthIssues             []model.OAuthIssue
 	transportAuthIssues     []model.OAuthIssue
+	samplingIssues          []model.SamplingIssue
 	oauthScope              bool
 	path                    string
 	remaining               int
@@ -743,6 +744,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	result := Result{
 		OAuthConfigIssues:       f.oauthIssues,
 		TransportAuthIssues:     f.transportAuthIssues,
+		SamplingIssues:          f.samplingIssues,
 		OAuthScopeDetected:      f.oauthScope,
 		UnresolvedRegistrations: f.registrations,
 		MCPIndicators:           indicators,

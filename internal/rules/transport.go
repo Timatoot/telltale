@@ -364,6 +364,26 @@ var staticRuleV13Metadata = map[string]staticV13Metadata{
 		owasp:          []string{"MCP07"},
 		normativeLevel: model.NormativeMUST,
 	},
+	oauthConsentCookie: {
+		owasp:          []string{"MCP07"},
+		normativeLevel: model.NormativeSHOULD,
+	},
+	samplingOvershare: {
+		owasp:          []string{"MCP01", "MCP03"},
+		normativeLevel: model.NormativeSHOULD,
+	},
+	samplingThisServer: {
+		owasp:          []string{"MCP01"},
+		normativeLevel: model.NormativeSHOULD,
+	},
+	samplingPromptTaint: {
+		owasp:          []string{"MCP03"},
+		normativeLevel: model.NormativeMUST,
+	},
+	samplingUnboundedLoop: {
+		owasp:          []string{"MCP05"},
+		normativeLevel: model.NormativeSHOULD,
+	},
 	wifSPIFFEInvalid: {
 		checkID:        "AUTH-08",
 		owasp:          []string{"MCP07"},

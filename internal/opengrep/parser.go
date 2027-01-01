@@ -267,6 +267,7 @@ var knownRuleIDs = map[string]bool{
 	"oauth-token-passthrough": true,
 	"env-dynamic-lookup":      true,
 	"env-exposure":            true,
+	"sampling-system-prompt":  true,
 }
 
 var envExposureRuleIDs = map[string]bool{
@@ -276,6 +277,10 @@ var envExposureRuleIDs = map[string]bool{
 var oauthRuleIDs = map[string]bool{
 	"oauth-open-redirect":     true,
 	"oauth-token-passthrough": true,
+}
+
+var samplingRuleIDs = map[string]bool{
+	"sampling-system-prompt": true,
 }
 
 var weakGuardSubRuleIDs = map[string]string{
@@ -314,6 +319,9 @@ func (m SinkMatch) IsTaintRule() bool { return knownRuleIDs[m.RuleID] }
 
 // IsOAuthRule reports whether the match comes from a transport-scoped static OAuth rule.
 func (m SinkMatch) IsOAuthRule() bool { return oauthRuleIDs[m.RuleID] }
+
+// IsSamplingRule reports whether the match comes from a static sampling rule.
+func (m SinkMatch) IsSamplingRule() bool { return samplingRuleIDs[m.RuleID] }
 
 // IsEnvRule reports whether the match comes from the environment-leak rule family.
 func (m SinkMatch) IsEnvRule() bool {

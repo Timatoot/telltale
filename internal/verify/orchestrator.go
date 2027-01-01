@@ -420,7 +420,7 @@ func (o Orchestrator) runRugPull(ctx context.Context, cfg config.Config, fixture
 // into strict verification coverage gaps.
 func staticOnlyFinding(f model.Finding) bool {
 	switch f.Family {
-	case model.FamilySQLInjection, model.FamilyTransportSecurity,
+	case model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilySamplingSecurity,
 		model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene:
 		return true
 	default:

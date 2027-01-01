@@ -624,6 +624,8 @@ type sourceFile struct {
 	transports               facts.TransportIndex
 	transportActions         []func()
 	transportSharedChecks    []func()
+	samplingChecks           []func()
+	authRouteHandlers        map[uintptr]bool
 	wsCandidates             map[uintptr]*tsWebSocketCandidate
 	wsCandidateOrder         []uintptr
 	mcpConnectCalls          bool
@@ -849,6 +851,16 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 		}
 	}
 	f.transportSharedChecks = nil
+	for _, apply := range f.samplingChecks {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		apply()
+		if f.remaining < 0 {
+			return "resource_limit"
+		}
+	}
+	f.samplingChecks = nil
 	if f.cliWildcardAllowedHosts {
 		f.transports.MarkWildcardAllowedHosts()
 	}
@@ -1233,8 +1245,13 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	}
 	switch n.Kind() {
 	case "for_statement", "for_in_statement":
+		if n.Kind() == "for_statement" {
+			f.inspectTSSamplingLoop(n, env)
+		}
 		env = &scope{parent: env, names: make(map[string]binding)}
 		f.bindPattern(env, n.ChildByFieldName("left"), binding{}, 0)
+	case "while_statement":
+		f.inspectTSSamplingLoop(n, env)
 	case "program", "statement_block":
 		env = &scope{parent: env, names: make(map[string]binding)}
 		if n.Kind() == "program" {
@@ -1426,6 +1443,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.inspectWIFBinding(left, n.ChildByFieldName("right"), env)
 		}
 		f.recordTSChainAssignment(left, n.ChildByFieldName("right"), env, owner)
+		f.inspectTSConsentCookieAssign(n, left, n.ChildByFieldName("right"), env)
 		f.recordWrite(left)
 		isField := kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this"
 		if !isField && kind(left) != "identifier" {
@@ -1543,6 +1561,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.observeCLIAllowedHosts(n)
 	case "call_expression":
 		f.transportCall(n, env, owner)
+		f.inspectTSSamplingCall(n, env)
+		f.observeTSAuthRouteCall(n, env)
+		f.inspectTSConsentCookieCall(n, env)
 		fn := n.ChildByFieldName("function")
 		f.inspectWIFCallee(fn)
 		fnExpr := unwrapExpr(fn)

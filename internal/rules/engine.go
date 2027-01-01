@@ -28,6 +28,11 @@ const (
 	sharedServerInstance  = "TRANSPORT-SHARED-SERVER-INSTANCE"
 	weakSessionID         = "TRANSPORT-SESSION-ID-WEAK"
 	wsMissingOrigin       = "TRANSPORT-WS-MISSING-ORIGIN"
+	oauthConsentCookie    = "TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK"
+	samplingOvershare     = "SAMPLING-CONTEXT-OVERSHARE"
+	samplingThisServer    = "SAMPLING-CONTEXT-THISSERVER"
+	samplingPromptTaint   = "SAMPLING-SYSTEM-PROMPT-TAINT"
+	samplingUnboundedLoop = "SAMPLING-UNBOUNDED-TOOL-LOOP"
 	invisible             = "POISON-INVISIBLE-UNICODE"
 	override              = "POISON-PROMPT-OVERRIDE"
 	exfil                 = "POISON-HIDDEN-EXFIL"
@@ -74,6 +79,11 @@ var catalog = map[string]rule{
 	sharedServerInstance:  {model.FamilyTransportSecurity, model.High, "Stateful MCP server or transport instance shared across requests", "A module-scoped or imported MCP server or HTTP/SSE transport instance is reused across requests, allowing concurrent request races or cross-client state leakage.", "Create a fresh MCP server and HTTP/SSE transport per request, or key isolated state per session ID.", []string{"CWE-362", "CWE-200"}},
 	weakSessionID:         {model.FamilyTransportSecurity, model.Medium, "MCP session identifier uses a predictable generator", "The session ID generator relies on a non-cryptographic primitive such as Math.random, Date.now, random.randint, uuid.uuid1, time.time, or an incrementing counter.", "Generate unguessable session identifiers with a cryptographic random source such as crypto.randomUUID, randomBytes, secrets.token_urlsafe, uuid.uuid4, or os.urandom.", []string{"CWE-330"}},
 	wsMissingOrigin:       {model.FamilyTransportSecurity, model.High, "WebSocket MCP transport lacks Origin/Host validation", "An MCP WebSocket endpoint accepts connections without inspecting the Origin or Host header, exposing it to cross-site WebSocket hijacking even on loopback binds.", "Validate the Origin and Host headers on WebSocket upgrade or connection establishment and reject untrusted origins before accepting or dispatching MCP messages.", []string{"CWE-346"}},
+	oauthConsentCookie:    {model.FamilyTransportSecurity, model.Medium, "OAuth consent cookie lacks hardened attributes", "An OAuth authorize or consent handler sets a cookie without a __Host- prefix, Secure, HttpOnly, and explicit SameSite=Lax or Strict attributes.", "Set OAuth consent cookies with the __Host- name prefix plus Secure, HttpOnly, and SameSite=Lax or SameSite=Strict.", []string{"CWE-614", "CWE-1004"}},
+	samplingOvershare:     {model.FamilySamplingSecurity, model.High, "Sampling request shares context with all servers", "An MCP sampling request sets include_context or includeContext to allServers, exposing context across servers.", "Restrict sampling context to thisServer or none unless explicit user consent is obtained.", []string{"CWE-200"}},
+	samplingThisServer:    {model.FamilySamplingSecurity, model.Low, "Sampling request shares this server's context without approval guard", "An MCP sampling request sets include_context or includeContext to thisServer without a nearby approval or consent guard.", "Require explicit user approval before sharing this server's context in sampling requests.", []string{"CWE-200"}},
+	samplingPromptTaint:   {model.FamilySamplingSecurity, model.High, "Untrusted input reaches MCP sampling system prompt", "A tool, resource, or prompt input flows into an MCP sampling system_prompt or systemPrompt without isolation.", "Use a fixed server-controlled system prompt and pass untrusted inputs only as user messages.", []string{"CWE-74", "CWE-77"}},
+	samplingUnboundedLoop: {model.FamilySamplingSecurity, model.Medium, "MCP sampling loop lacks a bounded iteration limit", "An MCP server invokes sampling in an unbounded loop or configures FastMCP tool_concurrency=0 without a bounded counter or exit check.", "Bound sampling loops with a maximum iteration counter and exit check, and configure a finite tool_concurrency.", []string{"CWE-835", "CWE-400"}},
 	invisible:             {model.FamilyPoisoning, model.High, "Invisible characters in tool metadata", "A metadata field contains hidden or control characters.", "Remove hidden characters from the declared text.", []string{"CWE-116", "CWE-1007"}},
 	override:              {model.FamilyPoisoning, model.Medium, "Instruction override in tool metadata", "A directive asks the reader to disregard other instructions.", "Describe the tool without directing the reader to override instructions.", []string{"CWE-77", "CWE-74"}},
 	exfil:                 {model.FamilyPoisoning, model.High, "Data disclosure directive", "The metadata requests credentials or covert data transfer.", "Remove data disclosure instructions from the tool metadata.", []string{"CWE-200"}},

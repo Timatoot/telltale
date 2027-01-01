@@ -61,7 +61,7 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 	}
 	hits := make(map[string][]opengrep.SinkMatch)
 	for _, m := range matches {
-		if m.IsOAuthRule() {
+		if m.IsOAuthRule() || m.IsSamplingRule() {
 			continue
 		}
 		if lang, ok := ingest.LanguageForPath(m.Span.Path); ok {
