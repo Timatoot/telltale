@@ -92,6 +92,18 @@ def f(p):
 		{"typescript/cmd_arg_taint.yaml", `new StdioClientTransport({ command: "git", args: ["show", ref] });`},
 		{"python/cmd_taint.yaml", `StdioServerParameters(command="node", args=["server.js"])`},
 		{"python/cmd_arg_taint.yaml", `StdioServerParameters(command="git", args=["show", ref])`},
+		{"typescript/cmd_arg_taint.yaml", `run("docker", ["logs", ref]);`},
+		{"typescript/cmd_arg_taint.yaml", `execCommand("podman", ["inspect", ref]);`},
+		{"typescript/cmd_arg_taint.yaml", `run("kubectl", ["get", "pod", ref]);`},
+		{"typescript/cmd_sinks_extra.yaml", `run("docker", ["logs", ref]);`},
+		{"typescript/cmd_sinks_extra.yaml", `run("podman", ["inspect", ref]);`},
+		{"typescript/cmd_sinks_extra.yaml", `run("kubectl", ["get", "pod", ref]);`},
+		{"python/cmd_arg_taint.yaml", `run(["docker", "logs", ref])`},
+		{"python/cmd_arg_taint.yaml", `run(["podman", "inspect", ref])`},
+		{"python/cmd_arg_taint.yaml", `run(["kubectl", "get", "pod", ref])`},
+		{"python/cmd_sinks_extra.yaml", `run(["docker", "logs", ref])`},
+		{"python/cmd_sinks_extra.yaml", `run(["podman", "inspect", ref])`},
+		{"python/cmd_sinks_extra.yaml", `run(["kubectl", "get", "pod", ref])`},
 	}
 	for _, tc := range minimalCases {
 		if !ruleMatchesBytes(tc.rule, []byte(tc.src)) {

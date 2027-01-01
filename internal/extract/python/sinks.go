@@ -396,6 +396,9 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 			return opengrep.ArgBinaryHint(*literal)
 		}
 	}
+	if expr := f.buildConstExpr(executable, env); expr != nil && expr.kind == constExprString {
+		return opengrep.ArgBinaryHint(expr.str)
+	}
 	return ""
 }
 

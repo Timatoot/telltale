@@ -33,13 +33,13 @@ rules:
           - pattern-not: subprocess.$RUN(..., shell=True, ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-either:
@@ -47,7 +47,7 @@ rules:
               - pattern: git.Git(...).execute([$BIN, ..., $INPUT, ...], ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern: $REPO.git.$METHOD(..., $INPUT, ...)
@@ -168,7 +168,7 @@ rules:
               - pattern: asyncio.create_subprocess_exec($BIN, ..., "--", ..., $INPUT, ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl)["']$
           - focus-metavariable: $INPUT
         exact: true
       - patterns:
@@ -591,6 +591,26 @@ rules:
                               return ...
                           ...
                           $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                              return ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
                   - metavariable-regex:
                       metavariable: $USE
                       regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
@@ -613,7 +633,7 @@ rules:
                   - metavariable-regex:
                       metavariable: $REGEX
                       regex: >-
-                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                        ^r?["']\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$["']$
                   - focus-metavariable: $USE
           - patterns:
               - pattern: $TARGET = $CALL(..., $CHECKED, ...)
@@ -667,6 +687,26 @@ rules:
                               return ...
                           ...
                           $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                              return ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
                   - metavariable-regex:
                       metavariable: $USE
                       regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
@@ -689,7 +729,7 @@ rules:
                   - metavariable-regex:
                       metavariable: $REGEX
                       regex: >-
-                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                        ^r?["']\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$["']$
                   - focus-metavariable: $USE
           - pattern-either:
               - patterns:
@@ -704,13 +744,13 @@ rules:
                   - pattern-not: subprocess.$RUN(..., shell=True, ...)
                   - metavariable-regex:
                       metavariable: $BIN
-                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
                   - focus-metavariable: $INPUT
               - patterns:
                   - pattern: asyncio.create_subprocess_exec($BIN, ..., $INPUT, ...)
                   - metavariable-regex:
                       metavariable: $BIN
-                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
                   - focus-metavariable: $INPUT
               - patterns:
                   - pattern-either:
@@ -718,7 +758,7 @@ rules:
                       - pattern: git.Git(...).execute([$BIN, ..., $INPUT, ...], ...)
                   - metavariable-regex:
                       metavariable: $BIN
-                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+                      regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
                   - focus-metavariable: $INPUT
               - patterns:
                   - pattern: $REPO.git.$METHOD(..., $INPUT, ...)
@@ -789,7 +829,7 @@ rules:
                   - metavariable-regex:
                       metavariable: $REGEX
                       regex: >-
-                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                        ^r?["']\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$["']$
                   - focus-metavariable: $USE
           - pattern: $CHECKED
           - pattern-not-inside: |
@@ -922,7 +962,7 @@ rules:
           - metavariable-regex:
               metavariable: $REGEX
               regex: >-
-                ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                ^r?["']\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$["']$
           - pattern-either:
               - pattern: $LIST = [..., $MUTATED, ...]
               - pattern: $LIST = (..., $MUTATED, ...)

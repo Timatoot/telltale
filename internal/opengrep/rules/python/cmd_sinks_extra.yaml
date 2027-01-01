@@ -410,7 +410,7 @@ rules:
           - pattern-not: subprocess.$RUN(..., args=$CMD, ..., shell=True, ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
           - focus-metavariable: $CMD
       - patterns:
           - pattern-inside: |
@@ -426,7 +426,7 @@ rules:
           - pattern-not: subprocess.$RUN(..., args=$CMD, ..., shell=True, ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["']$
           - focus-metavariable: $CMD
     pattern-sanitizers:
       # Match the operand range, since a single call can contain both kinds of arguments.
@@ -439,7 +439,16 @@ rules:
               - pattern: asyncio.create_subprocess_exec($BIN, ..., "--", ..., $INPUT, ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep)["']$
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl)["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: $CMD = [$BIN, ..., "--", ..., $INPUT, ...]
+              - pattern: $CMD = ($BIN, ..., "--", ..., $INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl)["']$
           - focus-metavariable: $INPUT
         exact: true
       - patterns:
@@ -820,6 +829,26 @@ rules:
                               return ...
                           ...
                           $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                              return ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                              raise ...
+                          ...
+                          $USE
+                      - pattern: |
+                          if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                              return ...
+                          ...
+                          $USE
                   - metavariable-regex:
                       metavariable: $USE
                       regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
@@ -842,7 +871,7 @@ rules:
                   - metavariable-regex:
                       metavariable: $REGEX
                       regex: >-
-                        ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                        ^r?["']\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$["']$
                   - focus-metavariable: $USE
           - patterns:
               - pattern: $TARGET = $CALL(..., $CHECKED, ...)
@@ -888,6 +917,22 @@ rules:
                   ...
               - pattern-inside: |
                   if $CHECKED and $CHECKED.startswith("-"):
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $CHECKED.startswith("-") or not re.fullmatch($REGEX, $CHECKED):
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if not re.fullmatch($REGEX, $CHECKED) or $CHECKED.startswith("-"):
                       return ...
                   ...
           - pattern-either:
@@ -973,7 +1018,7 @@ rules:
           - metavariable-regex:
               metavariable: $REGEX
               regex: >-
-                ^r?["']\^\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*\$["']$
+                ^r?["']\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$["']$
           - pattern-either:
               - pattern: $LIST = [..., $MUTATED, ...]
               - pattern: $LIST = (..., $MUTATED, ...)

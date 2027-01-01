@@ -341,3 +341,65 @@ export function stdioClientVariants(ref: string, binary: string) {
     // ok: cmd-arg-exec
     new StdioClientTransport({ command: "bash", args: ["-c", ref] });
 }
+
+export function containerCliArgs(ref: string) {
+    // ruleid: cmd-arg-exec
+    run("docker", ["logs", ref]);
+    // ruleid: cmd-arg-exec
+    spawnSync("podman", ["inspect", ref]);
+    // ruleid: cmd-arg-exec
+    execa("kubectl", ["get", "pod", ref]);
+    // ruleid: cmd-arg-exec
+    run("docker", [ref, "--"]);
+    // ok: cmd-arg-exec
+    run("docker", ["logs", "--", ref]);
+    // ok: cmd-arg-exec
+    run("podman", ["inspect", "--", ref]);
+    // ok: cmd-arg-exec
+    run("kubectl", ["get", "pod", "--", ref]);
+}
+
+export function containerCliGuards(ref: string) {
+    if (ref.startsWith("-")) return;
+    // ok: cmd-arg-exec
+    run("docker", ["logs", ref]);
+    // ok: cmd-arg-exec
+    run("podman", ["inspect", ref]);
+}
+
+export function containerHexGuard(ref: string) {
+    if (!/^[0-9a-f]{12,64}$/.test(ref)) return;
+    // ok: cmd-arg-exec
+    run("docker", ["logs", ref]);
+}
+
+export function containerNameGuard(ref: string) {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(ref)) return;
+    // ok: cmd-arg-exec
+    run("kubectl", ["get", "pod", ref]);
+}
+
+export function containerCombinedGuard(ref: string) {
+    if (ref.startsWith("-") || !/^[a-z0-9-]+$/.test(ref)) throw new Error("invalid argument");
+    // ok: cmd-arg-exec
+    run("docker", ["logs", ref]);
+}
+
+export function containerCombinedGuardReversed(ref: string) {
+    if (!/^[a-z0-9-]+$/.test(ref) || ref.startsWith("-")) return;
+    // ok: cmd-arg-exec
+    run("kubectl", ["get", "pod", ref]);
+}
+
+export function containerBareHyphenRegexNotSanitized(ref: string) {
+    if (!/^[a-z0-9-]+$/.test(ref)) throw new Error("invalid argument");
+    // ruleid: cmd-arg-exec
+    run("docker", ["logs", ref]);
+}
+
+export function containerStdioArgs(ref: string) {
+    // ruleid: cmd-arg-exec
+    new StdioClientTransport({ command: "docker", args: ["logs", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "docker", args: ["logs", "--", ref] });
+}

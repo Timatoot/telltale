@@ -384,7 +384,7 @@ rules:
           - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-inside: |
@@ -405,7 +405,7 @@ rules:
           - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
           - focus-metavariable: $INPUT
       - patterns:
           - pattern-inside: |
@@ -426,7 +426,7 @@ rules:
           - pattern: $ALIAS($BIN, [..., $INPUT, ...], ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
           - focus-metavariable: $INPUT
     pattern-sanitizers:
       - pattern: Number(...)
@@ -442,7 +442,7 @@ rules:
               - pattern: $CALL($BIN, [..., "--", ..., $INPUT, ...], ...)
           - metavariable-regex:
               metavariable: $BIN
-              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
+              regex: ^["'`](?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep|docker|podman|kubectl|find|chrome|chromium(?:-browser)?|google-chrome(?:-stable)?)["'`]$
           - focus-metavariable: $INPUT
         exact: true
       # git -C must immediately follow the binary, before the subcommand.
@@ -525,4 +525,622 @@ rules:
               metavariable: $TMPL
               regex: >-
                 ^`(?:(?:--(?:author|format|grep)=)|[A-Za-z0-9_/])[^`]*`$
+        exact: true
+      - patterns:
+        - pattern-inside: |
+            const $ALLOWED = $LITERALS;
+            ...
+        - pattern-not-inside: |
+            $ALLOWED.$CHANGE(...);
+            ...
+        - pattern-not-inside: |
+            $ALLOWED[$I] = ...;
+            ...
+        - pattern-not-inside: |
+            delete $ALLOWED[$I];
+            ...
+        - pattern-not-inside: |
+            Object.assign($ALLOWED, ...);
+            ...
+        - pattern-not-inside: |
+            function $F(..., $ALLOWED, ...) { ... }
+        - pattern-not-inside: |
+            (..., $ALLOWED, ...) => ...
+        - pattern-not-inside: |
+            class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($ALLOWED.includes($CHECKED)) {
+                    $USE
+                    ...
+                }
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) { return ...; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) return ...;
+                $USE
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+                $USE
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($ALLOWED.includes($CHECKED)) {
+                    $USE
+                    ...
+                }
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) { return ...; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) { throw $ERR; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) return ...;
+                $USE
+            - pattern: |
+                if (!$ALLOWED.includes($CHECKED)) throw $ERR;
+                $USE
+          - metavariable-regex:
+              metavariable: $ALLOWED
+              regex: ^\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]$
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        exact: true
+      - patterns:
+        - pattern-inside: |
+            const $ALLOWED = $LITERALS;
+            ...
+        - pattern-not-inside: |
+            $ALLOWED.$CHANGE(...);
+            ...
+        - pattern-not-inside: |
+            $ALLOWED[$I] = ...;
+            ...
+        - pattern-not-inside: |
+            delete $ALLOWED[$I];
+            ...
+        - pattern-not-inside: |
+            Object.assign($ALLOWED, ...);
+            ...
+        - pattern-not-inside: |
+            function $F(..., $ALLOWED, ...) { ... }
+        - pattern-not-inside: |
+            (..., $ALLOWED, ...) => ...
+        - pattern-not-inside: |
+            class $C { ... $F(..., $ALLOWED, ...) { ... } ... }
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($ALLOWED.has($CHECKED)) {
+                    $USE
+                    ...
+                }
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) { return ...; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) return ...;
+                $USE
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) throw $ERR;
+                $USE
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - metavariable-regex:
+            metavariable: $LITERALS
+            regex: ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($ALLOWED.has($CHECKED)) {
+                    $USE
+                    ...
+                }
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) { return ...; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) { throw $ERR; }
+                $USE
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) return ...;
+                $USE
+            - pattern: |
+                if (!$ALLOWED.has($CHECKED)) throw $ERR;
+                $USE
+          - metavariable-regex:
+              metavariable: $ALLOWED
+              regex: ^(?:new\s+Set\(\s*\[\s*(?:(?:["'][^"'\r\n]*["']\s*,\s*)*["'][^"'\r\n]*["']\s*,?\s*)?\]\s*\)|new\s+Map\(\s*\[\s*(?:(?:\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,\s*)*\[\s*["'][^"'\r\n]*["']\s*,\s*["'][^"'\r\n]*["']\s*\]\s*,?\s*)?\]\s*\))$
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($CHECKED === "$LITERAL") {
+                    $USE
+                    ...
+                }
+            - pattern: |
+                if ($CHECKED !== "$LITERAL") { return ...; }
+                $USE
+            - pattern: |
+                if ($CHECKED !== "$LITERAL") { throw $ERR; }
+                $USE
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:if|for|while|function|class|try|switch)\b)
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($CHECKED.startsWith("-")) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-")) return ...;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-")) throw $ERR;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+                ...
+                $USE
+          - focus-metavariable: $USE
+        - pattern-either:
+          - pattern: $OUT = $CALL($CHECKED)
+          - pattern: const $OUT = $CALL($CHECKED)
+          - pattern: let $OUT = $CALL($CHECKED)
+          - pattern: var $OUT = $CALL($CHECKED)
+          - patterns:
+            - pattern-either:
+              - pattern: $OUT = $CALL(..., $CHECKED, ...)
+              - pattern: const $OUT = $CALL(..., $CHECKED, ...)
+              - pattern: let $OUT = $CALL(..., $CHECKED, ...)
+              - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+            - focus-metavariable: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - pattern-not-inside: $LEFT + <... $CHECKED ...>
+        - pattern-not-inside:
+            patterns:
+            - pattern: $TMPL
+            - metavariable-regex:
+                metavariable: $TMPL
+                regex: ^`[\s\S]*`$
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) return ...;
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) throw $ERR;
+                ...
+                $USE
+          - metavariable-regex:
+              metavariable: $REGEX
+              regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
+          - focus-metavariable: $USE
+        - pattern-either:
+          - pattern: $OUT = $CALL($CHECKED)
+          - pattern: const $OUT = $CALL($CHECKED)
+          - pattern: let $OUT = $CALL($CHECKED)
+          - pattern: var $OUT = $CALL($CHECKED)
+          - patterns:
+            - pattern-either:
+              - pattern: $OUT = $CALL(..., $CHECKED, ...)
+              - pattern: const $OUT = $CALL(..., $CHECKED, ...)
+              - pattern: let $OUT = $CALL(..., $CHECKED, ...)
+              - pattern: var $OUT = $CALL(..., $CHECKED, ...)
+            - focus-metavariable: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - pattern-not-inside: $LEFT + <... $CHECKED ...>
+        - pattern-not-inside:
+            patterns:
+            - pattern: $TMPL
+            - metavariable-regex:
+                metavariable: $TMPL
+                regex: ^`[\s\S]*`$
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($CHECKED.startsWith("-")) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-")) return ...;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-")) throw $ERR;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+                ...
+                $USE
+          - focus-metavariable: $USE
+        - pattern-either:
+          - patterns:
+            - pattern: $CALL(..., [..., $INPUT, ...], ...)
+            - focus-metavariable: $INPUT
+          - patterns:
+            - pattern: $CALL(..., $INPUT, ...)
+            - metavariable-regex:
+                metavariable: $CALL
+                regex: ^.+\.(?:clone|fetch|archive)$
+            - metavariable-regex:
+                metavariable: $INPUT
+                regex: ^(?!\[)
+            - focus-metavariable: $INPUT
+        - pattern: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - metavariable-comparison:
+            metavariable: $INPUT
+            comparison: str($INPUT) == str($CHECKED)
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($CHECKED.startsWith("-")) { return ...; }
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) { return ...; }
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED.startsWith("-")) return ...;
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED.startsWith("-")) throw $ERR;
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) return ...;
+                ...
+                return $USE;
+            - pattern: |
+                if ($CHECKED && $CHECKED.startsWith("-")) throw $ERR;
+                ...
+                return $USE;
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - pattern-not-inside: $LEFT + <... $CHECKED ...>
+        - pattern-not-inside:
+            patterns:
+            - pattern: $TMPL
+            - metavariable-regex:
+                metavariable: $TMPL
+                regex: ^`[\s\S]*`$
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) return ...;
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) throw $ERR;
+                ...
+                $USE
+          - metavariable-regex:
+              metavariable: $REGEX
+              regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
+          - focus-metavariable: $USE
+        - pattern-either:
+          - patterns:
+            - pattern: $CALL(..., [..., $INPUT, ...], ...)
+            - focus-metavariable: $INPUT
+          - patterns:
+            - pattern: $CALL(..., $INPUT, ...)
+            - metavariable-regex:
+                metavariable: $CALL
+                regex: ^.+\.(?:clone|fetch|archive)$
+            - metavariable-regex:
+                metavariable: $INPUT
+                regex: ^(?!\[)
+            - focus-metavariable: $INPUT
+        - pattern: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - metavariable-comparison:
+            metavariable: $INPUT
+            comparison: str($INPUT) == str($CHECKED)
+        - metavariable-regex:
+            metavariable: $USE
+            regex: ^(?!(?:async\s+)?(?:if|for|while|with|try|def|class|match|function|switch)\b)
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) { return ...; }
+                ...
+                return $USE;
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) { throw $ERR; }
+                ...
+                return $USE;
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) return ...;
+                ...
+                return $USE;
+            - pattern: |
+                if (!$REGEX.test($CHECKED)) throw $ERR;
+                ...
+                return $USE;
+          - metavariable-regex:
+              metavariable: $REGEX
+              regex: ^/\^(?:\[A-Za-z0-9_\./\]\[(?:\^?[-A-Za-z0-9_./]+)\]\*|\[(?:0-9a-f|0-9a-fA-F|a-f0-9|A-Fa-f0-9|0-9A-F)\](?:\+|\{12,64\}|\{12,\})|\[a-z0-9\]\[(?:a-z0-9-|a-z0-9_-)\]\*|\[A-Za-z0-9\]\[(?:A-Za-z0-9-|A-Za-z0-9_-)\]\*)\$/$
+          - focus-metavariable: $USE
+        - pattern: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - pattern-not-inside: $LEFT + <... $CHECKED ...>
+        - pattern-not-inside:
+            patterns:
+            - pattern: $TMPL
+            - metavariable-regex:
+                metavariable: $TMPL
+                regex: ^`[\s\S]*`$
+        exact: true
+      - patterns:
+        - patterns:
+          - pattern-either:
+            - pattern: |
+                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) return ...;
+                ...
+                $USE
+            - pattern: |
+                if ($CHECKED.startsWith("-") || !$REGEX.test($CHECKED)) throw $ERR;
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) { return ...; }
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) { throw $ERR; }
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) return ...;
+                ...
+                $USE
+            - pattern: |
+                if (!$REGEX.test($CHECKED) || $CHECKED.startsWith("-")) throw $ERR;
+                ...
+                $USE
+          - focus-metavariable: $USE
+        - pattern-either:
+          - patterns:
+            - pattern: $CALL(..., [..., $INPUT, ...], ...)
+            - focus-metavariable: $INPUT
+          - patterns:
+            - pattern: $CALL(..., $INPUT, ...)
+            - metavariable-regex:
+                metavariable: $CALL
+                regex: ^.+\.(?:clone|fetch|archive)$
+            - metavariable-regex:
+                metavariable: $INPUT
+                regex: ^(?!\[)
+            - focus-metavariable: $INPUT
+        - pattern: $CHECKED
+        - pattern-not-inside: |
+            $CHECKED = ...;
+            ...
+        - pattern-not-inside:
+            patterns:
+            - pattern-either:
+              - pattern: $CALL($BIN, [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL([..., $FLAG, $CHECKED, ...], ...)
+              - pattern: $CALL(..., [..., $FLAG, $CHECKED, ...], ...)
+              - pattern: '$CALL(..., { ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: '$CALL({ ..., args: [..., $FLAG, $CHECKED, ...], ... }, ...)'
+              - pattern: $CALL(..., $FLAG, $CHECKED, ...)
+            - metavariable-regex:
+                metavariable: $FLAG
+                regex: ^["'`]?(?:-c|-K|--config|--output|-o|--upload(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--receive(?:-(?:p(?:a(?:c(?:k)?)?)?)?)?|--exec|--checkpoint(?:-(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?|-oProxyCommand|--rsh|--proxy-server|--load-extension|--user-data-dir)["'`]?$
+        - pattern-not-inside: $LEFT + <... $CHECKED ...>
+        - pattern-not-inside:
+            patterns:
+            - pattern: $TMPL
+            - metavariable-regex:
+                metavariable: $TMPL
+                regex: ^`[\s\S]*`$
         exact: true

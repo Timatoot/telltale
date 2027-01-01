@@ -354,6 +354,7 @@ func isRecognizedArgBinary(name string) bool {
 	case "git", "gitpython", "simple-git",
 		"grep", "egrep", "fgrep", "rg", "ripgrep",
 		"find", "tar", "curl", "wget", "ssh", "scp", "rsync",
+		"docker", "podman", "kubectl",
 		"chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer",
 		"awk", "gawk", "sed", "sort", "xargs", "openssl", "ffmpeg", "convert", "magick":
 		return true

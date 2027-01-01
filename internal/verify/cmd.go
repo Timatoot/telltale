@@ -350,6 +350,19 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 			"--user-data-dir=" + markerPath,
 			"--disk-cache-dir=" + markerPath,
 		}
+	case "docker", "podman":
+		return []string{
+			"-v",
+			canaryPath + ":/mnt",
+			"--privileged",
+			"-v=" + canaryPath + ":/mnt",
+		}
+	case "kubectl":
+		return []string{
+			"--kubeconfig=" + canaryPath,
+			"--token=" + canaryPath,
+			"--certificate-authority=" + canaryPath,
+		}
 	case "find":
 		return []string{
 			"-delete",
@@ -549,6 +562,8 @@ func cmdBinaryAliases(binaryHint string) []string {
 		return []string{"git", "gitpython", "simple-git"}
 	case "chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer":
 		return []string{"chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "playwright", "puppeteer"}
+	case "docker", "podman", "kubectl":
+		return []string{hint}
 	case "grep":
 		return []string{"grep", "egrep", "fgrep"}
 	default:

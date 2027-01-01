@@ -1,4 +1,5 @@
 import asyncio
+import re
 import subprocess as proc
 import uuid
 from git import Git
@@ -403,3 +404,84 @@ def stdio_server_variants(ref, binary):
     StdioServerParameters(command=r"C:\Tools\powershell.exe", args=["-c", ref])
     # ok: cmd-arg-exec
     StdioServerParameters(command=binary, args=["show", ref])
+
+
+def container_cli_args(ref, other):
+    # ruleid: cmd-arg-exec
+    proc.run(["docker", "logs", ref])
+    # ruleid: cmd-arg-exec
+    proc.run(["docker", "run", "--privileged", ref])
+    # ruleid: cmd-arg-exec
+    proc.check_output(args=["podman", "inspect", ref])
+    # ruleid: cmd-arg-exec
+    proc.Popen(("kubectl", "get", "pod", ref))
+    # ruleid: cmd-arg-exec
+    proc.run(["docker", ref, "--", other])
+    # ok: cmd-arg-exec
+    proc.run(["docker", "logs", "--", ref])
+    # ok: cmd-arg-exec
+    proc.run(["podman", "inspect", "--", ref])
+    # ok: cmd-arg-exec
+    proc.run(["kubectl", "get", "pod", "--", ref])
+
+
+async def container_cli_async(ref):
+    # ruleid: cmd-arg-exec
+    await asyncio.create_subprocess_exec("/usr/bin/docker", "logs", ref)
+    # ruleid: cmd-arg-exec
+    await asyncio.create_subprocess_exec("kubectl", "get", "pod", ref)
+    # ok: cmd-arg-exec
+    await asyncio.create_subprocess_exec("docker", "logs", "--", ref)
+
+
+def container_cli_guards(ref):
+    if ref.startswith("-"):
+        raise ValueError("invalid argument")
+    # ok: cmd-arg-exec
+    proc.run(["docker", "logs", ref])
+    # ok: cmd-arg-exec
+    proc.run(["podman", "inspect", ref])
+
+
+def container_hex_guard(ref):
+    if not re.fullmatch(r"^[0-9a-f]{12,64}$", ref):
+        raise ValueError("invalid argument")
+    # ok: cmd-arg-exec
+    proc.run(["docker", "logs", ref])
+    # ok: cmd-arg-exec
+    proc.run(["podman", "inspect", ref])
+
+
+def container_name_guard(ref):
+    if not re.fullmatch(r"^[a-z0-9][a-z0-9-]*$", ref):
+        raise ValueError("invalid argument")
+    # ok: cmd-arg-exec
+    proc.run(["kubectl", "get", "pod", ref])
+
+
+def container_combined_guard(ref):
+    if ref.startswith("-") or not re.fullmatch(r"^[a-z0-9-]+$", ref):
+        raise ValueError("invalid argument")
+    # ok: cmd-arg-exec
+    proc.run(["docker", "logs", ref])
+
+
+def container_combined_guard_reversed(ref):
+    if not re.fullmatch(r"^[a-z0-9-]+$", ref) or ref.startswith("-"):
+        return None
+    # ok: cmd-arg-exec
+    proc.run(["kubectl", "get", "pod", ref])
+
+
+def container_bare_hyphen_regex_not_sanitized(ref):
+    if not re.fullmatch(r"^[a-z0-9-]+$", ref):
+        raise ValueError("invalid argument")
+    # ruleid: cmd-arg-exec
+    proc.run(["docker", "logs", ref])
+
+
+def container_stdio_args(ref):
+    # ruleid: cmd-arg-exec
+    StdioServerParameters(command="docker", args=["logs", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command="docker", args=["logs", "--", ref])

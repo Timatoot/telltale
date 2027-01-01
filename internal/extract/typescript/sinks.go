@@ -480,7 +480,7 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 			executable = b.constant
 		}
 	}
-	if literal := f.literal(executable); literal != nil {
+	if literal := f.literal(f.constantValue(executable)); literal != nil {
 		return opengrep.ArgBinaryHint(*literal)
 	}
 	return ""

@@ -1,5 +1,6 @@
 import asyncio
 import pty
+import re
 import subprocess
 
 
@@ -89,4 +90,54 @@ def safe_git_var_argv_commit_message(msg: str) -> str:
 def unsafe_git_var_argv_stash_list(msg: str) -> str:
     argv = ["git", "stash", "list", "-m", msg]
     # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def container_var_argv(ref: str) -> str:
+    argv = ["docker", "logs", ref]
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def container_podman_var_argv(ref: str) -> str:
+    argv = ["podman", "inspect", ref]
+    # ruleid: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_container_var_argv_double_dash(ref: str) -> str:
+    argv = ["kubectl", "get", "pod", "--", ref]
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_container_var_argv_leading_dash_guard(ref: str) -> str:
+    if ref.startswith("-"):
+        return ""
+    argv = ["docker", "logs", ref]
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_container_var_argv_hex_guard(ref: str) -> str:
+    if not re.fullmatch(r"^[0-9a-f]{12,64}$", ref):
+        return ""
+    argv = ["podman", "inspect", ref]
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_container_var_argv_combined_guard(ref: str) -> str:
+    if ref.startswith("-") or not re.fullmatch(r"^[a-z0-9-]+$", ref):
+        return ""
+    argv = ["docker", "logs", ref]
+    # ok: cmd-arg-sinks-extra
+    return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout
+
+
+def safe_container_var_argv_combined_guard_reversed(ref: str) -> str:
+    if not re.fullmatch(r"^[a-z0-9-]+$", ref) or ref.startswith("-"):
+        return ""
+    argv = ["kubectl", "get", "pod", ref]
+    # ok: cmd-arg-sinks-extra
     return subprocess.run(argv, shell=False, capture_output=True, text=True).stdout

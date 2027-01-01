@@ -28,3 +28,52 @@ export async function safePromisifiedGit(ref: string) {
   // ok: cmd-arg-sinks-extra
   return execFileAsync("git", ["diff", "--", ref]);
 }
+
+export async function runPromisifiedDocker(ref: string) {
+  // ruleid: cmd-arg-sinks-extra
+  return execFileAsync("docker", ["logs", ref]);
+}
+
+export async function runPromisifiedPodman(ref: string) {
+  // ruleid: cmd-arg-sinks-extra
+  return execFileAsync("podman", ["inspect", ref]);
+}
+
+export async function runPromisifiedKubectl(ref: string) {
+  // ruleid: cmd-arg-sinks-extra
+  return execFileAsync("kubectl", ["get", "pod", ref]);
+}
+
+export async function safePromisifiedDockerDoubleDash(ref: string) {
+  // ok: cmd-arg-sinks-extra
+  return execFileAsync("docker", ["logs", "--", ref]);
+}
+
+export async function safePromisifiedKubectlDoubleDash(ref: string) {
+  // ok: cmd-arg-sinks-extra
+  return execFileAsync("kubectl", ["get", "pod", "--", ref]);
+}
+
+export async function guardedPromisifiedDockerHex(ref: string) {
+  if (!/^[0-9a-f]{12,64}$/.test(ref)) return "";
+  // ok: cmd-arg-sinks-extra
+  return execFileAsync("docker", ["logs", ref]);
+}
+
+export async function guardedPromisifiedPodmanLeadingDash(ref: string) {
+  if (ref.startsWith("-")) return "";
+  // ok: cmd-arg-sinks-extra
+  return execFileAsync("podman", ["inspect", ref]);
+}
+
+export async function guardedPromisifiedDockerCombined(ref: string) {
+  if (ref.startsWith("-") || !/^[a-z0-9-]+$/.test(ref)) return "";
+  // ok: cmd-arg-sinks-extra
+  return execFileAsync("docker", ["logs", ref]);
+}
+
+export async function guardedPromisifiedKubectlCombinedReversed(ref: string) {
+  if (!/^[a-z0-9-]+$/.test(ref) || ref.startsWith("-")) return "";
+  // ok: cmd-arg-sinks-extra
+  return execFileAsync("kubectl", ["get", "pod", ref]);
+}

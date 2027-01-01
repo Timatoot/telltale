@@ -1191,3 +1191,22 @@ func TestEscalationRegressionFixes(t *testing.T) {
 		}
 	})
 }
+
+func TestFindingBinaryHintContainerCLIs(t *testing.T) {
+	for _, tc := range []struct {
+		binary   string
+		evidence string
+	}{
+		{"docker", `subprocess.run(["docker", "logs", ref])`},
+		{"podman", `["podman", "inspect", ref]`},
+		{"kubectl", `/usr/bin/kubectl get pod`},
+	} {
+		finding := testFinding("CMD-ARG-INJECTION", "py:server.py:run", "fp-"+tc.binary, model.NotRun, "ref")
+		finding.Evidence = []model.EvidenceItem{{
+			Kind: model.EvidenceInferred, Source: model.SourceOpengrep, RedactedExcerpt: tc.evidence,
+		}}
+		if got := findingBinaryHint(nil, finding); got != tc.binary {
+			t.Errorf("findingBinaryHint(%s) = %q, want %q", tc.evidence, got, tc.binary)
+		}
+	}
+}

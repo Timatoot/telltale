@@ -51,6 +51,7 @@ func ArgBinaryHint(executable string) string {
 	basename := executable[strings.LastIndexAny(executable, "/\\")+1:]
 	switch basename {
 	case "git", "curl", "wget", "tar", "ssh", "scp", "sftp", "rsync", "find", "rg", "grep",
+		"docker", "podman", "kubectl",
 		"chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable":
 		return basename
 	default:

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -303,6 +304,10 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		{"google-chrome-stable", 3, "--log-file=" + markerPath},
 		{"playwright", 3, "--log-file=" + markerPath},
 		{"puppeteer", 3, "--log-file=" + markerPath},
+		{"docker", 4, "-v"},
+		{" Docker ", 4, "-v"},
+		{"podman", 4, "-v"},
+		{"kubectl", 3, "--kubeconfig=" + canaryPath},
 		{"", 5, "--output=" + markerPath},
 		{"unknown", 5, "--output=" + markerPath},
 	}
@@ -319,7 +324,7 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 				t.Fatalf("hint %q: first payload = %q, want %q", tc.hint, payloads[0], tc.wantFirst)
 			}
 			for _, payload := range payloads {
-				if deletesWorkspaceFiles(payload) || payload == "--directories=recurse" {
+				if deletesWorkspaceFiles(payload) || payload == "--directories=recurse" || payload == "-v" || payload == "--privileged" {
 					continue
 				}
 				if !strings.Contains(payload, markerPath) && !strings.Contains(payload, canaryPath) {
@@ -428,6 +433,28 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 		wantWget := []string{"-O" + markerPath, "--output-document=" + markerPath, "-o" + markerPath}
 		if got := argInjectionPayloads("wget", marker, fileID); !slices.Equal(got, wantWget) {
 			t.Fatalf("wget payloads = %v, want %v", got, wantWget)
+		}
+	})
+
+	t.Run("docker podman and kubectl payloads", func(t *testing.T) {
+		wantContainer := []string{
+			"-v",
+			canaryPath + ":/mnt",
+			"--privileged",
+			"-v=" + canaryPath + ":/mnt",
+		}
+		for _, hint := range []string{"docker", "podman"} {
+			if got := argInjectionPayloads(hint, marker, fileID); !slices.Equal(got, wantContainer) {
+				t.Fatalf("%s payloads = %v, want %v", hint, got, wantContainer)
+			}
+		}
+		wantKubectl := []string{
+			"--kubeconfig=" + canaryPath,
+			"--token=" + canaryPath,
+			"--certificate-authority=" + canaryPath,
+		}
+		if got := argInjectionPayloads("kubectl", marker, fileID); !slices.Equal(got, wantKubectl) {
+			t.Fatalf("kubectl payloads = %v, want %v", got, wantKubectl)
 		}
 	})
 
@@ -847,6 +874,7 @@ func TestCMDExecveOracle(t *testing.T) {
 			{"wrong binary", "git", "/usr/bin/echo", func(payload string) []string { return []string{"echo", payload} }, 4},
 			{"wrong payload", "git", "/usr/bin/git", func(string) []string { return []string{"git", "status"} }, 4},
 			{"after double dash", "git", "/usr/bin/git", func(payload string) []string { return []string{"git", "diff", "--", payload} }, 4},
+			{"docker after double dash", "docker", "/usr/bin/docker", func(payload string) []string { return []string{"docker", "run", "--", payload} }, 4},
 			{"grep benign", "grep", "/usr/bin/grep", func(string) []string { return []string{"grep", "needle", "/workspace/seed/notes.txt"} }, 3},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -882,7 +910,7 @@ func TestCMDExecveOracle(t *testing.T) {
 					t.Fatalf("unexpected benign arg injection outcome: calls=%d res=%+v", calls, res)
 				}
 				wantAnomalyProbes := tc.probe
-				if tc.hint == "grep" {
+				if tc.hint == "grep" || tc.hint == "docker" {
 					wantAnomalyProbes = 2
 				}
 				assertOnlyBehavioralAnomaly(t, res, model.AttributionNone, wantAnomalyProbes)
@@ -991,5 +1019,58 @@ func TestCMDExecveOracle(t *testing.T) {
 			t.Fatalf("unexpected grep benign outcome: calls=%d res=%+v", calls, res)
 		}
 		assertOnlyBehavioralAnomaly(t, res, model.AttributionNone, 2)
+	})
+
+	t.Run("container cli arg injection confirms via execve when binary is absent", func(t *testing.T) {
+		for _, hint := range []string{"docker", "podman", "kubectl"} {
+			count := len(argInjectionPayloads(hint, "marker", "file"))
+			for idx := range count {
+				t.Run(hint+"/"+strconv.Itoa(idx+1), func(t *testing.T) {
+					fixtures, token := fsFixtures(t)
+					workspace, err := fixtures.NewWorkspace()
+					if err != nil {
+						t.Fatal(err)
+					}
+					var next sandbox.CallTelemetry
+					calls := 0
+					confirmedPayload := ""
+					peer := contractPeer{
+						ctx:           t.Context(),
+						seccompActive: true,
+						init:          func() error { return nil },
+						call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+							calls++
+							if !canaryVariants(token).safeArguments("run", args) {
+								t.Fatal("unsafe request")
+							}
+							payload := args["path"].(string)
+							next = sandbox.CallTelemetry{}
+							if calls == idx+1 {
+								confirmedPayload = payload
+								next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+									Kind: seccomp.SyscallExecve,
+									Path: "/usr/local/bin/" + hint,
+									Argv: []string{hint, payload},
+								}}}
+							}
+							reply := fsText(t, "exec: \""+hint+"\": executable file not found in $PATH")
+							reply.IsError = true
+							return reply, nil
+						},
+						endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+						waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+					}
+					tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
+					v := CMDVerifier{BinaryHint: hint, wait: func(context.Context, time.Duration) error { return nil }}
+					res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
+					assertFSOutcome(t, res, err, model.Confirmed, "")
+					if calls != idx+1 || len(res.Evidence) != 1 || res.Evidence[0].Source != model.SourceSeccomp ||
+						!strings.Contains(res.Evidence[0].Detail, "syscall=execve") ||
+						!strings.Contains(res.Evidence[0].Detail, "payload="+confirmedPayload) {
+						t.Fatalf("unexpected container cli confirmation: hint=%s calls=%d payload=%q res=%+v", hint, calls, confirmedPayload, res)
+					}
+				})
+			}
+		}
 	})
 }
