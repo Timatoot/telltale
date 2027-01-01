@@ -3,7 +3,7 @@
 **1 open issue** (0 ready to work on, 1 blocked upstream) and **1 closed as won't-fix** (kept for reference). All 21 previously completed review items have been verified and removed.
 
 > **How an agent should use this file:**
-> - Resume `REV-4` once upstream grammar releases or the pending source examples become available.
+> - Resume `REV-1` once upstream grammar releases or the pending source examples become available.
 > - After any fix, run:
 >   - `go test -race -count=1 ./...`
 >   - `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...`
@@ -11,8 +11,8 @@
 >   - `bash scripts/check-acceptance.sh ./cmd/telltale TestStaticE2E` (and `TestHeldOutCorpus` / `TestSARIFSchema` / `TestP[012]ProbeSARIFSchema` / `-tags=integration` for final gates).
 >
 > **Locked Maintainer Decisions (Resolved — Do Not Re-Ask):**
-> 1. **`REV-4` (`go.mod` dependency freeze override):** Upgrading `github.com/tree-sitter/tree-sitter-typescript` (and `github.com/tree-sitter/go-tree-sitter` if required) in `go.mod` is **pre-approved** for `REV-4`.
-> 2. **`REV-18` (minified/vendored JS exclusion):** Closed as won't-fix; keep the anti-evasion contract and 1 MiB minified JS test intact. Timeout short-circuiting caps the practical pain; any future optimization should tighten the byte-level Opengrep prefilter rather than skip minified files at ingest.
+> 1. **`REV-1` (`go.mod` dependency freeze override):** Upgrading `github.com/tree-sitter/tree-sitter-typescript` (and `github.com/tree-sitter/go-tree-sitter` if required) in `go.mod` is **pre-approved** for `REV-1`.
+> 2. **`REV-2` (minified/vendored JS exclusion):** Closed as won't-fix; keep the anti-evasion contract and 1 MiB minified JS test intact. Timeout short-circuiting caps the practical pain; any future optimization should tighten the byte-level Opengrep prefilter rather than skip minified files at ingest.
 
 ---
 
@@ -23,21 +23,21 @@
 | **Ready — High-Priority Gaps & False Positives** | 0 | — |
 | **Ready — Medium-Priority Gaps, Precision & Perf** | 0 | — |
 | **Ready — Low-Priority Gaps** | 0 | — |
-| **Blocked — Upstream Grammar & Source Access** | 1 | `REV-4` |
-| **Closed — Won't Fix (kept for reference)** | 1 | `REV-18` |
+| **Blocked — Upstream Grammar & Source Access** | 1 | `REV-1` |
+| **Closed — Won't Fix (kept for reference)** | 1 | `REV-2` |
 
 ### Quick Index by Subsystem
 
 | Subsystem / Package | Related Items |
 | :--- | :--- |
-| **TS/JS Extractor** (`internal/extract/typescript/`) | `REV-4` |
-| **Ingestion & Snapshot** (`internal/ingest/`) | `REV-18` |
+| **TS/JS Extractor** (`internal/extract/typescript/`) | `REV-1` |
+| **Ingestion & Snapshot** (`internal/ingest/`) | `REV-2` |
 
 ---
 
 ## Blocked
 
-### REV-4 — Medium (blocked) — Generic import types and other TypeScript syntax errors
+### REV-1 — Medium (blocked) — Generic import types and other TypeScript syntax errors
 
 - [ ] **Blocked upstream (pinned `v0.23.2` retained; characterization & control tests in `internal/extract/typescript/extractor_test.go:TestREV53GrammarCharacterization`):**
   - Upstream `github.com/tree-sitter/tree-sitter-typescript` has **no release after `v0.23.2`** and **zero grammar commits on `master`** (`75b3874edb2d`, 2025-01-30 — metadata/docs/LICENSE only).
@@ -67,7 +67,7 @@
 
 ## Closed — Won't Fix
 
-### REV-18 — Medium (closed — won't fix) — Minified/vendored JS inside source trees (`src/.../jquery.min.js`)
+### REV-2 — Medium (closed — won't fix) — Minified/vendored JS inside source trees (`src/.../jquery.min.js`)
 
 > **Status: Closed (won't fix)** — Maintainer Decision #4 resolved: keep the anti-evasion contract and 1 MiB minified JS test intact.
 
