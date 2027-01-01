@@ -8,7 +8,7 @@ This document specifies the external contracts of `telltale` and `telltale-sweep
 
 Schema `1.3` is a strictly additive (`omitempty`) evolution of `1.2`; static `telltale audit` reports serialize identically when `1.3` fields are unused. All paths are repo-relative POSIX paths. No absolute host paths, usernames, hostnames, or timestamps appear in Canonical JSON.
 
-Every array is deterministically sorted: `target.languages` lexicographically; `inventory` by `tool_id`; `resources` by `resource_id`; `prompts` by `prompt_id` (with inner `arguments` by `name` and `inferred_sinks` sorted); `transports` by `transport_id`; `server_instructions` by `instruction_id`; `findings` by severity (desc), then `id`, then `fingerprint`; `mappings.{cwe,owasp,spec_refs}` lexicographically; and coverage arrays by their per-array keys (`files_skipped` by `path, reason`; `parse_errors` by `path, engine, reason`; `unresolved_registrations` by `path, line, reason`; `unresolved_descriptions` by `tool_id, field`; `cross_file_helper_calls` by `tool_id, callee_module`; `engine_warnings` by `engine, kind, rule_id, detail`).
+Every array is deterministically sorted: `target.languages` lexicographically; `inventory` by `tool_id`; `resources` by `resource_id`; `prompts` by `prompt_id` (with inner `arguments` by `name` and `inferred_sinks` sorted); `transports` by `transport_id`; `server_instructions` by `instruction_id`; `findings` by severity (desc), then `id`, then `fingerprint`; `chain_candidates` by `(kind, consumer_tool, shared_symbol, literal_key, source_param, sink_rule_id, sink_callee, producer_tools, trifecta_bits, taint_context)` with inner `producer_tools` and `trifecta_bits` sorted; `eval_summary.dependency_edges` by `(producer_tool, consumer_tool, source, reason)`; `mappings.{cwe,owasp,spec_refs}` lexicographically; and coverage arrays by their per-array keys (`files_skipped` by `path, reason`; `parse_errors` by `path, engine, reason`; `unresolved_registrations` by `path, line, reason`; `unresolved_descriptions` by `tool_id, field`; `cross_file_helper_calls` by `tool_id, callee_module`; `engine_warnings` by `engine, kind, rule_id, detail`).
 
 Top-level object fields:
 
@@ -41,7 +41,7 @@ Top-level object fields:
   * `id`: one of the finding IDs in [§5](#5-finding-catalogs--sarif-mapping).
   * `fingerprint` (§3 below)
   * `origin` (`"static"` | `"runtime"`)
-  * `family`: `"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` | `"ssrf"` | `"sql_injection"` | `"env_leak"` | `"transport_security"`, plus `1.3` `"http_conformance"` | `"auth_security"` | `"schema_hygiene"` | `"skill_security"` | `"app_security"` | `"extension_security"`
+  * `family`: `"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` | `"ssrf"` | `"sql_injection"` | `"env_leak"` | `"transport_security"`, plus `1.3` `"http_conformance"` | `"auth_security"` | `"schema_hygiene"` | `"skill_security"` | `"app_security"` | `"extension_security"` | `"tool_chain"`
   * `title`, `summary`, `remediation`
   * `severity` (`"critical"` | `"high"` | `"medium"` | `"low"` | `"info"`), `confidence` (`"high"` | `"medium"` | `"low"`)
   * `static_status` (`"proven"` | `"suspected"` | `"none"`), `dynamic_status` (`"not_run"` | `"confirmed"` | `"not_reproduced"` | `"inconclusive"` | `"skipped"` | `"not_applicable"`)
@@ -57,6 +57,12 @@ Top-level object fields:
   * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && prompts_discovered == 0 && !coverage_complete`) from high-severity Opengrep taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
   * Fields: `rule_id` (`cmd-exec` | `cmd-powershell-exec` | `cmd-arg-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` | `ssrf-url` | `env-dynamic-lookup` | `env-exposure`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`; synthetic `"environment"` for `env-exposure` when no metavariable source exists; normalizes TS/JS shorthand `{url url}` → `{url}`).
   * Sorted by `(rule_id, span.path, span.start_line, span.start_column, span.end_line, span.end_column, category, normalized_callee, tainted_parameter)`. Strictly non-gating (never in `findings[]`, `summary`, exit `1`, or SARIF).
+* **`chain_candidates`** (`omitempty` array of `ChainCandidate`; omitted when empty):
+  * Deterministic offline intra-server tool-chain reconnaissance/escalation seeds emitted by `rules.EvaluateToolChains` (capped at 512 entries total; the optional `lethal_trifecta` entry shares that cap). Fields: `kind` (`"shared_state_sink"` | `"write_exec"` | `"lethal_trifecta"`), sorted `producer_tools`, optional `consumer_tool`, `shared_symbol`, `literal_key`, `source_param`, `sink_rule_id`, `sink_callee`, sorted `trifecta_bits` (subset of `"external_egress"`, `"private_data"`, `"untrusted_input"`), and `taint_context`.
+  * Strictly non-gating (never in `findings[]`, `summary`, exit `1`, or SARIF); `telltale eval escalate` consumes these entries across the JSON contract boundary to seed its dependency map and prioritize chained candidates.
+* **`eval_summary`** (`omitempty` object; emitted only when `target.mode == "eval"` and at least one count, token count, or dependency edge is non-zero):
+  * Fields: `candidates_selected`, `candidates_attempted`, `confirmed_count`, `exhausted_count`, `skipped_count`, optional `tokens_used`, and optional `dependency_edges` (capped at 64; each edge has `producer_tool`, `consumer_tool`, `reason`, and `source` ∈ `"static_chain"` | `"llm"`; static chain edges are retained ahead of LLM edges when capping and all edges are sorted by `(producer_tool, consumer_tool, source, reason)`).
+  * All strings pass through fail-closed presentation sanitization/redaction; `eval_summary` is omitted from `static`, `verify`, and `probe` reports so Schema `1.2`/static output remains byte-identical.
 * **`summary`**: `counts_by_severity`, `counts_by_static_status`, `counts_by_dynamic_status`, `gating_count`, `coverage_complete`, `policy_passed`, `analysis_exit_code` (`0` | `1` | `3`; never `2`).
 
 Empty arrays encode as `[]` and empty maps as `{}`.
@@ -148,6 +154,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
   * `FS-*`, `CMD-*`, `SSRF-*`, `SQL-*`, `ENV-*`: sink file path; anchor = tainted parameter/source name (`"environment"` for `ENV-VARIABLE-EXPOSURE` without a metavariable source) + normalized callee + ordinal. Direct calls use positive ordinals; propagated helper calls use an independent counter with negative ordinals while preserving the sink file path.
   * `TRANSPORT-*`: transport declaration (or OAuth config/handler) path; anchor = transport kind (or `"oauth"`) + normalized trigger (`bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors=reflected`, `cors_credentials`, `missing_host_origin_check`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal.
+  * `CHAIN-*`: consumer sink/tool declaration path (`ChainFingerprint` hashes `rule_id \x00 path \x00 producer_tool \x00 consumer_tool \x00 anchor`); `CHAIN-SHARED-STATE-SINK` anchor joins `symbol`, `literal_key`, `source_param`, `sink_rule_id`, and `sink_callee` with NUL separators; `CHAIN-WRITE-EXEC` anchor is `workspace_exec_kind\x00<kind>`. Line/column numbers are excluded.
 * **Live probe fingerprints:** Lowercase hex SHA-256 over `rule_id \x00 canonical_endpoint \x00 surface \x00 anchor` — never timestamps, request IDs, nonces, or bearer tokens. `POI-01` anchors include the field/trigger detail plus matched content for server instructions and prompt metadata/messages; surfaces are `live-instr:server` or `live-prompt:<name>`.
 * **SARIF:** Emitted as `partialFingerprints["telltale/v1"]`.
 
@@ -155,7 +162,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong
 
 ## 4. Reporting, Sanitization & Atomic Publication (`internal/report`, `cmd/telltale`)
 
-* **Formats:** Terminal summary, Canonical JSON (`1.2`/`1.3`), SARIF `2.1.0` (`message.text` only; UTF-8 byte columns converted to Unicode code-point columns using the snapshot; eval reports use an in-memory ASCII column-preserving snapshot for loaded source locations), and standalone HTML (auto-escaped plain strings via `html/template`, embedded CSS, zero JS/external assets, badges for severity/gating/`Static:`/`Dynamic:` statuses, structured observed telemetry, `engine_warnings`, and non-gating `Unattributed Leads`). Non-nil `behavioral_anomaly` records render as concise Terminal/HTML badges/notes (absent reports are byte-identical) and emit `behavioral_anomaly` + `source_attribution` SARIF `results[].properties`.
+* **Formats:** Terminal summary, Canonical JSON (`1.2`/`1.3`), SARIF `2.1.0` (`message.text` only; UTF-8 byte columns converted to Unicode code-point columns using the snapshot; eval reports use an in-memory ASCII column-preserving snapshot for loaded source locations), and standalone HTML (auto-escaped plain strings via `html/template`, embedded CSS, zero JS/external assets, badges for severity/gating/`Static:`/`Dynamic:` statuses, structured observed telemetry, `engine_warnings`, and non-gating `Unattributed Leads`). Non-nil `behavioral_anomaly` records render as concise Terminal/HTML badges/notes (absent reports are byte-identical) and emit `behavioral_anomaly` + `source_attribution` SARIF `results[].properties`. Canonical JSON projects and sanitizes `chain_candidates` when non-empty and projects `eval_summary` only in `target.mode: "eval"` reports; Terminal/HTML render optional Eval summary metrics when non-nil so absent/empty fields keep `1.2`-compatible output byte-identical.
 * **Sanitization & fail-closed redaction:**
   * Control, bidi, and zero-width codepoints render as visible `<U+XXXX>` across terminal, HTML, and SARIF; raw ANSI from target data is never emitted. Prompt/instruction IDs, names, descriptions, argument metadata, and instruction text go through the same presentation sanitization (terminal/HTML prompt and instruction counts render only when non-zero; absent `1.3` fields keep Schema `1.2` output byte-identical).
   * Exact secret scrubbing (filesystem and env canary content tokens + base64/hex variants, protected `--target-env` values, probe `--token-a`/`--token-b`/`--wrong-aud-token` variants, ephemeral webhook secrets, Stage 2 LLM provider credentials and their encoded/URL-escaped variants, per-run `decoy_fs` honeytokens and encoded variants, and labeled credentials) runs across **all** fields—including every `behavioral_anomaly` string field—before the heuristic high-entropy pass.
@@ -323,6 +330,15 @@ Additive Schema `1.3` runtime-only findings emitted by the shared zero-LLM state
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `POISON-STATEFUL-RUG-PULL` | `DYN-01` | `high` | `error` | `poisoning` | `CWE-345`, `CWE-451` | `MCP03`, `MCP06` | — | `MUST` |
 | `POISON-BEHAVIORAL-EXFIL` | `EVAL-01` | `high` | `error` | `poisoning` | `CWE-200`, `CWE-74` | `MCP01`, `MCP03` | — | `MUST` |
+
+### Tool Chain Finding IDs
+
+Additive Schema `1.3` static intra-server tool-chain findings emitted by `internal/rules.EvaluateToolChains` (`origin: "static"`, `static_status: "suspected"`, family `tool_chain`). Under `--verify` they remain `dynamic_status: "not_applicable"`; `telltale eval escalate` can confirm them through a mapped deterministic Stage 1 oracle rule without changing their frozen `1.3` fingerprints. Their `chain_candidates[]` companions are strictly non-gating and never appear in `findings[]`, SARIF, or exit `1`.
+
+| Finding ID | Severity | SARIF level | Family | CWE | OWASP | Normative | Dynamic `--verify` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `CHAIN-SHARED-STATE-SINK` | `high` | `error` | `tool_chain` | `CWE-20`, `CWE-284` | `MCP02`, `MCP06` | `SHOULD` | `not_applicable` *(escalatable via `telltale eval`)* |
+| `CHAIN-WRITE-EXEC` | `high` | `error` | `tool_chain` | `CWE-94`, `CWE-434` | `MCP02`, `MCP05` | `MUST` | `not_applicable` *(escalatable via `telltale eval`)* |
 
 ### SARIF `2.1.0` Mapping Rules
 

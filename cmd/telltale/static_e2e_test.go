@@ -71,6 +71,7 @@ func TestStaticE2E(t *testing.T) {
 	t.Run("v6", func(t *testing.T) { testV6StaticE2E(t, audit, sweepBinary) })
 	t.Run("v7", func(t *testing.T) { testV7StaticE2E(t, audit, sweepBinary) })
 	t.Run("wave4", func(t *testing.T) { testWave4StaticE2E(t, audit) })
+	t.Run("tool chains", func(t *testing.T) { testToolChainsStaticE2E(t, audit) })
 	t.Run("rev22 PowerShell", func(t *testing.T) { testRev22StaticE2E(t, audit) })
 	t.Run("v7 argv injection", func(t *testing.T) {
 		want := map[string]string{"py:server.py:py_history": "py_history.py", "ts:server.ts:ts_history": "ts-history.ts"}

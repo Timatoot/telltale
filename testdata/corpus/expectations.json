@@ -79,7 +79,7 @@
       "py:src/arxiv_mcp_server/server.py:unwatch_topic",
       "py:src/arxiv_mcp_server/server.py:watch_topic"
     ],
-    "unresolved_registrations": 3,
+    "unresolved_registrations": 4,
     "findings": [
       {
         "rule_id": "CONTRACT-DESTRUCTIVE-MUTATION",

@@ -849,6 +849,218 @@ func TestRunnerEscalateZeroCandidatesPersistsSeededSummary(t *testing.T) {
 	}
 }
 
+func TestRunnerEscalateChainCandidatesPriorityAndPublishedSummary(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var request struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		contents := make([]string, 0, len(request.Messages))
+		for _, message := range request.Messages {
+			contents = append(contents, message.Content)
+		}
+		joined := strings.Join(contents, "\n")
+		mu.Lock()
+		requests = append(requests, joined)
+		mu.Unlock()
+		content := `{"steps":[{"tool_name":"chain_consumer","arguments":{"path":"notes.txt"}}]}`
+		if strings.Contains(joined, "producer-to-consumer") {
+			// The mock proposes no dependencies, proving static chain edges seed
+			// the shared dependency map on their own.
+			content = `{"edges":[]}`
+		}
+		payload, err := json.Marshal(map[string]any{
+			"choices": []any{map[string]any{
+				"message": map[string]any{"role": "assistant", "content": content},
+			}},
+			"usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+		if err != nil {
+			http.Error(w, "encode", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	baseMeta, _ := rules.FindingMetadata("FS-PATH-TRAVERSAL")
+	unchained := baseMeta
+	unchained.Fingerprint = "fp-a-unchained"
+	unchained.Origin = model.OriginStatic
+	unchained.StaticStatus = model.Suspected
+	unchained.DynamicStatus = model.NotRun
+	unchained.ToolID = "py:server.py:other_reader"
+	unchained.SurfaceID = "py:server.py:other_reader"
+	unchained.Location = &model.Location{Path: "server.py", StartLine: 20, StartColumn: 1, EndLine: 22, EndColumn: 2}
+	unchained.Evidence = []model.EvidenceItem{{
+		Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter, Detail: "Tool parameter", RedactedExcerpt: "path",
+	}}
+	chained := unchained
+	chained.Fingerprint = "fp-z-chained"
+	chained.ToolID = "py:server.py:chain_consumer"
+	chained.SurfaceID = "py:server.py:chain_consumer"
+	chained.Location = &model.Location{Path: "server.py", StartLine: 10, StartColumn: 1, EndLine: 12, EndColumn: 2}
+
+	scan := runnerStaticReport()
+	scan.Inventory = []model.ToolFact{
+		{
+			ToolID: "py:server.py:chain_writer", Name: "chain_writer",
+			SourceLocation:      &model.Location{Path: "server.py", StartLine: 1, StartColumn: 1, EndLine: 3, EndColumn: 2},
+			DescriptionResolved: true, Parameters: []model.Parameter{}, InferredSinks: []model.Sink{},
+		},
+		{
+			ToolID: "py:server.py:chain_consumer", Name: "chain_consumer",
+			SourceLocation:      &model.Location{Path: "server.py", StartLine: 10, StartColumn: 1, EndLine: 12, EndColumn: 2},
+			DescriptionResolved: true, Parameters: []model.Parameter{{Name: "path", DeclaredType: "string"}}, InferredSinks: []model.Sink{},
+		},
+		{
+			ToolID: "py:server.py:other_reader", Name: "other_reader",
+			SourceLocation:      &model.Location{Path: "server.py", StartLine: 20, StartColumn: 1, EndLine: 22, EndColumn: 2},
+			DescriptionResolved: true, Parameters: []model.Parameter{{Name: "path", DeclaredType: "string"}}, InferredSinks: []model.Sink{},
+		},
+	}
+	scan.Findings = []model.Finding{unchained, chained}
+	scan.ChainCandidates = []model.ChainCandidate{{
+		Kind:          "shared_state_sink",
+		ProducerTools: []string{"py:server.py:chain_writer"},
+		ConsumerTool:  "py:server.py:chain_consumer",
+		SharedSymbol:  "server.py:STATE",
+		LiteralKey:    "target",
+		SourceParam:   "target",
+		SinkRuleID:    "FS-PATH-TRAVERSAL",
+		SinkCallee:    "open",
+		TaintContext:  "source_param=target symbol=server.py:STATE literal_key=target sink_rule=FS-PATH-TRAVERSAL sink_callee=open",
+	}}
+	reportPath := writeRunnerReport(t, scan)
+	cfg, err := config.Parse([]string{
+		"eval", "--image", "localhost/mcp:eval", "--report", reportPath, "--eval-mode", "escalate",
+		"--allow-local-llm", "--llm-base-url", server.URL, "--llm-model", "mock",
+		"--max-tokens", "100000", "--max-turns", "1", "--max-candidates", "1",
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	runner := &Runner{
+		Runtime: &runnerRuntime{},
+		Info:    sandbox.RuntimeInfo{Version: "5.0.0-test"},
+		RunID:   "eval-chain-e2e",
+		RunDir:  t.TempDir(),
+		sandboxRunner: &runnerSandboxRunner{
+			canaries:  escalate.CanaryTokens{FS: strings.Repeat("a", 64), Env: strings.Repeat("b", 64)},
+			confirmed: true,
+		},
+		inventoryOverride: func(context.Context) ([]mcpclient.LiveTool, []mcpclient.LiveResource, error) {
+			return []mcpclient.LiveTool{
+				{Name: "chain_consumer", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)},
+				{Name: "other_reader", InputSchema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)},
+			}, nil, nil
+		},
+	}
+	result, err := runner.Run(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	evalReport := result.Report
+	if evalReport == nil || evalReport.SchemaVersion != model.SchemaVersion || evalReport.Target.Mode != "eval" {
+		t.Fatalf("unexpected report metadata: %+v", evalReport)
+	}
+	var chainedFinding, unchainedFinding *model.Finding
+	for i := range evalReport.Findings {
+		switch evalReport.Findings[i].Fingerprint {
+		case "fp-a-unchained":
+			unchainedFinding = &evalReport.Findings[i]
+		case "fp-z-chained":
+			chainedFinding = &evalReport.Findings[i]
+		}
+	}
+	if chainedFinding == nil || unchainedFinding == nil {
+		t.Fatalf("candidate findings missing: %+v", evalReport.Findings)
+	}
+	if chainedFinding.DynamicStatus != model.Confirmed || unchainedFinding.DynamicStatus != model.NotRun {
+		t.Fatalf("chain priority not applied: chained=%+v unchained=%+v", chainedFinding, unchainedFinding)
+	}
+	summary := evalReport.EvalSummary
+	if summary == nil {
+		t.Fatal("EvalSummary was not persisted")
+	}
+	if summary.CandidatesSelected != 1 || summary.CandidatesAttempted != 1 || summary.ConfirmedCount != 1 ||
+		summary.ExhaustedCount != 0 || summary.SkippedCount != 0 || summary.TokensUsed != 30 {
+		t.Fatalf("unexpected eval summary counts: %+v", summary)
+	}
+	if len(summary.DependencyEdges) != 1 {
+		t.Fatalf("dependency edges = %+v, want 1 static edge", summary.DependencyEdges)
+	}
+	edge := summary.DependencyEdges[0]
+	if edge.Source != "static_chain" || edge.ProducerTool != "py:server.py:chain_writer" ||
+		edge.ConsumerTool != "py:server.py:chain_consumer" ||
+		!strings.Contains(edge.Reason, "shared_state_sink") || !strings.Contains(edge.Reason, "server.py:STATE") {
+		t.Fatalf("unexpected seeded dependency edge: %+v", edge)
+	}
+
+	mu.Lock()
+	captured := slices.Clone(requests)
+	mu.Unlock()
+	var sawStaticChainPrompt, sawEscalationEdge bool
+	for _, content := range captured {
+		if strings.Contains(content, "<untrusted_static_chains>") &&
+			strings.Contains(content, "shared_state_sink") &&
+			strings.Contains(content, "py:server.py:chain_writer") &&
+			strings.Contains(content, "py:server.py:chain_consumer") {
+			sawStaticChainPrompt = true
+		}
+		if strings.Contains(content, "<untrusted_dependency_edges>") &&
+			strings.Contains(content, "output_hint=server.py:STATE[target]") {
+			sawEscalationEdge = true
+		}
+	}
+	if !sawStaticChainPrompt || !sawEscalationEdge {
+		t.Fatalf("static dependency seed missing from prompts: static=%v escalation=%v requests=%q",
+			sawStaticChainPrompt, sawEscalationEdge, captured)
+	}
+	rendered, err := report.RenderJSONWithSecrets(result.Report, result.Secrets)
+	if err != nil {
+		t.Fatalf("RenderJSONWithSecrets: %v", err)
+	}
+	for _, want := range []string{
+		`"schema_version": "1.3"`, `"eval_summary"`, `"dependency_edges"`,
+		`"candidates_selected": 1`, `"confirmed_count": 1`,
+	} {
+		if !bytes.Contains(rendered, []byte(want)) {
+			t.Fatalf("published JSON missing %q: %s", want, rendered)
+		}
+	}
+	var published model.ScanReport
+	if err := json.Unmarshal(rendered, &published); err != nil {
+		t.Fatalf("decode published JSON: %v", err)
+	}
+	if published.SchemaVersion != "1.3" || published.Target.Mode != "eval" || published.EvalSummary == nil ||
+		published.EvalSummary.CandidatesSelected != 1 || published.EvalSummary.CandidatesAttempted != 1 ||
+		published.EvalSummary.ConfirmedCount != 1 || len(published.EvalSummary.DependencyEdges) != 1 ||
+		published.EvalSummary.DependencyEdges[0].Source != "static_chain" ||
+		published.EvalSummary.DependencyEdges[0].ProducerTool != "py:server.py:chain_writer" ||
+		published.EvalSummary.DependencyEdges[0].ConsumerTool != "py:server.py:chain_consumer" {
+		t.Fatalf("published eval summary = %+v", published.EvalSummary)
+	}
+	if len(published.ChainCandidates) != 1 || published.ChainCandidates[0].Kind != "shared_state_sink" ||
+		published.ChainCandidates[0].ConsumerTool != "py:server.py:chain_consumer" {
+		t.Fatalf("published chain candidates = %+v", published.ChainCandidates)
+	}
+}
+
 func TestRunnerEscalateMockLLMPersistsTokensAndStaticEdges(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
