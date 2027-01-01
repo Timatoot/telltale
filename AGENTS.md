@@ -30,7 +30,9 @@
 - **Probe SARIF acceptance:** `go test -tags=staticacceptance -race -count=1 -run 'TestP[012]ProbeSARIFSchema' ./internal/probe`
 - **Container integration prerequisites:** Preload `docker.io/library/python:3.12-alpine` and `docker.io/library/node:22-alpine` in the test account's local rootless Podman store (`>= 5.0`, `crun`, cgroup v2). See `testdata/fixtures/README.md#container-integration`.
 - **Container integration tests (local Rootless Podman only):** `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
-- **Test-diff gate (run once before final response if any `*_test.go` changed):** `bash scripts/check-test-diff.sh` (exit `2` → run `@test-verifier` once)
+- **Test diff script:** `scripts/check-test-diff.sh`:
+  - `exit 0`: No suspicious test modifications detected.
+  - `exit 2`: Test changes detected that require explicit review before finalizing (follow your harness-specific review workflow, or review the test diff directly and flag it in your summary).
 
 ## Non-Inferable Constraints & Gotchas
 - **Scope stop-rule:** Never implement anything listed under `docs/SPEC.md` §6 (Explicit Non-Goals)—including non-Python/TS/JS extractors, Docker/rootful/remote Podman, image building/pulling, live HTTP/SSE `--verify`, DBs, YAML/TOML config/suppression files, SCA/CVEs, LLM calls in default offline `audit`/`sweep`/`probe` runs (`telltale eval` is the sole opt-in LLM surface), or trusting `.gitignore`/`.semgrepignore`/`package.json`/external `tsconfig.json` `extends`. Stop and ask instead.

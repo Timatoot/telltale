@@ -70,5 +70,5 @@ if printf '%s\n' "$removed_code" | grep -E '(t\.(Error|Errorf|Fatal|Fatalf|Fail|
 else
   echo "REVIEW_NEEDED: Existing test helpers or fixtures were modified/removed."
 fi
-echo "Run @test-verifier once and include the output of: git diff HEAD -- '*_test.go' and git diff HEAD -- . ':!*_test.go'"
+echo "TEST_DIFF_REVIEW_REQUIRED: test files were modified and require verification before finishing."
 exit 2
