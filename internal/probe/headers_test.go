@@ -513,3 +513,132 @@ func TestHeaderSmugglingLowercaseRejectionVariantsAnd2027Era(t *testing.T) {
 		}
 	})
 }
+
+func TestHeaderSmugglingInconclusivePreservesFindings(t *testing.T) {
+	newScriptedServer := func(t *testing.T, script func(index int, w http.ResponseWriter)) *httptest.Server {
+		t.Helper()
+		var mu sync.Mutex
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			requests++
+			index := requests
+			mu.Unlock()
+			script(index, w)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	hijackAndClose := func(t *testing.T, w http.ResponseWriter) {
+		t.Helper()
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("response writer does not support hijacking")
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}
+
+	t.Run("accepted probe then transport error", func(t *testing.T) {
+		srv := newScriptedServer(t, func(index int, w http.ResponseWriter) {
+			if index == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+				return
+			}
+			hijackAndClose(t, w)
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusInconclusive || !strings.Contains(result.Detail, "header smuggling probe failed") {
+			t.Fatalf("result = %+v", result)
+		}
+		findings := findingsByID(result.Findings, findingHTTPHeaderBodySmuggling)
+		if len(findings) != 1 || findings[0].SurfaceID != "missing_mcp_method" {
+			t.Fatalf("findings = %+v, want preserved missing_mcp_method smuggling finding", result.Findings)
+		}
+		report := (&ProbeReportBuilder{
+			Endpoint: cc.Endpoint, ProtocolEra: cc.Era, Results: []CheckResult{result},
+		}).Build(model.Policy{FailOn: "high", Strict: true})
+		if report.Summary.AnalysisExitCode != 1 || report.Summary.CoverageComplete || len(report.Findings) != 1 {
+			t.Fatalf("report summary=%+v findings=%+v", report.Summary, report.Findings)
+		}
+	})
+
+	t.Run("accepted probe then truncated response", func(t *testing.T) {
+		srv := newScriptedServer(t, func(index int, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			if index == 1 {
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"padding":"`)
+			_, _ = w.Write([]byte(strings.Repeat("a", headerProbeMaxResponse+128)))
+			_, _ = io.WriteString(w, `"}}`)
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusInconclusive || !strings.Contains(result.Detail, "truncated header smuggling probe response") {
+			t.Fatalf("result = %+v", result)
+		}
+		findings := findingsByID(result.Findings, findingHTTPHeaderBodySmuggling)
+		if len(findings) != 1 || findings[0].SurfaceID != "missing_mcp_method" {
+			t.Fatalf("findings = %+v, want preserved missing_mcp_method smuggling finding", result.Findings)
+		}
+	})
+
+	t.Run("stale draft probe then transport error", func(t *testing.T) {
+		srv := newScriptedServer(t, func(index int, w http.ResponseWriter) {
+			if index == 1 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"draft header mismatch"}}`)
+				return
+			}
+			hijackAndClose(t, w)
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusInconclusive || !strings.Contains(result.Detail, "header smuggling probe failed") {
+			t.Fatalf("result = %+v", result)
+		}
+		stale := findingsByID(result.Findings, findingHTTPStaleDraftErrorCode)
+		if len(stale) != 1 || !strings.Contains(stale[0].Evidence[0].Detail, "missing_mcp_method") {
+			t.Fatalf("stale findings = %+v, want preserved missing_mcp_method stale-code finding", result.Findings)
+		}
+		report := (&ProbeReportBuilder{
+			Endpoint: cc.Endpoint, ProtocolEra: cc.Era, Results: []CheckResult{result},
+		}).Build(model.Policy{FailOn: "low", Strict: true})
+		if report.Summary.AnalysisExitCode != 1 || report.Summary.CoverageComplete || len(report.Findings) != 1 {
+			t.Fatalf("report summary=%+v findings=%+v", report.Summary, report.Findings)
+		}
+	})
+
+	t.Run("stale draft probes then lowercase case transport error", func(t *testing.T) {
+		srv := newScriptedServer(t, func(index int, w http.ResponseWriter) {
+			if index <= len(headerSmugglingProbesForEra(model.Era20260728)) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"draft header mismatch"}}`)
+				return
+			}
+			hijackAndClose(t, w)
+		})
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+		result := CheckHeaderSmuggling(cc)
+		if result.Status != StatusInconclusive || !strings.Contains(result.Detail, "header name case probe failed") {
+			t.Fatalf("result = %+v", result)
+		}
+		stale := findingsByID(result.Findings, findingHTTPStaleDraftErrorCode)
+		if len(stale) != 1 ||
+			!strings.Contains(stale[0].Evidence[0].Detail, "missing_mcp_method") ||
+			!strings.Contains(stale[0].Evidence[0].Detail, "uppercase_base64_sentinel") {
+			t.Fatalf("stale findings = %+v, want all stale probes preserved", result.Findings)
+		}
+	})
+}

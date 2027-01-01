@@ -174,13 +174,27 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 
 	var findings []model.Finding
 	var staleProbes []string
+	findingsWithStale := func() []model.Finding {
+		out := slices.Clone(findings)
+		if len(staleProbes) == 0 {
+			return out
+		}
+		probes := slices.Clone(staleProbes)
+		slices.Sort(probes)
+		return append(out, cc.probeFinding(
+			findingHTTPStaleDraftErrorCode,
+			"header_error_code",
+			"stale_draft_error_code",
+			fmt.Sprintf("Header mismatch probes %s were rejected with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.", strings.Join(probes, ", ")),
+		))
+	}
 	for _, probe := range headerSmugglingProbesForEra(cc.Era) {
 		resp, err := cc.doSmugglingProbe(probe.body, probe.headers)
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "header smuggling probe failed"}
+			return inconclusiveProbeResult("header smuggling probe failed", findingsWithStale())
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated header smuggling probe response"}
+			return inconclusiveProbeResult("truncated header smuggling probe response", findingsWithStale())
 		}
 		verdict, code := classifyHeaderProbe(resp)
 		switch verdict {
@@ -214,10 +228,10 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 		},
 	)
 	if err != nil {
-		return inconclusiveProbeResult("header name case probe failed", findings)
+		return inconclusiveProbeResult("header name case probe failed", findingsWithStale())
 	}
 	if lowerResp.Truncated {
-		return inconclusiveProbeResult("truncated header name case probe response", findings)
+		return inconclusiveProbeResult("truncated header name case probe response", findingsWithStale())
 	}
 	lowerVerdict, lowerCode := classifyHeaderProbe(lowerResp)
 	lowerRejected := lowerCode == rawprobe.ErrCodeHeaderMismatch ||
@@ -238,15 +252,7 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 		))
 	}
 
-	if len(staleProbes) > 0 {
-		slices.Sort(staleProbes)
-		findings = append(findings, cc.probeFinding(
-			findingHTTPStaleDraftErrorCode,
-			"header_error_code",
-			"stale_draft_error_code",
-			fmt.Sprintf("Header mismatch probes %s were rejected with the pre-finalization draft error code -32001 instead of the finalized 2026-07-28 code -32020.", strings.Join(staleProbes, ", ")),
-		))
-	}
+	findings = findingsWithStale()
 	sortProbeFindings(findings)
 	return CheckResult{Status: StatusCompleted, Findings: findings}
 }
@@ -376,7 +382,30 @@ func sortedProbeFindings(findings []model.Finding) []model.Finding {
 		return nil
 	}
 	sortProbeFindings(findings)
-	return findings
+	deduped := make([]model.Finding, 0, len(findings))
+	seen := make(map[string]bool, len(findings))
+	for _, finding := range findings {
+		key := probeFindingDedupKey(finding)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		deduped = append(deduped, finding)
+	}
+	return deduped
+}
+
+func probeFindingDedupKey(finding model.Finding) string {
+	evidence := ""
+	if len(finding.Evidence) > 0 {
+		evidence = finding.Evidence[0].Detail
+	}
+	return strings.Join([]string{
+		finding.ID,
+		finding.Surface(),
+		finding.Fingerprint,
+		evidence,
+	}, "\x00")
 }
 
 func inconclusiveProbeResult(detail string, findings []model.Finding) CheckResult {

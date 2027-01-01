@@ -756,6 +756,86 @@ func TestRunProbeAuthRequiredExecutesChecks(t *testing.T) {
 	})
 }
 
+func TestRunProbeTimeoutPreservesGraceFindings(t *testing.T) {
+	server := discoverSuccessServer(t)
+	high := model.Finding{ID: "GRACE-HIGH", Severity: model.High, Title: "grace", Summary: "s", Remediation: "r"}
+	low := model.Finding{ID: "GRACE-LOW", Severity: model.Low, Title: "low", Summary: "s", Remediation: "r"}
+	check := Check{
+		Name:    "grace-findings",
+		CheckID: "GRC-01",
+		Run: func(cc *CheckContext) CheckResult {
+			<-cc.Done()
+			time.Sleep(15 * time.Millisecond)
+			return CheckResult{
+				Status:           StatusCompleted,
+				Detail:           "partial probe detail",
+				Findings:         []model.Finding{low, high, low},
+				RedactionSecrets: []string{"grace-secret"},
+			}
+		},
+	}
+	cfg := probeRunConfig(server.server.URL, "https://probe.example.test/mcp")
+	cfg.ProbeBudget = 80 * time.Millisecond
+	cfg.Checks = []Check{check}
+	cfg.Policy = model.Policy{FailOn: "high", Strict: true}
+	result, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(result.Checks) != 1 {
+		t.Fatalf("checks = %+v", result.Checks)
+	}
+	got := result.Checks[0]
+	if got.Name != "grace-findings" || got.CheckID != "GRC-01" ||
+		got.Status != StatusInconclusive ||
+		!strings.Contains(got.Detail, "probe budget exhausted") ||
+		!strings.Contains(got.Detail, "partial probe detail") {
+		t.Fatalf("timed-out check result = %+v", got)
+	}
+	if len(got.Findings) != 2 || got.Findings[0].ID != "GRACE-HIGH" || got.Findings[1].ID != "GRACE-LOW" {
+		t.Fatalf("timed-out findings = %+v, want sorted/deduped preserved findings", got.Findings)
+	}
+	if !slices.Contains(got.RedactionSecrets, "grace-secret") ||
+		!slices.Contains(result.RedactionSecrets, "grace-secret") {
+		t.Fatalf("timed-out redaction secrets = %+v / %+v", got.RedactionSecrets, result.RedactionSecrets)
+	}
+	if result.Report.Summary.AnalysisExitCode != 1 || result.Report.Summary.CoverageComplete ||
+		len(result.Report.Findings) != 2 {
+		t.Fatalf("report summary=%+v findings=%+v", result.Report.Summary, result.Report.Findings)
+	}
+}
+
+func TestTimedOutCheckResultClearsSkippedAndInvalidFindings(t *testing.T) {
+	finding := model.Finding{ID: "DROPPED", Severity: model.High, Title: "t", Summary: "s", Remediation: "r"}
+	for _, tc := range []struct {
+		name   string
+		status Status
+	}{
+		{name: "skipped opt-in", status: StatusSkippedOptIn},
+		{name: "invalid status", status: Status("bogus")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := timedOutCheckResult(checkOutcome{
+				timedOut: true,
+				result: CheckResult{
+					Status:           tc.status,
+					Detail:           "unused detail",
+					Findings:         []model.Finding{finding},
+					RedactionSecrets: []string{"secret"},
+				},
+			}, Check{Name: "check", CheckID: "CHK-01"})
+			if got.Name != "check" || got.CheckID != "CHK-01" ||
+				got.Status != StatusInconclusive || got.Detail != "probe budget exhausted" ||
+				len(got.Findings) != 0 {
+				t.Fatalf("timed-out result = %+v", got)
+			}
+			if !slices.Contains(got.RedactionSecrets, "secret") {
+				t.Fatalf("redaction secrets = %+v", got.RedactionSecrets)
+			}
+		})
+	}
+}
+
 func TestAllOfflinePackagesDoNotImportRawProbe(t *testing.T) {
 	root := filepath.Join("..", "..")
 	forbidden := map[string]bool{

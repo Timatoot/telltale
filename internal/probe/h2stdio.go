@@ -163,9 +163,7 @@ func RunH2Stdio(ctx context.Context, cfg Config) (result *Result, err error) {
 				return nil, fmt.Errorf("probe interrupted: %w", ctxErr)
 			}
 			budgetExhausted = true
-			item.Status = StatusInconclusive
-			item.Detail = "probe budget exhausted"
-			delegatedResults = append(delegatedResults, item)
+			delegatedResults = append(delegatedResults, timedOutCheckResult(outcome, check))
 			continue
 		}
 		delegatedResults = append(delegatedResults, normalizeCheckResult(outcome.result, check))

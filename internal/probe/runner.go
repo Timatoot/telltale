@@ -377,10 +377,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 				return &Result{RedactionSecrets: outcome.result.RedactionSecrets}, fmt.Errorf("probe interrupted: %w", err)
 			}
 			budgetExhausted = true
-			result.Status = StatusInconclusive
-			result.Detail = "probe budget exhausted"
-			result.RedactionSecrets = outcome.result.RedactionSecrets
-			results = append(results, result)
+			results = append(results, timedOutCheckResult(outcome, check))
 			continue
 		}
 		normalized := normalizeCheckResult(outcome.result, check)
@@ -468,6 +465,29 @@ func normalizeCheckResult(result CheckResult, check Check) CheckResult {
 		result.Status = StatusInconclusive
 		result.Detail = "invalid check status"
 		result.Findings = nil
+	}
+	return result
+}
+
+func timedOutCheckResult(outcome checkOutcome, check Check) CheckResult {
+	normalized := normalizeCheckResult(outcome.result, check)
+	result := CheckResult{
+		Name:             normalized.Name,
+		CheckID:          normalized.CheckID,
+		Status:           StatusInconclusive,
+		Detail:           "probe budget exhausted",
+		RedactionSecrets: normalized.RedactionSecrets,
+	}
+	status := outcome.result.Status
+	if status == "" {
+		status = StatusCompleted
+	}
+	switch status {
+	case StatusCompleted, StatusInconclusive:
+		result.Findings = sortedProbeFindings(normalized.Findings)
+		if normalized.Detail != "" && normalized.Detail != result.Detail {
+			result.Detail += ": " + normalized.Detail
+		}
 	}
 	return result
 }

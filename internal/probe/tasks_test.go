@@ -1310,3 +1310,79 @@ func TestTaskSelectSafeToolPrefersZeroArgReadOnlyOverRequiredParams(t *testing.T
 		t.Fatalf("selected tool = %q ok=%t inconclusive=%t detail=%q, want zero_arg_ro", tool, ok, inconclusive, detail)
 	}
 }
+
+func TestTasksReadOnlyInconclusivePreservesRemovedMethodFinding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fail   func(t *testing.T, w http.ResponseWriter)
+		detail string
+	}{
+		{
+			name: "transport error",
+			fail: func(t *testing.T, w http.ResponseWriter) {
+				t.Helper()
+				hijacker, ok := w.(http.Hijacker)
+				if !ok {
+					t.Errorf("response writer does not support hijacking")
+					return
+				}
+				conn, _, err := hijacker.Hijack()
+				if err != nil {
+					t.Errorf("hijack: %v", err)
+					return
+				}
+				_ = conn.Close()
+			},
+			detail: "tasks conformance tasks/result probe failed",
+		},
+		{
+			name: "truncated response",
+			fail: func(t *testing.T, w http.ResponseWriter) {
+				t.Helper()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"padding":"`)
+				_, _ = w.Write([]byte(strings.Repeat("a", taskProbeMaxResponseBytes+128)))
+				_, _ = io.WriteString(w, `"}}`)
+			},
+			detail: "truncated tasks conformance tasks/result response",
+		},
+		{
+			name: "malformed response",
+			fail: func(t *testing.T, w http.ResponseWriter) {
+				t.Helper()
+				writeTasksJSON(w, http.StatusOK, "not-json")
+			},
+			detail: "malformed tasks conformance tasks/result response",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newTasksMockServer(t, func(w http.ResponseWriter, call tasksTestCall) {
+				switch call.Method {
+				case "tasks/list":
+					writeTasksRPCOK(w, http.StatusOK, map[string]any{"tasks": []any{}})
+				case "tasks/result":
+					tc.fail(t, w)
+				default:
+					t.Errorf("unexpected method %q", call.Method)
+					http.Error(w, "unknown", http.StatusNotFound)
+				}
+			})
+			cc := newTasksCheckContext(t, mock.server.URL, model.Era20260728, false, "", "", false, "", 0)
+			result := CheckTasks(cc)
+			if result.Status != StatusInconclusive || !strings.Contains(result.Detail, tc.detail) {
+				t.Fatalf("result = %+v, want inconclusive detail containing %q", result, tc.detail)
+			}
+			findings := tasksFindingsByID(result.Findings, findingTaskProtocolDrift)
+			if len(findings) != 1 || findings[0].SurfaceID != "tasks/list" {
+				t.Fatalf("findings = %+v, want preserved tasks/list drift finding", result.Findings)
+			}
+			report := (&ProbeReportBuilder{
+				Endpoint: cc.Endpoint, ProtocolEra: cc.Era, Results: []CheckResult{result},
+			}).Build(model.Policy{FailOn: "medium", Strict: true})
+			if report.Summary.AnalysisExitCode != 1 || report.Summary.CoverageComplete || len(report.Findings) != 1 {
+				t.Fatalf("report summary=%+v findings=%+v", report.Summary, report.Findings)
+			}
+		})
+	}
+}

@@ -78,14 +78,14 @@ func CheckTasks(cc *CheckContext) CheckResult {
 		resp, err := taskProbeRPC(cc, cc.TokenA, removed.method, removed.params,
 			headers(removed.method, removed.name), taskProbeMaxResponseBytes)
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: fmt.Sprintf("tasks conformance %s probe failed", removed.method)}
+			return inconclusiveProbeResult(fmt.Sprintf("tasks conformance %s probe failed", removed.method), findings)
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: fmt.Sprintf("truncated tasks conformance %s response", removed.method)}
+			return inconclusiveProbeResult(fmt.Sprintf("truncated tasks conformance %s response", removed.method), findings)
 		}
 		rpcResp, err := rawprobe.DecodeRPCResponse(resp.Body)
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: fmt.Sprintf("malformed tasks conformance %s response", removed.method)}
+			return inconclusiveProbeResult(fmt.Sprintf("malformed tasks conformance %s response", removed.method), findings)
 		}
 		switch {
 		case rpcResp.IsSuccess():
