@@ -31,6 +31,7 @@ const (
 	listTools        = "tools/list"
 	listResources    = "resources/list"
 	listTemplates    = "resources/templates/list"
+	listPrompts      = "prompts/list"
 	toolsChanged     = "notifications/tools/list_changed"
 	resourcesChanged = "notifications/resources/list_changed"
 )
@@ -63,6 +64,8 @@ type Client struct {
 	closeErr            error // Published by workers.Wait.
 	toolListChanged     atomic.Bool
 	resourceListChanged atomic.Bool
+	instructions        atomic.Pointer[string]
+	supportsPrompts     atomic.Bool
 	stderr              stderrRing
 }
 
@@ -114,6 +117,20 @@ func (c *Client) Close() error {
 	c.workers.Wait()
 	return c.closeErr
 }
+
+// ServerInstructions returns the initialize instructions sent by the server,
+// or nil when the server omitted them. The returned pointer is an owned copy.
+func (c *Client) ServerInstructions() *string {
+	instructions := c.instructions.Load()
+	if instructions == nil {
+		return nil
+	}
+	value := *instructions
+	return &value
+}
+
+// SupportsPrompts reports whether initialize advertised capabilities.prompts.
+func (c *Client) SupportsPrompts() bool { return c.supportsPrompts.Load() }
 
 // Evidence records one observed fact per list-changed notification type.
 func (c *Client) Evidence() []model.EvidenceItem {
@@ -371,6 +388,14 @@ func (c *Client) InitializeWithClientInfo(ctx context.Context, name, clientVersi
 			c.stop(ErrHandshakeFailed)
 			return ErrHandshakeFailed
 		}
+		if result.Instructions != nil {
+			value := *result.Instructions
+			c.instructions.Store(&value)
+		} else {
+			c.instructions.Store(nil)
+		}
+		advertised := bytes.TrimSpace(result.Capabilities.Prompts)
+		c.supportsPrompts.Store(len(advertised) > 0 && advertised[0] == '{')
 		if err := c.write(envelope{Version: "2.0", Method: "notifications/initialized"}); err != nil {
 			return err
 		}
@@ -415,6 +440,23 @@ func (c *Client) ListToolsWithMeta(ctx context.Context, meta map[string]any) ([]
 	})
 }
 
+// ListPrompts returns a complete prompt inventory. An unadvertised peer that
+// answers the first prompts/list page with -32601 (method not found) is
+// reported through ErrMethodNotSupported so callers can treat prompts cleanly.
+func (c *Client) ListPrompts(ctx context.Context) ([]LivePrompt, error) {
+	return listInventory(ctx, c, listPrompts, nil, func(prompt LivePrompt) bool {
+		if prompt.Name == "" {
+			return false
+		}
+		for _, argument := range prompt.Arguments {
+			if argument.Name == "" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 func listInventory[T any](ctx context.Context, c *Client, method string, meta map[string]any, valid func(T) bool) ([]T, error) {
 	var items []T
 	err := c.operate(ctx, func() error {
@@ -429,9 +471,14 @@ func listInventory[T any](ctx context.Context, c *Client, method string, meta ma
 				return err
 			}
 			if r.err != nil {
-				if page == 1 && r.err.Code == -32601 && (method == listResources || method == listTemplates) {
-					items = nil
-					return nil
+				if page == 1 && r.err.Code == -32601 {
+					if method == listPrompts && !c.SupportsPrompts() {
+						return ErrMethodNotSupported
+					}
+					if method == listResources || method == listTemplates {
+						items = nil
+						return nil
+					}
 				}
 				return r.err
 			}
@@ -448,6 +495,8 @@ func listInventory[T any](ctx context.Context, c *Client, method string, meta ma
 				raw = result.Resources
 			case listTemplates:
 				raw = result.ResourceTemplates
+			case listPrompts:
+				raw = result.Prompts
 			}
 			items, err = appendPage(items, raw, valid)
 			if err != nil {
@@ -469,6 +518,40 @@ func listInventory[T any](ctx context.Context, c *Client, method string, meta ma
 		return nil, err
 	}
 	return items, nil
+}
+
+type promptParams struct {
+	Name      string            `json:"name"`
+	Arguments map[string]string `json:"arguments"`
+}
+
+// GetPrompt sends a read-only prompts/get request and preserves the full
+// matching response frame, including JSON-RPC errors.
+func (c *Client) GetPrompt(ctx context.Context, name string, args map[string]string) (GetPromptResult, error) {
+	var result GetPromptResult
+	err := c.operate(ctx, func() error {
+		if !c.initialized {
+			return ErrHandshakeFailed
+		}
+		if args == nil {
+			args = map[string]string{}
+		}
+		r, err := c.exchange("prompts/get", promptParams{Name: name, Arguments: args})
+		if err != nil {
+			return err
+		}
+		result.RawFrame = r.frame
+		if r.err != nil {
+			return r.err
+		}
+		if !result.decode(r.result) {
+			result = GetPromptResult{RawFrame: r.frame}
+			c.stop(ErrProtocolViolation)
+			return ErrProtocolViolation
+		}
+		return nil
+	})
+	return result, err
 }
 
 // CallTool preserves the full matching response, including JSON-RPC errors.

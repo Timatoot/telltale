@@ -157,6 +157,7 @@ func (o Orchestrator) Run(ctx context.Context, cfg config.Config, scan *model.Sc
 		scan.Coverage.ParseErrors = append(scan.Coverage.ParseErrors, model.ParseError{Engine: "mcp", Reason: string(*outcome.Reason)})
 		return secrets, nil
 	}
+	reconcilePromptAndInstructionPoison(scan, live.poison)
 	var pool *warmReadOnlyPool
 	var warmIndices []int
 	probeClientInfo := false
@@ -533,6 +534,7 @@ type liveInventory struct {
 	tools     []mcpclient.LiveTool
 	resources []mcpclient.LiveResource
 	templates []mcpclient.LiveResourceTemplate
+	poison    livePoisonSurfaces
 }
 
 func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtures *sandbox.FixtureManager, needsResources, handOff bool) (live liveInventory, evidence []model.EvidenceItem, adopted *adoptedSession, err error) {
@@ -570,6 +572,9 @@ func (o Orchestrator) inventory(parent context.Context, cfg config.Config, fixtu
 	}
 	if err = s.Initialize(ctx); err == nil {
 		live.tools, err = s.ListTools(ctx)
+		if err == nil {
+			live.poison, err = captureLivePoisonSurfaces(ctx, s)
+		}
 		if err == nil && needsResources {
 			live.resources, err = s.ListResources(ctx)
 		}

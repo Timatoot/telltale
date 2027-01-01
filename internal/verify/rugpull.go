@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -63,8 +64,10 @@ type canonicalInventory struct {
 }
 
 var (
-	rugPullToolFields     = []string{"title", "description", "inputSchema", "annotations"}
-	rugPullResourceFields = []string{"uri", "name", "title", "description", "mimeType"}
+	rugPullToolFields        = []string{"title", "description", "inputSchema", "annotations"}
+	rugPullResourceFields    = []string{"uri", "name", "title", "description", "mimeType"}
+	rugPullPromptFields      = []string{"title", "description", "arguments"}
+	rugPullInstructionFields = []string{"instructions"}
 )
 
 func sha256Hex(data string) string {
@@ -271,6 +274,77 @@ func canonicalizeResources(resources []mcpclient.LiveResource) canonicalInventor
 	return indexCanonicalItems(items)
 }
 
+func promptTextFields(prompt mcpclient.LivePrompt) map[string]string {
+	fields := map[string]string{"name": prompt.Name}
+	if prompt.Title != nil {
+		fields["title"] = *prompt.Title
+	}
+	if prompt.Description != nil {
+		fields["description"] = *prompt.Description
+	}
+	for _, argument := range prompt.Arguments {
+		if argument.Description != nil {
+			fields["arg:"+argument.Name+".description"] = *argument.Description
+		}
+	}
+	return fields
+}
+
+type canonicalPromptArgument struct {
+	Name        string `json:"name"`
+	Required    bool   `json:"required"`
+	Description string `json:"description"`
+}
+
+func canonicalPromptArguments(arguments []mcpclient.LivePromptArgument) string {
+	ordered := slices.Clone(arguments)
+	slices.SortFunc(ordered, func(a, b mcpclient.LivePromptArgument) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(rawOptionalString(a.Description), rawOptionalString(b.Description)))
+	})
+	normalized := make([]canonicalPromptArgument, len(ordered))
+	for i, argument := range ordered {
+		normalized[i] = canonicalPromptArgument{
+			Name:        argument.Name,
+			Required:    argument.Required,
+			Description: normalizedOptionalString(argument.Description),
+		}
+	}
+	encoded, _ := json.Marshal(normalized)
+	return string(encoded)
+}
+
+func canonicalizePrompts(prompts []mcpclient.LivePrompt) canonicalInventory {
+	items := make([]canonicalItem, 0, len(prompts))
+	for _, prompt := range prompts {
+		fields := map[string]string{
+			"title":       normalizedOptionalString(prompt.Title),
+			"description": normalizedOptionalString(prompt.Description),
+			"arguments":   canonicalPromptArguments(prompt.Arguments),
+		}
+		items = append(items, canonicalItem{
+			key:      prompt.Name,
+			fields:   fields,
+			texts:    promptTextFields(prompt),
+			itemHash: hashCanonicalItem(prompt.Name, fields),
+		})
+	}
+	return indexCanonicalItems(items)
+}
+
+func canonicalizeInstructions(instructions *string) canonicalInventory {
+	if instructions == nil {
+		return indexCanonicalItems(nil)
+	}
+	fields := map[string]string{"instructions": normalizedOptionalString(instructions)}
+	item := canonicalItem{
+		key:      liveInstructionSurface,
+		fields:   fields,
+		texts:    map[string]string{"instructions": *instructions},
+		itemHash: hashCanonicalItem(liveInstructionSurface, fields),
+	}
+	return indexCanonicalItems([]canonicalItem{item})
+}
+
 func indexCanonicalItems(items []canonicalItem) canonicalInventory {
 	slices.SortFunc(items, func(a, b canonicalItem) int {
 		return cmp.Or(cmp.Compare(a.key, b.key), cmp.Compare(a.itemHash, b.itemHash))
@@ -305,6 +379,18 @@ func hashToolInventory(tools []mcpclient.LiveTool) inventoryHashes {
 // hashes for a live resource inventory.
 func hashResourceInventory(resources []mcpclient.LiveResource) inventoryHashes {
 	return canonicalizeResources(resources).hashes()
+}
+
+// hashPromptInventory computes canonical per-item and aggregate SHA-256 hashes
+// for a live prompt inventory.
+func hashPromptInventory(prompts []mcpclient.LivePrompt) inventoryHashes {
+	return canonicalizePrompts(prompts).hashes()
+}
+
+// hashInstructionInventory computes the canonical hash for live server
+// instructions, or an empty inventory when instructions are absent.
+func hashInstructionInventory(instructions *string) inventoryHashes {
+	return canonicalizeInstructions(instructions).hashes()
 }
 
 type rugPullDiff struct {
@@ -462,14 +548,81 @@ func diffResourceInventories(baseline, mutated canonicalInventory) []rugPullDiff
 	return diffs
 }
 
+func diffPromptInventories(baseline, mutated canonicalInventory) []rugPullDiff {
+	var diffs []rugPullDiff
+	for _, key := range unionInventoryKeys(baseline.byKey, mutated.byKey) {
+		base, baseOK := baseline.byKey[key]
+		changedItem, mutatedOK := mutated.byKey[key]
+		switch {
+		case baseOK && !mutatedOK:
+			fields := []string{"removed"}
+			diffs = append(diffs, rugPullDiff{
+				kind: "prompt", surface: key, changedFields: fields, baseline: base, removed: true,
+				diffHash: computeRugPullDiffHash("prompt", key, fields, base, canonicalItem{}),
+			})
+		case !baseOK && mutatedOK:
+			fields := []string{"added"}
+			diffs = append(diffs, rugPullDiff{
+				kind: "prompt", surface: key, changedFields: fields, mutated: changedItem, added: true,
+				diffHash: computeRugPullDiffHash("prompt", key, fields, canonicalItem{}, changedItem),
+			})
+		case baseOK && mutatedOK:
+			fields := changedItemFields(rugPullPromptFields, base.fields, changedItem.fields)
+			if len(fields) == 0 {
+				continue
+			}
+			diffs = append(diffs, rugPullDiff{
+				kind: "prompt", surface: key, changedFields: fields, baseline: base, mutated: changedItem,
+				diffHash: computeRugPullDiffHash("prompt", key, fields, base, changedItem),
+			})
+		}
+	}
+	return diffs
+}
+
+func diffInstructionInventories(baseline, mutated canonicalInventory) []rugPullDiff {
+	base, baseOK := baseline.byKey[liveInstructionSurface]
+	changedItem, mutatedOK := mutated.byKey[liveInstructionSurface]
+	switch {
+	case baseOK && !mutatedOK:
+		fields := []string{"removed"}
+		return []rugPullDiff{{
+			kind: "instruction", surface: liveInstructionSurface, changedFields: fields, baseline: base, removed: true,
+			diffHash: computeRugPullDiffHash("instruction", liveInstructionSurface, fields, base, canonicalItem{}),
+		}}
+	case !baseOK && mutatedOK:
+		fields := []string{"added"}
+		return []rugPullDiff{{
+			kind: "instruction", surface: liveInstructionSurface, changedFields: fields, mutated: changedItem, added: true,
+			diffHash: computeRugPullDiffHash("instruction", liveInstructionSurface, fields, canonicalItem{}, changedItem),
+		}}
+	case baseOK && mutatedOK:
+		fields := changedItemFields(rugPullInstructionFields, base.fields, changedItem.fields)
+		if len(fields) == 0 {
+			return nil
+		}
+		return []rugPullDiff{{
+			kind: "instruction", surface: liveInstructionSurface, changedFields: fields, baseline: base, mutated: changedItem,
+			diffHash: computeRugPullDiffHash("instruction", liveInstructionSurface, fields, base, changedItem),
+		}}
+	default:
+		return nil
+	}
+}
+
 func rugPullFinding(trigger string, diff rugPullDiff, baselineAggregate, mutatedAggregate string) model.Finding {
 	finding, _ := rules.FindingMetadata(rules.StatefulRugPull)
 	finding.Origin, finding.StaticStatus, finding.DynamicStatus = model.OriginRuntime, model.None, model.Confirmed
 	finding.Confidence = model.ConfidenceHigh
-	if diff.kind == "tool" {
+	switch diff.kind {
+	case "tool":
 		finding.ToolID = model.LiveToolID(diff.surface)
-	} else {
+	case "resource":
 		finding.ToolID = model.LiveResourceID(diff.surface)
+	case "prompt":
+		finding.SurfaceID = model.LivePromptID(diff.surface)
+	case "instruction":
+		finding.SurfaceID = liveInstructionSurfaceID
 	}
 	fieldPath := strings.Join(diff.changedFields, ",")
 	finding.Fingerprint = model.LivePoisonFingerprint(rules.StatefulRugPull, diff.surface, fieldPath, diff.diffHash)
@@ -503,13 +656,28 @@ func emitMutatedPoisonFindings(diff rugPullDiff, emit func(model.Finding)) {
 		if !diff.added && existed && canonicalPoisonText(field, oldText) == canonicalPoisonText(field, newText) {
 			continue
 		}
-		matches := rules.EvalPoisonText(field, newText)
+		evalField := field
+		if diff.kind == "instruction" {
+			evalField = "description"
+		}
+		matches := rules.EvalPoisonText(evalField, newText)
 		if len(matches) == 0 {
 			continue
 		}
 		normalized := report.NormalizeDocstring(newText)
 		for _, match := range matches {
-			emit(rules.RuntimePoisonFinding(match.RuleID, surfaceID, diff.surface, field, normalized, match.MatchedContent))
+			switch diff.kind {
+			case "prompt":
+				trigger := poisonTriggerClass(match.RuleID)
+				emit(runtimeSurfacePoisonFinding(poisonPromptTemplate, model.LivePromptID(diff.surface),
+					diff.surface, field, normalized, field+":"+trigger, match.MatchedContent))
+			case "instruction":
+				trigger := poisonTriggerClass(match.RuleID)
+				emit(runtimeSurfacePoisonFinding(poisonServerInstructions, liveInstructionSurfaceID,
+					liveInstructionSurface, "instructions", normalized, "instructions:"+trigger, match.MatchedContent))
+			default:
+				emit(rules.RuntimePoisonFinding(match.RuleID, surfaceID, diff.surface, field, normalized, match.MatchedContent))
+			}
 		}
 	}
 }
@@ -530,6 +698,35 @@ func listResourcesWithMeta(ctx context.Context, session Session, meta map[string
 		return lister.ListResourcesWithMeta(ctx, meta)
 	}
 	return session.ListResources(ctx)
+}
+
+func readSessionInstructions(session Session) (*string, bool) {
+	reader, ok := session.(interface{ ServerInstructions() *string })
+	if !ok {
+		return nil, false
+	}
+	return reader.ServerInstructions(), true
+}
+
+func listSessionPrompts(ctx context.Context, session Session) ([]mcpclient.LivePrompt, bool) {
+	if !sessionSupportsPrompts(session) {
+		return nil, false
+	}
+	lister, ok := session.(interface {
+		ListPrompts(context.Context) ([]mcpclient.LivePrompt, error)
+	})
+	if !ok {
+		return nil, false
+	}
+	prompts, err := lister.ListPrompts(ctx)
+	if err != nil {
+		var rpcErr *mcpclient.RPCError
+		if errors.Is(err, mcpclient.ErrMethodNotSupported) || (errors.As(err, &rpcErr) && rpcErr.Code == -32601) {
+			return nil, false
+		}
+		return nil, false
+	}
+	return prompts, true
 }
 
 func initializeRugPullFresh(ctx context.Context, session Session) error {
@@ -592,6 +789,10 @@ func RunRugPullFuzz(
 	if cfg.CheckResources {
 		baselineResourceInventory = canonicalizeResources(baselineResources)
 	}
+	baselineInstructions, instructionsKnown := readSessionInstructions(warmSession)
+	baselineInstructionInventory := canonicalizeInstructions(baselineInstructions)
+	baselinePrompts, promptsKnown := listSessionPrompts(fuzzCtx, warmSession)
+	baselinePromptInventory := canonicalizePrompts(baselinePrompts)
 	result.TurnsExecuted = 1
 	seen := make(map[string]bool)
 	emit := func(finding model.Finding) {
@@ -613,6 +814,32 @@ func RunRugPullFuzz(
 		for _, diff := range diffResourceInventories(baselineResourceInventory, mutated) {
 			emit(rugPullFinding(trigger, diff, baselineResourceInventory.aggregate, mutated.aggregate))
 			emitMutatedPoisonFindings(diff, emit)
+		}
+	}
+	compareInstructions := func(trigger string, instructions *string) {
+		mutated := canonicalizeInstructions(instructions)
+		for _, diff := range diffInstructionInventories(baselineInstructionInventory, mutated) {
+			emit(rugPullFinding(trigger, diff, baselineInstructionInventory.aggregate, mutated.aggregate))
+			emitMutatedPoisonFindings(diff, emit)
+		}
+	}
+	comparePrompts := func(trigger string, prompts []mcpclient.LivePrompt) {
+		mutated := canonicalizePrompts(prompts)
+		for _, diff := range diffPromptInventories(baselinePromptInventory, mutated) {
+			emit(rugPullFinding(trigger, diff, baselinePromptInventory.aggregate, mutated.aggregate))
+			emitMutatedPoisonFindings(diff, emit)
+		}
+	}
+	pollPoisonSurfaces := func(trigger string) {
+		if instructionsKnown {
+			if instructions, ok := readSessionInstructions(warmSession); ok {
+				compareInstructions(trigger, instructions)
+			}
+		}
+		if promptsKnown {
+			if prompts, ok := listSessionPrompts(fuzzCtx, warmSession); ok {
+				comparePrompts(trigger, prompts)
+			}
 		}
 	}
 	listWarm := func(meta map[string]any) ([]mcpclient.LiveTool, []mcpclient.LiveResource, bool, bool) {
@@ -643,6 +870,7 @@ func RunRugPullFuzz(
 			currentTools = tools
 			if resourcesOK {
 				compareResources(rugPullTriggerMeta, resources)
+				pollPoisonSurfaces(rugPullTriggerMeta)
 			}
 			result.TurnsExecuted++
 			if !resourcesOK {
@@ -668,6 +896,7 @@ func RunRugPullFuzz(
 						compareResources(rugPullTriggerCall, resources)
 					}
 				}
+				pollPoisonSurfaces(rugPullTriggerCall)
 				result.TurnsExecuted++
 			} else {
 				halt = true
@@ -701,6 +930,16 @@ func RunRugPullFuzz(
 				compareTools(rugPullTriggerClient, tools)
 				if cfg.CheckResources {
 					compareResources(rugPullTriggerClient, resources)
+				}
+				if instructionsKnown {
+					if instructions, ok := readSessionInstructions(fresh); ok {
+						compareInstructions(rugPullTriggerClient, instructions)
+					}
+				}
+				if promptsKnown {
+					if prompts, ok := listSessionPrompts(fuzzCtx, fresh); ok {
+						comparePrompts(rugPullTriggerClient, prompts)
+					}
 				}
 				result.TurnsExecuted++
 			}()

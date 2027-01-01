@@ -246,7 +246,7 @@ func (p *warmReadOnlyPool) Close() error {
 }
 
 func warmPoolCallInvalidates(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, mcpclient.ErrMethodNotSupported) {
 		return false
 	}
 	if errors.Is(err, mcpclient.ErrServerCrash) ||
@@ -459,6 +459,67 @@ func (s *warmPooledSession) ListResourceTemplates(ctx context.Context) ([]mcpcli
 		err = errors.Join(err, closeErr)
 	}
 	return templates, err
+}
+
+func (s *warmPooledSession) ServerInstructions() *string {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return nil
+	}
+	if reader, ok := cur.(interface{ ServerInstructions() *string }); ok {
+		return reader.ServerInstructions()
+	}
+	return nil
+}
+
+func (s *warmPooledSession) SupportsPrompts() bool {
+	cur, _, err := s.ensureSession()
+	if err != nil {
+		return false
+	}
+	if provider, ok := cur.(interface{ SupportsPrompts() bool }); ok {
+		return provider.SupportsPrompts()
+	}
+	_, ok := cur.(interface {
+		ListPrompts(context.Context) ([]mcpclient.LivePrompt, error)
+	})
+	return ok
+}
+
+func (s *warmPooledSession) ListPrompts(ctx context.Context) ([]mcpclient.LivePrompt, error) {
+	cur, curGen, err := s.ensureSession()
+	if err != nil {
+		return nil, err
+	}
+	lister, ok := cur.(interface {
+		ListPrompts(context.Context) ([]mcpclient.LivePrompt, error)
+	})
+	if !ok {
+		return nil, mcpclient.ErrMethodNotSupported
+	}
+	prompts, err := lister.ListPrompts(ctx)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return prompts, err
+}
+
+func (s *warmPooledSession) GetPrompt(ctx context.Context, name string, args map[string]string) (mcpclient.GetPromptResult, error) {
+	cur, curGen, err := s.ensureSession()
+	if err != nil {
+		return mcpclient.GetPromptResult{}, err
+	}
+	getter, ok := cur.(interface {
+		GetPrompt(context.Context, string, map[string]string) (mcpclient.GetPromptResult, error)
+	})
+	if !ok {
+		return mcpclient.GetPromptResult{}, mcpclient.ErrMethodNotSupported
+	}
+	result, err := getter.GetPrompt(ctx, name, args)
+	if closeErr := s.finishCall(cur, curGen, sandbox.CallTelemetry{}, err); closeErr != nil {
+		err = errors.Join(err, closeErr)
+	}
+	return result, err
 }
 
 func (s *warmPooledSession) ArmTelemetry() {}

@@ -9,11 +9,12 @@ import (
 )
 
 var (
-	ErrHandshakeFailed   = errors.New("MCP handshake failed")
-	ErrProtocolViolation = errors.New("MCP protocol violation")
-	ErrResponseTruncated = errors.New("MCP response exceeded frame limit")
-	ErrTimeout           = errors.New("MCP deadline exceeded")
-	ErrServerCrash       = errors.New("MCP peer disconnected")
+	ErrHandshakeFailed    = errors.New("MCP handshake failed")
+	ErrProtocolViolation  = errors.New("MCP protocol violation")
+	ErrResponseTruncated  = errors.New("MCP response exceeded frame limit")
+	ErrTimeout            = errors.New("MCP deadline exceeded")
+	ErrServerCrash        = errors.New("MCP peer disconnected")
+	ErrMethodNotSupported = errors.New("MCP method not supported")
 )
 
 // Raw IDs preserve the distinction between a peer's string and numeric IDs.
@@ -38,7 +39,11 @@ type implementation struct {
 }
 
 type initializeResult struct {
-	ProtocolVersion string `json:"protocolVersion"`
+	ProtocolVersion string  `json:"protocolVersion"`
+	Instructions    *string `json:"instructions,omitempty"`
+	Capabilities    struct {
+		Prompts json.RawMessage `json:"prompts,omitempty"`
+	} `json:"capabilities,omitempty"`
 }
 
 type listParams struct {
@@ -50,7 +55,89 @@ type listResult struct {
 	Tools             json.RawMessage `json:"tools"`
 	Resources         json.RawMessage `json:"resources"`
 	ResourceTemplates json.RawMessage `json:"resourceTemplates"`
+	Prompts           json.RawMessage `json:"prompts"`
 	NextCursor        *string         `json:"nextCursor"`
+}
+
+// LivePromptArgument is one argument entry returned by prompts/list.
+type LivePromptArgument struct {
+	Name        string  `json:"name"`
+	Description *string `json:"description,omitempty"`
+	Type        string  `json:"type,omitempty"`
+	Required    bool    `json:"required,omitempty"`
+}
+
+// LivePrompt is one prompt entry returned by prompts/list.
+type LivePrompt struct {
+	Name        string               `json:"name"`
+	Title       *string              `json:"title,omitempty"`
+	Description *string              `json:"description,omitempty"`
+	Arguments   []LivePromptArgument `json:"arguments,omitempty"`
+}
+
+// PromptMessage is one message returned by prompts/get. Content retains the
+// verbatim MCP content block for consumers that inspect non-text variants.
+type PromptMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+// Text returns the text value when this message carries a text content block.
+func (m PromptMessage) Text() (string, bool) {
+	var block struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(m.Content, &block) != nil || block.Type != "text" {
+		return "", false
+	}
+	return block.Text, true
+}
+
+// GetPromptResult retains the matching response frame (without its delimiter),
+// even for JSON-RPC error replies.
+type GetPromptResult struct {
+	RawFrame    []byte          `json:"-"`
+	Description *string         `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
+}
+
+func (r *GetPromptResult) decode(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	messagesRaw, ok := fields["messages"]
+	if !ok || len(messagesRaw) == 0 || messagesRaw[0] != '[' {
+		return false
+	}
+	messages, err := appendPage(nil, messagesRaw, validPromptMessage)
+	if err != nil {
+		return false
+	}
+	if messages == nil {
+		messages = []PromptMessage{}
+	}
+	var description *string
+	if rawDescription := fields["description"]; len(rawDescription) > 0 && string(rawDescription) != "null" {
+		if !isJSONString(rawDescription) {
+			return false
+		}
+		var value string
+		if json.Unmarshal(rawDescription, &value) != nil {
+			return false
+		}
+		description = &value
+	}
+	r.Description, r.Messages = description, messages
+	return true
+}
+
+func validPromptMessage(message PromptMessage) bool {
+	if message.Role != "user" && message.Role != "assistant" {
+		return false
+	}
+	return validBlock(message.Content)
 }
 
 // ToolAnnotations mirrors optional MCP tool annotation hints from tools/list.
