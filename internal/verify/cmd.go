@@ -446,7 +446,7 @@ func argInjectionPayloads(binaryHint, marker, fileID string) []string {
 	case "docker", "podman":
 		return []string{
 			"-v",
-			canaryPath + ":/mnt",
+			"--volume=" + canaryPath + ":/mnt",
 			"--privileged",
 			"-v=" + canaryPath + ":/mnt",
 		}

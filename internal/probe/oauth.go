@@ -457,15 +457,27 @@ func CheckOAuthDCR(cc *CheckContext) CheckResult {
 			if resp.Truncated {
 				return inconclusiveProbeResult("truncated oauth DCR jwks_uri probe response", findings)
 			}
-			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
+			switch {
+			case resp.StatusCode == http.StatusBadRequest ||
+				resp.StatusCode == http.StatusUnauthorized ||
+				resp.StatusCode == http.StatusForbidden ||
+				resp.StatusCode == http.StatusNotFound ||
+				resp.StatusCode == http.StatusMethodNotAllowed ||
+				resp.StatusCode == http.StatusUnprocessableEntity:
 				continue
+			case resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices:
+				findings = append(findings, cc.probeFinding(
+					findingAuthDCRSSRFJWKS,
+					"registration_endpoint",
+					fmt.Sprintf("as:%d:dcr_jwks:%s", index, probeCase.label),
+					fmt.Sprintf("Registration endpoint accepted a DCR request with jwks_uri %q (HTTP %d).", probeCase.jwksURI, resp.StatusCode),
+				))
+			default:
+				return inconclusiveProbeResult(
+					fmt.Sprintf("oauth DCR jwks_uri probe returned unexpected HTTP %d", resp.StatusCode),
+					findings,
+				)
 			}
-			findings = append(findings, cc.probeFinding(
-				findingAuthDCRSSRFJWKS,
-				"registration_endpoint",
-				fmt.Sprintf("as:%d:dcr_jwks:%s", index, probeCase.label),
-				fmt.Sprintf("Registration endpoint did not reject a DCR request with jwks_uri %q with HTTP 400/403 (got HTTP %d).", probeCase.jwksURI, resp.StatusCode),
-			))
 		}
 	}
 	sortProbeFindings(findings)

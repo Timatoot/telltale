@@ -256,7 +256,7 @@ func (m *p0MockServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "<!doctype html><title>authorize</title>")
 			return
 		case "/register":
-			http.NotFound(w, r)
+			writeP0JSON(w, http.StatusCreated, map[string]any{"client_id": "p0-vulnerable-dcr"})
 			return
 		}
 	}

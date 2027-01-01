@@ -419,9 +419,13 @@ func (o Orchestrator) runRugPull(ctx context.Context, cfg config.Config, fixture
 // Classify static-only rules before inventory or budget failures can turn them
 // into strict verification coverage gaps.
 func staticOnlyFinding(f model.Finding) bool {
+	if f.ID == "SECRET-RETURN-LEAK" {
+		return true
+	}
 	switch f.Family {
 	case model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilySamplingSecurity,
-		model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene:
+		model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene,
+		model.FamilyToolChain:
 		return true
 	default:
 		return false

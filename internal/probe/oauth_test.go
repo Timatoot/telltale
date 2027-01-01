@@ -669,7 +669,11 @@ func TestOAuthDCRSSRFJWKSProbes(t *testing.T) {
 		status int
 	}{
 		{name: "rejected_400", status: http.StatusBadRequest},
+		{name: "rejected_401", status: http.StatusUnauthorized},
 		{name: "rejected_403", status: http.StatusForbidden},
+		{name: "rejected_404", status: http.StatusNotFound},
+		{name: "rejected_405", status: http.StatusMethodNotAllowed},
+		{name: "rejected_422", status: http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, requests := newServer(t, tc.status)
@@ -685,6 +689,28 @@ func TestOAuthDCRSSRFJWKSProbes(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("created_201_emits_findings", func(t *testing.T) {
+		srv, _ := newServer(t, http.StatusCreated)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		cc.ActiveConformance = true
+		result := CheckOAuthDCR(cc)
+		if result.Status != StatusCompleted || len(findingsByID(result.Findings, findingAuthDCRSSRFJWKS)) != len(dcrSSRFJWKSProbes) {
+			t.Fatalf("201 DCR registration result = %+v", result)
+		}
+	})
+
+	t.Run("server_error_500_is_inconclusive_and_preserves_deprecated", func(t *testing.T) {
+		srv, _ := newServer(t, http.StatusInternalServerError)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		cc.ActiveConformance = true
+		result := CheckOAuthDCR(cc)
+		if result.Status != StatusInconclusive ||
+			len(findingsByID(result.Findings, findingAuthDCRSSRFJWKS)) != 0 ||
+			len(findingsByID(result.Findings, findingAuthDCRDeprecated)) != 1 {
+			t.Fatalf("500 DCR registration result = %+v", result)
+		}
+	})
 
 	t.Run("inactive skips active probes", func(t *testing.T) {
 		srv, requests := newServer(t, http.StatusOK)

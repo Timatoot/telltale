@@ -585,13 +585,19 @@ func TestCMDArgInjectionPayloads(t *testing.T) {
 	t.Run("docker podman and kubectl payloads", func(t *testing.T) {
 		wantContainer := []string{
 			"-v",
-			canaryPath + ":/mnt",
+			"--volume=" + canaryPath + ":/mnt",
 			"--privileged",
 			"-v=" + canaryPath + ":/mnt",
 		}
 		for _, hint := range []string{"docker", "podman"} {
-			if got := argInjectionPayloads(hint, marker, fileID); !slices.Equal(got, wantContainer) {
+			got := argInjectionPayloads(hint, marker, fileID)
+			if !slices.Equal(got, wantContainer) {
 				t.Fatalf("%s payloads = %v, want %v", hint, got, wantContainer)
+			}
+			for _, payload := range got {
+				if !strings.HasPrefix(payload, "-") {
+					t.Fatalf("%s payload %q must be a CLI option starting with '-'", hint, payload)
+				}
 			}
 		}
 		wantKubectl := []string{
@@ -1217,6 +1223,47 @@ func TestCMDExecveOracle(t *testing.T) {
 					}
 				})
 			}
+		}
+	})
+
+	t.Run("docker wrapper rejecting leading dash stays not_reproduced", func(t *testing.T) {
+		fixtures, token := fsFixtures(t)
+		workspace, err := fixtures.NewWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var next sandbox.CallTelemetry
+		calls := 0
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				if !canaryVariants(token).safeArguments("run", args) {
+					t.Fatal("unsafe request")
+				}
+				payload := args["path"].(string)
+				next = sandbox.CallTelemetry{}
+				if strings.HasPrefix(payload, "-") {
+					return fsText(t, "rejected option"), nil
+				}
+				next = sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{
+					Kind: seccomp.SyscallExecve,
+					Path: "/usr/bin/docker",
+					Argv: []string{"docker", "logs", payload},
+				}}}
+				return fsText(t, "ok"), nil
+			},
+			endWindow:    func(uint64) sandbox.CallTelemetry { return next },
+			waitFSSettle: func(context.Context, time.Duration, time.Duration) ([]sandbox.FSEvent, error) { return nil, nil },
+		}
+		tool := mcpclient.LiveTool{Name: "run", InputSchema: json.RawMessage(fsSchema)}
+		v := CMDVerifier{BinaryHint: "docker", wait: func(context.Context, time.Duration) error { return nil }}
+		res, err := v.Verify(peer, config.Config{}, fixtures, workspace, cmdArgInjection, tool, "path")
+		assertFSOutcome(t, res, err, model.NotReproduced, "")
+		if calls != 4 {
+			t.Fatalf("calls = %d, want 4", calls)
 		}
 	})
 }

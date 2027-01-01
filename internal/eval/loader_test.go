@@ -240,6 +240,39 @@ func TestLoadScanReportRejectsInvalidFiles(t *testing.T) {
 func TestCloneScanReportIsDeepCopy(t *testing.T) {
 	t.Parallel()
 	original := sampleReport("verify")
+	original.Prompts = []model.PromptFact{{
+		PromptID:            "prompt:py:server.py:summarize",
+		Name:                "summarize",
+		DeclarationLocation: &model.Location{Path: "server.py", StartLine: 1},
+		SourceLocation:      &model.Location{Path: "server.py", StartLine: 2},
+		DeclaredTitle:       new("Summarize"),
+		DeclaredDescription: new("Original prompt"),
+		TemplateLiterals:    []string{"hello"},
+		Arguments:           []model.PromptArgument{{Name: "topic", Description: new("Topic")}},
+		InferredSinks:       []model.Sink{{Category: "read", RuleID: "fs-read", Span: model.Location{Path: "server.py", StartLine: 3}}},
+	}}
+	original.ServerInstructions = []model.InstructionFact{{
+		InstructionID: "instr:py:server.py#1",
+		Location:      model.Location{Path: "server.py", StartLine: 1},
+		Text:          "Original instruction",
+		Resolved:      true,
+	}}
+	original.ChainCandidates = []model.ChainCandidate{{
+		Kind:          "shared_state_sink",
+		ProducerTools: []string{"py:server.py:set_path"},
+		ConsumerTool:  "py:server.py:run_path",
+		TrifectaBits:  []string{"private_data"},
+	}}
+	original.EvalSummary = &model.EvalSummary{
+		CandidatesSelected: 1,
+		DependencyEdges: []model.EvalDependencyEdge{{
+			ProducerTool: "set_path",
+			ConsumerTool: "run_path",
+			Reason:       "shared state",
+			Source:       "static_chain",
+		}},
+	}
+
 	cloned := cloneScanReport(&original)
 	cloned.Target.Languages[0] = "javascript"
 	cloned.Target.Image.Ref = "changed"
@@ -251,12 +284,24 @@ func TestCloneScanReportIsDeepCopy(t *testing.T) {
 	cloned.Inventory[0].Annotations.ReadOnlyHint = new(false)
 	cloned.Inventory[0].InferredSinks[0].Span.Path = "changed.py"
 	cloned.Resources[0].SourceLocation.Path = "changed.py"
+	cloned.Prompts[0].DeclarationLocation.Path = "changed.py"
+	cloned.Prompts[0].SourceLocation.Path = "changed.py"
+	*cloned.Prompts[0].DeclaredTitle = "changed"
+	*cloned.Prompts[0].DeclaredDescription = "changed"
+	cloned.Prompts[0].TemplateLiterals[0] = "changed"
+	*cloned.Prompts[0].Arguments[0].Description = "changed"
+	cloned.Prompts[0].InferredSinks[0].Span.Path = "changed.py"
 	cloned.Transports[0].BindHost = new("0.0.0.0")
+	cloned.ServerInstructions[0].Text = "changed"
 	cloned.Findings[0].Location.Path = "changed.py"
 	cloned.Findings[0].DynamicReason = new(model.Timeout)
 	cloned.Findings[0].Evidence[0].Detail = "changed"
 	cloned.Findings[0].BehavioralAnomaly.Summary = "changed"
 	cloned.Findings[0].Mappings.CWE[0] = "CWE-0"
+	cloned.ChainCandidates[0].ProducerTools[0] = "changed"
+	cloned.ChainCandidates[0].TrifectaBits[0] = "changed"
+	cloned.EvalSummary.CandidatesSelected = 99
+	cloned.EvalSummary.DependencyEdges[0].Reason = "changed"
 	cloned.Summary.CountsBySeverity[model.High] = 99
 	cloned.Tool.RuntimeVersion = new("changed")
 
@@ -269,12 +314,24 @@ func TestCloneScanReportIsDeepCopy(t *testing.T) {
 		!*original.Inventory[0].Annotations.ReadOnlyHint ||
 		original.Inventory[0].InferredSinks[0].Span.Path != "server.py" ||
 		original.Resources[0].SourceLocation.Path != "server.py" ||
+		original.Prompts[0].DeclarationLocation.Path != "server.py" ||
+		original.Prompts[0].SourceLocation.Path != "server.py" ||
+		*original.Prompts[0].DeclaredTitle != "Summarize" ||
+		*original.Prompts[0].DeclaredDescription != "Original prompt" ||
+		original.Prompts[0].TemplateLiterals[0] != "hello" ||
+		*original.Prompts[0].Arguments[0].Description != "Topic" ||
+		original.Prompts[0].InferredSinks[0].Span.Path != "server.py" ||
 		*original.Transports[0].BindHost != "127.0.0.1" ||
+		original.ServerInstructions[0].Text != "Original instruction" ||
 		original.Findings[0].Location.Path != "server.py" ||
 		*original.Findings[0].DynamicReason != model.ToolError ||
 		original.Findings[0].Evidence[0].Detail != "detail" ||
 		original.Findings[0].BehavioralAnomaly.Summary != "echo" ||
 		original.Findings[0].Mappings.CWE[0] != "CWE-22" ||
+		original.ChainCandidates[0].ProducerTools[0] != "py:server.py:set_path" ||
+		original.ChainCandidates[0].TrifectaBits[0] != "private_data" ||
+		original.EvalSummary.CandidatesSelected != 1 ||
+		original.EvalSummary.DependencyEdges[0].Reason != "shared state" ||
 		original.Summary.CountsBySeverity[model.High] != 1 ||
 		*original.Tool.RuntimeVersion != "5.0.0" {
 		t.Fatalf("clone aliased original: %+v", original)

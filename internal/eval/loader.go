@@ -128,10 +128,27 @@ func cloneScanReport(in *model.ScanReport) *model.ScanReport {
 		resource.InferredSinks = slices.Clone(resource.InferredSinks)
 	}
 
+	out.Prompts = slices.Clone(in.Prompts)
+	for i := range out.Prompts {
+		prompt := &out.Prompts[i]
+		prompt.DeclarationLocation = cloneLocation(prompt.DeclarationLocation)
+		prompt.DeclaredTitle = cloneStringPtr(prompt.DeclaredTitle)
+		prompt.TemplateLiterals = slices.Clone(prompt.TemplateLiterals)
+		prompt.SourceLocation = cloneLocation(prompt.SourceLocation)
+		prompt.DeclaredDescription = cloneStringPtr(prompt.DeclaredDescription)
+		prompt.Arguments = slices.Clone(prompt.Arguments)
+		for j := range prompt.Arguments {
+			prompt.Arguments[j].Description = cloneStringPtr(prompt.Arguments[j].Description)
+		}
+		prompt.InferredSinks = slices.Clone(prompt.InferredSinks)
+	}
+
 	out.Transports = slices.Clone(in.Transports)
 	for i := range out.Transports {
 		out.Transports[i].BindHost = cloneStringPtr(out.Transports[i].BindHost)
 	}
+
+	out.ServerInstructions = slices.Clone(in.ServerInstructions)
 
 	out.Findings = slices.Clone(in.Findings)
 	for i := range out.Findings {
@@ -152,6 +169,16 @@ func cloneScanReport(in *model.ScanReport) *model.ScanReport {
 	}
 
 	out.UnattributedLeads = slices.Clone(in.UnattributedLeads)
+	out.ChainCandidates = slices.Clone(in.ChainCandidates)
+	for i := range out.ChainCandidates {
+		out.ChainCandidates[i].ProducerTools = slices.Clone(out.ChainCandidates[i].ProducerTools)
+		out.ChainCandidates[i].TrifectaBits = slices.Clone(out.ChainCandidates[i].TrifectaBits)
+	}
+	if in.EvalSummary != nil {
+		summary := *in.EvalSummary
+		summary.DependencyEdges = slices.Clone(in.EvalSummary.DependencyEdges)
+		out.EvalSummary = &summary
+	}
 	out.Summary.CountsBySeverity = maps.Clone(in.Summary.CountsBySeverity)
 	out.Summary.CountsByStaticStatus = maps.Clone(in.Summary.CountsByStaticStatus)
 	out.Summary.CountsByDynamicStatus = maps.Clone(in.Summary.CountsByDynamicStatus)

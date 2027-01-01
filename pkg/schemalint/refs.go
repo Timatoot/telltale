@@ -140,13 +140,13 @@ func lintSchemaIDs(surface string, root map[string]any, opts Options) []linttype
 				}
 				childPath := appendPath(path, key)
 				if key == "$id" {
-					id, ok := node[key].(string)
-					if !ok || !altersSchemaBaseURI(id) {
+					if id, ok := node[key].(string); ok {
+						if altersSchemaBaseURI(id) {
+							findings = append(findings, remoteRefFinding(surface, jsonPointer(childPath),
+								"remote $id URI \""+excerptBytes(id, 120)+"\" alters base-URI resolution", excerptBytes(id, 160)))
+						}
 						continue
 					}
-					findings = append(findings, remoteRefFinding(surface, jsonPointer(childPath),
-						"remote $id URI \""+excerptBytes(id, 120)+"\" alters base-URI resolution", excerptBytes(id, 160)))
-					continue
 				}
 				walk(node[key], childPath, depth+1)
 			}

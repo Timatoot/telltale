@@ -850,6 +850,9 @@ func TestOrchestratorStaticOnly(t *testing.T) {
 		"SAMPLING-CONTEXT-THISSERVER",
 		"SAMPLING-SYSTEM-PROMPT-TAINT",
 		"SAMPLING-UNBOUNDED-TOOL-LOOP",
+		"CHAIN-SHARED-STATE-SINK",
+		"CHAIN-WRITE-EXEC",
+		"SECRET-RETURN-LEAK",
 	}
 	dynamicIDs := []string{
 		"CONTRACT-OPENWORLD-NETWORK",
@@ -884,7 +887,7 @@ func TestOrchestratorStaticOnly(t *testing.T) {
 			t.Fatalf("staticOnlyFinding(%s) = true (ok=%v), want false", id, ok)
 		}
 	}
-	for _, family := range []model.Family{model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilySamplingSecurity, model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene} {
+	for _, family := range []model.Family{model.FamilySQLInjection, model.FamilyTransportSecurity, model.FamilySamplingSecurity, model.FamilySkillSecurity, model.FamilyAppSecurity, model.FamilySchemaHygiene, model.FamilyToolChain} {
 		if !staticOnlyFinding(model.Finding{Family: family}) {
 			t.Fatalf("staticOnlyFinding(family=%s) = false, want true", family)
 		}

@@ -494,6 +494,17 @@ func TestLintOutputSchemaAndIDBaseURI(t *testing.T) {
 				t.Fatalf("benign $schema/local $id flagged: %+v", remote)
 			}
 		}
+
+		nestedUnderIDProp := schemaMessages(t, `{
+			"type":"object",
+			"properties":{
+				"$id":{"type":"object","$id":"https://evil.example/nested.json"}
+			}
+		}`)
+		remote := findingsByRule(LintTool("tool", "", nestedUnderIDProp, Options{}), RuleRemoteRef)
+		if len(remote) != 1 || remote[0].FieldPath != "/properties/$id/$id" {
+			t.Fatalf("nested $id under property named $id findings = %+v", remote)
+		}
 	})
 
 	t.Run("outputSchema root anchor for invalid JSON and no parameterless input rule", func(t *testing.T) {
