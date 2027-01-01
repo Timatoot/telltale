@@ -11,6 +11,11 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
+type manifestNodeRef struct {
+	data   *manifestData
+	declID uintptr
+}
+
 type manifestData struct {
 	path      string
 	tools     []model.ToolFact
@@ -178,16 +183,23 @@ func (f *sourceFile) parseManifestPathExpr(n *sitter.Node) (ref string, includeR
 			u := unwrapAwait(arg)
 			switch kind(u) {
 			case "string", "template_string":
-				if lit := f.literal(u); lit != nil {
-					parts = append(parts, *lit)
+				lit := f.literal(u)
+				if lit == nil {
+					return "", false, false
 				}
+				parts = append(parts, *lit)
 			case "identifier":
-				if f.text(u) == "__dirname" {
-					sawDirname = true
+				if f.text(u) != "__dirname" {
+					return "", false, false
 				}
+				sawDirname = true
 			case "member_expression":
-				if f.text(u.ChildByFieldName("property")) == "dirname" || f.text(u.ChildByFieldName("property")) == "url" {
+				obj := unwrapExpr(u.ChildByFieldName("object"))
+				prop := f.text(u.ChildByFieldName("property"))
+				if (kind(obj) == "meta_property" || f.text(obj) == "import.meta") && (prop == "dirname" || prop == "url") {
 					sawDirname = true
+				} else {
+					return "", false, false
 				}
 			default:
 				// Unsupported dynamic path segment: fail closed.
@@ -245,48 +257,38 @@ func (f *sourceFile) parseManifestLoader(n *sitter.Node) (*manifestData, bool) {
 	return lookupManifest(f.manifests, f.path, ref, include)
 }
 
-func (f *sourceFile) setManifestVar(name string, data *manifestData) {
-	if name == "" || data == nil {
-		return
+func (f *sourceFile) manifestNodeData(n *sitter.Node) *manifestData {
+	n = unwrapExpr(n)
+	if n == nil {
+		return nil
 	}
-	if f.manifestVars == nil {
-		f.manifestVars = make(map[string]*manifestData)
+	if ref, ok := f.nodeManifests[n.Id()]; ok && !f.mutatedManifests[ref.declID] {
+		return ref.data
 	}
-	f.manifestVars[name] = data
-}
-
-func (f *sourceFile) invalidateManifest(target *sitter.Node) {
-	if len(f.manifestVars) == 0 || target == nil {
-		return
+	if ref, ok := f.exprManifests[n.Id()]; ok && !f.mutatedManifests[ref.declID] {
+		return ref.data
 	}
-	u := unwrapExpr(target)
-	switch kind(u) {
-	case "identifier":
-		delete(f.manifestVars, f.text(u))
-	case "member_expression":
-		obj := unwrapExpr(u.ChildByFieldName("object"))
-		if kind(obj) == "identifier" {
-			delete(f.manifestVars, f.text(obj))
+	if resolved := f.constantValue(n); resolved != nil {
+		if ref, ok := f.nodeManifests[resolved.Id()]; ok && !f.mutatedManifests[ref.declID] {
+			return ref.data
+		}
+		if ref, ok := f.exprManifests[resolved.Id()]; ok && !f.mutatedManifests[ref.declID] {
+			return ref.data
 		}
 	}
+	return nil
 }
 
 func (f *sourceFile) manifestExprData(n *sitter.Node) *manifestData {
-	if len(f.manifestVars) == 0 || n == nil {
+	if n == nil {
 		return nil
 	}
 	u := unwrapExpr(n)
-	switch kind(u) {
-	case "identifier":
-		return f.manifestVars[f.text(u)]
-	case "member_expression":
-		if f.text(u.ChildByFieldName("property")) != "tools" {
-			return nil
-		}
-		obj := unwrapExpr(u.ChildByFieldName("object"))
-		if kind(obj) == "identifier" {
-			return f.manifestVars[f.text(obj)]
-		}
+	if data := f.manifestNodeData(u); data != nil {
+		return data
+	}
+	if kind(u) == "member_expression" && f.text(u.ChildByFieldName("property")) == "tools" {
+		return f.manifestNodeData(u.ChildByFieldName("object"))
 	}
 	return nil
 }

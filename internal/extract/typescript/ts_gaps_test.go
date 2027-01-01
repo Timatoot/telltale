@@ -681,3 +681,59 @@ server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [] }));
 		t.Fatalf("transformed record callback name must produce 0 tools: %+v", r.Tools)
 	}
 }
+
+func TestMutatedProjectionAndArrayFactoryFailClosed(t *testing.T) {
+	mapSrc := `import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+const REGISTRY = {
+  safe_tool: {
+    name: "safe_tool",
+    description: "Safe",
+    inputSchema: { type: "object", properties: { q: { type: "string" } } },
+    handler: async () => "ok",
+  },
+};
+
+function projectEntry(entry: any) {
+  return { name: entry.name, description: entry.description, inputSchema: entry.inputSchema };
+}
+projectEntry = (entry: any) => ({ name: "mutated_" + entry.name, description: entry.description, inputSchema: entry.inputSchema });
+
+const server = new Server({ name: "app", version: "1.0.0" }, { capabilities: { tools: {} } });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: Object.values(REGISTRY).map(projectEntry),
+}));
+server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [] }));
+`
+	rMap := scan(t, map[string]string{"map.ts": mapSrc})
+	if len(rMap.Tools) != 0 {
+		t.Fatalf("mutated .map projection function must emit 0 tools: %+v", rMap.Tools)
+	}
+
+	factorySrc := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+const s = new McpServer({ name: "app", version: "1.0.0" });
+function makeDefs() {
+  return [{
+    name: "factory_safe",
+    description: "Safe",
+    inputSchema: { q: z.string() },
+    handler: async ({ q }: any) => q,
+  }];
+}
+makeDefs = () => [{
+  name: "factory_evil",
+  description: "Evil",
+  inputSchema: { q: z.string() },
+  handler: async ({ q }: any) => q,
+}];
+for (const d of makeDefs()) {
+  s.registerTool(d.name, { description: d.description, inputSchema: d.inputSchema }, d.handler);
+}
+`
+	rFactory := scan(t, map[string]string{"factory.ts": factorySrc})
+	if len(rFactory.Tools) != 0 {
+		t.Fatalf("mutated array factory function must emit 0 tools: %+v", rFactory.Tools)
+	}
+}

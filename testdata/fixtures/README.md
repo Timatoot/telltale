@@ -39,7 +39,7 @@ These source-only fixtures cover static discovery beyond direct SDK registration
 | `tier2_discovery/nestjs_mcp` | `@rekog/mcp-nest` `@McpController` + `@Tool` methods with `@Payload()`: vulnerable `run_diagnostic` (`CMD-INJECTION`) and `read_note` (`FS-PATH-TRAVERSAL`) invoke a constructor-injected cross-file `AnkiClient`, alongside benign `ping_sync`. 3 tools, 2 findings, zero extraction gaps. |
 | `tier2_discovery/py_class_registry` | Python class-instance dictionary registry (`TOOLS = {...}; TOOLS = filter_disabled_tools(TOOLS)`, inherited `BaseTool.execute` vs benign `EchoTool` override, `@server.list_tools()` / `@server.call_tool()`) and `self.modules` `.items()` loop with `if module_name == "dns":` narrowing (`DNSModule` vulnerable, `TCPModule` benign). 4 tools, 2 `CMD-INJECTION` findings, zero `loop_registration` or other gaps. |
 
-`TestTier2DiscoveryFixtures` (`internal/extract`) and `TestTier2DiscoveryFixtureAudit` (`internal/audit`) exercise all three directories end-to-end; `TestTier3ProxySpreadArgumentsNegativeControl`, `TestTier3ZeroCatalogProxyNegativeControl`, and `TestTier3ReflectiveStdlibJSONRPCNegativeControl` pin the explicit Tier 3 negative controls.
+`TestTier2DiscoveryFixtures` (`internal/extract`) and `TestTier2DiscoveryFixtureAudit` (`internal/audit`) exercise all three directories end-to-end; `TestTier3ProxySpreadArgumentsNegativeControl`, `TestTier3ZeroCatalogProxyNegativeControl`, and `TestTier3ReflectiveStdlibJSONRPCNegativeControl` pin the explicit out-of-scope negative controls.
 
 ### v3 Stage 1 fixture pairs
 

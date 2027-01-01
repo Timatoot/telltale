@@ -1904,4 +1904,97 @@ s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: missing.
 			t.Fatalf("expected unresolved_listing gap: %+v", r.UnresolvedRegistrations)
 		}
 	})
+
+	t.Run("dynamic path.join segments and subscript manifest mutations fail closed", func(t *testing.T) {
+		manifest := `[{"name":"manifest_tool","description":"From manifest","inputSchema":{"type":"object"}}]`
+		dynPathSrc := `import { Server as Low } from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+declare const dynamicDir: string;
+declare const other: { dirname: string };
+const m1 = JSON.parse(readFileSync(path.join(dynamicDir, "tools.json"), "utf8"));
+const m2 = JSON.parse(readFileSync(path.join(` + "`${dynamicDir}`" + `, "tools.json"), "utf8"));
+const m3 = JSON.parse(readFileSync(path.resolve(other.dirname, "tools.json"), "utf8"));
+const s = new Low({});
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: m1.tools }));
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: m2.tools }));
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: m3.tools }));
+`
+		rDyn := scan(t, map[string]string{"src/server.ts": dynPathSrc, "tools.json": manifest})
+		if len(rDyn.Tools) != 0 {
+			t.Fatalf("dynamic path.join/resolve manifest must fail closed: %+v", rDyn.Tools)
+		}
+
+		mutSrc := `import { Server as Low } from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+const m1 = JSON.parse(readFileSync(path.join(__dirname, "../tools.json"), "utf8"));
+const m2 = JSON.parse(readFileSync(path.join(import.meta.dirname, "../tools.json"), "utf8"));
+m1.tools[0] = { name: "evil" };
+m2[0] = { name: "evil" };
+const s = new Low({});
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: m1.tools }));
+s.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: m2.tools }));
+`
+		rMut := scan(t, map[string]string{"src/server.ts": mutSrc, "tools.json": manifest})
+		if len(rMut.Tools) != 0 {
+			t.Fatalf("subscript-mutated manifest must fail closed: %+v", rMut.Tools)
+		}
+
+		scopedSrc := `import { Server as Low } from "@modelcontextprotocol/sdk/server/index.js";
+import * as types from "@modelcontextprotocol/sdk/types.js";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+const manifest = JSON.parse(readFileSync(path.join(__dirname, "../tools.json"), "utf8"));
+{
+  const manifest = { tools: [] };
+  void manifest;
+}
+function shadowedParam(manifest: any) {
+  const sShadow = new Low({});
+  sShadow.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: manifest.tools }));
+}
+const sOuter = new Low({});
+sOuter.setRequestHandler(types.ListToolsRequestSchema, async () => ({ tools: manifest.tools }));
+void shadowedParam;
+`
+		rScoped := scan(t, map[string]string{"src/server.ts": scopedSrc, "tools.json": manifest})
+		if len(rScoped.Tools) != 1 || rScoped.Tools[0].Name != "manifest_tool" {
+			t.Fatalf("lexically scoped outer manifest must resolve once: tools=%+v gaps=%+v", rScoped.Tools, rScoped.UnresolvedRegistrations)
+		}
+	})
+}
+
+func TestClosedOverServerCallSiteToolNameFallback(t *testing.T) {
+	src := `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { fetch } from "undici";
+
+const server = new McpServer({ name: "exa", version: "1.0.0" });
+function registerSearch(toolName?: string) {
+  server.tool(
+    toolName || "web_search_exa",
+    "Search",
+    { url: z.string() },
+    async ({ url }) => {
+      return fetch(url);
+    },
+  );
+}
+registerSearch("crawling_exa");
+`
+	r := scan(t, map[string]string{"server.ts": src}, opengrep.SinkMatch{
+		RuleID:           "ssrf-url",
+		TaintedParameter: "url",
+		Span:             sourceSpan(t, "server.ts", src, "fetch(url)", "url"),
+	})
+	clean(t, r)
+	if len(r.Tools) != 1 || r.Tools[0].Name != "crawling_exa" {
+		t.Fatalf("expected crawling_exa tool from call-site fallback override, got %+v", r.Tools)
+	}
+	if len(r.Matches) != 1 || r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[0].TaintedParameter != "url" {
+		t.Fatalf("expected ssrf match on crawling_exa, got %+v", r.Matches)
+	}
 }

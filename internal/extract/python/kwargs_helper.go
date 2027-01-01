@@ -1,8 +1,10 @@
 package python
 
 import (
+	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -31,6 +33,7 @@ type pendingKwargsHelper struct {
 	explicitTitle       bool
 	explicitAnnotations bool
 	explicitHints       bool
+	explicitHint        [3]bool
 	hasFallbackDoc      bool
 	fallbackDoc         *string
 	fallbackDocResolved bool
@@ -55,11 +58,111 @@ func appendModuleRegistrationGap(m *moduleSummary, site model.Location, reason s
 	})
 }
 
-func (f *sourceFile) kwargsConstExpr(n *sitter.Node, env *scope) *constExpr {
+func (f *sourceFile) withShadowedScope(env *scope, shadowed map[string]bool) *scope {
+	if env == nil || len(shadowed) == 0 {
+		return env
+	}
+	names := make(map[string]binding, len(shadowed))
+	writes := maps.Clone(env.writes)
+	if writes == nil {
+		writes = make(map[string]bool, len(shadowed))
+	}
+	for name := range shadowed {
+		names[name] = binding{}
+		writes[name] = true
+	}
+	return &scope{parent: env, names: names, writes: writes}
+}
+
+func (f *sourceFile) collectLocalTargets(body *sitter.Node) (map[string]bool, bool) {
+	locals := make(map[string]bool)
+	if body == nil {
+		return locals, true
+	}
+	steps := 0
+	complete := true
+	var walk func(n *sitter.Node, depth int)
+	walk = func(n *sitter.Node, depth int) {
+		if n == nil || !complete {
+			return
+		}
+		if depth > maxDepth || steps >= 20000 {
+			complete = false
+			return
+		}
+		steps++
+		if n.Id() != body.Id() {
+			switch n.Kind() {
+			case "function_definition", "class_definition", "lambda":
+				if name := n.ChildByFieldName("name"); name != nil {
+					locals[f.text(name)] = true
+				}
+				return
+			}
+		}
+		switch n.Kind() {
+		case "assignment", "augmented_assignment", "named_expression":
+			f.eachTarget(n.ChildByFieldName("left"), func(name string) { locals[name] = true }, 0)
+			if left := n.ChildByFieldName("left"); left == nil {
+				f.eachTarget(n.ChildByFieldName("name"), func(name string) { locals[name] = true }, 0)
+			}
+		case "for_statement":
+			f.eachTarget(n.ChildByFieldName("left"), func(name string) { locals[name] = true }, 0)
+		case "as_pattern":
+			if alias := n.ChildByFieldName("alias"); alias != nil {
+				if alias.Kind() == "as_pattern_target" {
+					alias = firstChild(alias)
+				}
+				f.eachTarget(alias, func(name string) { locals[name] = true }, 0)
+			}
+		case "delete_statement":
+			for target := range children(n) {
+				f.eachTarget(target, func(name string) { locals[name] = true }, 0)
+			}
+		case "import_statement", "import_from_statement":
+			for item := range children(n) {
+				if mod := n.ChildByFieldName("module_name"); mod != nil && mod.Id() == item.Id() {
+					continue
+				}
+				if item.Kind() == "aliased_import" {
+					if alias := item.ChildByFieldName("alias"); alias != nil {
+						locals[f.text(alias)] = true
+					}
+				} else if item.Kind() == "dotted_name" {
+					first, _, _ := strings.Cut(f.text(item), ".")
+					if first != "" {
+						locals[first] = true
+					}
+				}
+			}
+		}
+		for child := range children(n) {
+			walk(child, depth+1)
+		}
+	}
+	walk(body, 0)
+	return locals, complete
+}
+
+func (f *sourceFile) collectFnShadowedNames(fn, body *sitter.Node) (map[string]bool, bool) {
+	shadowed, ok := f.collectLocalTargets(body)
+	if !ok {
+		return nil, false
+	}
+	for _, p := range f.rawFunctionParams(fn) {
+		shadowed[p.name] = true
+	}
+	return shadowed, true
+}
+
+func (f *sourceFile) kwargsConstExpr(n *sitter.Node, env *scope, shadowed map[string]bool) *constExpr {
 	if n == nil || f.remaining < 0 {
 		return nil
 	}
-	ce := f.buildConstExpr(n, env)
+	if n.Kind() == "identifier" && shadowed[f.text(n)] {
+		return nil
+	}
+	ce := f.buildConstExpr(n, f.withShadowedScope(env, shadowed))
 	if ce == nil {
 		return nil
 	}
@@ -126,7 +229,7 @@ func (f *sourceFile) kwargsHelperCallRef(args *sitter.Node, env *scope) (summary
 	return f.callsiteSummaryRef(inner.ChildByFieldName("function"), env)
 }
 
-func (f *sourceFile) kwargsExplicitFlags(args *sitter.Node) (hasTitle, hasAnnotations, hasHints bool) {
+func (f *sourceFile) kwargsExplicitFlags(args *sitter.Node) (hasTitle, hasAnnotations, hasHints bool, explicitHint [3]bool) {
 	for arg := range children(args) {
 		if arg.Kind() != "keyword_argument" {
 			continue
@@ -141,11 +244,12 @@ func (f *sourceFile) kwargsExplicitFlags(args *sitter.Node) (hasTitle, hasAnnota
 			for i, key := range hintKeys {
 				if name == key || name == hintSnakeKeys[i] {
 					hasHints = true
+					explicitHint[i] = true
 				}
 			}
 		}
 	}
-	return hasTitle, hasAnnotations, hasHints
+	return hasTitle, hasAnnotations, hasHints, explicitHint
 }
 
 type kwargsReturnDictSummary struct {
@@ -159,7 +263,7 @@ type kwargsReturnDictSummary struct {
 	ann                 *kwargsAnnotationSummary
 }
 
-func summarizeKwargsReturnDict(f *sourceFile, dict *sitter.Node, env *scope) (r kwargsReturnDictSummary, ok bool) {
+func summarizeKwargsReturnDict(f *sourceFile, dict *sitter.Node, env *scope, shadowed map[string]bool) (r kwargsReturnDictSummary, ok bool) {
 	if dict == nil || dict.Kind() != "dictionary" || dict.NamedChildCount() > maxStaticListItems {
 		return r, false
 	}
@@ -170,7 +274,7 @@ func summarizeKwargsReturnDict(f *sourceFile, dict *sitter.Node, env *scope) (r 
 	if v, present := keys["name"]; present {
 		r.hasName = true
 		if v.Kind() != "none" {
-			r.nameExpr = f.kwargsConstExpr(v, env)
+			r.nameExpr = f.kwargsConstExpr(v, env, shadowed)
 		}
 	}
 	if v, present := keys["title"]; present {
@@ -178,7 +282,7 @@ func summarizeKwargsReturnDict(f *sourceFile, dict *sitter.Node, env *scope) (r 
 		if v.Kind() == "none" {
 			r.titleNone = true
 		} else {
-			r.titleExpr = f.kwargsConstExpr(v, env)
+			r.titleExpr = f.kwargsConstExpr(v, env, shadowed)
 		}
 	}
 	if v, present := keys["description"]; present {
@@ -186,7 +290,7 @@ func summarizeKwargsReturnDict(f *sourceFile, dict *sitter.Node, env *scope) (r 
 		if v.Kind() == "none" {
 			r.descNone = true
 		} else {
-			r.descExpr = f.kwargsConstExpr(v, env)
+			r.descExpr = f.kwargsConstExpr(v, env, shadowed)
 		}
 	}
 	if v, present := keys["annotations"]; present {
@@ -194,7 +298,7 @@ func summarizeKwargsReturnDict(f *sourceFile, dict *sitter.Node, env *scope) (r 
 		if v.Kind() == "none" {
 			r.annNone = true
 		} else {
-			r.ann, ok = f.summarizeKwargsAnnotation(v, env)
+			r.ann, ok = f.summarizeKwargsAnnotation(v, env, shadowed)
 			if !ok {
 				r.ann = nil
 			}
@@ -285,6 +389,10 @@ func (f *sourceFile) summarizeKwargsHelper(fn *sitter.Node, outer *scope) *kwarg
 	if !ok || len(returns) == 0 {
 		return nil
 	}
+	shadowed, shadowedOK := f.collectFnShadowedNames(fn, body)
+	if !shadowedOK {
+		return nil
+	}
 	fields := make([]kwargsReturnDictSummary, 0, len(returns))
 	for _, ret := range returns {
 		if f.remaining < 0 {
@@ -297,7 +405,7 @@ func (f *sourceFile) summarizeKwargsHelper(fn *sitter.Node, outer *scope) *kwarg
 		if expr == nil || expr.Kind() != "dictionary" {
 			return nil
 		}
-		parsed, parsedOK := summarizeKwargsReturnDict(f, expr, outer)
+		parsed, parsedOK := summarizeKwargsReturnDict(f, expr, outer, shadowed)
 		if !parsedOK {
 			return nil
 		}
@@ -511,11 +619,11 @@ func applyKwargsHelperSummary(m *moduleSummary, t *registration, p *pendingKwarg
 			t.DeclaredTitle, t.TitleOpaque, t.pendingTitle = nil, true, nil
 		}
 	}
-	if !p.explicitAnnotations && !p.explicitHints {
+	if !p.explicitAnnotations {
 		if s.annotations != nil {
-			applyKwargsAnnotationSummary(t, s.annotations)
+			mergeKwargsAnnotationSummary(t, s.annotations, p.explicitHint)
 		} else if s.hasDynamicAnnotations {
-			applyDynamicKwargsAnnotations(t)
+			applyDynamicKwargsAnnotationsWithExplicit(t, p.explicitHint)
 		}
 	}
 }

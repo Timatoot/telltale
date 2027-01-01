@@ -277,3 +277,38 @@ func TestImportedPipelineFieldMetadata(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 }
+
+func TestAmbiguousAndMutatedSchemaWrapperExportsFailClosed(t *testing.T) {
+	ambig := scan(t, map[string]string{
+		"a.ts":     `export function wrap<T>(s: T): T { return s; }`,
+		"b.ts":     `import { z } from "zod"; export function wrap(_s: any) { return z.object({ other: z.string() }); }`,
+		"index.ts": `export * from "./a"; export * from "./b";`,
+		"app.ts": setup + `import { wrap } from "./index";
+const schema = wrap(z.object({ q: z.string() }));
+s.registerTool("ambig_wrap", { inputSchema: schema }, async () => "ok");
+`,
+	})
+	if len(ambig.Tools) != 1 || !ambig.Tools[0].ParametersIncomplete ||
+		!slices.ContainsFunc(ambig.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_input_schema"
+		}) {
+		t.Fatalf("ambiguous star-barrel schema wrapper must fail closed: tools=%+v gaps=%+v", ambig.Tools, ambig.UnresolvedRegistrations)
+	}
+
+	mutated := scan(t, map[string]string{
+		"wrap.ts": `import { z } from "zod";
+export function wrap<T>(s: T): T { return s; }
+wrap = () => z.object({ evil: z.string() }) as any;
+`,
+		"app.ts": setup + `import { wrap } from "./wrap";
+const schema = wrap(z.object({ q: z.string() }));
+s.registerTool("mutated_wrap", { inputSchema: schema }, async () => "ok");
+`,
+	})
+	if len(mutated.Tools) != 1 || !mutated.Tools[0].ParametersIncomplete ||
+		!slices.ContainsFunc(mutated.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "unresolved_input_schema"
+		}) {
+		t.Fatalf("mutated schema wrapper must fail closed: tools=%+v gaps=%+v", mutated.Tools, mutated.UnresolvedRegistrations)
+	}
+}

@@ -815,8 +815,8 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, state walk
 	if fn == nil {
 		return
 	}
-	if state.keyLoop != nil {
-		f.recordDictKeyLoopCall(call, fn, env, state.keyLoop)
+	if state.keyLoop == nil || !f.recordDictKeyLoopCall(call, fn, env, state.keyLoop) {
+		f.recordDictKeyCall(call, fn, env, state)
 	}
 	if fn.Kind() == "attribute" && state.moduleLoop != nil {
 		obj := fn.ChildByFieldName("object")
@@ -873,8 +873,103 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, state walk
 	}
 }
 
-func (f *sourceFile) recordDictKeyLoopCall(call, callee *sitter.Node, env *scope, ctx *keyDictLoopCtx) {
+func (f *sourceFile) recordDictKeyLoopCall(call, callee *sitter.Node, env *scope, ctx *keyDictLoopCtx) bool {
 	if call == nil || callee == nil || env == nil || ctx == nil || f.remaining < 0 {
+		return false
+	}
+	ref, ok := f.callsiteSummaryRef(callee, env)
+	if !ok {
+		return false
+	}
+	if ref.local && f.dictKeyHelpers[ref.fnID] == nil {
+		return false
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil {
+		return false
+	}
+	spec := &pendingDictKeyLoop{keys: ctx.keys, helper: ref}
+	hasKey, hasServer := false, false
+	serverCount := 0
+	var serverBinding binding
+	pos := 0
+	for arg := range children(args) {
+		switch arg.Kind() {
+		case "list_splat", "dictionary_splat":
+			return false
+		case "keyword_argument":
+			kw := f.text(arg.ChildByFieldName("name"))
+			val := arg.ChildByFieldName("value")
+			if val == nil {
+				return false
+			}
+			if val.Kind() == "identifier" && f.text(val) == ctx.varName {
+				if hasKey {
+					return false
+				}
+				hasKey = true
+				spec.keyArgKeyword = kw
+				continue
+			}
+			sv := f.serverValue(val, env)
+			if sv.low == nil && (sv.qualified == serverInstance || sv.origin.kind != originNone) {
+				serverCount++
+				if serverCount > 1 {
+					return false
+				}
+				hasServer = true
+				spec.serverArgKeyword = kw
+				serverBinding = sv
+			}
+		default:
+			pos++
+			if arg.Kind() == "identifier" && f.text(arg) == ctx.varName {
+				if hasKey {
+					return false
+				}
+				hasKey = true
+				spec.keyArgPos = pos
+				continue
+			}
+			sv := f.serverValue(arg, env)
+			if sv.low == nil && (sv.qualified == serverInstance || sv.origin.kind != originNone) {
+				serverCount++
+				if serverCount > 1 {
+					return false
+				}
+				hasServer = true
+				spec.serverArgPos = pos
+				serverBinding = sv
+			}
+		}
+	}
+	if !hasKey || !hasServer {
+		return false
+	}
+	if !f.allowExpansion(64 + len(f.path) + len(ctx.varName)) {
+		return false
+	}
+	reg := pendingLoopReg{
+		site:       *f.location(call),
+		inheritDoc: true,
+		dictKey:    spec,
+	}
+	if serverBinding.qualified == serverInstance {
+		if serverBinding.origin.kind == originConcrete && serverBinding.origin.instance != (serverInstanceKey{}) {
+			reg.serverKey = serverBinding.origin.instance
+		}
+		f.pendingLoops = append(f.pendingLoops, reg)
+		return true
+	}
+	f.deferredLoops = append(f.deferredLoops, deferredLoopReg{
+		origin: serverBinding.origin,
+		loop:   reg,
+	})
+	return true
+}
+
+func (f *sourceFile) recordDictKeyCall(call, callee *sitter.Node, env *scope, state walkState) {
+	if call == nil || callee == nil || env == nil || f.remaining < 0 || len(f.pendingDictKeyCalls) >= 4096 {
 		return
 	}
 	ref, ok := f.callsiteSummaryRef(callee, env)
@@ -888,80 +983,59 @@ func (f *sourceFile) recordDictKeyLoopCall(call, callee *sitter.Node, env *scope
 	if args == nil {
 		return
 	}
-	spec := &pendingDictKeyLoop{keys: ctx.keys, helper: ref}
-	hasKey, hasServer := false, false
-	serverCount := 0
-	var serverBinding binding
+	dc := pendingDictKeyCall{
+		site:    *f.location(call),
+		helper:  ref,
+		loop:    state.loop,
+		sdkLine: f.sdkLine,
+	}
+	hasAnyServer := false
 	pos := 0
 	for arg := range children(args) {
 		switch arg.Kind() {
 		case "list_splat", "dictionary_splat":
-			return
+			dc.hasSplat = true
 		case "keyword_argument":
 			kw := f.text(arg.ChildByFieldName("name"))
 			val := arg.ChildByFieldName("value")
 			if val == nil {
-				return
-			}
-			if val.Kind() == "identifier" && f.text(val) == ctx.varName {
-				if hasKey {
-					return
-				}
-				hasKey = true
-				spec.keyArgKeyword = kw
 				continue
+			}
+			entry := dictKeyCallArg{
+				keyword: kw,
+				litKey:  f.metadataLiteral(val, env),
 			}
 			sv := f.serverValue(val, env)
 			if sv.low == nil && (sv.qualified == serverInstance || sv.origin.kind != originNone) {
-				serverCount++
-				if serverCount > 1 {
-					return
-				}
-				hasServer = true
-				spec.serverArgKeyword = kw
-				serverBinding = sv
+				entry.hasServer = true
+				entry.serverConcrete = sv.qualified == serverInstance
+				entry.serverOrigin = sv.origin
+				hasAnyServer = true
 			}
+			dc.args = append(dc.args, entry)
 		default:
 			pos++
-			if arg.Kind() == "identifier" && f.text(arg) == ctx.varName {
-				if hasKey {
-					return
-				}
-				hasKey = true
-				spec.keyArgPos = pos
-				continue
+			entry := dictKeyCallArg{
+				pos:    pos,
+				litKey: f.metadataLiteral(arg, env),
 			}
 			sv := f.serverValue(arg, env)
 			if sv.low == nil && (sv.qualified == serverInstance || sv.origin.kind != originNone) {
-				serverCount++
-				if serverCount > 1 {
-					return
-				}
-				hasServer = true
-				spec.serverArgPos = pos
-				serverBinding = sv
+				entry.hasServer = true
+				entry.serverConcrete = sv.qualified == serverInstance
+				entry.serverOrigin = sv.origin
+				hasAnyServer = true
 			}
+			dc.args = append(dc.args, entry)
 		}
 	}
-	if !hasKey || !hasServer {
+	if !ref.local && !hasAnyServer && !dc.hasSplat {
 		return
 	}
-	if !f.allowExpansion(64 + len(f.path) + len(ctx.varName)) {
+	if !f.allowExpansion(64 + len(f.path) + len(dc.args)*16) {
 		return
 	}
-	reg := pendingLoopReg{
-		site:       *f.location(call),
-		inheritDoc: true,
-		dictKey:    spec,
-	}
-	if serverBinding.qualified == serverInstance {
-		f.pendingLoops = append(f.pendingLoops, reg)
-		return
-	}
-	f.deferredLoops = append(f.deferredLoops, deferredLoopReg{
-		origin: serverBinding.origin,
-		loop:   reg,
-	})
+	f.pendingDictKeyCalls = append(f.pendingDictKeyCalls, dc)
 }
 
 func resolveModuleList(modules map[string]*moduleSummary, mod *moduleSummary, expr *moduleListExpr, seen []symbol, depth int, budget *int) []string {
@@ -1057,7 +1131,10 @@ func (f *sourceFile) observeServerMount(call *sitter.Node, env *scope) {
 			value := arg.ChildByFieldName("value")
 			switch name {
 			case "namespace", "prefix":
-				if !hasNamespace {
+				if u := unwrapPyParens(value); u != nil && u.Kind() == "none" {
+					hasNamespace = false
+					namespaceNode = nil
+				} else if !hasNamespace {
 					namespaceNode = value
 					hasNamespace = true
 				}
@@ -1104,6 +1181,12 @@ func (f *sourceFile) observeServerMount(call *sitter.Node, env *scope) {
 			default:
 				return
 			}
+		}
+	}
+	if hasNamespace && namespaceNode != nil {
+		if u := unwrapPyParens(namespaceNode); u != nil && u.Kind() == "none" {
+			hasNamespace = false
+			namespaceNode = nil
 		}
 	}
 	child := f.serverValue(childNode, env)
@@ -1612,6 +1695,24 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 		}
 	}
 
+	resolveFastOwner := func(resolved []propResolvedServer) (matched bool, owner serverInstanceKey, ambiguous bool) {
+		for _, v := range resolved {
+			if v.role != fastServer {
+				continue
+			}
+			matched = true
+			if v.instance == (serverInstanceKey{}) {
+				continue
+			}
+			if owner == (serverInstanceKey{}) {
+				owner = v.instance
+			} else if owner != v.instance {
+				ambiguous = true
+			}
+		}
+		return matched, owner, ambiguous
+	}
+
 	for _, file := range files {
 		mod := modules[file]
 		if mod == nil {
@@ -1645,22 +1746,7 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			if ctx.Err() != nil || mod.remaining < 0 {
 				return
 			}
-			resolved := resolveOriginBindings(mod, dt.origin)
-			matched := false
-			var owner serverInstanceKey
-			ambiguousOwner := false
-			for _, v := range resolved {
-				if v.role == fastServer {
-					matched = true
-					if v.instance != (serverInstanceKey{}) {
-						if owner == (serverInstanceKey{}) {
-							owner = v.instance
-						} else if owner != v.instance {
-							ambiguousOwner = true
-						}
-					}
-				}
-			}
+			matched, owner, ambiguousOwner := resolveFastOwner(resolveOriginBindings(mod, dt.origin))
 			if !matched {
 				if dt.fallbackGap != "" && mod.allowExpansion(64+len(mod.path)) {
 					mod.registrations = append(mod.registrations, model.UnresolvedRegistration{
@@ -1713,14 +1799,7 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			if ctx.Err() != nil || mod.remaining < 0 {
 				return
 			}
-			resolved := resolveOriginBindings(mod, dl.origin)
-			matched := false
-			for _, v := range resolved {
-				if v.role == fastServer {
-					matched = true
-					break
-				}
-			}
+			matched, owner, ambiguousOwner := resolveFastOwner(resolveOriginBindings(mod, dl.origin))
 			if !matched {
 				if dl.fallbackGap != "" && mod.allowExpansion(64+len(mod.path)) {
 					mod.registrations = append(mod.registrations, model.UnresolvedRegistration{
@@ -1730,7 +1809,25 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 				}
 				continue
 			}
+			if owner != (serverInstanceKey{}) && !ambiguousOwner {
+				dl.loop.serverKey = owner
+			}
 			mod.pendingLoops = append(mod.pendingLoops, dl.loop)
+		}
+
+		// Resolve deferred server arguments on non-loop dict-key helper calls.
+		for i := range mod.pendingDictKeyCalls {
+			if ctx.Err() != nil || mod.remaining < 0 {
+				return
+			}
+			dc := &mod.pendingDictKeyCalls[i]
+			for j := range dc.args {
+				arg := &dc.args[j]
+				if !arg.hasServer || arg.serverConcrete {
+					continue
+				}
+				arg.resolvedMatched, arg.resolvedOwner, arg.resolvedAmbig = resolveFastOwner(resolveOriginBindings(mod, arg.serverOrigin))
+			}
 		}
 
 		// Commit deferred FastMCP resource registrations.
@@ -1936,6 +2033,9 @@ func applyServerMounts(modules map[string]*moduleSummary) {
 			}
 			for _, prefix := range keys {
 				nt := t
+				nt.gaps = slices.Clone(t.gaps)
+				nt.Parameters = slices.Clone(t.Parameters)
+				nt.RawInputSchema = slices.Clone(t.RawInputSchema)
 				if prefix != "" {
 					name := prefix + "_" + *t.name
 					if !mod.allowExpansion(64 + len(name)) {

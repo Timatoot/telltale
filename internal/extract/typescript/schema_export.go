@@ -963,16 +963,21 @@ func fieldSchemaToSummary(fs fieldSchemaSummary) schemaSummary {
 }
 
 func resolveSchemaWrapperExport(index moduleIndex, ref importRef, stack []importRef, depth int, budget *int) bool {
+	matched, result := resolveSchemaWrapperExportMatch(index, ref, stack, depth, budget)
+	return matched && result
+}
+
+func resolveSchemaWrapperExportMatch(index moduleIndex, ref importRef, stack []importRef, depth int, budget *int) (bool, bool) {
 	if depth > maxPropDepth || ref.file == "" || ref.name == "" || ref.name == "*" || budget == nil {
-		return false
+		return false, false
 	}
 	*budget -= 16
 	if *budget < 0 {
-		return false
+		return false, false
 	}
 	mod := index[ref.file]
 	if mod == nil || slices.Contains(stack, ref) {
-		return false
+		return false, false
 	}
 	next := make([]importRef, len(stack)+1)
 	copy(next, stack)
@@ -984,28 +989,31 @@ func resolveSchemaWrapperExport(index moduleIndex, ref importRef, stack []import
 	}
 	if imp, ok := mod.schemaWrapperImports[ref.name]; ok {
 		if matched {
-			return false
+			return false, false
 		}
-		return resolveSchemaWrapperExport(index, imp, next, depth+1, budget)
+		return resolveSchemaWrapperExportMatch(index, imp, next, depth+1, budget)
 	}
 	if matched {
-		return result
+		return true, result
 	}
 	if ref.name == "default" || ref.name == "" {
-		return false
+		return false, false
 	}
+	foundMatched := false
+	foundResult := false
 	for _, file := range mod.stars {
-		if slices.Contains(stack, importRef{file: file, name: ref.name}) {
-			continue
-		}
-		if resolveSchemaWrapperExport(index, importRef{file: file, name: ref.name}, next, depth+1, budget) {
-			return true
-		}
+		m, r := resolveSchemaWrapperExportMatch(index, importRef{file: file, name: ref.name}, next, depth+1, budget)
 		if *budget < 0 {
-			return false
+			return false, false
+		}
+		if m {
+			if foundMatched {
+				return false, false
+			}
+			foundMatched, foundResult = true, r
 		}
 	}
-	return false
+	return foundMatched, foundResult
 }
 
 func (m *moduleSummary) evalSchema(index moduleIndex, expr *schemaExpr, stack []importRef, depth int) (schemaSummary, bool) {

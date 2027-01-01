@@ -251,6 +251,16 @@ type loopRegSpec struct {
 	hasConfig   bool
 	wholeObject bool
 
+	arg1IsSchema        bool
+	schemaKey           string
+	configWholeExcluded []string
+	staticDesc          *string
+	descDefault         *string
+	staticTitle         *string
+	titleDefault        *string
+	staticAnn           *annotationSummary
+	staticSchema        *schemaExpr
+
 	bindings                  []loopBinding
 	handlerPlan               loopHandlerPlan
 	schemaBinding             string
@@ -285,7 +295,7 @@ func (f *sourceFile) nodeHandlerRef(n *sitter.Node) (handlerRef, bool) {
 		return handlerRef{body: f.body(n)}, true
 	}
 	if ref, ok := f.nodeHandlers[n.Id()]; ok {
-		if ref.body != nil || ref.imported.file != "" {
+		if !handlerRefEmpty(ref) {
 			return ref, true
 		}
 	}
@@ -297,7 +307,7 @@ func (f *sourceFile) nodeHandlerRef(n *sitter.Node) (handlerRef, bool) {
 		if isFunction(resolved) {
 			return handlerRef{body: f.body(resolved)}, true
 		}
-		if ref, ok := f.nodeHandlers[resolved.Id()]; ok && (ref.body != nil || ref.imported.file != "") {
+		if ref, ok := f.nodeHandlers[resolved.Id()]; ok && !handlerRefEmpty(ref) {
 			return ref, true
 		}
 	}
@@ -1303,8 +1313,14 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 	// Temporary unique ID; recomputeToolIDs will assign final deterministic IDs.
 	t.ToolID = model.ToolIDForLanguage(m.lang, m.path, desc.name, toolIdx+1)
 
+	excluded := func(k string) bool { return spec != nil && slices.Contains(spec.configWholeExcluded, k) }
+
 	useDesc := isListing || spec == nil || spec.hasDesc || spec.hasConfig || spec.wholeObject
-	if useDesc {
+	if spec != nil && spec.staticDesc != nil {
+		s := *spec.staticDesc
+		t.DeclaredDescription = &s
+		t.DescriptionResolved = true
+	} else if useDesc && !excluded("description") {
 		switch {
 		case desc.desc != nil:
 			t.DeclaredDescription = desc.desc
@@ -1317,11 +1333,18 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 			m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
 				ToolID: t.ToolID, Field: "description",
 			})
+		case spec != nil && spec.descDefault != nil:
+			s := *spec.descDefault
+			t.DeclaredDescription = &s
+			t.DescriptionResolved = true
 		}
 	}
 
 	useTitle := isListing || spec == nil || spec.hasTitle || spec.hasConfig || spec.wholeObject
-	if useTitle {
+	if spec != nil && spec.staticTitle != nil {
+		s := *spec.staticTitle
+		t.DeclaredTitle = &s
+	} else if useTitle && !excluded("title") {
 		switch {
 		case desc.title != nil:
 			t.DeclaredTitle = desc.title
@@ -1333,11 +1356,30 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 			m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
 				ToolID: t.ToolID, Field: "title",
 			})
+		case spec != nil && spec.titleDefault != nil:
+			s := *spec.titleDefault
+			t.DeclaredTitle = &s
 		}
 	}
 
 	useAnn := isListing || spec == nil || spec.hasAnn || spec.hasConfig || spec.wholeObject
-	if useAnn && desc.hasAnnotations && desc.annotations != nil {
+	if spec != nil && spec.staticAnn != nil {
+		if spec.staticAnn.ref.file != "" {
+			m.pendingAnnotations = append(m.pendingAnnotations, pendingAnnotation{toolIdx: toolIdx, ref: spec.staticAnn.ref})
+		} else {
+			t.Annotations = spec.staticAnn.annotations
+			t.AnnotationTitleOpaque = spec.staticAnn.titleOpaque
+			if spec.staticAnn.titleExpr != nil {
+				t.AnnotationTitleOpaque = true
+				m.pendingDescs = append(m.pendingDescs, pendingDesc{toolIdx: toolIdx, field: "annotation:title", expr: spec.staticAnn.titleExpr})
+			}
+			for _, field := range spec.staticAnn.unresolved {
+				m.result.UnresolvedDescriptions = append(m.result.UnresolvedDescriptions, model.UnresolvedDescription{
+					ToolID: t.ToolID, Field: field,
+				})
+			}
+		}
+	} else if useAnn && !excluded("annotations") && desc.hasAnnotations && desc.annotations != nil {
 		t.Annotations = desc.annotations.annotations
 		t.AnnotationTitleOpaque = desc.annotations.titleOpaque
 		if desc.annotations.titleExpr != nil {
@@ -1353,7 +1395,12 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 
 	schemaRequired := isListing
 	useSchema := isListing || spec == nil || spec.hasSchema || spec.hasConfig || spec.wholeObject
-	if useSchema && (schemaRequired || !desc.configComplete || desc.hasSchemaField) {
+	if spec != nil && spec.staticSchema != nil {
+		if m.pendingSchemas == nil {
+			m.pendingSchemas = make(map[int]pendingSchema)
+		}
+		m.pendingSchemas[toolIdx] = pendingSchema{expr: spec.staticSchema, mode: pendingDirect}
+	} else if useSchema && !excluded("inputSchema") && (schemaRequired || !desc.configComplete || desc.hasSchemaField) {
 		if desc.schemaExpr != nil {
 			if m.pendingSchemas == nil {
 				m.pendingSchemas = make(map[int]pendingSchema)
@@ -1483,6 +1530,13 @@ func cloneLoopWrapperBody(wrapper, inner *handlerBody, innerPos int) *handlerBod
 	combined.graph.Edges = slices.Clone(wrapper.graph.Edges)
 	combined.calls = slices.Clone(wrapper.calls)
 	combined.interfile = slices.Clone(wrapper.interfile)
+	for _, hit := range inner.interfile {
+		if !hit.slot.Request && hit.slot.Position == innerPos {
+			copied := hit
+			copied.slot.Position = 1
+			combined.interfile = append(combined.interfile, copied)
+		}
+	}
 	combined.branches = maps.Clone(wrapper.branches)
 	combined.branchReqPos = maps.Clone(wrapper.branchReqPos)
 	combined.pendingBranches = slices.Clone(wrapper.pendingBranches)
@@ -1657,7 +1711,9 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 			if pos < 1 {
 				pos = 1
 			}
+			entryPos := pos
 			if plan.wrapperBody != nil {
+				entryPos = 1
 				innerBody, resolved := m.resolve(index, innerRef, nil)
 				if m.remaining < 0 {
 					return
@@ -1684,7 +1740,7 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 				desc.hasAnnotations = true
 			}
 			prepared = append(prepared, desc)
-			positions = append(positions, pos)
+			positions = append(positions, entryPos)
 		}
 		if failed {
 			m.remaining -= 64 + len(loop.site.Path)
@@ -3218,7 +3274,11 @@ func (f *sourceFile) findLoopHandlerRefInCallback(fn *sitter.Node, ctx *staticLo
 	invalid := false
 	var visit func(*sitter.Node, int)
 	visit = func(n *sitter.Node, depth int) {
-		if n == nil || invalid || depth > maxDepth || f.remaining < 0 {
+		if n == nil || invalid {
+			return
+		}
+		if depth > maxDepth || f.remaining < 0 {
+			invalid = true
 			return
 		}
 		f.remaining--
@@ -3844,27 +3904,33 @@ func (f *sourceFile) loopCallbackForwardsHandler(fn *sitter.Node, ctx *staticLoo
 		return false
 	}
 	found := false
+	invalid := false
 	var visit func(*sitter.Node, int)
 	visit = func(n *sitter.Node, depth int) {
-		if n == nil || found || depth > maxDepth || f.remaining < 0 {
+		if n == nil || invalid {
+			return
+		}
+		if depth > maxDepth || f.remaining < 0 {
+			invalid = true
 			return
 		}
 		f.remaining--
-		if n.Id() != fn.Id() && isFunction(n) {
+		if n.Id() != fn.Id() && (isFunction(n) || kind(n) == "class" || kind(n) == "class_declaration" || kind(n) == "abstract_class_declaration") {
+			if f.subtreeHasBodyRisk(n, depth) {
+				invalid = true
+			}
 			return
 		}
 		if n.Kind() == "call_expression" {
 			callee := unwrapExpr(n.ChildByFieldName("function"))
 			if kind(callee) == "identifier" && ctx.destructured[f.text(callee)] == loopFieldHandler {
 				found = true
-				return
 			}
 			if kind(callee) == "member_expression" && ctx.itemVar != "" {
 				obj := unwrapExpr(callee.ChildByFieldName("object"))
 				if kind(obj) == "identifier" && f.text(obj) == ctx.itemVar &&
 					mapDescriptorFieldName(f.text(callee.ChildByFieldName("property"))) == loopFieldHandler {
 					found = true
-					return
 				}
 			}
 		}
@@ -3873,7 +3939,7 @@ func (f *sourceFile) loopCallbackForwardsHandler(fn *sitter.Node, ctx *staticLoo
 		}
 	}
 	visit(body, 0)
-	return found
+	return found && !invalid && f.remaining >= 0
 }
 
 func (f *sourceFile) matchStaticWrapperLoopCall(call *sitter.Node) (*loopRegSpec, *toolListExpr) {
@@ -3906,54 +3972,301 @@ func (f *sourceFile) matchStaticWrapperLoopCall(call *sitter.Node) (*loopRegSpec
 		spec.hasConfig = true
 	} else {
 		cfgNode := unwrapExpr(args[1])
-		if kind(cfgNode) != "object" {
-			return nil, nil
-		}
-		obj := f.object(cfgNode)
-		if !obj.complete {
-			return nil, nil
-		}
-		for _, key := range slices.Sorted(maps.Keys(obj.values)) {
-			val := obj.values[key]
-			switch key {
-			case "description":
-				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldDescription {
-					return nil, nil
-				}
-				spec.hasDesc = true
-			case "title":
-				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldTitle {
-					return nil, nil
-				}
-				spec.hasTitle = true
-			case "inputSchema", "schema", "parameters":
-				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldSchema {
-					return nil, nil
-				}
-				spec.hasSchema = true
-			case "annotations":
-				if f.classifyWrapperLoopExpr(val, ctx) != loopFieldAnnotations {
-					return nil, nil
-				}
-				spec.hasAnn = true
-			case "outputSchema", "_meta", "icons", "execution":
-			default:
+		if kind(cfgNode) == "object" {
+			obj := f.object(cfgNode)
+			if !obj.complete {
 				return nil, nil
 			}
+			for _, key := range slices.Sorted(maps.Keys(obj.values)) {
+				val := obj.values[key]
+				switch key {
+				case "description":
+					if f.classifyWrapperLoopExpr(val, ctx) != loopFieldDescription {
+						return nil, nil
+					}
+					spec.hasDesc = true
+				case "title":
+					if f.classifyWrapperLoopExpr(val, ctx) != loopFieldTitle {
+						return nil, nil
+					}
+					spec.hasTitle = true
+				case "inputSchema", "schema", "parameters":
+					if f.classifyWrapperLoopExpr(val, ctx) != loopFieldSchema {
+						return nil, nil
+					}
+					if spec.hasSchema {
+						return nil, nil
+					}
+					spec.hasSchema = true
+					spec.schemaKey = key
+				case "annotations":
+					if f.classifyWrapperLoopExpr(val, ctx) != loopFieldAnnotations {
+						return nil, nil
+					}
+					spec.hasAnn = true
+				case "outputSchema", "_meta", "icons", "execution":
+				default:
+					return nil, nil
+				}
+			}
+		} else if binding, ok := f.classifyLoopSchemaArg(args[1], ctx); ok && binding == "" {
+			spec.arg1IsSchema = true
+			spec.hasSchema = true
+		} else {
+			return nil, nil
 		}
 	}
 	handler := args[2]
-	if f.classifyWrapperLoopExpr(handler, ctx) != loopFieldHandler {
+	if f.classifyWrapperLoopExpr(handler, ctx) == loopFieldHandler {
+		spec.handlerPlan = loopHandlerPlan{wrapKind: loopWrapDirect, innerField: true, innerPos: 1}
+	} else {
 		u := unwrapExpr(handler)
 		if !isFunction(u) || !f.loopCallbackForwardsHandler(u, ctx) {
 			return nil, nil
 		}
+		spec.handlerPlan = loopHandlerPlan{wrapKind: loopWrapForwardingCallback, innerField: true, innerPos: 1}
 	}
 	listExpr := f.buildToolListExpr(ctx.listNode, constTrail{}, 0, false)
 	if listExpr == nil {
 		return nil, nil
 	}
 	return spec, listExpr
+}
+
+func mergeWrapperLoopSpec(base *loopRegSpec, spec *regWrapperSpec) (loopRegSpec, bool) {
+	if base == nil || spec == nil {
+		return loopRegSpec{}, false
+	}
+	if spec.nameSrc != (wrapperArgSource{kind: wrapSrcParam, paramIdx: 0}) {
+		return loopRegSpec{}, false
+	}
+	if spec.handlerSrc != (wrapperArgSource{kind: wrapSrcParam, paramIdx: 2}) {
+		return loopRegSpec{}, false
+	}
+	out := *base
+	out.method = spec.method
+	handlerPos := spec.handlerPos
+	if handlerPos < 1 {
+		handlerPos = 1
+	}
+	if handlerPos > 1 {
+		if out.handlerPlan.wrapKind == loopWrapForwardingCallback {
+			return loopRegSpec{}, false
+		}
+		out.handlerPlan.innerField = true
+		out.handlerPlan.innerPos = handlerPos
+	}
+
+	cloneStr := func(p *string) *string {
+		if p == nil {
+			return nil
+		}
+		s := *p
+		return &s
+	}
+
+	switch spec.method {
+	case "registerTool":
+		if spec.configWholeSrc.kind != wrapSrcNone {
+			if out.arg1IsSchema || spec.configWholeSrc != (wrapperArgSource{kind: wrapSrcParam, paramIdx: 1}) {
+				return loopRegSpec{}, false
+			}
+			out.hasConfig = base.hasConfig
+			out.configWholeExcluded = slices.Clone(spec.configWholeExcluded)
+			if slices.Contains(out.configWholeExcluded, "description") {
+				out.hasDesc = false
+			}
+			if slices.Contains(out.configWholeExcluded, "title") {
+				out.hasTitle = false
+			}
+			if slices.Contains(out.configWholeExcluded, "annotations") {
+				out.hasAnn = false
+				out.annotationsTitleFromTitle = false
+			}
+			if slices.Contains(out.configWholeExcluded, "inputSchema") {
+				out.hasSchema = false
+			}
+			return out, true
+		}
+
+		out.hasConfig = false
+		out.hasDesc = false
+		if spec.hasDesc {
+			switch {
+			case spec.descSrc.kind == wrapSrcNone:
+				if spec.staticDesc != nil {
+					out.hasDesc = true
+					out.staticDesc = cloneStr(spec.staticDesc)
+				}
+			case !out.arg1IsSchema && spec.descSrc == (wrapperArgSource{kind: wrapSrcParamField, paramIdx: 1, field: "description"}):
+				if base.hasConfig || base.hasDesc || spec.descDefault != nil {
+					out.hasDesc = true
+					out.descDefault = cloneStr(spec.descDefault)
+				}
+			default:
+				return loopRegSpec{}, false
+			}
+		}
+
+		out.hasTitle = false
+		if spec.hasTitle {
+			switch {
+			case spec.titleSrc.kind == wrapSrcNone:
+				if spec.staticTitle != nil {
+					out.hasTitle = true
+					out.staticTitle = cloneStr(spec.staticTitle)
+				}
+			case !out.arg1IsSchema && spec.titleSrc == (wrapperArgSource{kind: wrapSrcParamField, paramIdx: 1, field: "title"}):
+				if base.hasConfig || base.hasTitle || spec.titleDefault != nil {
+					out.hasTitle = true
+					out.titleDefault = cloneStr(spec.titleDefault)
+				}
+			default:
+				return loopRegSpec{}, false
+			}
+		}
+
+		out.hasAnn = false
+		if spec.hasAnn {
+			switch {
+			case spec.annSrc.kind == wrapSrcNone:
+				out.annotationsTitleFromTitle = false
+				if spec.staticAnn != nil {
+					out.hasAnn = true
+					out.staticAnn = spec.staticAnn
+				}
+			case !out.arg1IsSchema && spec.annSrc == (wrapperArgSource{kind: wrapSrcParamField, paramIdx: 1, field: "annotations"}):
+				if base.hasConfig || base.hasAnn {
+					out.hasAnn = true
+				}
+			default:
+				return loopRegSpec{}, false
+			}
+		} else {
+			out.annotationsTitleFromTitle = false
+		}
+
+		out.hasSchema = false
+		if spec.hasSchema {
+			switch {
+			case spec.schemaSrc.kind == wrapSrcNone:
+				if spec.staticSchema != nil {
+					out.hasSchema = true
+					out.staticSchema = spec.staticSchema
+				}
+			case spec.schemaSrc == (wrapperArgSource{kind: wrapSrcParam, paramIdx: 1}):
+				if !out.arg1IsSchema {
+					return loopRegSpec{}, false
+				}
+				out.hasSchema = true
+			case !out.arg1IsSchema && spec.schemaSrc.kind == wrapSrcParamField && spec.schemaSrc.paramIdx == 1:
+				switch spec.schemaSrc.field {
+				case "inputSchema", "schema", "parameters":
+					if base.hasSchema && base.schemaKey != spec.schemaSrc.field {
+						return loopRegSpec{}, false
+					}
+					if base.hasConfig || base.hasSchema {
+						out.hasSchema = true
+					}
+				case "params", "shape":
+					if !base.hasConfig {
+						return loopRegSpec{}, false
+					}
+					out.hasSchema = true
+				default:
+					return loopRegSpec{}, false
+				}
+			default:
+				return loopRegSpec{}, false
+			}
+		}
+		return out, true
+
+	case "tool":
+		if len(spec.toolMidArgs) > 3 {
+			return loopRegSpec{}, false
+		}
+		out.hasConfig = false
+		out.hasDesc = false
+		out.hasTitle = false
+		out.hasAnn = false
+		out.hasSchema = false
+		out.annotationsTitleFromTitle = false
+		sawDesc, sawSchema, sawAnn := false, false, false
+		for i, mid := range spec.toolMidArgs {
+			switch mid.kind {
+			case wrapMidStaticString:
+				if i != 0 || sawDesc {
+					return loopRegSpec{}, false
+				}
+				s := mid.staticStr
+				out.hasDesc = true
+				out.staticDesc = &s
+				sawDesc = true
+			case wrapMidStaticSchema:
+				if sawSchema || sawAnn {
+					return loopRegSpec{}, false
+				}
+				out.hasSchema = true
+				out.staticSchema = mid.schema
+				sawSchema = true
+			case wrapMidStaticAnn:
+				if sawAnn {
+					return loopRegSpec{}, false
+				}
+				out.hasAnn = true
+				out.staticAnn = mid.ann
+				sawAnn = true
+			case wrapMidParam:
+				switch {
+				case mid.src == (wrapperArgSource{kind: wrapSrcParam, paramIdx: 1}):
+					if !out.arg1IsSchema || sawSchema || sawAnn {
+						return loopRegSpec{}, false
+					}
+					out.hasSchema = true
+					sawSchema = true
+				case !out.arg1IsSchema && mid.src.kind == wrapSrcParamField && mid.src.paramIdx == 1:
+					switch mid.src.field {
+					case "description":
+						if i != 0 || sawDesc {
+							return loopRegSpec{}, false
+						}
+						if base.hasConfig || base.hasDesc {
+							out.hasDesc = true
+						}
+						sawDesc = true
+					case "inputSchema", "schema", "parameters":
+						if sawSchema || sawAnn {
+							return loopRegSpec{}, false
+						}
+						if base.hasSchema && base.schemaKey != mid.src.field {
+							return loopRegSpec{}, false
+						}
+						if base.hasConfig || base.hasSchema {
+							out.hasSchema = true
+						}
+						sawSchema = true
+					case "annotations":
+						if sawAnn {
+							return loopRegSpec{}, false
+						}
+						if base.hasConfig || base.hasAnn {
+							out.hasAnn = true
+						}
+						sawAnn = true
+					default:
+						return loopRegSpec{}, false
+					}
+				default:
+					return loopRegSpec{}, false
+				}
+			default:
+				return loopRegSpec{}, false
+			}
+		}
+		return out, true
+	}
+	return loopRegSpec{}, false
 }
 
 func (f *sourceFile) classifyLoopSchemaArg(n *sitter.Node, ctx *staticLoopCtx) (string, bool) {

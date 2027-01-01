@@ -513,6 +513,7 @@ func (w *walker) collectManifestRefs(ctx context.Context) ([]string, error) {
 	importsByFile := make(map[string][]string)
 	indicatorByFile := make(map[string]bool)
 	scannedPython := 0
+	var importIdx *UIImportIndex
 	for _, rel := range files {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -535,16 +536,12 @@ func (w *walker) collectManifestRefs(ctx context.Context) ([]string, error) {
 		pythonFiles = append(pythonFiles, rel)
 		tokens := scanUISourceTokens(data, lang)
 		indicatorByFile[rel] = manifestTokensIndicator(tokens, lang)
-		idx := NewUIImportIndex(files, w.snap.TSConfigs)
-		importsByFile[rel] = idx.resolveImportsFromTokens(rel, lang, tokens)
+		if importIdx == nil {
+			importIdx = NewUIImportIndex(files, w.snap.TSConfigs)
+		}
+		importsByFile[rel] = importIdx.resolveImportsFromTokens(rel, lang, tokens)
 	}
 	eligiblePython := make(map[string]bool)
-	reverse := make(map[string][]string, len(importsByFile))
-	for rel, imps := range importsByFile {
-		for _, imp := range imps {
-			reverse[imp] = append(reverse[imp], rel)
-		}
-	}
 	type queueItem struct {
 		rel   string
 		depth int
@@ -559,11 +556,6 @@ func (w *walker) collectManifestRefs(ctx context.Context) ([]string, error) {
 	seen := make(map[string]bool)
 	var queue []queueItem
 	for _, rel := range pythonFiles {
-		if indicatorByFile[rel] {
-			eligiblePython[rel] = true
-		}
-	}
-	for _, rel := range pythonFiles {
 		if !indicatorByFile[rel] {
 			continue
 		}
@@ -577,32 +569,9 @@ func (w *walker) collectManifestRefs(ctx context.Context) ([]string, error) {
 		for _, imp := range importsByFile[item.rel] {
 			enqueue(&queue, seen, imp, item.depth+1)
 		}
-		for _, importer := range reverse[item.rel] {
-			if indicatorByFile[importer] {
-				enqueue(&queue, seen, item.rel, item.depth+1)
-			}
-		}
 	}
 	for rel := range seen {
 		eligiblePython[rel] = true
-	}
-	// Also mark direct imported helper modules within depth 2 via explicit walk.
-	for _, rel := range pythonFiles {
-		if !eligiblePython[rel] || indicatorByFile[rel] {
-			continue
-		}
-		for _, importer := range reverse[rel] {
-			if indicatorByFile[importer] {
-				eligiblePython[rel] = true
-				break
-			}
-			for _, second := range reverse[importer] {
-				if indicatorByFile[second] {
-					eligiblePython[rel] = true
-					break
-				}
-			}
-		}
 	}
 	for _, rel := range files {
 		if err := ctx.Err(); err != nil {

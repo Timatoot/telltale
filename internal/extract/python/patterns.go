@@ -486,6 +486,9 @@ func (f *sourceFile) addTool(call *sitter.Node, env *scope, state walkState) boo
 					loop:        *loopReg,
 				})
 			} else {
+				if receiver.origin.kind == originConcrete && receiver.origin.instance != (serverInstanceKey{}) {
+					loopReg.serverKey = receiver.origin.instance
+				}
 				f.pendingLoops = append(f.pendingLoops, *loopReg)
 			}
 			return f.remaining >= 0
@@ -840,18 +843,20 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	}
 	var pendingHelper *pendingKwargsHelper
 	var explicit *sitter.Node
+	var explicitDescNode *sitter.Node
 	if helperCandidate {
 		pendingHelper = &pendingKwargsHelper{ref: helperRef, site: *f.location(site)}
-		if kw := f.keyword(args, "name"); kw != nil {
+		if nameNode := f.registrationName(site, args); nameNode != nil && nameNode.Kind() != "dictionary_splat" && nameNode.Kind() != "list_splat" {
 			pendingHelper.explicitName = true
-			if kw.Kind() != "none" {
-				explicit = kw
+			if nameNode.Kind() != "none" {
+				explicit = nameNode
 			}
 		}
-		if kw := f.keyword(args, "description"); kw != nil {
+		if descNode := f.registrationDescription(site, args); descNode != nil && descNode.Kind() != "dictionary_splat" && descNode.Kind() != "list_splat" {
 			pendingHelper.explicitDesc = true
+			explicitDescNode = descNode
 		}
-		pendingHelper.explicitTitle, pendingHelper.explicitAnnotations, pendingHelper.explicitHints = f.kwargsExplicitFlags(args)
+		pendingHelper.explicitTitle, pendingHelper.explicitAnnotations, pendingHelper.explicitHints, pendingHelper.explicitHint = f.kwargsExplicitFlags(args)
 	} else {
 		explicit = f.registrationName(site, args)
 	}
@@ -888,7 +893,7 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 	if pendingHelper != nil {
 		switch {
 		case pendingHelper.explicitDesc:
-			desc := f.keyword(args, "description")
+			desc := explicitDescNode
 			if desc != nil && desc.Kind() == "none" {
 				desc = nil
 			}

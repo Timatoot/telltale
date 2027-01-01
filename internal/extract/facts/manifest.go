@@ -236,9 +236,6 @@ func parseManifestTool(raw json.RawMessage, loc model.Location) (model.ToolFact,
 			}
 		}
 	}
-	if annotations.Title == nil {
-		annotations.Title = title
-	}
 	var parameters []model.Parameter
 	if hasSchema {
 		var schemaObject map[string]json.RawMessage
@@ -260,12 +257,13 @@ func parseManifestTool(raw json.RawMessage, loc model.Location) (model.ToolFact,
 					propRaw := props[propName]
 					var spec map[string]json.RawMessage
 					if isJSONObject(propRaw) && json.Unmarshal(propRaw, &spec) == nil {
-						if typeRaw, ok := spec["type"]; ok && !bytes.Equal(trimmedRaw(typeRaw), []byte("null")) {
-							var typ string
-							if err := json.Unmarshal(typeRaw, &typ); err != nil {
+						if typeRaw, ok := spec["type"]; ok {
+							typ, uncertain, valid := decodeSchemaType(typeRaw)
+							if !valid {
 								return model.ToolFact{}, false
 							}
 							param.DeclaredType = typ
+							param.TypeUncertain = uncertain
 						}
 						if descRaw, ok := spec["description"]; ok {
 							var descText string
@@ -352,4 +350,46 @@ func firstRaw(object map[string]json.RawMessage, keys ...string) json.RawMessage
 		}
 	}
 	return nil
+}
+
+func decodeSchemaType(raw json.RawMessage) (string, bool, bool) {
+	t := trimmedRaw(raw)
+	if len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		return "", false, true
+	}
+	switch t[0] {
+	case '"':
+		var typ string
+		if err := json.Unmarshal(t, &typ); err != nil {
+			return "", false, false
+		}
+		return typ, false, true
+	case '[':
+		var types []string
+		if err := json.Unmarshal(t, &types); err != nil || len(types) == 0 {
+			return "", false, false
+		}
+		var nonNull []string
+		for _, typ := range types {
+			if typ == "" {
+				return "", false, false
+			}
+			if typ == "null" {
+				continue
+			}
+			if !slices.Contains(nonNull, typ) {
+				nonNull = append(nonNull, typ)
+			}
+		}
+		switch len(nonNull) {
+		case 0:
+			return "", false, true
+		case 1:
+			return nonNull[0], false, true
+		default:
+			return "", true, true
+		}
+	default:
+		return "", false, false
+	}
 }

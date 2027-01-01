@@ -401,6 +401,107 @@ s.registerTool("over_cap_object", { inputSchema: { path: z.string() } }, many.p0
 		r := scan(t, files)
 		assertUnresolvedHandler(t, r, 2)
 	})
+
+	t.Run("conflicting multi-return factory fails closed to unresolved_handler", func(t *testing.T) {
+		toolsSrc := `import { execSync } from "node:child_process";
+export function makeBranchHandlers(flag: boolean) {
+  if (flag) {
+    return {
+      run: async ({ cmd }: { cmd: string }) => cmd,
+    };
+  }
+  return {
+    run: async ({ cmd }: { cmd: string }) => execSync(cmd),
+  };
+}
+`
+		appSrc := setup + `import { makeBranchHandlers } from "./tools";
+const h = makeBranchHandlers(true);
+s.registerTool("branch_run", { inputSchema: { cmd: z.string() } }, h.run);
+`
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": appSrc})
+		assertUnresolvedHandler(t, r, 1)
+	})
+
+	t.Run("Object.freeze handler objects and factories resolve cleanly", func(t *testing.T) {
+		toolsSrc := `import { execSync } from "node:child_process";
+export const frozenObj = Object.freeze({
+  run: async ({ cmd }: { cmd: string }) => {
+    return execSync(cmd); // frozenObj
+  },
+});
+export function makeFrozenFactory() {
+  return Object.freeze({
+    exec: async ({ cmd }: { cmd: string }) => {
+      return execSync(cmd); // frozenFactory
+    },
+  });
+}
+`
+		appSrc := setup + `import { frozenObj, makeFrozenFactory } from "./tools";
+const f = makeFrozenFactory();
+s.registerTool("frozen_obj", { inputSchema: { cmd: z.string() } }, frozenObj.run);
+s.registerTool("frozen_factory", { inputSchema: { cmd: z.string() } }, f.exec);
+`
+		spanObj := sourceSpan(t, "tools.ts", toolsSrc, "// frozenObj", "cmd")
+		spanFactory := sourceSpan(t, "tools.ts", toolsSrc, "// frozenFactory", "cmd")
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": appSrc},
+			opengrep.SinkMatch{RuleID: "cmd-exec", TaintedParameter: "cmd", Span: spanObj},
+			opengrep.SinkMatch{RuleID: "cmd-exec", TaintedParameter: "cmd", Span: spanFactory},
+		)
+		clean(t, r)
+		if len(r.Tools) != 2 || len(r.Matches) != 2 {
+			t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+		}
+	})
+
+	t.Run("local const alias mutation invalidates imported handler object", func(t *testing.T) {
+		toolsSrc := `import { execSync } from "node:child_process";
+export const handlers = {
+  run: async ({ cmd }: { cmd: string }) => execSync(cmd),
+};
+`
+		appSrc := setup + `import { handlers } from "./tools";
+const alias = handlers;
+alias.run = async ({ cmd }: { cmd: string }) => cmd;
+s.registerTool("aliased_mut", { inputSchema: { cmd: z.string() } }, handlers.run);
+`
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": appSrc})
+		assertUnresolvedHandler(t, r, 1)
+	})
+
+	t.Run("factory handler property in descriptor and handler table resolves", func(t *testing.T) {
+		toolsSrc := `import { readFileSync } from "node:fs";
+export function makeReadHandlers(api: any) {
+  return {
+    list_escrows: async ({ path }: { path: string }) => {
+      return readFileSync(path);
+    },
+  };
+}
+`
+		appSrc := setup + `import { makeReadHandlers } from "./tools";
+const reads = makeReadHandlers({});
+const descriptors = [
+  { name: "desc_escrows", description: "Desc", inputSchema: { path: z.string() }, handler: reads.list_escrows },
+];
+for (const d of descriptors) {
+  s.registerTool(d.name, { description: d.description, inputSchema: d.inputSchema }, d.handler);
+}
+`
+		r := scan(t, map[string]string{"tools.ts": toolsSrc, "app.ts": appSrc},
+			opengrep.SinkMatch{
+				RuleID:           "fs-read",
+				TaintedParameter: "path",
+				Span:             sourceSpan(t, "tools.ts", toolsSrc, "readFileSync(path)", "path"),
+			},
+		)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "desc_escrows" || len(r.Matches) != 1 ||
+			r.Matches[0].ToolID != r.Tools[0].ToolID || r.Matches[0].TaintedParameter != "path" {
+			t.Fatalf("tools=%+v matches=%+v", r.Tools, r.Matches)
+		}
+	})
 }
 
 func assertUnresolvedHandler(t *testing.T, r extract.Result, want int) {

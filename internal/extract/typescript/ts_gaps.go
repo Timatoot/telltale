@@ -273,7 +273,7 @@ func combineToolListParts(parts []*toolListExpr, loc model.Location) *toolListEx
 }
 
 func (f *sourceFile) buildFunctionToolResultExpr(fn *sitter.Node, trail constTrail, depth int, forExport bool) *toolListExpr {
-	if fn == nil || depth > maxToolListDepth || f.remaining < 0 {
+	if fn == nil || depth > maxToolListDepth || f.remaining < 0 || f.mutated[fn.Id()] || f.mutatedFns[fn.Id()] {
 		return nil
 	}
 	returns, ok := f.functionReturnExprs(fn)
@@ -438,12 +438,21 @@ func (f *sourceFile) resolveProjectionFunction(n *sitter.Node) *sitter.Node {
 	}
 	u := unwrapExpr(n)
 	if isFunction(u) {
+		if f.mutated[u.Id()] || f.mutatedFns[u.Id()] {
+			return nil
+		}
 		return u
 	}
 	if resolved := unwrapExpr(f.constantValue(u)); isFunction(resolved) {
+		if f.mutated[resolved.Id()] || f.mutatedFns[resolved.Id()] {
+			return nil
+		}
 		return resolved
 	}
 	if fn := f.nodeFuncNodes[u.Id()]; fn != nil && isFunction(fn) {
+		if f.mutated[fn.Id()] || f.mutatedFns[fn.Id()] {
+			return nil
+		}
 		return fn
 	}
 	return nil

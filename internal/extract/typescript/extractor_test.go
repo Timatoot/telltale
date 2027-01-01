@@ -2811,3 +2811,62 @@ addComputed({
 		}
 	})
 }
+
+func TestAnnotationStarBarrelAndEmptyObjectAndVendoredAliases(t *testing.T) {
+	t.Run("star-barrel and empty annotation exports", func(t *testing.T) {
+		r := scan(t, map[string]string{
+			"ann.ts":    `export const READ = { readOnlyHint: true }; export const EMPTY = {};`,
+			"barrel.ts": `export * from "./ann";`,
+			"app.ts": setup + `import { READ, EMPTY } from "./barrel";
+s.registerTool("read_ann", { annotations: READ }, async () => "ok");
+s.registerTool("empty_ann", { annotations: EMPTY }, async () => "ok");
+`,
+		})
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		equalPtr(t, r.Tools[0].Annotations.ReadOnlyHint, true)
+		if r.Tools[1].AnnotationTitleOpaque || r.Tools[1].Annotations.ReadOnlyHint != nil {
+			t.Fatalf("empty annotation export must stay clean and non-opaque: %+v", r.Tools[1])
+		}
+
+		rAmbig := scan(t, map[string]string{
+			"a.ts":      `export const READ = { readOnlyHint: true };`,
+			"b.ts":      `export const READ = { readOnlyHint: false };`,
+			"barrel.ts": `export * from "./a"; export * from "./b";`,
+			"app.ts": setup + `import { READ } from "./barrel";
+s.registerTool("ambig_ann", { annotations: READ }, async () => "ok");
+`,
+		})
+		if len(rAmbig.Tools) != 1 || !rAmbig.Tools[0].AnnotationTitleOpaque || len(rAmbig.UnresolvedDescriptions) == 0 {
+			t.Fatalf("ambiguous star-barrel annotation must fail closed to opaque: tools=%+v desc=%+v", rAmbig.Tools, rAmbig.UnresolvedDescriptions)
+		}
+	})
+
+	t.Run("default and aliased vendored SDK class exports", func(t *testing.T) {
+		vendoredSrc := `export default class McpServer {
+  registerTool(_name: string, _cfg: any, _cb: any) {}
+  setRequestHandler() {}
+  connect() {}
+  handle() {
+    const a = "tools/list";
+    const b = "tools/call";
+    return a + b;
+  }
+}
+export { McpServer as CustomServer };
+`
+		appSrc := `import DefaultServer, { CustomServer } from "./vendored";
+const s1 = new DefaultServer();
+s1.registerTool("from_default", { description: "Default" }, async () => "ok");
+const s2 = new CustomServer();
+s2.registerTool("from_alias", { description: "Alias" }, async () => "ok");
+`
+		r := scan(t, map[string]string{"vendored.ts": vendoredSrc, "app.ts": appSrc})
+		clean(t, r)
+		if len(r.Tools) != 2 {
+			t.Fatalf("expected 2 tools from default and aliased vendored SDK classes, got %+v (gaps=%+v)", r.Tools, r.UnresolvedRegistrations)
+		}
+	})
+}

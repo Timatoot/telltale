@@ -237,6 +237,9 @@ func (f *sourceFile) namedTypeRef(typeNode *sitter.Node, env *scope) (wrapperTyp
 			return wrapperTypeRef{}, false
 		}
 		for s := env; s != nil; s = s.parent {
+			if s.shadowedTypeParams[name] {
+				return wrapperTypeRef{}, false
+			}
 			if _, ok := s.typeAliases[name]; ok {
 				return wrapperTypeRef{localType: name}, true
 			}
@@ -781,7 +784,6 @@ func (f *sourceFile) synthesizeTableWrapper(fn *sitter.Node) *localRegWrapper {
 				spec.schemaSrc = src
 				return true
 			}
-			return false
 		}
 		if se := f.buildSchemaExpr(sNode, constTrail{}, 0, false); se != nil && (se.hasImport() || isValidToolSchemaKind(se.summary.kind)) {
 			spec.staticSchema = se
@@ -2672,10 +2674,6 @@ func (f *sourceFile) buildWrapperHelperTemplates() {
 		if _, isNameParam := resolveParam(argNodes[0]); !isNameParam {
 			continue
 		}
-		if f.wrapperHelperOwners == nil {
-			f.wrapperHelperOwners = make(map[uint64]bool)
-		}
-		f.wrapperHelperOwners[fnID] = true
 		if f.subtreeHasBodyRisk(fn, 0) {
 			continue
 		}
@@ -2692,6 +2690,10 @@ func (f *sourceFile) buildWrapperHelperTemplates() {
 		if !ok || f.remaining < 0 {
 			continue
 		}
+		if f.wrapperHelperOwners == nil {
+			f.wrapperHelperOwners = make(map[uint64]bool)
+		}
+		f.wrapperHelperOwners[fnID] = true
 		if f.wrapperHelperTemplates == nil {
 			f.wrapperHelperTemplates = make(map[uint64]*wrapperHelperTemplate)
 		}
@@ -3487,37 +3489,66 @@ func propagateWrapperTables(files []string, index moduleIndex, hasSDK bool, call
 						mod.removeDeferredAtSite(pc.site)
 						mod.removeUnresolvedReceiverGapAt(pc.site)
 						if pc.inLoop {
+							concrete, origin, originFile, fallbackGap, recvOK := resolveWrapperReceiver(mod, pc.site, spec, pc.args, true, entry.file, hasSDK)
+							if !recvOK {
+								processedCandidates[handle] = true
+								changed = true
+								continue
+							}
+							var mergedLoopSpec loopRegSpec
+							mergeOK := false
 							if pc.loopSpec != nil && pc.loopList != nil {
-								loopSpec := *pc.loopSpec
-								loopSpec.method = spec.method
-								if spec.configWholeSrc.kind != wrapSrcNone || spec.method == "registerTool" {
-									loopSpec.hasConfig = true
-								}
-								if spec.hasDesc {
-									loopSpec.hasDesc = true
-								}
-								if spec.hasSchema {
-									loopSpec.hasSchema = true
-								}
-								if spec.hasAnn {
-									loopSpec.hasAnn = true
-								}
-								foundLoop := false
-								for _, existing := range mod.pendingLoops {
-									if sameCallSite(existing.site, pc.site) {
-										foundLoop = true
-										break
+								mergedLoopSpec, mergeOK = mergeWrapperLoopSpec(pc.loopSpec, spec)
+							}
+							if concrete {
+								if mergeOK {
+									foundLoop := false
+									for _, existing := range mod.pendingLoops {
+										if sameCallSite(existing.site, pc.site) {
+											foundLoop = true
+											break
+										}
 									}
-								}
-								if !foundLoop {
-									mod.pendingLoops = append(mod.pendingLoops, pendingLoopReg{
-										site:     pc.site,
-										listExpr: pc.loopList,
-										spec:     loopSpec,
-									})
+									if !foundLoop {
+										mod.pendingLoops = append(mod.pendingLoops, pendingLoopReg{
+											site:     pc.site,
+											listExpr: pc.loopList,
+											spec:     mergedLoopSpec,
+										})
+									}
+								} else {
+									mod.wrapperGap(pc.site, "loop_registration")
 								}
 							} else {
-								mod.wrapperGap(pc.site, "loop_registration")
+								var st stagedModule
+								if mergeOK {
+									st = stagedModule{
+										pendingLoops: []pendingLoopReg{{
+											site:     pc.site,
+											listExpr: pc.loopList,
+											spec:     mergedLoopSpec,
+										}},
+									}
+								} else {
+									st = stagedModule{
+										unresolvedRegistrations: []model.UnresolvedRegistration{{
+											Path: pc.site.Path, Line: pc.site.StartLine, Reason: "loop_registration",
+										}},
+									}
+								}
+								mod.remaining -= 64
+								if mod.remaining < 0 {
+									break
+								}
+								mod.deferredRegs = append(mod.deferredRegs, deferredRegistration{
+									regOrder:     len(mod.deferredRegs),
+									origin:       origin,
+									originFile:   originFile,
+									expectedRole: server,
+									fallbackGap:  fallbackGap,
+									site:         pc.site,
+									staged:       st,
+								})
 							}
 							processedCandidates[handle] = true
 							changed = true
@@ -3627,7 +3658,7 @@ func propagateWrapperTables(files []string, index moduleIndex, hasSDK bool, call
 							mod.wrapperGap(hc.site, "loop_registration")
 							continue
 						}
-						materializeResolvedWrapperCall(mod, index, hc.site, spec, hc.args, hc.hasSpread, hc.tooManyArgs, false, tbl.file, hasSDK)
+						materializeResolvedWrapperCall(mod, index, hc.site, spec, hc.args, hc.hasSpread, hc.tooManyArgs, false, entry.file, hasSDK)
 						mod.materializedTools = true
 					}
 					break
@@ -3652,40 +3683,30 @@ type candidateHandle struct {
 	prop  string
 }
 
-func materializeResolvedWrapperCall(
+func resolveWrapperReceiver(
 	mod *moduleSummary,
-	index moduleIndex,
 	site model.Location,
 	spec *regWrapperSpec,
 	args []*wrapperCallArg,
-	hasSpread bool,
-	tooManyArgs bool,
 	inLoop bool,
 	entryFile string,
 	hasSDK bool,
-) {
+) (concrete bool, origin serverOrigin, originFile, fallbackGap string, ok bool) {
 	if spec == nil {
-		return
+		return false, serverOrigin{}, "", "", false
 	}
-	iwc := importedWrapperCall{
-		site:        site,
-		inLoop:      inLoop,
-		hasSpread:   hasSpread,
-		tooManyArgs: tooManyArgs,
-		args:        args,
-	}
-	concrete := spec.receiverConcrete
-	var origin serverOrigin
-	originFile := spec.receiverOriginFile
+	concrete = spec.receiverConcrete
+	originFile = spec.receiverOriginFile
 	if originFile == "" {
 		originFile = entryFile
 	}
-	fallbackGap := spec.receiverFallback
+	fallbackGap = spec.receiverFallback
 	if !hasSDK && fallbackGap == "unresolved_server_receiver" {
 		fallbackGap = ""
 	}
 	if spec.receiverSrc.kind != wrapSrcNone {
 		concrete = false
+		originFile = ""
 		arg, _ := resolveImportedWrapperArg(args, spec.receiverSrc)
 		if arg != nil {
 			if arg.role == server {
@@ -3698,10 +3719,36 @@ func materializeResolvedWrapperCall(
 			if hasSDK && !inLoop {
 				mod.wrapperGap(site, "unresolved_server_receiver")
 			}
-			return
+			return false, serverOrigin{}, "", "", false
 		}
 	} else if !concrete {
 		origin = spec.receiverOrigin
+	}
+	return concrete, origin, originFile, fallbackGap, true
+}
+
+func materializeResolvedWrapperCall(
+	mod *moduleSummary,
+	index moduleIndex,
+	site model.Location,
+	spec *regWrapperSpec,
+	args []*wrapperCallArg,
+	hasSpread bool,
+	tooManyArgs bool,
+	inLoop bool,
+	entryFile string,
+	hasSDK bool,
+) {
+	concrete, origin, originFile, fallbackGap, ok := resolveWrapperReceiver(mod, site, spec, args, inLoop, entryFile, hasSDK)
+	if !ok {
+		return
+	}
+	iwc := importedWrapperCall{
+		site:        site,
+		inLoop:      inLoop,
+		hasSpread:   hasSpread,
+		tooManyArgs: tooManyArgs,
+		args:        args,
 	}
 	if concrete {
 		mod.materializeImportedWrapperCall(iwc, spec)

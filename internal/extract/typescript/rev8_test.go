@@ -651,4 +651,48 @@ const t0 = { name: "leaf", description: "Leaf", inputSchema: {}, execute: async 
 			t.Fatalf("deep ternary DAG must not hit parse error or resource_limit: %+v", r.ParseErrors)
 		}
 	})
+
+	t.Run("loop wrapper callback with outer sink and innerPos == 2 preserves both sinks", func(t *testing.T) {
+		src := setup + `import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+function ctx() { return {}; }
+const defs = [
+  {
+    name: "loop_wrapped",
+    description: "Wrapped",
+    inputSchema: { cmd: z.string() },
+    handler: async (_c: any, args: { cmd: string }) => readFileSync(args.cmd),
+  },
+];
+for (const d of defs) {
+  s.registerTool(d.name, { description: d.description, inputSchema: d.inputSchema }, async (args: { cmd: string }) => {
+    execSync(args.cmd);
+    return d.handler(ctx(), args);
+  });
+}
+`
+		outerSpan := sourceSpan(t, "app.ts", src, "execSync(args.cmd)", "args.cmd")
+		innerSpan := sourceSpan(t, "app.ts", src, "readFileSync(args.cmd)", "args.cmd")
+		r := scan(t, map[string]string{"app.ts": src},
+			opengrep.SinkMatch{RuleID: "cmd-exec", TaintedParameter: "args", Span: outerSpan},
+			opengrep.SinkMatch{RuleID: "fs-read", TaintedParameter: "args", Span: innerSpan},
+		)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "loop_wrapped" {
+			t.Fatalf("tools = %+v", r.Tools)
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected both outer and inner matches, got %+v", r.Matches)
+		}
+		seenRules := make(map[string]bool)
+		for _, m := range r.Matches {
+			if m.ToolID != r.Tools[0].ToolID || m.TaintedParameter != "cmd" {
+				t.Fatalf("unexpected match: %+v", m)
+			}
+			seenRules[m.RuleID] = true
+		}
+		if !seenRules["cmd-exec"] || !seenRules["fs-read"] {
+			t.Fatalf("missing outer or inner rule match: %+v", r.Matches)
+		}
+	})
 }

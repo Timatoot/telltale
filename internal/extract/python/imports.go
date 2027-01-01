@@ -66,6 +66,7 @@ type moduleSummary struct {
 	resourceIDs             facts.ResourceIDs
 	pendingLoops            []pendingLoopReg
 	deferredLoops           []deferredLoopReg
+	pendingDictKeyCalls     []pendingDictKeyCall
 	dispatches              map[serverInstanceKey]*dispatchSummary
 	resourceDispatches      map[serverInstanceKey]*resourceDispatch
 	provisionalLows         map[serverInstanceKey]*provisionalLowSummary
@@ -397,6 +398,18 @@ func resolveCrossFileSubclasses(modules map[string]*moduleSummary) {
 			return e.subclass
 		}
 		if e.class == nil && e.classID == 0 && len(e.baseClasses) == 0 {
+			if e.ref.file != "" && e.ref.name != "" {
+				if target := modules[e.ref.file]; target != nil {
+					if k := resolve(target, e.ref.file, e.ref.name, seen, depth+1); k != unknownServer {
+						if !mod.allowExpansion(16 + len(name)) {
+							return unknownServer
+						}
+						e.subclass = k
+						mod.exports[name] = e
+						return k
+					}
+				}
+			}
 			return unknownServer
 		}
 		var resolved serverKind
@@ -433,7 +446,7 @@ func resolveCrossFileSubclasses(modules map[string]*moduleSummary) {
 		}
 		for _, name := range slices.Sorted(maps.Keys(mod.exports)) {
 			e := mod.exports[name]
-			if e.subclass != unknownServer || (e.class == nil && e.classID == 0 && len(e.baseClasses) == 0) {
+			if e.subclass != unknownServer || (e.class == nil && e.classID == 0 && len(e.baseClasses) == 0 && e.ref.file == "") {
 				continue
 			}
 			resolve(mod, file, name, nil, 0)

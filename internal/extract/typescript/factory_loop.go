@@ -291,7 +291,7 @@ func (f *sourceFile) ftResolveStaticArrayInner(n *sitter.Node, depth, factoryDep
 		if target == nil {
 			target = f.resolveProjectionFunction(fn)
 		}
-		if target == nil || !isFunction(target) || factoryDepth >= maxConstDepth {
+		if target == nil || !isFunction(target) || f.mutated[target.Id()] || f.mutatedFns[target.Id()] || factoryDepth >= maxConstDepth {
 			return nil, false
 		}
 		returns, ok := f.functionReturnExprs(target)

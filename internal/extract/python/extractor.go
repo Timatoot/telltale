@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"iter"
 	"maps"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -39,21 +41,36 @@ func Extract(ctx context.Context, snap *ingest.Snapshot) (Result, error) {
 }
 
 func loadSnapshotManifests(snap *ingest.Snapshot) (map[string][]byte, error) {
-	if snap == nil || snap.Root() == nil || len(snap.ManifestFiles) == 0 {
+	if snap == nil {
 		return nil, nil
 	}
-	out := make(map[string][]byte, len(snap.ManifestFiles))
-	for _, rel := range snap.ManifestFiles {
-		info, err := snap.Root().Lstat(rel)
+	return loadManifestFiles(snap.Root(), snap.ManifestFiles)
+}
+
+func loadManifestFiles(root *os.Root, manifestFiles []string) (map[string][]byte, error) {
+	if root == nil || len(manifestFiles) == 0 {
+		return nil, nil
+	}
+	out := make(map[string][]byte, len(manifestFiles))
+	for _, rel := range manifestFiles {
+		info, err := root.Lstat(rel)
 		if err != nil {
 			return nil, fmt.Errorf("stat snapshot manifest %q: %w", rel, err)
 		}
 		if !info.Mode().IsRegular() || info.Size() > facts.MaxToolManifestBytes {
 			continue
 		}
-		data, err := snap.Root().ReadFile(rel)
+		file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			return nil, fmt.Errorf("read snapshot manifest %q: %w", rel, err)
+			return nil, fmt.Errorf("open snapshot manifest %q: %w", rel, err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, facts.MaxToolManifestBytes+1))
+		closeErr := file.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("read snapshot manifest %q: %w", rel, readErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close snapshot manifest %q: %w", rel, closeErr)
 		}
 		if len(data) <= facts.MaxToolManifestBytes {
 			out[rel] = data
@@ -459,6 +476,11 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	f.finalizeFilteredStatic()
 	maps.Copy(globalWrites, f.unstable)
+	for name, active := range f.filteredStatic {
+		if active && !f.unstable[name] {
+			globalWrites[name] = false
+		}
+	}
 	global := &scope{names: make(map[string]binding), writes: globalWrites}
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
@@ -1302,6 +1324,10 @@ func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, 
 			merged.subclass = mergedKind
 		}
 		env.bind(name, merged)
+	}
+	if state.classLoop != nil {
+		env.bind(state.classLoop.keyVar, binding{})
+		env.bind(state.classLoop.valVar, binding{})
 	}
 	if f.remaining < 0 {
 		return "resource_limit"

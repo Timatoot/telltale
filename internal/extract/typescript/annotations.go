@@ -80,9 +80,10 @@ func (f *sourceFile) objectWithSpreads(n *sitter.Node, spread func(*sitter.Node)
 }
 
 type computedObjectField struct {
-	key     string
-	keyExpr *constExpr
-	value   *sitter.Node
+	key      string
+	keyExpr  *constExpr
+	value    *sitter.Node
+	computed bool
 }
 
 // computedPropertyKey resolves a computed property name to either a static
@@ -185,16 +186,9 @@ func (f *sourceFile) objectWithComputedKeys(n *sitter.Node, trail constTrail, de
 				return nil, false
 			}
 			for _, entry := range sub {
-				if entry.key == "" {
-					entries = append(entries, entry)
-					continue
+				if !put(entry, entry.computed) {
+					return nil, false
 				}
-				if pos, exists := index[entry.key]; exists {
-					entries[pos].value = entry.value
-					continue
-				}
-				index[entry.key] = len(entries)
-				entries = append(entries, entry)
 			}
 		case "pair":
 			keyNode, valNode := item.ChildByFieldName("key"), item.ChildByFieldName("value")
@@ -202,7 +196,7 @@ func (f *sourceFile) objectWithComputedKeys(n *sitter.Node, trail constTrail, de
 			if !ok {
 				return nil, false
 			}
-			if !put(computedObjectField{key: key, keyExpr: keyExpr, value: valNode}, computed) {
+			if !put(computedObjectField{key: key, keyExpr: keyExpr, value: valNode, computed: computed}, computed) {
 				return nil, false
 			}
 		case "shorthand_property_identifier":
@@ -215,7 +209,7 @@ func (f *sourceFile) objectWithComputedKeys(n *sitter.Node, trail constTrail, de
 			if !ok {
 				return nil, false
 			}
-			if !put(computedObjectField{key: key, keyExpr: keyExpr, value: item}, computed) {
+			if !put(computedObjectField{key: key, keyExpr: keyExpr, value: item, computed: computed}, computed) {
 				return nil, false
 			}
 		default:

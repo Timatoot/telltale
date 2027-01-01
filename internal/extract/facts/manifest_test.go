@@ -108,3 +108,52 @@ func TestParseToolManifestJSONRawSchemaPreserved(t *testing.T) {
 		t.Fatalf("raw schema lost: %s", tools[0].RawInputSchema)
 	}
 }
+
+func TestParseToolManifestJSONTitleIsolationAndArrayTypes(t *testing.T) {
+	raw := []byte(`[{
+		"name": "query",
+		"title": "Query Tool",
+		"description": "Run a query",
+		"inputSchema": {
+			"type": "object",
+			"properties": {
+				"nullable_str": {"type": ["string", "null"], "description": "Optional text"},
+				"union_val": {"type": ["string", "integer"]},
+				"null_only": {"type": ["null"]}
+			}
+		}
+	}]`)
+	tools, _, ok := ParseToolManifestJSON(raw, "tools.json")
+	if !ok || len(tools) != 1 {
+		t.Fatalf("ParseToolManifestJSON failed: ok=%v tools=%+v", ok, tools)
+	}
+	tool := tools[0]
+	if tool.DeclaredTitle == nil || *tool.DeclaredTitle != "Query Tool" {
+		t.Fatalf("DeclaredTitle = %v, want Query Tool", tool.DeclaredTitle)
+	}
+	if tool.Annotations.Title != nil {
+		t.Fatalf("Annotations.Title = %q, want nil when annotations.title is omitted", *tool.Annotations.Title)
+	}
+	byName := make(map[string]model.Parameter, len(tool.Parameters))
+	for _, p := range tool.Parameters {
+		byName[p.Name] = p
+	}
+	if p := byName["nullable_str"]; p.DeclaredType != "string" || p.TypeUncertain {
+		t.Fatalf("nullable_str = %+v, want string/certain", p)
+	}
+	if p := byName["union_val"]; p.DeclaredType != "" || !p.TypeUncertain {
+		t.Fatalf("union_val = %+v, want empty/uncertain", p)
+	}
+	if p := byName["null_only"]; p.DeclaredType != "" || p.TypeUncertain {
+		t.Fatalf("null_only = %+v, want empty/certain", p)
+	}
+	for _, bad := range []string{
+		`[{"name":"x","description":"d","inputSchema":{"type":"object","properties":{"a":{"type":[]}}}}]`,
+		`[{"name":"x","description":"d","inputSchema":{"type":"object","properties":{"a":{"type":[123]}}}}]`,
+		`[{"name":"x","description":"d","inputSchema":{"type":"object","properties":{"a":{"type":123}}}}]`,
+	} {
+		if _, _, ok := ParseToolManifestJSON([]byte(bad), "tools.json"); ok {
+			t.Errorf("invalid schema type %q accepted", bad)
+		}
+	}
+}

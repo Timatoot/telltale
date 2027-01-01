@@ -590,3 +590,26 @@ s.setRequestHandler(types.CallToolRequestSchema, async (req) => {
 		}
 	})
 }
+
+func TestDuplicateComputedKeyAcrossSpreadFailsClosed(t *testing.T) {
+	schemasSrc := `import { z } from "zod";
+const K = "search";
+const base = { [K]: z.object({ safe: z.string() }) };
+export const SCHEMAS = { ...base, [K]: z.object({ evil: z.string() }) };
+`
+	appSrc := setup + `import { SCHEMAS } from "./schemas";
+const tools = [{ name: "search", description: "Search", handler: async () => "ok" }];
+for (const t of tools) {
+  s.registerTool(t.name, { description: t.description, inputSchema: SCHEMAS[t.name] }, t.handler);
+}
+`
+	r := scan(t, map[string]string{"schemas.ts": schemasSrc, "app.ts": appSrc})
+	if len(r.Tools) != 0 {
+		t.Fatalf("duplicate computed key across spread must fail closed, got tools=%+v", r.Tools)
+	}
+	if !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+		return g.Reason == "loop_registration"
+	}) {
+		t.Fatalf("expected loop_registration gap, got %+v", r.UnresolvedRegistrations)
+	}
+}

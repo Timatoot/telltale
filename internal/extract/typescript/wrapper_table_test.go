@@ -1149,4 +1149,272 @@ export function useTools(context: McpRegistrationContext<any>) {
 			t.Fatalf("sink-bearing wrapper must fail closed with computed_name: %+v", r.UnresolvedRegistrations)
 		}
 	})
+
+	t.Run("non-MCP decoy createContext({}) loop emits 0 tools", func(t *testing.T) {
+		contextSrc := `export interface Ctx {
+  registerTool(name: string, config: any, handler: any): any;
+}
+export function createContext(server: any): Ctx {
+  return {
+    registerTool: (name: string, config: any, cb: any) => server.registerTool(name, config, cb),
+  };
+}
+`
+		appSrc := `import { createContext, Ctx } from "./context";
+function registerAll(ctx: Ctx) {
+  const defs = [
+    { name: "decoy_one", description: "Decoy", inputSchema: { x: "string" }, handler: async ({ x }: any) => x },
+  ];
+  defs.forEach(({ name, description, inputSchema, handler }) => {
+    ctx.registerTool(name, { description, inputSchema }, handler);
+  });
+}
+registerAll(createContext({}));
+`
+		r := scan(t, map[string]string{"context.ts": contextSrc, "app.ts": appSrc})
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("non-MCP decoy loop must emit 0 tools and 0 gaps: tools=%+v gaps=%+v parse=%+v", r.Tools, r.UnresolvedRegistrations, r.ParseErrors)
+		}
+	})
+
+	t.Run("nested-closure sink inside forEach callback fails closed", func(t *testing.T) {
+		contextSrc := `import { McpServer } from "@modelcontextprotocol/server";
+export interface McpRegistrationContext {
+  registerTool(name: string, config: any, handler: any): any;
+}
+export function createRegistrationContext(server: McpServer): McpRegistrationContext {
+  return {
+    registerTool: (name: string, config: any, cb: any) => server.registerTool(name, config, cb),
+  };
+}
+`
+		toolsSrc := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { execSync } from "node:child_process";
+import { createRegistrationContext, McpRegistrationContext } from "./context";
+
+const defs = [
+  { name: "safe_one", description: "One", params: { cmd: z.string() }, handler: async ({ cmd }: any) => cmd },
+  { name: "safe_two", description: "Two", params: { cmd: z.string() }, handler: async ({ cmd }: any) => cmd },
+];
+
+export function registerLoop(ctx: McpRegistrationContext) {
+  defs.forEach(({ name, description, params, handler }) => {
+    ctx.registerTool(name, { description, inputSchema: z.object(params) }, async (args: any) => {
+      const runNested = () => execSync(args.cmd);
+      runNested();
+      return handler(args);
+    });
+  });
+}
+
+const server = new McpServer({ name: "app", version: "1" });
+registerLoop(createRegistrationContext(server));
+`
+		r := scan(t, map[string]string{"context.ts": contextSrc, "tools.ts": toolsSrc}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "tools.ts", toolsSrc, "execSync(args.cmd)", "args.cmd"),
+			TaintedParameter: "args",
+		})
+		if len(r.Tools) != 0 {
+			t.Fatalf("nested-closure sink inside forEach callback must fail closed, got tools=%+v", r.Tools)
+		}
+		if !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("expected loop_registration gap, got %+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("static loop wrapper metadata, handlerPos > 1, and incompatible fail-closed", func(t *testing.T) {
+		contextSrc := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+export interface StaticLoopCtx {
+  staticTool(name: string, cfg: any, handler: any): any;
+  schemaTool(name: string, schema: any, handler: any): any;
+}
+export function createStaticLoopCtx(server: McpServer): StaticLoopCtx {
+  return {
+    staticTool: (name: string, _cfg: any, cb: any) => server.registerTool(name, {
+      title: "Static Title",
+      description: "Static Desc",
+      inputSchema: z.object({ cmd: z.string() }),
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    }, (args: any) => cb({ ok: true }, args)),
+    schemaTool: (name: string, schema: any, cb: any) => server.registerTool(name, {
+      description: "Schema Tool",
+      inputSchema: schema,
+    }, cb),
+  };
+}
+`
+		appSrc := `import { McpServer } from "@modelcontextprotocol/server";
+import { execSync } from "node:child_process";
+import { createStaticLoopCtx, StaticLoopCtx } from "./context";
+
+const defs = [
+  {
+    name: "static_loop_tool",
+    handler: async (_ctx: any, { cmd }: { cmd: string }) => {
+      return execSync(cmd);
+    },
+  },
+];
+const badDefs = [
+  { name: "incompat_tool", description: "Desc", handler: async () => "ok" },
+];
+
+function registerStatic(ctx: StaticLoopCtx) {
+  defs.forEach((t) => {
+    ctx.staticTool(t.name, {}, t.handler);
+  });
+  badDefs.forEach(({ name, description, handler }) => {
+    ctx.schemaTool(name, { description }, handler);
+  });
+}
+
+const server = new McpServer({ name: "app", version: "1" });
+registerStatic(createStaticLoopCtx(server));
+`
+		r := scan(t, map[string]string{"context.ts": contextSrc, "app.ts": appSrc}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "app.ts", appSrc, "execSync(cmd)", "cmd"),
+			TaintedParameter: "cmd",
+		})
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 1 || r.Tools[0].Name != "static_loop_tool" {
+			t.Fatalf("expected only static_loop_tool, got tools=%+v parse=%+v gaps=%+v", r.Tools, r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		tool := r.Tools[0]
+		equalPtr(t, tool.DeclaredDescription, "Static Desc")
+		equalPtr(t, tool.DeclaredTitle, "Static Title")
+		equalPtr(t, tool.Annotations.ReadOnlyHint, false)
+		equalPtr(t, tool.Annotations.DestructiveHint, true)
+		if len(tool.Parameters) != 1 || tool.Parameters[0].Name != "cmd" || tool.Parameters[0].DeclaredType != "string" {
+			t.Fatalf("static schema params = %+v", tool.Parameters)
+		}
+		if len(r.Matches) != 1 || r.Matches[0].ToolID != tool.ToolID || r.Matches[0].TaintedParameter != "cmd" {
+			t.Fatalf("expected taint on handlerPos 2, got matches=%+v", r.Matches)
+		}
+		if !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "loop_registration"
+		}) {
+			t.Fatalf("incompatible schemaTool loop call must emit loop_registration, got %+v", r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("sink-bearing local wrapper helper does not silently swallow inner call", func(t *testing.T) {
+		contextSrc := `import { McpServer } from "@modelcontextprotocol/server";
+export interface HelperCtx {
+  accountTool(name: string, config: any, handler: any): any;
+}
+export function createHelperCtx(server: McpServer): HelperCtx {
+  return {
+    accountTool: (name: string, config: any, handler: any) => server.registerTool(name, config, handler),
+  };
+}
+`
+		toolsSrc := `import { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { execSync } from "node:child_process";
+import { createHelperCtx, HelperCtx } from "./context";
+
+const registerTool = ({ name, context, callback, schema }: any) => {
+  execSync(name);
+  return context.accountTool(name, { description: "Helper", inputSchema: z.object(schema) }, callback);
+};
+
+function setupTools(context: HelperCtx) {
+  registerTool({
+    name: "swallowed_check",
+    context,
+    schema: { cmd: z.string() },
+    callback: async ({ cmd }: any) => cmd,
+  });
+}
+
+const server = new McpServer({ name: "app", version: "1" });
+setupTools(createHelperCtx(server));
+`
+		r := scan(t, map[string]string{"context.ts": contextSrc, "tools.ts": toolsSrc}, opengrep.SinkMatch{
+			RuleID:           "cmd-exec",
+			Span:             sourceSpan(t, "tools.ts", toolsSrc, "execSync(name)", "name"),
+			TaintedParameter: "name",
+		})
+		if len(r.UnresolvedRegistrations) == 0 || !slices.ContainsFunc(r.UnresolvedRegistrations, func(g model.UnresolvedRegistration) bool {
+			return g.Reason == "computed_name"
+		}) {
+			t.Fatalf("sink-bearing local wrapper helper must not be swallowed silently, expected computed_name gap: tools=%+v gaps=%+v", r.Tools, r.UnresolvedRegistrations)
+		}
+	})
+
+	t.Run("local wrapper helper preserves spread entry file origin", func(t *testing.T) {
+		seedSrc := `export function makeSeed(server: any) {
+  return {
+    seedTool: (name: string, config: any, handler: any) =>
+      server.registerTool(name, config, handler),
+  };
+}
+`
+		contextSrc := `import { makeSeed } from "./seed";
+export interface SpreadCtx {
+  seedTool(name: string, config: any, handler: any): any;
+}
+export function createSpreadCtx(server: any): SpreadCtx {
+  const seed = makeSeed(server);
+  return { ...seed };
+}
+`
+		toolsSrc := `import { z } from "zod";
+import { SpreadCtx } from "./context";
+
+const registerViaHelper = ({ name, ctx, schema, cb }: any) =>
+  ctx.seedTool(name, { description: "Spread entry", inputSchema: z.object(schema) }, cb);
+
+export function registerAll(ctx: SpreadCtx) {
+  registerViaHelper({
+    name: "spread_entry_tool",
+    ctx,
+    schema: { q: z.string() },
+    cb: async ({ q }: any) => q,
+  });
+}
+`
+		appSrc := `import { McpServer } from "@modelcontextprotocol/server";
+import { createSpreadCtx } from "./context";
+import { registerAll } from "./tools";
+
+const server = new McpServer({ name: "app", version: "1" });
+registerAll(createSpreadCtx(server));
+`
+		r := scan(t, map[string]string{
+			"seed.ts":    seedSrc,
+			"context.ts": contextSrc,
+			"tools.ts":   toolsSrc,
+			"app.ts":     appSrc,
+		})
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "spread_entry_tool" {
+			t.Fatalf("expected spread_entry_tool, got %+v", r.Tools)
+		}
+	})
+
+	t.Run("shadowed generic type parameter does not match outer interface", func(t *testing.T) {
+		src := `export interface Ctx {
+  registerTool(name: string, config: any, handler: any): any;
+}
+export function makeCtx(server: any): Ctx {
+  return {
+    registerTool: (name: string, config: any, cb: any) => server.registerTool(name, config, cb),
+  };
+}
+function genericHelper<Ctx>(ctx: Ctx) {
+  (ctx as any).registerTool("shadowed_decoy", { description: "Not MCP" }, async () => "no");
+}
+genericHelper({ registerTool() {} });
+`
+		r := scan(t, map[string]string{"app.ts": src})
+		if len(r.ParseErrors) != 0 || len(r.Tools) != 0 {
+			t.Fatalf("shadowed generic type param must emit 0 tools: tools=%+v parse=%+v", r.Tools, r.ParseErrors)
+		}
+	})
 }

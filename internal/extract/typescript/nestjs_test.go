@@ -446,4 +446,59 @@ export class ResetTool {
 			t.Fatalf("unexpected surfaces: %+v", r)
 		}
 	})
+
+	t.Run("resource payload position and abstract controller class", func(t *testing.T) {
+		const src = `import { McpController, Tool, Resource, Payload } from "@rekog/mcp-nest";
+import { z } from "zod";
+import { readFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+
+@McpController()
+export abstract class BaseController {
+  @Tool({ name: "abs_tool", description: "Abstract tool", parameters: z.object({ cmd: z.string() }) })
+  async run(@Payload() args: { cmd: string }) {
+    return execSync(args.cmd);
+  }
+
+  @Resource({ name: "abs_res", uri: "file://{path}" })
+  async read(_ctx: unknown, @Payload() args: { path: string }) {
+    return readFileSync(args.path);
+  }
+}`
+		r := scan(t, map[string]string{"base.controller.ts": src},
+			opengrep.SinkMatch{
+				RuleID:           "cmd-exec",
+				TaintedParameter: "args",
+				Span:             sourceSpan(t, "base.controller.ts", src, "execSync(args.cmd)", "args.cmd"),
+			},
+			opengrep.SinkMatch{
+				RuleID:           "fs-read",
+				TaintedParameter: "args",
+				Span:             sourceSpan(t, "base.controller.ts", src, "readFileSync(args.path)", "args.path"),
+			},
+		)
+		clean(t, r)
+		if len(r.Tools) != 1 || r.Tools[0].Name != "abs_tool" || len(r.Resources) != 1 || r.Resources[0].Name != "abs_res" {
+			t.Fatalf("tools=%+v resources=%+v", r.Tools, r.Resources)
+		}
+		if len(r.Matches) != 2 {
+			t.Fatalf("expected matches on both abstract tool and resource, got %+v", r.Matches)
+		}
+		var hasToolMatch, hasResMatch bool
+		for _, m := range r.Matches {
+			switch m.SurfaceID {
+			case r.Tools[0].ToolID:
+				if m.TaintedParameter == "cmd" {
+					hasToolMatch = true
+				}
+			case r.Resources[0].ResourceID:
+				if m.TaintedParameter == "path" {
+					hasResMatch = true
+				}
+			}
+		}
+		if !hasToolMatch || !hasResMatch {
+			t.Fatalf("unexpected matches: %+v", r.Matches)
+		}
+	})
 }

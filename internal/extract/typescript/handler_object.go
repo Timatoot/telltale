@@ -174,6 +174,21 @@ func (f *sourceFile) summarizeHandlerObjectLiteral(obj *sitter.Node, env *scope)
 	return props
 }
 
+func (f *sourceFile) unwrapFrozenConstObject(n *sitter.Node) *sitter.Node {
+	obj := f.constantValue(n)
+	for depth := 0; depth < maxConstDepth && obj != nil && !f.mutated[obj.Id()] && f.objectFreezeCalls[obj.Id()]; depth++ {
+		arg := onlyArgument(obj.ChildByFieldName("arguments"))
+		if arg == nil {
+			return nil
+		}
+		obj = f.constantValue(arg)
+	}
+	if obj == nil || kind(obj) != "object" || f.mutated[obj.Id()] {
+		return nil
+	}
+	return obj
+}
+
 func (f *sourceFile) summarizeHandlerFactoryNode(fn *sitter.Node) map[string]*handlerBody {
 	if fn == nil || !isFunction(fn) || f.mutated[fn.Id()] || f.mutatedFns[fn.Id()] || f.remaining < 0 {
 		return nil
@@ -188,8 +203,8 @@ func (f *sourceFile) summarizeHandlerFactoryNode(fn *sitter.Node) map[string]*ha
 		if ret.expr == nil || f.remaining < 0 {
 			return nil
 		}
-		obj := f.constantValue(ret.expr)
-		if obj == nil || kind(obj) != "object" || f.mutated[obj.Id()] {
+		obj := f.unwrapFrozenConstObject(ret.expr)
+		if obj == nil {
 			return nil
 		}
 		env := ret.env
@@ -209,7 +224,7 @@ func (f *sourceFile) summarizeHandlerFactoryNode(fn *sitter.Node) map[string]*ha
 			return nil
 		}
 		for _, key := range keys {
-			if _, ok := props[key]; !ok {
+			if props[key] != first[key] {
 				return nil
 			}
 		}
@@ -232,8 +247,8 @@ func (f *sourceFile) materializeHandlerObjectExports() {
 		if cand.node == nil {
 			continue
 		}
-		obj := f.constantValue(cand.node)
-		if obj == nil || kind(obj) != "object" || f.mutated[obj.Id()] {
+		obj := f.unwrapFrozenConstObject(cand.node)
+		if obj == nil {
 			continue
 		}
 		env := f.objectScopes[obj.Id()]

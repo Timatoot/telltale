@@ -621,7 +621,7 @@ func (f *sourceFile) collectExports(root *sitter.Node, env *scope) {
 				}
 				b, _ := env.lookup(f.text(name))
 				f.storeExport(key, b)
-			} else if decl.Kind() == "class_declaration" && hasToken(stmt, "default") {
+			} else if (decl.Kind() == "class_declaration" || decl.Kind() == "abstract_class_declaration") && hasToken(stmt, "default") {
 				f.storeExport("default", binding{classID: f.classID(decl), classSummary: f.getClassSummary(decl, env)})
 			} else {
 				for d := range children(decl) {

@@ -260,6 +260,27 @@ type pendingDictKeyLoop struct {
 	serverArgKeyword string
 }
 
+type dictKeyCallArg struct {
+	keyword         string
+	pos             int
+	litKey          *string
+	hasServer       bool
+	serverConcrete  bool
+	serverOrigin    serverOrigin
+	resolvedMatched bool
+	resolvedOwner   serverInstanceKey
+	resolvedAmbig   bool
+}
+
+type pendingDictKeyCall struct {
+	site     model.Location
+	helper   summaryRef
+	args     []dictKeyCallArg
+	hasSplat bool
+	loop     bool
+	sdkLine  int
+}
+
 type dictKeyHandlerLeaf struct {
 	ref symbol
 }
@@ -292,6 +313,7 @@ type dictKeyLoopSummary struct {
 
 type pendingLoopReg struct {
 	site       model.Location
+	serverKey  serverInstanceKey
 	isItems    bool
 	mapExpr    *handlerMapExpr
 	collExpr   *loopCollectionExpr
@@ -2466,7 +2488,7 @@ func resolveStaticKeyDict(modules map[string]*moduleSummary, mod *moduleSummary,
 	return nil, false
 }
 
-func (f *sourceFile) parseDictKeyFieldSpec(val *sitter.Node, env *scope) kwargsFieldSpec {
+func (f *sourceFile) parseDictKeyFieldSpec(val *sitter.Node, env *scope, shadowed map[string]bool) kwargsFieldSpec {
 	if val == nil {
 		return kwargsFieldSpec{}
 	}
@@ -2474,7 +2496,7 @@ func (f *sourceFile) parseDictKeyFieldSpec(val *sitter.Node, env *scope) kwargsF
 		return kwargsFieldSpec{present: true, none: true}
 	}
 	spec := kwargsFieldSpec{present: true}
-	if ce := f.kwargsConstExpr(val, env); ce != nil {
+	if ce := f.kwargsConstExpr(val, env, shadowed); ce != nil {
 		spec.expr = ce
 	} else {
 		spec.dynamic = true
@@ -2610,18 +2632,17 @@ func (f *sourceFile) summarizeDictKeyLoopHelper(fn *sitter.Node, outer *scope) *
 	if len(addCalls) != 1 || f.remaining < 0 {
 		return nil
 	}
-	locals := make(map[string]bool)
-	f.fallbackWalk(body, func(n *sitter.Node) {
-		switch n.Kind() {
-		case "assignment", "augmented_assignment", "named_expression":
-			f.eachTarget(n.ChildByFieldName("left"), func(name string) { locals[name] = true }, 0)
-			if left := n.ChildByFieldName("left"); left == nil {
-				f.eachTarget(n.ChildByFieldName("name"), func(name string) { locals[name] = true }, 0)
-			}
-		case "for_statement":
-			f.eachTarget(n.ChildByFieldName("left"), func(name string) { locals[name] = true }, 0)
-		}
-	})
+	locals, localsOK := f.collectLocalTargets(body)
+	if !localsOK {
+		return nil
+	}
+	shadowed := make(map[string]bool, len(params)+len(locals))
+	for k := range params {
+		shadowed[k] = true
+	}
+	for k := range locals {
+		shadowed[k] = true
+	}
 	call := addCalls[0]
 	callee := call.ChildByFieldName("function")
 	serverNode := callee.ChildByFieldName("object")
@@ -2661,13 +2682,13 @@ func (f *sourceFile) summarizeDictKeyLoopHelper(fn *sitter.Node, outer *scope) *
 				}
 				handlerArg = val
 			case "description":
-				descSpec = f.parseDictKeyFieldSpec(val, outer)
+				descSpec = f.parseDictKeyFieldSpec(val, outer, shadowed)
 			case "title":
-				titleSpec = f.parseDictKeyFieldSpec(val, outer)
+				titleSpec = f.parseDictKeyFieldSpec(val, outer, shadowed)
 			case "annotations":
 				if val != nil && val.Kind() == "none" {
 					annSummary, annDynamic = nil, false
-				} else if ann, ok := f.summarizeKwargsAnnotation(val, outer); ok {
+				} else if ann, ok := f.summarizeKwargsAnnotation(val, outer, shadowed); ok {
 					annSummary, annDynamic = ann, false
 				} else {
 					annSummary, annDynamic = nil, true
@@ -2711,47 +2732,48 @@ func (f *sourceFile) summarizeDictKeyLoopHelper(fn *sitter.Node, outer *scope) *
 	}
 }
 
-func resolveDictKeyLoopSummary(modules map[string]*moduleSummary, ref summaryRef, depth int, budget *int) *dictKeyLoopSummary {
-	if depth > maxPropDepth || budget == nil {
-		return nil
+func resolveDictKeyLoopTarget(modules map[string]*moduleSummary, ref summaryRef, budget *int) (summary *dictKeyLoopSummary, knownNonHelper bool) {
+	if budget == nil {
+		return nil, false
 	}
 	if ref.local {
 		if *budget < 0 || ref.file == "" || ref.fnID == 0 {
-			return nil
+			return nil, false
 		}
 		*budget -= 16
 		m := modules[ref.file]
 		if m == nil {
-			return nil
+			return nil, false
 		}
-		return m.dictKeyHelpers[ref.fnID]
+		return m.dictKeyHelpers[ref.fnID], false
 	}
 	cur := ref.sym
 	seen := make(map[symbol]bool)
 	for i := 0; i <= maxPropDepth; i++ {
 		*budget -= 16
 		if *budget < 0 || cur.file == "" || cur.name == "" || seen[cur] {
-			return nil
+			return nil, false
 		}
 		seen[cur] = true
 		m := modules[cur.file]
 		if m == nil {
-			return nil
+			return nil, false
 		}
 		e, ok := m.exports[cur.name]
 		if !ok || e.unstable {
-			return nil
+			return nil, false
 		}
 		if e.ref.file != "" {
 			cur = e.ref
 			continue
 		}
 		if e.fn != nil && e.fn.id != 0 {
-			return m.dictKeyHelpers[e.fn.id]
+			s := m.dictKeyHelpers[e.fn.id]
+			return s, s == nil
 		}
-		return nil
+		return nil, false
 	}
-	return nil
+	return nil, false
 }
 
 func resolveDictKeyHandler(tpl *dictKeyHandlerTemplate, key string, depth int) *dictKeyHandlerLeaf {
@@ -3004,7 +3026,118 @@ func (f *moduleSummary) evalLoopCollection(modules map[string]*moduleSummary, ex
 	}
 }
 
+func (f *moduleSummary) emitDictKeyTool(modules map[string]*moduleSummary, site model.Location, key string, serverKey serverInstanceKey, summary *dictKeyLoopSummary) bool {
+	if !f.allowExpansion(128 + len(key) + len(site.Path)) {
+		return false
+	}
+	siteCopy := site
+	t := registration{
+		ToolFact: model.ToolFact{
+			DeclarationLocation: &siteCopy,
+			SourceLocation:      &siteCopy,
+			DescriptionResolved: true,
+		},
+		serverKey: serverKey,
+	}
+	t.Name = key
+	name := key
+	t.name = &name
+	var fn *functionSummary
+	if leaf := resolveDictKeyHandler(summary.handler, key, 0); leaf != nil && leaf.ref.name != "" {
+		fn = resolveHandler(modules, leaf.ref)
+	}
+	if fn != nil {
+		if !f.allowExpansion(fn.metadataBytes) {
+			return false
+		}
+		t.SourceLocation = fn.location
+		t.Parameters = slices.Clone(fn.params)
+		t.body = fn.body
+		t.parameterGaps()
+	} else {
+		t.ParametersIncomplete = true
+		if f.allowExpansion(64 + len(site.Path)) {
+			f.registrations = append(f.registrations, model.UnresolvedRegistration{
+				Path: site.Path, Line: site.StartLine, Reason: "unresolved_handler",
+			})
+		}
+	}
+	applyDictKeyLoopMetadata(&t, summary, fn)
+	f.tools = append(f.tools, t)
+	f.materializedTools = true
+	return true
+}
+
+func (f *moduleSummary) expandPendingDictKeyCalls(modules map[string]*moduleSummary) {
+	for _, dc := range f.pendingDictKeyCalls {
+		if f.remaining < 0 {
+			return
+		}
+		summary, knownNonHelper := resolveDictKeyLoopTarget(modules, dc.helper, &f.remaining)
+		if summary == nil {
+			if knownNonHelper || !dc.helper.local {
+				continue
+			}
+			reason := "unresolved_handler"
+			if dc.loop {
+				reason = "loop_registration"
+			}
+			appendModuleRegistrationGap(f, dc.site, reason)
+			continue
+		}
+		if dc.loop {
+			appendModuleRegistrationGap(f, dc.site, "loop_registration")
+			continue
+		}
+		if dc.hasSplat {
+			appendModuleRegistrationGap(f, dc.site, "unresolved_handler")
+			continue
+		}
+		var serverArg, keyArg *dictKeyCallArg
+		serverMatches, keyMatches := 0, 0
+		for i := range dc.args {
+			arg := &dc.args[i]
+			if arg.keyword == summary.serverParam || (arg.keyword == "" && arg.pos == summary.serverParamPos) {
+				serverArg = arg
+				serverMatches++
+			}
+			if arg.keyword == summary.nameParam || (arg.keyword == "" && arg.pos == summary.nameParamPos) {
+				keyArg = arg
+				keyMatches++
+			}
+		}
+		if serverMatches != 1 || keyMatches != 1 || serverArg == nil || keyArg == nil || !serverArg.hasServer {
+			appendModuleRegistrationGap(f, dc.site, "unresolved_handler")
+			continue
+		}
+		var serverKey serverInstanceKey
+		if serverArg.serverConcrete {
+			if serverArg.serverOrigin.kind == originConcrete {
+				serverKey = serverArg.serverOrigin.instance
+			}
+		} else {
+			if !serverArg.resolvedMatched {
+				if dc.sdkLine != 0 {
+					appendModuleRegistrationGap(f, dc.site, "unresolved_server_receiver")
+				}
+				continue
+			}
+			if !serverArg.resolvedAmbig {
+				serverKey = serverArg.resolvedOwner
+			}
+		}
+		if keyArg.litKey == nil {
+			appendModuleRegistrationGap(f, dc.site, "computed_name")
+			continue
+		}
+		if !f.emitDictKeyTool(modules, dc.site, *keyArg.litKey, serverKey, summary) {
+			return
+		}
+	}
+}
+
 func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
+	f.expandPendingDictKeyCalls(modules)
 	for _, loop := range f.pendingLoops {
 		if f.remaining < 0 {
 			return
@@ -3022,8 +3155,12 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 			if f.remaining < 0 {
 				return
 			}
-			summary := resolveDictKeyLoopSummary(modules, spec.helper, 0, &f.remaining)
+			summary, knownNonHelper := resolveDictKeyLoopTarget(modules, spec.helper, &f.remaining)
+			if summary == nil && knownNonHelper {
+				continue
+			}
 			if summary == nil || !spec.matchesSummary(summary) {
+				emitGap()
 				continue
 			}
 			keys, ok := resolveStaticKeyDict(modules, f, spec.keys, nil, 0, &f.remaining)
@@ -3032,46 +3169,9 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 				continue
 			}
 			for _, key := range keys {
-				if f.remaining < 0 {
+				if f.remaining < 0 || !f.emitDictKeyTool(modules, loop.site, key, loop.serverKey, summary) {
 					return
 				}
-				if !f.allowExpansion(128 + len(key) + len(loop.site.Path)) {
-					return
-				}
-				site := loop.site
-				t := registration{
-					ToolFact: model.ToolFact{
-						DeclarationLocation: &site,
-						SourceLocation:      &site,
-						DescriptionResolved: true,
-					},
-				}
-				t.Name = key
-				name := key
-				t.name = &name
-				var fn *functionSummary
-				if leaf := resolveDictKeyHandler(summary.handler, key, 0); leaf != nil && leaf.ref.name != "" {
-					fn = resolveHandler(modules, leaf.ref)
-				}
-				if fn != nil {
-					if !f.allowExpansion(fn.metadataBytes) {
-						return
-					}
-					t.SourceLocation = fn.location
-					t.Parameters = slices.Clone(fn.params)
-					t.body = fn.body
-					t.parameterGaps()
-				} else {
-					t.ParametersIncomplete = true
-					if f.allowExpansion(64 + len(loop.site.Path)) {
-						f.registrations = append(f.registrations, model.UnresolvedRegistration{
-							Path: loop.site.Path, Line: loop.site.StartLine, Reason: "unresolved_handler",
-						})
-					}
-				}
-				applyDictKeyLoopMetadata(&t, summary, fn)
-				f.tools = append(f.tools, t)
-				f.materializedTools = true
 			}
 			continue
 		}
@@ -3108,7 +3208,8 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 						Parameters:          slices.Clone(fn.params),
 						DescriptionResolved: true,
 					},
-					body: fn.body,
+					body:      fn.body,
+					serverKey: loop.serverKey,
 				}
 				if nameStr != "" {
 					t.Name = nameStr
@@ -3150,6 +3251,7 @@ func (f *moduleSummary) expandPendingLoops(modules map[string]*moduleSummary) {
 					SourceLocation:      &siteCopy,
 					DescriptionResolved: true,
 				},
+				serverKey: loop.serverKey,
 			}
 			if fn != nil {
 				if !f.allowExpansion(fn.metadataBytes) {

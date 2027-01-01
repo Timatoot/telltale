@@ -122,13 +122,14 @@ type kwargsAnnotationSummary struct {
 
 // summarizeKwargsAnnotation folds a ToolAnnotations(...) call or a complete
 // dictionary literal without splats. Anything dynamic fails closed.
-func (f *sourceFile) summarizeKwargsAnnotation(annotation *sitter.Node, env *scope) (*kwargsAnnotationSummary, bool) {
+func (f *sourceFile) summarizeKwargsAnnotation(annotation *sitter.Node, env *scope, shadowed map[string]bool) (*kwargsAnnotationSummary, bool) {
 	for depth := 0; annotation != nil && annotation.Kind() == "parenthesized_expression" && depth < maxDepth; depth++ {
 		annotation = firstChild(annotation)
 	}
 	if annotation == nil {
 		return nil, false
 	}
+	shadowedEnv := f.withShadowedScope(env, shadowed)
 	var fields map[string]*sitter.Node
 	switch annotation.Kind() {
 	case "dictionary":
@@ -139,7 +140,10 @@ func (f *sourceFile) summarizeKwargsAnnotation(annotation *sitter.Node, env *sco
 		}
 	case "call":
 		callee := annotation.ChildByFieldName("function")
-		if !f.isAnnotationsCallee(callee, env) {
+		if callee != nil && callee.Kind() == "identifier" && shadowed[f.text(callee)] {
+			return nil, false
+		}
+		if !f.isAnnotationsCallee(callee, shadowedEnv) {
 			return nil, false
 		}
 		fields = make(map[string]*sitter.Node)
@@ -158,10 +162,10 @@ func (f *sourceFile) summarizeKwargsAnnotation(annotation *sitter.Node, env *sco
 	}
 	summary := &kwargsAnnotationSummary{}
 	if title := fields["title"]; title != nil && title.Kind() != "none" {
-		if s := f.metadataLiteral(title, env); s != nil {
+		if s := f.metadataLiteral(title, shadowedEnv); s != nil {
 			v := *s
 			summary.hints.Title = &v
-		} else if ce := f.kwargsConstExpr(title, env); ce != nil {
+		} else if ce := f.kwargsConstExpr(title, env, shadowed); ce != nil {
 			summary.titleExpr = ce
 		} else {
 			summary.titleOpaque = true
@@ -189,26 +193,54 @@ func (f *sourceFile) summarizeKwargsAnnotation(annotation *sitter.Node, env *sco
 }
 
 func applyKwargsAnnotationSummary(tool *registration, summary *kwargsAnnotationSummary) {
+	mergeKwargsAnnotationSummary(tool, summary, [3]bool{})
+}
+
+func mergeKwargsAnnotationSummary(tool *registration, summary *kwargsAnnotationSummary, explicitHint [3]bool) {
 	if tool == nil || summary == nil {
 		return
 	}
-	tool.Annotations = summary.hints
+	tool.Annotations.Title = summary.hints.Title
 	if summary.titleExpr != nil {
 		tool.pendingAnnTitle = summary.titleExpr
 	}
 	tool.AnnotationTitleOpaque = summary.titleOpaque
+	if !explicitHint[0] {
+		tool.Annotations.ReadOnlyHint = summary.hints.ReadOnlyHint
+	}
+	if !explicitHint[1] {
+		tool.Annotations.DestructiveHint = summary.hints.DestructiveHint
+	}
+	if !explicitHint[2] {
+		tool.Annotations.OpenWorldHint = summary.hints.OpenWorldHint
+	}
 	for _, gap := range summary.gaps {
-		appendToolGap(tool, gap)
+		skip := false
+		for i, key := range hintKeys {
+			if explicitHint[i] && gap == "annotation:"+key {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			appendToolGap(tool, gap)
+		}
 	}
 }
 
 func applyDynamicKwargsAnnotations(tool *registration) {
+	applyDynamicKwargsAnnotationsWithExplicit(tool, [3]bool{})
+}
+
+func applyDynamicKwargsAnnotationsWithExplicit(tool *registration, explicitHint [3]bool) {
 	if tool == nil {
 		return
 	}
 	tool.AnnotationTitleOpaque = true
-	for _, key := range hintKeys {
-		appendToolGap(tool, "annotation:"+key)
+	for i, key := range hintKeys {
+		if !explicitHint[i] {
+			appendToolGap(tool, "annotation:"+key)
+		}
 	}
 }
 

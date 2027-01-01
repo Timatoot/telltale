@@ -435,6 +435,7 @@ func deduplicateToolFacts(result *facts.Result) {
 		keep[i] = true
 	}
 	remapIDs := make(map[string]string)
+	dedupMatchIDs := make(map[string]bool)
 	collapsedDecls := make(map[dedupGapKey]bool)
 	collapsed := false
 	for _, key := range keyOrder {
@@ -468,6 +469,7 @@ func deduplicateToolFacts(result *facts.Result) {
 					rep = idx
 				}
 			}
+			dedupMatchIDs[result.Tools[rep].ToolID] = true
 			for _, idx := range class {
 				if idx == rep {
 					continue
@@ -492,7 +494,7 @@ func deduplicateToolFacts(result *facts.Result) {
 	}
 	result.Tools = kept
 
-	if len(remapIDs) > 0 {
+	if len(dedupMatchIDs) > 0 {
 		matches := make([]opengrep.SinkMatch, 0, len(result.Matches))
 		for _, m := range result.Matches {
 			remappedNow := false
@@ -504,7 +506,7 @@ func deduplicateToolFacts(result *facts.Result) {
 				m.SurfaceID = newID
 				remappedNow = true
 			}
-			if remappedNow {
+			if remappedNow || dedupMatchIDs[m.ToolID] || dedupMatchIDs[m.SurfaceID] {
 				dup := false
 				for _, existing := range matches {
 					if sameSinkMatch(existing, m) {
@@ -519,7 +521,9 @@ func deduplicateToolFacts(result *facts.Result) {
 			matches = append(matches, m)
 		}
 		result.Matches = matches
+	}
 
+	if len(remapIDs) > 0 {
 		descs := make([]model.UnresolvedDescription, 0, len(result.UnresolvedDescriptions))
 		seenDesc := make(map[model.UnresolvedDescription]bool)
 		for _, d := range result.UnresolvedDescriptions {
@@ -660,7 +664,9 @@ type sourceFile struct {
 	functionNodes            []*sitter.Node
 	mcpHandlerCallbacks      map[uintptr]serverInstanceKey
 	manifests                map[string][]byte
-	manifestVars             map[string]*manifestData
+	nodeManifests            map[uintptr]manifestNodeRef
+	exprManifests            map[uintptr]manifestNodeRef
+	mutatedManifests         map[uintptr]bool
 	manualListReturns        []manualListReturn
 	fallbackParamSlots       map[uintptr]propParamSlot
 	localFieldSchemas        map[uintptr]*fieldSchemaSummary
@@ -752,15 +758,15 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.walk(ctx, cursor, 0, nil, nil); reason != "" {
 		return reason
 	}
-	f.processManualListReturns()
-	f.finalizeVendoredSDKClasses()
-	f.finishMCPIndicators()
 	for _, write := range f.writes {
 		if ctx.Err() != nil {
 			return "timeout"
 		}
 		f.invalidateConstant(write)
 	}
+	f.processManualListReturns()
+	f.finalizeVendoredSDKClasses()
+	f.finishMCPIndicators()
 	f.detectRegistrationMonkeyPatches()
 	f.expandBoundMethodCalls()
 	f.materializeConstExports()
@@ -1003,6 +1009,7 @@ type binding struct {
 	dispatchLookup  *dispatchLookupBinding
 	httpFactory     *sitter.Node
 	manifest        *manifestData
+	manifestDeclID  uintptr
 	mutable         bool
 }
 
@@ -1023,14 +1030,15 @@ type typeBinding struct {
 }
 
 type scope struct {
-	function       bool
-	ownReceiver    bool
-	staticReceiver *scope
-	parent         *scope
-	names          map[string]binding
-	classFields    map[string]binding
-	typeAliases    map[string]*sitter.Node
-	typeImports    map[string]typeBinding
+	function           bool
+	ownReceiver        bool
+	staticReceiver     *scope
+	parent             *scope
+	names              map[string]binding
+	classFields        map[string]binding
+	typeAliases        map[string]*sitter.Node
+	shadowedTypeParams map[string]bool
+	typeImports        map[string]typeBinding
 }
 
 func (s *scope) setTypeAlias(name string, decl *sitter.Node) {
@@ -1041,6 +1049,16 @@ func (s *scope) setTypeAlias(name string, decl *sitter.Node) {
 		s.typeAliases = make(map[string]*sitter.Node)
 	}
 	s.typeAliases[name] = decl
+}
+
+func (s *scope) shadowTypeParam(name string) {
+	if name == "" {
+		return
+	}
+	if s.shadowedTypeParams == nil {
+		s.shadowedTypeParams = make(map[string]bool)
+	}
+	s.shadowedTypeParams[name] = true
 }
 
 func (s *scope) setTypeImport(name string, tb typeBinding) {
@@ -1064,7 +1082,7 @@ func (f *sourceFile) shadowTypeParameters(n *sitter.Node, env *scope) {
 	for tp := range children(tps) {
 		if tp.Kind() == "type_parameter" {
 			if name := tp.ChildByFieldName("name"); name != nil {
-				env.setTypeAlias(f.text(name), nil)
+				env.shadowTypeParam(f.text(name))
 			}
 		}
 	}
@@ -1178,14 +1196,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					f.noteDeclaredType(f.text(name))
 					env.setTypeAlias(f.text(name), nil)
 				}
-			case "class_declaration":
+			case "class_declaration", "abstract_class_declaration":
 				if name := stmt.ChildByFieldName("name"); name != nil {
 					env.names[f.text(name)] = binding{classID: f.classID(stmt), classSummary: f.getClassSummary(stmt, env)}
 					env.setTypeAlias(f.text(name), nil)
 				}
 			}
 		}
-	case "class_declaration", "class":
+	case "class_declaration", "class", "abstract_class_declaration":
 		if n.Kind() == "class_declaration" {
 			f.recordVendoredSDKClass(n)
 		}
@@ -1223,7 +1241,12 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		b.header = f.headerName(value, env, owner)
 		b.dispatchLookup = f.observeLookupBinding(value, owner, env)
 		b.constant = nil
+		prevMutable := b.mutable
 		b.mutable = kind(n.Parent().ChildByFieldName("kind")) != "const"
+		if prevMutable {
+			b.manifest = nil
+			b.manifestDeclID = 0
+		}
 		if value != nil {
 			b.initID = value.Id()
 		}
@@ -1232,9 +1255,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			if value != nil {
 				if data, ok := f.parseManifestLoader(value); ok {
 					b.manifest = data
-					f.setManifestVar(f.text(name), data)
-				} else {
-					f.invalidateManifest(name)
+					b.manifestDeclID = name.Id()
+					if f.exprManifests == nil {
+						f.exprManifests = make(map[uintptr]manifestNodeRef)
+					}
+					f.exprManifests[value.Id()] = manifestNodeRef{data: data, declID: name.Id()}
 				}
 			}
 		}
@@ -1245,7 +1270,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "identifier", "shorthand_property_identifier":
 		b, _ := env.lookup(f.text(n))
 		if b.manifest != nil && !b.mutable {
-			f.setManifestVar(f.text(n), b.manifest)
+			if f.nodeManifests == nil {
+				f.nodeManifests = make(map[uintptr]manifestNodeRef)
+			}
+			f.nodeManifests[n.Id()] = manifestNodeRef{data: b.manifest, declID: b.manifestDeclID}
 		}
 		f.observeWrapperEscape(n, b, env)
 		if b.ref.file != "" && !b.mutable {
@@ -1562,7 +1590,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	if n.Kind() == "call_expression" {
 		f.observeHostOriginGuardCall(n, env, owner)
 	}
-	if n.Kind() == "class_declaration" && f.nestJSImported {
+	if (n.Kind() == "class_declaration" || n.Kind() == "abstract_class_declaration") && f.nestJSImported {
 		f.extractNestJSMCPClass(n, f.nestJSExportDecorators(n), env)
 	}
 	if isFunction(n) {
@@ -1717,6 +1745,10 @@ func member(module binding, name string) binding {
 			field.graphOwner, field.graphSlot = module.graphOwner, module.graphSlot
 			field.graphSlot.Field = name
 		}
+		if !module.mutable && module.manifest != nil && name == "tools" {
+			field.manifest = module.manifest
+			field.manifestDeclID = module.manifestDeclID
+		}
 		if !module.mutable && name != "" && name != "*" {
 			switch {
 			case module.origin.kind == originFactoryCall && (module.origin.localFnID != 0 || module.origin.ref.file != ""):
@@ -1810,6 +1842,9 @@ func (f *sourceFile) resolveTypeAliasDecl(decl *sitter.Node, env *scope) typeExp
 
 func (f *sourceFile) isTypeNameShadowed(name string, env *scope) bool {
 	for s := env; s != nil; s = s.parent {
+		if s.shadowedTypeParams[name] {
+			return true
+		}
 		if _, ok := s.typeAliases[name]; ok {
 			return true
 		}
@@ -1825,6 +1860,9 @@ func (f *sourceFile) resolveTypeName(name string, env *scope, depth, aliasHops i
 		return typeExport{}
 	}
 	for s := env; s != nil; s = s.parent {
+		if s.shadowedTypeParams[name] {
+			return typeExport{}
+		}
 		if decl, ok := s.typeAliases[name]; ok {
 			if decl == nil || aliasHops >= maxPropDepth || slices.Contains(visited, decl.Id()) {
 				return typeExport{}
@@ -2181,7 +2219,16 @@ func (f *sourceFile) typeAnnotationClass(typeNode *sitter.Node, env *scope, dept
 	}
 	switch kind(t) {
 	case "type_identifier":
-		b, _ := env.lookup(f.text(t))
+		name := f.text(t)
+		for s := env; s != nil; s = s.parent {
+			if s.shadowedTypeParams[name] {
+				return classRef{}
+			}
+			if _, ok := s.names[name]; ok {
+				break
+			}
+		}
+		b, _ := env.lookup(name)
 		if b.mutable {
 			return classRef{}
 		}
@@ -2488,7 +2535,7 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 					bound := false
 					for item := range children(clause) {
 						if item.Kind() == "identifier" {
-							env.names[f.text(item)] = binding{manifest: data}
+							env.names[f.text(item)] = binding{manifest: data, manifestDeclID: item.Id()}
 							bound = true
 						}
 					}
@@ -2830,7 +2877,6 @@ func (f *sourceFile) constantValue(n *sitter.Node) *sitter.Node {
 }
 
 func (f *sourceFile) recordWrite(n *sitter.Node) {
-	f.invalidateManifest(n)
 	n = unwrapExpr(n)
 	for i := 0; i < maxDepth && (kind(n) == "member_expression" || kind(n) == "subscript_expression"); i++ {
 		n = unwrapExpr(n.ChildByFieldName("object"))
@@ -2841,12 +2887,28 @@ func (f *sourceFile) recordWrite(n *sitter.Node) {
 }
 
 func (f *sourceFile) invalidateConstant(n *sitter.Node) {
-	if n != nil && f.constRefs[n.Id()] == nil {
-		if ref := f.importRefs[n.Id()]; ref.file != "" {
+	markNodeInvalid := func(node *sitter.Node) {
+		if node == nil {
+			return
+		}
+		if ref := f.importRefs[node.Id()]; ref.file != "" {
 			f.mutatedImports[ref] = true
+		}
+		if ref, ok := f.nodeManifests[node.Id()]; ok && ref.declID != 0 {
+			if f.mutatedManifests == nil {
+				f.mutatedManifests = make(map[uintptr]bool)
+			}
+			f.mutatedManifests[ref.declID] = true
+		}
+		if ref, ok := f.exprManifests[node.Id()]; ok && ref.declID != 0 {
+			if f.mutatedManifests == nil {
+				f.mutatedManifests = make(map[uintptr]bool)
+			}
+			f.mutatedManifests[ref.declID] = true
 		}
 	}
 	for i := 0; i < maxConstDepth && n != nil; i++ {
+		markNodeInvalid(n)
 		value := f.constRefs[n.Id()]
 		if value == nil || f.mutated[value.Id()] {
 			break
@@ -2854,6 +2916,7 @@ func (f *sourceFile) invalidateConstant(n *sitter.Node) {
 		f.mutated[value.Id()] = true
 		n = unwrapExpr(value)
 	}
+	markNodeInvalid(n)
 }
 
 func (f *sourceFile) gap(tool *model.ToolFact, reason string) {

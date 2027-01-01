@@ -870,7 +870,8 @@ func (f *sourceFile) materializeAnnotationExports() {
 				if resolved == nil || kind(resolved) != "object" || f.mutated[resolved.Id()] {
 					continue
 				}
-				if !hasAnnotationKeys(f.object(resolved)) {
+				obj := f.object(resolved)
+				if !hasAnnotationKeys(obj) && (!obj.complete || len(obj.values) != 0) {
 					continue
 				}
 				summary = f.summarizeAnnotations(resolved)
@@ -913,14 +914,29 @@ func (m *moduleSummary) resolveAnnotationSummary(index moduleIndex, ann *annotat
 	if mod == nil {
 		return nil, false
 	}
-	exp := mod.annotationExports[ann.ref.name]
-	if exp == nil {
+	if exp := mod.annotationExports[ann.ref.name]; exp != nil {
+		if exp.ref.file != "" {
+			return m.resolveAnnotationSummary(index, exp, next, depth+1)
+		}
+		return exp, true
+	}
+	if ann.ref.name == "default" || ann.ref.name == "" {
 		return nil, false
 	}
-	if exp.ref.file != "" {
-		return m.resolveAnnotationSummary(index, exp, next, depth+1)
+	var found *annotationSummary
+	for _, star := range mod.stars {
+		res, ok := m.resolveAnnotationSummary(index, &annotationSummary{ref: importRef{file: star, name: ann.ref.name}}, next, depth+1)
+		if m.remaining < 0 {
+			return nil, false
+		}
+		if ok && res != nil {
+			if found != nil && found != res {
+				return nil, false
+			}
+			found = res
+		}
 	}
-	return exp, true
+	return found, found != nil
 }
 
 func (m *moduleSummary) markAnnotationsOpaque(tool *model.ToolFact) {
@@ -1144,9 +1160,16 @@ func (f *sourceFile) observeServerCall(call *sitter.Node, env *scope, owner *sit
 	}
 	edge.argCount = pos
 	if len(edge.args) == 0 {
-		return
+		if len(edge.stringArgs) == 0 && edge.argCount == 0 && !edge.argSpread {
+			return
+		}
+		if len(f.serverCallEdges) >= 4096 {
+			return
+		}
+		f.remaining -= 8 + len(edge.stringArgs)*8
+	} else {
+		f.remaining -= 32 + len(edge.args)*24
 	}
-	f.remaining -= 32 + len(edge.args)*24
 	if f.remaining >= 0 {
 		f.serverCallEdges = append(f.serverCallEdges, edge)
 	}
@@ -1221,6 +1244,13 @@ func resolveTypeExportStack(index moduleIndex, ref importRef, stack []importRef,
 	if mr, ok := mod.vendoredSDKClasses[ref.name]; ok {
 		if ctor := vendoredCtorFromModuleRole(mr); ctor != unknown {
 			return ctor
+		}
+	}
+	if cls, ok := mod.classExports[ref.name]; ok && cls.local != nil && cls.local.name != "" {
+		if mr, ok := mod.vendoredSDKClasses[cls.local.name]; ok {
+			if ctor := vendoredCtorFromModuleRole(mr); ctor != unknown {
+				return ctor
+			}
 		}
 	}
 	next := make([]importRef, len(stack)+1)
@@ -1320,6 +1350,11 @@ func resolveVendoredClassRole(index moduleIndex, ref importRef, stack []importRe
 	copy(next, stack)
 	next[len(stack)] = ref
 	if cls, ok := mod.classExports[ref.name]; ok {
+		if cls.local != nil && cls.local.name != "" {
+			if mr, ok := mod.vendoredSDKClasses[cls.local.name]; ok && mr != unknown {
+				return mr
+			}
+		}
 		if cls.imported.file != "" {
 			return resolveVendoredClassRole(index, cls.imported, next, depth+1, budget)
 		}

@@ -294,9 +294,13 @@ func (f *sourceFile) extractNestJSResource(methodNode, decNode, args *sitter.Nod
 	uriNode := obj.values["uri"]
 	name := f.constString(nameNode)
 	uri := f.constString(uriNode)
+	pos := f.nestJSPayloadPosition(methodNode)
+	if pos <= 0 {
+		pos = 1
+	}
 	target := resourceTarget{
 		ref:           f.handlerReference(binding{handler: methodNode}),
-		paramPosition: 1,
+		paramPosition: pos,
 	}
 	if name == nil && nameNode != nil {
 		target.pendingNameExpr = f.buildConstExpr(nameNode, constTrail{}, 0, false)

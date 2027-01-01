@@ -1000,19 +1000,23 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 				case "inputSchema":
 					spec.hasSchema = true
 					sNode := resolveLocal(val)
+					schemaBound := false
 					if src, sok, _, defStr := unwrapDefaultParam(sNode); sok && defStr == nil {
 						spec.schemaSrc = src
+						schemaBound = true
 					} else if inner := f.unwrapZodObjectWrapperArg(sNode); inner != nil {
 						if src, sok, _, defStr := unwrapDefaultParam(inner); sok && defStr == nil {
 							spec.schemaSrc = src
+							schemaBound = true
+						}
+					}
+					if !schemaBound {
+						if se := f.buildSchemaExpr(sNode, constTrail{}, 0, false); se != nil && (se.hasImport() || isValidToolSchemaKind(se.summary.kind)) {
+							spec.staticSchema = se
+							lw.staticSchemaNode = sNode
 						} else {
 							return nil
 						}
-					} else if se := f.buildSchemaExpr(sNode, constTrail{}, 0, false); se != nil && (se.hasImport() || isValidToolSchemaKind(se.summary.kind)) {
-						spec.staticSchema = se
-						lw.staticSchemaNode = sNode
-					} else {
-						return nil
 					}
 				case "annotations":
 					spec.hasAnn = true

@@ -576,6 +576,10 @@ func (f *sourceFile) materializeSchemaWrapperExports() {
 			if f.remaining < 0 {
 				return
 			}
+			if f.mutated[cand.fnNode.Id()] || f.mutatedFns[cand.fnNode.Id()] {
+				f.schemaWrapperExports[name] = false
+				continue
+			}
 			f.schemaWrapperExports[name] = f.isSchemaPreservingWrapper(cand.fnNode)
 		case cand.imported.file != "" && !f.isMutatedImport(cand.imported):
 			f.remaining -= 48 + len(name)
@@ -781,7 +785,7 @@ func (f *sourceFile) wrapsStandardSchemaMember(fn *sitter.Node, param string) bo
 }
 
 func (f *sourceFile) isSchemaPreservingWrapper(fn *sitter.Node) bool {
-	if fn == nil || f.remaining < 0 {
+	if fn == nil || f.remaining < 0 || f.mutated[fn.Id()] || f.mutatedFns[fn.Id()] {
 		return false
 	}
 	if cached, ok := f.localSchemaWrappers[fn.Id()]; ok {

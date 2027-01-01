@@ -85,14 +85,15 @@ type annotationHelperSummary struct {
 }
 
 type pendingFactoryTool struct {
-	site         model.Location
-	factory      summaryRef
-	args         []metaArg
-	kwargsOpaque bool
-	listOpaque   bool
-	handlerID    uint64
-	handler      *functionSummary
-	loop         bool
+	site          model.Location
+	factory       summaryRef
+	args          []metaArg
+	kwargsOpaque  bool
+	listOpaque    bool
+	handlerID     uint64
+	stripReceiver string
+	handler       *functionSummary
+	loop          bool
 }
 
 type factoryGapCandidate struct {
@@ -837,8 +838,11 @@ func (f *sourceFile) isAnnotationsCallee(callee *sitter.Node, env *scope) bool {
 		return true
 	}
 	if callee.Kind() == "identifier" && f.text(callee) == "ToolAnnotations" {
+		if f.isVarMutated("ToolAnnotations", env) {
+			return false
+		}
 		b := env.lookup("ToolAnnotations")
-		return b.imported.file == "" && b.fn == nil && b.class == nil
+		return !b.parameter && b.imported.file == "" && b.fn == nil && b.class == nil
 	}
 	return false
 }
@@ -1427,14 +1431,26 @@ func (f *sourceFile) tryStageFactoryDecorator(dec, fn, callee, args *sitter.Node
 	if !f.allowExpansion(64 + len(f.path)) {
 		return true, false
 	}
+	stripReceiver := ""
+	if fn != nil && fn.Parent() != nil && fn.Parent().Kind() == "decorated_definition" && env != nil && env.classSummary != nil {
+		kind := f.methodDecoratorKind(fn.Parent(), env)
+		if kind != "staticmethod" && (kind != "" || f.methodClass(fn) != nil) {
+			if first := firstChild(fn.ChildByFieldName("parameters")); first != nil {
+				if ident := parameterName(first); ident != nil {
+					stripReceiver = f.text(ident)
+				}
+			}
+		}
+	}
 	f.pendingFactoryTools = append(f.pendingFactoryTools, pendingFactoryTool{
-		site:         *f.location(dec),
-		factory:      ref,
-		args:         callArgs,
-		kwargsOpaque: kwargsOpaque,
-		listOpaque:   listOpaque,
-		handlerID:    f.fnID(fn),
-		loop:         loop,
+		site:          *f.location(dec),
+		factory:       ref,
+		args:          callArgs,
+		kwargsOpaque:  kwargsOpaque,
+		listOpaque:    listOpaque,
+		handlerID:     f.fnID(fn),
+		stripReceiver: stripReceiver,
+		loop:          loop,
 	})
 	return true, true
 }
@@ -1447,7 +1463,13 @@ func (f *sourceFile) finalizePendingFactoryTools() bool {
 			continue
 		}
 		if fn := f.buildLocalFunctionSummary(def); fn != nil {
-			p.handler = fn
+			if p.stripReceiver != "" && len(fn.params) > 0 && fn.params[0].Name == p.stripReceiver {
+				fnCopy := *fn
+				fnCopy.params = slices.Clone(fn.params[1:])
+				p.handler = &fnCopy
+			} else {
+				p.handler = fn
+			}
 		}
 	}
 	return true
@@ -1596,16 +1618,18 @@ func (r *factoryResolver) bindParams(params []factoryParamSpec, args []evaluated
 	}
 	var positional []evaluatedCallArg
 	keywords := make(map[string]evaluatedCallArg)
+	sawPosSplat := false
 	for _, arg := range args {
 		switch arg.splatKind {
 		case 1:
 			b.opaqueKw = true
 		case 2:
 			b.posOpaque = true
+			sawPosSplat = true
 		default:
 			if arg.keyword != "" {
 				keywords[arg.keyword] = arg
-			} else {
+			} else if !sawPosSplat {
 				positional = append(positional, arg)
 			}
 		}
@@ -1642,12 +1666,12 @@ func (r *factoryResolver) bindParams(params []factoryParamSpec, args []evaluated
 			}
 			continue
 		}
-		if spec.hasDefault {
-			b.values[spec.name] = r.evalExpr(spec.defaultExpr, resolvedEnv{}, depth+1, seen)
+		if b.opaqueKw || (b.posOpaque && !spec.kwOnly) {
+			b.values[spec.name] = resolvedMeta{kind: resolvedUnknown}
 			continue
 		}
-		if b.posOpaque || b.opaqueKw {
-			b.values[spec.name] = resolvedMeta{kind: resolvedUnknown}
+		if spec.hasDefault {
+			b.values[spec.name] = r.evalExpr(spec.defaultExpr, resolvedEnv{}, depth+1, seen)
 			continue
 		}
 		b.valid = false
@@ -1882,8 +1906,9 @@ type factoryToolMetadata struct {
 	gaps                  []string
 }
 
-func buildFactoryMetadata(handler *functionSummary, eff map[string]resolvedMeta, opaqueKw, callsiteKwOpaque bool) factoryToolMetadata {
+func buildFactoryMetadata(handler *functionSummary, eff map[string]resolvedMeta, opaqueKw, callsiteKwOpaque, acceptsKw bool) factoryToolMetadata {
 	meta := factoryToolMetadata{descResolved: true}
+	kwOpaque := opaqueKw || (callsiteKwOpaque && acceptsKw)
 	if v, ok := eff["name"]; ok && v.kind != resolvedNone {
 		if v.kind == resolvedString {
 			s := v.str
@@ -1908,7 +1933,7 @@ func buildFactoryMetadata(handler *functionSummary, eff map[string]resolvedMeta,
 	case hasDesc:
 		meta.descResolved = false
 		meta.gaps = append(meta.gaps, "description")
-	case opaqueKw:
+	case kwOpaque:
 		meta.descResolved = false
 		meta.gaps = append(meta.gaps, "description")
 	default:
@@ -1925,7 +1950,7 @@ func buildFactoryMetadata(handler *functionSummary, eff map[string]resolvedMeta,
 			meta.titleOpaque = true
 			meta.gaps = append(meta.gaps, "title")
 		}
-	} else if opaqueKw {
+	} else if kwOpaque {
 		meta.titleOpaque = true
 	}
 
@@ -1943,7 +1968,7 @@ func buildFactoryMetadata(handler *functionSummary, eff map[string]resolvedMeta,
 			annOpaque = true
 		}
 	}
-	hasSplat := opaqueKw
+	hasSplat := kwOpaque
 	opaqueAll := hasSplat || annOpaque || (annPresent && ann == nil)
 	if opaqueAll {
 		meta.annotationTitleOpaque = true
@@ -2092,7 +2117,14 @@ func applyDecoratorFactories(ctx context.Context, modules map[string]*moduleSumm
 				continue
 			}
 			eff, templateOpaque := resolver.evalFactoryToolArgs(summary, bind, 0, seen)
-			meta := buildFactoryMetadata(p.handler, eff, templateOpaque, p.kwargsOpaque || bind.opaqueKw)
+			acceptsKw := false
+			for _, sp := range summary.params {
+				if sp.isKwargs {
+					acceptsKw = true
+					break
+				}
+			}
+			meta := buildFactoryMetadata(p.handler, eff, templateOpaque, p.kwargsOpaque || bind.opaqueKw, acceptsKw)
 
 			var origin serverOrigin
 			if summary.receiverParam != "" {
