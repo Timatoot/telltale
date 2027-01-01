@@ -28,7 +28,7 @@ The sandbox isolation contract is language-agnostic (any `stdio` MCP OCI image) 
   * Entrypoint: `--entrypoint` set to JSON argv when `--run-cmd` is provided.
 * **Post-create inspection (`podman container inspect`) before `start` (any mismatch removes container and exits `2`):**
   * Exact pinned image ID; `OCIRuntime == "crun"`; `AutoRemove`, `OpenStdin`, `LogConfig.Type == "none"`, exact `Config.Timeout`, and `telltale.run=<run-id>` label.
-  * Network mode `none`; `Privileged == false`; `UseImageHosts == true`; read-only rootfs; empty effective/bounding capability sets; `no-new-privileges`; non-root UID equal to host UID/GID mappings; PID and IPC namespaces both `private`.
+  * Network mode `none`; `Privileged == false`; `UseImageHosts == true` (on Podman `5.0`–`5.3`, where `podman container inspect` omits `UseImageHosts`, absence is accepted while an explicit `false` still fails closed; Podman `5.4+` requires `UseImageHosts == true`); read-only rootfs; empty effective/bounding capability sets; `no-new-privileges`; non-root UID equal to host UID/GID mappings; PID and IPC namespaces both `private`.
   * Memory, memory-swap, PIDs, and CPU period/quota limits equal to requested values.
   * Mounts equal the exact expected set: {`/workspace` rw, `/restricted` ro, `/tmp` tmpfs with exact `rw,noexec,nosuid,nodev,size=64m` options}, plus `/restricted-mut` rw **only** during `FS-PATH-TRAVERSAL-WRITE`/`DELETE` sessions, or `/workspace-telltale` ro **only** during `prefix_collision_no_sep` sessions; zero devices.
   * Container env includes every fixed `--env`, requested `--target-env`, and (on `ENV-*` sessions only) env canary key with its exact value; any remaining key must match image `Config.Env` (catches `containers.conf` `env_host` injection).

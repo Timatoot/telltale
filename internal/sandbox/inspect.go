@@ -208,7 +208,7 @@ func (s createSpec) checkInspection(id string, data []byte) error {
 		return &FatalError{errors.New("container lifecycle settings mismatch")}
 	case h.PidMode != "private" || h.IpcMode != "private":
 		return &FatalError{errors.New("container PID or IPC namespace is not private")}
-	case h.NetworkMode != "none" || !h.ReadonlyRootfs || h.Privileged == nil || *h.Privileged || c.UseImageHosts == nil || !*c.UseImageHosts:
+	case h.NetworkMode != "none" || !h.ReadonlyRootfs || h.Privileged == nil || *h.Privileged || !podmanUseImageHostsMatches(s.image.Version, c.UseImageHosts):
 		return &FatalError{errors.New("container isolation settings mismatch")}
 	case !emptyCaps(c.EffectiveCaps) || !emptyCaps(c.BoundingCaps) || !securityOptAllowed(h.SecurityOpt, s.seccompProfilePath):
 		return &FatalError{errors.New("container capability or privilege settings mismatch")}
@@ -231,6 +231,35 @@ func (s createSpec) checkInspection(id string, data []byte) error {
 		return &FatalError{errors.New("container argv mismatch")}
 	}
 	return nil
+}
+
+func podmanUseImageHostsMatches(version string, useImageHosts *bool) bool {
+	if useImageHosts != nil {
+		return *useImageHosts
+	}
+	return podmanInspectOmitsUseImageHosts(version)
+}
+
+// Podman 5.0–5.3 applies --no-hosts internally without exposing UseImageHosts
+// in container inspect JSON; Podman 5.4+ emits UseImageHosts and must fail
+// closed when it is absent.
+func podmanInspectOmitsUseImageHosts(version string) bool {
+	v := podmanVersion.FindStringSubmatch(version)
+	if v == nil {
+		return false
+	}
+	if v[1] == "5" && v[2] == "0" && (v[3] == "" || v[3] == "0") && v[4] != "" {
+		return false
+	}
+	major, err := strconv.Atoi(v[1])
+	if err != nil {
+		return false
+	}
+	minor, err := strconv.Atoi(v[2])
+	if err != nil {
+		return false
+	}
+	return major == 5 && minor < 4
 }
 
 func emptyCaps(raw json.RawMessage) bool {

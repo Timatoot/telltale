@@ -395,6 +395,41 @@ func TestInspection(t *testing.T) {
 	requireFatal(t, s.inspectCreated(t.Context(), "--latest"))
 }
 
+func TestUseImageHostsVersionCompatibility(t *testing.T) {
+	missingField := replace(t, inspectJSON, `"UseImageHosts":true,`, "")
+	explicitFalse := replace(t, inspectJSON, `"UseImageHosts":true`, `"UseImageHosts":false`)
+
+	for _, version := range []string{"5.0", "5.0.0", "5.1.0", "5.2.0", "5.3.0", "5.3.1"} {
+		t.Run("podman_"+version, func(t *testing.T) {
+			s := fixtureSpec(t)
+			s.image.Version = version
+			if err := s.checkInspection(containerID, []byte(missingField)); err != nil {
+				t.Fatalf("version %s with absent UseImageHosts failed: %v", version, err)
+			}
+			if err := s.checkInspection(containerID, []byte(inspectJSON)); err != nil {
+				t.Fatalf("version %s with UseImageHosts=true failed: %v", version, err)
+			}
+			requireFatal(t, s.checkInspection(containerID, []byte(explicitFalse)))
+		})
+	}
+
+	for _, version := range []string{"5.4.0", "5.4.0-rc1", "5.7.0", "5.8.0", "6.0.0", "10.0.1", "", "4.9.3", "5.0.0-rc1"} {
+		name := version
+		if name == "" {
+			name = "empty"
+		}
+		t.Run("podman_strict_"+name, func(t *testing.T) {
+			s := fixtureSpec(t)
+			s.image.Version = version
+			requireFatal(t, s.checkInspection(containerID, []byte(missingField)))
+			requireFatal(t, s.checkInspection(containerID, []byte(explicitFalse)))
+			if err := s.checkInspection(containerID, []byte(inspectJSON)); err != nil {
+				t.Fatalf("version %s with UseImageHosts=true failed: %v", version, err)
+			}
+		})
+	}
+}
+
 func TestPrefixSiblingMountInspection(t *testing.T) {
 	s := fixtureSpec(t)
 	s.prefixSibling = "/run-fixture/sibling"
