@@ -618,6 +618,8 @@ type sourceFile struct {
 	authMiddlewareFns        map[uintptr]bool
 	authFactoryFns           map[uintptr]bool
 	knownAuthFns             map[uintptr]bool
+	tsAuthFnNames            map[uintptr]string
+	tsReportedJWTFns         map[uintptr]bool
 	transportGuarded         map[uintptr][]transportGuardedMiddleware
 	transports               facts.TransportIndex
 	transportActions         []func()
@@ -1031,55 +1033,59 @@ const (
 )
 
 type binding struct {
-	boundMethod     string
-	boundRole       role
-	header          string
-	transportNode   uintptr
-	transportImport facts.TransportSymbol
-	sessionLookup   bool
-	stdioTransport  bool
-	transportCtor   string
-	constant        *sitter.Node
-	role            role
-	typeRole        role
-	handler         *sitter.Node
-	instance        serverInstanceKey
-	origin          serverOrigin
-	tableOrigin     serverOrigin
-	tableProp       string
-	handlerObj      *handlerObjRef
-	initID          uintptr
-	objOriginProps  map[string]serverOrigin
-	classID         uint64
-	classSummary    *classSummary
-	instanceClass   classRef
-	typeClass       classRef
-	ref             importRef
-	qualified       string
-	importedName    string
-	graphOwner      uintptr
-	graphSlot       facts.Slot
-	srcOwner        uintptr
-	srcSlot         facts.Slot
-	zodName         string
-	paramOwner      uintptr
-	public          string
-	reqParamsOwner  uintptr
-	reqNameOwner    uintptr
-	reqURIOwner     uintptr
-	reqArgsOwner    uintptr
-	reqPos          int
-	dispatchLookup  *dispatchLookupBinding
-	httpFactory     *sitter.Node
-	manifest        *manifestData
-	manifestDeclID  uintptr
-	mutable         bool
-	chainReads      []tsChainStateRef
-	chainParam      string
-	chainScalar     bool
-	chainKnown      bool
-	chainContainer  bool
-	chainFields     map[string]bool
+	boundMethod        string
+	boundRole          role
+	header             string
+	emptyEnvSecret     bool
+	emptyEnvSecretNode *sitter.Node
+	queryTokenKey      string
+	queryTokenLoc      *model.Location
+	transportNode      uintptr
+	transportImport    facts.TransportSymbol
+	sessionLookup      bool
+	stdioTransport     bool
+	transportCtor      string
+	constant           *sitter.Node
+	role               role
+	typeRole           role
+	handler            *sitter.Node
+	instance           serverInstanceKey
+	origin             serverOrigin
+	tableOrigin        serverOrigin
+	tableProp          string
+	handlerObj         *handlerObjRef
+	initID             uintptr
+	objOriginProps     map[string]serverOrigin
+	classID            uint64
+	classSummary       *classSummary
+	instanceClass      classRef
+	typeClass          classRef
+	ref                importRef
+	qualified          string
+	importedName       string
+	graphOwner         uintptr
+	graphSlot          facts.Slot
+	srcOwner           uintptr
+	srcSlot            facts.Slot
+	zodName            string
+	paramOwner         uintptr
+	public             string
+	reqParamsOwner     uintptr
+	reqNameOwner       uintptr
+	reqURIOwner        uintptr
+	reqArgsOwner       uintptr
+	reqPos             int
+	dispatchLookup     *dispatchLookupBinding
+	httpFactory        *sitter.Node
+	manifest           *manifestData
+	manifestDeclID     uintptr
+	mutable            bool
+	chainReads         []tsChainStateRef
+	chainParam         string
+	chainScalar        bool
+	chainKnown         bool
+	chainContainer     bool
+	chainFields        map[string]bool
 }
 
 func bindingReqPos(b binding) int {
@@ -1214,6 +1220,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	if hits := f.exprHits[n.Id()]; len(hits) > 0 {
 		f.observeExprHits(n, env, owner, hits)
 	}
+	if n.Kind() == "pair" {
+		key := n.ChildByFieldName("key")
+		if key != nil && f.text(key) == "verifyAccessToken" {
+			if fn := unwrapExpr(n.ChildByFieldName("value")); fn != nil && isFunction(fn) {
+				f.tsNameAuthFunction(fn, f.text(key))
+			}
+		}
+	}
+	if n.Kind() == "if_statement" {
+		f.inspectTSFailOpenGuard(n, owner, env)
+	}
 	switch n.Kind() {
 	case "for_statement", "for_in_statement":
 		env = &scope{parent: env, names: make(map[string]binding)}
@@ -1301,6 +1318,20 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		b.transportNode = f.transportNode(value, env)
 		b.transportImport = f.transportSymbol(value, env)
 		f.annotateTransportBinding(&b, value, env)
+		if value != nil {
+			b.emptyEnvSecret = f.tsEmptyEnvSecret(value, env, 0)
+			if b.emptyEnvSecret {
+				b.emptyEnvSecretNode = value
+			}
+			if key, loc := f.tsQueryTokenExpr(value, env, 0); loc != nil {
+				b.queryTokenKey, b.queryTokenLoc = key, f.location(loc)
+			}
+			if kind(name) == "identifier" && f.text(name) == "verifyAccessToken" {
+				if fn := unwrapExpr(value); fn != nil && isFunction(fn) {
+					f.tsNameAuthFunction(fn, f.text(name))
+				}
+			}
+		}
 		if b.transportImport.File != "" && kind(unwrapExpr(value)) == "call_expression" {
 			u := unwrapExpr(value)
 			b.transportNode = u.Id()
@@ -1370,6 +1401,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if b.header != "" && owner != nil {
 			f.headerGuard(n, owner, b.header, env)
 		}
+		if b.queryTokenKey != "" {
+			f.inspectTSQueryTokenReference(n, b, env)
+		}
 		if b.constant != nil {
 			// A callback can close over a later outer declaration. An eager
 			// initializer cannot read a later declaration in its own block.
@@ -1410,8 +1444,23 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.annotateTransportBinding(&value, n.ChildByFieldName("right"), env)
 			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)
 			value.constant = nil
-			if kind(left) == "identifier" {
-				f.annotateTSChainBinding(&value, n.ChildByFieldName("right"), env, owner)
+			right := n.ChildByFieldName("right")
+			if right != nil {
+				value.emptyEnvSecret = f.tsEmptyEnvSecret(right, env, 0)
+				if value.emptyEnvSecret {
+					value.emptyEnvSecretNode = right
+				}
+				if key, loc := f.tsQueryTokenExpr(right, env, 0); loc != nil {
+					value.queryTokenKey, value.queryTokenLoc = key, f.location(loc)
+				}
+				if kind(left) == "identifier" && f.text(left) == "verifyAccessToken" {
+					if fn := unwrapExpr(right); fn != nil && isFunction(fn) {
+						f.tsNameAuthFunction(fn, f.text(left))
+					}
+				}
+				if kind(left) == "identifier" {
+					f.annotateTSChainBinding(&value, right, env, owner)
+				}
 			}
 		}
 		value.mutable = true
@@ -1454,6 +1503,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if key := f.headerName(n, env, owner); key != "" {
 			f.headerGuard(n, owner, key, env)
 		}
+		f.inspectTSQueryTokenExtraction(n, env)
 	case "new_expression":
 		f.inspectWIFCallee(n.ChildByFieldName("constructor"))
 		f.transportCall(n, env, owner)
@@ -1499,6 +1549,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.recordCallTarget(n, fnExpr, env)
 		f.observeBoundMethodCall(n, env)
 		fnRef := f.reference(fnExpr, env)
+		f.inspectTSJWTCall(n, env)
+		f.inspectTSBearerCall(n, env, fnRef)
+		f.inspectTSQueryTokenExtraction(n, env)
 		f.observeCreateMcpHandlerCall(n, fnRef)
 		if fnRef.role == zodToJsonSchemaFn || fnRef.role == zodToJsonSchemaModule {
 			f.zodToJsonSchemaCalls[n.Id()] = true
@@ -1678,6 +1731,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	}
 	if isFunction(n) {
 		f.analyzeTransportAuthFunction(n, env)
+		f.inspectTSVerifyAccessTokenFunction(n, env)
 	}
 	if f.remaining < 0 {
 		return "resource_limit"

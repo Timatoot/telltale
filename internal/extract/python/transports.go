@@ -1432,6 +1432,9 @@ func (f *sourceFile) isCompareDigestCall(call, arg *sitter.Node, env *scope) boo
 	if otherKey, _ := f.derivedHeaderInfo(other, env, 0); otherKey != "" {
 		return false
 	}
+	if f.pyWeakUnguardedEnvSecret(other, call, env) {
+		return false
+	}
 	return true
 }
 
@@ -1510,6 +1513,9 @@ func (f *sourceFile) headerGuard(n *sitter.Node, body uintptr, key string, isSeq
 					other = right
 				}
 				if other.Kind() == "true" || other.Kind() == "false" {
+					return
+				}
+				if f.pyWeakUnguardedEnvSecret(other, p, env) {
 					return
 				}
 				switch op.Kind() {
@@ -2055,12 +2061,13 @@ func (f *sourceFile) recordOAuthIssue(ruleID, trigger string, locNode *sitter.No
 		return
 	}
 	f.oauthIssues = append(f.oauthIssues, model.OAuthIssue{
-		Lang:     model.LangPython,
-		RuleID:   ruleID,
-		Trigger:  trigger,
-		Location: *f.location(locNode),
-		Detail:   detail,
-		Excerpt:  excerpt,
+		Lang:               model.LangPython,
+		RuleID:             ruleID,
+		Trigger:            trigger,
+		Location:           *f.location(locNode),
+		Detail:             detail,
+		Excerpt:            excerpt,
+		RequiresOAuthScope: true,
 	})
 }
 
@@ -2144,6 +2151,7 @@ func (f *sourceFile) inspectOAuthCall(n, fn, args *sitter.Node, env *scope) {
 	if fn == nil || args == nil {
 		return
 	}
+	f.inspectPythonJWTDecode(n, fn, args, env)
 	oauthContext := false
 	if fn.EndByte()-fn.StartByte() <= 256 {
 		resolved := env.resolve(f.text(fn))

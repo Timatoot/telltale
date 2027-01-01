@@ -132,35 +132,23 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 	return findings
 }
 
-// EvaluateOAuth emits static OAuth security findings strictly when the repository
-// exposes an HTTP/SSE MCP transport or explicit MCP OAuth SDK/discovery markers.
-func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, configIssues []model.OAuthIssue, matches []opengrep.SinkMatch, verify bool) []model.Finding {
-	inScope := oauthScopeDetected
-	if !inScope {
-		for _, t := range transports {
-			if t.Kind == "sse" || t.Kind == "streamable_http" {
-				inScope = true
-				break
-			}
+type oauthFindingItem struct {
+	lang    string
+	ruleID  string
+	trigger string
+	loc     model.Location
+	source  model.EvidenceSource
+	detail  string
+	excerpt string
+	trace   []model.Location
+}
+
+func oauthIssueItems(issues []model.OAuthIssue, onlyNonOAuthScoped bool) []oauthFindingItem {
+	var items []oauthFindingItem
+	for _, issue := range issues {
+		if onlyNonOAuthScoped && issue.RequiresOAuthScope {
+			continue
 		}
-	}
-	if !inScope {
-		return nil
-	}
-
-	type oauthItem struct {
-		lang    string
-		ruleID  string
-		trigger string
-		loc     model.Location
-		source  model.EvidenceSource
-		detail  string
-		excerpt string
-		trace   []model.Location
-	}
-
-	var items []oauthItem
-	for _, issue := range configIssues {
 		if _, ok := lookupRule(issue.RuleID); !ok {
 			continue
 		}
@@ -171,7 +159,7 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 		if lang == "" {
 			continue
 		}
-		items = append(items, oauthItem{
+		items = append(items, oauthFindingItem{
 			lang:    lang,
 			ruleID:  issue.RuleID,
 			trigger: issue.Trigger,
@@ -181,39 +169,14 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 			excerpt: issue.Excerpt,
 		})
 	}
-	for _, m := range matches {
-		if !m.IsOAuthRule() {
-			continue
-		}
-		lang := oauthLangForPath(m.Span.Path)
-		if lang == "" {
-			continue
-		}
-		var ruleID, trigger string
-		switch m.RuleID {
-		case "oauth-open-redirect":
-			ruleID, trigger = oauthOpenRedirect, "oauth_open_redirect"
-		case "oauth-token-passthrough":
-			ruleID, trigger = oauthTokenPassthrough, "oauth_token_passthrough"
-		default:
-			continue
-		}
-		items = append(items, oauthItem{
-			lang:    lang,
-			ruleID:  ruleID,
-			trigger: trigger,
-			loc:     m.Span,
-			source:  model.SourceOpengrep,
-			detail:  trigger,
-			excerpt: m.TaintedParameter,
-			trace:   m.TaintTrace,
-		})
-	}
+	return items
+}
+
+func evaluateOAuthItems(items []oauthFindingItem, verify bool) []model.Finding {
 	if len(items) == 0 {
 		return nil
 	}
-
-	slices.SortFunc(items, func(a, b oauthItem) int {
+	slices.SortFunc(items, func(a, b oauthFindingItem) int {
 		return cmp.Or(
 			cmp.Compare(a.loc.Path, b.loc.Path),
 			cmp.Compare(a.loc.StartLine, b.loc.StartLine),
@@ -227,7 +190,7 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 			cmp.Compare(a.excerpt, b.excerpt),
 		)
 	})
-	items = slices.CompactFunc(items, func(a, b oauthItem) bool {
+	items = slices.CompactFunc(items, func(a, b oauthFindingItem) bool {
 		return a.ruleID == b.ruleID &&
 			a.trigger == b.trigger &&
 			a.loc == b.loc &&
@@ -279,6 +242,70 @@ func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, co
 	return findings
 }
 
+// EvaluateOAuth emits static OAuth security findings strictly when the repository
+// exposes an HTTP/SSE MCP transport or explicit MCP OAuth SDK/discovery markers.
+func EvaluateOAuth(transports []model.TransportFact, oauthScopeDetected bool, configIssues []model.OAuthIssue, matches []opengrep.SinkMatch, verify bool) []model.Finding {
+	inScope := oauthScopeDetected
+	if !inScope {
+		for _, t := range transports {
+			if t.Kind == "sse" || t.Kind == "streamable_http" {
+				inScope = true
+				break
+			}
+		}
+	}
+	if !inScope {
+		return nil
+	}
+
+	items := oauthIssueItems(configIssues, false)
+	for _, m := range matches {
+		if !m.IsOAuthRule() {
+			continue
+		}
+		lang := oauthLangForPath(m.Span.Path)
+		if lang == "" {
+			continue
+		}
+		var ruleID, trigger string
+		switch m.RuleID {
+		case "oauth-open-redirect":
+			ruleID, trigger = oauthOpenRedirect, "oauth_open_redirect"
+		case "oauth-token-passthrough":
+			ruleID, trigger = oauthTokenPassthrough, "oauth_token_passthrough"
+		default:
+			continue
+		}
+		items = append(items, oauthFindingItem{
+			lang:    lang,
+			ruleID:  ruleID,
+			trigger: trigger,
+			loc:     m.Span,
+			source:  model.SourceOpengrep,
+			detail:  trigger,
+			excerpt: m.TaintedParameter,
+			trace:   m.TaintTrace,
+		})
+	}
+	return evaluateOAuthItems(items, verify)
+}
+
+// EvaluateTransportAuthIssues emits non-OAuth-scoped HTTP/SSE transport
+// authentication findings whenever any MCP HTTP/SSE transport is present.
+func EvaluateTransportAuthIssues(transports []model.TransportFact, issues []model.OAuthIssue, verify bool) []model.Finding {
+	hasHTTP := false
+	for _, t := range transports {
+		if t.Kind == "sse" || t.Kind == "streamable_http" {
+			hasHTTP = true
+			break
+		}
+	}
+	if !hasHTTP {
+		return nil
+	}
+	return evaluateOAuthItems(oauthIssueItems(issues, true), verify)
+}
+
 const (
 	wifSPIFFEInvalid = "AUTH-WIF-SPIFFE-INVALID"
 	wifStaticSecret  = "TRANSPORT-WIF-STATIC-SECRET" //nolint:gosec // Static finding rule ID, not a credential.
@@ -313,6 +340,18 @@ type staticV13Metadata struct {
 }
 
 var staticRuleV13Metadata = map[string]staticV13Metadata{
+	oauthMissingAudience: {
+		owasp:          []string{"MCP07"},
+		normativeLevel: model.NormativeMUST,
+	},
+	oauthQueryToken: {
+		owasp:          []string{"MCP01", "MCP07"},
+		normativeLevel: model.NormativeMUST,
+	},
+	authFailOpenSecret: {
+		owasp:          []string{"MCP07"},
+		normativeLevel: model.NormativeMUST,
+	},
 	sharedServerInstance: {
 		owasp:          []string{"MCP01", "MCP07"},
 		normativeLevel: model.NormativeMUST,

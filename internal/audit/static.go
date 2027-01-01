@@ -120,6 +120,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		promptFindings,
 		rules.EvaluateTransports(result.Transports, cfg.Verify),
 		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
+		rules.EvaluateTransportAuthIssues(result.Transports, result.TransportAuthIssues, cfg.Verify),
 		uiFindings,
 		skillFindings,
 		chainFindings,

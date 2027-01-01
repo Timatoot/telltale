@@ -311,7 +311,7 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 		b.qualified = *spec
 	case "@modelcontextprotocol/sdk/server/stdio.js", "@modelcontextprotocol/sdk/server/sse.js", "@modelcontextprotocol/sdk/server/streamableHttp.js", "@modelcontextprotocol/sdk/server/express.js":
 		b.qualified = strings.TrimSuffix(*spec, ".js")
-	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "ipaddr.js", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server":
+	case "axios", "got", "undici", "node-fetch", "ky", "superagent", "ofetch", "ipaddr.js", "playwright", "playwright-core", "puppeteer", "puppeteer-core", "ws", "express", "fastify", "hono", "cors", "@fastify/cors", "hono/cors", "hono/bearer-auth", "@hono/node-server", "jsonwebtoken", "jose":
 		b.qualified = *spec
 	}
 	authModule := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(*spec, ".js"), ".ts"), ".mjs")

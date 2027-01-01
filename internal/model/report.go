@@ -389,6 +389,9 @@ type OAuthIssue struct {
 	Location Location
 	Detail   string
 	Excerpt  string
+	// RequiresOAuthScope marks issues that remain gated behind the
+	// three-trigger MCP OAuth scope guard rather than any HTTP/SSE transport.
+	RequiresOAuthScope bool
 }
 type Annotations struct {
 	Title           *string `json:"-"`

@@ -751,6 +751,17 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			b.header, b.headerParts = f.derivedHeaderInfo(right, env, 0)
 			b.requestPath = f.isRequestPathExpr(right, env)
 			if right != nil {
+				b.emptyEnvSecret = f.pyEmptyEnvSecret(right, env, 0)
+				if b.emptyEnvSecret {
+					b.emptyEnvSecretNode = right
+				}
+				if key, loc := f.pyQueryTokenExpr(right, env, 0); loc != nil {
+					b.queryTokenKey, b.queryTokenLoc = key, f.location(loc)
+				}
+				b.queryParamsAlias = f.isPyQueryParamsExpr(right, env)
+				b.configuredValue = f.pyIsConfiguredEnvOrConfigValue(right, env, 0)
+			}
+			if right != nil {
 				if kind, follow := f.httpClientValue(right, env); kind != "" {
 					b.httpClient, b.httpFollowRedir = kind, follow
 				}
@@ -906,6 +917,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		state.keyLoop = nil
 	case "call":
 		f.transportCall(n, env, state.body)
+		f.inspectPyQueryTokenExtraction(n, env)
 		if !f.recordInstructions(n, env) {
 			return "resource_limit"
 		}
@@ -928,11 +940,16 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		f.observeCLIAllowedHosts(n)
 	case "identifier":
-		if b := env.lookup(f.text(n)); b.header != "" {
+		b := env.lookup(f.text(n))
+		if b.header != "" {
 			f.headerGuard(n, state.body, b.header, b.headerParts, env)
+		}
+		if b.queryTokenKey != "" {
+			f.inspectPyQueryTokenReference(n, b, env)
 		}
 	case "subscript":
 		f.headerGuard(n, state.body, f.headerName(n, env), false, env)
+		f.inspectPyQueryTokenExtraction(n, env)
 	case "decorator":
 		if !f.decorator(n, env, state.loop) {
 			return "resource_limit"
@@ -1224,6 +1241,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		c.GotoParent()
 	}
+	if n.Kind() == "function_definition" {
+		f.inspectPythonVerifyTokenFunction(n, env)
+	}
 	return ""
 }
 
@@ -1257,6 +1277,7 @@ func (s *scope) bind(name string, b binding) {
 
 func (f *sourceFile) walkIfStatement(ctx context.Context, c *sitter.TreeCursor, depth int, env *scope, state walkState) string {
 	ifClause := c.Node()
+	f.inspectPyFailOpenGuard(ifClause, env)
 	if !c.GotoFirstChild() {
 		return ""
 	}
@@ -1471,59 +1492,65 @@ func mergeBranchSubclass(name string, branchMaps []map[string]binding, merged, p
 const serverInstance = "<MCP instance>"
 
 type binding struct {
-	slot            facts.Slot
-	owner           *facts.FunctionSummary
-	parameter       bool
-	header          string
-	headerParts     bool
-	requestPath     bool
-	middlewareClass bool
-	transportNode   uintptr
-	transportImport facts.TransportSymbol
-	moduleScoped    bool
-	sessionLookup   bool
-	stdioTransport  bool
-	transportKind   string
-	envDefaultHost  *string
-	constant        *string
-	configStrings   []string
-	constDepth      int
-	constVal        *constExpr
-	promptConstVal  *constExpr
-	receiver        *scope
-	receiverBase    map[string]binding
-	receiverFields  map[string]binding
-	export          bool
-	tool            *toolDescriptor
-	toolList        *toolListExpr
-	handlerMap      *handlerMapExpr
-	loopColl        *loopCollectionExpr
-	moduleList      *moduleListExpr
-	staticKeys      *staticKeyDictExpr
-	moduleRef       string
-	dispatchLookup  *pyDispatchLookup
-	imported        symbol
-	qualified       string
-	appsExt         bool
-	fn              *functionDef
-	low             *lowServer
-	dispatch        *lowServer
-	callback        *sitter.Node
-	subclass        serverKind
-	baseClasses     []classBaseRef
-	origin          serverOrigin
-	objOriginProps  map[string]serverOrigin
-	class           *classSummary
-	instanceClass   classRef
-	classID         uint64
-	ctorFnID        uint64
-	httpClient      string
-	httpFollowRedir bool
-	toolDecorator   bool
-	instanceDict    map[string]classRef
-	chainReads      []chainStateRef
-	chainParam      string
-	chainScalar     bool
+	slot               facts.Slot
+	owner              *facts.FunctionSummary
+	parameter          bool
+	header             string
+	headerParts        bool
+	requestPath        bool
+	emptyEnvSecret     bool
+	emptyEnvSecretNode *sitter.Node
+	queryTokenKey      string
+	queryTokenLoc      *model.Location
+	queryParamsAlias   bool
+	configuredValue    bool
+	middlewareClass    bool
+	transportNode      uintptr
+	transportImport    facts.TransportSymbol
+	moduleScoped       bool
+	sessionLookup      bool
+	stdioTransport     bool
+	transportKind      string
+	envDefaultHost     *string
+	constant           *string
+	configStrings      []string
+	constDepth         int
+	constVal           *constExpr
+	promptConstVal     *constExpr
+	receiver           *scope
+	receiverBase       map[string]binding
+	receiverFields     map[string]binding
+	export             bool
+	tool               *toolDescriptor
+	toolList           *toolListExpr
+	handlerMap         *handlerMapExpr
+	loopColl           *loopCollectionExpr
+	moduleList         *moduleListExpr
+	staticKeys         *staticKeyDictExpr
+	moduleRef          string
+	dispatchLookup     *pyDispatchLookup
+	imported           symbol
+	qualified          string
+	appsExt            bool
+	fn                 *functionDef
+	low                *lowServer
+	dispatch           *lowServer
+	callback           *sitter.Node
+	subclass           serverKind
+	baseClasses        []classBaseRef
+	origin             serverOrigin
+	objOriginProps     map[string]serverOrigin
+	class              *classSummary
+	instanceClass      classRef
+	classID            uint64
+	ctorFnID           uint64
+	httpClient         string
+	httpFollowRedir    bool
+	toolDecorator      bool
+	instanceDict       map[string]classRef
+	chainReads         []chainStateRef
+	chainParam         string
+	chainScalar        bool
 }
 
 func (s *scope) lookup(name string) binding {

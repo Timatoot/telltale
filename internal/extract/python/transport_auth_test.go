@@ -31,14 +31,14 @@ uvicorn.run(app, host="127.0.0.1")
 			body: `        expected = f"Bearer {os.environ.get('TOKEN', '')}"
         if request.url.path.startswith("/mcp") and request.headers.get("authorization") != expected:
             return JSONResponse({"error": "unauthorized"}, status_code=401)`,
-			auth: true,
+			auth: false,
 		},
 		{
 			name: "mcp_exact_path",
 			body: `        expected = os.environ.get("TOKEN", "")
         if request.url.path == "/mcp" and request.headers.get("authorization") != expected:
             return JSONResponse({"error": "unauthorized"}, status_code=403)`,
-			auth: true,
+			auth: false,
 		},
 		{
 			name: "fail_open_missing_env_token_guard",
@@ -65,6 +65,88 @@ uvicorn.run(app, host="127.0.0.1")
 			name: "wrong_mcp2_path",
 			body: `        expected = os.environ.get("TOKEN", "")
         if request.url.path.startswith("/mcp2") and request.headers.get("authorization") != expected:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)`,
+			auth: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := extract(t, map[string]string{"server.py": base + tc.body + suffix})
+			if len(r.ParseErrors) != 0 || len(r.Transports) != 1 || r.Transports[0].AuthDetected != tc.auth {
+				t.Fatalf("auth=%v want=%v errs=%+v transports=%+v", r.Transports, tc.auth, r.ParseErrors, r.Transports)
+			}
+		})
+	}
+}
+
+func TestPythonHeaderGuardEmptyEnvSecretFailClosed(t *testing.T) {
+	base := `import os
+import uvicorn
+from mcp.server.fastmcp import FastMCP
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp
+
+mcp = FastMCP("test")
+
+class Gate(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+`
+	suffix := `
+        return await call_next(request)
+
+app: ASGIApp = Gate(mcp.streamable_http_app())
+uvicorn.run(app, host="127.0.0.1")
+`
+	for _, tc := range []struct {
+		name string
+		body string
+		auth bool
+	}{
+		{
+			name: "subscript_env_is_fail_closed",
+			body: `        expected = os.environ["TOKEN"]
+        if request.headers.get("authorization") != expected:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)`,
+			auth: true,
+		},
+		{
+			name: "getenv_with_raise_guard",
+			body: `        expected = os.getenv("TOKEN")
+        if not expected:
+            raise RuntimeError("TOKEN is required")
+        if request.headers.get("authorization") != expected:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)`,
+			auth: true,
+		},
+		{
+			name: "empty_default_with_raise_guard",
+			body: `        expected = os.environ.get("TOKEN", "")
+        if not expected:
+            raise RuntimeError("TOKEN is required")
+        if request.headers.get("authorization") != expected:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)`,
+			auth: true,
+		},
+		{
+			name: "combined_fail_closed_or_guard",
+			body: `        expected = os.environ.get("TOKEN", "")
+        if not expected or request.headers.get("authorization") != expected:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)`,
+			auth: true,
+		},
+		{
+			name: "guarded_token_formatted_into_bearer",
+			body: `        token = os.environ.get("TOKEN", "")
+        if not token:
+            raise RuntimeError("TOKEN is required")
+        expected = f"Bearer {token}"
+        if request.headers.get("authorization") != expected:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)`,
+			auth: true,
+		},
+		{
+			name: "inline_empty_default_is_not_auth",
+			body: `        if request.headers.get("authorization") != os.environ.get("TOKEN", ""):
             return JSONResponse({"error": "unauthorized"}, status_code=401)`,
 			auth: false,
 		},
@@ -119,7 +201,7 @@ from starlette.types import ASGIApp
 
 class BearerGate(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        expected = f"Bearer {os.environ.get('TOKEN', '')}"
+        expected = f"Bearer {os.environ['TOKEN']}"
         if request.url.path.startswith("/mcp") and request.headers.get("authorization") != expected:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         return await call_next(request)

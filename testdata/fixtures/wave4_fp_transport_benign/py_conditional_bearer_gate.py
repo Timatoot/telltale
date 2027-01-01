@@ -14,7 +14,10 @@ def ping() -> str:
 
 class BearerGate(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        expected = f"Bearer {os.environ.get('DEMO_TOKEN', '')}"
+        token = os.environ.get("DEMO_TOKEN", "")
+        if not token:
+            raise RuntimeError("DEMO_TOKEN is required")
+        expected = f"Bearer {token}"
         if request.url.path.startswith("/mcp") and request.headers.get("authorization") != expected:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         return await call_next(request)

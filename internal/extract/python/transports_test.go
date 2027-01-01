@@ -707,6 +707,8 @@ uvicorn.run(app, host="0.0.0.0")
 				name: "split_and_compare_digest",
 				body: `
         expected = os.getenv("MCP_TOKEN", "")
+        if not expected:
+            raise RuntimeError("MCP_TOKEN is required")
         auth = request.headers.get("authorization", "")
         parts = auth.split(" ", 1)
         if len(parts) != 2 or not secrets.compare_digest(parts[1], expected):

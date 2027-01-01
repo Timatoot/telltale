@@ -2415,12 +2415,13 @@ func (f *sourceFile) recordOAuthIssue(ruleID, trigger string, locNode *sitter.No
 		return
 	}
 	f.result.OAuthConfigIssues = append(f.result.OAuthConfigIssues, model.OAuthIssue{
-		Lang:     f.lang,
-		RuleID:   ruleID,
-		Trigger:  trigger,
-		Location: *f.location(locNode),
-		Detail:   detail,
-		Excerpt:  excerpt,
+		Lang:               f.lang,
+		RuleID:             ruleID,
+		Trigger:            trigger,
+		Location:           *f.location(locNode),
+		Detail:             detail,
+		Excerpt:            excerpt,
+		RequiresOAuthScope: true,
 	})
 }
 

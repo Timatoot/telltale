@@ -52,6 +52,7 @@ type moduleSummary struct {
 	interfile               map[*facts.FunctionSummary][]interfileCandidate
 	transportSummary        facts.TransportModuleSummary
 	oauthIssues             []model.OAuthIssue
+	transportAuthIssues     []model.OAuthIssue
 	oauthScope              bool
 	path                    string
 	remaining               int
@@ -741,6 +742,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	}
 	result := Result{
 		OAuthConfigIssues:       f.oauthIssues,
+		TransportAuthIssues:     f.transportAuthIssues,
 		OAuthScopeDetected:      f.oauthScope,
 		UnresolvedRegistrations: f.registrations,
 		MCPIndicators:           indicators,
