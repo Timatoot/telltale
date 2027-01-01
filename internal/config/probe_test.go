@@ -356,6 +356,138 @@ func TestParseProbeElicitationTool(t *testing.T) {
 	}
 }
 
+func TestParseProbeWrongAudTokenFlags(t *testing.T) {
+	dir := t.TempDir()
+	fileToken := filepath.Join(dir, "wrong-aud.token")
+	if err := os.WriteFile(fileToken, []byte("file-wrong-aud\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELLTALE_PROBE_WRONG_AUD_TOKEN", "env-wrong-aud")
+
+	tests := []struct {
+		name     string
+		args     []string
+		want     string
+		wantEnv  string
+		wantFile string
+	}{
+		{name: "literal", args: []string{"--wrong-aud-token", "literal-wrong-aud"}, want: "literal-wrong-aud"},
+		{name: "env", args: []string{"--wrong-aud-token-env", "TELLTALE_PROBE_WRONG_AUD_TOKEN"}, want: "env-wrong-aud", wantEnv: "TELLTALE_PROBE_WRONG_AUD_TOKEN"},
+		{name: "file trims CRLF", args: []string{"--wrong-aud-token-file", fileToken}, want: "file-wrong-aud", wantFile: fileToken},
+		{
+			name: "with principal tokens",
+			args: []string{"--token-a", "principal-a", "--token-b", "principal-b", "--wrong-aud-token=wrong-aud-with-principals"},
+			want: "wrong-aud-with-principals",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"probe", "https://example.test/mcp"}, tc.args...)
+			cfg, err := Parse(args)
+			if err != nil {
+				t.Fatalf("Parse(%v): %v", args, err)
+			}
+			if cfg.Probe == nil || cfg.Probe.WrongAudToken != tc.want ||
+				cfg.Probe.WrongAudTokenEnv != tc.wantEnv || cfg.Probe.WrongAudTokenFile != tc.wantFile {
+				t.Fatalf("wrong-aud config = %+v, want token=%q env=%q file=%q", cfg.Probe, tc.want, tc.wantEnv, tc.wantFile)
+			}
+		})
+	}
+
+	help, err := Parse([]string{"probe", "--help"})
+	if err != nil {
+		t.Fatalf("Parse help: %v", err)
+	}
+	for _, want := range []string{"-wrong-aud-token", "-wrong-aud-token-env", "-wrong-aud-token-file"} {
+		if !strings.Contains(help.HelpText, want) {
+			t.Fatalf("probe help missing %s:\n%s", want, help.HelpText)
+		}
+	}
+}
+
+func TestParseProbeWrongAudTokenValidation(t *testing.T) {
+	dir := t.TempDir()
+	oversize := filepath.Join(dir, "wrong-aud-oversize.token")
+	if err := os.WriteFile(oversize, []byte(strings.Repeat("w", maxProbeTokenBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "wrong-aud-empty.token")
+	if err := os.WriteFile(empty, []byte("\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELLTALE_EMPTY_WRONG_AUD_TOKEN", "")
+	t.Setenv("TELLTALE_SECRET_WRONG_AUD_TOKEN", "synthetic-wrong-aud-secret")
+
+	const secret = "synthetic-wrong-aud-secret"
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "literal empty", args: []string{"--wrong-aud-token", ""}, want: "must not be empty"},
+		{name: "literal whitespace", args: []string{"--wrong-aud-token", "   "}, want: "must not be empty"},
+		{name: "literal oversize", args: []string{"--wrong-aud-token", strings.Repeat("w", maxProbeTokenBytes+1)}, want: "16 KiB"},
+		{name: "literal newline", args: []string{"--wrong-aud-token", "abc\ndef"}, want: "control character"},
+		{name: "mutually exclusive literal/env", args: []string{"--wrong-aud-token", "one", "--wrong-aud-token-env", "TELLTALE_SECRET_WRONG_AUD_TOKEN"}, want: "mutually exclusive"},
+		{name: "mutually exclusive all", args: []string{"--wrong-aud-token=one", "--wrong-aud-token-env=TELLTALE_SECRET_WRONG_AUD_TOKEN", "--wrong-aud-token-file=" + oversize}, want: "mutually exclusive"},
+		{name: "empty env name", args: []string{"--wrong-aud-token-env", ""}, want: "non-empty environment variable name"},
+		{name: "unset env", args: []string{"--wrong-aud-token-env", "TELLTALE_UNSET_WRONG_AUD_TOKEN"}, want: "not set or empty"},
+		{name: "empty env", args: []string{"--wrong-aud-token-env", "TELLTALE_EMPTY_WRONG_AUD_TOKEN"}, want: "not set or empty"},
+		{name: "empty file path", args: []string{"--wrong-aud-token-file", "   "}, want: "non-empty path"},
+		{name: "missing file", args: []string{"--wrong-aud-token-file", filepath.Join(dir, "missing.token")}, want: "cannot read token file"},
+		{name: "directory file", args: []string{"--wrong-aud-token-file", dir}, want: "regular file"},
+		{name: "token-a directory file", args: []string{"--token-a-file", dir}, want: "regular file"},
+		{name: "empty file", args: []string{"--wrong-aud-token-file", empty}, want: "must not be empty"},
+		{name: "oversize file", args: []string{"--wrong-aud-token-file", oversize}, want: "16 KiB"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"probe", "https://example.test/mcp"}, tc.args...)
+			_, err := Parse(args)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Parse(%v) error = %v, want %q", tc.args, err, tc.want)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("error leaked wrong-aud token value: %v", err)
+			}
+		})
+	}
+}
+
+func TestRedactedProbeSecretsIncludesWrongAudToken(t *testing.T) {
+	t.Parallel()
+	wrongAud := strings.Join([]string{"wrongAudHeader", "wrongAudPayload", "wrongAudSignature12345"}, ".")
+	cfg, err := Parse([]string{
+		"probe", "https://example.test/mcp",
+		"--wrong-aud-token", wrongAud,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := cfg.RedactedProbeSecrets()
+	wantVariants := []string{
+		wrongAud,
+		base64.StdEncoding.EncodeToString([]byte(wrongAud)),
+		base64.RawURLEncoding.EncodeToString([]byte(wrongAud)),
+		url.QueryEscape(wrongAud),
+		"wrongAudPayload",
+		"wrongAudSignature12345",
+	}
+	for _, want := range wantVariants {
+		if !slices.Contains(got, want) {
+			t.Fatalf("RedactedProbeSecrets() missing %q: %q", want, got)
+		}
+	}
+
+	short, err := Parse([]string{"probe", "https://example.test", "--wrong-aud-token", "short"})
+	if err != nil {
+		t.Fatalf("Parse short wrong-aud token: %v", err)
+	}
+	if len(short.RedactedProbeSecrets()) != 0 {
+		t.Fatalf("short wrong-aud token returned redaction variants: %q", short.RedactedProbeSecrets())
+	}
+}
+
 func TestRedactedProbeSecretsSkipsShortJWTPayload(t *testing.T) {
 	t.Parallel()
 	token := strings.Join([]string{"eyJhbGciOiJub25lIn0", "e30", "signaturePart12345"}, ".")

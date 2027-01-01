@@ -22,6 +22,7 @@ const (
 	dnsRebindHost              = "rebind.evil.example:8080"
 	dnsRebindOrigin            = "http://rebind.evil.example:8080"
 	badProbeOrigin             = "https://evil.example"
+	contentTypeProbeOrigin     = "http://evil.example"
 	statelessProbeSessionID    = "telltale-stateless-probe-0001"
 	dnsProbeMaxResponseBytes   = 64 << 10
 	statelessProbeResponseSize = 64 << 10
@@ -44,6 +45,7 @@ type initializeParams struct {
 type httpProbeOptions struct {
 	auth         bool
 	origin       *string
+	contentType  string
 	hostOverride string
 	rawHeaders   [][2]string
 	maxBytes     int64
@@ -150,8 +152,12 @@ func (cc *CheckContext) doHTTPProbe(spec httpProbeRPC, opts httpProbeOptions) (*
 	if err != nil {
 		return nil, err
 	}
+	contentType := opts.contentType
+	if contentType == "" {
+		contentType = "application/json"
+	}
 	headers := http.Header{
-		"Content-Type": []string{"application/json"},
+		"Content-Type": []string{contentType},
 		"Accept":       []string{spec.accept},
 	}
 	if opts.auth && cc.TokenA != "" {
@@ -253,6 +259,43 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 		inspectRejectionLeak(leaks, "origin_"+badOrigin.name, resp)
 	}
 	originProbesClean := originViolations == 0
+
+	for _, contentTypeProbe := range []struct {
+		name        string
+		contentType string
+		anchor      string
+	}{
+		{
+			name:        "text/plain",
+			contentType: "text/plain",
+			anchor:      "content-type:text/plain:origin:" + badProbeOrigin,
+		},
+		{
+			name:        "form",
+			contentType: "application/x-www-form-urlencoded",
+			anchor:      "content-type:form:origin:" + badProbeOrigin,
+		},
+	} {
+		probeOriginHeader := contentTypeProbeOrigin
+		resp, probeErr := cc.doHTTPProbe(spec, httpProbeOptions{
+			auth:        true,
+			origin:      &probeOriginHeader,
+			contentType: contentTypeProbe.contentType,
+			maxBytes:    dnsProbeMaxResponseBytes,
+		})
+		if probeErr != nil {
+			return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding content-type probe failed"}
+		}
+		if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) && probeExecuted(resp) {
+			findings = append(findings, cc.probeFinding(
+				findingHTTPDNSRebindingOrigin,
+				spec.surface,
+				contentTypeProbe.anchor,
+				fmt.Sprintf("The endpoint accepted a JSON-RPC request with Content-Type %q and disallowed Origin %q (HTTP %d).", contentTypeProbe.contentType, contentTypeProbeOrigin, resp.StatusCode),
+			))
+		}
+		inspectRejectionLeak(leaks, "content_type_"+contentTypeProbe.name, resp)
+	}
 
 	omittedResp, err := cc.doHTTPProbe(spec, httpProbeOptions{
 		auth:     true,

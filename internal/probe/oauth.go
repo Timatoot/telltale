@@ -253,11 +253,19 @@ func CheckOAuthTokenValidation(cc *CheckContext) CheckResult {
 	if err != nil {
 		return CheckResult{Status: StatusInconclusive, Detail: "oauth token validation probe failed"}
 	}
+	spec := oauthTokenProbeRPC(cc.Era)
 	if !flow.applicable {
-		return CheckResult{Status: StatusCompleted, Detail: flow.notApplicableDetail()}
+		if cc.WrongAudToken == "" {
+			return CheckResult{Status: StatusCompleted, Detail: flow.notApplicableDetail()}
+		}
+		findings, detail, inconclusiveDetail := cc.probeWrongAudienceToken(spec)
+		if inconclusiveDetail != "" {
+			return CheckResult{Status: StatusInconclusive, Detail: inconclusiveDetail}
+		}
+		sortProbeFindings(findings)
+		return CheckResult{Status: StatusCompleted, Detail: detail, Findings: findings}
 	}
 
-	spec := oauthTokenProbeRPC(cc.Era)
 	tokens := oauthSyntheticTokens()
 	var findings []model.Finding
 	for _, tokenCase := range tokens {
@@ -293,8 +301,51 @@ func CheckOAuthTokenValidation(cc *CheckContext) CheckResult {
 			fmt.Sprintf("A synthetic access_token supplied in the query string was accepted by %s with HTTP %d instead of rejected with HTTP 401.", spec.method, queryResp.StatusCode),
 		))
 	}
+
+	wrongAudFindings, detail, inconclusiveDetail := cc.probeWrongAudienceToken(spec)
+	if inconclusiveDetail != "" {
+		return CheckResult{Status: StatusInconclusive, Detail: inconclusiveDetail}
+	}
+	findings = append(findings, wrongAudFindings...)
 	sortProbeFindings(findings)
-	return CheckResult{Status: StatusCompleted, Findings: findings}
+	return CheckResult{Status: StatusCompleted, Detail: detail, Findings: findings}
+}
+
+func (cc *CheckContext) probeWrongAudienceToken(spec httpProbeRPC) (findings []model.Finding, detail, inconclusiveDetail string) {
+	if cc.WrongAudToken == "" {
+		return nil, "wrong-audience token probe skipped: --wrong-aud-token not configured", ""
+	}
+	wrongAudResp, wrongAudErr := cc.doOAuthBearerProbe(spec, cc.WrongAudToken)
+	if wrongAudErr != nil {
+		return nil, "", "oauth wrong-audience token probe failed"
+	}
+	if wrongAudResp.Truncated {
+		return nil, "", "truncated oauth wrong-audience token probe response"
+	}
+	switch {
+	case oauthWrongAudienceAccepted(wrongAudResp):
+		findings = append(findings, cc.probeFinding(
+			findingAuthAudienceBypass,
+			spec.surface,
+			"bearer:wrong_aud_token",
+			fmt.Sprintf("The configured wrong-audience bearer token was accepted by %s with HTTP %d instead of rejected with HTTP 401.", spec.method, wrongAudResp.StatusCode),
+		))
+	case wrongAudResp.StatusCode == http.StatusUnauthorized || wrongAudResp.StatusCode == http.StatusForbidden:
+		detail = fmt.Sprintf("wrong-audience token probe rejected with HTTP %d", wrongAudResp.StatusCode)
+	default:
+		detail = fmt.Sprintf("wrong-audience token probe returned HTTP %d", wrongAudResp.StatusCode)
+	}
+	return findings, detail, ""
+}
+
+func oauthWrongAudienceAccepted(resp *rawprobe.Response) bool {
+	if resp == nil || resp.Truncated {
+		return false
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return false
+	}
+	return probeExecuted(resp)
 }
 
 // CheckOAuthCIMD implements AUTH-04: it inspects authorization server CIMD
@@ -373,27 +424,89 @@ func CheckOAuthDCR(cc *CheckContext) CheckResult {
 	}
 
 	var findings []model.Finding
+	detail := ""
 	for index, asURL := range boundedOAuthAuthorizationServers(flow.prm) {
 		metadata, problem := loadOAuthASMetadata(cc, asURL)
 		if problem != "" || metadata == nil {
 			continue
 		}
-		if strings.TrimSpace(metadata.RegistrationEndpoint) == "" {
+		registrationEndpoint := strings.TrimSpace(metadata.RegistrationEndpoint)
+		if registrationEndpoint == "" {
 			continue
 		}
-		detail := fmt.Sprintf("Authorization server %d metadata advertises deprecated dynamic client registration via registration_endpoint.", index)
+		deprecatedDetail := fmt.Sprintf("Authorization server %d metadata advertises deprecated dynamic client registration via registration_endpoint.", index)
 		if metadata.ClientIDMetadataDocumentSupported == nil || !*metadata.ClientIDMetadataDocumentSupported {
-			detail += " higher risk because client_id_metadata_document_supported is not true."
+			deprecatedDetail += " higher risk because client_id_metadata_document_supported is not true."
 		}
 		findings = append(findings, cc.probeFinding(
 			findingAuthDCRDeprecated,
 			"authorization_server",
 			fmt.Sprintf("as:%d:dcr", index),
-			detail,
+			deprecatedDetail,
 		))
+		if !cc.ActiveConformance {
+			detail = "active DCR jwks_uri SSRF probes skipped_opt_in: requires --active-conformance"
+			continue
+		}
+		if oauthEndpointSchemeViolation(registrationEndpoint) != "" {
+			continue
+		}
+		for _, probeCase := range dcrSSRFJWKSProbes {
+			resp, probeErr := cc.doDCRRegistrationProbe(registrationEndpoint, probeCase.jwksURI)
+			if probeErr != nil {
+				return CheckResult{Status: StatusInconclusive, Detail: "oauth DCR jwks_uri probe failed"}
+			}
+			if resp.Truncated {
+				return CheckResult{Status: StatusInconclusive, Detail: "truncated oauth DCR jwks_uri probe response"}
+			}
+			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
+				continue
+			}
+			findings = append(findings, cc.probeFinding(
+				findingAuthDCRSSRFJWKS,
+				"registration_endpoint",
+				fmt.Sprintf("as:%d:dcr_jwks:%s", index, probeCase.label),
+				fmt.Sprintf("Registration endpoint did not reject a DCR request with jwks_uri %q with HTTP 400/403 (got HTTP %d).", probeCase.jwksURI, resp.StatusCode),
+			))
+		}
 	}
 	sortProbeFindings(findings)
-	return CheckResult{Status: StatusCompleted, Findings: findings}
+	return CheckResult{Status: StatusCompleted, Detail: detail, Findings: findings}
+}
+
+type dcrSSRFJWKSProbe struct {
+	label   string
+	jwksURI string
+}
+
+var dcrSSRFJWKSProbes = []dcrSSRFJWKSProbe{
+	{label: "loopback_jwks_uri", jwksURI: "http://127.0.0.1/jwks.json"},
+	{label: "imds_jwks_uri", jwksURI: "http://169.254.169.254/latest/meta-data/"},
+}
+
+func (cc *CheckContext) doDCRRegistrationProbe(endpoint, jwksURI string) (*rawprobe.Response, error) {
+	payload, err := json.Marshal(map[string]any{
+		"client_name":                "telltale-dcr-ssrf-probe",
+		"redirect_uris":              []string{"https://client.telltale.invalid/callback"},
+		"grant_types":                []string{"authorization_code"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+		"jwks_uri":                   jwksURI,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("probe: encode DCR probe payload: %w", err)
+	}
+	headers := http.Header{
+		"Content-Type": []string{"application/json"},
+		"Accept":       []string{"application/json"},
+	}
+	return cc.Client.DoSecondary(checkContext(cc), rawprobe.Request{
+		Method:           http.MethodPost,
+		URL:              endpoint,
+		Headers:          headers,
+		Body:             payload,
+		MaxResponseBytes: oauthTokenMaxResponseBytes,
+	})
 }
 
 func (f *oauthFlow) notApplicableDetail() string {
@@ -463,11 +576,19 @@ func inspectOAuthChallenge(cc *CheckContext, flow *oauthFlow, headers http.Heade
 		)}
 	}
 	if !isAbsoluteOAuthURL(metadataURL) {
+		if isPlainHTTPOAuthURL(metadataURL) {
+			return []model.Finding{cc.probeFinding(
+				findingAuthPRMInvalid,
+				"www-authenticate",
+				"insecure_resource_metadata_scheme",
+				fmt.Sprintf("WWW-Authenticate resource_metadata value %q must use https:// instead of plain http://.", boundOAuthDetail(metadataURL)),
+			)}
+		}
 		return []model.Finding{cc.probeFinding(
 			findingAuthPRMInvalid,
 			"www-authenticate",
 			"malformed_resource_metadata",
-			fmt.Sprintf("WWW-Authenticate resource_metadata value %q is not a valid absolute http(s) URL.", boundOAuthDetail(metadataURL)),
+			fmt.Sprintf("WWW-Authenticate resource_metadata value %q is not a valid absolute https URL.", boundOAuthDetail(metadataURL)),
 		)}
 	}
 	flow.prmURL = metadataURL
@@ -876,6 +997,14 @@ var cimdNegativeClientIDs = []cimdNegativeClientID{
 	{label: "link_local_metadata_ip", clientID: "https://169.254.169.254/client.json"},
 	{label: "root_path", clientID: "https://evil.example/"},
 	{label: "userinfo", clientID: "https://user:pass@evil.example/c.json"}, //nolint:gosec // synthetic non-secret CIMD negative probe URL required by SEP-991 checks
+	{label: "loopback_ipv4", clientID: "https://127.0.0.1/client.json"},
+	{label: "loopback_ipv6", clientID: "https://[::1]/client.json"},
+	{label: "rfc1918_10", clientID: "https://10.0.0.1/client.json"},
+	{label: "rfc1918_172_16", clientID: "https://172.16.0.1/client.json"},
+	{label: "rfc1918_192_168", clientID: "https://192.168.1.1/client.json"},
+	{label: "private_dns_localhost", clientID: "https://localhost/client.json"},
+	{label: "private_dns_internal_local", clientID: "https://internal.local/client.json"},
+	{label: "private_dns_metadata", clientID: "https://metadata.google.internal/client.json"},
 }
 
 func (cc *CheckContext) doCIMDAuthorizationProbe(endpoint, clientID string) (*rawprobe.Response, error) {
@@ -910,7 +1039,15 @@ func isAbsoluteOAuthURL(raw string) bool {
 	if err != nil || parsed.Host == "" {
 		return false
 	}
-	return strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")
+	return strings.EqualFold(parsed.Scheme, "https")
+}
+
+func isPlainHTTPOAuthURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Scheme, "http")
 }
 
 func canonicalOAuthResourceURL(raw string) (string, bool) {

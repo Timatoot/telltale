@@ -531,6 +531,7 @@ func p0AllLiveFindingIDs() []string {
 		findingAuthTokenValidationBypass,
 		findingAuthCIMDNoncompliant,
 		findingAuthDCRDeprecated,
+		findingAuthDCRSSRFJWKS,
 	}
 }
 
@@ -541,7 +542,7 @@ func p0CLIExpectedFindingIDs() []string {
 	var out []string
 	for _, id := range p0AllLiveFindingIDs() {
 		switch id {
-		case findingAuthASMetadataInsecure, findingAuthCIMDNoncompliant, findingAuthDCRDeprecated:
+		case findingAuthASMetadataInsecure, findingAuthCIMDNoncompliant, findingAuthDCRDeprecated, findingAuthDCRSSRFJWKS:
 			continue
 		}
 		out = append(out, id)

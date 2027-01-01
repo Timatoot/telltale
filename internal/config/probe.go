@@ -47,6 +47,9 @@ type ProbeConfig struct {
 	AllowPrivateTarget bool
 	TokenA             string
 	TokenB             string
+	WrongAudToken      string
+	WrongAudTokenEnv   string
+	WrongAudTokenFile  string
 	ElicitationTool    string
 	ProbeBudget        time.Duration
 	TaskTool           string
@@ -66,6 +69,7 @@ func parseProbe(args []string) (Config, error) {
 	var pc ProbeConfig
 	var tokenA, tokenAEnv, tokenAFile string
 	var tokenB, tokenBEnv, tokenBFile string
+	var wrongAudToken, wrongAudTokenEnv, wrongAudTokenFile string
 	var targetEnvErr error
 	var err error
 
@@ -81,6 +85,9 @@ func parseProbe(args []string) (Config, error) {
 	fs.StringVar(&tokenB, "token-b", "", "Principal B bearer token literal (max 16 KiB)")
 	fs.StringVar(&tokenBEnv, "token-b-env", "", "Environment variable containing Principal B bearer token")
 	fs.StringVar(&tokenBFile, "token-b-file", "", "File containing Principal B bearer token (max 16 KiB)")
+	fs.StringVar(&wrongAudToken, "wrong-aud-token", "", "Valid-signature wrong-audience bearer token literal for AUTH-03 (max 16 KiB)")
+	fs.StringVar(&wrongAudTokenEnv, "wrong-aud-token-env", "", "Environment variable containing the wrong-audience bearer token for AUTH-03")
+	fs.StringVar(&wrongAudTokenFile, "wrong-aud-token-file", "", "File containing the wrong-audience bearer token for AUTH-03 (max 16 KiB)")
 	fs.StringVar(&pc.ElicitationTool, "elicitation-tool", "", "Explicit read-only elicitation tool for active MRTR probes")
 	fs.DurationVar(&cfg.Timeout, "timeout", DefaultProbeTimeout, "Per-HTTP-request timeout")
 	fs.DurationVar(&pc.ProbeBudget, "probe-budget", DefaultProbeBudget, "Total wall-clock probe budget")
@@ -163,11 +170,18 @@ func parseProbe(args []string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	wrongAudToken, err = resolveProbeTokenFlags("wrong-aud-token", seen, wrongAudToken, wrongAudTokenEnv, wrongAudTokenFile)
+	if err != nil {
+		return Config{}, err
+	}
 	if tokenB != "" && tokenA == "" {
 		return Config{}, errors.New("--token-b requires Principal A to also be configured")
 	}
 	pc.TokenA = tokenA
 	pc.TokenB = tokenB
+	pc.WrongAudToken = wrongAudToken
+	pc.WrongAudTokenEnv = wrongAudTokenEnv
+	pc.WrongAudTokenFile = wrongAudTokenFile
 	cfg.Probe = &pc
 	return cfg, nil
 }
@@ -401,7 +415,11 @@ func parseProbeTarget(raw string) (targetURL, endpoint string, err error) {
 }
 
 func resolveProbeToken(principal string, seen map[string]bool, literal, envName, filePath string) (string, error) {
-	names := []string{"token-" + principal, "token-" + principal + "-env", "token-" + principal + "-file"}
+	return resolveProbeTokenFlags("token-"+principal, seen, literal, envName, filePath)
+}
+
+func resolveProbeTokenFlags(base string, seen map[string]bool, literal, envName, filePath string) (string, error) {
+	names := []string{base, base + "-env", base + "-file"}
 	sources := 0
 	for _, name := range names {
 		if seen[name] {
@@ -412,17 +430,17 @@ func resolveProbeToken(principal string, seen map[string]bool, literal, envName,
 		return "", nil
 	}
 	if sources > 1 {
-		return "", fmt.Errorf("--token-%s, --token-%s-env, and --token-%s-file are mutually exclusive", principal, principal, principal)
+		return "", fmt.Errorf("--%s, --%s, and --%s are mutually exclusive", names[0], names[1], names[2])
 	}
 
 	var value string
 	var sourceFlag string
 	switch {
 	case seen[names[0]]:
-		sourceFlag = "--token-" + principal
+		sourceFlag = "--" + names[0]
 		value = literal
 	case seen[names[1]]:
-		sourceFlag = "--token-" + principal + "-env"
+		sourceFlag = "--" + names[1]
 		if envName == "" {
 			return "", fmt.Errorf("%s requires a non-empty environment variable name", sourceFlag)
 		}
@@ -432,7 +450,7 @@ func resolveProbeToken(principal string, seen map[string]bool, literal, envName,
 		}
 		value = envValue
 	case seen[names[2]]:
-		sourceFlag = "--token-" + principal + "-file"
+		sourceFlag = "--" + names[2]
 		if strings.TrimSpace(filePath) == "" {
 			return "", fmt.Errorf("%s requires a non-empty path", sourceFlag)
 		}
@@ -452,6 +470,15 @@ func readProbeTokenFile(path string) (string, error) {
 	file, err := os.Open(path) //nolint:gosec // User-supplied local token file, bounded below and never copied to output.
 	if err != nil {
 		return "", errors.New("cannot read token file")
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return "", errors.New("cannot read token file")
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return "", errors.New("token file must be a regular file")
 	}
 	data, readErr := io.ReadAll(io.LimitReader(file, maxProbeTokenBytes+3))
 	closeErr := file.Close()
@@ -504,6 +531,7 @@ func (cfg Config) RedactedProbeSecrets() []string {
 	}
 	addToken(cfg.Probe.TokenA)
 	addToken(cfg.Probe.TokenB)
+	addToken(cfg.Probe.WrongAudToken)
 	return secrets
 }
 

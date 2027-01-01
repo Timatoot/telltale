@@ -42,7 +42,7 @@ func newDPoPTestServer(t *testing.T, advertiseMode string, acceptedIndex int) *d
 	t.Helper()
 	d := &dpopTestServer{acceptedIndex: acceptedIndex, advertiseMode: advertiseMode, acceptAsRPC: true}
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			auth := r.Header.Get("Authorization")
@@ -425,11 +425,11 @@ func TestDPoPNegativeMatrixBypassFindings(t *testing.T) {
 	}
 
 	t.Run("jsonrpc result on non-2xx also counts as bypass", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				if r.Header.Get("Authorization") == "" {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, "http://"+r.Host))
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, "https://"+r.Host))
 					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
@@ -439,11 +439,11 @@ func TestDPoPNegativeMatrixBypassFindings(t *testing.T) {
 			case "/.well-known/oauth-protected-resource":
 				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
 					`{"resource":%q,"authorization_servers":[%q],"dpop_signing_alg_values_supported":["ES256"]}`,
-					"http://"+r.Host+"/mcp", "http://"+r.Host))
+					"https://"+r.Host+"/mcp", "https://"+r.Host))
 			case "/.well-known/oauth-authorization-server":
 				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
 					`{"issuer":%q,"token_endpoint":%q}`,
-					"http://"+r.Host, "http://"+r.Host+"/token"))
+					"https://"+r.Host, "https://"+r.Host+"/token"))
 			default:
 				http.NotFound(w, r)
 			}
@@ -505,7 +505,7 @@ func TestDPoPNegativeMatrixGatingAndNotAdvertised(t *testing.T) {
 	t.Run("dpop_bound_access_tokens_required in PRM triggers matrix", func(t *testing.T) {
 		var srv *httptest.Server
 		var probeCount atomic.Int32
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				if r.Header.Get("Authorization") == "" {

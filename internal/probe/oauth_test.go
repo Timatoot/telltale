@@ -2,6 +2,7 @@ package probe
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,12 +22,26 @@ import (
 	"github.com/Timatoot/telltale/internal/rawprobe"
 )
 
+func oauthHttptestTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	probe := httptest.NewTLSServer(http.NotFoundHandler())
+	defer probe.Close()
+	transport, ok := probe.Client().Transport.(*http.Transport)
+	if !ok || transport.TLSClientConfig == nil {
+		t.Fatal("httptest TLS server missing client TLS config")
+	}
+	return transport.TLSClientConfig.Clone()
+}
+
 func newOAuthTestContext(t *testing.T, targetURL string, era model.ProtocolEra, tokenA string, allowSecondary bool) *CheckContext {
 	t.Helper()
 	cfg := rawprobe.Config{
 		TargetURL:          targetURL,
 		AllowPrivateTarget: true,
 		RequestTimeout:     2 * time.Second,
+	}
+	if strings.HasPrefix(strings.ToLower(targetURL), "https://") {
+		cfg.TLSConfig = oauthHttptestTLSConfig(t)
 	}
 	if allowSecondary {
 		dialer := &net.Dialer{Timeout: 2 * time.Second}
@@ -74,7 +89,7 @@ func TestOAuthCompliantFlow(t *testing.T) {
 	var tokenProbeCount int
 	var prmRequests, asRequests int
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			if r.Header.Get("Authorization") != "" || r.URL.Query().Get("access_token") != "" {
@@ -140,7 +155,7 @@ func TestOAuthPRMInvalid(t *testing.T) {
 	serverWith := func(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, srv *httptest.Server)) *httptest.Server {
 		t.Helper()
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handler(w, r, srv)
 		}))
 		t.Cleanup(srv.Close)
@@ -270,12 +285,382 @@ func TestOAuthPRMInvalid(t *testing.T) {
 	}
 }
 
+func TestOAuthPRMRejectsPlainHTTPResourceMetadata(t *testing.T) {
+	var mu sync.Mutex
+	metadataFetches := 0
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource":
+			mu.Lock()
+			metadataFetches++
+			mu.Unlock()
+			writeOAuthJSON(w, http.StatusOK, compliantOAuthPRM(srv.URL, "/mcp"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+	result := CheckOAuthPRM(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	findings := findingsByID(result.Findings, findingAuthPRMInvalid)
+	if len(findings) != 1 {
+		t.Fatalf("AUTH-01 findings = %+v, want 1", findings)
+	}
+	finding := findings[0]
+	wantFingerprint := model.ProbeFingerprint(findingAuthPRMInvalid, cc.Endpoint, "www-authenticate", "insecure_resource_metadata_scheme")
+	if finding.Fingerprint != wantFingerprint || !strings.Contains(finding.Evidence[0].Detail, "https://") {
+		t.Fatalf("plain-HTTP resource_metadata finding = %+v", finding)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if metadataFetches != 0 {
+		t.Fatalf("plain-HTTP resource_metadata was fetched %d times, want 0", metadataFetches)
+	}
+	if isAbsoluteOAuthURL("http://mcp.example.test/prm") || !isAbsoluteOAuthURL("https://mcp.example.test/prm") {
+		t.Fatal("isAbsoluteOAuthURL must require https://")
+	}
+}
+
+func TestOAuthWrongAudienceTokenProbe(t *testing.T) {
+	const wrongAud = "configured-wrong-audience-token"
+	newServer := func(t *testing.T, acceptStatus int, wrongAudRejectStatus int) (*httptest.Server, func() []string) {
+		t.Helper()
+		var mu sync.Mutex
+		var auths []string
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp":
+				auth := r.Header.Get("Authorization")
+				if auth != "" {
+					mu.Lock()
+					auths = append(auths, auth)
+					mu.Unlock()
+				}
+				if auth == "Bearer "+wrongAud && acceptStatus != 0 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(acceptStatus)
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+					return
+				}
+				if auth == "Bearer "+wrongAud && wrongAudRejectStatus != 0 {
+					w.WriteHeader(wrongAudRejectStatus)
+					return
+				}
+				w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/.well-known/oauth-protected-resource":
+				writeOAuthJSON(w, http.StatusOK, compliantOAuthPRM(srv.URL, "/mcp"))
+			case "/.well-known/oauth-authorization-server":
+				writeOAuthJSON(w, http.StatusOK, compliantOAuthAS(srv.URL))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(auths)
+		}
+	}
+
+	for _, tc := range []struct {
+		name               string
+		acceptStatus       int
+		wrongAudReject     int
+		wantFinding        bool
+		wantDetailContains string
+	}{
+		{name: "accepted_200", acceptStatus: http.StatusOK, wantFinding: true},
+		{name: "accepted_202", acceptStatus: http.StatusAccepted, wantFinding: true},
+		{name: "rejected_401", wrongAudReject: http.StatusUnauthorized, wantDetailContains: "rejected with HTTP 401"},
+		{name: "rejected_403", wrongAudReject: http.StatusForbidden, wantDetailContains: "rejected with HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, auths := newServer(t, tc.acceptStatus, tc.wrongAudReject)
+			cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+			cc.WrongAudToken = wrongAud
+			result := CheckOAuthTokenValidation(cc)
+			if result.Status != StatusCompleted {
+				t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+			}
+			findings := findingsByID(result.Findings, findingAuthAudienceBypass)
+			if tc.wantFinding {
+				if len(findings) != 1 {
+					t.Fatalf("AUTH-AUDIENCE-BYPASS findings = %+v, want 1", findings)
+				}
+				finding := findings[0]
+				if finding.Severity != model.Critical || finding.Family != model.FamilyAuthSecurity ||
+					finding.Mappings.CheckID != "AUTH-03" ||
+					!slices.Equal(finding.Mappings.CWE, []string{"CWE-287", "CWE-346"}) ||
+					!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+					!slices.Equal(finding.Mappings.SpecRefs, []string{"RFC-8707", "RFC-6750"}) ||
+					finding.NormativeLevel != model.NormativeMUST ||
+					finding.SurfaceID != "server/discover" || len(finding.Evidence) != 1 {
+					t.Fatalf("unexpected AUTH-AUDIENCE-BYPASS metadata: %+v", finding)
+				}
+				wantFingerprint := model.ProbeFingerprint(findingAuthAudienceBypass, cc.Endpoint, "server/discover", "bearer:wrong_aud_token")
+				if finding.Fingerprint != wantFingerprint {
+					t.Fatalf("fingerprint = %q, want %q", finding.Fingerprint, wantFingerprint)
+				}
+				if strings.Contains(finding.Evidence[0].Detail, wrongAud) {
+					t.Fatalf("finding leaked configured wrong-audience token: %+v", finding)
+				}
+			} else if len(findings) != 0 {
+				t.Fatalf("unexpected AUTH-AUDIENCE-BYPASS findings = %+v", findings)
+			}
+			if tc.wantDetailContains != "" && !strings.Contains(result.Detail, tc.wantDetailContains) {
+				t.Fatalf("detail = %q, want substring %q", result.Detail, tc.wantDetailContains)
+			}
+			if !slices.Contains(auths(), "Bearer "+wrongAud) {
+				t.Fatalf("configured wrong-audience token was not sent: %v", auths())
+			}
+		})
+	}
+
+	t.Run("omitted skips cleanly", func(t *testing.T) {
+		srv, auths := newServer(t, http.StatusOK, 0)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		result := CheckOAuthTokenValidation(cc)
+		if result.Status != StatusCompleted || len(findingsByID(result.Findings, findingAuthAudienceBypass)) != 0 {
+			t.Fatalf("unset wrong-audience result = %+v", result)
+		}
+		if !strings.Contains(result.Detail, "skipped") {
+			t.Fatalf("unset wrong-audience detail = %q, want skipped", result.Detail)
+		}
+		for _, auth := range auths() {
+			if auth == "Bearer "+wrongAud {
+				t.Fatalf("unset --wrong-aud-token sent probe value: %v", auths())
+			}
+		}
+	})
+
+	t.Run("runs without oauth metadata", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/mcp" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+		}))
+		t.Cleanup(srv.Close)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		cc.WrongAudToken = wrongAud
+		result := CheckOAuthTokenValidation(cc)
+		if result.Status != StatusCompleted || len(findingsByID(result.Findings, findingAuthAudienceBypass)) != 1 {
+			t.Fatalf("no-metadata wrong-audience result = %+v", result)
+		}
+	})
+}
+
+func TestOAuthCIMDNegativeClientIDsExpanded(t *testing.T) {
+	want := []string{
+		"https://127.0.0.1/client.json",
+		"https://[::1]/client.json",
+		"https://10.0.0.1/client.json",
+		"https://172.16.0.1/client.json",
+		"https://192.168.1.1/client.json",
+		"https://localhost/client.json",
+		"https://internal.local/client.json",
+		"https://metadata.google.internal/client.json",
+	}
+	seen := make(map[string]bool, len(cimdNegativeClientIDs))
+	labels := make(map[string]bool, len(cimdNegativeClientIDs))
+	for _, probeCase := range cimdNegativeClientIDs {
+		if probeCase.label == "" || probeCase.clientID == "" {
+			t.Fatalf("malformed cimdNegativeClientIDs entry: %+v", probeCase)
+		}
+		if labels[probeCase.label] {
+			t.Fatalf("duplicate CIMD negative probe label %q", probeCase.label)
+		}
+		labels[probeCase.label] = true
+		seen[probeCase.clientID] = true
+	}
+	for _, clientID := range want {
+		if !seen[clientID] {
+			t.Errorf("cimdNegativeClientIDs missing %q", clientID)
+		}
+	}
+}
+
+func TestOAuthDCRSSRFJWKSProbes(t *testing.T) {
+	newServer := func(t *testing.T, registrationStatus int) (*httptest.Server, func() ([]string, []string)) {
+		t.Helper()
+		var mu sync.Mutex
+		var bodies []string
+		var contentTypes []string
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp":
+				w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/.well-known/oauth-protected-resource":
+				writeOAuthJSON(w, http.StatusOK, compliantOAuthPRM(srv.URL, "/mcp"))
+			case "/.well-known/oauth-authorization-server":
+				writeOAuthJSON(w, http.StatusOK, fmt.Sprintf(
+					`{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q,"jwks_uri":%q,"registration_endpoint":%q,"code_challenge_methods_supported":["S256"],"authorization_response_iss_parameter_supported":true}`,
+					srv.URL, srv.URL+"/authorize", srv.URL+"/token", srv.URL+"/jwks", srv.URL+"/register"))
+			case "/register":
+				body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+				mu.Lock()
+				bodies = append(bodies, string(body))
+				contentTypes = append(contentTypes, r.Header.Get("Content-Type"))
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(registrationStatus)
+				_, _ = io.WriteString(w, `{"client_id":"synthetic"}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, func() ([]string, []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(bodies), slices.Clone(contentTypes)
+		}
+	}
+
+	t.Run("active acceptance emits findings", func(t *testing.T) {
+		srv, requests := newServer(t, http.StatusOK)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		cc.ActiveConformance = true
+		result := CheckOAuthDCR(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		if got := findingsByID(result.Findings, findingAuthDCRDeprecated); len(got) != 1 {
+			t.Fatalf("AUTH-05 deprecated findings = %+v, want 1", got)
+		}
+		findings := findingsByID(result.Findings, findingAuthDCRSSRFJWKS)
+		if len(findings) != len(dcrSSRFJWKSProbes) {
+			t.Fatalf("AUTH-DCR-SSRF-JWKS findings = %d, want %d: %+v", len(findings), len(dcrSSRFJWKSProbes), findings)
+		}
+		fingerprints := make(map[string]bool)
+		for _, finding := range findings {
+			if finding.Severity != model.High || finding.Family != model.FamilyAuthSecurity ||
+				finding.Mappings.CheckID != "AUTH-05" ||
+				!slices.Equal(finding.Mappings.CWE, []string{"CWE-918", "CWE-345"}) ||
+				!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+				!slices.Equal(finding.Mappings.SpecRefs, []string{"RFC-7591", "SEP-991"}) ||
+				finding.NormativeLevel != model.NormativeMUST || len(finding.Evidence) != 1 {
+				t.Fatalf("unexpected AUTH-DCR-SSRF-JWKS metadata: %+v", finding)
+			}
+			fingerprints[finding.Fingerprint] = true
+		}
+		if len(fingerprints) != len(findings) {
+			t.Fatalf("AUTH-DCR-SSRF-JWKS findings shared fingerprints: %+v", findings)
+		}
+		bodies, contentTypes := requests()
+		if len(bodies) != len(dcrSSRFJWKSProbes) {
+			t.Fatalf("registration requests = %d, want %d", len(bodies), len(dcrSSRFJWKSProbes))
+		}
+		joined := strings.Join(bodies, "\n")
+		for _, probeCase := range dcrSSRFJWKSProbes {
+			if !strings.Contains(joined, probeCase.jwksURI) {
+				t.Fatalf("registration payloads missing jwks_uri %q: %s", probeCase.jwksURI, joined)
+			}
+		}
+		for _, contentType := range contentTypes {
+			if contentType != "application/json" {
+				t.Fatalf("registration Content-Type = %q, want application/json", contentType)
+			}
+		}
+		for _, body := range bodies {
+			if len(body) > 2048 {
+				t.Fatalf("registration payload exceeded bound: %d bytes", len(body))
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "rejected_400", status: http.StatusBadRequest},
+		{name: "rejected_403", status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, requests := newServer(t, tc.status)
+			cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+			cc.ActiveConformance = true
+			result := CheckOAuthDCR(cc)
+			if result.Status != StatusCompleted || len(findingsByID(result.Findings, findingAuthDCRSSRFJWKS)) != 0 {
+				t.Fatalf("rejected DCR registration result = %+v", result)
+			}
+			bodies, _ := requests()
+			if len(bodies) != len(dcrSSRFJWKSProbes) {
+				t.Fatalf("rejected DCR requests = %d, want %d", len(bodies), len(dcrSSRFJWKSProbes))
+			}
+		})
+	}
+
+	t.Run("inactive skips active probes", func(t *testing.T) {
+		srv, requests := newServer(t, http.StatusOK)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		result := CheckOAuthDCR(cc)
+		if result.Status != StatusCompleted {
+			t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+		}
+		if len(findingsByID(result.Findings, findingAuthDCRSSRFJWKS)) != 0 {
+			t.Fatalf("inactive DCR emitted SSRF findings: %+v", result.Findings)
+		}
+		if len(findingsByID(result.Findings, findingAuthDCRDeprecated)) != 1 {
+			t.Fatalf("inactive DCR missing deprecated finding: %+v", result.Findings)
+		}
+		if !strings.Contains(result.Detail, "skipped_opt_in") {
+			t.Fatalf("inactive DCR detail = %q, want skipped_opt_in", result.Detail)
+		}
+		bodies, _ := requests()
+		if len(bodies) != 0 {
+			t.Fatalf("inactive DCR sent %d registration probes, want 0", len(bodies))
+		}
+	})
+}
+
+func TestOAuthHardeningCatalogEntries(t *testing.T) {
+	entries := map[string]struct {
+		checkID  string
+		severity model.Severity
+		family   model.Family
+		cwe      []string
+		owasp    []string
+		specRefs []string
+		norm     model.NormativeLevel
+	}{
+		findingAuthAudienceBypass: {"AUTH-03", model.Critical, model.FamilyAuthSecurity, []string{"CWE-287", "CWE-346"}, []string{"MCP07"}, []string{"RFC-8707", "RFC-6750"}, model.NormativeMUST},
+		findingAuthDCRSSRFJWKS:    {"AUTH-05", model.High, model.FamilyAuthSecurity, []string{"CWE-918", "CWE-345"}, []string{"MCP07"}, []string{"RFC-7591", "SEP-991"}, model.NormativeMUST},
+	}
+	for id, want := range entries {
+		entry, ok := findingCatalog[id]
+		if !ok || entry.CheckID != want.checkID || entry.Severity != want.severity ||
+			entry.Family != want.family || !slices.Equal(entry.CWE, want.cwe) ||
+			!slices.Equal(entry.OWASP, want.owasp) || !slices.Equal(entry.SpecRefs, want.specRefs) ||
+			entry.NormativeLevel != want.norm || entry.Title == "" || entry.Summary == "" ||
+			entry.Remediation == "" || entry.DeprecationMilestone != "" {
+			t.Fatalf("catalog %s = %+v, want %+v", id, entry, want)
+		}
+	}
+}
+
 func TestOAuthPRMUsesSecondaryDialer(t *testing.T) {
 	var mu sync.Mutex
 	var secondaryAddrs []string
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp" {
-			w.Header().Set("WWW-Authenticate", oauthBearerChallenge("http://secondary.example.test:1234/prm"))
+			w.Header().Set("WWW-Authenticate", oauthBearerChallenge("https://secondary.example.test:1234/prm"))
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -317,7 +702,7 @@ func TestOAuthPRMUsesSecondaryDialer(t *testing.T) {
 
 func TestOAuthASMetadataFindings(t *testing.T) {
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
@@ -384,7 +769,7 @@ func TestOAuthASMetadataBoundedServersAndPathAware(t *testing.T) {
 	var mu sync.Mutex
 	var metadataPaths []string
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
@@ -435,7 +820,7 @@ func TestOAuthASMetadataBoundedServersAndPathAware(t *testing.T) {
 
 func TestOAuthASMetadataCompliantPathAware(t *testing.T) {
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
@@ -468,7 +853,7 @@ func TestOAuthTokenValidationBypass(t *testing.T) {
 	var seenAuths []string
 	var seenQuery bool
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			auth := r.Header.Get("Authorization")
@@ -678,7 +1063,7 @@ type cimdProbeServer struct {
 func newCIMDProbeServer(t *testing.T, authorizeStatus int) *cimdProbeServer {
 	t.Helper()
 	cs := &cimdProbeServer{}
-	cs.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cs.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			w.Header().Set("WWW-Authenticate", oauthBearerChallenge(cs.server.URL+"/.well-known/oauth-protected-resource"))
@@ -776,7 +1161,7 @@ func TestOAuthDCRDeprecated(t *testing.T) {
 	newServer := func(t *testing.T, registrationEndpoint string, cimdSupported *bool) *httptest.Server {
 		t.Helper()
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
@@ -861,7 +1246,7 @@ func TestOAuthDCRDeprecated(t *testing.T) {
 
 func TestOAuthNotApplicableAndAdvertisedPRM(t *testing.T) {
 	t.Run("200_without_prm_not_applicable", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/mcp" {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
@@ -893,7 +1278,7 @@ func TestOAuthNotApplicableAndAdvertisedPRM(t *testing.T) {
 		var mu sync.Mutex
 		var tokenRequests int
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				if r.Header.Get("Authorization") != "" || r.URL.Query().Get("access_token") != "" {
@@ -953,7 +1338,7 @@ func TestOAuthLegacyEraInitializeDiscovery(t *testing.T) {
 	var mu sync.Mutex
 	var methods []string
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			body, _ := io.ReadAll(r.Body)
@@ -1059,7 +1444,7 @@ func TestOAuthMemoizesDiscoveryAndASMetadata(t *testing.T) {
 	var mu sync.Mutex
 	counts := make(map[string]int)
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		counts[r.URL.Path]++
 		mu.Unlock()

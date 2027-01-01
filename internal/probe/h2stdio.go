@@ -128,6 +128,7 @@ func RunH2Stdio(ctx context.Context, cfg Config) (result *Result, err error) {
 		ActiveConformance: cfg.ActiveConformance,
 		TokenA:            cfg.TokenA,
 		TokenB:            cfg.TokenB,
+		WrongAudToken:     cfg.WrongAudToken,
 		TaskTool:          cfg.TaskTool,
 		TaskSampleCount:   cfg.TaskSampleCount,
 		ElicitationTool:   cfg.ElicitationTool,

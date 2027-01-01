@@ -27,6 +27,7 @@ type Config struct {
 	AllowPrivateTarget   bool
 	TokenA               string
 	TokenB               string
+	WrongAudToken        string
 	TaskTool             string
 	TaskSampleCount      int
 	ElicitationTool      string
@@ -305,6 +306,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 		ActiveConformance:  cfg.ActiveConformance,
 		TokenA:             cfg.TokenA,
 		TokenB:             cfg.TokenB,
+		WrongAudToken:      cfg.WrongAudToken,
 		TaskTool:           cfg.TaskTool,
 		TaskSampleCount:    cfg.TaskSampleCount,
 		ElicitationTool:    cfg.ElicitationTool,

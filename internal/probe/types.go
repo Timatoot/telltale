@@ -45,6 +45,7 @@ type CheckContext struct {
 	ActiveConformance  bool
 	TokenA             string
 	TokenB             string
+	WrongAudToken      string
 	TaskTool           string
 	TaskSampleCount    int
 	ElicitationTool    string

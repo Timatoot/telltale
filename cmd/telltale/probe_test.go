@@ -531,6 +531,77 @@ func TestProbeCLIH2StdioInvalidArgumentsAndTargetEnvRedaction(t *testing.T) {
 	}
 }
 
+func TestProbeCLIWrongAudTokenWiringAndRedaction(t *testing.T) {
+	t.Parallel()
+	const wrongAud = "wrong-aud-token-secret-123"
+
+	var captured probe.Config
+	runner := func(_ context.Context, cfg probe.Config) (*probe.Result, error) {
+		captured = cfg
+		builder := &probe.ProbeReportBuilder{Endpoint: cfg.Endpoint, ProtocolEra: model.Era20260728}
+		return &probe.Result{Report: builder.Build(model.Policy{FailOn: cfg.Policy.FailOn})}, nil
+	}
+	var stdout, stderr bytes.Buffer
+	code := runProbeWith([]string{
+		"probe", "https://example.test/mcp",
+		"--wrong-aud-token", wrongAud,
+	}, &stdout, &stderr, runner)
+	if code != exitPass || stderr.Len() != 0 {
+		t.Fatalf("wrong-aud wiring exit=%d stderr=%q", code, stderr.String())
+	}
+	if captured.WrongAudToken != wrongAud {
+		t.Fatalf("captured WrongAudToken = %q, want %q", captured.WrongAudToken, wrongAud)
+	}
+
+	encoded := base64.StdEncoding.EncodeToString([]byte(wrongAud))
+	var fatalOut, fatalErr bytes.Buffer
+	code = runProbeWith([]string{
+		"probe", "https://example.test/mcp",
+		"--wrong-aud-token", wrongAud,
+	}, &fatalOut, &fatalErr, func(context.Context, probe.Config) (*probe.Result, error) {
+		return nil, errors.New("runner failed for " + wrongAud + " and " + encoded)
+	})
+	if code != exitFatalError || fatalOut.Len() != 0 || !strings.Contains(fatalErr.String(), "REDACTED") ||
+		strings.Contains(fatalErr.String(), wrongAud) || strings.Contains(fatalErr.String(), encoded) {
+		t.Fatalf("wrong-aud stderr redaction exit=%d stdout=%q stderr=%q", code, fatalOut.String(), fatalErr.String())
+	}
+
+	t.Run("fail-closed abort on wrong-aud collision exits 2 without artifacts", func(t *testing.T) {
+		dir := t.TempDir()
+		dest := filepath.Join(dir, "report.json")
+		var out, errBuf bytes.Buffer
+		code := runProbeWith([]string{
+			"probe", "https://example.test/mcp", "--wrong-aud-token", "schema_version", "--json", dest,
+		}, &out, &errBuf, func(context.Context, probe.Config) (*probe.Result, error) {
+			builder := &probe.ProbeReportBuilder{Endpoint: "https://example.test/mcp", ProtocolEra: model.Era20260728}
+			return &probe.Result{Report: builder.Build(model.Policy{})}, nil
+		})
+		if code != exitFatalError || out.Len() != 0 ||
+			!strings.Contains(errBuf.String(), "sensitive value present in report") ||
+			strings.Contains(errBuf.String(), "schema_version") {
+			t.Fatalf("wrong-aud fail-closed exit=%d stdout=%q stderr=%q", code, out.String(), errBuf.String())
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("artifacts published on wrong-aud fail-closed abort: %v %v", entries, err)
+		}
+	})
+
+	t.Run("mutually exclusive flags exit 2 without leaking token", func(t *testing.T) {
+		var out, errBuf bytes.Buffer
+		code := run([]string{
+			"probe", "https://example.test/mcp",
+			"--wrong-aud-token", wrongAud,
+			"--wrong-aud-token-env", "HOME",
+		}, &out, &errBuf)
+		if code != exitFatalError || out.Len() != 0 ||
+			!strings.Contains(errBuf.String(), "mutually exclusive") ||
+			strings.Contains(errBuf.String(), wrongAud) {
+			t.Fatalf("wrong-aud mutual exclusion exit=%d stdout=%q stderr=%q", code, out.String(), errBuf.String())
+		}
+	})
+}
+
 func TestProbeCLIWebhookWiringAndValidation(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

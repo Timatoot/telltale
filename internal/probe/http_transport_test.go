@@ -396,8 +396,8 @@ func TestHTTPDNSRebindingAttachesPrincipalToken(t *testing.T) {
 		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
 	}
 	origins := findingsByID(result.Findings, findingHTTPDNSRebindingOrigin)
-	if len(origins) != 3 {
-		t.Fatalf("origin findings = %+v, want 3 (auth must not mask probes behind 401)", origins)
+	if len(origins) != 5 {
+		t.Fatalf("origin findings = %+v, want 5 (3 Origin vectors + 2 content-type CSRF vectors; auth must not mask probes behind 401)", origins)
 	}
 	for _, finding := range origins {
 		if strings.Contains(finding.Evidence[0].Detail, token) {
@@ -445,6 +445,160 @@ func TestHTTPDNSRebinding400JSONRPCResultCountsAsExecution(t *testing.T) {
 	}
 	if origins := findingsByID(result.Findings, findingHTTPDNSRebindingOrigin); len(origins) != 3 {
 		t.Fatalf("origin findings = %+v, want 3 for 400 JSON-RPC execution results", origins)
+	}
+}
+
+func TestHTTPDNSRebindingContentTypeCSRFProbes(t *testing.T) {
+	type capturedProbe struct {
+		contentType string
+		origin      string
+	}
+	var mu sync.Mutex
+	var captured []capturedProbe
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expectedHost := strings.TrimPrefix(srv.URL, "http://")
+		if r.Host != expectedHost {
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var envelope struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil || envelope.Method == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		contentType := r.Header.Get("Content-Type")
+		origin := r.Header.Get("Origin")
+		if contentType == "text/plain" || contentType == "application/x-www-form-urlencoded" {
+			mu.Lock()
+			captured = append(captured, capturedProbe{contentType: contentType, origin: origin})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			status := http.StatusOK
+			if contentType == "text/plain" {
+				status = http.StatusAccepted
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+			return
+		}
+		if origin != "" && origin != "http://"+expectedHost {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"error":"rejected"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckDNSRebinding(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q, want completed", result.Status, result.Detail)
+	}
+	if len(result.Findings) != 2 {
+		t.Fatalf("findings = %+v, want 2 content-type CSRF findings", result.Findings)
+	}
+	wantAnchors := map[string]bool{
+		"content-type:text/plain:origin:" + badProbeOrigin: true,
+		"content-type:form:origin:" + badProbeOrigin:       true,
+	}
+	for _, finding := range result.Findings {
+		if finding.ID != findingHTTPDNSRebindingOrigin || finding.Severity != model.High ||
+			finding.Family != model.FamilyHTTPConformance || finding.Mappings.CheckID != "HTTP-01" ||
+			!slices.Equal(finding.Mappings.CWE, []string{"CWE-350", "CWE-346"}) ||
+			!slices.Equal(finding.Mappings.OWASP, []string{"MCP07"}) ||
+			!slices.Equal(finding.Mappings.SpecRefs, []string{"SEP-3609"}) ||
+			finding.NormativeLevel != model.NormativeMUST ||
+			finding.SurfaceID != "server/discover" || len(finding.Evidence) != 1 ||
+			finding.Evidence[0].Source != model.SourceRawProbe {
+			t.Fatalf("unexpected content-type CSRF finding metadata: %+v", finding)
+		}
+		matched := false
+		for anchor := range wantAnchors {
+			if finding.Fingerprint == model.ProbeFingerprint(findingHTTPDNSRebindingOrigin, cc.Endpoint, "server/discover", anchor) {
+				matched = true
+				delete(wantAnchors, anchor)
+			}
+		}
+		if !matched {
+			t.Fatalf("content-type CSRF finding had unexpected fingerprint/anchor: %+v", finding)
+		}
+		if !strings.Contains(finding.Evidence[0].Detail, "http://evil.example") {
+			t.Fatalf("content-type CSRF detail missing spoofed Origin: %+v", finding.Evidence[0].Detail)
+		}
+	}
+	if len(wantAnchors) != 0 {
+		t.Fatalf("missing content-type CSRF anchors: %+v", wantAnchors)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("content-type probes captured = %+v, want 2", captured)
+	}
+	seenTypes := map[string]bool{}
+	for _, probe := range captured {
+		seenTypes[probe.contentType] = true
+		if probe.origin != "http://evil.example" {
+			t.Fatalf("content-type probe origin = %q, want http://evil.example", probe.origin)
+		}
+	}
+	if !seenTypes["text/plain"] || !seenTypes["application/x-www-form-urlencoded"] {
+		t.Fatalf("content-type probes sent = %+v", captured)
+	}
+}
+
+func TestHTTPDNSRebindingContentTypeCSRFBenignStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "bad_request_400", status: http.StatusBadRequest},
+		{name: "unauthorized_401", status: http.StatusUnauthorized},
+		{name: "forbidden_403", status: http.StatusForbidden},
+		{name: "unsupported_media_type_415", status: http.StatusUnsupportedMediaType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				expectedHost := strings.TrimPrefix(srv.URL, "http://")
+				if r.Host != expectedHost {
+					w.WriteHeader(http.StatusMisdirectedRequest)
+					return
+				}
+				contentType := r.Header.Get("Content-Type")
+				if contentType == "text/plain" || contentType == "application/x-www-form-urlencoded" {
+					w.WriteHeader(tc.status)
+					return
+				}
+				origin := r.Header.Get("Origin")
+				if origin != "" && origin != "http://"+expectedHost {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}`)
+			}))
+			t.Cleanup(srv.Close)
+
+			cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+			result := CheckDNSRebinding(cc)
+			if result.Status != StatusCompleted || len(result.Findings) != 0 {
+				t.Fatalf("status = %s findings = %+v, want completed with no findings", result.Status, result.Findings)
+			}
+		})
 	}
 }
 

@@ -49,8 +49,10 @@ const (
 	findingAuthPRMInvalid               = "AUTH-PRM-INVALID"
 	findingAuthASMetadataInsecure       = "AUTH-AS-METADATA-INSECURE"
 	findingAuthTokenValidationBypass    = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthAudienceBypass           = "AUTH-AUDIENCE-BYPASS"         //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthCIMDNoncompliant         = "AUTH-CIMD-NONCOMPLIANT"
 	findingAuthDCRDeprecated            = "AUTH-DCR-DEPRECATED"
+	findingAuthDCRSSRFJWKS              = "AUTH-DCR-SSRF-JWKS"          //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthDPOPValidationBypass     = "AUTH-DPOP-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthIDJAGLeakedIDPList       = "AUTH-IDJAG-LEAKED-IDP-LIST"
 	findingAuthIDJAGRefreshIssued       = "AUTH-IDJAG-REFRESH-ISSUED" //nolint:gosec // Fixed finding ID, not a credential.
@@ -380,6 +382,18 @@ var findingCatalog = map[string]catalogEntry{
 		Summary:        "The MCP endpoint accepted a syntactically invalid, alg=none, expired, or wrong-audience synthetic bearer token or a query-string access_token instead of rejecting it with HTTP 401.",
 		Remediation:    "Validate JWT signatures, algorithms, expiration, issuer, and audience on every request, reject alg=none and malformed tokens, and accept bearer credentials only in the Authorization header (never query parameters).",
 	},
+	findingAuthAudienceBypass: {
+		CheckID:        "AUTH-03",
+		Severity:       model.Critical,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-287", "CWE-346"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"RFC-8707", "RFC-6750"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "OAuth access token accepted despite wrong audience",
+		Summary:        "The MCP endpoint accepted a valid-signature bearer token whose audience did not identify the resource server instead of rejecting it with HTTP 401/403.",
+		Remediation:    "Validate the JWT audience (aud) claim against the canonical MCP resource server identity on every request and reject tokens issued for other resources with HTTP 401.",
+	},
 	findingAuthCIMDNoncompliant: {
 		CheckID:        "AUTH-04",
 		Severity:       model.High,
@@ -404,6 +418,18 @@ var findingCatalog = map[string]catalogEntry{
 		Title:                "Deprecated dynamic client registration endpoint advertised",
 		Summary:              "Authorization server metadata advertised a registration_endpoint for deprecated dynamic client registration instead of SEP-991 Client ID Metadata Documents.",
 		Remediation:          "Remove dynamic client registration in favor of SEP-991 Client ID Metadata Documents and advertise client_id_metadata_document_supported: true.",
+	},
+	findingAuthDCRSSRFJWKS: {
+		CheckID:        "AUTH-05",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-918", "CWE-345"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"RFC-7591", "SEP-991"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Dynamic client registration accepted a private or metadata jwks_uri target",
+		Summary:        "The authorization server's dynamic client registration endpoint failed to reject a registration request whose jwks_uri targeted loopback or cloud metadata addresses with HTTP 400 or 403.",
+		Remediation:    "Reject dynamic client registration requests whose jwks_uri resolves to loopback, private, link-local, metadata, or other non-public addresses, and prefer SEP-991 Client ID Metadata Documents over dynamic client registration.",
 	},
 	findingAuthDPOPValidationBypass: {
 		CheckID:        "AUTH-06",

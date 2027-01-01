@@ -130,7 +130,7 @@ func newIDJAGTestServer(t *testing.T, tokenHandler func(w http.ResponseWriter, r
 	t.Helper()
 	m := &idjagMockResult{}
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp":
 			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
@@ -330,7 +330,7 @@ func TestIDJAGSpecAllowedReuseNotFlagged(t *testing.T) {
 
 func TestIDJAGNotApplicableAndErrors(t *testing.T) {
 	t.Run("no oauth metadata", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(srv.Close)
@@ -344,7 +344,7 @@ func TestIDJAGNotApplicableAndErrors(t *testing.T) {
 
 	t.Run("no usable token endpoint", func(t *testing.T) {
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
@@ -376,7 +376,7 @@ func TestIDJAGNotApplicableAndErrors(t *testing.T) {
 func TestWIFLiveSPIFFEMetadataLint(t *testing.T) {
 	t.Run("invalid PRM and AS SPIFFE URIs reported", func(t *testing.T) {
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
@@ -423,7 +423,7 @@ func TestWIFLiveSPIFFEMetadataLint(t *testing.T) {
 
 	t.Run("valid SPIFFE URIs clean", func(t *testing.T) {
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
@@ -449,7 +449,7 @@ func TestWIFLiveSPIFFEMetadataLint(t *testing.T) {
 	})
 
 	t.Run("discover result invalid SPIFFE detected", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(srv.Close)
@@ -468,7 +468,7 @@ func TestWIFLiveSPIFFEMetadataLint(t *testing.T) {
 
 	t.Run("non-URI spiffe metadata keys stay clean while spiffe_id is validated", func(t *testing.T) {
 		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/mcp":
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, srv.URL))
@@ -498,7 +498,7 @@ func TestWIFLiveSPIFFEMetadataLint(t *testing.T) {
 	})
 
 	t.Run("no metadata not applicable", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(srv.Close)
