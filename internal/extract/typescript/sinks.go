@@ -55,6 +55,7 @@ type tsParamType struct {
 type handlerBody struct {
 	graph            facts.FunctionSummary
 	location         *model.Location
+	templateLiterals []promptTemplateFragment
 	branches         map[string]*model.Location
 	branchReqPos     map[string]int
 	pendingBranches  []pendingBranch

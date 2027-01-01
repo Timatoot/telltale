@@ -66,6 +66,13 @@ type moduleSummary struct {
 	resourceTargets        []resourceTarget
 	resourceReaders        map[serverInstanceKey]handlerRef
 	resourceLists          map[serverInstanceKey]bool
+	promptTargets          []promptTarget
+	promptReaders          map[serverInstanceKey]handlerRef
+	promptLists            map[serverInstanceKey]bool
+	pendingPromptNames     map[int]*constExpr
+	unresolvedPromptNames  map[int]bool
+	pendingPromptFields    []promptPendingField
+	pendingInstructions    []pendingInstruction
 	identityExports        map[string]identityExport
 	pendingDeclarative     []pendingDeclarativeTool
 	enrichedSinks          map[sinkKey]enrichedSink
@@ -432,6 +439,7 @@ func (f *sourceFile) body(n *sitter.Node) *handlerBody {
 			label = f.text(name)
 		}
 		b = &handlerBody{location: f.location(n), graph: facts.FunctionSummary{Path: f.path, Name: label}}
+		b.templateLiterals = f.fnTemplateFragments[n.Id()]
 		f.bodies[n.Id()] = b
 		f.bodiesList = append(f.bodiesList, b)
 		f.remaining -= 96
@@ -842,8 +850,11 @@ func (m *moduleSummary) resolveClassMethod(index moduleIndex, ref importRef, met
 	return found, true
 }
 
-func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispatchers, globalReaders map[serverInstanceKey]handlerRef, globalLists map[serverInstanceKey]bool) bool {
+func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispatchers, globalReaders map[serverInstanceKey]handlerRef, globalLists map[serverInstanceKey]bool, globalPromptReaders map[serverInstanceKey]handlerRef, globalPromptLists map[serverInstanceKey]bool) bool {
 	if !m.linkResources(ctx, index, globalReaders, globalLists) {
+		return false
+	}
+	if !m.linkPrompts(ctx, index, globalPromptReaders, globalPromptLists) {
 		return false
 	}
 	manifestGapDone := false

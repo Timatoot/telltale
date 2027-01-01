@@ -28,6 +28,7 @@ type registration struct {
 	expectedRole     role
 	fallbackGap      string
 	hasResourceList  bool
+	hasPromptList    bool
 	isReadResource   bool
 	loopSpec         *loopRegSpec
 	loopList         *sitter.Node
@@ -191,7 +192,8 @@ func (f *sourceFile) factoryRole(fn *sitter.Node) role {
 func registrationReceiver(method string, receiver role) bool {
 	switch receiver {
 	case server:
-		return method == "registerTool" || method == "tool" || method == "registerResource" || method == "resource"
+		return method == "registerTool" || method == "tool" || method == "registerResource" || method == "resource" ||
+			method == "prompt" || method == "registerPrompt"
 	case fastServer:
 		return method == "addTool" || method == "addResource" || method == "addResourceTemplate"
 	case lowServer:
@@ -233,6 +235,10 @@ func requestRoleForMethod(method string) role {
 		return readResourceSchema
 	case "resources/templates/list":
 		return listTemplatesSchema
+	case "prompts/list":
+		return listPromptsSchema
+	case "prompts/get":
+		return getPromptSchema
 	default:
 		return unknown
 	}
@@ -294,7 +300,8 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 		return
 	}
 	switch method {
-	case "registerTool", "tool", "addTool", "setRequestHandler", "registerResource", "resource", "addResource", "addResourceTemplate":
+	case "registerTool", "tool", "addTool", "setRequestHandler", "registerResource", "resource", "addResource", "addResourceTemplate",
+		"prompt", "registerPrompt":
 	default:
 		return
 	}
@@ -324,9 +331,12 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 	if low && (reg.request == listResourcesSchema || reg.request == listTemplatesSchema) {
 		f.resourceLists[receiver.instance] = true
 	}
+	if low && reg.request == listPromptsSchema {
+		f.promptLists[receiver.instance] = true
+	}
 	canDefer := !recognized && receiver.origin.kind != originNone &&
-		(method == "registerTool" || method == "tool" || method == "addTool" || resourceMethod(method) ||
-			(method == "setRequestHandler" && (reg.request == listSchema || reg.request == callSchema || resourceRequest(reg.request))))
+		(method == "registerTool" || method == "tool" || method == "addTool" || resourceMethod(method) || promptMethod(method) ||
+			(method == "setRequestHandler" && (reg.request == listSchema || reg.request == callSchema || resourceRequest(reg.request) || promptRequest(reg.request))))
 	if canDefer {
 		reg.deferred = true
 		reg.origin = receiver.origin
@@ -334,8 +344,9 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 		case "setRequestHandler":
 			reg.expectedRole = lowServer
 			reg.hasResourceList = reg.request == listResourcesSchema || reg.request == listTemplatesSchema
+			reg.hasPromptList = reg.request == listPromptsSchema
 			reg.isReadResource = reg.request == readResourceSchema
-			if reg.request == listSchema || resourceRequest(reg.request) {
+			if reg.request == listSchema || resourceRequest(reg.request) || promptRequest(reg.request) {
 				reg.fallbackGap = "unresolved_listing"
 			}
 		case "addTool", "addResource", "addResourceTemplate":
@@ -345,7 +356,7 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 			}
 		default:
 			reg.expectedRole = server
-			if method == "registerTool" {
+			if method == "registerTool" || method == "registerPrompt" {
 				reg.fallbackGap = "unresolved_server_receiver"
 			}
 		}
@@ -355,9 +366,10 @@ func (f *sourceFile) registrationCall(call *sitter.Node, env *scope, owner *sitt
 	switch {
 	case !recognized && !canDefer:
 		switch {
-		case (method == "registerTool" || method == "addTool") && receiver.role != server && receiver.role != fastServer && receiver.role != lowServer:
+		case (method == "registerTool" || method == "addTool" || method == "registerPrompt" || method == "prompt") &&
+			receiver.role != server && receiver.role != fastServer && receiver.role != lowServer:
 			reg.gap = "unresolved_server_receiver"
-		case reg.request == listSchema || resourceRequest(reg.request):
+		case reg.request == listSchema || resourceRequest(reg.request) || promptRequest(reg.request):
 			reg.gap = "unresolved_listing"
 		default:
 			return
@@ -598,6 +610,10 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			f.appendResource(call, nil, nil, resourceTarget{listed: resourceRequest(reg.request)})
 			return
 		}
+		if promptMethod(reg.method) || promptRequest(reg.request) {
+			f.specializePromptGap(call, reg)
+			return
+		}
 		if reg.gap == "spread_arguments" && (reg.method == "tool" || reg.method == "registerTool") {
 			nameNode := first(args)
 			name := f.constString(nameNode)
@@ -647,6 +663,8 @@ func (f *sourceFile) extractRegistration(reg registration) {
 	switch reg.method {
 	case "resource", "registerResource", "addResource", "addResourceTemplate":
 		f.highResource(reg)
+	case "prompt", "registerPrompt":
+		f.highPrompt(reg)
 	case "tool", "registerTool":
 		f.ftRegisterToolCall(reg)
 	case "addTool":
@@ -699,6 +717,10 @@ func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string,
 }
 
 func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role role, instance serverInstanceKey) {
+	if promptRequest(role) {
+		f.promptRequestHandler(call, callback, role, instance)
+		return
+	}
 	if role == readResourceSchema {
 		ref := f.handlerReference(callback)
 		if _, exists := f.resourceReaders[instance]; exists {

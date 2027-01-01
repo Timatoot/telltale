@@ -73,6 +73,11 @@ type moduleSummary struct {
 	deferredTools           []deferredToolReg
 	deferredWrapperTools    []deferredWrapperTool
 	deferredResources       []deferredResourceReg
+	deferredPrompts         []deferredPromptReg
+	prompts                 []promptRegistration
+	promptDispatches        map[serverInstanceKey]*promptDispatch
+	instructions            []instructionRegistration
+	materializedPrompts     bool
 	serverCallEdges         []serverCallEdge
 	moduleCallEdges         []moduleCallEdge
 	fieldAssignEdges        []fieldAssignEdge
@@ -198,6 +203,7 @@ type export struct {
 	moduleList    *moduleListExpr
 	staticKeys    *staticKeyDictExpr
 	constVal      *constExpr
+	promptConst   *constExpr
 	origin        serverOrigin
 	classID       uint64
 	ctorFnID      uint64
@@ -342,7 +348,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 			continue
 		}
 		if b.fn == nil {
-			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.moduleList != nil || b.staticKeys != nil || b.imported.file != "" || b.constVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
+			if b.class != nil || b.instanceClass.local != nil || b.instanceClass.imported.file != "" || b.tool != nil || b.toolList != nil || b.handlerMap != nil || b.loopColl != nil || b.moduleList != nil || b.staticKeys != nil || b.imported.file != "" || b.constVal != nil || b.promptConstVal != nil || b.origin.kind != originNone || b.classID != 0 || b.subclass != unknownServer || len(b.baseClasses) > 0 {
 				f.exports[name] = export{
 					class:         b.class,
 					instanceClass: b.instanceClass,
@@ -353,6 +359,7 @@ func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
 					moduleList:    b.moduleList,
 					staticKeys:    b.staticKeys,
 					constVal:      b.constVal,
+					promptConst:   b.promptConstVal,
 					origin:        b.origin,
 					classID:       b.classID,
 					ctorFnID:      b.ctorFnID,
@@ -723,7 +730,7 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 
 // Assign final IDs in declaration order after imported names are known. All
 // coverage and sink evidence for this file is committed together.
-func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary, globalDispatches map[serverInstanceKey]*dispatchSummary, globalResources map[serverInstanceKey]*resourceDispatch) (Result, bool) {
+func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSummary, globalDispatches map[serverInstanceKey]*dispatchSummary, globalResources map[serverInstanceKey]*resourceDispatch, globalPromptDispatches map[serverInstanceKey]*promptDispatch, globalPromptListings map[serverInstanceKey]bool) (Result, bool) {
 	indicators := f.indicators
 	if f.composedSurfaces {
 		indicators = slices.Clone(indicators)
@@ -739,6 +746,15 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 	}
 	if !f.prepareImperativeResources(ctx, modules, globalResources, &result) || !f.linkResources(ctx, modules, globalResources, &result) {
 		return Result{}, false
+	}
+	if !f.linkPrompts(ctx, modules, globalPromptDispatches, globalPromptListings, &result) || !f.emitInstructions(&result) {
+		return Result{}, false
+	}
+	if len(result.Prompts) > 0 {
+		result.MCPIndicators = slices.Clone(result.MCPIndicators)
+		result.MCPIndicators = slices.DeleteFunc(result.MCPIndicators, func(indicator facts.MCPIndicator) bool {
+			return indicator.Registration.Reason == facts.MCPNoTools
+		})
 	}
 	ordinals := make(map[string]int)
 	unknown := 0

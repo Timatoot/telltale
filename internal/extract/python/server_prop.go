@@ -172,9 +172,11 @@ type deferredResourceReg struct {
 }
 
 type provisionalLowSummary struct {
+	key                     serverInstanceKey
 	origin                  serverOrigin
 	dispatch                *dispatchSummary
 	resourceDispatch        *resourceDispatch
+	promptDispatch          *promptDispatch
 	tools                   []registration
 	listedImports           []listedImport
 	listedExprs             []listedExprImport
@@ -670,6 +672,9 @@ func resolveConstExport(modules map[string]*moduleSummary, ref symbol) *constExp
 		}
 		if e.constVal != nil {
 			return e.constVal
+		}
+		if e.promptConst != nil {
+			return e.promptConst
 		}
 		if e.ref.file == "" {
 			break
@@ -1850,6 +1855,26 @@ func propagateServers(ctx context.Context, files []string, modules map[string]*m
 			mod.resources = append(mod.resources, dr.reg)
 		}
 
+		// Commit deferred FastMCP prompt registrations.
+		for _, dp := range mod.deferredPrompts {
+			if ctx.Err() != nil || mod.remaining < 0 {
+				return
+			}
+			resolved := resolveOriginBindings(mod, dp.origin)
+			matched := false
+			for _, v := range resolved {
+				if v.role == fastServer {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			mod.materializedPrompts = true
+			mod.prompts = append(mod.prompts, dp.reg)
+		}
+
 		// Commit deferred provisional low-level Server blocks.
 		for _, provKey := range slices.SortedFunc(maps.Keys(mod.provisionalLows), cmpInstanceKey) {
 			if ctx.Err() != nil || mod.remaining < 0 {
@@ -2084,6 +2109,15 @@ func (m *moduleSummary) remapInstanceKey(from, to serverInstanceKey) {
 			m.resources[i].listedServer = to
 		}
 	}
+	for i := range m.prompts {
+		if m.prompts[i].listedServer == from {
+			m.prompts[i].listedServer = to
+		}
+	}
+	if pd, ok := m.promptDispatches[from]; ok {
+		delete(m.promptDispatches, from)
+		mergePromptDispatch(m.promptDispatches, to, pd)
+	}
 }
 
 func (m *moduleSummary) commitProvisionalLow(prov *provisionalLowSummary, inst serverInstanceKey) {
@@ -2098,6 +2132,12 @@ func (m *moduleSummary) commitProvisionalLow(prov *provisionalLowSummary, inst s
 			m.resourceDispatches = make(map[serverInstanceKey]*resourceDispatch)
 		}
 		mergeResourceDispatch(m.resourceDispatches, inst, prov.resourceDispatch)
+	}
+	if prov.promptDispatch != nil {
+		if m.promptDispatches == nil {
+			m.promptDispatches = make(map[serverInstanceKey]*promptDispatch)
+		}
+		mergePromptDispatch(m.promptDispatches, inst, prov.promptDispatch)
 	}
 	baseTools := len(m.tools)
 	if len(prov.tools) > 0 {
@@ -2139,6 +2179,11 @@ func (m *moduleSummary) commitProvisionalLow(prov *provisionalLowSummary, inst s
 	for _, r := range prov.resources {
 		r.listedServer = inst
 		m.resources = append(m.resources, r)
+	}
+	for i := range m.prompts {
+		if prov.key != (serverInstanceKey{}) && m.prompts[i].listedServer == prov.key {
+			m.prompts[i].listedServer = inst
+		}
 	}
 	m.registrations = append(m.registrations, prov.registrations...)
 }
@@ -2297,6 +2342,8 @@ func recomputeLinkedToolIDs(path string, result *Result) {
 
 func (m *moduleSummary) resolvePendingConsts(modules map[string]*moduleSummary) {
 	m.applyPendingKwargsHelpers(modules)
+	m.resolvePendingInstructions(modules)
+	m.resolvePendingPrompts(modules)
 	for i := range m.tools {
 		if m.remaining < 0 {
 			return

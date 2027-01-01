@@ -26,18 +26,22 @@ type walkState struct {
 }
 
 type lowServer struct {
-	key              serverInstanceKey
-	provisional      bool
-	constructorWired bool
-	origin           serverOrigin
-	branches         map[string]*sitter.Node
-	pendingBranches  []pendingLowBranch
-	dispatchers      int
-	callFnID         uint64
-	callRef          serverRef
-	listWires        []lowListWire
-	readWires        []lowReadWire
-	resources        *resourceDispatch
+	key                   serverInstanceKey
+	provisional           bool
+	constructorWired      bool
+	origin                serverOrigin
+	branches              map[string]*sitter.Node
+	pendingBranches       []pendingLowBranch
+	dispatchers           int
+	callFnID              uint64
+	callRef               serverRef
+	listWires             []lowListWire
+	readWires             []lowReadWire
+	resources             *resourceDispatch
+	promptBranches        map[string]promptBranch
+	pendingPromptBranches []pendingPromptBranch
+	promptReaders         int
+	promptReader          *promptReaderSummary
 }
 
 type serverRef struct {
@@ -64,12 +68,15 @@ type pendingLowBranch struct {
 }
 
 type lowHandler struct {
-	server   *lowServer
-	resource bool
-	list     bool
-	param    string
-	body     uintptr
-	loop     bool
+	server     *lowServer
+	resource   bool
+	list       bool
+	prompt     bool
+	promptList bool
+	promptGet  bool
+	param      string
+	body       uintptr
+	loop       bool
 }
 
 type listedTool struct {
@@ -190,7 +197,7 @@ func (f *sourceFile) deferWrapperTool(site, span *sitter.Node, fn *functionDef, 
 
 func isLowLevelDecoratorMethod(method string) bool {
 	switch method {
-	case "list_resources", "list_resource_templates", "read_resource", "list_tools", "call_tool":
+	case "list_resources", "list_resource_templates", "read_resource", "list_tools", "call_tool", "list_prompts", "get_prompt":
 		return true
 	}
 	return false
@@ -286,6 +293,12 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	if expr.Kind() == "attribute" {
 		receiver := f.serverValue(expr.ChildByFieldName("object"), env)
 		method := f.text(expr.ChildByFieldName("attribute"))
+		if method == "prompt" {
+			ok, handled := f.recordPromptDecorator(dec, fn, nil, env, loop, receiver, expr.ChildByFieldName("object"))
+			if handled {
+				return ok
+			}
+		}
 		if method == "tool" {
 			if receiver.qualified == serverInstance {
 				return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, nil, env, loop, receiver.origin, false)
@@ -316,6 +329,12 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	}
 	receiver := f.serverValue(attr.ChildByFieldName("object"), env)
 	method := f.text(attr.ChildByFieldName("attribute"))
+	if method == "prompt" {
+		ok, handled := f.recordPromptDecorator(dec, fn, expr.ChildByFieldName("arguments"), env, loop, receiver, attr.ChildByFieldName("object"))
+		if handled {
+			return ok
+		}
+	}
 	if method == "tool" {
 		if receiver.qualified == serverInstance {
 			return f.registerFunction(dec, def, f.decoratorFunction(fn, env), symbol{}, expr.ChildByFieldName("arguments"), env, loop, receiver.origin, false)
@@ -378,7 +397,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 	srv := receiver.low
 	if srv == nil && receiver.qualified != serverInstance && receiver.origin.kind != originNone {
 		switch method {
-		case "list_resources", "list_resource_templates", "read_resource", "list_tools", "call_tool":
+		case "list_resources", "list_resource_templates", "read_resource", "list_tools", "call_tool", "list_prompts", "get_prompt":
 			srv = f.provisionalServer(receiver.origin)
 		}
 	}
@@ -405,6 +424,20 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		h.server.callFnID = f.fnID(fn)
 		if param := firstChild(fn.ChildByFieldName("parameters")); param != nil {
 			h.param = f.text(parameterName(param))
+		}
+	case "list_prompts":
+		h.prompt, h.promptList = true, true
+	case "get_prompt":
+		h.prompt, h.promptGet = true, true
+		h.server.promptReaders++
+		if param := firstChild(fn.ChildByFieldName("parameters")); param != nil {
+			h.param = f.text(parameterName(param))
+		}
+		if h.server.promptReader == nil {
+			h.server.promptReader = &promptReaderSummary{
+				location:  *f.location(fn),
+				templates: f.collectPromptTemplatesFromFunction(fn, env),
+			}
 		}
 	default:
 		return true
@@ -1276,6 +1309,31 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 	if consequence == nil || consequence.Id() != body.Id() {
 		return state, env
 	}
+	if h.promptList {
+		return state, env
+	}
+	if h.promptGet {
+		if name, expr := f.dispatchName(parent, h, env); name != nil || expr != nil {
+			templates := f.collectPromptTemplatesFromBlock(body, env)
+			if name != nil {
+				if h.server.promptBranches == nil {
+					h.server.promptBranches = make(map[string]promptBranch)
+				}
+				branch := promptBranch{location: f.location(body), templates: templates}
+				if _, dup := h.server.promptBranches[*name]; dup {
+					h.server.promptBranches[*name] = promptBranch{}
+				} else {
+					h.server.promptBranches[*name] = branch
+				}
+			} else if expr != nil {
+				h.server.pendingPromptBranches = append(h.server.pendingPromptBranches, pendingPromptBranch{
+					expr:   expr,
+					branch: promptBranch{location: f.location(body), templates: templates},
+				})
+			}
+		}
+		return state, env
+	}
 	if h.resource {
 		f.resourceBranch(parent, body, h, env)
 		f.locations[*f.location(body)] = f.graphs[state.body]
@@ -1443,17 +1501,31 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 			}
 		}
 		var prov *provisionalLowSummary
+		var promptDisp *promptDispatch
+		if server.promptReaders > 0 || len(server.promptBranches) > 0 || len(server.pendingPromptBranches) > 0 || server.promptReader != nil {
+			promptDisp = &promptDispatch{
+				readers:         server.promptReaders,
+				branches:        server.promptBranches,
+				pendingBranches: server.pendingPromptBranches,
+				reader:          server.promptReader,
+			}
+		}
 		if server.provisional {
 			prov = &provisionalLowSummary{
+				key:              server.key,
 				origin:           server.origin,
 				dispatch:         summary,
 				resourceDispatch: server.resources,
+				promptDispatch:   promptDisp,
 				registrations:    f.provisionalGaps[server.key],
 			}
 			f.provisionalLows[server.key] = prov
 		} else {
 			f.dispatches[server.key] = summary
 			f.resourceDispatches[server.key] = server.resources
+			if promptDisp != nil {
+				f.promptDispatches[server.key] = promptDisp
+			}
 		}
 		for _, w := range server.listWires {
 			loc := w.location

@@ -263,6 +263,14 @@ type stagedModule struct {
 	resourceTargets         []resourceTarget
 	resourceReaders         map[serverInstanceKey]handlerRef
 	resourceLists           map[serverInstanceKey]bool
+	prompts                 []model.PromptFact
+	promptTargets           []promptTarget
+	promptReaders           map[serverInstanceKey]handlerRef
+	promptLists             map[serverInstanceKey]bool
+	pendingPromptNames      map[int]*constExpr
+	unresolvedPromptNames   map[int]bool
+	pendingPromptFields     []promptPendingField
+	pendingInstructions     []pendingInstruction
 	pendingDescs            []pendingDesc
 	pendingAnnotations      []pendingAnnotation
 	pendingToolNames        map[int]*constExpr
@@ -1179,6 +1187,9 @@ func (f *sourceFile) extractDeferred(reg registration, regOrder int) {
 	staged := f.runStaged(func() {
 		if reg.hasResourceList && reg.expectedRole == lowServer {
 			f.resourceLists[reg.instance] = true
+		}
+		if reg.hasPromptList && reg.expectedRole == lowServer {
+			f.promptLists[reg.instance] = true
 		}
 		regCopy := reg
 		regCopy.deferred = false
@@ -2426,6 +2437,23 @@ func (m *moduleSummary) remapInstanceKey(from, to serverInstanceKey) {
 			m.resourceTargets[i].instance = to
 		}
 	}
+	if ref, ok := m.promptReaders[from]; ok {
+		delete(m.promptReaders, from)
+		if _, dup := m.promptReaders[to]; dup {
+			m.promptReaders[to] = handlerRef{}
+		} else {
+			m.promptReaders[to] = ref
+		}
+	}
+	if m.promptLists[from] {
+		delete(m.promptLists, from)
+		m.promptLists[to] = true
+	}
+	for i := range m.promptTargets {
+		if m.promptTargets[i].instance == from {
+			m.promptTargets[i].instance = to
+		}
+	}
 }
 
 func (m *moduleSummary) commitStaged(st stagedModule, inst serverInstanceKey, deferredReadRes bool, site model.Location) {
@@ -2532,6 +2560,50 @@ func (m *moduleSummary) commitStaged(st stagedModule, inst serverInstanceKey, de
 	if len(st.resourceLists) > 0 && inst != (serverInstanceKey{}) {
 		m.resourceLists[inst] = true
 	}
+	basePrompt := len(m.result.Prompts)
+	for i, p := range st.prompts {
+		m.result.Prompts = append(m.result.Prompts, p)
+		pt := st.promptTargets[i]
+		if (pt.listed || pt.instance != (serverInstanceKey{})) && inst != (serverInstanceKey{}) {
+			pt.instance = inst
+		}
+		m.promptTargets = append(m.promptTargets, pt)
+	}
+	for idx, expr := range st.pendingPromptNames {
+		if m.pendingPromptNames == nil {
+			m.pendingPromptNames = make(map[int]*constExpr)
+		}
+		m.pendingPromptNames[basePrompt+idx] = expr
+	}
+	for idx := range st.unresolvedPromptNames {
+		if m.unresolvedPromptNames == nil {
+			m.unresolvedPromptNames = make(map[int]bool)
+		}
+		m.unresolvedPromptNames[basePrompt+idx] = true
+	}
+	for _, pf := range st.pendingPromptFields {
+		pf.promptIdx += basePrompt
+		m.pendingPromptFields = append(m.pendingPromptFields, pf)
+	}
+	baseInstruction := len(m.result.ServerInstructions)
+	for _, pi := range st.pendingInstructions {
+		pi.index += baseInstruction
+		m.pendingInstructions = append(m.pendingInstructions, pi)
+	}
+	for _, ref := range st.promptReaders {
+		if _, dup := m.promptReaders[inst]; dup {
+			m.promptReaders[inst] = handlerRef{}
+		} else {
+			m.promptReaders[inst] = ref
+		}
+	}
+	for k := range st.promptLists {
+		if inst != (serverInstanceKey{}) {
+			m.promptLists[inst] = true
+		} else {
+			m.promptLists[k] = true
+		}
+	}
 }
 
 func buildGlobalDispatchMaps(files []string, index moduleIndex) (map[serverInstanceKey]handlerRef, map[serverInstanceKey]handlerRef, map[serverInstanceKey]bool) {
@@ -2601,6 +2673,7 @@ func (m *moduleSummary) pruneCrossFileReaderOnly(globalLists map[serverInstanceK
 }
 
 func (m *moduleSummary) resolvePendingConsts(index moduleIndex) {
+	m.resolvePendingInstructions(index)
 	for _, toolIdx := range slices.Sorted(maps.Keys(m.pendingToolNames)) {
 		if m.remaining < 0 {
 			return
@@ -2672,6 +2745,7 @@ func (m *moduleSummary) resolvePendingConsts(index moduleIndex) {
 		}
 	}
 
+	m.resolvePendingPrompts(index)
 	resChanged := false
 	for i := range m.resourceTargets {
 		if m.remaining < 0 {

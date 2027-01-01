@@ -147,6 +147,7 @@ func ExtractFilesWithManifests(ctx context.Context, root *os.Root, files []strin
 			remaining:          max(64<<10, 8*len(data)),
 			dispatches:         make(map[serverInstanceKey]*dispatchSummary),
 			resourceDispatches: make(map[serverInstanceKey]*resourceDispatch),
+			promptDispatches:   make(map[serverInstanceKey]*promptDispatch),
 			provisionalLows:    make(map[serverInstanceKey]*provisionalLowSummary),
 			fnReturnOrigins:    make(map[uint64]serverOrigin),
 			fnReturnConflict:   make(map[uint64]bool),
@@ -244,6 +245,7 @@ func ExtractFilesWithManifests(ctx context.Context, root *os.Root, files []strin
 	}
 	applyServerMounts(summaries)
 	globalDispatches, globalResources := buildGlobalDispatchMaps(files, summaries)
+	globalPromptDispatches, globalPromptListings := buildGlobalPromptDispatches(files, summaries)
 	for _, path := range files {
 		if s := summaries[path]; s != nil {
 			if s.pruneCrossFileReaderOnly(globalResources) {
@@ -261,7 +263,7 @@ func ExtractFilesWithManifests(ctx context.Context, root *os.Root, files []strin
 		}
 		reason := parseErrors[path]
 		if reason == "" {
-			part, ok := summaries[path].link(ctx, summaries, globalDispatches, globalResources)
+			part, ok := summaries[path].link(ctx, summaries, globalDispatches, globalResources, globalPromptDispatches, globalPromptListings)
 			if ok {
 				result.Merge(part)
 				maps.Copy(taintPaths, summaries[path].taintPaths)
@@ -451,6 +453,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if f.resourceDispatches == nil {
 		f.resourceDispatches = make(map[serverInstanceKey]*resourceDispatch)
 	}
+	if f.promptDispatches == nil {
+		f.promptDispatches = make(map[serverInstanceKey]*promptDispatch)
+	}
 	if f.provisionalLows == nil {
 		f.provisionalLows = make(map[serverInstanceKey]*provisionalLowSummary)
 	}
@@ -622,6 +627,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						} else if prev.imported.file != "" {
 							b.constVal = &constExpr{kind: constExprImport, ref: prev.imported}
 						}
+						b.promptConstVal = prev.promptConstVal
 					} else {
 						b.constDepth = prev.constDepth + 1
 					}
@@ -636,12 +642,14 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				} else {
 					b.constant, b.constDepth = f.literal(right), 1
 					b.constVal = f.buildConstExpr(right, env)
+					b.promptConstVal = f.buildPromptConstExpr(right, env)
 				}
-				if b.serverKind() != unknownServer || b.origin.kind != originNone || b.constVal != nil || b.imported.file != "" {
+				if b.serverKind() != unknownServer || b.origin.kind != originNone || b.constVal != nil || b.promptConstVal != nil || b.imported.file != "" {
 					b.export = true
 				}
 			} else if !isModStmt && !env.writes[name] && right != nil {
 				b.constVal = f.buildConstExpr(right, env)
+				b.promptConstVal = f.buildPromptConstExpr(right, env)
 			}
 			if right != nil && right.Kind() == "identifier" && n.Parent().Parent().Kind() == "block" &&
 				n.Parent().Parent().Parent().Kind() == "function_definition" {
@@ -841,6 +849,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		state.keyLoop = nil
 	case "call":
 		f.transportCall(n, env, state.body)
+		if !f.recordInstructions(n, env) {
+			return "resource_limit"
+		}
 		f.observeServerCall(n, env, state)
 		f.observeServerMount(n, env)
 		f.observePyRouterCall(n, env, state)
@@ -899,6 +910,10 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 		switch {
+		case state.low.promptList:
+			if !f.promptListReturn(n, env, state) {
+				return "resource_limit"
+			}
 		case state.low.resource && state.low.list:
 			f.resourceLists[state.body] = true
 			if !f.resourceReturn(n, env, state) {
@@ -1414,6 +1429,7 @@ type binding struct {
 	configStrings   []string
 	constDepth      int
 	constVal        *constExpr
+	promptConstVal  *constExpr
 	receiver        *scope
 	receiverBase    map[string]binding
 	receiverFields  map[string]binding

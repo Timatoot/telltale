@@ -274,6 +274,7 @@ func ExtractWithManifests(ctx context.Context, snap *ingest.Snapshot, files []st
 	resolveCrossFileWrapperCalls(files, modules, hasSDK)
 	propagateServers(ctx, files, modules)
 	globalDispatchers, globalReaders, globalLists := buildGlobalDispatchMaps(files, modules)
+	globalPromptReaders, globalPromptLists := buildGlobalPromptMaps(files, modules)
 	for _, filename := range files {
 		if m := modules[filename]; m != nil {
 			m.pruneCrossFileReaderOnly(globalLists)
@@ -292,7 +293,7 @@ func ExtractWithManifests(ctx context.Context, snap *ingest.Snapshot, files []st
 		}
 		reason := parseErrors[filename]
 		if m := modules[filename]; m != nil {
-			if m.link(ctx, modules, globalDispatchers, globalReaders, globalLists) {
+			if m.link(ctx, modules, globalDispatchers, globalReaders, globalLists, globalPromptReaders, globalPromptLists) {
 				result.Merge(m.result)
 				transportSummaries = append(transportSummaries, m.transportSummary)
 				transportBudget += max(64<<10, m.remaining)
@@ -611,6 +612,7 @@ type sourceFile struct {
 	resourceIDs              facts.ResourceIDs
 	resourceTemplates        map[uintptr]bool
 	resourceLists            map[serverInstanceKey]bool
+	fnTemplateFragments      map[uintptr][]promptTemplateFragment
 	constRefs                map[uintptr]*sitter.Node
 	importRefs               map[uintptr]importRef
 	nodeHandlers             map[uintptr]handlerRef
@@ -679,6 +681,8 @@ type sourceFile struct {
 	nestJSImported           bool
 	nestJSSymbols            map[string]string
 	nestJSNamespaces         map[string]bool
+	instructionCandidates    []instructionCandidate
+	nestJSPromptCandidates   []pendingNestJSPrompt
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -733,6 +737,11 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.resourceTemplates = make(map[uintptr]bool)
 	f.resourceLists = make(map[serverInstanceKey]bool)
 	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
+	f.promptLists = make(map[serverInstanceKey]bool)
+	f.promptReaders = make(map[serverInstanceKey]handlerRef)
+	f.pendingPromptNames = make(map[int]*constExpr)
+	f.unresolvedPromptNames = make(map[int]bool)
+	f.fnTemplateFragments = make(map[uintptr][]promptTemplateFragment)
 	f.constRefs = make(map[uintptr]*sitter.Node)
 	f.importRefs = make(map[uintptr]importRef)
 	f.nodeHandlers = make(map[uintptr]handlerRef)
@@ -765,6 +774,12 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 			return "timeout"
 		}
 		f.invalidateConstant(write)
+	}
+	f.extractAllTemplateLiterals()
+	f.resolveServerInstructions()
+	f.resolvePendingNestJSPrompts()
+	if f.remaining < 0 {
+		return "resource_limit"
 	}
 	f.processManualListReturns()
 	f.finalizeVendoredSDKClasses()
@@ -858,6 +873,16 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 			}
 		}
 		f.result.UnresolvedRegistrations = filtered
+	}
+	if len(f.result.Prompts) > 0 {
+		filtered := f.result.MCPIndicators[:0]
+		for _, indicator := range f.result.MCPIndicators {
+			if indicator.Registration.Reason == facts.MCPNoTools {
+				continue
+			}
+			filtered = append(filtered, indicator)
+		}
+		f.result.MCPIndicators = filtered
 	}
 	return ""
 }
@@ -981,6 +1006,8 @@ const (
 	listResourcesSchema
 	listTemplatesSchema
 	readResourceSchema
+	listPromptsSchema
+	getPromptSchema
 )
 
 type binding struct {
@@ -1397,6 +1424,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.inspectWIFCallee(n.ChildByFieldName("constructor"))
 		f.transportCall(n, env, owner)
 		ctor := f.reference(n.ChildByFieldName("constructor"), env)
+		if ctor.role == constructor || ctor.role == lowConstructor {
+			f.recordInstructionCandidate(n, env)
+		}
 		if ctor.role == resourceTemplate {
 			f.resourceTemplates[n.Id()] = true
 		}
@@ -1676,7 +1706,8 @@ func member(module binding, name string) binding {
 			field := module.importMember(name)
 			field.role = sdkModule
 			return field
-		case "ListToolsRequestSchema", "CallToolRequestSchema", "ListResourcesRequestSchema", "ListResourceTemplatesRequestSchema", "ReadResourceRequestSchema":
+		case "ListToolsRequestSchema", "CallToolRequestSchema", "ListResourcesRequestSchema", "ListResourceTemplatesRequestSchema", "ReadResourceRequestSchema",
+			"ListPromptsRequestSchema", "GetPromptRequestSchema":
 			module.role = schemaModule
 		}
 	}
@@ -1711,6 +1742,10 @@ func member(module binding, name string) binding {
 		return binding{role: listTemplatesSchema}
 	case module.role == schemaModule && name == "ReadResourceRequestSchema":
 		return binding{role: readResourceSchema}
+	case module.role == schemaModule && name == "ListPromptsRequestSchema":
+		return binding{role: listPromptsSchema}
+	case module.role == schemaModule && name == "GetPromptRequestSchema":
+		return binding{role: getPromptSchema}
 	case module.role == sdkModule && name == "McpServer":
 		return binding{role: constructor, typeRole: constructor}
 	case module.role == lowModule && name == "Server":

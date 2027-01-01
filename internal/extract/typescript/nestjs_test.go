@@ -406,7 +406,7 @@ export class LocalDecorator {
 		}
 	})
 
-	t.Run("zero tool rekog file reports sdk indicator not unsupported", func(t *testing.T) {
+	t.Run("zero tool rekog file extracts prompt without false gaps", func(t *testing.T) {
 		const src = `import { McpController, Prompt, Payload } from "@rekog/mcp-nest";
 @McpController()
 export class PromptOnly {
@@ -414,8 +414,13 @@ export class PromptOnly {
   summary(@Payload() args: unknown) {}
 }`
 		r := scan(t, map[string]string{"prompt.ts": src})
-		if len(r.Tools)+len(r.Resources) != 0 || len(r.ParseErrors) != 0 {
+		if len(r.Tools) != 0 || len(r.Resources) != 0 || len(r.ParseErrors) != 0 {
 			t.Fatalf("unexpected extraction: %+v", r)
+		}
+		if len(r.Prompts) != 1 || r.Prompts[0].Name != "summary" ||
+			r.Prompts[0].DeclaredDescription == nil || *r.Prompts[0].DeclaredDescription != "Summary prompt" ||
+			r.Prompts[0].SourceLocation == nil || r.Prompts[0].SourceLocation.StartLine != lineOf(t, src, "summary(@Payload()") {
+			t.Fatalf("prompts = %+v", r.Prompts)
 		}
 		noTools, unsupported := false, false
 		for _, ind := range r.MCPIndicators {
@@ -428,7 +433,7 @@ export class PromptOnly {
 				}
 			}
 		}
-		if !noTools || unsupported {
+		if noTools || unsupported {
 			t.Fatalf("indicators = %+v", r.MCPIndicators)
 		}
 	})

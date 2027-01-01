@@ -1677,6 +1677,13 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 	savedResourceTargets := f.resourceTargets
 	savedResourceReaders := f.resourceReaders
 	savedResourceLists := f.resourceLists
+	savedPromptTargets := f.promptTargets
+	savedPromptReaders := f.promptReaders
+	savedPromptLists := f.promptLists
+	savedPendingPromptNames := f.pendingPromptNames
+	savedUnresolvedPromptNames := f.unresolvedPromptNames
+	savedPendingPromptFields := f.pendingPromptFields
+	savedPendingInstructions := f.pendingInstructions
 	savedPendingDescs := f.pendingDescs
 	savedPendingAnnotations := f.pendingAnnotations
 	savedPendingToolNames := f.pendingToolNames
@@ -1697,6 +1704,13 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 	f.resourceTargets = nil
 	f.resourceReaders = make(map[serverInstanceKey]handlerRef)
 	f.resourceLists = make(map[serverInstanceKey]bool)
+	f.promptTargets = nil
+	f.promptReaders = make(map[serverInstanceKey]handlerRef)
+	f.promptLists = make(map[serverInstanceKey]bool)
+	f.pendingPromptNames = make(map[int]*constExpr)
+	f.unresolvedPromptNames = make(map[int]bool)
+	f.pendingPromptFields = nil
+	f.pendingInstructions = nil
 	f.pendingDescs = nil
 	f.pendingAnnotations = nil
 	f.pendingToolNames = make(map[int]*constExpr)
@@ -1717,6 +1731,14 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 		resourceTargets:         f.resourceTargets,
 		resourceReaders:         f.resourceReaders,
 		resourceLists:           f.resourceLists,
+		prompts:                 f.result.Prompts,
+		promptTargets:           f.promptTargets,
+		promptReaders:           f.promptReaders,
+		promptLists:             f.promptLists,
+		pendingPromptNames:      f.pendingPromptNames,
+		unresolvedPromptNames:   f.unresolvedPromptNames,
+		pendingPromptFields:     f.pendingPromptFields,
+		pendingInstructions:     f.pendingInstructions,
 		pendingDescs:            f.pendingDescs,
 		pendingAnnotations:      f.pendingAnnotations,
 		pendingToolNames:        f.pendingToolNames,
@@ -1740,6 +1762,13 @@ func (f *sourceFile) runStaged(fn func()) stagedModule {
 	f.resourceTargets = savedResourceTargets
 	f.resourceReaders = savedResourceReaders
 	f.resourceLists = savedResourceLists
+	f.promptTargets = savedPromptTargets
+	f.promptReaders = savedPromptReaders
+	f.promptLists = savedPromptLists
+	f.pendingPromptNames = savedPendingPromptNames
+	f.unresolvedPromptNames = savedUnresolvedPromptNames
+	f.pendingPromptFields = savedPendingPromptFields
+	f.pendingInstructions = savedPendingInstructions
 	f.pendingDescs = savedPendingDescs
 	f.pendingAnnotations = savedPendingAnnotations
 	f.pendingToolNames = savedPendingToolNames

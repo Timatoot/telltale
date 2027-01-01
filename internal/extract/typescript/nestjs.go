@@ -188,6 +188,15 @@ func (f *sourceFile) extractNestJSMethod(clsNode, methodNode *sitter.Node, decor
 			f.extractNestJSTool(methodNode, dec, args, env)
 		case "Resource":
 			f.extractNestJSResource(methodNode, dec, args, env)
+		case "Prompt":
+			if f.remaining >= 0 {
+				f.nestJSPromptCandidates = append(f.nestJSPromptCandidates, pendingNestJSPrompt{
+					methodNode: methodNode,
+					decNode:    dec,
+					args:       args,
+					env:        env,
+				})
+			}
 		}
 	}
 }
