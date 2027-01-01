@@ -591,6 +591,7 @@ type sourceFile struct {
 	// Metadata is read after the walk so a listing callback is interpreted
 	// with its own lexical bindings, even when registered by name elsewhere.
 	transportMiddleware      map[transportRoute]uintptr
+	routeHandlers            map[uintptr]bool
 	nodeListeners            map[uintptr]bool
 	expressApps              map[uintptr]bool
 	expressRouters           map[uintptr]bool
@@ -603,6 +604,7 @@ type sourceFile struct {
 	transportGuarded         map[uintptr][]transportGuardedMiddleware
 	transports               facts.TransportIndex
 	transportActions         []func()
+	transportSharedChecks    []func()
 	cliWildcardAllowedHosts  bool
 	urlGuardChecks           []func()
 	routerActions            []func()
@@ -800,6 +802,16 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 			}
 		}
 	}
+	for _, apply := range f.transportSharedChecks {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		apply()
+		if f.remaining < 0 {
+			return "resource_limit"
+		}
+	}
+	f.transportSharedChecks = nil
 	if f.cliWildcardAllowedHosts {
 		f.transports.MarkWildcardAllowedHosts()
 	}
@@ -977,6 +989,9 @@ type binding struct {
 	header          string
 	transportNode   uintptr
 	transportImport facts.TransportSymbol
+	sessionLookup   bool
+	stdioTransport  bool
+	transportCtor   string
 	constant        *sitter.Node
 	role            role
 	typeRole        role
@@ -1229,6 +1244,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		}
 		b.transportNode = f.transportNode(value, env)
 		b.transportImport = f.transportSymbol(value, env)
+		f.annotateTransportBinding(&b, value, env)
 		if b.transportImport.File != "" && kind(unwrapExpr(value)) == "call_expression" {
 			u := unwrapExpr(value)
 			b.transportNode = u.Id()
@@ -1334,6 +1350,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			value.transportNode = f.transportNode(n.ChildByFieldName("right"), env)
 			value.transportImport = f.transportSymbol(n.ChildByFieldName("right"), env)
+			f.annotateTransportBinding(&value, n.ChildByFieldName("right"), env)
 			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)
 			value.constant = nil
 		}

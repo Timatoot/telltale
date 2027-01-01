@@ -246,6 +246,55 @@ func TestLoopbackAliasAndIPv6WildcardTransportFindings(t *testing.T) {
 	}
 }
 
+func TestSharedServerInstanceFindings(t *testing.T) {
+	loc := model.Location{Path: "server.ts", StartLine: 20}
+	host := "127.0.0.1"
+	for _, tc := range []struct {
+		name              string
+		server, transport bool
+		trigger           string
+	}{
+		{"server_only", true, false, "shared_server_instance"},
+		{"transport_only", false, true, "shared_transport_instance"},
+		{"server_and_transport", true, true, "shared_server_and_transport"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := model.TransportFact{
+				TransportID:             model.TransportIDForLanguage("ts", loc.Path, "streamable_http", 1),
+				Kind:                    "streamable_http",
+				Location:                loc,
+				BindHost:                &host,
+				AuthDetected:            true,
+				DNSRebindingProtected:   true,
+				SharedServerInstance:    tc.server,
+				SharedTransportInstance: tc.transport,
+			}
+			for _, verify := range []bool{false, true} {
+				hits := EvaluateTransports([]model.TransportFact{tr}, verify)
+				if len(hits) != 1 {
+					t.Fatalf("got %d findings, want 1: %+v", len(hits), hits)
+				}
+				f := hits[0]
+				if f.ID != sharedServerInstance || f.Family != model.FamilyTransportSecurity ||
+					f.Severity != model.High || !slices.Equal(f.Mappings.CWE, []string{"CWE-362", "CWE-200"}) ||
+					!slices.Equal(f.Mappings.OWASP, []string{"MCP01", "MCP07"}) ||
+					f.NormativeLevel != model.NormativeMUST || f.SurfaceID != tr.TransportID ||
+					f.Location == nil || *f.Location != loc || len(f.Evidence) != 1 ||
+					f.Evidence[0].Detail != tc.trigger ||
+					f.Fingerprint != model.TransportFingerprint(sharedServerInstance, loc.Path, tr.Kind, tc.trigger, 1) ||
+					(f.DynamicStatus == model.NotApplicable) != verify {
+					t.Fatalf("unexpected finding: %+v", f)
+				}
+			}
+		})
+	}
+	// Stdio transports remain exempt from transport reuse evaluation.
+	stdio := model.TransportFact{TransportID: "transport:ts:index.ts:stdio#1", Kind: "stdio", SharedServerInstance: true}
+	if hits := EvaluateTransports([]model.TransportFact{stdio}, false); len(hits) != 0 {
+		t.Fatalf("stdio transport must not emit shared finding: %+v", hits)
+	}
+}
+
 func TestEvaluateOAuthScopeAndFindings(t *testing.T) {
 	loc := model.Location{Path: "src/auth.ts", StartLine: 12, StartColumn: 3, EndLine: 12, EndColumn: 20}
 	issues := []model.OAuthIssue{

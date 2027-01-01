@@ -466,6 +466,169 @@ func (f *sourceFile) isOriginHeaderExpr(n *sitter.Node, env *scope, owner *sitte
 	return false
 }
 
+func (f *sourceFile) annotateTransportBinding(b *binding, value *sitter.Node, env *scope) {
+	if b == nil || value == nil {
+		return
+	}
+	u := unwrapExpr(value)
+	if u == nil {
+		return
+	}
+	switch kind(u) {
+	case "subscript_expression", "member_expression":
+		b.sessionLookup = true
+	case "call_expression":
+		fn := unwrapExpr(u.ChildByFieldName("function"))
+		if kind(fn) == "member_expression" {
+			switch f.text(fn.ChildByFieldName("property")) {
+			case "get", "getOrCreate", "lookup", "at":
+				b.sessionLookup = true
+			}
+		}
+	case "new_expression":
+		qualified := f.reference(u.ChildByFieldName("constructor"), env).qualified
+		switch {
+		case strings.HasSuffix(qualified, "StdioServerTransport"):
+			b.stdioTransport = true
+		case strings.HasSuffix(qualified, "StreamableHTTPServerTransport") ||
+			strings.HasSuffix(qualified, "WebStandardStreamableHTTPServerTransport") ||
+			strings.HasSuffix(qualified, "NodeStreamableHTTPServerTransport"):
+			b.transportCtor = "streamable_http"
+		case strings.HasSuffix(qualified, "SSEServerTransport"):
+			b.transportCtor = "sse"
+		}
+	case "identifier", "shorthand_property_identifier":
+		ref := f.reference(u, env)
+		b.sessionLookup = b.sessionLookup || ref.sessionLookup
+		b.stdioTransport = b.stdioTransport || ref.stdioTransport
+		if b.transportCtor == "" {
+			b.transportCtor = ref.transportCtor
+		}
+	}
+}
+
+func (f *sourceFile) routeHandlerNodeID(expr *sitter.Node, env *scope) uintptr {
+	if expr == nil {
+		return 0
+	}
+	u := unwrapExpr(expr)
+	if isFunction(u) {
+		return u.Id()
+	}
+	b := f.reference(u, env)
+	if b.handler != nil {
+		return b.handler.Id()
+	}
+	if b.constant != nil {
+		if c := unwrapExpr(b.constant); isFunction(c) {
+			return c.Id()
+		}
+	}
+	return 0
+}
+
+func (f *sourceFile) markRouteHandlerExpr(expr *sitter.Node, env *scope) {
+	if id := f.routeHandlerNodeID(expr, env); id != 0 {
+		if f.routeHandlers == nil {
+			f.routeHandlers = make(map[uintptr]bool)
+		}
+		f.routeHandlers[id] = true
+	}
+}
+
+func (f *sourceFile) routeHandlerFor(owner *sitter.Node) (uintptr, bool) {
+	if owner == nil || len(f.routeHandlers) == 0 {
+		return 0, false
+	}
+	for n, depth := owner, 0; n != nil && depth < 64; n, depth = n.Parent(), depth+1 {
+		if f.routeHandlers[n.Id()] {
+			return n.Id(), true
+		}
+	}
+	return 0, false
+}
+
+func (f *sourceFile) lookupBindingScope(env *scope, name string) (binding, *scope, bool) {
+	for s := env; s != nil; s = s.parent {
+		if b, ok := s.names[name]; ok {
+			return b, s, true
+		}
+	}
+	return binding{}, nil, false
+}
+
+func isTSServerBinding(b binding) bool {
+	if isServerInstanceRole(b.role) {
+		return true
+	}
+	if b.origin.kind != originNone {
+		return true
+	}
+	return b.ref.file != "" && b.ref.name != "" && b.ref.name != "*"
+}
+
+func (f *sourceFile) sharedServerExpr(expr *sitter.Node, env *scope) bool {
+	if expr == nil {
+		return false
+	}
+	u := unwrapExpr(expr)
+	if kind(u) != "identifier" {
+		return false
+	}
+	b, decl, ok := f.lookupBindingScope(env, f.text(u))
+	if !ok || decl != f.rootScope || b.sessionLookup || b.stdioTransport {
+		return false
+	}
+	return isTSServerBinding(b)
+}
+
+func (f *sourceFile) sharedTransportExpr(expr *sitter.Node, env *scope) bool {
+	if expr == nil {
+		return false
+	}
+	u := unwrapExpr(expr)
+	if kind(u) != "identifier" {
+		return false
+	}
+	b, decl, ok := f.lookupBindingScope(env, f.text(u))
+	if !ok || decl != f.rootScope || b.sessionLookup || b.stdioTransport {
+		return false
+	}
+	if b.ref.file != "" && b.ref.name != "" && b.ref.name != "*" {
+		return true
+	}
+	return b.transportCtor != "" || b.transportImport.File != ""
+}
+
+func (f *sourceFile) potentialSharedInstanceExpr(expr *sitter.Node, env *scope) bool {
+	u := unwrapExpr(expr)
+	if kind(u) != "identifier" {
+		return false
+	}
+	_, decl, ok := f.lookupBindingScope(env, f.text(u))
+	return !ok || decl == f.rootScope
+}
+
+func (f *sourceFile) deferSharedCheck(check func()) {
+	if f.remaining < 0 {
+		return
+	}
+	f.remaining -= 8
+	f.transportSharedChecks = append(f.transportSharedChecks, check)
+}
+
+func (f *sourceFile) deferTransportLink(expr *sitter.Node, env *scope, body uintptr) {
+	if expr == nil || body == 0 {
+		return
+	}
+	exprRef, envRef := expr, env
+	f.deferSharedCheck(func() {
+		if target := f.transportNode(exprRef, envRef); target != 0 {
+			f.transports.Inherit(target, body)
+		}
+	})
+}
+
 func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Node) {
 	id := n.Id()
 	args := n.ChildByFieldName("arguments")
@@ -604,6 +767,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 		f.transports.MarkExpressOrNode(id)
 		// The listener belongs to the callback or Express app passed to createServer.
 		for arg := range children(args) {
+			f.markRouteHandlerExpr(arg, env)
 			f.transports.Inherit(f.transportNode(arg, env), id)
 			if sym := f.transportSymbol(arg, env); sym.File != "" {
 				f.transports.MountImport(sym, id)
@@ -746,11 +910,53 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 				})
 			}
 		case "connect":
-			f.transports.Inherit(f.transportNode(firstArg, env), body)
+			transportID := f.transportNode(firstArg, env)
+			f.transports.Inherit(transportID, body)
+			if body != 0 {
+				if transportID == 0 {
+					f.deferTransportLink(firstArg, env, body)
+				}
+				if sym := f.transportSymbol(firstArg, env); sym.File != "" {
+					f.transports.MountImport(sym, body)
+				}
+				if f.potentialSharedInstanceExpr(obj, env) || f.potentialSharedInstanceExpr(firstArg, env) {
+					serverNode, transportNode, callOwner, envRef := obj, firstArg, owner, env
+					f.deferSharedCheck(func() {
+						matched, ok := f.routeHandlerFor(callOwner)
+						if !ok {
+							return
+						}
+						serverShared := f.sharedServerExpr(serverNode, envRef)
+						transportShared := f.sharedTransportExpr(transportNode, envRef)
+						if serverShared {
+							f.transports.MarkSharedServer(matched)
+							f.transports.MarkSharedServer(body)
+						}
+						if transportShared {
+							f.transports.MarkSharedTransport(matched)
+							f.transports.MarkSharedTransport(body)
+						}
+					})
+				}
+			}
 		case "handleRequest", "handlePostMessage", "fetch":
 			f.transports.Inherit(recv, body)
+			if body != 0 && recv == 0 {
+				f.deferTransportLink(obj, env, body)
+			}
 			if body != 0 && recvSym.File != "" {
 				f.transports.MountImport(recvSym, body)
+			}
+			if body != 0 && (method == "handleRequest" || method == "handlePostMessage") && f.potentialSharedInstanceExpr(obj, env) {
+				transportNode, callOwner, envRef := obj, owner, env
+				f.deferSharedCheck(func() {
+					matched, ok := f.routeHandlerFor(callOwner)
+					if !ok || !f.sharedTransportExpr(transportNode, envRef) {
+						return
+					}
+					f.transports.MarkSharedTransport(matched)
+					f.transports.MarkSharedTransport(body)
+				})
 			}
 		case "use", "get", "post", "all", "addHook", "register":
 			if recv != 0 || recvSym.File != "" {
@@ -1015,6 +1221,9 @@ func (f *sourceFile) observeHostOriginGuardCall(n *sitter.Node, env *scope, owne
 func (f *sourceFile) registerTransportMiddleware(n *sitter.Node, app uintptr, appSym facts.TransportSymbol, method string, env *scope) {
 	args := n.ChildByFieldName("arguments")
 	firstArg := first(args)
+	for arg := range children(args) {
+		f.markRouteHandlerExpr(arg, env)
+	}
 	// Each registration inherits the middleware installed before it. Keep route
 	// callbacks separate even when GET and POST share the same literal path.
 	key := transportRoute{app: app}

@@ -337,6 +337,8 @@ type sourceFile struct {
 	resourceLists           map[uintptr]bool
 	resourceReaders         []*sitter.Node
 	transports              facts.TransportIndex
+	transportRouteHandlers  map[uintptr]bool
+	transportSharedChecks   []func()
 	cliWildcardAllowedHosts bool
 	methodWrites            map[uintptr]map[string]bool
 	classFieldWrites        map[uintptr]map[string]bool
@@ -485,6 +487,16 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	if reason := f.walk(ctx, cursor, 0, global, walkState{}); reason != "" {
 		return reason
 	}
+	for _, apply := range f.transportSharedChecks {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		apply()
+		if f.remaining < 0 {
+			return "resource_limit"
+		}
+	}
+	f.transportSharedChecks = nil
 	f.finalizeClassMethods()
 	if f.cliWildcardAllowedHosts {
 		f.transports.MarkWildcardAllowedHosts()
@@ -671,6 +683,8 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			b.transportNode = f.transportNode(right, env)
 			b.transportImport = f.transportSymbol(right, env)
+			b.moduleScoped = env.parent == nil
+			f.annotatePyTransportBinding(&b, right, env)
 			if right != nil && right.Kind() == "identifier" {
 				b.middlewareClass = env.lookup(f.text(right)).middlewareClass
 			}
@@ -938,6 +952,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		case "function_definition":
 			f.transportDependencies(n, env)
+			if f.isRawASGIHandler(n) {
+				if body := n.ChildByFieldName("body"); body != nil {
+					f.markPyRouteHandler(body.Id())
+				}
+			}
 			b.fn = f.function(n, env)
 			f.summarizeDecoratorDefinitions(n, env)
 			f.fnDefsByID[b.fn.id] = b.fn
@@ -1386,6 +1405,10 @@ type binding struct {
 	middlewareClass bool
 	transportNode   uintptr
 	transportImport facts.TransportSymbol
+	moduleScoped    bool
+	sessionLookup   bool
+	stdioTransport  bool
+	transportKind   string
 	envDefaultHost  *string
 	constant        *string
 	configStrings   []string
@@ -2245,6 +2268,7 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) bool {
 			f.oauthScope = true
 		}
 		b.qualified = name
+		b.moduleScoped = env.parent == nil
 		env.bind(alias, b)
 	}
 	return true

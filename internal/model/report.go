@@ -369,6 +369,8 @@ type TransportFact struct {
 	WildcardCORS                 bool     `json:"wildcard_cors"`
 	ReflectedCORS                bool     `json:"reflected_cors,omitempty"`
 	CredentialsCORS              bool     `json:"credentials_cors,omitempty"`
+	SharedServerInstance         bool     `json:"shared_server_instance,omitempty"`
+	SharedTransportInstance      bool     `json:"shared_transport_instance,omitempty"`
 }
 
 // OAuthIssue carries a static Tree-sitter OAuth configuration or metadata finding

@@ -33,6 +33,8 @@ type TransportOptions struct {
 	CORS                     bool
 	ReflectedCORS            bool
 	CredentialsCORS          bool
+	SharedServerInstance     bool
+	SharedTransportInstance  bool
 	HelperOnly               bool
 }
 
@@ -69,6 +71,8 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.DNSDisabled = o.DNSDisabled || other.DNSDisabled
 	o.ExplicitHostOrigin = o.ExplicitHostOrigin || other.ExplicitHostOrigin
 	o.WildcardAllowedHosts = o.WildcardAllowedHosts || other.WildcardAllowedHosts
+	o.SharedServerInstance = o.SharedServerInstance || other.SharedServerInstance
+	o.SharedTransportInstance = o.SharedTransportInstance || other.SharedTransportInstance
 }
 
 func (o *TransportOptions) exposure(other TransportOptions) {
@@ -425,6 +429,20 @@ func (t *TransportIndex) MountImport(target TransportSymbol, parentID uintptr) {
 
 func (t *TransportIndex) Declare(id uintptr, kind string, loc model.Location) {
 	t.sites = append(t.sites, transportSite{id, kind, loc})
+}
+
+// MarkSharedServer records a module-scoped or imported MCP server reused across requests.
+func (t *TransportIndex) MarkSharedServer(id uintptr) {
+	if id != 0 {
+		t.Options(id).SharedServerInstance = true
+	}
+}
+
+// MarkSharedTransport records a module-scoped or imported HTTP/SSE transport reused across requests.
+func (t *TransportIndex) MarkSharedTransport(id uintptr) {
+	if id != 0 {
+		t.Options(id).SharedTransportInstance = true
+	}
 }
 
 // MarkWildcardAllowedHosts applies a file-level CLI wildcard to every declared transport.
@@ -959,6 +977,8 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					fact.WildcardCORS = options.CORS
 					fact.ReflectedCORS = options.ReflectedCORS
 					fact.CredentialsCORS = options.CredentialsCORS
+					fact.SharedServerInstance = options.SharedServerInstance
+					fact.SharedTransportInstance = options.SharedTransportInstance
 				}
 				out = append(out, fact)
 			}

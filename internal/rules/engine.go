@@ -22,6 +22,7 @@ const (
 	oauthOpenRedirect     = "TRANSPORT-OAUTH-OPEN-REDIRECT"
 	oauthInsecureConfig   = "TRANSPORT-OAUTH-INSECURE-CONFIG"
 	oauthTokenPassthrough = "TRANSPORT-OAUTH-TOKEN-PASSTHROUGH" //nolint:gosec // Static finding rule ID, not a credential.
+	sharedServerInstance  = "TRANSPORT-SHARED-SERVER-INSTANCE"
 	invisible             = "POISON-INVISIBLE-UNICODE"
 	override              = "POISON-PROMPT-OVERRIDE"
 	exfil                 = "POISON-HIDDEN-EXFIL"
@@ -58,6 +59,7 @@ var catalog = map[string]rule{
 	oauthOpenRedirect:     {model.FamilyTransportSecurity, model.High, "OAuth redirect URI is unvalidated or overly permissive", "An OAuth redirect target is controlled by untrusted input or allows wildcard redirect URIs.", "Validate redirect_uri values by exact comparison against a registered client allowlist.", []string{"CWE-601"}},
 	oauthInsecureConfig:   {model.FamilyTransportSecurity, model.Medium, "Insecure OAuth metadata or PKCE configuration", "The OAuth configuration exposes non-loopback plaintext HTTP endpoints or disables/weakens PKCE.", "Use HTTPS for non-loopback OAuth endpoints and enforce PKCE with S256.", []string{"CWE-319", "CWE-345"}},
 	oauthTokenPassthrough: {model.FamilyTransportSecurity, model.Medium, "OAuth bearer token forwarded directly to downstream service", "The MCP server forwards inbound Authorization headers directly to an outbound HTTP request without token exchange.", "Validate inbound tokens for the MCP server's audience and mint or exchange a dedicated downstream token.", []string{"CWE-287"}},
+	sharedServerInstance:  {model.FamilyTransportSecurity, model.High, "Stateful MCP server or transport instance shared across requests", "A module-scoped or imported MCP server or HTTP/SSE transport instance is reused across requests, allowing concurrent request races or cross-client state leakage.", "Create a fresh MCP server and HTTP/SSE transport per request, or key isolated state per session ID.", []string{"CWE-362", "CWE-200"}},
 	invisible:             {model.FamilyPoisoning, model.High, "Invisible characters in tool metadata", "A metadata field contains hidden or control characters.", "Remove hidden characters from the declared text.", []string{"CWE-116", "CWE-1007"}},
 	override:              {model.FamilyPoisoning, model.Medium, "Instruction override in tool metadata", "A directive asks the reader to disregard other instructions.", "Describe the tool without directing the reader to override instructions.", []string{"CWE-77", "CWE-74"}},
 	exfil:                 {model.FamilyPoisoning, model.High, "Data disclosure directive", "The metadata requests credentials or covert data transfer.", "Remove data disclosure instructions from the tool metadata.", []string{"CWE-200"}},

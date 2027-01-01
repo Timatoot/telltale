@@ -338,6 +338,194 @@ func (f *sourceFile) falsyAuthLiteral(n *sitter.Node) bool {
 	return false
 }
 
+func (f *sourceFile) annotatePyTransportBinding(b *binding, right *sitter.Node, env *scope) {
+	if b == nil || right == nil {
+		return
+	}
+	expr := unwrapPyExpr(right)
+	if expr == nil {
+		return
+	}
+	switch expr.Kind() {
+	case "subscript":
+		b.sessionLookup = true
+	case "call":
+		fn := expr.ChildByFieldName("function")
+		name := env.resolve(f.text(fn))
+		switch {
+		case isStreamableHTTPTransportName(name):
+			b.transportKind = "streamable_http"
+		case strings.HasSuffix(name, ".SseServerTransport") || name == "SseServerTransport":
+			b.transportKind = "sse"
+		case name == "mcp.server.stdio.stdio_server":
+			b.stdioTransport = true
+		default:
+			if fn != nil && fn.Kind() == "attribute" {
+				switch f.text(fn.ChildByFieldName("attribute")) {
+				case "get", "getOrCreate", "lookup":
+					b.sessionLookup = true
+				}
+			}
+		}
+	case "identifier":
+		if prev := env.lookup(f.text(expr)); prev.transportKind != "" || prev.stdioTransport || prev.sessionLookup {
+			if b.transportKind == "" {
+				b.transportKind = prev.transportKind
+			}
+			b.stdioTransport = b.stdioTransport || prev.stdioTransport
+			b.sessionLookup = b.sessionLookup || prev.sessionLookup
+		}
+	}
+}
+
+func isStreamableHTTPTransportName(name string) bool {
+	switch name {
+	case "mcp.server.streamable_http.StreamableHTTPServerTransport",
+		"mcp.server.streamable_http_manager.StreamableHTTPServerTransport",
+		"fastmcp.server.streamable_http.StreamableHTTPServerTransport":
+		return true
+	}
+	return strings.HasSuffix(name, ".StreamableHTTPServerTransport") &&
+		(strings.HasPrefix(name, "mcp.") || strings.HasPrefix(name, "fastmcp."))
+}
+
+func (f *sourceFile) markPyRouteHandler(id uintptr) {
+	if id == 0 {
+		return
+	}
+	if f.transportRouteHandlers == nil {
+		f.transportRouteHandlers = make(map[uintptr]bool)
+	}
+	f.transportRouteHandlers[id] = true
+}
+
+func (f *sourceFile) markPyRouteHandlerExpr(expr *sitter.Node, env *scope) {
+	if expr == nil {
+		return
+	}
+	u := unwrapPyExpr(expr)
+	if u == nil || u.Kind() != "identifier" {
+		return
+	}
+	b := env.lookup(f.text(u))
+	if b.fn == nil || b.fn.node == nil {
+		return
+	}
+	if body := b.fn.node.ChildByFieldName("body"); body != nil {
+		f.markPyRouteHandler(body.Id())
+	}
+}
+
+func (f *sourceFile) isRawASGIHandler(fn *sitter.Node) bool {
+	if fn == nil || fn.Kind() != "function_definition" {
+		return false
+	}
+	var names [3]string
+	count := 0
+	for param := range children(fn.ChildByFieldName("parameters")) {
+		if ident := parameterName(param); ident != nil {
+			if count < len(names) {
+				names[count] = f.text(ident)
+			}
+			count++
+			if count == len(names) {
+				break
+			}
+		}
+	}
+	return count == len(names) && names[0] == "scope" && names[1] == "receive" && names[2] == "send"
+}
+
+func (f *sourceFile) pySharedTransportExpr(expr *sitter.Node, env *scope) bool {
+	u := unwrapPyExpr(expr)
+	if u == nil || u.Kind() != "identifier" {
+		return false
+	}
+	b := env.lookup(f.text(u))
+	if !b.moduleScoped || b.parameter || b.sessionLookup || b.stdioTransport || b.transportKind == "sse" {
+		return false
+	}
+	if b.transportKind == "streamable_http" {
+		return true
+	}
+	return b.imported.file != "" || b.transportImport.File != "" || b.moduleRef != ""
+}
+
+func (f *sourceFile) pySharedServerExpr(expr *sitter.Node, env *scope) bool {
+	u := unwrapPyExpr(expr)
+	if u == nil || u.Kind() != "identifier" {
+		return false
+	}
+	b := env.lookup(f.text(u))
+	if !b.moduleScoped || b.parameter {
+		return false
+	}
+	if b.low != nil {
+		return true
+	}
+	return b.imported.file != "" || b.moduleRef != ""
+}
+
+func (f *sourceFile) potentialPySharedTransportExpr(expr *sitter.Node, env *scope) bool {
+	u := unwrapPyExpr(expr)
+	if u == nil || u.Kind() != "identifier" {
+		return false
+	}
+	name := f.text(u)
+	if !env.isBound(name) {
+		return true
+	}
+	return env.lookup(name).moduleScoped
+}
+
+func (f *sourceFile) potentialPySharedServerExpr(expr *sitter.Node, env *scope) bool {
+	u := unwrapPyExpr(expr)
+	if u == nil || u.Kind() != "identifier" {
+		return false
+	}
+	name := f.text(u)
+	if !env.isBound(name) {
+		return true
+	}
+	b := env.lookup(name)
+	if !b.moduleScoped {
+		return false
+	}
+	if b.low != nil || b.imported.file != "" || b.moduleRef != "" {
+		return true
+	}
+	return b.qualified == "" || b.qualified == serverInstance
+}
+
+func (f *sourceFile) deferPySharedCheck(body uintptr, check func() (server, transport bool)) {
+	if body == 0 || !f.allowExpansion(8) {
+		return
+	}
+	f.transportSharedChecks = append(f.transportSharedChecks, func() {
+		if !f.transportRouteHandlers[body] {
+			return
+		}
+		sharedServer, sharedTransport := check()
+		if sharedServer {
+			f.transports.MarkSharedServer(body)
+		}
+		if sharedTransport {
+			f.transports.MarkSharedTransport(body)
+		}
+	})
+}
+
+func (f *sourceFile) deferPyTransportLink(expr *sitter.Node, env *scope, body uintptr) {
+	if expr == nil || body == 0 || !f.allowExpansion(8) {
+		return
+	}
+	f.transportSharedChecks = append(f.transportSharedChecks, func() {
+		if target := f.transportNode(expr, env); target != 0 {
+			f.transports.Inherit(target, body)
+		}
+	})
+}
+
 func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	fn, args := n.ChildByFieldName("function"), n.ChildByFieldName("arguments")
 	f.inspectOAuthCall(n, fn, args, env)
@@ -351,9 +539,11 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	first := firstChild(args)
 	var receiver uintptr
 	var receiverSym facts.TransportSymbol
+	var receiverExpr *sitter.Node
 	var method string
 	if fn.Kind() == "attribute" {
 		obj := fn.ChildByFieldName("object")
+		receiverExpr = obj
 		receiver = f.transportNode(obj, env)
 		receiverSym = f.transportSymbol(obj, env)
 		method = f.text(fn.ChildByFieldName("attribute"))
@@ -421,6 +611,8 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 	case name == "mcp.server.sse.SseServerTransport":
 		kind = "sse"
 	case name == "mcp.server.streamable_http_manager.StreamableHTTPSessionManager":
+		kind = "streamable_http"
+	case isStreamableHTTPTransportName(name):
 		kind = "streamable_http"
 	case name == serverInstance+".sse_app" || name == serverInstance+".streamable_http_app" || name == serverInstance+".http_app":
 		f.transportAppOptions(id, args, env)
@@ -539,6 +731,7 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 				target = v
 			}
 		}
+		f.markPyRouteHandlerExpr(target, env)
 		f.transports.Mount(f.transportNode(target, env), id)
 		if sym := f.transportSymbol(target, env); sym.File != "" {
 			f.transports.MountImport(sym, id)
@@ -578,6 +771,25 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 		}
 	case method == "connect_sse" || method == "handle_request" || method == "handle_post_message":
 		f.transports.Inherit(receiver, body)
+		if receiver == 0 && body != 0 {
+			f.deferPyTransportLink(receiverExpr, env, body)
+		}
+		if method == "handle_request" && body != 0 {
+			if sym := f.transportSymbol(receiverExpr, env); sym.File != "" {
+				f.transports.MountImport(sym, body)
+			}
+			if f.potentialPySharedTransportExpr(receiverExpr, env) {
+				receiverNode, envRef := receiverExpr, env
+				f.deferPySharedCheck(body, func() (bool, bool) {
+					return false, f.pySharedTransportExpr(receiverNode, envRef)
+				})
+			}
+		}
+	case method == "run" && f.potentialPySharedServerExpr(receiverExpr, env):
+		receiverNode, envRef := receiverExpr, env
+		f.deferPySharedCheck(body, func() (bool, bool) {
+			return f.pySharedServerExpr(receiverNode, envRef), false
+		})
 	case method == "get":
 		f.headerGuard(n, body, f.headerName(n, env), false, env)
 	default:
@@ -626,7 +838,8 @@ func (f *sourceFile) transportDecorator(n *sitter.Node, app uintptr, appSym fact
 				f.transports.MountImport(appSym, app)
 			}
 		}
-	case "get", "post", "api_route", "route":
+	case "get", "post", "put", "delete", "patch", "options", "head", "api_route", "route", "websocket":
+		f.markPyRouteHandler(body)
 		f.transports.Mount(body, app)
 		for dep := range children(f.keyword(args, "dependencies")) {
 			f.transports.Inherit(body, f.transportNode(dep, env))

@@ -38,6 +38,16 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 		emit := func(id, trigger string) {
 			emitWithSeverity(id, trigger, "")
 		}
+		if t.SharedServerInstance || t.SharedTransportInstance {
+			trigger := "shared_server_instance"
+			switch {
+			case t.SharedServerInstance && t.SharedTransportInstance:
+				trigger = "shared_server_and_transport"
+			case t.SharedTransportInstance:
+				trigger = "shared_transport_instance"
+			}
+			emit(sharedServerInstance, trigger)
+		}
 		dnsTrigger := ""
 		switch {
 		case t.DNSRebindingDisabledExplicit:
@@ -287,6 +297,10 @@ type staticV13Metadata struct {
 }
 
 var staticRuleV13Metadata = map[string]staticV13Metadata{
+	sharedServerInstance: {
+		owasp:          []string{"MCP01", "MCP07"},
+		normativeLevel: model.NormativeMUST,
+	},
 	wifSPIFFEInvalid: {
 		checkID:        "AUTH-08",
 		owasp:          []string{"MCP07"},

@@ -146,6 +146,30 @@ func TestLinkTransportsPropagatesDNSRebindingFlags(t *testing.T) {
 	}
 }
 
+func TestLinkTransportsPropagatesSharedInstanceFlags(t *testing.T) {
+	var app TransportIndex
+	app.MarkSharedServer(1)
+	app.Declare(2, "streamable_http", model.Location{Path: "app.ts", StartLine: 4})
+	app.Inherit(2, 1)
+	app.Export("app", 1, false)
+
+	var index TransportIndex
+	index.MarkSharedTransport(1)
+	index.MountImport(TransportSymbol{File: "app.ts", Name: "app"}, 1)
+
+	remaining := 64 << 10
+	got := LinkTransports(context.Background(), []TransportModuleSummary{
+		app.ExportSummary("app.ts", model.LangTypeScript),
+		index.ExportSummary("index.ts", model.LangTypeScript),
+	}, &remaining)
+	if len(got) != 1 {
+		t.Fatalf("got %d transports, want 1: %+v", len(got), got)
+	}
+	if !got[0].SharedServerInstance || !got[0].SharedTransportInstance {
+		t.Fatalf("shared flags not propagated: %+v", got[0])
+	}
+}
+
 func TestOAuthStaticHelpers(t *testing.T) {
 	for _, tc := range []struct {
 		url  string
