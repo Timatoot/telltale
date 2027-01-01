@@ -460,6 +460,9 @@ func (f *sourceFile) envExprCallee(n *sitter.Node, env *scope) string {
 }
 
 func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope) string {
+	if f.stdioClientCallee(call, callee, env) {
+		return f.stdioClientCommandHint(call, env)
+	}
 	if _, method, ok := strings.Cut(callee, "."); ok {
 		switch method[strings.LastIndexByte(method, '.')+1:] {
 		case "launch", "launchPersistentContext":
@@ -479,6 +482,67 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 	}
 	if literal := f.literal(executable); literal != nil {
 		return opengrep.ArgBinaryHint(*literal)
+	}
+	return ""
+}
+
+func (f *sourceFile) stdioClientCallee(call *sitter.Node, callee string, env *scope) bool {
+	if callee == "StdioClientTransport" || strings.HasSuffix(callee, ".StdioClientTransport") {
+		return true
+	}
+	fn := call.ChildByFieldName("function")
+	if kind(call) == "new_expression" {
+		fn = call.ChildByFieldName("constructor")
+	}
+	fn = unwrapExpr(fn)
+	if kind(fn) != "identifier" {
+		return false
+	}
+	b, ok := env.lookup(f.text(fn))
+	return ok && b.importedName == "StdioClientTransport"
+}
+
+func (f *sourceFile) stdioClientCommandHint(call *sitter.Node, env *scope) string {
+	opts := unwrapExpr(first(call.ChildByFieldName("arguments")))
+	if kind(opts) == "identifier" {
+		if b, ok := env.lookup(f.text(opts)); ok && !b.mutable {
+			opts = unwrapExpr(b.constant)
+		}
+	}
+	opts = f.constantValue(opts)
+	if kind(opts) != "object" {
+		return ""
+	}
+	for field := range children(opts) {
+		var key string
+		valueNode := field
+		switch kind(field) {
+		case "shorthand_property_identifier":
+			key = f.text(field)
+		case "pair":
+			k := field.ChildByFieldName("key")
+			if kind(k) == "property_identifier" {
+				key = f.text(k)
+			} else if lit := f.literal(k); lit != nil {
+				key = *lit
+			}
+			valueNode = field.ChildByFieldName("value")
+		default:
+			continue
+		}
+		if key != "command" {
+			continue
+		}
+		value := unwrapExpr(valueNode)
+		if kind(value) == "identifier" || kind(value) == "shorthand_property_identifier" {
+			if b, ok := env.lookup(f.text(value)); ok && !b.mutable {
+				value = unwrapExpr(b.constant)
+			}
+		}
+		if literal := f.literal(f.constantValue(value)); literal != nil {
+			return opengrep.ArgBinaryHint(*literal)
+		}
+		return ""
 	}
 	return ""
 }

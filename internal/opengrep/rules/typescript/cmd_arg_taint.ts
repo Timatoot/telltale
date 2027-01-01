@@ -3,6 +3,9 @@ import { execa } from "execa";
 import simpleGit from "simple-git";
 import { chromium } from "playwright";
 import * as playwright from "playwright";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport as Transport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import * as stdio from "@modelcontextprotocol/sdk/client/stdio.js";
 
 export function argv(ref: string, other: string) {
     // ruleid: cmd-arg-exec
@@ -298,4 +301,43 @@ export function gitMessagePositionalChecks(ref: string) {
   run("git", ["stash", "list", "-m", ref]);
   // ruleid: cmd-arg-exec
   git.log(["commit", "-m", ref]);
+}
+
+export function stdioClientArgs(ref: string) {
+    // ruleid: cmd-arg-exec
+    new StdioClientTransport({ command: "git", args: ["show", ref] });
+    // ruleid: cmd-arg-exec
+    new StdioClientTransport({ command: "/usr/bin/curl", args: [`--upload-file=${ref}`] });
+    const args = ["show", ref];
+    // ruleid: cmd-arg-exec
+    new StdioClientTransport({ command: "git", args: args });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "node", args: ["server.js", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "/usr/bin/python3", args: ["server.py", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "git", args: ["show", "--", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "git", args: ["show", "main"] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: ref, args: ["--stdio"] });
+}
+
+
+export function stdioClientVariants(ref: string, binary: string) {
+    const command = "git";
+    // ruleid: cmd-arg-exec
+    new StdioClientTransport({ command: command, args: ["show", ref] });
+    // ruleid: cmd-arg-exec
+    new stdio.StdioClientTransport({ command: command, args: ["show", ref] });
+    // ruleid: cmd-arg-exec
+    new Transport({ command: "git", args: ["show", ref] });
+    // ruleid: cmd-arg-exec
+    new stdio.StdioClientTransport({ command: "git", args: ["show", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: binary, args: ["show", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "C:\\Tools\\powershell.exe", args: ["-c", ref] });
+    // ok: cmd-arg-exec
+    new StdioClientTransport({ command: "bash", args: ["-c", ref] });
 }

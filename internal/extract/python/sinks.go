@@ -371,6 +371,8 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 		return "playwright"
 	case strings.Contains(callee, ".git."), callee == "git.Git.execute":
 		return "gitpython"
+	case callee == "StdioServerParameters" || strings.HasSuffix(callee, ".StdioServerParameters"):
+		return f.stdioServerCommandHint(call, env)
 	}
 	args := call.ChildByFieldName("arguments")
 	executable := firstChild(args)
@@ -393,6 +395,17 @@ func (f *sourceFile) argBinaryHint(call *sitter.Node, callee string, env *scope)
 		if literal := env.lookup(f.text(executable)).constant; literal != nil {
 			return opengrep.ArgBinaryHint(*literal)
 		}
+	}
+	return ""
+}
+
+func (f *sourceFile) stdioServerCommandHint(call *sitter.Node, env *scope) string {
+	command := f.keyword(call.ChildByFieldName("arguments"), "command")
+	if literal := f.literal(command); literal != nil {
+		return opengrep.ArgBinaryHint(*literal)
+	}
+	if expr := f.buildConstExpr(command, env); expr != nil && expr.kind == constExprString {
+		return opengrep.ArgBinaryHint(expr.str)
 	}
 	return ""
 }

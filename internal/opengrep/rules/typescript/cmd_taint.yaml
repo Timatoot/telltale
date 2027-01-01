@@ -190,6 +190,63 @@ rules:
                 - pattern: $CALL("/bin/bash", ["-c", $INPUT, ...], ...)
           where:
             - focus: $INPUT
+        # STDIO launcher: tainted command or tainted args with an interpreter command.
+        - all:
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $INPUT, ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $INPUT, ... })'
+          where:
+            - focus: $INPUT
+        - all:
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $CMD, args: [..., $INPUT, ...], ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $CMD, args: [..., $INPUT, ...], ... })'
+          where:
+            - metavariable: $CMD
+              pattern: '"..."'
+            - metavariable: $CMD
+              regex: ^["'`]?(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$
+            - focus: $INPUT
+        - all:
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $CMD, args: $INPUT, ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $CMD, args: $INPUT, ... })'
+          where:
+            - metavariable: $CMD
+              pattern: '"..."'
+            - metavariable: $CMD
+              regex: ^["'`]?(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$
+            - metavariable: $INPUT
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+            - focus: $INPUT
+        - all:
+            - inside: |
+                const $CMD = $LITERAL;
+                ...
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $CMD, args: [..., $INPUT, ...], ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $CMD, args: [..., $INPUT, ...], ... })'
+          where:
+            - metavariable: $LITERAL
+              pattern: '"..."'
+            - metavariable: $LITERAL
+              regex: ^["'`]?(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$
+            - focus: $INPUT
+        - all:
+            - inside: |
+                const $CMD = $LITERAL;
+                ...
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $CMD, args: $INPUT, ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $CMD, args: $INPUT, ... })'
+          where:
+            - metavariable: $LITERAL
+              pattern: '"..."'
+            - metavariable: $LITERAL
+              regex: ^["'`]?(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$
+            - metavariable: $INPUT
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+            - focus: $INPUT
       sanitizers:
         # A bound lookup key does not taint the returned DB row.
         - any:

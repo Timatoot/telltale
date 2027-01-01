@@ -88,6 +88,10 @@ def f(p):
 		{"typescript/cmd_powershell_taint.yaml", `import { spawnSync } from "node:child_process"; spawnSync("pwsh", ["-EncodedCommand", input]);`},
 		{"typescript/cmd_powershell_taint.yaml", `const run = require("child_process").execFile; run("/usr/bin/powershell.exe", ["-Command", input]);`},
 		{"python/code_eval_bridge.yaml", "def f(code): return runner.run_python(code)\n"},
+		{"typescript/cmd_taint.yaml", `new StdioClientTransport({ command: "node", args: ["server.js"] });`},
+		{"typescript/cmd_arg_taint.yaml", `new StdioClientTransport({ command: "git", args: ["show", ref] });`},
+		{"python/cmd_taint.yaml", `StdioServerParameters(command="node", args=["server.js"])`},
+		{"python/cmd_arg_taint.yaml", `StdioServerParameters(command="git", args=["show", ref])`},
 	}
 	for _, tc := range minimalCases {
 		if !ruleMatchesBytes(tc.rule, []byte(tc.src)) {

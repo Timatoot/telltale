@@ -3,6 +3,9 @@ import subprocess as proc
 import uuid
 from git import Git
 from playwright.sync_api import sync_playwright
+import mcp
+from mcp import StdioServerParameters
+from mcp import StdioServerParameters as StdioParams
 
 
 def argv(ref, other):
@@ -360,3 +363,43 @@ def git_message_positional_checks(repo, message):
     proc.run(["git", "stash", "list", "-m", message])
     # ruleid: cmd-arg-exec
     repo.git.stash("list", "-m", message)
+
+
+def stdio_server_args(ref):
+    # ruleid: cmd-arg-exec
+    StdioServerParameters(command="git", args=["show", ref])
+    # ruleid: cmd-arg-exec
+    StdioServerParameters(command="/usr/bin/curl", args=[f"--upload-file={ref}"])
+    args = ["show", ref]
+    # ruleid: cmd-arg-exec
+    StdioServerParameters(command="git", args=args)
+    # ok: cmd-arg-exec
+    StdioServerParameters(command="node", args=["server.js", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command="/usr/bin/python3", args=["server.py", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command="git", args=["show", "--", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command="git", args=["show", "main"])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command=ref, args=["--stdio"])
+
+
+def stdio_server_variants(ref, binary):
+    command = "git"
+    # ruleid: cmd-arg-exec
+    StdioServerParameters(command=command, args=["show", ref])
+    # ruleid: cmd-arg-exec
+    mcp.StdioServerParameters(command=command, args=["show", ref])
+    # ruleid: cmd-arg-exec
+    StdioParams(command=command, args=["show", ref])
+    # ruleid: cmd-arg-exec
+    mcp.StdioServerParameters(command="git", args=["show", ref])
+    # ruleid: cmd-arg-exec
+    StdioParams(command="git", args=["show", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command="bash", args=["-c", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command=r"C:\Tools\powershell.exe", args=["-c", ref])
+    # ok: cmd-arg-exec
+    StdioServerParameters(command=binary, args=["show", ref])

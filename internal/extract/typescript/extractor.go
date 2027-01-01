@@ -994,6 +994,7 @@ type binding struct {
 	typeClass       classRef
 	ref             importRef
 	qualified       string
+	importedName    string
 	graphOwner      uintptr
 	graphSlot       facts.Slot
 	srcOwner        uintptr
@@ -2634,6 +2635,7 @@ func (f *sourceFile) bindImport(n *sitter.Node, env *scope) {
 					continue
 				}
 				mb := member(module, origName)
+				mb.importedName = origName
 				if mb.ref.file != "" && mb.ref.name != "" {
 					proxyID := f.proxyForImport(mb.ref, spec.Id())
 					mb.transportNode = proxyID

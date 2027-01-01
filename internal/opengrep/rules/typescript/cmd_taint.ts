@@ -4,6 +4,9 @@ import { execa, execaCommand } from "execa";
 import shell from "shelljs";
 import vm from "node:vm";
 import { Script as VmScript } from "node:vm";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport as Transport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import * as stdio from "@modelcontextprotocol/sdk/client/stdio.js";
 
 function commands(input: string) {
     // ruleid: cmd-exec
@@ -155,4 +158,39 @@ function multiArgLookup(tenant: string, key: string) {
     run(row.value);
     // ruleid: cmd-exec
     run(key);
+}
+
+function stdioLauncher(command: string, arg: string) {
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: command, args: ["--stdio"] });
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: "node", args: ["server.js", arg] });
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: "/usr/bin/bash", args: ["-c", arg] });
+    const args = ["server.js", arg];
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: "npx", args: args });
+    // ok: cmd-exec
+    new StdioClientTransport({ command: "node", args: ["server.js", "--stdio"] });
+    // ok: cmd-exec
+    new StdioClientTransport({ command: "git", args: ["show", arg] });
+}
+
+
+function stdioLauncherVariants(command: string, arg: string) {
+    const cmd = "node";
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: cmd, args: ["server.js", arg] });
+    // ruleid: cmd-exec
+    new stdio.StdioClientTransport({ command: cmd, args: ["server.js", arg] });
+    // ruleid: cmd-exec
+    new Transport({ command: "node", args: ["server.js", arg] });
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: "C:\\Tools\\powershell.exe", args: ["-c", arg] });
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: "C:\\Tools\\pwsh.exe", args: ["-c", arg] });
+    // ruleid: cmd-exec
+    new StdioClientTransport({ command: command, args: ["show", arg] });
+    // ok: cmd-exec
+    new StdioClientTransport({ command: "git", args: ["show", arg] });
 }

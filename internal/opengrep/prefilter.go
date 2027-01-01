@@ -493,10 +493,10 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 		return containsQuotedAny(src, tsPathMods...) && containsWord(src, "join")
 	case "typescript/cmd_taint.yaml":
 		return containsQuotedAny(src, "node:child_process", "child_process", "execa", "shelljs", "node:vm", "vm") ||
-			containsWordAny(src, "eval", "Function", "execa", "execaCommand", "execaSync", "execaCommandSync", "runInThisContext", "runInNewContext", "runInContext")
+			containsWordAny(src, "eval", "Function", "execa", "execaCommand", "execaSync", "execaCommandSync", "runInThisContext", "runInNewContext", "runInContext", "StdioClientTransport")
 	case "typescript/cmd_arg_taint.yaml":
 		return containsQuotedAny(src, "node:child_process", "child_process", "execa", "simple-git", "playwright", "puppeteer", "puppeteer-core", "playwright-core") ||
-			containsWordAny(src, "execFile", "execFileSync", "spawn", "spawnSync", "execa", "execaSync", "simpleGit", "launch")
+			containsWordAny(src, "execFile", "execFileSync", "spawn", "spawnSync", "execa", "execaSync", "simpleGit", "launch", "StdioClientTransport")
 	case "typescript/cmd_powershell_taint.yaml":
 		return containsASCIIFold(src, "powershell") || containsASCIIFold(src, "pwsh") ||
 			containsAny(src, "-EncodedCommand", "-Command", "-encodedcommand", "-command")
@@ -566,10 +566,10 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 	case "python/fs_weak_guard_prefix.yaml":
 		return containsWord(src, "startswith")
 	case "python/cmd_taint.yaml":
-		return containsWordAny(src, "subprocess", "system", "popen", "create_subprocess_shell", "eval", "exec", "compile", "Popen", "check_call", "check_output") ||
+		return containsWordAny(src, "subprocess", "system", "popen", "create_subprocess_shell", "eval", "exec", "compile", "Popen", "check_call", "check_output", "StdioServerParameters") ||
 			containsAny(src, "shell=True", `"/bin/sh"`, `'/bin/sh'`, `"/bin/bash"`, `'/bin/bash'`, `"sh"`, `'sh'`, `"bash"`, `'bash'`)
 	case "python/cmd_arg_taint.yaml":
-		return containsWordAny(src, "subprocess", "create_subprocess_exec", "Popen", "check_call", "check_output", "playwright", "pyppeteer", "Repo", "Git") ||
+		return containsWordAny(src, "subprocess", "create_subprocess_exec", "Popen", "check_call", "check_output", "playwright", "pyppeteer", "Repo", "Git", "StdioServerParameters") ||
 			containsAny(src, ".git.", "launch(", "launch_persistent_context")
 	case "python/cmd_sinks_extra.yaml":
 		return containsWordAny(src, "pty", "spawn", "subprocess", "execv", "execve", "execvp", "execvpe", "execl", "execle", "execlp", "execlpe", "spawnl", "spawnv", "popen", "system", "create_subprocess_exec", "create_subprocess_shell", "Popen", "check_call", "check_output") ||

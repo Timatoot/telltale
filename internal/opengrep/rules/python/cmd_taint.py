@@ -3,6 +3,9 @@ import os
 import shlex
 import subprocess
 import uuid
+import mcp
+from mcp import StdioServerParameters
+from mcp import StdioServerParameters as StdioParams
 
 
 class Commands:
@@ -160,3 +163,43 @@ def multi_arg_fetch(tenant, key):
     os.system(row["value"])
     # ruleid: cmd-exec
     os.system(key)
+
+
+def stdio_launcher(command, arg):
+    # ruleid: cmd-exec
+    StdioServerParameters(command=command, args=["--stdio"])
+    # ruleid: cmd-exec
+    StdioServerParameters(command="node", args=["server.js", arg])
+    # ruleid: cmd-exec
+    StdioServerParameters(command="/usr/bin/bash", args=["-c", arg])
+    args = ["server.js", arg]
+    # ruleid: cmd-exec
+    StdioServerParameters(command="npx", args=args)
+    # ok: cmd-exec
+    StdioServerParameters(command="node", args=["server.js", "--stdio"])
+    # ok: cmd-exec
+    StdioServerParameters(command="git", args=["show", arg])
+
+
+def stdio_launcher_variants(arg, binary):
+    cmd = "bash"
+    # ruleid: cmd-exec
+    StdioServerParameters(command=cmd, args=["-c", arg])
+    # ruleid: cmd-exec
+    mcp.StdioServerParameters(command=cmd, args=["-c", arg])
+    # ruleid: cmd-exec
+    StdioParams(command=cmd, args=["-c", arg])
+    # ruleid: cmd-exec
+    mcp.StdioServerParameters(command="node", args=["server.js", arg])
+    # ruleid: cmd-exec
+    StdioParams(command="node", args=["server.js", arg])
+    # ruleid: cmd-exec
+    StdioServerParameters(command=r"C:\Tools\powershell.exe", args=["-c", arg])
+    # ruleid: cmd-exec
+    StdioServerParameters(command="C:\\Tools\\pwsh.exe", args=["-c", arg])
+    # ruleid: cmd-exec
+    StdioServerParameters(command=binary, args=["--stdio"])
+    # ruleid: cmd-exec
+    mcp.StdioServerParameters(command=binary, args=["--stdio"])
+    # ruleid: cmd-exec
+    StdioParams(command=binary, args=["--stdio"])

@@ -273,6 +273,57 @@ rules:
             - metavariable: $ENGINE
               regex: ^(?:chromium|firefox|webkit)$
             - focus: $INPUT
+        # STDIO launcher: tainted args with a constant non-interpreter command.
+        - all:
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: [..., $INPUT, ...], ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: [..., $INPUT, ...], ... })'
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+            - focus: $INPUT
+        - all:
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: $INPUT, ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: $INPUT, ... })'
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+            - metavariable: $INPUT
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+            - focus: $INPUT
+        - all:
+            - inside: |
+                const $BIN = $LITERAL;
+                ...
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: [..., $INPUT, ...], ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: [..., $INPUT, ...], ... })'
+          where:
+            - metavariable: $LITERAL
+              pattern: '"..."'
+            - metavariable: $LITERAL
+              regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+            - focus: $INPUT
+        - all:
+            - inside: |
+                const $BIN = $LITERAL;
+                ...
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: $INPUT, ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: $INPUT, ... })'
+          where:
+            - metavariable: $LITERAL
+              pattern: '"..."'
+            - metavariable: $LITERAL
+              regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+            - metavariable: $INPUT
+              regex: ^[A-Za-z_$][A-Za-z0-9_$]*$
+            - focus: $INPUT
       sanitizers:
         # A separator applies to one operand, not to the whole call.
         - all:
@@ -282,6 +333,31 @@ rules:
               pattern: '"..."'
             - metavariable: $BIN
               regex: ^["'`]?(?:[^"'`]*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep)["'`]?$
+            - focus: $INPUT
+          exact: true
+        - all:
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+          where:
+            - metavariable: $BIN
+              pattern: '"..."'
+            - metavariable: $BIN
+              regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
+            - focus: $INPUT
+          exact: true
+        - all:
+            - inside: |
+                const $BIN = $LITERAL;
+                ...
+            - any:
+                - pattern: 'new StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+                - pattern: 'new $NS.StdioClientTransport({ ..., command: $BIN, args: [..., "--", ..., $INPUT, ...], ... })'
+          where:
+            - metavariable: $LITERAL
+              pattern: '"..."'
+            - metavariable: $LITERAL
+              regex: ^["'`]?(?!(?:[^"'`]*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'`]?$)[^"'`]+["'`]?$
             - focus: $INPUT
           exact: true
         - all:

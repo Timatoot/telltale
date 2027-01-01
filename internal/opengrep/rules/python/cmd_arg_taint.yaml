@@ -70,6 +70,93 @@ rules:
               - pattern: $BROWSER.launch(..., args=[..., $INPUT, ...], ...)
               - pattern: $BROWSER.launch_persistent_context(..., args=[..., $INPUT, ...], ...)
           - focus-metavariable: $INPUT
+      # STDIO launcher: tainted args with a constant non-interpreter command.
+      - patterns:
+          - pattern-either:
+              - pattern: StdioServerParameters(..., command=$BIN, ..., args=[..., $INPUT, ...], ...)
+              - pattern: $NS.StdioServerParameters(..., command=$BIN, ..., args=[..., $INPUT, ...], ...)
+              - patterns:
+                  - pattern-inside: |
+                      from $MOD import StdioServerParameters as $ALIAS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^mcp(?:\.[A-Za-z0-9_]+)*$
+                  - pattern: $ALIAS(..., command=$BIN, ..., args=[..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^[rRuU]?["'](?!(?:[^"']*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'])[^"']+["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: StdioServerParameters(..., command=$BIN, ..., args=$INPUT, ...)
+              - pattern: $NS.StdioServerParameters(..., command=$BIN, ..., args=$INPUT, ...)
+              - patterns:
+                  - pattern-inside: |
+                      from $MOD import StdioServerParameters as $ALIAS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^mcp(?:\.[A-Za-z0-9_]+)*$
+                  - pattern: $ALIAS(..., command=$BIN, ..., args=$INPUT, ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^[rRuU]?["'](?!(?:[^"']*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'])[^"']+["']$
+          - metavariable-regex:
+              metavariable: $INPUT
+              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              $BIN = $LITERAL
+              ...
+          - pattern-not-inside: |
+              $BIN = ...
+              ...
+              $BIN = ...
+              ...
+          - pattern-either:
+              - pattern: StdioServerParameters(..., command=$BIN, ..., args=[..., $INPUT, ...], ...)
+              - pattern: $NS.StdioServerParameters(..., command=$BIN, ..., args=[..., $INPUT, ...], ...)
+              - patterns:
+                  - pattern-inside: |
+                      from $MOD import StdioServerParameters as $ALIAS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^mcp(?:\.[A-Za-z0-9_]+)*$
+                  - pattern: $ALIAS(..., command=$BIN, ..., args=[..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: ^[rRuU]?["'](?!(?:[^"']*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'])[^"']+["']$
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-inside: |
+              $BIN = $LITERAL
+              ...
+          - pattern-not-inside: |
+              $BIN = ...
+              ...
+              $BIN = ...
+              ...
+          - pattern-either:
+              - pattern: StdioServerParameters(..., command=$BIN, ..., args=$INPUT, ...)
+              - pattern: $NS.StdioServerParameters(..., command=$BIN, ..., args=$INPUT, ...)
+              - patterns:
+                  - pattern-inside: |
+                      from $MOD import StdioServerParameters as $ALIAS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^mcp(?:\.[A-Za-z0-9_]+)*$
+                  - pattern: $ALIAS(..., command=$BIN, ..., args=$INPUT, ...)
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: ^[rRuU]?["'](?!(?:[^"']*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'])[^"']+["']$
+          - metavariable-regex:
+              metavariable: $INPUT
+              regex: ^[A-Za-z_][A-Za-z0-9_]*$
+          - focus-metavariable: $INPUT
     pattern-sanitizers:
       # Match the operand range, since a single call can contain both kinds of arguments.
       - patterns:
@@ -82,6 +169,48 @@ rules:
           - metavariable-regex:
               metavariable: $BIN
               regex: ^["'](?:[^"']*/)?(?:git|curl|wget|tar|ssh|scp|sftp|rsync|rg|grep)["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      - patterns:
+          - pattern-either:
+              - pattern: StdioServerParameters(..., command=$BIN, ..., args=[..., "--", ..., $INPUT, ...], ...)
+              - pattern: $NS.StdioServerParameters(..., command=$BIN, ..., args=[..., "--", ..., $INPUT, ...], ...)
+              - patterns:
+                  - pattern-inside: |
+                      from $MOD import StdioServerParameters as $ALIAS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^mcp(?:\.[A-Za-z0-9_]+)*$
+                  - pattern: $ALIAS(..., command=$BIN, ..., args=[..., "--", ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $BIN
+              regex: ^[rRuU]?["'](?!(?:[^"']*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'])[^"']+["']$
+          - focus-metavariable: $INPUT
+        exact: true
+      - patterns:
+          - pattern-inside: |
+              $BIN = $LITERAL
+              ...
+          - pattern-not-inside: |
+              $BIN = ...
+              ...
+              $BIN = ...
+              ...
+          - pattern-either:
+              - pattern: StdioServerParameters(..., command=$BIN, ..., args=[..., "--", ..., $INPUT, ...], ...)
+              - pattern: $NS.StdioServerParameters(..., command=$BIN, ..., args=[..., "--", ..., $INPUT, ...], ...)
+              - patterns:
+                  - pattern-inside: |
+                      from $MOD import StdioServerParameters as $ALIAS
+                      ...
+                  - metavariable-regex:
+                      metavariable: $MOD
+                      regex: ^mcp(?:\.[A-Za-z0-9_]+)*$
+                  - pattern: $ALIAS(..., command=$BIN, ..., args=[..., "--", ..., $INPUT, ...], ...)
+          - metavariable-regex:
+              metavariable: $LITERAL
+              regex: ^[rRuU]?["'](?!(?:[^"']*[\\/])?(?:sh|bash|zsh|cmd|powershell|pwsh|python|python3|node|deno|bun|npx|uvx|ruby|perl)(?:\.(?:exe|cmd|bat))?["'])[^"']+["']$
           - focus-metavariable: $INPUT
         exact: true
       - patterns:
