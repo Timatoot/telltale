@@ -357,6 +357,14 @@ var staticRuleV13Metadata = map[string]staticV13Metadata{
 		owasp:          []string{"MCP03", "MCP06"},
 		normativeLevel: model.NormativeMUST,
 	},
+	chainSharedStateSink: {
+		owasp:          []string{"MCP02", "MCP06"},
+		normativeLevel: model.NormativeSHOULD,
+	},
+	chainWriteExec: {
+		owasp:          []string{"MCP02", "MCP05"},
+		normativeLevel: model.NormativeMUST,
+	},
 }
 
 func oauthLangForPath(file string) string {

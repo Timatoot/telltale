@@ -108,6 +108,13 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 	if err != nil {
 		return Result{}, err
 	}
+	chainFindings, chainCandidates := rules.EvaluateToolChains(
+		result.Tools,
+		result.StateWrites,
+		result.StateReadsToSink,
+		result.ToolCapabilities,
+		cfg.Verify,
+	)
 	findings := slices.Concat(
 		eval.Findings,
 		promptFindings,
@@ -115,6 +122,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
 		uiFindings,
 		skillFindings,
+		chainFindings,
 	)
 	scan := model.ScanReport{
 		Target:             model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},
@@ -126,6 +134,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		Transports:         result.Transports,
 		ServerInstructions: result.ServerInstructions,
 		Findings:           findings,
+		ChainCandidates:    chainCandidates,
 		Coverage: model.Coverage{
 			FilesScanned: len(snap.Files) - len(sinks.FilesSkipped), FilesSkipped: slices.Concat(snap.FilesSkipped, sinks.FilesSkipped),
 			ToolsDiscovered:         len(result.Tools),
