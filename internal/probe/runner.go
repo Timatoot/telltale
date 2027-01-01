@@ -159,6 +159,13 @@ func DefaultChecks() []Check {
 			Run:     CheckWIF,
 		},
 		{
+			Name:              "oauth-session-security",
+			CheckID:           "AUTH-09",
+			RequiresOptIn:     true,
+			RequiresDiscovery: true,
+			Run:               CheckSessionSecurity,
+		},
+		{
 			Name:              "mcp-apps",
 			CheckID:           "EXT-05",
 			RequiresDiscovery: true,

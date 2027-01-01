@@ -25,39 +25,42 @@ type catalogEntry struct {
 }
 
 const (
-	findingHTTPDNSRebindingOrigin       = "HTTP-DNS-REBINDING-ORIGIN"
-	findingHTTPDNSRebindingHost         = "HTTP-DNS-REBINDING-HOST"
-	findingHTTPAllowedHostsLeak         = "HTTP-ALLOWED-HOSTS-LEAK"
-	findingHTTPOriginRequiredNonBrowser = "HTTP-ORIGIN-REQUIRED-FOR-NONBROWSER"
-	findingHTTPStatelessMethodDrift     = "HTTP-STATELESS-METHOD-DRIFT"
-	findingHTTPStatelessSessionHonored  = "HTTP-STATELESS-SESSION-HONORED"
-	findingHTTPLegacyEndpointDrift      = "HTTP-LEGACY-ENDPOINT-DRIFT"
-	findingHTTPCrossClientLeak          = "HTTP-CROSS-CLIENT-LEAK"
-	findingHTTPHeaderBodySmuggling      = "HTTP-HEADER-BODY-SMUGGLING"
-	findingHTTPStaleDraftErrorCode      = "HTTP-STALE-DRAFT-ERROR-CODE"
-	findingHTTPCacheContractInvalid     = "HTTP-CACHE-CONTRACT-INVALID"
-	findingHTTPCacheScopeDrift          = "HTTP-CACHE-SCOPE-DRIFT"
-	findingHTTPCacheTenantLeak          = "HTTP-CACHE-TENANT-LEAK"
-	findingHTTPCacheHeaderMismatch      = "HTTP-CACHE-HEADER-MISMATCH"
-	findingSchemaXMCPHeaderInvalid      = "SCHEMA-XMCP-HEADER-INVALID"
-	findingSchemaXMCPHeaderSensitive    = "SCHEMA-XMCP-HEADER-SENSITIVE"
-	findingSchemaRemoteRef              = "SCHEMA-REMOTE-REF"
-	findingSchemaDOSLimit               = "SCHEMA-DOS-LIMIT"
-	findingSchemaReDoSPattern           = "SCHEMA-REDOS-PATTERN"
-	findingSchemaURITemplateAmbiguous   = "SCHEMA-URI-TEMPLATE-AMBIGUOUS"
-	findingSchemaHygieneViolation       = "SCHEMA-HYGIENE-VIOLATION"
-	findingAuthPRMInvalid               = "AUTH-PRM-INVALID"
-	findingAuthASMetadataInsecure       = "AUTH-AS-METADATA-INSECURE"
-	findingAuthTokenValidationBypass    = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthAudienceBypass           = "AUTH-AUDIENCE-BYPASS"         //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthCIMDNoncompliant         = "AUTH-CIMD-NONCOMPLIANT"
-	findingAuthDCRDeprecated            = "AUTH-DCR-DEPRECATED"
-	findingAuthDCRSSRFJWKS              = "AUTH-DCR-SSRF-JWKS"          //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthDPOPValidationBypass     = "AUTH-DPOP-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthIDJAGLeakedIDPList       = "AUTH-IDJAG-LEAKED-IDP-LIST"
-	findingAuthIDJAGRefreshIssued       = "AUTH-IDJAG-REFRESH-ISSUED" //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthWIFSPIFFEInvalid         = "AUTH-WIF-SPIFFE-INVALID"
-	findingTransportWIFStaticSecret     = "TRANSPORT-WIF-STATIC-SECRET" //nolint:gosec // Fixed finding ID, not a credential.
+	findingHTTPDNSRebindingOrigin          = "HTTP-DNS-REBINDING-ORIGIN"
+	findingHTTPDNSRebindingHost            = "HTTP-DNS-REBINDING-HOST"
+	findingHTTPAllowedHostsLeak            = "HTTP-ALLOWED-HOSTS-LEAK"
+	findingHTTPOriginRequiredNonBrowser    = "HTTP-ORIGIN-REQUIRED-FOR-NONBROWSER"
+	findingHTTPStatelessMethodDrift        = "HTTP-STATELESS-METHOD-DRIFT"
+	findingHTTPStatelessSessionHonored     = "HTTP-STATELESS-SESSION-HONORED"
+	findingHTTPLegacyEndpointDrift         = "HTTP-LEGACY-ENDPOINT-DRIFT"
+	findingHTTPCrossClientLeak             = "HTTP-CROSS-CLIENT-LEAK"
+	findingHTTPHeaderBodySmuggling         = "HTTP-HEADER-BODY-SMUGGLING"
+	findingHTTPStaleDraftErrorCode         = "HTTP-STALE-DRAFT-ERROR-CODE"
+	findingHTTPCacheContractInvalid        = "HTTP-CACHE-CONTRACT-INVALID"
+	findingHTTPCacheScopeDrift             = "HTTP-CACHE-SCOPE-DRIFT"
+	findingHTTPCacheTenantLeak             = "HTTP-CACHE-TENANT-LEAK"
+	findingHTTPCacheHeaderMismatch         = "HTTP-CACHE-HEADER-MISMATCH"
+	findingSchemaXMCPHeaderInvalid         = "SCHEMA-XMCP-HEADER-INVALID"
+	findingSchemaXMCPHeaderSensitive       = "SCHEMA-XMCP-HEADER-SENSITIVE"
+	findingSchemaRemoteRef                 = "SCHEMA-REMOTE-REF"
+	findingSchemaDOSLimit                  = "SCHEMA-DOS-LIMIT"
+	findingSchemaReDoSPattern              = "SCHEMA-REDOS-PATTERN"
+	findingSchemaURITemplateAmbiguous      = "SCHEMA-URI-TEMPLATE-AMBIGUOUS"
+	findingSchemaHygieneViolation          = "SCHEMA-HYGIENE-VIOLATION"
+	findingAuthPRMInvalid                  = "AUTH-PRM-INVALID"
+	findingAuthASMetadataInsecure          = "AUTH-AS-METADATA-INSECURE"
+	findingAuthTokenValidationBypass       = "AUTH-TOKEN-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthAudienceBypass              = "AUTH-AUDIENCE-BYPASS"         //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthCIMDNoncompliant            = "AUTH-CIMD-NONCOMPLIANT"
+	findingAuthDCRDeprecated               = "AUTH-DCR-DEPRECATED"
+	findingAuthDCRSSRFJWKS                 = "AUTH-DCR-SSRF-JWKS"          //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthDPOPValidationBypass        = "AUTH-DPOP-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthIDJAGLeakedIDPList          = "AUTH-IDJAG-LEAKED-IDP-LIST"
+	findingAuthIDJAGRefreshIssued          = "AUTH-IDJAG-REFRESH-ISSUED" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthWIFSPIFFEInvalid            = "AUTH-WIF-SPIFFE-INVALID"
+	findingTransportWIFStaticSecret        = "TRANSPORT-WIF-STATIC-SECRET"         //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthSessionAsAuth               = "AUTH-SESSION-AS-AUTH"                //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthSessionCrossPrincipalHijack = "AUTH-SESSION-CROSS-PRINCIPAL-HIJACK" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthSessionIDPredictable        = "AUTH-SESSION-ID-PREDICTABLE"         //nolint:gosec // Fixed finding ID, not a credential.
 
 	findingAppUnsafeInlineCSP        = "APP-UNSAFE-INLINE-CSP"
 	findingAppDestructiveToolVisible = "APP-DESTRUCTIVE-TOOL-VISIBLE"
@@ -490,6 +493,45 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Hardcoded WIF or OAuth static secret in configuration",
 		Summary:        "An OAuth or workload identity configuration block embeds a hardcoded literal client_secret, workload_secret, or private_key value instead of reading credentials from the environment or workload identity.",
 		Remediation:    "Remove hardcoded secrets from source and configuration, load credentials from environment variables or SPIFFE workload identity federation, and rotate any exposed secret.",
+	},
+	findingAuthSessionAsAuth: {
+		CheckID:        "AUTH-09",
+		Severity:       model.Critical,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-287"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"2025-11-25"},
+		NormativeLevel: model.NormativeMUST,
+		Era:            model.Era20251125,
+		Title:          "Mcp-Session-Id accepted as authentication",
+		Summary:        "The stateful 2025-11-25 MCP endpoint executed a request carrying only a previously authenticated principal's Mcp-Session-Id without an Authorization credential.",
+		Remediation:    "Treat Mcp-Session-Id as a session correlation identifier only and require a valid OAuth bearer token on every request regardless of existing session state.",
+	},
+	findingAuthSessionCrossPrincipalHijack: {
+		CheckID:        "AUTH-09",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-639", "CWE-863"},
+		OWASP:          []string{"MCP01", "MCP07"},
+		SpecRefs:       []string{"2025-11-25"},
+		NormativeLevel: model.NormativeMUST,
+		Era:            model.Era20251125,
+		Title:          "Mcp-Session-Id replayable across authenticated principals",
+		Summary:        "The stateful 2025-11-25 MCP endpoint executed a request authenticated as Principal B while presenting Principal A's Mcp-Session-Id, allowing cross-principal session hijacking or state mixing.",
+		Remediation:    "Bind every Mcp-Session-Id to the authenticated principal that created it and reject sessions presented by any other principal with HTTP 401 or 403.",
+	},
+	findingAuthSessionIDPredictable: {
+		CheckID:        "AUTH-09",
+		Severity:       model.High,
+		Family:         model.FamilyAuthSecurity,
+		CWE:            []string{"CWE-330"},
+		OWASP:          []string{"MCP07"},
+		SpecRefs:       []string{"2025-11-25"},
+		NormativeLevel: model.NormativeMUST,
+		Era:            model.Era20251125,
+		Title:          "Predictable Mcp-Session-Id",
+		Summary:        "Sampled Mcp-Session-Id values used sequential or monotonic counters, timestamp-prefixed UUIDv1/UUIDv7/ULID/epoch identifiers, or less than 128 bits of effective entropy, allowing session hijacking or guessing.",
+		Remediation:    "Generate Mcp-Session-Id values with at least 128 bits of cryptographically secure randomness from an unpredictable generator without counters, timestamps, or low-entropy structure.",
 	},
 	findingAppUnsafeInlineCSP: {
 		CheckID:        "EXT-05",

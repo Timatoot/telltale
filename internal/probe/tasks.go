@@ -227,7 +227,7 @@ func CheckTaskEntropy(cc *CheckContext) CheckResult {
 	if len(ids) == 0 {
 		return CheckResult{Status: StatusCompleted, Detail: "server did not create tasks during sampling (not_applicable)"}
 	}
-	reason, predictable := analyzeTaskIDPredictability(ids, time.Now())
+	reason, predictable := analyzeIDPredictability(ids, time.Now())
 	if !predictable {
 		return CheckResult{Status: StatusCompleted, Detail: fmt.Sprintf("sampled %d task IDs; no predictability indicators found", len(ids))}
 	}
@@ -706,7 +706,10 @@ func taskNormalizeOracleMessage(message, existingID, nonexistentID string) strin
 	return strings.Join(strings.Fields(normalized), " ")
 }
 
-func analyzeTaskIDPredictability(ids []string, now time.Time) (string, bool) {
+// analyzeIDPredictability evaluates sampled identifiers for sequential
+// counters, timestamp-prefixed formats, and low effective entropy. It is shared
+// by EXT-02 task ID sampling and AUTH-09 session ID sampling.
+func analyzeIDPredictability(ids []string, now time.Time) (string, bool) {
 	if len(ids) == 0 {
 		return "", false
 	}
@@ -720,6 +723,10 @@ func analyzeTaskIDPredictability(ids []string, now time.Time) (string, bool) {
 		return "low-entropy taskId (<128 bits effective)", true
 	}
 	return "", false
+}
+
+func analyzeTaskIDPredictability(ids []string, now time.Time) (string, bool) {
+	return analyzeIDPredictability(ids, now)
 }
 
 func taskIDsSequentialCounter(ids []string) bool {
