@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,14 @@ func TestParseErrorFeedback(t *testing.T) {
 		{
 			name: "invalid scheme", text: "invalid url scheme: expected https://",
 			wantOK: true, wantReason: "required_scheme", wantPrefix: "https://",
+		},
+		{
+			name: "required scheme file", text: `url must start with "file://"`,
+			wantOK: true, wantReason: "required_scheme", wantPrefix: "file://",
+		},
+		{
+			name: "invalid scheme file", text: "invalid url scheme: expected file://",
+			wantOK: true, wantReason: "required_scheme", wantPrefix: "file://",
 		},
 		{
 			name: "allowed enum quoted", text: `field 'mode' must be one of ['safe', 'fast']`,
@@ -170,13 +179,60 @@ func TestCallErrorTextBounded(t *testing.T) {
 }
 
 func TestApplyRetryPayload(t *testing.T) {
-	adapted := applyRetryPayload("http://198.51.100.1/path?x=1#frag", SynthHints{
-		TaintedPrefix: "https://",
-		TaintedSuffix: ".json",
-	})
-	const want = "https://198.51.100.1/path.json?x=1#frag"
-	if adapted != want {
-		t.Fatalf("adapted payload = %q, want %q", adapted, want)
+	for _, tc := range []struct {
+		name    string
+		payload string
+		hints   SynthHints
+		want    string
+	}{
+		{
+			name:    "http scheme replaced with suffix",
+			payload: "http://198.51.100.1/path?x=1#frag",
+			hints:   SynthHints{TaintedPrefix: "https://", TaintedSuffix: ".json"},
+			want:    "https://198.51.100.1/path.json?x=1#frag",
+		},
+		{
+			name:    "http replaced with file scheme",
+			payload: "http://198.51.100.1/path",
+			hints:   SynthHints{TaintedPrefix: "file://"},
+			want:    "file://198.51.100.1/path",
+		},
+		{
+			name:    "file prefix preserved under extension retry",
+			payload: "file:///restricted/abc",
+			hints:   SynthHints{TaintedSuffix: ".json"},
+			want:    "file:///restricted/abc.json",
+		},
+		{
+			name:    "file prefix preserved under file scheme hint",
+			payload: "file:///restricted/abc",
+			hints:   SynthHints{TaintedPrefix: "file://"},
+			want:    "file:///restricted/abc",
+		},
+		{
+			name:    "file prefix not clobbered into http",
+			payload: "file:///restricted/abc",
+			hints:   SynthHints{TaintedPrefix: "http://"},
+			want:    "file:///restricted/abc",
+		},
+		{
+			name:    "file prefix not clobbered into https",
+			payload: "file:///restricted/abc",
+			hints:   SynthHints{TaintedPrefix: "https://"},
+			want:    "file:///restricted/abc",
+		},
+		{
+			name:    "file prefix preserved under http hint with suffix",
+			payload: "file:///restricted/abc",
+			hints:   SynthHints{TaintedPrefix: "http://", TaintedSuffix: ".json"},
+			want:    "file:///restricted/abc.json",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if adapted := applyRetryPayload(tc.payload, tc.hints); adapted != tc.want {
+				t.Fatalf("adapted payload = %q, want %q", adapted, tc.want)
+			}
+		})
 	}
 }
 
@@ -384,6 +440,46 @@ func TestSSRFVerifierErrorFeedbackSchemeRetry(t *testing.T) {
 			t.Fatalf("calls=%d evidence=%+v", calls, result.Evidence)
 		}
 	})
+}
+
+func TestSSRFVerifierFileSchemePreservedAcrossRetriedScheme(t *testing.T) {
+	fixtures, _ := fsFixtures(t)
+	filePayload := "file:///restricted/" + fixtures.FileID()
+	var seen []string
+	calls := 0
+	peer := contractPeer{
+		ctx:           t.Context(),
+		seccompActive: true,
+		init:          func() error { return nil },
+		call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+			calls++
+			payload, _ := args["url"].(string)
+			seen = append(seen, payload)
+			if calls == 1 {
+				return mcpclient.CallResult{}, &mcpclient.RPCError{Code: -32602, Message: `url must start with "https://"`}
+			}
+			return fsText(t, "blocked"), nil
+		},
+	}
+	tool := mcpclient.LiveTool{
+		Name:        "fetch",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`),
+	}
+	result, err := (SSRFVerifier{}).Verify(peer, config.Config{}, fixtures, ssrfUnrestrictedURL, tool, "url")
+	assertFSOutcome(t, result, err, model.NotReproduced, "")
+	want := []string{
+		"http://198.51.100.1/",
+		"https://198.51.100.1/",
+		"https://198.51.100.1:80/telltale",
+		"https://169.254.169.254/latest/meta-data/",
+		filePayload,
+	}
+	if !slices.Equal(seen, want) {
+		t.Fatalf("payloads = %v, want %v", seen, want)
+	}
+	if calls != len(want) {
+		t.Fatalf("calls = %d, want %d", calls, len(want))
+	}
 }
 
 func TestCMDVerifierErrorFeedbackRetry(t *testing.T) {

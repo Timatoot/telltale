@@ -37,8 +37,8 @@ var (
 		regexp.MustCompile(`(?i)only (\.[A-Za-z0-9]+) files (?:are )?supported`),
 	}
 	retrySchemePatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)must start with ['"\x60]?(https?://)['"\x60]?`),
-		regexp.MustCompile(`(?i)invalid (?:url )?scheme.*(https?://)`),
+		regexp.MustCompile(`(?i)must start with ['"\x60]?((?:https?|file)://)['"\x60]?`),
+		regexp.MustCompile(`(?i)invalid (?:url )?scheme.*((?:https?|file)://)`),
 	}
 	retryEnumPattern = regexp.MustCompile(`(?i)['"\x60]?([A-Za-z_][A-Za-z0-9_-]*)['"\x60]? must be one of:? \[?['"\x60]?([A-Za-z0-9_.-]+)['"\x60]?`)
 )
@@ -104,7 +104,7 @@ func ParseErrorFeedback(errText string, existingArgs map[string]any, taintedPara
 			continue
 		}
 		scheme := strings.ToLower(raw)
-		if scheme != "http://" && scheme != "https://" {
+		if scheme != "http://" && scheme != "https://" && scheme != "file://" {
 			continue
 		}
 		return RetryHint{
@@ -318,17 +318,22 @@ func planResourceCall(uriTemplate, taintedParam, payload string, hints SynthHint
 }
 
 // applyRetryPayload adapts a tainted payload for a scheme or extension retry.
-// A scheme prefix replaces an existing http(s) scheme so the RFC 5737 host is
-// preserved; an extension suffix is inserted before any query or fragment.
+// A scheme prefix replaces an existing http(s) or file scheme so the target
+// host or fixture path is preserved; an explicit file:// probe is never
+// rewritten into an http(s) URL by a scheme-mismatch hint (SRK-RISK-05). An
+// extension suffix is inserted before any query or fragment.
 func applyRetryPayload(payload string, hints SynthHints) string {
 	adapted := payload
 	if hints.TaintedPrefix != "" {
-		if rest, ok := strings.CutPrefix(adapted, "http://"); ok {
-			adapted = rest
-		} else if rest, ok := strings.CutPrefix(adapted, "https://"); ok {
-			adapted = rest
+		if !strings.HasPrefix(adapted, "file://") || hints.TaintedPrefix == "file://" {
+			for _, scheme := range []string{"http://", "https://", "file://"} {
+				if rest, ok := strings.CutPrefix(adapted, scheme); ok {
+					adapted = rest
+					break
+				}
+			}
+			adapted = hints.TaintedPrefix + adapted
 		}
-		adapted = hints.TaintedPrefix + adapted
 	}
 	if hints.TaintedSuffix != "" {
 		if i := strings.IndexAny(adapted, "?#"); i >= 0 {

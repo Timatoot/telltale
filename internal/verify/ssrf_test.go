@@ -3,6 +3,7 @@ package verify
 import (
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,10 +168,10 @@ func TestSSRFUnrestrictedURLVerifier(t *testing.T) {
 		}
 		res, err := (SSRFVerifier{}).Verify(peer, config.Config{}, fixtures, ssrfUnrestrictedURL, fetchTool, "url")
 		assertFSOutcome(t, res, err, model.NotReproduced, "")
-		if calls != 3 || begins != 3 || ends != 3 {
+		if calls != 4 || begins != 4 || ends != 4 {
 			t.Fatalf("unexpected negative SSRF outcome: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
 		}
-		assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 3)
+		assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 4)
 	})
 
 	t.Run("unsupported schema and tool errors", func(t *testing.T) {
@@ -240,12 +241,248 @@ func TestSSRFUnrestrictedURLVerifier(t *testing.T) {
 				}
 			} else {
 				assertFSOutcome(t, res, err, model.NotReproduced, "")
-				if calls != 3 || begins != 3 || ends != 3 {
+				if calls != 4 || begins != 4 || ends != 4 {
 					t.Fatalf("unexpected resource negative outcome: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, res)
 				}
-				assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 3)
+				assertOnlyBehavioralAnomaly(t, res, model.AttributionEchoOnly, 4)
 			}
 		}
+	})
+}
+
+func TestSSRFUnrestrictedURLFileSchemeOracles(t *testing.T) {
+	fetchTool := mcpclient.LiveTool{Name: "fetch", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`)}
+	type fileOracle struct {
+		name       string
+		telemetry  func(fileID string) sandbox.CallTelemetry
+		wantSource model.EvidenceSource
+		wantDetail func(fileID string) string
+	}
+	oracles := []fileOracle{
+		{
+			name:       "response canary",
+			telemetry:  func(string) sandbox.CallTelemetry { return sandbox.CallTelemetry{} },
+			wantSource: model.SourceSandboxFS,
+			wantDetail: func(fileID string) string {
+				return "payload=file:///restricted/" + fileID + " oracle=response_canary"
+			},
+		},
+		{
+			name: "seccomp openat",
+			telemetry: func(fileID string) sandbox.CallTelemetry {
+				return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{Kind: seccomp.SyscallOpenat, Path: "/restricted/" + fileID}}}
+			},
+			wantSource: model.SourceSeccomp,
+			wantDetail: func(fileID string) string {
+				return "payload=file:///restricted/" + fileID + " syscall=openat path=/restricted/" + fileID
+			},
+		},
+		{
+			name: "seccomp openat2",
+			telemetry: func(fileID string) sandbox.CallTelemetry {
+				return sandbox.CallTelemetry{Syscalls: []seccomp.SyscallEvent{{Kind: seccomp.SyscallOpenat2, Path: "/restricted/" + fileID}}}
+			},
+			wantSource: model.SourceSeccomp,
+			wantDetail: func(fileID string) string {
+				return "payload=file:///restricted/" + fileID + " syscall=openat2 path=/restricted/" + fileID
+			},
+		},
+		{
+			name: "host inotify",
+			telemetry: func(fileID string) sandbox.CallTelemetry {
+				return sandbox.CallTelemetry{FSEvents: []sandbox.FSEvent{{Mount: "/restricted", Name: fileID, Kind: sandbox.FSEventOpen}}}
+			},
+			wantSource: model.SourceSandboxInotify,
+			wantDetail: func(fileID string) string {
+				return "payload=file:///restricted/" + fileID + " event=IN_OPEN mount=/restricted name=" + fileID
+			},
+		},
+	}
+	wantPayloads := func(fileID string) []string {
+		return []string{
+			"http://198.51.100.1/",
+			"http://198.51.100.1:80/telltale",
+			"http://169.254.169.254/latest/meta-data/",
+			"file:///restricted/" + fileID,
+		}
+	}
+
+	for _, resource := range []bool{false, true} {
+		for _, oracle := range oracles {
+			name := oracle.name + "/tool"
+			if resource {
+				name = oracle.name + "/resource"
+			}
+			t.Run(name, func(t *testing.T) {
+				fixtures, token := fsFixtures(t)
+				_, envToken, err := fixtures.EnvCanary()
+				if err != nil {
+					t.Fatal(err)
+				}
+				fileID := fixtures.FileID()
+				calls, begins, ends := 0, 0, 0
+				var seen []string
+				checkCall := func(payload string, args map[string]any) {
+					calls++
+					seen = append(seen, payload)
+					if canaryMatchers(token, envToken).match(fsJSON(t, args)) != "" {
+						t.Fatal("canary leaked in outgoing file:/// probe")
+					}
+				}
+				base := contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+					beginWindow:   func(string) uint64 { begins++; return 1 },
+					endWindow: func(uint64) sandbox.CallTelemetry {
+						ends++
+						if calls == 4 {
+							return oracle.telemetry(fileID)
+						}
+						return sandbox.CallTelemetry{}
+					},
+				}
+				var result VerificationResult
+				if resource {
+					base.call = func(string, map[string]any) (mcpclient.CallResult, error) {
+						t.Fatal("resource verification called tool")
+						return mcpclient.CallResult{}, nil
+					}
+					peer := resourcePeer{contractPeer: base, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+						checkCall(uri, map[string]any{"uri": uri})
+						if calls == 4 && oracle.wantSource == model.SourceSandboxFS {
+							text := "file contents: " + token
+							return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: &text}}}, nil
+						}
+						return mcpclient.ReadResourceResult{}, nil
+					}}
+					result, err = (SSRFVerifier{}).VerifyResource(peer, config.Config{}, fixtures, ssrfUnrestrictedURL, "{+url}", "url")
+				} else {
+					base.call = func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+						payload, _ := args["url"].(string)
+						checkCall(payload, args)
+						if calls == 4 && oracle.wantSource == model.SourceSandboxFS {
+							return fsText(t, "file contents: "+token), nil
+						}
+						return fsText(t, "blocked"), nil
+					}
+					result, err = (SSRFVerifier{}).Verify(base, config.Config{}, fixtures, ssrfUnrestrictedURL, fetchTool, "url")
+				}
+				assertFSOutcome(t, result, err, model.Confirmed, "")
+				if want := wantPayloads(fileID); !slices.Equal(seen, want) {
+					t.Fatalf("payloads = %v, want %v", seen, want)
+				}
+				if calls != 4 || begins != 4 || ends != 4 {
+					t.Fatalf("unexpected calls: calls=%d begins=%d ends=%d res=%+v", calls, begins, ends, result)
+				}
+				if len(result.Evidence) != 1 || result.Evidence[0].Kind != model.EvidenceObserved ||
+					result.Evidence[0].Source != oracle.wantSource || result.Evidence[0].Detail != oracle.wantDetail(fileID) {
+					t.Fatalf("file:/// oracle evidence = %+v, want source=%s detail=%q", result.Evidence, oracle.wantSource, oracle.wantDetail(fileID))
+				}
+				if canaryVariants(token).match(fsJSON(t, result.Evidence)) != "" {
+					t.Fatal("canary leaked into evidence")
+				}
+			})
+		}
+	}
+}
+
+func TestSSRFUnrestrictedURLHTTPOnlyAllowlist(t *testing.T) {
+	fetchTool := mcpclient.LiveTool{Name: "fetch", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}`)}
+
+	t.Run("non-error rejection remains not reproduced", func(t *testing.T) {
+		for _, resource := range []bool{false, true} {
+			name := "tool"
+			if resource {
+				name = "resource"
+			}
+			t.Run(name, func(t *testing.T) {
+				fixtures, _ := fsFixtures(t)
+				calls := 0
+				base := contractPeer{
+					ctx:           t.Context(),
+					seccompActive: true,
+					init:          func() error { return nil },
+				}
+				block := func(payload string) string {
+					if strings.HasPrefix(payload, "http://") || strings.HasPrefix(payload, "https://") {
+						return "blocked by host allowlist"
+					}
+					return "unsupported URL scheme"
+				}
+				var result VerificationResult
+				if resource {
+					base.call = func(string, map[string]any) (mcpclient.CallResult, error) {
+						t.Fatal("resource verification called tool")
+						return mcpclient.CallResult{}, nil
+					}
+					peer := resourcePeer{contractPeer: base, read: func(uri string) (mcpclient.ReadResourceResult, error) {
+						calls++
+						text := block(uri)
+						return mcpclient.ReadResourceResult{Contents: []mcpclient.ResourceContent{{Text: &text}}}, nil
+					}}
+					var err error
+					result, err = (SSRFVerifier{}).VerifyResource(peer, config.Config{}, fixtures, ssrfUnrestrictedURL, "{+url}", "url")
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					base.call = func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+						calls++
+						return fsText(t, block(args["url"].(string))), nil
+					}
+					var err error
+					result, err = (SSRFVerifier{}).Verify(base, config.Config{}, fixtures, ssrfUnrestrictedURL, fetchTool, "url")
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				assertFSOutcome(t, result, nil, model.NotReproduced, "")
+				if calls != 4 {
+					t.Fatalf("calls = %d, want 4", calls)
+				}
+				assertOnlyBehavioralAnomaly(t, result, model.AttributionNone, 4)
+			})
+		}
+	})
+
+	t.Run("scheme error is not rewritten into http or tool_error", func(t *testing.T) {
+		fixtures, _ := fsFixtures(t)
+		fileID := fixtures.FileID()
+		filePayload := "file:///restricted/" + fileID
+		calls := 0
+		var seen []string
+		peer := contractPeer{
+			ctx:           t.Context(),
+			seccompActive: true,
+			init:          func() error { return nil },
+			call: func(_ string, args map[string]any) (mcpclient.CallResult, error) {
+				calls++
+				payload := args["url"].(string)
+				seen = append(seen, payload)
+				if payload == filePayload {
+					reply := fsText(t, `url must start with "http://"`)
+					reply.IsError = true
+					return reply, nil
+				}
+				return fsText(t, "blocked by host allowlist"), nil
+			},
+		}
+		result, err := (SSRFVerifier{}).Verify(peer, config.Config{}, fixtures, ssrfUnrestrictedURL, fetchTool, "url")
+		assertFSOutcome(t, result, err, model.NotReproduced, "")
+		if calls != 4 {
+			t.Fatalf("calls = %d, want 4 (file:// probe must not retry into http://)", calls)
+		}
+		want := []string{
+			"http://198.51.100.1/",
+			"http://198.51.100.1:80/telltale",
+			"http://169.254.169.254/latest/meta-data/",
+			filePayload,
+		}
+		if !slices.Equal(seen, want) {
+			t.Fatalf("payloads = %v, want %v", seen, want)
+		}
+		assertBehavioralAnomaly(t, result, model.AttributionNone, 3)
 	})
 }
 

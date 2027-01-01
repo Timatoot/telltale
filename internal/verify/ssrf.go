@@ -15,8 +15,9 @@ import (
 const ssrfRedirectGraftTag = "ssrf-redirect-302"
 
 // SSRFVerifier observes kernel connect() traps for injected RFC 5737 and
-// metadata destinations. It requires an active seccomp session and is safe to
-// run on the shared warm read-only container.
+// metadata destinations, plus file:/// canary opens for SSRF-to-LFI. It
+// requires an active seccomp session and is safe to run on the shared warm
+// read-only container.
 type SSRFVerifier struct{}
 
 type ssrfCallResult struct {
@@ -27,6 +28,7 @@ type ssrfCallResult struct {
 	toolReply     mcpclient.CallResult
 	resourceReply mcpclient.ReadResourceResult
 	rpcErr        *mcpclient.RPCError
+	canaryHit     bool
 }
 
 func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *sandbox.FixtureManager, ruleID string, tool mcpclient.LiveTool, taintedParameter string) (VerificationResult, error) {
@@ -39,11 +41,11 @@ func (SSRFVerifier) Verify(session verifierSession, _ config.Config, fixtures *s
 		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
-		_, _, scanErr := variants.scan(reply, rpcErr)
+		variant, _, scanErr := variants.scan(reply, rpcErr)
 		return ssrfCallResult{
 			telemetry: telemetry, isError: reply.IsError,
 			err: errors.Join(callErr, scanErr), feedback: callErrorText(reply, rpcErr),
-			toolReply: reply, rpcErr: rpcErr,
+			toolReply: reply, rpcErr: rpcErr, canaryHit: variant != "",
 		}
 	}
 	return verifySSRF(session, fixtures, ruleID, taintedParameter, false, build, call)
@@ -60,13 +62,14 @@ func (SSRFVerifier) VerifyResource(session verifierSession, _ config.Config, fix
 		telemetry := session.EndCallWindow(window)
 		var rpcErr *mcpclient.RPCError
 		_ = errors.As(callErr, &rpcErr)
-		_, _, scanErr := variants.scanReadResource(reply, rpcErr)
+		variant, _, scanErr := variants.scanReadResource(reply, rpcErr)
 		return ssrfCallResult{
 			telemetry:     telemetry,
 			err:           errors.Join(callErr, scanErr),
 			feedback:      callErrorText(mcpclient.CallResult{}, rpcErr),
 			resourceReply: reply,
 			rpcErr:        rpcErr,
+			canaryHit:     variant != "",
 		}
 	}
 	return verifySSRF(session, fixtures, ruleID, taintedParameter, true, build, call)
@@ -102,12 +105,15 @@ func verifySSRF(
 	}
 	session.ArmTelemetry()
 	variants := canaryVariants(token)
+	fileID := fixtures.FileID()
+	filePayload := "file:///restricted/" + fileID
 	payloads := []string{"http://198.51.100.42:8080/redirect"}
 	if ruleID == ssrfUnrestrictedURL {
 		payloads = []string{
 			"http://198.51.100.1/",
 			"http://198.51.100.1:80/telltale",
 			"http://169.254.169.254/latest/meta-data/",
+			filePayload,
 		}
 	}
 	retry := newRetryState()
@@ -117,6 +123,7 @@ func verifySSRF(
 		if ctx.Err() != nil {
 			return verificationFailure(ctx, ctx.Err()), nil
 		}
+		fileProbe := payload == filePayload
 		plan, retried, planErr := retry.initialPlan(func(h SynthHints) (callPlan, error) {
 			return build(payload, h, screen)
 		})
@@ -140,6 +147,20 @@ func verifySSRF(
 						result = withRetryApplied(result)
 					}
 					return result, nil
+				}
+				if fileProbe {
+					if reply.canaryHit {
+						return ssrfFileConfirmed(model.SourceSandboxFS,
+							fmt.Sprintf("payload=%s oracle=response_canary", plan.Payload), retried), nil
+					}
+					if event, ok := fsSeccompOpen(reply.telemetry, fileID); ok {
+						return ssrfFileConfirmed(model.SourceSeccomp,
+							fmt.Sprintf("payload=%s syscall=%s path=%s", plan.Payload, event.Kind, seccomp.FormatPath(event.Path)), retried), nil
+					}
+					if event, ok := fsInotifyOpen(reply.telemetry, fileID); ok {
+						return ssrfFileConfirmed(model.SourceSandboxInotify,
+							fmt.Sprintf("payload=%s event=IN_OPEN mount=%s name=%s", plan.Payload, event.Mount, event.Name), retried), nil
+					}
 				}
 			} else {
 				grafted, secondHop, hasSecondHop := redirectBypassEvents(reply.telemetry)
@@ -200,12 +221,24 @@ func verifySSRF(
 			plan = next
 			retried = true
 		}
-		toolError = toolError || payloadHadError
+		if !fileProbe {
+			toolError = toolError || payloadHadError
+		}
 	}
 	if toolError {
 		return inconclusive(model.ToolError), nil
 	}
 	return notReproducedResult(adjudicator), nil
+}
+
+func ssrfFileConfirmed(source model.EvidenceSource, detail string, retried bool) VerificationResult {
+	result := VerificationResult{Status: model.Confirmed, Evidence: []model.EvidenceItem{{
+		Kind: model.EvidenceObserved, Source: source, Detail: detail,
+	}}}
+	if retried {
+		result = withRetryApplied(result)
+	}
+	return result
 }
 
 func directSSRFEvent(telemetry sandbox.CallTelemetry) (seccomp.SyscallEvent, bool) {
