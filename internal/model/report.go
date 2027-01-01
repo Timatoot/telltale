@@ -355,12 +355,16 @@ type InstructionFact struct {
 	Resolved      bool     `json:"resolved"`
 }
 
+// KindWebSocket identifies statically extracted WebSocket MCP transports.
+const KindWebSocket = "websocket"
+
 type TransportFact struct {
 	// An explicit nonliteral bind is unknown, distinct from an omitted host.
 	BindHostUnresolved           bool     `json:"-"`
 	DNSRebindingDisabledExplicit bool     `json:"-"`
 	WildcardAllowedHosts         bool     `json:"-"`
 	UnmountedHelper              bool     `json:"-"`
+	WeakSessionIDGenerator       bool     `json:"-"`
 	TransportID                  string   `json:"transport_id"`
 	Kind                         string   `json:"kind"`
 	Location                     Location `json:"location"`

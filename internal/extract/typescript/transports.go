@@ -909,7 +909,46 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 					}
 				})
 			}
+		case "on", "once", "addListener":
+			receiverID := f.transportNode(obj, env)
+			if receiverID == 0 && kind(unwrapExpr(obj)) == "new_expression" {
+				if ctorRef := f.reference(unwrapExpr(obj).ChildByFieldName("constructor"), env); f.isTSWebSocketServerRef(ctorRef) {
+					f.tsRegisterWebSocketServer(unwrapExpr(obj), env)
+					receiverID = unwrapExpr(obj).Id()
+				}
+			}
+			if cand := f.wsCandidates[receiverID]; cand != nil {
+				if event := f.literal(f.constantValue(firstArg)); event != nil && (*event == "connection" || *event == "upgrade") {
+					if f.tsWebSocketEventArgsProtected(n.ChildByFieldName("arguments"), env) {
+						cand.protected = true
+					}
+					if f.tsWebSocketEventArgsConnect(n.ChildByFieldName("arguments"), env) {
+						f.mcpConnectCalls = true
+					}
+				}
+			}
+		case "handleUpgrade":
+			receiverID := f.transportNode(obj, env)
+			if cand := f.wsCandidates[receiverID]; cand != nil {
+				handler := owner
+				for handler == nil || !isFunction(handler) {
+					if handler == nil {
+						handler = n
+					}
+					handler = handler.Parent()
+					if handler == nil {
+						break
+					}
+				}
+				if handler != nil && isFunction(handler) && f.tsWebSocketProtectedNode(handler, env, 0, make(map[uintptr]bool)) {
+					cand.protected = true
+				}
+			}
 		case "connect":
+			receiverText := strings.ToLower(f.text(obj))
+			if objRef := f.reference(obj, env); isServerInstanceRole(objRef.role) || objRef.role == constructor || objRef.role == lowConstructor || objRef.role == fastConstructor || strings.Contains(receiverText, "server") || strings.Contains(receiverText, "mcp") || strings.Contains(receiverText, "srv") {
+				f.mcpConnectCalls = true
+			}
 			transportID := f.transportNode(firstArg, env)
 			f.transports.Inherit(transportID, body)
 			if body != 0 {
@@ -1042,6 +1081,15 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, owner *sitter.Nod
 				f.headerGuard(n, owner, key, env)
 			}
 		}
+	}
+	if n.Kind() == "new_expression" && f.isTSWebSocketServerRef(ref) {
+		f.tsRegisterWebSocketServer(n, env)
+		return
+	}
+	if kindName == "streamable_http" {
+		f.deferTransport(func() {
+			f.inspectTSSessionIDGenerator(id, firstArg, env)
+		})
 	}
 	if kindName != "" {
 		loc := *f.location(n)

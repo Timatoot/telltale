@@ -606,6 +606,10 @@ type sourceFile struct {
 	transports               facts.TransportIndex
 	transportActions         []func()
 	transportSharedChecks    []func()
+	wsCandidates             map[uintptr]*tsWebSocketCandidate
+	wsCandidateOrder         []uintptr
+	mcpConnectCalls          bool
+	mcpJSONRPC               bool
 	cliWildcardAllowedHosts  bool
 	urlGuardChecks           []func()
 	routerActions            []func()

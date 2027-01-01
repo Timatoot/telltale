@@ -554,6 +554,19 @@ func (f *sourceFile) transportCall(n *sitter.Node, env *scope, body uintptr) {
 			}
 		}
 	}
+	if isPyWebSocketServerName(name, f.text(fn)) {
+		f.declarePyWebSocket(n, env)
+		return
+	}
+	if method == "run" && f.isPyWebSocketDispatch(body) && f.pyIsMCPServerExpr(receiverExpr, env) {
+		f.declarePyWebSocket(n, env)
+		return
+	}
+	if isPyWebSocketRouteName(name) {
+		f.registerPyWebSocketRouteCall(n, args, env)
+		return
+	}
+	f.inspectPySessionIDGenerator(n, name, args, env)
 	kind := ""
 	switch {
 	case isConstructor(name):
@@ -840,6 +853,9 @@ func (f *sourceFile) transportDecorator(n *sitter.Node, app uintptr, appSym fact
 		}
 	case "get", "post", "put", "delete", "patch", "options", "head", "api_route", "route", "websocket":
 		f.markPyRouteHandler(body)
+		if method == "websocket" {
+			f.markPyWebSocketRoute(body, app)
+		}
 		f.transports.Mount(body, app)
 		for dep := range children(f.keyword(args, "dependencies")) {
 			f.transports.Inherit(body, f.transportNode(dep, env))

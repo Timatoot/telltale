@@ -16,6 +16,19 @@ import (
 func EvaluateTransports(transports []model.TransportFact, verify bool) []model.Finding {
 	var findings []model.Finding
 	for _, t := range transports {
+		if t.Kind == model.KindWebSocket {
+			ordinal, _ := strconv.Atoi(t.TransportID[strings.LastIndexByte(t.TransportID, '#')+1:])
+			if !t.DNSRebindingProtected {
+				fp := model.TransportFingerprint(wsMissingOrigin, t.Location.Path, t.Kind, "ws_missing_origin", ordinal)
+				f := staticFinding(wsMissingOrigin, "", &t.Location, fp, model.EvidenceItem{Kind: model.EvidenceInferred, Source: model.SourceTreeSitter, Detail: "ws_missing_origin"})
+				f.SurfaceID = t.TransportID
+				if verify {
+					f.DynamicStatus = model.NotApplicable
+				}
+				findings = append(findings, f)
+			}
+			continue
+		}
 		if t.Kind != "sse" && t.Kind != "streamable_http" {
 			continue
 		}
@@ -37,6 +50,9 @@ func EvaluateTransports(transports []model.TransportFact, verify bool) []model.F
 		}
 		emit := func(id, trigger string) {
 			emitWithSeverity(id, trigger, "")
+		}
+		if t.WeakSessionIDGenerator {
+			emit(weakSessionID, "weak_session_id_generator")
 		}
 		if t.SharedServerInstance || t.SharedTransportInstance {
 			trigger := "shared_server_instance"
@@ -299,6 +315,14 @@ type staticV13Metadata struct {
 var staticRuleV13Metadata = map[string]staticV13Metadata{
 	sharedServerInstance: {
 		owasp:          []string{"MCP01", "MCP07"},
+		normativeLevel: model.NormativeMUST,
+	},
+	weakSessionID: {
+		owasp:          []string{"MCP07"},
+		normativeLevel: model.NormativeMUST,
+	},
+	wsMissingOrigin: {
+		owasp:          []string{"MCP07"},
 		normativeLevel: model.NormativeMUST,
 	},
 	wifSPIFFEInvalid: {

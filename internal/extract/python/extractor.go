@@ -333,49 +333,54 @@ type sourceFile struct {
 	manifests  map[string][]byte
 	helperRefs []helperReference
 
-	handlers                []handlerUse
-	lowHandlers             map[uintptr]lowHandler
-	listings                []listedTool
-	resourceLists           map[uintptr]bool
-	resourceReaders         []*sitter.Node
-	transports              facts.TransportIndex
-	transportRouteHandlers  map[uintptr]bool
-	transportSharedChecks   []func()
-	cliWildcardAllowedHosts bool
-	methodWrites            map[uintptr]map[string]bool
-	classFieldWrites        map[uintptr]map[string]bool
-	initFieldSeen           map[uintptr]map[string]bool
-	unstable                map[string]bool
-	filteredStatic          map[string]bool
-	filteredStaticStates    map[string]*filteredStaticState
-	localWrites             map[uintptr]map[string]bool
-	serverClasses           map[uintptr]serverKind
-	wrapperClasses          map[uintptr]*fastWrapperClass
-	pendingClassMethods     []pendingClassMethod
-	lowListBuilds           map[uintptr]map[string]*toolListExpr
-	lowInstances            map[uintptr]*lowServer
-	instanceIDs             map[uintptr]uint64
-	nextInstanceID          uint64
-	nextProvisionalID       uint64
-	fnIDs                   map[uintptr]uint64
-	nextFnID                uint64
-	fnTransportReturn       map[uint64]uintptr
-	fnTransportConf         map[uint64]bool
-	classIDs                map[uintptr]uint64
-	nextClassID             uint64
-	activeProvKey           serverInstanceKey
-	provisionalGaps         map[serverInstanceKey][]model.UnresolvedRegistration
-	forwardServerCalls      []forwardServerCall
-	sdkLine                 int
-	listLine                int
-	callLine                int
-	settingsHostMutated     bool
-	settingsHostRHS         []*sitter.Node
-	hasContractSinks        bool
-	contractProofs          map[uintptr]*contractCallProof
-	contractCallArgs        map[uintptr][]facts.ContractArg
-	decoratorFactoryFns     map[uintptr]bool
-	dictKeyHelperFns        map[uintptr]bool
+	handlers                 []handlerUse
+	lowHandlers              map[uintptr]lowHandler
+	listings                 []listedTool
+	resourceLists            map[uintptr]bool
+	resourceReaders          []*sitter.Node
+	transports               facts.TransportIndex
+	transportRouteHandlers   map[uintptr]bool
+	transportSharedChecks    []func()
+	pyWebSocketRouteBodies   map[uintptr]bool
+	pyWebSocketRouteParents  map[uintptr]uintptr
+	pyWebSocketContextBodies map[uintptr]bool
+	pyWebSocketSiteByHandler map[uintptr]uintptr
+	pyFunctionNodes          map[string]*sitter.Node
+	cliWildcardAllowedHosts  bool
+	methodWrites             map[uintptr]map[string]bool
+	classFieldWrites         map[uintptr]map[string]bool
+	initFieldSeen            map[uintptr]map[string]bool
+	unstable                 map[string]bool
+	filteredStatic           map[string]bool
+	filteredStaticStates     map[string]*filteredStaticState
+	localWrites              map[uintptr]map[string]bool
+	serverClasses            map[uintptr]serverKind
+	wrapperClasses           map[uintptr]*fastWrapperClass
+	pendingClassMethods      []pendingClassMethod
+	lowListBuilds            map[uintptr]map[string]*toolListExpr
+	lowInstances             map[uintptr]*lowServer
+	instanceIDs              map[uintptr]uint64
+	nextInstanceID           uint64
+	nextProvisionalID        uint64
+	fnIDs                    map[uintptr]uint64
+	nextFnID                 uint64
+	fnTransportReturn        map[uint64]uintptr
+	fnTransportConf          map[uint64]bool
+	classIDs                 map[uintptr]uint64
+	nextClassID              uint64
+	activeProvKey            serverInstanceKey
+	provisionalGaps          map[serverInstanceKey][]model.UnresolvedRegistration
+	forwardServerCalls       []forwardServerCall
+	sdkLine                  int
+	listLine                 int
+	callLine                 int
+	settingsHostMutated      bool
+	settingsHostRHS          []*sitter.Node
+	hasContractSinks         bool
+	contractProofs           map[uintptr]*contractCallProof
+	contractCallArgs         map[uintptr][]facts.ContractArg
+	decoratorFactoryFns      map[uintptr]bool
+	dictKeyHelperFns         map[uintptr]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -428,6 +433,17 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	}
 	cursor := root.Walk()
 	defer cursor.Close()
+	f.pyFunctionNodes = make(map[string]*sitter.Node)
+	for stmt := range children(root) {
+		if stmt.Kind() == "decorated_definition" {
+			stmt = stmt.ChildByFieldName("definition")
+		}
+		if stmt != nil && stmt.Kind() == "function_definition" {
+			if name := stmt.ChildByFieldName("name"); name != nil {
+				f.pyFunctionNodes[f.text(name)] = stmt
+			}
+		}
+	}
 	f.graphs = make(map[uintptr]*facts.FunctionSummary)
 	f.locations = make(map[model.Location]*facts.FunctionSummary)
 	f.bodyRouters = make(map[uintptr]*routerSummary)
@@ -568,6 +584,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		f.inspectWIFAssignment(n, env)
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
 		if left.Kind() == "attribute" {
+			f.inspectPySessionAttributeAssignment(left, right, env)
 			b := f.fieldAssignment(n, env)
 			if right != nil {
 				if dict, ok := f.classInstanceDictValue(right, env); ok {
@@ -795,6 +812,15 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 				b = prev
 			}
 			b.toolDecorator = f.isToolDecoratorExpr(right, env)
+			if right != nil {
+				if u := unwrapPyExpr(right); u != nil && u.Kind() == "lambda" {
+					b.callback = u
+				} else if u != nil && u.Kind() == "identifier" {
+					if prev := env.lookup(f.text(u)); prev.callback != nil {
+						b.callback = prev.callback
+					}
+				}
+			}
 			env.bind(name, b)
 		}
 	case "as_pattern":
@@ -1448,6 +1474,7 @@ type binding struct {
 	fn              *functionDef
 	low             *lowServer
 	dispatch        *lowServer
+	callback        *sitter.Node
 	subclass        serverKind
 	baseClasses     []classBaseRef
 	origin          serverOrigin

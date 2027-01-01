@@ -45,6 +45,8 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"TRANSPORT-OAUTH-INSECURE-CONFIG", model.Medium, []string{"CWE-319", "CWE-345"}},
 		{"TRANSPORT-OAUTH-TOKEN-PASSTHROUGH", model.Medium, []string{"CWE-287"}},
 		{"TRANSPORT-SHARED-SERVER-INSTANCE", model.High, []string{"CWE-362", "CWE-200"}},
+		{"TRANSPORT-SESSION-ID-WEAK", model.Medium, []string{"CWE-330"}},
+		{"TRANSPORT-WS-MISSING-ORIGIN", model.High, []string{"CWE-346"}},
 		{"SCHEMA-XMCP-HEADER-INVALID", model.Medium, []string{"CWE-113", "CWE-20"}},
 		{"SCHEMA-XMCP-HEADER-SENSITIVE", model.High, []string{"CWE-532", "CWE-200"}},
 		{"SCHEMA-REMOTE-REF", model.High, []string{"CWE-918", "CWE-611"}},

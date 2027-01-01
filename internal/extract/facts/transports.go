@@ -35,6 +35,7 @@ type TransportOptions struct {
 	CredentialsCORS          bool
 	SharedServerInstance     bool
 	SharedTransportInstance  bool
+	WeakSessionIDGenerator   bool
 	HelperOnly               bool
 }
 
@@ -73,6 +74,7 @@ func (o *TransportOptions) guards(other TransportOptions) {
 	o.WildcardAllowedHosts = o.WildcardAllowedHosts || other.WildcardAllowedHosts
 	o.SharedServerInstance = o.SharedServerInstance || other.SharedServerInstance
 	o.SharedTransportInstance = o.SharedTransportInstance || other.SharedTransportInstance
+	o.WeakSessionIDGenerator = o.WeakSessionIDGenerator || other.WeakSessionIDGenerator
 }
 
 func (o *TransportOptions) exposure(other TransportOptions) {
@@ -979,6 +981,7 @@ func LinkTransports(ctx context.Context, summaries []TransportModuleSummary, rem
 					fact.CredentialsCORS = options.CredentialsCORS
 					fact.SharedServerInstance = options.SharedServerInstance
 					fact.SharedTransportInstance = options.SharedTransportInstance
+					fact.WeakSessionIDGenerator = options.WeakSessionIDGenerator
 				}
 				out = append(out, fact)
 			}

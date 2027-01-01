@@ -383,16 +383,18 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 }
 
 func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
-	if f.listLine != 0 && f.callLine != 0 {
-		return
-	}
 	if value := f.literal(n); value != nil {
-		line := int(n.StartPosition().Row) + 1
-		switch {
-		case *value == "tools/list" && f.listLine == 0:
-			f.listLine = line
-		case *value == "tools/call" && f.callLine == 0:
-			f.callLine = line
+		if *value == "tools/list" || *value == "tools/call" || strings.EqualFold(*value, "jsonrpc") {
+			f.mcpJSONRPC = true
+		}
+		if f.listLine == 0 || f.callLine == 0 {
+			line := int(n.StartPosition().Row) + 1
+			switch {
+			case *value == "tools/list" && f.listLine == 0:
+				f.listLine = line
+			case *value == "tools/call" && f.callLine == 0:
+				f.callLine = line
+			}
 		}
 	}
 }
