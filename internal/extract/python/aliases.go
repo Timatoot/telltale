@@ -794,10 +794,16 @@ func (f *sourceFile) rawFunctionParams(fn *sitter.Node) []rawFactoryParam {
 			continue
 		}
 		entry := rawFactoryParam{name: f.text(nameNode), node: param, kwOnly: kwOnly}
-		if param.Kind() == "list_splat_pattern" {
+		paramKind := param.Kind()
+		if paramKind == "typed_parameter" {
+			if inner := firstChild(param); inner != nil {
+				paramKind = inner.Kind()
+			}
+		}
+		if paramKind == "list_splat_pattern" {
 			entry.isArgs, entry.kwOnly = true, true
 		}
-		if param.Kind() == "dictionary_splat_pattern" {
+		if paramKind == "dictionary_splat_pattern" {
 			entry.isKwargs, entry.kwOnly = true, true
 		}
 		out = append(out, entry)
@@ -2151,6 +2157,7 @@ func applyDecoratorFactories(ctx context.Context, modules map[string]*moduleSumm
 				}
 				tool.serverKey = origin.instance
 				mod.tools = append(mod.tools, tool)
+				mod.materializedTools = true
 				continue
 			}
 			mod.deferredTools = append(mod.deferredTools, deferredToolReg{

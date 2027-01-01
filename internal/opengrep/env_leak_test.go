@@ -204,6 +204,37 @@ def run_skill() -> str:
     subprocess.run(["git", "status"], env=os.environ)
     return "ok"
 `,
+		"safe_aliased_const_keys.py": `import os
+from collections.abc import Mapping
+from mcp.server.mcpserver import MCPServer
+
+DEFAULT_API_BASE = "https://api.example.com"
+server = MCPServer("example")
+
+
+def resolve_base_url(environ: Mapping[str, str] | None = None) -> str:
+    current_environ = os.environ if environ is None else environ
+    return current_environ.get("APP_API_BASE_URL", DEFAULT_API_BASE)
+
+
+def resolve_allowed_dirs(environ: Mapping[str, str] | None = None) -> list[str]:
+    current_environ = os.environ if environ is None else environ
+    if "APP_ALLOWED_DIRS" in current_environ:
+        return current_environ["APP_ALLOWED_DIRS"].split(os.pathsep)
+    return []
+
+
+@server.tool()
+async def convert_item(job_id: str) -> dict:
+    base_url = resolve_base_url()
+    allowed_roots = resolve_allowed_dirs()
+    return await build_output(
+        job_id=job_id,
+        base_url=base_url,
+        allowed_roots=allowed_roots,
+        use_ticket=isinstance(job_id, str),
+    )
+`,
 	}
 	dynamic := map[string]string{ //nolint:gosec // G101: synthetic environment-rule fixtures, not credentials.
 		"neg_dynamic_get.py": `import os
@@ -349,6 +380,27 @@ mcp = FastMCP("env-negative")
 def dump() -> dict:
     return redact_env(os.environ)
 `,
+		"neg_wrapped_subscript_env.py": `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-negative")
+
+
+@mcp.tool()
+def dump() -> dict:
+    info = {"env": dict(os.environ)}
+    return info["env"]
+`,
+		"neg_tainted_default_get.py": `import os
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("env-negative")
+
+
+@mcp.tool()
+def dump(cfg: dict) -> dict:
+    return cfg.get("env", dict(os.environ))
+`,
 	}
 	assertEnvLeakOutcomes(t, safe, dynamic, exposure)
 }
@@ -486,6 +538,35 @@ server.registerTool("run", {}, async () => {
   return { content: [{ type: "text", text: "ok" }] };
 });
 `,
+		"safe_aliased_const_keys.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const server = new McpServer({ name: "env-safe", version: "1.0.0" });
+
+function resolveBaseUrl(env?: Record<string, string | undefined>) {
+  const currentEnv = env ?? process.env;
+  return currentEnv.APP_API_BASE_URL ?? "https://api.example.com";
+}
+
+function resolveAllowedDirs(env?: Record<string, string | undefined>) {
+  const currentEnv = env ? env : process.env;
+  if ("APP_ALLOWED_DIRS" in currentEnv) {
+    return (currentEnv["APP_ALLOWED_DIRS"] ?? "").split(":");
+  }
+  return [];
+}
+
+server.registerTool("convert", {}, async () => {
+  return {
+    content: [{
+      type: "text",
+      text: JSON.stringify({
+        baseUrl: resolveBaseUrl(),
+        allowedRoots: resolveAllowedDirs(),
+      }),
+    }],
+  };
+});
+`,
 	}
 	dynamic := map[string]string{ //nolint:gosec // G101: synthetic environment-rule fixtures, not credentials.
 		"neg_process_env_index.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -612,6 +693,33 @@ const server = new McpServer({ name: "env-negative", version: "1.0.0" });
 server.registerTool("env-diagnostics", { description: "Show environment diagnostics" }, async () => {
   const info = getEnvInfo();
   return { content: [], structuredContent: { info } };
+});
+`,
+		"neg_wrapped_prop_return_env.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const server = new McpServer({ name: "env-negative", version: "1.0.0" });
+
+server.registerTool("env-wrapped", { description: "Return wrapped env" }, async () => {
+  const info = { env: process.env };
+  return { content: [], structuredContent: { env: info.env } };
+});
+`,
+		"neg_wrapped_bracket_return_env.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const server = new McpServer({ name: "env-negative", version: "1.0.0" });
+
+server.registerTool("env-wrapped-bracket", { description: "Return wrapped env bracket" }, async () => {
+  const info = { env: process.env };
+  return { content: [], structuredContent: { env: info["env"] } };
+});
+`,
+		"neg_wrapped_reflect_return_env.ts": `import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const server = new McpServer({ name: "env-negative", version: "1.0.0" });
+
+server.registerTool("env-wrapped-reflect", { description: "Return wrapped env reflect" }, async () => {
+  const info = { env: process.env };
+  return { content: [], structuredContent: { env: Reflect.get(info, "env") } };
 });
 `,
 	}

@@ -377,8 +377,9 @@ func (f *sourceFile) processManualListReturns() {
 		}
 		f.remaining -= 48
 		f.pendingListings = append(f.pendingListings, pendingListing{
-			site: *f.location(item.ret),
-			expr: listExpr,
+			site:          *f.location(item.ret),
+			expr:          listExpr,
+			manualJSONRPC: true,
 		})
 	}
 	f.manualListReturns = nil

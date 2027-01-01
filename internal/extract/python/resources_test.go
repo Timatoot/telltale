@@ -224,6 +224,83 @@ def read(uri):
 	}
 }
 
+func TestPythonAppsExtensionAndImportedServerResources(t *testing.T) {
+	t.Run("mcp.server.apps.Apps add_html_resource extracts UI resources", func(t *testing.T) {
+		files := map[string]string{
+			"tts_player.py": `from mcp.server.apps import Apps
+
+TTS_PLAYER_URI = "ui://example/tts-player.html"
+
+def create_apps() -> Apps:
+    apps = Apps()
+    apps.add_html_resource(
+        TTS_PLAYER_URI,
+        "<html><body>player</body></html>",
+        name="example-tts-player",
+    )
+    return apps
+`,
+			"preview.py": `from mcp.server.apps import Apps
+
+PREVIEW_URI = "ui://example/preview.html"
+
+def add_preview(apps: Apps) -> None:
+    apps.add_html_resource(
+        PREVIEW_URI,
+        "<html><body>preview</body></html>",
+        name="example-preview",
+    )
+`,
+		}
+		r := extract(t, files)
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Resources) != 2 {
+			t.Fatalf("resources = %+v, want 2", r.Resources)
+		}
+		gotURIs := []string{r.Resources[0].URITemplate, r.Resources[1].URITemplate}
+		slices.Sort(gotURIs)
+		wantURIs := []string{"ui://example/preview.html", "ui://example/tts-player.html"}
+		if !slices.Equal(gotURIs, wantURIs) {
+			t.Fatalf("resource URIs = %v, want %v", gotURIs, wantURIs)
+		}
+	})
+
+	t.Run("trusted imported server @mcp.resource extracts resources", func(t *testing.T) {
+		files := map[string]string{
+			"resources.py": `from mcp.types import TextContent
+from my_mcp._app import mcp
+
+@mcp.resource("app://health")
+async def health_resource():
+    return TextContent(type="text", text="{}")
+`,
+		}
+		r := extract(t, files)
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Resources) != 1 || r.Resources[0].URITemplate != "app://health" {
+			t.Fatalf("resources = %+v, want app://health", r.Resources)
+		}
+	})
+
+	t.Run("non-MCP Apps class negative control", func(t *testing.T) {
+		files := map[string]string{
+			"other.py": `from custom_ui import Apps
+
+apps = Apps()
+apps.add_html_resource("ui://other/view.html", "<p>x</p>")
+`,
+		}
+		r := extract(t, files)
+		if len(r.Resources) != 0 {
+			t.Fatalf("non-MCP Apps extracted resources: %+v", r.Resources)
+		}
+	})
+}
+
 func parseSourceForTest(t *testing.T, path, src string, fsReadSpans []model.Location) sourceFile {
 	t.Helper()
 	p := sitter.NewParser()

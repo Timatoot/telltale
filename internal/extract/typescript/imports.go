@@ -115,6 +115,7 @@ type moduleSummary struct {
 	materializedTools      bool
 	materializedResources  bool
 	manifestToolIndices    map[int]bool
+	manualProxyGapSite     map[int]model.Location
 	fallbackResourceIDs    facts.ResourceIDs
 	stars                  []string
 	typeStars              []string
@@ -846,6 +847,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		return false
 	}
 	manifestGapDone := false
+	seenManualProxyGap := make(map[model.UnresolvedRegistration]bool)
 	for i := range m.result.Tools {
 		if ctx.Err() != nil || m.remaining < 0 {
 			return false
@@ -903,6 +905,14 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 						m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: loc.Path, Line: loc.StartLine, Reason: reason})
 					}
 					manifestGapDone = true
+				}
+				continue
+			}
+			if site, ok := m.manualProxyGapSite[i]; ok && low {
+				gap := model.UnresolvedRegistration{Path: site.Path, Line: site.StartLine, Reason: reason}
+				if !seenManualProxyGap[gap] {
+					seenManualProxyGap[gap] = true
+					m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, gap)
 				}
 				continue
 			}

@@ -1739,13 +1739,48 @@ export function handle(req) {
 		if len(r.Tools) != 2 || r.Tools[0].Name != "calc" || r.Tools[1].Name != "echo" {
 			t.Fatalf("manual jsonrpc tools = %+v gaps=%+v", r.Tools, r.UnresolvedRegistrations)
 		}
-		if len(r.UnresolvedRegistrations) == 0 {
-			t.Fatalf("expected unresolved_dispatch gaps for generic proxy")
+		if len(r.UnresolvedRegistrations) != 1 || r.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" ||
+			r.UnresolvedRegistrations[0].Path != "src/mcp-server.mjs" {
+			t.Fatalf("expected one dispatcher-level unresolved_dispatch gap for manual proxy: %+v", r.UnresolvedRegistrations)
 		}
-		for _, gap := range r.UnresolvedRegistrations {
-			if gap.Reason != "unresolved_dispatch" {
-				t.Fatalf("unexpected gap: %+v", gap)
-			}
+	})
+
+	t.Run("sibling package duplicate manual manifests emit one gap per entrypoint", func(t *testing.T) {
+		toolsSrc := `export const MCP_TOOLS = [
+  { name: "a", description: "Tool A", inputSchema: { type: "object" } },
+  { name: "b", description: "Tool B", inputSchema: { type: "object" } },
+  { name: "c", description: "Tool C", inputSchema: { type: "object" } },
+];
+`
+		serverSrc := `import { MCP_TOOLS } from "./tools.mjs";
+export function handle(req) {
+  if (req.method === "tools/list") {
+    return { jsonrpc: "2.0", id: req.id, result: { tools: MCP_TOOLS } };
+  }
+  if (req.method === "tools/call") {
+    return proxy.callTool(req.params);
+  }
+}
+`
+		r := scan(t, map[string]string{
+			"src/tools.mjs":              toolsSrc,
+			"src/mcp-server.mjs":         serverSrc,
+			"cli-npm/src/tools.mjs":      toolsSrc,
+			"cli-npm/src/mcp-server.mjs": serverSrc,
+		})
+		if len(r.Tools) != 6 {
+			t.Fatalf("expected 6 tools across two sibling packages, got %+v", r.Tools)
+		}
+		if len(r.UnresolvedRegistrations) != 2 {
+			t.Fatalf("expected one unresolved_dispatch gap per manual entrypoint (2 total), got %+v", r.UnresolvedRegistrations)
+		}
+		wantPaths := []string{"cli-npm/src/mcp-server.mjs", "src/mcp-server.mjs"}
+		gotPaths := []string{r.UnresolvedRegistrations[0].Path, r.UnresolvedRegistrations[1].Path}
+		slices.Sort(gotPaths)
+		if !slices.Equal(gotPaths, wantPaths) ||
+			r.UnresolvedRegistrations[0].Reason != "unresolved_dispatch" ||
+			r.UnresolvedRegistrations[1].Reason != "unresolved_dispatch" {
+			t.Fatalf("unexpected unresolved_dispatch gaps: %+v", r.UnresolvedRegistrations)
 		}
 	})
 

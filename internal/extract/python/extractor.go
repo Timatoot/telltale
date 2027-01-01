@@ -1042,6 +1042,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 					graph.Params = append(graph.Params, facts.Formal{Name: ident, Span: *f.location(param), NoPositional: keywordOnly, NoKeyword: variadic})
 					paramType := param.ChildByFieldName("type")
 					pb := f.serverBinding(f.serverType(paramType, signature), param, env)
+					if f.appsType(paramType, signature) {
+						pb.appsExt = true
+					}
 					if pb.serverKind() == unknownServer && fnID != 0 {
 						if ref := f.serverTypeSymbol(paramType, signature, 0); ref.file != "" {
 							pb.origin = serverOrigin{kind: originImport, ref: ref}
@@ -1376,6 +1379,7 @@ type binding struct {
 	dispatchLookup  *pyDispatchLookup
 	imported        symbol
 	qualified       string
+	appsExt         bool
 	fn              *functionDef
 	low             *lowServer
 	dispatch        *lowServer
@@ -1550,6 +1554,84 @@ func (f *sourceFile) namedServer(name string, env *scope) serverKind {
 		return b.subclass
 	}
 	return serverConstructor(env.resolve(name))
+}
+
+func isAppsClass(name string) bool {
+	switch name {
+	case "mcp.server.apps.Apps", "fastmcp.apps.Apps":
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) appsType(n *sitter.Node, env *scope) bool {
+	return f.appsTypeDepth(n, env, 0)
+}
+
+func (f *sourceFile) appsTypeDepth(n *sitter.Node, env *scope, depth int) bool {
+	if n == nil || depth > maxDepth || n.EndByte()-n.StartByte() > 1024 {
+		return false
+	}
+	switch n.Kind() {
+	case "type", "parenthesized_expression":
+		return f.appsTypeDepth(onlyChild(n), env, depth+1)
+	case "identifier", "attribute":
+		return isAppsClass(env.resolve(f.text(n)))
+	case "string":
+		if name := f.literal(n); name != nil {
+			return isAppsClass(env.resolve(*name))
+		}
+	case "generic_type", "subscript":
+		var head *sitter.Node
+		var items iter.Seq[*sitter.Node]
+		if n.Kind() == "generic_type" {
+			head = n.NamedChild(0)
+			items = children(n.NamedChild(1))
+		} else {
+			head = n.ChildByFieldName("value")
+			items = children(n)
+		}
+		if head == nil {
+			return false
+		}
+		switch env.resolve(f.text(head)) {
+		case "typing.Annotated", "typing_extensions.Annotated", "typing.Optional", "typing_extensions.Optional":
+			for item := range items {
+				if item.StartByte() == head.StartByte() {
+					continue
+				}
+				return f.appsTypeDepth(item, env, depth+1)
+			}
+		case "typing.Union", "typing_extensions.Union":
+			var args []*sitter.Node
+			for item := range items {
+				if item.StartByte() == head.StartByte() {
+					continue
+				}
+				args = append(args, item)
+			}
+			if len(args) == 2 {
+				if isNoneType(args[0]) {
+					return f.appsTypeDepth(args[1], env, depth+1)
+				}
+				if isNoneType(args[1]) {
+					return f.appsTypeDepth(args[0], env, depth+1)
+				}
+			}
+		}
+	case "binary_operator":
+		if op := n.ChildByFieldName("operator"); op == nil || f.text(op) != "|" {
+			return false
+		}
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		if isNoneType(left) {
+			return f.appsTypeDepth(right, env, depth+1)
+		}
+		if isNoneType(right) {
+			return f.appsTypeDepth(left, env, depth+1)
+		}
+	}
+	return false
 }
 
 func (f *sourceFile) serverType(n *sitter.Node, env *scope) serverKind {
@@ -1856,11 +1938,11 @@ func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
 	switch n.Kind() {
 	case "identifier":
 		b := env.lookup(f.text(n))
-		return binding{qualified: b.serverName(), low: b.low, transportNode: b.transportNode, origin: b.origin, objOriginProps: b.objOriginProps}
+		return binding{qualified: b.serverName(), appsExt: b.appsExt, low: b.low, transportNode: b.transportNode, origin: b.origin, objOriginProps: b.objOriginProps}
 	case "attribute":
 		b := f.serverField(n, env)
-		if b.qualified != "" || b.low != nil || b.origin.kind != originNone {
-			return binding{qualified: b.serverName(), low: b.low, transportNode: b.transportNode, origin: b.origin, objOriginProps: b.objOriginProps}
+		if b.qualified != "" || b.appsExt || b.low != nil || b.origin.kind != originNone {
+			return binding{qualified: b.serverName(), appsExt: b.appsExt, low: b.low, transportNode: b.transportNode, origin: b.origin, objOriginProps: b.objOriginProps}
 		}
 		obj := n.ChildByFieldName("object")
 		attr := f.text(n.ChildByFieldName("attribute"))
@@ -1910,6 +1992,9 @@ func (f *sourceFile) serverValue(n *sitter.Node, env *scope) binding {
 		fn := n.ChildByFieldName("function")
 		if fn == nil || fn.EndByte()-fn.StartByte() > 1024 {
 			break
+		}
+		if isAppsClass(env.resolve(f.text(fn))) {
+			return binding{appsExt: true}
 		}
 		if fn.Kind() == "attribute" && f.text(fn.ChildByFieldName("attribute")) == "get" {
 			obj := fn.ChildByFieldName("object")

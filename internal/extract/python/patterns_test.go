@@ -2166,19 +2166,102 @@ server = Server("boxfor")
 	listSrc := `from mcp.server.lowlevel import Server
 MCP_TOOLS = [
     {"name": "calc", "description": "Compute", "inputSchema": {"type": "object", "properties": {"expr": {"type": "string"}}}},
+    {"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"msg": {"type": "string"}}}},
 ]
 def handle(req):
     method = req.get("method")
     if method == "tools/list":
         return {"result": {"tools": MCP_TOOLS}}
+    if method == "tools/call":
+        return proxy(req)
     return None
 server = Server("list")
 `
 	listResult := extract(t, map[string]string{"list_server.py": listSrc})
-	if len(listResult.ParseErrors) != 0 || len(listResult.Tools) != 1 || listResult.Tools[0].Name != "calc" ||
+	if len(listResult.ParseErrors) != 0 || len(listResult.Tools) != 2 || listResult.Tools[0].Name != "calc" || listResult.Tools[1].Name != "echo" ||
 		len(listResult.Tools[0].Parameters) != 1 || listResult.Tools[0].Parameters[0].Name != "expr" {
 		t.Fatalf("python MCP_TOOLS list = %+v errors=%+v gaps=%+v", listResult.Tools, listResult.ParseErrors, listResult.UnresolvedRegistrations)
 	}
+	listDispatchGaps := 0
+	for _, gap := range listResult.UnresolvedRegistrations {
+		if gap.Reason == "unresolved_dispatch" {
+			listDispatchGaps++
+		}
+	}
+	if listDispatchGaps != 1 {
+		t.Fatalf("expected one dispatcher-level unresolved_dispatch gap for manual MCP_TOOLS list, got %+v", listResult.UnresolvedRegistrations)
+	}
+}
+
+func TestLocalDecoratorFactoryTypedKwargsAndNegativeControl(t *testing.T) {
+	t.Run("typed kwargs decorator factory infers function name and forwards annotations", func(t *testing.T) {
+		src := `from typing import Any
+from fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+mcp = FastMCP("Example")
+
+def _read_only(title: str) -> ToolAnnotations:
+    return ToolAnnotations(title=title, readOnlyHint=True)
+
+def _tool(annotations: ToolAnnotations, *args: Any, **kwargs: Any):
+    return mcp.tool(title=annotations.title, annotations=annotations, **kwargs)
+
+@_tool(_read_only("Read the playbook"))
+def get_started(section: str = "overview") -> dict[str, Any]:
+    """Read the playbook."""
+    return {"section": section}
+
+@_tool(_read_only("Explicit name"), name="custom_tool")
+def helper_fn() -> str:
+    """Explicitly named."""
+    return "ok"
+`
+		r := extract(t, map[string]string{"server.py": src})
+		if len(r.ParseErrors) != 0 || len(r.UnresolvedRegistrations) != 0 {
+			t.Fatalf("unexpected gaps: parse=%+v reg=%+v", r.ParseErrors, r.UnresolvedRegistrations)
+		}
+		if len(r.Tools) != 2 {
+			t.Fatalf("tools = %+v, want 2", r.Tools)
+		}
+		byName := make(map[string]model.ToolFact, len(r.Tools))
+		for _, tool := range r.Tools {
+			byName[tool.Name] = tool
+		}
+		gs, ok := byName["get_started"]
+		if !ok {
+			t.Fatalf("missing get_started in %+v", r.Tools)
+		}
+		if gs.DeclaredTitle == nil || *gs.DeclaredTitle != "Read the playbook" ||
+			gs.Annotations.ReadOnlyHint == nil || !*gs.Annotations.ReadOnlyHint ||
+			len(gs.Parameters) != 1 || gs.Parameters[0].Name != "section" {
+			t.Fatalf("get_started = %+v", gs)
+		}
+		if _, ok := byName["custom_tool"]; !ok {
+			t.Fatalf("missing custom_tool in %+v", r.Tools)
+		}
+	})
+
+	t.Run("non-MCP decorator factory with typed kwargs extracts zero tools", func(t *testing.T) {
+		src := `from typing import Any
+
+def plain_register(**kwargs: Any):
+    def dec(fn):
+        return fn
+    return dec
+
+def _tool(label: str, **kwargs: Any):
+    return plain_register(title=label, **kwargs)
+
+@_tool("Not an MCP tool")
+def get_started(section: str = "overview") -> dict[str, Any]:
+    return {"section": section}
+`
+		r := extract(t, map[string]string{"plain.py": src})
+		if len(r.Tools) != 0 {
+			t.Fatalf("non-MCP decorator factory extracted tools: %+v", r.Tools)
+		}
+	})
 }
 
 func TestPythonManifestNegativeControls(t *testing.T) {

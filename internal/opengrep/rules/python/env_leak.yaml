@@ -180,6 +180,16 @@ rules:
           - pattern: os.environ.keys()
           - pattern: os.environ.items()
           - pattern: os.environ.values()
+    pattern-propagators:
+      # dict.get(key, default) can return the default value when the key is absent.
+      - pattern: $OUT = $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $OUT
+      - patterns:
+          - pattern: $CALL
+          - pattern: $MAP.get($KEY, $DEFAULT)
+        from: $DEFAULT
+        to: $CALL
     pattern-sanitizers:
       # Single-key reads are not wholesale environment exposure.
       - pattern: os.environ.get(...)
@@ -187,6 +197,45 @@ rules:
       - pattern: os.getenv(...)
         exact: true
       - pattern: os.environ[...]
+        exact: true
+      # Single constant-key reads on local os.environ aliases are not wholesale exposure.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $ENV = $SRC
+                  ...
+              - pattern-inside: |
+                  def $F(..., $ENV=$SRC, ...):
+                      ...
+              - pattern-inside: |
+                  async def $F(..., $ENV=$SRC, ...):
+                      ...
+          - pattern-not-inside: |
+              $ENV = ...
+              ...
+              $ENV = ...
+              ...
+          - metavariable-regex:
+              metavariable: $SRC
+              regex: ^(?:os\.environ(?:\.copy\(\))?|dict\(os\.environ(?:\.copy\(\))?\)|os\.environ\s+if\s+[^{}\[\]()]*\s+else\s+[^{}\[\]()]+|[^{}\[\]()]+\s+if\s+[^{}\[\]()]*\s+else\s+os\.environ|[^{}\[\]()]+\s+or\s+os\.environ|os\.environ\s+or\s+[^{}\[\]()]+)$
+          - pattern-either:
+              - pattern: $ENV.get($KEY)
+              - patterns:
+                  - pattern: $ENV.get($KEY, $DEFAULT)
+                  - metavariable-regex:
+                      metavariable: $DEFAULT
+                      regex: ^(?!.*\benviron\b)
+              - pattern: $ENV[$KEY]
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: ^(?:[rRuUbB]*["'][^"']*["'])$
+        exact: true
+      # Boolean predicates do not expose environment contents.
+      - pattern: isinstance(...)
+        exact: true
+      - pattern: $KEY in $ENV
+        exact: true
+      - pattern: $KEY not in $ENV
         exact: true
       # Comprehensions over a fixed literal allowlist expose only those keys.
       - patterns:

@@ -321,6 +321,58 @@ rules:
         exact: true
       - pattern: Reflect.get(globalThis.process.env, ...)
         exact: true
+      # Single constant-key reads on local process.env aliases are not wholesale exposure.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  const $ENV = $SRC;
+                  ...
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          let $ENV = $SRC;
+                          ...
+                      - pattern-inside: |
+                          var $ENV = $SRC;
+                          ...
+                  - pattern-not-inside: |
+                      $ENV = ...;
+                      ...
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $F(..., $ENV = $SRC, ...) { ... }
+                      - pattern-inside: |
+                          async function $F(..., $ENV = $SRC, ...) { ... }
+                      - pattern-inside: |
+                          (..., $ENV = $SRC, ...) => ...
+                      - pattern-inside: |
+                          async (..., $ENV = $SRC, ...) => ...
+                  - pattern-not-inside: |
+                      $ENV = ...;
+                      ...
+          - metavariable-regex:
+              metavariable: $SRC
+              regex: ^(?:(?:globalThis\.|global\.)?process\.env|[^{}\[\]()]*(?:\?\?|\|\||\?[^:()]*:)\s*(?:globalThis\.|global\.)?process\.env|[^{}\[\]()]*\?\s*(?:globalThis\.|global\.)?process\.env\s*:[^{}\[\]()]*)$
+          - pattern-either:
+              - pattern: $ENV.$KEY
+              - patterns:
+                  - pattern-either:
+                      - pattern: $ENV[$KEY]
+                      - pattern: Reflect.get($ENV, $KEY)
+                  - metavariable-regex:
+                      metavariable: $KEY
+                      regex: ^["'][^"']*["']$
+        exact: true
+      # Boolean predicates and type checks do not expose environment contents.
+      - pattern: $KEY in $ENV
+        exact: true
+      - pattern: Object.hasOwn($ENV, ...)
+        exact: true
+      - pattern: typeof $X
+        exact: true
+      - pattern: $X instanceof $Y
+        exact: true
       # Destructuring a fixed projection of named keys exposes only those keys.
       - patterns:
           - pattern-inside: |

@@ -317,7 +317,14 @@ func copyLocation(loc *model.Location) *model.Location {
 }
 
 func isUIURI(value string) bool {
-	return len(value) >= 5 && strings.EqualFold(value[:5], "ui://")
+	if len(value) <= 5 || !strings.EqualFold(value[:5], "ui://") {
+		return false
+	}
+	rest := value[5:]
+	if strings.ContainsAny(rest, " \t\r\n") {
+		return false
+	}
+	return rest[0] != '/' && rest[0] != '?' && rest[0] != '#'
 }
 
 func looksLikeHTMLRef(value string) bool {

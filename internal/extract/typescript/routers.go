@@ -83,9 +83,10 @@ type toolListExpr struct {
 }
 
 type pendingListing struct {
-	site     model.Location
-	instance serverInstanceKey
-	expr     *toolListExpr
+	site          model.Location
+	instance      serverInstanceKey
+	expr          *toolListExpr
+	manualJSONRPC bool
 }
 
 type handlerMapEntry struct {
@@ -1542,7 +1543,14 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 			if site.Path == "" {
 				site = pl.site
 			}
+			beforeLen := len(m.result.Tools)
 			m.materializeToolFromDesc(item.desc, site, pl.instance, true, nil)
+			if pl.manualJSONRPC && len(m.result.Tools) > beforeLen {
+				if m.manualProxyGapSite == nil {
+					m.manualProxyGapSite = make(map[int]model.Location)
+				}
+				m.manualProxyGapSite[beforeLen] = pl.site
+			}
 		}
 	}
 

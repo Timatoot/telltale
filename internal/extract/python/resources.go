@@ -325,13 +325,51 @@ func (f *sourceFile) addResource(call *sitter.Node, env *scope, loop bool) bool 
 		return true
 	}
 	method := f.text(callee.ChildByFieldName("attribute"))
-	if (factory && method != "resource") || (!factory && method != "add_resource" && method != "resource") {
+	if (factory && method != "resource") || (!factory && method != "add_resource" && method != "add_html_resource" && method != "resource") {
 		return true
 	}
 	receiver := f.serverValue(callee.ChildByFieldName("object"), env)
-	deferred := receiver.qualified != serverInstance && receiver.low == nil && receiver.origin.kind != originNone
-	if receiver.qualified != serverInstance && !deferred {
+	appsRecv := receiver.appsExt
+	deferred := !appsRecv && receiver.qualified != serverInstance && receiver.low == nil && receiver.origin.kind != originNone
+	if !appsRecv && receiver.qualified != serverInstance && !deferred {
 		return true
+	}
+	if method == "add_html_resource" {
+		uriNode := f.keyword(args, "uri")
+		if uriNode == nil {
+			if first := firstChild(args); first != nil && first.Kind() != "keyword_argument" && first.Kind() != "dictionary_splat" && first.Kind() != "list_splat" {
+				uriNode = first
+			}
+		}
+		var uri *string
+		var pendingURI *constExpr
+		if uriNode != nil {
+			uri, pendingURI = f.resourceURIExpr(uriNode, env)
+		}
+		nameNode := f.keyword(args, "name")
+		name := f.metadataLiteral(nameNode, env)
+		var pendingName *constExpr
+		if name == nil && nameNode != nil {
+			pendingName = f.buildConstExpr(nameNode, env)
+		}
+		if deferred {
+			savedRes := f.resources
+			savedReg := f.registrations
+			f.resources = nil
+			f.registrations = nil
+			ok := f.recordResourceFull(call, nil, name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
+			staged := f.resources
+			f.resources = savedRes
+			f.registrations = savedReg
+			if !ok {
+				return false
+			}
+			for _, r := range staged {
+				f.deferredResources = append(f.deferredResources, deferredResourceReg{origin: receiver.origin, reg: r})
+			}
+			return true
+		}
+		return f.recordResourceFull(call, nil, name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
 	}
 	if !factory && method == "resource" {
 		if isDecoratorOrFactoryCall(call) {

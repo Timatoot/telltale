@@ -275,6 +275,7 @@ type functionSummary struct {
 type registration struct {
 	model.ToolFact
 	manifest                bool
+	proxyGap                bool
 	gapSite                 *model.Location
 	name                    *string // nil distinguishes an unknown name from a literal empty name.
 	dispatch                bool
@@ -836,6 +837,12 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 					site = &locCopy
 				}
 				t := resolvedDesc.registration(site, item.loop, &result.UnresolvedRegistrations)
+				if item.manualJSONRPC && !t.manifest {
+					t.proxyGap = true
+					if item.location != nil {
+						t.gapSite = item.location
+					}
+				}
 				if t.name != nil {
 					f.bindDispatch(modules, globalDispatches[item.serverKey], &t, &result.UnresolvedRegistrations)
 				}

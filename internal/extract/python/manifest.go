@@ -534,9 +534,10 @@ func (f *sourceFile) recordManualJSONRPCListReturn(ret *sitter.Node, env *scope)
 		return false
 	}
 	f.listedExprs = append(f.listedExprs, listedExprImport{
-		expr:     listExpr,
-		location: f.location(ret),
-		before:   len(f.tools),
+		expr:          listExpr,
+		location:      f.location(ret),
+		before:        len(f.tools),
+		manualJSONRPC: true,
 	})
 	return true
 }

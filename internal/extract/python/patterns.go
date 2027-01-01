@@ -325,7 +325,8 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		}
 		return true
 	}
-	if method == "resource" && (receiver.qualified == serverInstance || (receiver.low == nil && receiver.origin.kind != originNone)) {
+	trustedImported := f.isTrustedImportedServer(attr.ChildByFieldName("object"), env)
+	if method == "resource" && (receiver.qualified == serverInstance || trustedImported || (receiver.low == nil && receiver.origin.kind != originNone)) {
 		args := expr.ChildByFieldName("arguments")
 		uriNode := f.keyword(args, "uri")
 		if uriNode == nil {
@@ -344,7 +345,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 		if uri == nil && uriNode != nil {
 			pendingURI = f.buildConstExpr(uriNode, env)
 		}
-		if receiver.qualified == serverInstance {
+		if receiver.qualified == serverInstance || trustedImported {
 			return f.recordResourceFull(dec, f.decoratorFunction(fn, env), name, uri, pendingName, pendingURI, symbol{}, nil, serverInstanceKey{}, false, false, loop)
 		}
 		savedRes := f.resources

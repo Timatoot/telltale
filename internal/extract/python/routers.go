@@ -70,12 +70,13 @@ type toolListExpr struct {
 }
 
 type listedExprImport struct {
-	expr        *toolListExpr
-	location    *model.Location
-	serverKey   serverInstanceKey
-	provisional bool
-	loop        bool
-	before      int
+	expr          *toolListExpr
+	location      *model.Location
+	serverKey     serverInstanceKey
+	provisional   bool
+	loop          bool
+	before        int
+	manualJSONRPC bool
 }
 
 type listedFunctionImport struct {
@@ -1941,10 +1942,13 @@ func (f *moduleSummary) resolveRouterDispatch(modules map[string]*moduleSummary,
 func (f *moduleSummary) bindDispatch(modules map[string]*moduleSummary, ds *dispatchSummary, t *registration, gaps *[]model.UnresolvedRegistration) {
 	recordGap := func() {
 		loc := t.gapLocation()
+		if t.proxyGap && t.gapSite != nil {
+			loc = t.gapSite
+		}
 		if loc == nil {
 			return
 		}
-		if t.manifest {
+		if t.manifest || t.proxyGap {
 			key := model.UnresolvedRegistration{Path: loc.Path, Line: loc.StartLine, Reason: "unresolved_dispatch"}
 			if f.manifestGapKeys == nil {
 				f.manifestGapKeys = make(map[model.UnresolvedRegistration]bool)
