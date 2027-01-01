@@ -96,5 +96,6 @@ func ExtractWithMatches(ctx context.Context, snap *ingest.Snapshot, matches []op
 	if err := annotateUIAssets(ctx, snap, &result); err != nil {
 		return Result{}, err
 	}
+	facts.SortChainFacts(&result.StateWrites, &result.StateReadsToSink, &result.ToolCapabilities)
 	return result, nil
 }

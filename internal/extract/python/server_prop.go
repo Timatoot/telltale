@@ -2338,6 +2338,21 @@ func recomputeLinkedToolIDs(path string, result *Result) {
 			result.Matches[i].SurfaceID = newID
 		}
 	}
+	for i := range result.StateWrites {
+		if newID, ok := idMap[result.StateWrites[i].ToolID]; ok {
+			result.StateWrites[i].ToolID = newID
+		}
+	}
+	for i := range result.StateReadsToSink {
+		if newID, ok := idMap[result.StateReadsToSink[i].ToolID]; ok {
+			result.StateReadsToSink[i].ToolID = newID
+		}
+	}
+	for i := range result.ToolCapabilities {
+		if newID, ok := idMap[result.ToolCapabilities[i].ToolID]; ok {
+			result.ToolCapabilities[i].ToolID = newID
+		}
+	}
 }
 
 func (m *moduleSummary) resolvePendingConsts(modules map[string]*moduleSummary) {

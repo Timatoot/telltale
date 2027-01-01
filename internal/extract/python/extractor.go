@@ -287,6 +287,7 @@ func ExtractFilesWithManifests(ctx context.Context, root *os.Root, files []strin
 	for _, path := range slices.Sorted(maps.Keys(taintPaths)) {
 		result.ParseErrors = append(result.ParseErrors, model.ParseError{Path: path, Engine: "opengrep", Reason: "unresolved_taint_parameter"})
 	}
+	sortPyChainFacts(&result)
 	return result, nil
 }
 
@@ -381,6 +382,9 @@ type sourceFile struct {
 	contractCallArgs         map[uintptr][]facts.ContractArg
 	decoratorFactoryFns      map[uintptr]bool
 	dictKeyHelperFns         map[uintptr]bool
+	chainBodies              map[uintptr]*chainBodySummary
+	pyDeclaredGlobals        map[uintptr]map[string]bool
+	pyGlobalNames            map[string]bool
 }
 
 func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
@@ -463,6 +467,9 @@ func (f *sourceFile) parse(ctx context.Context, p *sitter.Parser) string {
 	f.filteredStaticStates = make(map[string]*filteredStaticState)
 	f.lowListBuilds = make(map[uintptr]map[string]*toolListExpr)
 	f.localWrites = make(map[uintptr]map[string]bool)
+	f.chainBodies = make(map[uintptr]*chainBodySummary)
+	f.pyDeclaredGlobals = make(map[uintptr]map[string]bool)
+	f.pyGlobalNames = make(map[string]bool)
 	if f.dispatches == nil {
 		f.dispatches = make(map[serverInstanceKey]*dispatchSummary)
 	}
@@ -574,8 +581,28 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 			f.setServerField(target, env, binding{})
 		}
+	case "global_statement":
+		if fn := nearestPyFunction(n); fn != nil {
+			if f.pyDeclaredGlobals == nil {
+				f.pyDeclaredGlobals = make(map[uintptr]map[string]bool)
+			}
+			set := f.pyDeclaredGlobals[fn.Id()]
+			if set == nil {
+				set = make(map[string]bool)
+				f.pyDeclaredGlobals[fn.Id()] = set
+			}
+			for name := range children(n) {
+				ident := f.text(name)
+				set[ident] = true
+				if f.pyGlobalNames == nil {
+					f.pyGlobalNames = make(map[string]bool)
+				}
+				f.pyGlobalNames[ident] = true
+			}
+		}
 	case "augmented_assignment":
 		left := n.ChildByFieldName("left")
+		f.recordPyChainAssignment(n, left, n.ChildByFieldName("right"), env, state)
 		if left.Kind() == "identifier" {
 			env.bind(f.text(left), binding{})
 		}
@@ -583,6 +610,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 	case "assignment":
 		f.inspectWIFAssignment(n, env)
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		f.recordPyChainAssignment(n, left, right, env, state)
 		if left.Kind() == "attribute" {
 			f.inspectPySessionAttributeAssignment(left, right, env)
 			b := f.fieldAssignment(n, env)
@@ -820,6 +848,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 						b.callback = prev.callback
 					}
 				}
+				if fn := nearestPyFunction(n); fn != nil {
+					f.annotatePyChainBinding(&b, right, env, state, fn, f.pyFunctionParams(fn))
+				}
 			}
 			env.bind(name, b)
 		}
@@ -884,8 +915,11 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if !f.handleImperativeLowDecorator(n, env, state.loop) || !f.observeSinks(n, env, state) || !f.addTool(n, env, state) || !f.addResource(n, env, state.loop) || !f.observeHelper(n, env, state) {
 			return "resource_limit"
 		}
+		f.recordPyChainCall(n, env, state)
 	case "dictionary":
 		f.inspectOAuthDict(n, env)
+	case "attribute":
+		f.recordPyChainAttribute(n, env, state)
 	case "string":
 		f.recordDispatchLiteral(n)
 		f.inspectWIFString(n)
@@ -1487,6 +1521,9 @@ type binding struct {
 	httpFollowRedir bool
 	toolDecorator   bool
 	instanceDict    map[string]classRef
+	chainReads      []chainStateRef
+	chainParam      string
+	chainScalar     bool
 }
 
 func (s *scope) lookup(name string) binding {

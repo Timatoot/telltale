@@ -69,6 +69,9 @@ type handlerBody struct {
 	astAccesses      map[string]bool
 	reqAstAccesses   []astParamAccess
 	paramAstAccesses []astParamAccess
+	chainWrites      []facts.StateWrite
+	chainReads       []facts.StateReadToSink
+	chainCapEvents   []tsChainCapEvent
 }
 
 type interfileHit struct {
@@ -910,6 +913,8 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 		if kind(param) == "identifier" {
 			name = f.text(param)
 		}
+		formalTypeScalar := f.tsTypeNodeScalar(formal.ChildByFieldName("type"), 0)
+		fieldScalars := f.tsInlineObjectFieldScalars(formal)
 		body.graph.Params = append(body.graph.Params, facts.Formal{Name: name, Span: *f.location(formal)})
 		pos := len(body.graph.Params)
 		bind := func(local, key string) {
@@ -924,6 +929,21 @@ func (f *sourceFile) bindInputs(env *scope, owner *sitter.Node) {
 				b.reqParamsOwner, b.reqPos = owner.Id(), pos
 			}
 			b.graphOwner, b.graphSlot = owner.Id(), facts.Slot{Position: pos, Field: key}
+			if key != "" {
+				b.chainParam = key
+				if scalar, ok := fieldScalars[key]; ok {
+					b.chainScalar = scalar
+				}
+				b.chainKnown = true
+			} else if name != "" {
+				b.chainParam = name
+				b.chainScalar = formalTypeScalar
+				b.chainKnown = true
+				b.chainContainer = true
+			}
+			if len(fieldScalars) > 0 {
+				b.chainFields = fieldScalars
+			}
 			env.names[local] = b
 		}
 		bindRequestField := func(local, key string) {

@@ -217,6 +217,7 @@ type bodySummary struct {
 	sinks     []opengrep.SinkMatch
 	sinkSlots []facts.Slot
 	graph     *facts.FunctionSummary
+	chain     *chainBodySummary
 }
 
 type toolDescriptor struct {
@@ -326,7 +327,7 @@ func (f *sourceFile) symbol(module, name string) symbol {
 }
 
 func (f *sourceFile) bodySummary(body uintptr) bodySummary {
-	return bodySummary{sinks: f.bodySinks[body], sinkSlots: f.bodySinkSlots[body], graph: f.graphs[body]}
+	return bodySummary{sinks: f.bodySinks[body], sinkSlots: f.bodySinkSlots[body], graph: f.graphs[body], chain: f.chainBodies[body]}
 }
 
 func (f *sourceFile) summarizeExports(ctx context.Context, global *scope) bool {
@@ -807,6 +808,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 		if !f.joinSinks(ctx, &result, &t, params) {
 			return false
 		}
+		f.emitChainFacts(&result, &t)
 		result.Tools = append(result.Tools, t.ToolFact)
 		return true
 	}

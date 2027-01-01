@@ -63,6 +63,9 @@ type Result struct {
 	MCPIndicators           []MCPIndicator
 	CrossFileHelperCalls    []model.HelperCall
 	EnrichedCallees         map[SinkKey]string
+	StateWrites             []StateWrite
+	StateReadsToSink        []StateReadToSink
+	ToolCapabilities        []ToolCapabilitySummary
 }
 
 // Merge appends one complete language or file in dispatch order.
@@ -83,6 +86,9 @@ func (r *Result) Merge(part Result) {
 	r.UnresolvedRegistrations = append(r.UnresolvedRegistrations, part.UnresolvedRegistrations...)
 	r.MCPIndicators = append(r.MCPIndicators, part.MCPIndicators...)
 	r.CrossFileHelperCalls = append(r.CrossFileHelperCalls, part.CrossFileHelperCalls...)
+	r.StateWrites = append(r.StateWrites, part.StateWrites...)
+	r.StateReadsToSink = append(r.StateReadsToSink, part.StateReadsToSink...)
+	r.ToolCapabilities = append(r.ToolCapabilities, part.ToolCapabilities...)
 	if len(part.EnrichedCallees) > 0 {
 		if r.EnrichedCallees == nil {
 			r.EnrichedCallees = make(map[SinkKey]string, len(part.EnrichedCallees))

@@ -1753,6 +1753,10 @@ func (f *sourceFile) indexWrites(ctx context.Context, n *sitter.Node, seen map[s
 		for name := range children(n) {
 			ident := f.text(name)
 			f.unstable[ident], seen[ident] = true, true
+			if f.pyGlobalNames == nil {
+				f.pyGlobalNames = make(map[string]bool)
+			}
+			f.pyGlobalNames[ident] = true
 		}
 	case "nonlocal_statement":
 		for name := range children(n) {

@@ -899,6 +899,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 				}
 			}
 		case !exists:
+			m.emitTSChainFacts(t, nil, nil)
 			continue
 		default:
 			if ref.handlerObj != nil && ref.handlerObj.prop != "" {
@@ -919,6 +920,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 					}
 					manifestGapDone = true
 				}
+				m.emitTSChainFacts(t, nil, nil)
 				continue
 			}
 			if site, ok := m.manualProxyGapSite[i]; ok && low {
@@ -927,8 +929,10 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 					seenManualProxyGap[gap] = true
 					m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, gap)
 				}
+				m.emitTSChainFacts(t, nil, nil)
 				continue
 			}
+			m.emitTSChainFacts(t, nil, nil)
 			m.result.UnresolvedRegistrations = append(m.result.UnresolvedRegistrations, model.UnresolvedRegistration{Path: t.DeclarationLocation.Path, Line: t.DeclarationLocation.StartLine, Reason: reason})
 			continue
 		}
@@ -945,6 +949,7 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		m.joinBodyPos(t, body, branch, params, position)
 		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation, Branch: branch}
 		m.propagate(ctx, index, body, s, params, position)
+		m.emitTSChainFacts(t, body, branch)
 	}
 	for i := range m.result.Prompts {
 		if ctx.Err() != nil || m.remaining < 0 {

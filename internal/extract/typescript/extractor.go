@@ -320,6 +320,7 @@ func ExtractWithManifests(ctx context.Context, snap *ingest.Snapshot, files []st
 		}
 	}
 	deduplicateToolFacts(&result)
+	sortTSChainFacts(&result)
 	if err := ctx.Err(); err != nil {
 		return facts.Result{}, err
 	}
@@ -525,6 +526,21 @@ func deduplicateToolFacts(result *facts.Result) {
 	}
 
 	if len(remapIDs) > 0 {
+		for i := range result.StateWrites {
+			if newID, ok := remapIDs[result.StateWrites[i].ToolID]; ok {
+				result.StateWrites[i].ToolID = newID
+			}
+		}
+		for i := range result.StateReadsToSink {
+			if newID, ok := remapIDs[result.StateReadsToSink[i].ToolID]; ok {
+				result.StateReadsToSink[i].ToolID = newID
+			}
+		}
+		for i := range result.ToolCapabilities {
+			if newID, ok := remapIDs[result.ToolCapabilities[i].ToolID]; ok {
+				result.ToolCapabilities[i].ToolID = newID
+			}
+		}
 		descs := make([]model.UnresolvedDescription, 0, len(result.UnresolvedDescriptions))
 		seenDesc := make(map[model.UnresolvedDescription]bool)
 		for _, d := range result.UnresolvedDescriptions {
@@ -1058,6 +1074,12 @@ type binding struct {
 	manifest        *manifestData
 	manifestDeclID  uintptr
 	mutable         bool
+	chainReads      []tsChainStateRef
+	chainParam      string
+	chainScalar     bool
+	chainKnown      bool
+	chainContainer  bool
+	chainFields     map[string]bool
 }
 
 func bindingReqPos(b binding) int {
@@ -1268,6 +1290,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.recordObjectScope(uv, env)
 		}
 		b := f.value(value, env)
+		if owner != nil && value != nil && kind(name) == "identifier" {
+			f.annotateTSChainBinding(&b, value, env, owner)
+		}
 		if owner != nil && value != nil && b.graphOwner == 0 && b.reqArgsOwner == 0 && b.reqURIOwner == 0 && b.reqParamsOwner == 0 && b.paramOwner == 0 && b.srcOwner == 0 {
 			if slot, _, ok := f.tsResolveOwnerSlotExpr(value, env, owner); ok {
 				b.srcOwner, b.srcSlot = owner.Id(), slot
@@ -1366,6 +1391,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 		if n.Kind() == "assignment_expression" {
 			f.inspectWIFBinding(left, n.ChildByFieldName("right"), env)
 		}
+		f.recordTSChainAssignment(left, n.ChildByFieldName("right"), env, owner)
 		f.recordWrite(left)
 		isField := kind(left) == "member_expression" && kind(unwrapExpr(left.ChildByFieldName("object"))) == "this"
 		if !isField && kind(left) != "identifier" {
@@ -1384,6 +1410,9 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			f.annotateTransportBinding(&value, n.ChildByFieldName("right"), env)
 			value.header = f.headerName(n.ChildByFieldName("right"), env, owner)
 			value.constant = nil
+			if kind(left) == "identifier" {
+				f.annotateTSChainBinding(&value, n.ChildByFieldName("right"), env, owner)
+			}
 		}
 		value.mutable = true
 		if isField {
@@ -1421,6 +1450,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 		f.observeASTParamAccess(n, env, owner)
+		f.recordTSChainMember(n, env, owner)
 		if key := f.headerName(n, env, owner); key != "" {
 			f.headerGuard(n, owner, key, env)
 		}
@@ -1534,6 +1564,7 @@ func (f *sourceFile) walk(ctx context.Context, c *sitter.TreeCursor, depth int, 
 			}
 		}
 		f.observeCall(n, env, owner)
+		f.recordTSChainCall(n, env, owner)
 		f.observeRouterCall(n, env, owner)
 		f.observeServerCall(n, env, owner)
 		f.observeWrapperCall(n, env, owner)
