@@ -673,6 +673,65 @@ func TestUnattributedLeadsReportingAndSanitization(t *testing.T) {
 	})
 }
 
+func TestReportPromptAndInstructionCountsOnlyWhenNonZero(t *testing.T) {
+	empty := emptyReport()
+	term, err := RenderTerminal(&empty, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := RenderHTML(&empty, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{string(term), string(page)} {
+		if strings.Contains(output, "Prompts discovered") || strings.Contains(output, "Server instructions") {
+			t.Fatalf("empty report rendered prompt/instruction counts: %s", output)
+		}
+	}
+
+	r := emptyReport()
+	r.Coverage.PromptsDiscovered = 1
+	r.Prompts = []model.PromptFact{{PromptID: "prompt:py:a.py:summary", Name: "summary"}}
+	r.ServerInstructions = []model.InstructionFact{{
+		InstructionID: "instr:py:a.py#1",
+		Location:      model.Location{Path: "a.py", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 10},
+		Text:          "Use tools carefully.",
+		Resolved:      true,
+	}}
+	term, err = RenderTerminal(&r, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err = RenderHTML(&r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{string(term), string(page)} {
+		for _, want := range []string{"Prompts discovered: 1", "Server instructions: 1"} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output missing %q: %s", want, output)
+			}
+		}
+	}
+
+	// Nonempty prompts are counted even if the coverage counter is unset.
+	r = emptyReport()
+	r.Prompts = []model.PromptFact{{PromptID: "prompt:py:a.py:summary", Name: "summary"}}
+	term, err = RenderTerminal(&r, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err = RenderHTML(&r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{string(term), string(page)} {
+		if !strings.Contains(output, "Prompts discovered: 1") || strings.Contains(output, "Server instructions") {
+			t.Fatalf("fallback prompt count incorrect: %s", output)
+		}
+	}
+}
+
 func TestScanWideTreeSitterParseErrorRenders(t *testing.T) {
 	r, snapshot := reporterFixture()
 	r.Coverage.ParseErrors = append(r.Coverage.ParseErrors, model.ParseError{

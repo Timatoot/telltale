@@ -86,7 +86,17 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	r.Coverage = p.coverage(r.Coverage, r.Target.Mode)
 	r.Inventory = project(r.Inventory, p.tool)
 	r.Resources = project(r.Resources, p.resource)
+	if len(r.Prompts) > 0 {
+		r.Prompts = project(r.Prompts, p.prompt)
+	} else {
+		r.Prompts = nil
+	}
 	r.Transports = project(r.Transports, p.transport)
+	if len(r.ServerInstructions) > 0 {
+		r.ServerInstructions = project(r.ServerInstructions, p.instruction)
+	} else {
+		r.ServerInstructions = nil
+	}
 	r.Findings = project(r.Findings, p.finding)
 	if len(r.UnattributedLeads) > 0 {
 		r.UnattributedLeads = project(r.UnattributedLeads, p.lead)
@@ -177,10 +187,16 @@ func (p *presentation) id(id string) string {
 	}
 	if prefix, body, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
-		case "res", "transport":
+		case "res", "transport", "prompt":
 			return p.staticSurfaceID(prefix, body)
+		case "instr":
+			return p.staticInstructionID(body)
 		case "live-res":
 			return "live-res:" + sanitize(body, p.scrub, maxFieldBytes-len("live-res:"), true, false)
+		case "live-prompt":
+			return "live-prompt:" + sanitize(body, p.scrub, maxFieldBytes-len("live-prompt:"), true, false)
+		case "live-instr":
+			return "live-instr:" + sanitize(body, p.scrub, maxFieldBytes-len("live-instr:"), true, false)
 		case "py", "ts", "js":
 			// Legacy tool IDs permit raw colons in both filenames and names.
 			// The complete source path is checked via the location or coverage.
@@ -214,6 +230,37 @@ func (p *presentation) staticSurfaceID(prefix, body string) string {
 	}
 	head := p.ident(prefix + ":" + lang + ":" + encoded + ":")
 	return head + sanitize(name, p.scrub, maxFieldBytes-len(head), true, false)
+}
+
+func (p *presentation) staticInstructionID(body string) string {
+	lang, rest, _ := strings.Cut(body, ":")
+	index := strings.LastIndexByte(rest, '#')
+	if index < 0 || (lang != "py" && lang != "ts" && lang != "js") {
+		p.err = errors.New("invalid static instruction ID")
+		return ""
+	}
+	encoded, ordinal := rest[:index], rest[index+1:]
+	headLen := len("instr:") + len(lang) + 1 + len(encoded) + 1 + len(ordinal)
+	validOrdinal := ordinal != ""
+	for _, r := range ordinal {
+		if r < '0' || r > '9' {
+			validOrdinal = false
+			break
+		}
+	}
+	if !validOrdinal || headLen > maxFieldBytes {
+		p.err = errors.New("invalid static instruction ID")
+		return ""
+	}
+	path, canonical := model.DecodeSurfaceIDPath(encoded)
+	if !canonical || !fs.ValidPath(strings.ReplaceAll(path, `\`, "/")) || path == "." || windowsAbsolute(path) || windowsAbsolute(rest) {
+		p.err = errors.New("expected a repository-relative path in instruction ID")
+		return ""
+	}
+	if p.scrub != nil {
+		encoded = model.EncodeSurfaceIDPath(p.scrub.Replace(path))
+	}
+	return p.ident("instr:"+lang+":"+encoded+"#") + ordinal
 }
 
 func (p *presentation) location(loc *model.Location) *model.Location {
@@ -299,6 +346,27 @@ func (p *presentation) resource(r model.ResourceFact) model.ResourceFact {
 	r.Parameters = project(r.Parameters, p.text)
 	r.InferredSinks = project(r.InferredSinks, p.sink)
 	return r
+}
+
+func (p *presentation) prompt(v model.PromptFact) model.PromptFact {
+	v.PromptID = p.id(v.PromptID)
+	v.Name = p.ident(v.Name)
+	v.SourceLocation = p.location(v.SourceLocation)
+	v.DeclaredDescription = p.optionalMultiline(v.DeclaredDescription)
+	v.Arguments = project(v.Arguments, func(a model.PromptArgument) model.PromptArgument {
+		a.Name = p.ident(a.Name)
+		a.Description = p.optionalMultiline(a.Description)
+		return a
+	})
+	v.InferredSinks = project(v.InferredSinks, p.sink)
+	return v
+}
+
+func (p *presentation) instruction(v model.InstructionFact) model.InstructionFact {
+	v.InstructionID = p.id(v.InstructionID)
+	v.Location.Path = p.path(v.Location.Path)
+	v.Text = p.multiline(v.Text)
+	return v
 }
 
 func (p *presentation) transport(t model.TransportFact) model.TransportFact {

@@ -165,6 +165,48 @@ func TestScanReportSortAndUnattributedLeads(t *testing.T) {
 	}
 }
 
+func TestScanReportSortPromptsAndInstructions(t *testing.T) {
+	t.Parallel()
+	r := ScanReport{
+		Prompts: []PromptFact{
+			{
+				PromptID: "prompt:ts:b.ts:z",
+				Arguments: []PromptArgument{
+					{Name: "z"},
+					{Name: "a"},
+					{Name: "a"},
+				},
+				InferredSinks: []Sink{
+					{Category: "write", Span: Location{Path: "b.ts", StartLine: 9}},
+					{Category: "read", Span: Location{Path: "b.ts", StartLine: 2}},
+				},
+			},
+			{PromptID: "prompt:py:a.py:x"},
+		},
+		ServerInstructions: []InstructionFact{
+			{InstructionID: "instr:ts:b.ts#1"},
+			{InstructionID: "instr:py:a.py#2"},
+			{InstructionID: "instr:py:a.py#1"},
+		},
+	}
+	r.Sort()
+	if len(r.Prompts) != 2 || r.Prompts[0].PromptID != "prompt:py:a.py:x" || r.Prompts[1].PromptID != "prompt:ts:b.ts:z" {
+		t.Fatalf("Prompts = %+v", r.Prompts)
+	}
+	if len(r.Prompts[1].Arguments) != 3 || r.Prompts[1].Arguments[0].Name != "a" || r.Prompts[1].Arguments[1].Name != "a" || r.Prompts[1].Arguments[2].Name != "z" {
+		t.Errorf("Prompt arguments = %+v", r.Prompts[1].Arguments)
+	}
+	if len(r.Prompts[1].InferredSinks) != 2 || r.Prompts[1].InferredSinks[0].Category != "read" || r.Prompts[1].InferredSinks[1].Category != "write" {
+		t.Errorf("Prompt inferred sinks = %+v", r.Prompts[1].InferredSinks)
+	}
+	wantInstructions := []string{"instr:py:a.py#1", "instr:py:a.py#2", "instr:ts:b.ts#1"}
+	for i, want := range wantInstructions {
+		if r.ServerInstructions[i].InstructionID != want {
+			t.Errorf("ServerInstructions[%d] = %q, want %q", i, r.ServerInstructions[i].InstructionID, want)
+		}
+	}
+}
+
 func TestPolicyZeroDefaultAndReapply(t *testing.T) {
 	t.Parallel()
 	r := ScanReport{

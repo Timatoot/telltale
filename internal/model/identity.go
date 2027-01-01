@@ -87,6 +87,24 @@ func ResourceIDForLanguage(lang, path string, uriOrName *string, ordinal int) st
 
 func LiveResourceID(uri string) string { return "live-res:" + uri }
 
+func PromptIDForLanguage(lang, path string, name *string, ordinal int) string {
+	id := ToolIDForLanguage(lang, EncodeSurfaceIDPath(path), name, ordinal)
+	if id == "" {
+		return ""
+	}
+	return "prompt:" + id
+}
+
+func LivePromptID(name string) string { return "live-prompt:" + name }
+
+func InstructionIDForLanguage(lang, path string, ordinal int) string {
+	prefix := languagePrefix(lang)
+	if prefix == "" {
+		return ""
+	}
+	return "instr:" + prefix + EncodeSurfaceIDPath(path) + "#" + strconv.Itoa(ordinal)
+}
+
 func TransportIDForLanguage(lang, path, kind string, ordinal int) string {
 	prefix := languagePrefix(lang)
 	if prefix == "" {
@@ -122,6 +140,14 @@ func Fingerprint(ruleID, path, toolName, anchor string) string {
 
 func PoisonFingerprint(ruleID, path, toolName, field, matchedContent string) string {
 	return Fingerprint(ruleID, path, toolName, field+"\x00"+matchedContent)
+}
+
+func PromptPoisonFingerprint(ruleID, path, promptID, field, matchedContent string) string {
+	return PoisonFingerprint(ruleID, path, promptID, field, matchedContent)
+}
+
+func InstructionPoisonFingerprint(ruleID, path, instructionID, matchedContent string) string {
+	return PoisonFingerprint(ruleID, path, instructionID, "instructions", matchedContent)
 }
 
 // LivePoisonFingerprint takes the field text after docstring normalization.

@@ -173,16 +173,18 @@ const (
 )
 
 type ScanReport struct {
-	SchemaVersion     string             `json:"schema_version"`
-	Tool              Tool               `json:"tool"`
-	Target            Target             `json:"target"`
-	Coverage          Coverage           `json:"coverage"`
-	Inventory         []ToolFact         `json:"inventory"`
-	Resources         []ResourceFact     `json:"resources"`
-	Transports        []TransportFact    `json:"transports"`
-	Findings          []Finding          `json:"findings"`
-	UnattributedLeads []UnattributedLead `json:"unattributed_leads,omitempty"`
-	Summary           Summary            `json:"summary"`
+	SchemaVersion      string             `json:"schema_version"`
+	Tool               Tool               `json:"tool"`
+	Target             Target             `json:"target"`
+	Coverage           Coverage           `json:"coverage"`
+	Inventory          []ToolFact         `json:"inventory"`
+	Resources          []ResourceFact     `json:"resources"`
+	Prompts            []PromptFact       `json:"prompts,omitempty"`
+	Transports         []TransportFact    `json:"transports"`
+	ServerInstructions []InstructionFact  `json:"server_instructions,omitempty"`
+	Findings           []Finding          `json:"findings"`
+	UnattributedLeads  []UnattributedLead `json:"unattributed_leads,omitempty"`
+	Summary            Summary            `json:"summary"`
 }
 
 type Tool struct {
@@ -213,6 +215,7 @@ type Coverage struct {
 	ParseErrors             []ParseError             `json:"parse_errors"`
 	ToolsDiscovered         int                      `json:"tools_discovered"`
 	ResourcesDiscovered     int                      `json:"resources_discovered"`
+	PromptsDiscovered       int                      `json:"prompts_discovered,omitempty"`
 	TransportsDiscovered    int                      `json:"transports_discovered"`
 	UnresolvedRegistrations []UnresolvedRegistration `json:"unresolved_registrations"`
 	UnresolvedDescriptions  []UnresolvedDescription  `json:"unresolved_descriptions"`
@@ -317,6 +320,33 @@ type ResourceFact struct {
 	SourceLocation *Location         `json:"source_location"`
 	Parameters     []string          `json:"parameters"`
 	InferredSinks  []Sink            `json:"inferred_sinks"`
+}
+
+type PromptArgument struct {
+	Name                string  `json:"name"`
+	Required            bool    `json:"required,omitempty"`
+	Description         *string `json:"description"`
+	DescriptionResolved bool    `json:"description_resolved"`
+}
+
+type PromptFact struct {
+	DeclarationLocation *Location        `json:"-"`
+	DeclaredTitle       *string          `json:"-"`
+	TemplateLiterals    []string         `json:"-"` // Bounded static return/template literals for EvalPoisonText
+	PromptID            string           `json:"prompt_id"`
+	Name                string           `json:"name"`
+	SourceLocation      *Location        `json:"source_location"`
+	DeclaredDescription *string          `json:"declared_description"`
+	DescriptionResolved bool             `json:"description_resolved"`
+	Arguments           []PromptArgument `json:"arguments"`
+	InferredSinks       []Sink           `json:"inferred_sinks"`
+}
+
+type InstructionFact struct {
+	InstructionID string   `json:"instruction_id"`
+	Location      Location `json:"location"`
+	Text          string   `json:"text"`
+	Resolved      bool     `json:"resolved"`
 }
 
 type TransportFact struct {
@@ -461,7 +491,13 @@ func (r *ScanReport) Sort() {
 		sortSinks(res.InferredSinks)
 	}
 	order(r.Resources, func(a, b ResourceFact) int { return cmp.Compare(a.ResourceID, b.ResourceID) })
+	for _, p := range r.Prompts {
+		order(p.Arguments, func(a, b PromptArgument) int { return cmp.Compare(a.Name, b.Name) })
+		sortSinks(p.InferredSinks)
+	}
+	order(r.Prompts, func(a, b PromptFact) int { return cmp.Compare(a.PromptID, b.PromptID) })
 	order(r.Transports, func(a, b TransportFact) int { return cmp.Compare(a.TransportID, b.TransportID) })
+	order(r.ServerInstructions, func(a, b InstructionFact) int { return cmp.Compare(a.InstructionID, b.InstructionID) })
 	for _, f := range r.Findings {
 		slices.SortFunc(f.Evidence, func(a, b EvidenceItem) int {
 			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Detail, b.Detail), cmp.Compare(a.RedactedExcerpt, b.RedactedExcerpt))

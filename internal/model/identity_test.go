@@ -69,6 +69,54 @@ func TestToolIDForLanguage(t *testing.T) {
 	}
 }
 
+func TestPromptAndInstructionIDs(t *testing.T) {
+	name := "summary"
+	for _, tc := range []struct{ lang, path, prefix string }{
+		{LangPython, "pkg/a.py", "py:"},
+		{"py", "pkg/a.py", "py:"},
+		{LangTypeScript, "pkg/a.tsx", "ts:"},
+		{"ts", "pkg/a.tsx", "ts:"},
+		{LangJavaScript, "pkg/a.jsx", "js:"},
+		{"js", "pkg/a.jsx", "js:"},
+	} {
+		for _, reg := range []struct {
+			name    *string
+			ordinal int
+			suffix  string
+		}{{&name, 1, "summary"}, {&name, 2, "summary#2"}, {nil, 3, "?3"}} {
+			wantPrompt := "prompt:" + tc.prefix + tc.path + ":" + reg.suffix
+			if got := PromptIDForLanguage(tc.lang, tc.path, reg.name, reg.ordinal); got != wantPrompt {
+				t.Errorf("prompt ID = %q, want %q", got, wantPrompt)
+			}
+			wantInstruction := fmt.Sprintf("instr:%s%s#%d", tc.prefix, tc.path, reg.ordinal)
+			if got := InstructionIDForLanguage(tc.lang, tc.path, reg.ordinal); got != wantInstruction {
+				t.Errorf("instruction ID = %q, want %q", got, wantInstruction)
+			}
+		}
+	}
+	if got := LivePromptID(name); got != "live-prompt:"+name {
+		t.Fatalf("LivePromptID = %q", got)
+	}
+	for _, unknown := range []string{"", "go"} {
+		if got := PromptIDForLanguage(unknown, "pkg/a.go", &name, 1); got != "" {
+			t.Errorf("PromptIDForLanguage(%q) = %q, want empty", unknown, got)
+		}
+		if got := InstructionIDForLanguage(unknown, "pkg/a.go", 1); got != "" {
+			t.Errorf("InstructionIDForLanguage(%q) = %q, want empty", unknown, got)
+		}
+	}
+	const path = "src/a%3A:b.ts"
+	if got := PromptIDForLanguage("ts", path, new("brief"), 1); got != "prompt:ts:src/a%253A%3Ab.ts:brief" {
+		t.Fatalf("escaped prompt ID = %q", got)
+	}
+	if got := PromptIDForLanguage("ts", path, new("brief"), 2); got != "prompt:ts:src/a%253A%3Ab.ts:brief#2" {
+		t.Fatalf("duplicate prompt ID = %q", got)
+	}
+	if got := InstructionIDForLanguage("ts", path, 2); got != "instr:ts:src/a%253A%3Ab.ts#2" {
+		t.Fatalf("escaped instruction ID = %q", got)
+	}
+}
+
 func TestSurfaceIDPathEscapes(t *testing.T) {
 	const path = "src/a%3A:b.ts"
 	const uri = "file://{+path}/a%3Ab"
@@ -104,6 +152,8 @@ func TestFingerprintWireFormat(t *testing.T) {
 	for _, tc := range []struct{ got, preimage string }{
 		{Fingerprint("rule", "pkg/x.py", "tool", "anchor"), "rule\x00pkg/x.py\x00tool\x00anchor"},
 		{PoisonFingerprint("P", "pkg/x.py", "tool", "description", "U+202E"), "P\x00pkg/x.py\x00tool\x00description\x00U+202E"},
+		{PromptPoisonFingerprint("P", "pkg/x.py", "prompt:py:pkg/x.py:summary", "description", "U+202E"), "P\x00pkg/x.py\x00prompt:py:pkg/x.py:summary\x00description\x00U+202E"},
+		{InstructionPoisonFingerprint("P", "pkg/x.py", "instr:py:pkg/x.py#1", "U+202E"), "P\x00pkg/x.py\x00instr:py:pkg/x.py#1\x00instructions\x00U+202E"},
 		{LivePoisonFingerprint("P", "tool", "name", "text"), "P\x00<runtime>\x00tool\x00live:name\x00" + hash("text")},
 		{ContractFingerprint("C", "x.py", "tool", "readOnlyHint", "write", "Path.touch", 1), "C\x00x.py\x00tool\x00readOnlyHint\x00write\x00Path.touch\x001"},
 		{FSFingerprint("F", "x.py", "tool", "file", "open", 2), "F\x00x.py\x00tool\x00file\x00open\x002"},
@@ -121,6 +171,12 @@ func TestDistinctAnchorsDoNotCollide(t *testing.T) {
 		PoisonFingerprint("P", "p.py", "tool", "description", "phrase"),
 		PoisonFingerprint("P", "p.py", "tool", "name", "phrase"),
 		PoisonFingerprint("P", "p.py", "tool", "name", "changed"),
+		PromptPoisonFingerprint("P", "p.py", "prompt:py:p.py:x", "description", "phrase"),
+		PromptPoisonFingerprint("P", "p.py", "prompt:py:p.py:x", "name", "phrase"),
+		PromptPoisonFingerprint("P", "p.py", "prompt:py:p.py:y", "description", "phrase"),
+		InstructionPoisonFingerprint("P", "p.py", "instr:py:p.py#1", "phrase"),
+		InstructionPoisonFingerprint("P", "p.py", "instr:py:p.py#2", "phrase"),
+		InstructionPoisonFingerprint("P", "p.py", "instr:py:p.py#1", "changed"),
 		LivePoisonFingerprint("P", "tool", "name", "phrase"),
 		LivePoisonFingerprint("P", "tool", "name", "changed"),
 		ContractFingerprint("C", "p.py", "tool", "hint", "write", "callee", 1),

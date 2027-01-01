@@ -104,6 +104,17 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 				InferredSinks: []model.Sink{{Span: loc, Category: "write"}, {Span: loc, Category: "read"}}},
 			{ResourceID: "res:py:pkg/server.py:a"},
 		}
+		r.Coverage.PromptsDiscovered = 1
+		r.Prompts = []model.PromptFact{
+			{PromptID: "prompt:py:pkg/server.py:z", Name: "z", SourceLocation: &loc,
+				Arguments:     []model.PromptArgument{{Name: "b", Description: new("b-desc")}, {Name: "a"}},
+				InferredSinks: []model.Sink{{Span: loc, Category: "write"}, {Span: loc, Category: "read"}}},
+			{PromptID: "prompt:py:pkg/server.py:a", Name: "a", SourceLocation: &loc},
+		}
+		r.ServerInstructions = []model.InstructionFact{
+			{InstructionID: "instr:ts:pkg/a.ts#2", Location: loc, Text: "two", Resolved: true},
+			{InstructionID: "instr:py:pkg/server.py#1", Location: loc, Text: "one"},
+		}
 		r.Transports = []model.TransportFact{
 			{TransportID: "transport:py:pkg/server.py:stdio#1", Location: loc},
 			{TransportID: "transport:py:pkg/server.py:sse#1", Location: loc},
@@ -125,6 +136,12 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 			slices.Reverse(r.Resources[0].Parameters)
 			slices.Reverse(r.Resources[0].InferredSinks)
 			slices.Reverse(r.Resources)
+			for i := range r.Prompts {
+				slices.Reverse(r.Prompts[i].Arguments)
+				slices.Reverse(r.Prompts[i].InferredSinks)
+			}
+			slices.Reverse(r.Prompts)
+			slices.Reverse(r.ServerInstructions)
 			slices.Reverse(r.Transports)
 			slices.Reverse(r.Findings[1].Evidence)
 			slices.Reverse(r.Findings[1].Mappings.CWE)
@@ -165,7 +182,12 @@ func TestJSONCheckoutAndOrderIndependence(t *testing.T) {
 			got.Resources[0].ResourceID != "res:py:pkg/server.py:a" || !slices.Equal(got.Resources[1].Parameters, []string{"a", "z"}) ||
 			got.Resources[1].InferredSinks[0].Category != "read" || got.Transports[0].TransportID != "transport:py:pkg/server.py:sse#1" ||
 			got.Findings[2].Evidence[0].Detail != "a" || got.Findings[2].Evidence[2].RedactedExcerpt != "a -> sink" ||
-			got.Coverage.UnresolvedRegistrations[0].Line != 4 || got.Coverage.UnresolvedRegistrations[2].Path != "z.py" {
+			got.Coverage.UnresolvedRegistrations[0].Line != 4 || got.Coverage.UnresolvedRegistrations[2].Path != "z.py" ||
+			got.Coverage.PromptsDiscovered != 1 || got.Prompts[0].PromptID != "prompt:py:pkg/server.py:a" ||
+			got.Prompts[1].PromptID != "prompt:py:pkg/server.py:z" || got.Prompts[1].Arguments[0].Name != "a" ||
+			got.Prompts[1].InferredSinks[0].Category != "read" ||
+			got.ServerInstructions[0].InstructionID != "instr:py:pkg/server.py#1" ||
+			got.ServerInstructions[1].InstructionID != "instr:ts:pkg/a.ts#2" {
 			t.Fatalf("wrong ordering: %s", data)
 		}
 		return data
@@ -391,6 +413,286 @@ func TestJSONPreservesStructuredIdentifiersAndMultilineProse(t *testing.T) {
 	}
 	if got.Findings[0].Evidence[0].Detail != "single<U+000A>line" {
 		t.Errorf("single-line detail = %q", got.Findings[0].Evidence[0].Detail)
+	}
+}
+
+func TestJSONPromptsAndInstructionsOmitEmpty(t *testing.T) {
+	base := emptyReport()
+	baseline, err := RenderJSON(&base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"prompts", "server_instructions", "prompts_discovered"} {
+		if bytes.Contains(baseline, []byte(`"`+key+`"`)) {
+			t.Fatalf("empty report emitted %q: %s", key, baseline)
+		}
+	}
+	withEmpty := emptyReport()
+	withEmpty.Prompts = []model.PromptFact{}
+	withEmpty.ServerInstructions = []model.InstructionFact{}
+	if emptyJSON, err := RenderJSON(&withEmpty, ""); err != nil || !bytes.Equal(baseline, emptyJSON) {
+		t.Fatalf("empty prompt surfaces changed schema JSON: %v\n%s", err, emptyJSON)
+	}
+}
+
+func TestJSONPromptAndInstructionProjection(t *testing.T) {
+	loc := model.Location{Path: "src/server.py", StartLine: 3, StartColumn: 1, EndLine: 5, EndColumn: 20}
+	decl := model.Location{Path: "ignored.py", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 5}
+	title := "ignored-title"
+	desc := "Summarize an item"
+	argDesc := "Item identifier"
+	r := emptyReport()
+	r.Coverage.PromptsDiscovered = 2
+	r.Prompts = []model.PromptFact{
+		{
+			PromptID: "prompt:py:server.py:minimal",
+			Name:     "minimal",
+		},
+		{
+			DeclarationLocation: &decl,
+			DeclaredTitle:       &title,
+			TemplateLiterals:    []string{"template-secret"},
+			PromptID:            "prompt:ts:src/server.ts:summary",
+			Name:                "summary",
+			SourceLocation:      &loc,
+			DeclaredDescription: &desc,
+			DescriptionResolved: true,
+			Arguments: []model.PromptArgument{
+				{Name: "style", Description: nil, DescriptionResolved: false},
+				{Name: "item", Required: true, Description: &argDesc, DescriptionResolved: true},
+			},
+			InferredSinks: []model.Sink{{Category: "fs_read", RuleID: "fs-read", Span: loc, NormalizedCallee: "readFile"}},
+		},
+	}
+	r.ServerInstructions = []model.InstructionFact{
+		{InstructionID: "instr:py:server.py#2", Location: loc, Text: "dynamic", Resolved: false},
+		{InstructionID: "instr:py:server.py#1", Location: loc, Text: "Use tools carefully.", Resolved: true},
+	}
+	before, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := RenderJSON(&r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("renderer mutated report: %v", err)
+	}
+	for _, hidden := range []string{"declaration_location", "declared_title", "template_literals", "ignored.py", "ignored-title", "template-secret"} {
+		if bytes.Contains(raw, []byte(hidden)) {
+			t.Fatalf("report emitted hidden prompt field %q: %s", hidden, raw)
+		}
+	}
+	var decoded struct {
+		Prompts            []map[string]any `json:"prompts"`
+		ServerInstructions []map[string]any `json:"server_instructions"`
+		Coverage           map[string]any   `json:"coverage"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Prompts) != 2 || decoded.Prompts[0]["prompt_id"] != "prompt:py:server.py:minimal" {
+		t.Fatalf("unexpected prompts: %s", raw)
+	}
+	minimal := decoded.Prompts[0]
+	if minimal["source_location"] != nil {
+		t.Errorf("minimal source_location = %#v, want nil", minimal["source_location"])
+	}
+	if desc, ok := minimal["declared_description"]; !ok || desc != nil {
+		t.Errorf("minimal declared_description = %#v (present=%v), want explicit null", desc, ok)
+	}
+	if args, ok := minimal["arguments"].([]any); !ok || len(args) != 0 {
+		t.Errorf("minimal arguments = %#v, want []", minimal["arguments"])
+	}
+	if sinks, ok := minimal["inferred_sinks"].([]any); !ok || len(sinks) != 0 {
+		t.Errorf("minimal inferred_sinks = %#v, want []", minimal["inferred_sinks"])
+	}
+	full := decoded.Prompts[1]
+	if full["prompt_id"] != "prompt:ts:src/server.ts:summary" || full["name"] != "summary" ||
+		full["declared_description"] != "Summarize an item" || full["description_resolved"] != true {
+		t.Errorf("unexpected full prompt: %#v", full)
+	}
+	sourceLocation, ok := full["source_location"].(map[string]any)
+	if !ok || sourceLocation["path"] != "src/server.py" || sourceLocation["start_line"] != float64(3) {
+		t.Errorf("full source_location = %#v", full["source_location"])
+	}
+	args, ok := full["arguments"].([]any)
+	if !ok || len(args) != 2 {
+		t.Fatalf("full arguments = %#v", full["arguments"])
+	}
+	arg0, ok := args[0].(map[string]any)
+	if !ok || arg0["name"] != "item" || arg0["required"] != true || arg0["description"] != "Item identifier" || arg0["description_resolved"] != true {
+		t.Errorf("first argument = %#v", args[0])
+	}
+	arg1, ok := args[1].(map[string]any)
+	if !ok || arg1["name"] != "style" || arg1["description_resolved"] != false {
+		t.Errorf("second argument = %#v", args[1])
+	}
+	if _, exists := arg1["required"]; exists {
+		t.Errorf("false required was not omitted: %#v", arg1)
+	}
+	if desc, exists := arg1["description"]; !exists || desc != nil {
+		t.Errorf("missing argument description = %#v (present=%v), want explicit null", desc, exists)
+	}
+	sinks, ok := full["inferred_sinks"].([]any)
+	if !ok || len(sinks) != 1 {
+		t.Fatalf("full inferred_sinks = %#v", full["inferred_sinks"])
+	}
+	sink0, ok := sinks[0].(map[string]any)
+	if !ok || sink0["category"] != "fs_read" || sink0["rule_id"] != "fs-read" || sink0["normalized_callee"] != "readFile" {
+		t.Errorf("inferred sink = %#v", sinks[0])
+	}
+	if decoded.Coverage["prompts_discovered"] != float64(2) {
+		t.Errorf("prompts_discovered = %#v", decoded.Coverage["prompts_discovered"])
+	}
+	if len(decoded.ServerInstructions) != 2 {
+		t.Fatalf("server_instructions = %#v", decoded.ServerInstructions)
+	}
+	firstInstruction := decoded.ServerInstructions[0]
+	if firstInstruction["instruction_id"] != "instr:py:server.py#1" || firstInstruction["text"] != "Use tools carefully." || firstInstruction["resolved"] != true {
+		t.Errorf("first instruction = %#v", firstInstruction)
+	}
+	instructionLoc, ok := firstInstruction["location"].(map[string]any)
+	if !ok || instructionLoc["path"] != "src/server.py" || instructionLoc["start_line"] != float64(3) {
+		t.Errorf("instruction location = %#v", firstInstruction["location"])
+	}
+	if decoded.ServerInstructions[1]["instruction_id"] != "instr:py:server.py#2" || decoded.ServerInstructions[1]["resolved"] != false {
+		t.Errorf("second instruction = %#v", decoded.ServerInstructions[1])
+	}
+	var typed model.ScanReport
+	if err := json.Unmarshal(raw, &typed); err != nil {
+		t.Fatal(err)
+	}
+	if typed.Coverage.PromptsDiscovered != 2 || len(typed.Prompts) != 2 || len(typed.ServerInstructions) != 2 {
+		t.Fatalf("typed decode = %+v", typed)
+	}
+}
+
+func TestJSONPromptsAndInstructionsSanitization(t *testing.T) {
+	const canary = "synthetic-prompt-canary"
+	hostile := "line1\n\x1b[31m\u202e Bearer tok123 " + canary
+	desc, argDesc := hostile, hostile
+	r := emptyReport()
+	r.Coverage.PromptsDiscovered = 1
+	r.Prompts = []model.PromptFact{{
+		PromptID:            "prompt:py:src/server.py:summary",
+		Name:                "summary\u202e",
+		SourceLocation:      &model.Location{Path: "src/server.py", StartLine: 1, StartColumn: 1, EndLine: 2, EndColumn: 1},
+		DeclaredDescription: &desc,
+		DescriptionResolved: true,
+		Arguments:           []model.PromptArgument{{Name: "item\u202e", Description: &argDesc, DescriptionResolved: true}},
+	}}
+	r.ServerInstructions = []model.InstructionFact{{
+		InstructionID: "instr:py:src/server.py#1",
+		Location:      model.Location{Path: "src/server.py", StartLine: 3, StartColumn: 1, EndLine: 4, EndColumn: 1},
+		Text:          hostile,
+		Resolved:      true,
+	}}
+	before, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := RenderJSON(&r, canary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(r)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("renderer mutated report: %v", err)
+	}
+	if bytes.Contains(raw, []byte(canary)) || bytes.ContainsAny(raw, "\x1b\u202e") {
+		t.Fatalf("prompt or instruction leaked hostile text: %s", raw)
+	}
+	var got model.ScanReport
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	const wantMultiline = "line1\n<U+001B>[31m<U+202E> Bearer [REDACTED] [REDACTED]"
+	if got.Prompts[0].Name != "summary<U+202E>" || got.Prompts[0].Arguments[0].Name != "item<U+202E>" {
+		t.Errorf("prompt names not escaped: %+v", got.Prompts[0])
+	}
+	if got.Prompts[0].DeclaredDescription == nil || *got.Prompts[0].DeclaredDescription != wantMultiline {
+		t.Errorf("prompt description = %v, want %q", got.Prompts[0].DeclaredDescription, wantMultiline)
+	}
+	if got.Prompts[0].Arguments[0].Description == nil || *got.Prompts[0].Arguments[0].Description != wantMultiline {
+		t.Errorf("argument description = %v, want %q", got.Prompts[0].Arguments[0].Description, wantMultiline)
+	}
+	if got.ServerInstructions[0].Text != wantMultiline {
+		t.Errorf("instruction text = %q, want %q", got.ServerInstructions[0].Text, wantMultiline)
+	}
+	terminal, err := RenderTerminal(&r, canary, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := RenderHTML(&r, canary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{terminal, page} {
+		if bytes.Contains(data, []byte(canary)) || bytes.ContainsAny(data, "\x1b\u202e") {
+			t.Fatalf("terminal or HTML leaked hostile prompt or instruction text: %s", data)
+		}
+	}
+}
+
+func TestJSONPromptInstructionIDValidation(t *testing.T) {
+	for _, id := range []string{
+		"prompt:ts:../escape:name", "prompt:py:/etc/passwd:name",
+		"prompt:js:src/%2e%2e/c.js:name", "prompt:js:bad%.js:name",
+		"prompt:ts:src/a%3Ab.ts:", "prompt:go:a.go:name",
+	} {
+		r := emptyReport()
+		r.Prompts = []model.PromptFact{{PromptID: id}}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe prompt ID %q", id)
+		}
+		r = emptyReport()
+		r.Findings = []model.Finding{{SurfaceID: id}}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe prompt finding surface %q", id)
+		}
+	}
+	for _, id := range []string{
+		"instr:ts:../escape#1", "instr:py:/etc/passwd#1", "instr:js:src/../c.js#1",
+		"instr:ts:src/%2e%2e/c.ts#1", "instr:ts:bad%.ts#1", "instr:go:a.go#1",
+		"instr:ts:a.ts", "instr:ts:a.ts#", "instr:ts:a.ts#x", `instr:ts:C:\a.ts#1`,
+	} {
+		r := emptyReport()
+		r.ServerInstructions = []model.InstructionFact{{InstructionID: id}}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe instruction ID %q", id)
+		}
+	}
+	for _, valid := range []string{
+		"prompt:ts:src/a%253Ab.ts:file://data/../{p}",
+		"prompt:py:server.py:?1",
+		"prompt:ts:src/a%253Ab.ts:name#2",
+		"live-prompt:summary",
+	} {
+		r := emptyReport()
+		r.Prompts = []model.PromptFact{{PromptID: valid}}
+		if data, err := RenderJSON(&r, ""); err != nil || !bytes.Contains(data, []byte(valid)) {
+			t.Errorf("expected prompt ID %q in report: %v", valid, err)
+		}
+	}
+	for _, valid := range []string{"instr:ts:src/a%253Ab.ts#2", "instr:js:app.js#1", "live-instr:server#1"} {
+		r := emptyReport()
+		r.ServerInstructions = []model.InstructionFact{{InstructionID: valid, Location: model.Location{Path: "a.py"}}}
+		if data, err := RenderJSON(&r, ""); err != nil || !bytes.Contains(data, []byte(valid)) {
+			t.Errorf("expected instruction ID %q in report: %v", valid, err)
+		}
+	}
+	r := emptyReport()
+	r.Prompts = []model.PromptFact{{PromptID: "prompt:py:a.py:p", SourceLocation: &model.Location{Path: "../escape.py"}}}
+	if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+		t.Fatal("rendered prompt with unsafe source location")
+	}
+	r = emptyReport()
+	r.ServerInstructions = []model.InstructionFact{{InstructionID: "instr:py:a.py#1", Location: model.Location{Path: "../escape.py"}}}
+	if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+		t.Fatal("rendered instruction with unsafe location")
 	}
 }
 

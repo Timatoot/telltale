@@ -85,8 +85,20 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 		languages = "none"
 	}
 	fmt.Fprintln(&out, "Languages:", languages)
-	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Resources discovered: %d  Transports discovered: %d  Gating findings: %d  Coverage complete: %t",
-		r.Coverage.FilesScanned, r.Coverage.ToolsDiscovered, r.Coverage.ResourcesDiscovered, r.Coverage.TransportsDiscovered, r.Summary.GatingCount, r.Summary.CoverageComplete)
+	promptCount := r.Coverage.PromptsDiscovered
+	if promptCount == 0 {
+		promptCount = len(r.Prompts)
+	}
+	fmt.Fprintf(&out, "Files scanned: %d  Tools discovered: %d  Resources discovered: %d",
+		r.Coverage.FilesScanned, r.Coverage.ToolsDiscovered, r.Coverage.ResourcesDiscovered)
+	if promptCount > 0 {
+		fmt.Fprintf(&out, "  Prompts discovered: %d", promptCount)
+	}
+	fmt.Fprintf(&out, "  Transports discovered: %d", r.Coverage.TransportsDiscovered)
+	if len(r.ServerInstructions) > 0 {
+		fmt.Fprintf(&out, "  Server instructions: %d", len(r.ServerInstructions))
+	}
+	fmt.Fprintf(&out, "  Gating findings: %d  Coverage complete: %t", r.Summary.GatingCount, r.Summary.CoverageComplete)
 	if len(r.UnattributedLeads) > 0 {
 		fmt.Fprintf(&out, "  Leads: %d", len(r.UnattributedLeads))
 	}

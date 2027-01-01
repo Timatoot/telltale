@@ -53,6 +53,8 @@ type Result struct {
 	OAuthScopeDetected      bool
 	Tools                   []model.ToolFact
 	Resources               []model.ResourceFact
+	Prompts                 []model.PromptFact
+	ServerInstructions      []model.InstructionFact
 	UIResources             []UIResource
 	UITools                 []UITool
 	ParseErrors             []model.ParseError
@@ -70,6 +72,8 @@ func (r *Result) Merge(part Result) {
 	r.OAuthConfigIssues = append(r.OAuthConfigIssues, part.OAuthConfigIssues...)
 	r.OAuthScopeDetected = r.OAuthScopeDetected || part.OAuthScopeDetected
 	r.Resources = append(r.Resources, part.Resources...)
+	r.Prompts = append(r.Prompts, part.Prompts...)
+	r.ServerInstructions = append(r.ServerInstructions, part.ServerInstructions...)
 	r.UIResources = append(r.UIResources, part.UIResources...)
 	r.UITools = append(r.UITools, part.UITools...)
 	r.Tools = append(r.Tools, part.Tools...)

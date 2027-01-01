@@ -35,7 +35,7 @@ pre { margin:.3rem 0 .6rem; padding:.65rem; background:#f5f6f2; white-space:pre-
 {{with .Target.ProtocolEra}}<span>Protocol era: {{.}}</span>{{end}}
 <span>Languages: {{range $i, $lang := .Target.Languages}}{{if $i}}, {{end}}{{$lang}}{{else}}none{{end}}</span>
 <span>Files scanned: {{.Coverage.FilesScanned}}</span><span>Tools discovered: {{.Coverage.ToolsDiscovered}}</span>
-<span>Resources discovered: {{.Coverage.ResourcesDiscovered}}</span><span>Transports discovered: {{.Coverage.TransportsDiscovered}}</span>{{with .UnattributedLeads}}<span>Unattributed leads: {{len .}}</span>{{end}}</div></header>
+<span>Resources discovered: {{.Coverage.ResourcesDiscovered}}</span>{{if .Coverage.PromptsDiscovered}}<span>Prompts discovered: {{.Coverage.PromptsDiscovered}}</span>{{else if .Prompts}}<span>Prompts discovered: {{len .Prompts}}</span>{{end}}<span>Transports discovered: {{.Coverage.TransportsDiscovered}}</span>{{with .ServerInstructions}}<span>Server instructions: {{len .}}</span>{{end}}{{with .UnattributedLeads}}<span>Unattributed leads: {{len .}}</span>{{end}}</div></header>
 <main><section><h2>Findings ({{len .Findings}})</h2>
 {{range .Findings}}<article><div class="badges"><span class="badge severity-{{.Severity}}">{{.Severity}}</span> <code>{{.ID}}</code>{{if .Gating}} <span class="badge badge-policy">gates policy</span>{{end}}{{with .NormativeLevel}} <span class="badge">{{.}}</span>{{end}}{{with .Era}} <span class="badge">era: {{.}}</span>{{end}}{{with .Mappings.CheckID}} <span class="badge">{{.}}</span>{{end}}</div>
 <h3>{{.Title}}</h3><code>{{.Surface}}{{with .Location}} · {{.Path}}:{{.StartLine}}:{{.StartColumn}}{{end}}</code>
