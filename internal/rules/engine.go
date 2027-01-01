@@ -29,20 +29,24 @@ const (
 	override              = "POISON-PROMPT-OVERRIDE"
 	exfil                 = "POISON-HIDDEN-EXFIL"
 	crossTool             = "POISON-CROSS-TOOL-MISLEAD"
-	RuntimeDrift          = "POISON-RUNTIME-DRIFT"
-	StatefulRugPull       = "POISON-STATEFUL-RUG-PULL"
-	BehavioralExfil       = "POISON-BEHAVIORAL-EXFIL"
-	readOnly              = "CONTRACT-READONLY-WRITE"
-	destructive           = "CONTRACT-DESTRUCTIVE-MUTATION"
-	openWorld             = "CONTRACT-OPENWORLD-NETWORK"
-	traversal             = "FS-PATH-TRAVERSAL"
-	schemaXMCPInvalid     = schemalint.RuleXMCPHeaderInvalid
-	schemaXMCPSensitive   = schemalint.RuleXMCPHeaderSensitive
-	schemaRemoteRef       = schemalint.RuleRemoteRef
-	schemaDOSLimit        = schemalint.RuleDOSLimit
-	schemaReDoSPattern    = schemalint.RuleReDoSPattern
-	schemaURITemplate     = schemalint.RuleURITemplateAmbiguous
-	schemaHygiene         = schemalint.RuleHygieneViolation
+	// PoisonServerInstructions and PoisonPromptTemplate are additive Schema
+	// 1.3 surface findings for server instructions and prompt metadata.
+	PoisonServerInstructions = "POISON-SERVER-INSTRUCTIONS"
+	PoisonPromptTemplate     = "POISON-PROMPT-TEMPLATE"
+	RuntimeDrift             = "POISON-RUNTIME-DRIFT"
+	StatefulRugPull          = "POISON-STATEFUL-RUG-PULL"
+	BehavioralExfil          = "POISON-BEHAVIORAL-EXFIL"
+	readOnly                 = "CONTRACT-READONLY-WRITE"
+	destructive              = "CONTRACT-DESTRUCTIVE-MUTATION"
+	openWorld                = "CONTRACT-OPENWORLD-NETWORK"
+	traversal                = "FS-PATH-TRAVERSAL"
+	schemaXMCPInvalid        = schemalint.RuleXMCPHeaderInvalid
+	schemaXMCPSensitive      = schemalint.RuleXMCPHeaderSensitive
+	schemaRemoteRef          = schemalint.RuleRemoteRef
+	schemaDOSLimit           = schemalint.RuleDOSLimit
+	schemaReDoSPattern       = schemalint.RuleReDoSPattern
+	schemaURITemplate        = schemalint.RuleURITemplateAmbiguous
+	schemaHygiene            = schemalint.RuleHygieneViolation
 )
 
 type rule struct {
@@ -195,7 +199,7 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 						paramTypes[param.Name] = param.DeclaredType
 					}
 				}
-				t.InferredSinks = r.evalSinks(t.ToolID, t.Name, t, paramTypes, hits, verify)
+				t.InferredSinks = r.evalSinks(t.ToolID, t.Name, t, paramTypes, hits, verify, "")
 			}
 		}
 		r.Findings = append(r.Findings, evalToolSchemas(*t, poisonFindings)...)
@@ -205,21 +209,184 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 		res.Parameters = slices.Clone(res.Parameters)
 		res.InferredSinks = nil
 		if res.SourceLocation != nil {
-			res.InferredSinks = r.evalSinks(res.ResourceID, res.ResourceID, nil, res.ParameterTypes, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify)
+			res.InferredSinks = r.evalSinks(res.ResourceID, res.ResourceID, nil, res.ParameterTypes, byHandler[handler{res.ResourceID, *res.SourceLocation}], verify, "")
 		}
 		r.Findings = append(r.Findings, evalResourceTemplates(*res)...)
 	}
 	report := model.ScanReport{Inventory: r.Inventory, Resources: r.Resources, Findings: r.Findings}
 	report.Sort()
-	slices.SortFunc(r.Hypotheses, func(a, b VerificationHypothesis) int {
-		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint))
-	})
+	slices.SortFunc(r.Hypotheses, compareHypotheses)
 	return r
+}
+
+// EvaluatePromptsAndInstructions evaluates static poisoning over resolved
+// server instructions and prompt metadata/templates, and attributes
+// prompt-bound sink matches through the shared taint evaluators.
+func EvaluatePromptsAndInstructions(prompts []model.PromptFact, instructions []model.InstructionFact, matches []opengrep.SinkMatch, verify bool) ([]model.PromptFact, []model.Finding, []VerificationHypothesis) {
+	evaluated := make([]model.PromptFact, len(prompts))
+	for i, p := range prompts {
+		evaluated[i] = p
+		evaluated[i].Arguments = slices.Clone(p.Arguments)
+		evaluated[i].TemplateLiterals = slices.Clone(p.TemplateLiterals)
+		evaluated[i].InferredSinks = nil
+	}
+	if len(evaluated) == 0 {
+		evaluated = nil
+	}
+	type handler struct {
+		id       string
+		location model.Location
+	}
+	byHandler := make(map[handler][]opengrep.SinkMatch)
+	bySurface := make(map[string][]opengrep.SinkMatch)
+	for _, m := range matches {
+		surfaceID := cmp.Or(m.SurfaceID, m.ToolID)
+		if m.HandlerSpan == (model.Location{}) && surfaceID != "" {
+			bySurface[surfaceID] = append(bySurface[surfaceID], m)
+			continue
+		}
+		key := handler{surfaceID, m.HandlerSpan}
+		byHandler[key] = append(byHandler[key], m)
+	}
+	for key, hits := range byHandler {
+		slices.SortFunc(hits, compareMatch)
+		byHandler[key] = slices.CompactFunc(hits, sameEvaluatedMatch)
+	}
+	for key, hits := range bySurface {
+		slices.SortFunc(hits, compareMatch)
+		bySurface[key] = slices.CompactFunc(hits, sameEvaluatedMatch)
+	}
+	r := Result{}
+	var findings []model.Finding
+	for _, instr := range instructions {
+		if !instr.Resolved || instr.Text == "" {
+			continue
+		}
+		loc := instr.Location
+		for _, m := range evalPoisonText("description", instr.Text, false) {
+			fp := model.InstructionPoisonFingerprint(PoisonServerInstructions, loc.Path, instr.InstructionID, m.MatchedContent)
+			f := staticFinding(PoisonServerInstructions, "", &loc, fp, model.EvidenceItem{
+				Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter,
+				Detail: "instructions:" + poisonTriggerClass(m.RuleID), RedactedExcerpt: m.MatchedContent,
+			})
+			f.SurfaceID = instr.InstructionID
+			setSurfacePoisonStatus(&f, m.RuleID)
+			findings = append(findings, f)
+		}
+	}
+	for i := range evaluated {
+		p := &evaluated[i]
+		loc := promptMetadataLocation(*p)
+		path := ""
+		if loc != nil {
+			path = loc.Path
+		}
+		if path == "" {
+			path = promptIDPath(p.PromptID)
+		}
+		add := func(field, value, evalField string) {
+			if value == "" {
+				return
+			}
+			for _, m := range evalPoisonText(evalField, value, false) {
+				fp := model.PromptPoisonFingerprint(PoisonPromptTemplate, path, p.PromptID, field, m.MatchedContent)
+				var evLoc *model.Location
+				if loc != nil {
+					copied := *loc
+					evLoc = &copied
+				}
+				f := staticFinding(PoisonPromptTemplate, "", evLoc, fp, model.EvidenceItem{
+					Kind: model.EvidenceDeclared, Source: model.SourceTreeSitter,
+					Detail: field + ":" + poisonTriggerClass(m.RuleID), RedactedExcerpt: m.MatchedContent,
+				})
+				f.SurfaceID = p.PromptID
+				setSurfacePoisonStatus(&f, m.RuleID)
+				findings = append(findings, f)
+			}
+		}
+		add("name", p.Name, "name")
+		if p.DeclaredTitle != nil {
+			add("title", *p.DeclaredTitle, "title")
+		}
+		if p.DescriptionResolved && p.DeclaredDescription != nil {
+			add("description", *p.DeclaredDescription, "description")
+		}
+		args := slices.Clone(p.Arguments)
+		slices.SortFunc(args, func(a, b model.PromptArgument) int { return cmp.Compare(a.Name, b.Name) })
+		for _, arg := range args {
+			if arg.DescriptionResolved && arg.Description != nil {
+				field := "arg:" + arg.Name + ".description"
+				add(field, *arg.Description, field)
+			}
+		}
+		for idx, template := range p.TemplateLiterals {
+			// Template literals preserve prose/newline layout like descriptions.
+			add(fmt.Sprintf("template[%d]", idx), template, "description")
+		}
+		var hits []opengrep.SinkMatch
+		if p.SourceLocation != nil {
+			hits = byHandler[handler{p.PromptID, *p.SourceLocation}]
+			if len(hits) == 0 {
+				hits = bySurface[p.PromptID]
+			}
+		} else {
+			hits = bySurface[p.PromptID]
+		}
+		if len(hits) > 0 {
+			p.InferredSinks = r.evalSinks(p.PromptID, p.PromptID, nil, nil, hits, verify, "Prompt parameter")
+		}
+	}
+	r.Findings = append(findings, r.Findings...)
+	report := model.ScanReport{Prompts: evaluated, Findings: r.Findings}
+	report.Sort()
+	slices.SortFunc(r.Hypotheses, compareHypotheses)
+	return evaluated, r.Findings, r.Hypotheses
+}
+
+func promptMetadataLocation(p model.PromptFact) *model.Location {
+	if p.DeclarationLocation != nil {
+		return p.DeclarationLocation
+	}
+	return p.SourceLocation
+}
+
+func promptIDPath(id string) string {
+	rest, ok := strings.CutPrefix(id, "prompt:")
+	if !ok {
+		return ""
+	}
+	lang, rest, ok := strings.Cut(rest, ":")
+	if !ok || (lang != "py" && lang != "ts" && lang != "js") {
+		return ""
+	}
+	encoded, _, ok := strings.Cut(rest, ":")
+	if !ok {
+		return ""
+	}
+	path, ok := model.DecodeSurfaceIDPath(encoded)
+	if !ok {
+		return ""
+	}
+	return path
+}
+
+func setSurfacePoisonStatus(f *model.Finding, matchRuleID string) {
+	if matchRuleID == invisible {
+		f.StaticStatus = model.Proven
+		f.Confidence = model.ConfidenceHigh
+		return
+	}
+	f.StaticStatus = model.Suspected
+	f.Confidence = model.ConfidenceMedium
+}
+
+func compareHypotheses(a, b VerificationHypothesis) int {
+	return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint))
 }
 
 // Structural rules share the legacy contract ordinal. Each taint rule counts
 // distinct calls independently, within the file used in its fingerprint.
-func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map[string]string, hits []opengrep.SinkMatch, verify bool) []model.Sink {
+func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map[string]string, hits []opengrep.SinkMatch, verify bool, declaredLabel string) []model.Sink {
 	type group struct {
 		path, callee, taintID string
 		propagated            bool
@@ -316,7 +483,7 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		ordinal := nextOrdinal(m, taintID, propagated)
 		first := len(r.Findings)
 		if taintID != "" {
-			r.evalTaint(taintID, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify)
+			r.evalTaint(taintID, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify, declaredLabel)
 			if first < len(r.Findings) && (taintID == traversal || taintID == traversalWrite || taintID == traversalDelete) {
 				for i := first; i < len(r.Findings); i++ {
 					fsTraversalByParam[m.TaintedParameter] = append(fsTraversalByParam[m.TaintedParameter], i)
@@ -379,7 +546,7 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 		}
 		ordinal := nextOrdinal(m, weakPathGuard, propagated)
 		first := len(r.Findings)
-		r.evalTaint(weakPathGuard, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify)
+		r.evalTaint(weakPathGuard, id, name, tool, paramTypes[m.TaintedParameter], m, ordinal, verify, declaredLabel)
 		if first < len(r.Findings) {
 			if standaloneWeak == nil {
 				standaloneWeak = make(map[weakCallKey]int)
@@ -534,7 +701,7 @@ var taintFindingIDs = map[string]string{
 	"cmd-powershell-exec": cmdInjection,
 }
 
-func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool) {
+func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool, declaredLabel string) {
 	// An unresolved parameter is still an inferred sink in the inventory.
 	if m.TaintedParameter == "" && ruleID != envExposure {
 		return
@@ -546,10 +713,13 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		}
 	}
 	fp := model.TaintSinkFingerprint(ruleID, m.Span.Path, name, m.TaintedParameter, m.NormalizedCallee, ordinal)
-	declared := "Resource parameter"
+	declared := declaredLabel
 	var toolID string
 	if tool != nil {
 		toolID, declared = tool.ToolID, "Tool parameter"
+	}
+	if declared == "" {
+		declared = "Resource parameter"
 	}
 	detail := catalog[ruleID].summary
 	declaredExcerpt := m.TaintedParameter

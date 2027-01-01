@@ -465,7 +465,7 @@ func (f *moduleSummary) propagate(ctx context.Context, modules map[string]*modul
 			}
 			param = slot.Field
 		}
-		if s.Branch != nil && s.ToolID == "" {
+		if s.ResourceURI {
 			if slot.Position != 1 {
 				return ""
 			}
@@ -568,7 +568,7 @@ func (f *moduleSummary) joinInterfile(ctx context.Context, modules map[string]*m
 				continue
 			}
 			param = key
-		case s.Branch != nil && s.ToolID == "":
+		case s.ResourceURI:
 			if cand.paramPos != 1 {
 				continue
 			}

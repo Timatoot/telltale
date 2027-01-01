@@ -30,6 +30,9 @@ type promptTarget struct {
 	instance serverInstanceKey
 	listed   bool
 	resolved bool
+	body     *handlerBody
+	branch   *model.Location
+	position int
 }
 
 type instructionCandidate struct {
@@ -661,7 +664,7 @@ func (f *sourceFile) highPrompt(reg registration) {
 	}
 	f.remaining -= 256 + len(fact.Name) + descLen
 	f.result.Prompts = append(f.result.Prompts, fact)
-	f.promptTargets = append(f.promptTargets, promptTarget{ref: f.handlerReference(reg.handler)})
+	f.promptTargets = append(f.promptTargets, promptTarget{ref: f.handlerReference(reg.handler), position: 1})
 	if pendingName != nil {
 		if f.pendingPromptNames == nil {
 			f.pendingPromptNames = make(map[int]*constExpr)
@@ -986,7 +989,11 @@ func (f *sourceFile) extractNestJSPrompt(methodNode, decNode, args *sitter.Node,
 	fact.TemplateLiterals = boundPromptTemplateFragments(f.extractTemplateFragmentsFromFunction(methodNode), nil)
 	f.remaining -= 256 + len(fact.Name)
 	f.result.Prompts = append(f.result.Prompts, fact)
-	f.promptTargets = append(f.promptTargets, promptTarget{resolved: true})
+	pos := f.nestJSPayloadPosition(methodNode)
+	if pos <= 0 {
+		pos = 1
+	}
+	f.promptTargets = append(f.promptTargets, promptTarget{ref: f.handlerReference(binding{handler: methodNode}), position: pos})
 	if pendingName != nil {
 		if f.pendingPromptNames == nil {
 			f.pendingPromptNames = make(map[int]*constExpr)
@@ -1105,23 +1112,37 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, index moduleIndex, glob
 			}
 			var branch *model.Location
 			if resolved, ok := m.resolveDispatch(index, body, p.Name, delegateRequest, 1, 0, 0, 0, nil); ok {
-				branch = resolved.branch
-				if resolved.body != nil && resolved.branch != nil {
-					body = resolved.body
+				if resolved.branch != nil {
+					branch = resolved.branch
+					if resolved.body != nil {
+						body = resolved.body
+					}
+					if resolved.hasArgs {
+						target.position = resolved.position
+					} else {
+						target.position = -1
+					}
 				}
 			}
 			if branch == nil {
 				if direct, ok := body.branches[p.Name]; ok {
 					branch = direct
+					target.position = 0
 				}
 			}
 			if branch != nil {
 				p.SourceLocation = branch
 				p.TemplateLiterals = boundPromptTemplateFragments(body.templateLiterals, branch)
+				target.body = body
+				target.branch = branch
 			} else if len(body.branches) == 0 && body.location != nil {
 				p.SourceLocation = body.location
 				p.TemplateLiterals = boundPromptTemplateFragments(body.templateLiterals, nil)
+				target.body = body
+				target.branch = nil
+				target.position = 0
 			}
+			m.promptTargets[i] = target
 			continue
 		}
 		if target.ref == (handlerRef{}) {
@@ -1145,6 +1166,12 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, index moduleIndex, glob
 			p.SourceLocation = body.location
 		}
 		p.TemplateLiterals = boundPromptTemplateFragments(body.templateLiterals, nil)
+		target.body = body
+		target.branch = nil
+		if target.position == 0 {
+			target.position = 1
+		}
+		m.promptTargets[i] = target
 	}
 
 	for _, inst := range slices.SortedFunc(maps.Keys(m.promptReaders), cmpInstanceKey) {
@@ -1188,7 +1215,8 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, index moduleIndex, glob
 					TemplateLiterals:    boundPromptTemplateFragments(body.templateLiterals, branch),
 				}
 				m.result.Prompts = append(m.result.Prompts, p)
-				m.promptTargets = append(m.promptTargets, promptTarget{resolved: true})
+				branchLoc := loc
+				m.promptTargets = append(m.promptTargets, promptTarget{resolved: true, body: body, branch: &branchLoc, position: 0})
 			}
 		} else if body.location != nil {
 			loc := *body.location
@@ -1200,7 +1228,7 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, index moduleIndex, glob
 			}
 			idx := len(m.result.Prompts)
 			m.result.Prompts = append(m.result.Prompts, p)
-			m.promptTargets = append(m.promptTargets, promptTarget{resolved: true})
+			m.promptTargets = append(m.promptTargets, promptTarget{resolved: true, body: body, position: 0})
 			if m.unresolvedPromptNames == nil {
 				m.unresolvedPromptNames = make(map[int]bool)
 			}

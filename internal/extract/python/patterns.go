@@ -437,6 +437,7 @@ func (f *sourceFile) decorator(dec *sitter.Node, env *scope, loop bool) bool {
 			h.server.promptReader = &promptReaderSummary{
 				location:  *f.location(fn),
 				templates: f.collectPromptTemplatesFromFunction(fn, env),
+				bodyID:    h.body,
 			}
 		}
 	default:
@@ -1319,7 +1320,7 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 				if h.server.promptBranches == nil {
 					h.server.promptBranches = make(map[string]promptBranch)
 				}
-				branch := promptBranch{location: f.location(body), templates: templates}
+				branch := promptBranch{location: f.location(body), templates: templates, bodyID: h.body}
 				if _, dup := h.server.promptBranches[*name]; dup {
 					h.server.promptBranches[*name] = promptBranch{}
 				} else {
@@ -1328,7 +1329,7 @@ func (f *sourceFile) enterBlock(body *sitter.Node, state walkState, env *scope) 
 			} else if expr != nil {
 				h.server.pendingPromptBranches = append(h.server.pendingPromptBranches, pendingPromptBranch{
 					expr:   expr,
-					branch: promptBranch{location: f.location(body), templates: templates},
+					branch: promptBranch{location: f.location(body), templates: templates, bodyID: h.body},
 				})
 			}
 		}
@@ -1503,11 +1504,28 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 		var prov *provisionalLowSummary
 		var promptDisp *promptDispatch
 		if server.promptReaders > 0 || len(server.promptBranches) > 0 || len(server.pendingPromptBranches) > 0 || server.promptReader != nil {
+			for name, branch := range server.promptBranches {
+				if branch.bodyID != 0 {
+					branch.body = f.bodySummary(branch.bodyID)
+					server.promptBranches[name] = branch
+				}
+			}
+			for i := range server.pendingPromptBranches {
+				if id := server.pendingPromptBranches[i].branch.bodyID; id != 0 {
+					server.pendingPromptBranches[i].branch.body = f.bodySummary(id)
+				}
+			}
+			reader := server.promptReader
+			if reader != nil && reader.bodyID != 0 {
+				copied := *reader
+				copied.body = f.bodySummary(copied.bodyID)
+				reader = &copied
+			}
 			promptDisp = &promptDispatch{
 				readers:         server.promptReaders,
 				branches:        server.promptBranches,
 				pendingBranches: server.pendingPromptBranches,
-				reader:          server.promptReader,
+				reader:          reader,
 			}
 		}
 		if server.provisional {
@@ -1586,6 +1604,16 @@ func (f *sourceFile) finishHandlers(ctx context.Context) bool {
 			} else {
 				f.pendingReadResources = append(f.pendingReadResources, pr)
 			}
+		}
+	}
+	for i := range f.prompts {
+		if f.prompts[i].bodyID != 0 {
+			f.prompts[i].body = f.bodySummary(f.prompts[i].bodyID)
+		}
+	}
+	for i := range f.deferredPrompts {
+		if id := f.deferredPrompts[i].reg.bodyID; id != 0 {
+			f.deferredPrompts[i].reg.body = f.bodySummary(id)
 		}
 	}
 	for _, h := range f.handlers {

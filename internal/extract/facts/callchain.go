@@ -93,7 +93,10 @@ type Surface struct {
 	ID, ToolID, Name string
 	Location         model.Location
 	Branch           *model.Location
-	EntryParam       func(Slot) string
+	// ResourceURI marks a low-level read-resource branch whose public input
+	// is the uri parameter rather than the branch's request arguments.
+	ResourceURI bool
+	EntryParam  func(Slot) string
 }
 
 func Encloses(outer, inner model.Location) bool {

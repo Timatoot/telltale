@@ -9,6 +9,7 @@ import (
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
+	"github.com/Timatoot/telltale/internal/extract/facts"
 	"github.com/Timatoot/telltale/internal/model"
 )
 
@@ -26,6 +27,8 @@ type instructionRegistration struct {
 type promptBranch struct {
 	location  *model.Location
 	templates []string
+	bodyID    uintptr
+	body      bodySummary
 }
 
 type pendingPromptBranch struct {
@@ -36,6 +39,8 @@ type pendingPromptBranch struct {
 type promptReaderSummary struct {
 	location  model.Location
 	templates []string
+	bodyID    uintptr
+	body      bodySummary
 }
 
 type promptDispatch struct {
@@ -61,6 +66,10 @@ type promptRegistration struct {
 	nameGap         bool
 	listedServer    serverInstanceKey
 	provisional     bool
+	bodyID          uintptr
+	body            bodySummary
+	branch          *model.Location
+	dispatchArgPos  int
 }
 
 type deferredPromptReg struct {
@@ -366,6 +375,10 @@ func (f *sourceFile) buildPromptRegistration(dec, fn, args *sitter.Node, env *sc
 		}
 	}
 	templates := pyBoundPromptTemplates(f.collectPromptTemplatesFromFunction(fn, env))
+	var bodyID uintptr
+	if body := fn.ChildByFieldName("body"); body != nil {
+		bodyID = body.Id()
+	}
 	reg := promptRegistration{
 		fact: model.PromptFact{
 			DeclarationLocation: f.location(dec),
@@ -382,6 +395,7 @@ func (f *sourceFile) buildPromptRegistration(dec, fn, args *sitter.Node, env *sc
 		pendingTitle:   pendingTitle,
 		unresolvedName: unresolvedName,
 		nameGap:        nameGap,
+		bodyID:         bodyID,
 	}
 	if name != nil {
 		reg.fact.Name = *name
@@ -875,10 +889,16 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, modules map[string]*mod
 		if branch, ok := pd.branches[name]; ok && branch.location != nil {
 			reg.fact.SourceLocation = branch.location
 			reg.fact.TemplateLiterals = pyBoundPromptTemplates(append(reg.fact.TemplateLiterals, branch.templates...))
+			reg.body = branch.body
+			reg.branch = branch.location
+			reg.dispatchArgPos = 2
 		} else if pd.reader != nil && len(pd.branches) == 0 {
 			loc := pd.reader.location
 			reg.fact.SourceLocation = &loc
 			reg.fact.TemplateLiterals = pyBoundPromptTemplates(pd.reader.templates)
+			reg.body = pd.reader.body
+			reg.branch = nil
+			reg.dispatchArgPos = 2
 		}
 	}
 	for _, key := range slices.SortedFunc(maps.Keys(m.promptDispatches), cmpInstanceKey) {
@@ -912,6 +932,7 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, modules map[string]*mod
 				}
 				emissions = append(emissions, promptEmission{reg: promptRegistration{
 					fact: fact, name: &nameCopy, listedServer: key,
+					body: branch.body, branch: &loc, dispatchArgPos: 2,
 				}})
 			}
 		} else if pd.reader != nil {
@@ -924,6 +945,7 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, modules map[string]*mod
 			}
 			emissions = append(emissions, promptEmission{reg: promptRegistration{
 				fact: fact, unresolvedName: true, listedServer: key,
+				body: pd.reader.body, dispatchArgPos: 2,
 			}})
 		}
 	}
@@ -1003,7 +1025,21 @@ func (m *moduleSummary) linkPrompts(ctx context.Context, modules map[string]*mod
 		}
 	}
 	for i := range emissions {
-		result.Prompts = append(result.Prompts, emissions[i].reg.fact)
+		reg := &emissions[i].reg
+		if reg.body.graph != nil && reg.fact.SourceLocation != nil {
+			params := make(map[string]bool, len(reg.fact.Arguments))
+			for _, arg := range reg.fact.Arguments {
+				if arg.Name != "" {
+					params[arg.Name] = true
+				}
+			}
+			s := facts.Surface{ID: reg.fact.PromptID, Name: reg.fact.Name, Location: *reg.fact.SourceLocation, Branch: reg.branch}
+			m.propagate(ctx, modules, result, reg.body.graph, s, params, reg.dispatchArgPos)
+			if m.remaining < 0 {
+				return false
+			}
+		}
+		result.Prompts = append(result.Prompts, reg.fact)
 	}
 	return m.remaining >= 0
 }

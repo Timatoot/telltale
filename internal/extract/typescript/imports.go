@@ -946,6 +946,27 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 		s := facts.Surface{ID: t.ToolID, ToolID: t.ToolID, Name: t.Name, Location: *t.SourceLocation, Branch: branch}
 		m.propagate(ctx, index, body, s, params, position)
 	}
+	for i := range m.result.Prompts {
+		if ctx.Err() != nil || m.remaining < 0 {
+			return false
+		}
+		p := &m.result.Prompts[i]
+		if i >= len(m.promptTargets) || p.SourceLocation == nil {
+			continue
+		}
+		target := m.promptTargets[i]
+		if target.body == nil {
+			continue
+		}
+		params := make(map[string]bool, len(p.Arguments))
+		for _, arg := range p.Arguments {
+			if arg.Name != "" {
+				params[arg.Name] = true
+			}
+		}
+		s := facts.Surface{ID: p.PromptID, Name: p.Name, Location: *p.SourceLocation, Branch: target.branch}
+		m.propagate(ctx, index, target.body, s, params, target.position)
+	}
 	if m.remaining >= 0 && len(m.enrichedSinks) > 0 {
 		m.result.EnrichedCallees = make(map[facts.SinkKey]string, len(m.enrichedSinks))
 		for k, v := range m.enrichedSinks {

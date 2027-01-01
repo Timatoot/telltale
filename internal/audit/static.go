@@ -102,6 +102,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Reason, b.Reason))
 	})
 	eval := rules.EvaluateSurfaces(result.Tools, result.Resources, result.Matches, cfg.Verify)
+	prompts, promptFindings, promptHypotheses := rules.EvaluatePromptsAndInstructions(result.Prompts, result.ServerInstructions, result.Matches, cfg.Verify)
 	uiFindings := evaluateAppUI(snap, &result)
 	skillFindings, err := evaluateSkills(snap)
 	if err != nil {
@@ -109,24 +110,28 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 	}
 	findings := slices.Concat(
 		eval.Findings,
+		promptFindings,
 		rules.EvaluateTransports(result.Transports, cfg.Verify),
 		rules.EvaluateOAuth(result.Transports, result.OAuthScopeDetected, result.OAuthConfigIssues, sinks.Matches, cfg.Verify),
 		uiFindings,
 		skillFindings,
 	)
 	scan := model.ScanReport{
-		Target:        model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},
-		SchemaVersion: model.SchemaVersion,
-		Tool:          model.Tool{Name: "telltale", Version: version.Version, RuntimeBackend: "none", OpengrepVersion: p.version, InterfileEnabled: cfg.Interfile},
-		Inventory:     eval.Inventory,
-		Resources:     eval.Resources,
-		Transports:    result.Transports,
-		Findings:      findings,
+		Target:             model.Target{RepoName: repoName, Mode: "static", Languages: slices.Clone(snap.Languages)},
+		SchemaVersion:      model.SchemaVersion,
+		Tool:               model.Tool{Name: "telltale", Version: version.Version, RuntimeBackend: "none", OpengrepVersion: p.version, InterfileEnabled: cfg.Interfile},
+		Inventory:          eval.Inventory,
+		Resources:          eval.Resources,
+		Prompts:            prompts,
+		Transports:         result.Transports,
+		ServerInstructions: result.ServerInstructions,
+		Findings:           findings,
 		Coverage: model.Coverage{
 			FilesScanned: len(snap.Files) - len(sinks.FilesSkipped), FilesSkipped: slices.Concat(snap.FilesSkipped, sinks.FilesSkipped),
 			ToolsDiscovered:         len(result.Tools),
 			TransportsDiscovered:    len(result.Transports),
 			ResourcesDiscovered:     len(eval.Resources),
+			PromptsDiscovered:       len(prompts),
 			ParseErrors:             slices.Concat(result.ParseErrors, sinks.ParseErrors),
 			UnresolvedDescriptions:  result.UnresolvedDescriptions,
 			UnresolvedRegistrations: result.UnresolvedRegistrations,
@@ -139,13 +144,17 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 	coverageComplete := len(scan.Coverage.FilesSkipped) == 0 &&
 		len(scan.Coverage.ParseErrors) == 0 &&
 		len(scan.Coverage.UnresolvedRegistrations) == 0
-	if len(result.Tools) == 0 && len(result.Resources) == 0 && !coverageComplete {
+	if len(result.Tools) == 0 && len(result.Resources) == 0 && len(result.Prompts) == 0 && !coverageComplete {
 		scan.UnattributedLeads = collectUnattributedLeads(sinks.Matches, result.EnrichedCallees)
 	}
 	if !cfg.Verify {
 		scan.ApplyPolicy(Policy(cfg))
 	}
-	return Result{Report: scan, Snapshot: snap, Hypotheses: eval.Hypotheses}, nil
+	hypotheses := slices.Concat(eval.Hypotheses, promptHypotheses)
+	slices.SortFunc(hypotheses, func(a, b rules.VerificationHypothesis) int {
+		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint))
+	})
+	return Result{Report: scan, Snapshot: snap, Hypotheses: hypotheses}, nil
 }
 
 func isScriptsPath(p string) bool {
@@ -190,7 +199,7 @@ func evaluateSkills(snap *ingest.Snapshot) ([]model.Finding, error) {
 }
 
 func promoteZeroSurfaceCoverage(result *facts.Result) {
-	if len(result.Tools) != 0 || len(result.Resources) != 0 || len(result.UnresolvedRegistrations) != 0 {
+	if len(result.Tools) != 0 || len(result.Resources) != 0 || len(result.Prompts) != 0 || len(result.UnresolvedRegistrations) != 0 {
 		return
 	}
 	if len(result.Transports) != 0 {

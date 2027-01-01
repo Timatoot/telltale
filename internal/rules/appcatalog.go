@@ -31,6 +31,9 @@ func lookupRule(id string) (rule, bool) {
 	if r, ok := appCatalog[id]; ok {
 		return r, true
 	}
+	if r, ok := poisonSurfaceCatalog[id]; ok {
+		return r, true
+	}
 	r, ok := wifCatalog[id]
 	return r, ok
 }

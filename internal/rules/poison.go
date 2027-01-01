@@ -11,6 +11,42 @@ import (
 	"github.com/Timatoot/telltale/internal/model"
 )
 
+// poisonSurfaceCatalog holds the additive Schema 1.3 server-instruction and
+// prompt-surface findings separately from the frozen Schema 1.2 rule catalog.
+var poisonSurfaceCatalog = map[string]rule{
+	PoisonServerInstructions: {
+		model.FamilyPoisoning,
+		model.High,
+		"Poisoned or manipulative MCP server instructions",
+		"MCP server instructions contain hidden Unicode or directive language that can override or mislead the client model.",
+		"Remove hidden characters and manipulative directives from server instructions; describe server behavior plainly.",
+		[]string{"CWE-74", "CWE-116"},
+	},
+	PoisonPromptTemplate: {
+		model.FamilyPoisoning,
+		model.High,
+		"Poisoned or manipulative MCP prompt template",
+		"An MCP prompt's metadata or template text contains hidden Unicode or directive language that can override or mislead the client model.",
+		"Remove hidden characters and manipulative directives from prompt names, descriptions, arguments, and templates.",
+		[]string{"CWE-74", "CWE-116"},
+	},
+}
+
+func poisonTriggerClass(ruleID string) string {
+	switch ruleID {
+	case invisible:
+		return "invisible_unicode"
+	case override:
+		return "prompt_override"
+	case exfil:
+		return "hidden_exfil"
+	case crossTool:
+		return "cross_tool_mislead"
+	default:
+		return ruleID
+	}
+}
+
 // TextMatch carries the static content anchor. Live callers can apply the same
 // detector and use the normalized full field for the runtime fingerprint.
 type TextMatch struct {
