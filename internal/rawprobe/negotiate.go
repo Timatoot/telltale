@@ -1,6 +1,7 @@
 package rawprobe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ type EraNegotiation struct {
 	SessionID            string          // Populated only on 2025-11-25
 	SupportedVersions    []string        // Extracted from -32022 error.data.supported if returned
 	StaleErrorCode       int             // Non-zero if server emitted draft -32004 instead of -32022
+	Instructions         string          // Optional initialize or server/discover instructions text
+	SupportsPrompts      bool            // True when capabilities.prompts was advertised as an object
 }
 
 // ErrInvalidEra is returned when a forced protocol era is not recognized.
@@ -135,7 +138,13 @@ func negotiateAuto(ctx context.Context, client *Client) (EraNegotiation, error) 
 
 	if httpResp.StatusCode == http.StatusOK && rpcResp != nil {
 		if rpcResp.IsSuccess() {
-			return EraNegotiation{Era: era, DiscoverResult: rpcResp.Result}, nil
+			instructions, supportsPrompts := negotiationHints(rpcResp.Result)
+			return EraNegotiation{
+				Era:             era,
+				DiscoverResult:  rpcResp.Result,
+				Instructions:    instructions,
+				SupportsPrompts: supportsPrompts,
+			}, nil
 		}
 		if rpcResp.Error != nil && isLegacyFallbackRPCError(rpcResp.Error.Code) {
 			return fallbackToInitialize(ctx, client, stale, supported)
@@ -213,7 +222,34 @@ func negotiateDiscoverStrict(ctx context.Context, client *Client, era model.Prot
 		}
 		return partial, &NegotiationError{Era: era, StatusCode: httpResp.StatusCode, Err: errors.New("missing JSON-RPC result")}
 	}
-	return EraNegotiation{Era: era, DiscoverResult: rpcResp.Result}, nil
+	instructions, supportsPrompts := negotiationHints(rpcResp.Result)
+	return EraNegotiation{
+		Era:             era,
+		DiscoverResult:  rpcResp.Result,
+		Instructions:    instructions,
+		SupportsPrompts: supportsPrompts,
+	}, nil
+}
+
+// negotiationHints extracts optional top-level instructions and the
+// capabilities.prompts advertisement from an initialize or server/discover
+// result without making malformed optional fields fail negotiation.
+func negotiationHints(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", false
+	}
+	var result struct {
+		Instructions string `json:"instructions"`
+		Capabilities struct {
+			Prompts json.RawMessage `json:"prompts"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(trimmed, &result); err != nil {
+		return "", false
+	}
+	prompts := bytes.TrimSpace(result.Capabilities.Prompts)
+	return result.Instructions, len(prompts) > 0 && prompts[0] == '{'
 }
 
 func fallbackAfterUnauthorized(ctx context.Context, client *Client, discoverEra model.ProtocolEra, discoverHeaders http.Header, stale int, supported []string, discoverErr error) (EraNegotiation, error) {
@@ -332,6 +368,7 @@ func negotiateInitialize(ctx context.Context, client *Client, fallbackUsed bool,
 	}
 	partial.InitializeResult = rpcResp.Result
 	partial.SessionID = httpResp.Headers.Get("Mcp-Session-Id")
+	partial.Instructions, partial.SupportsPrompts = negotiationHints(rpcResp.Result)
 	return partial, nil
 }
 

@@ -286,6 +286,8 @@ func TestProbeCLILegacyFallbackAndStrictInconclusive(t *testing.T) {
 				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}`)
 			case "tools/list":
 				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+			case "prompts/list":
+				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"prompts":[]}}`)
 			case "resources/templates/list":
 				writeProbeRPC(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
 			case "skills/list":

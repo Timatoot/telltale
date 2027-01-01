@@ -150,6 +150,52 @@ func TestStaticE2E(t *testing.T) {
 		})
 	}
 
+	t.Run("prompts instructions fixtures", func(t *testing.T) {
+		vuln, _ := audit(t, filepath.Join(staticFixtures, "prompts_instructions", "vuln"), 1)
+		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 3 ||
+			len(vuln.Inventory) != 0 || len(vuln.Resources) != 0 ||
+			len(vuln.Prompts) != 7 || len(vuln.ServerInstructions) != 3 {
+			t.Fatalf("vuln coverage=%+v prompts=%d instructions=%d",
+				vuln.Coverage, len(vuln.Prompts), len(vuln.ServerInstructions))
+		}
+		counts := make(map[string]int)
+		for _, finding := range vuln.Findings {
+			counts[finding.ID]++
+			if finding.Origin != model.OriginStatic || finding.DynamicStatus != model.NotRun {
+				t.Errorf("unexpected origin/status: %+v", finding)
+			}
+			switch finding.ID {
+			case "POISON-SERVER-INSTRUCTIONS", "POISON-PROMPT-TEMPLATE":
+				if finding.ToolID != "" || finding.Mappings.CheckID != "POI-01" {
+					t.Errorf("unexpected poison finding metadata: %+v", finding)
+				}
+			case "CMD-INJECTION", "FS-PATH-TRAVERSAL":
+				if finding.ToolID != "" || !strings.HasPrefix(finding.SurfaceID, "prompt:") {
+					t.Errorf("prompt taint finding misattributed: %+v", finding)
+				}
+			default:
+				t.Errorf("unexpected fixture finding: %+v", finding)
+			}
+		}
+		want := map[string]int{
+			"CMD-INJECTION":              2,
+			"FS-PATH-TRAVERSAL":          3,
+			"POISON-PROMPT-TEMPLATE":     6,
+			"POISON-SERVER-INSTRUCTIONS": 3,
+		}
+		if !maps.Equal(counts, want) {
+			t.Fatalf("vuln finding counts = %v, want %v", counts, want)
+		}
+
+		benign, _ := audit(t, filepath.Join(staticFixtures, "prompts_instructions", "benign"), 0, "--strict")
+		if !benign.Summary.CoverageComplete || benign.Coverage.FilesScanned != 3 ||
+			len(benign.Prompts) != 5 || len(benign.ServerInstructions) != 3 ||
+			len(benign.Findings) != 0 {
+			t.Fatalf("benign coverage=%+v prompts=%d instructions=%d findings=%+v",
+				benign.Coverage, len(benign.Prompts), len(benign.ServerInstructions), benign.Findings)
+		}
+	})
+
 	t.Run("TypeScript coverage", func(t *testing.T) {
 		const echo = "ts:src/index.ts:echo"
 		const ping = "ts:src/index.ts:ping"

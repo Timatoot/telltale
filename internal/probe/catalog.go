@@ -94,6 +94,9 @@ const (
 	findingEventWebhookReplayOrTTL   = "EVENT-WEBHOOK-REPLAY-OR-TTL"
 	findingH2StdioStdoutPollution    = "H2STDIO-STDOUT-POLLUTION"
 	findingH2StdioSettingsDOSUnbound = "H2STDIO-SETTINGS-DOS-UNBOUNDED"
+
+	findingPoisonServerInstructions = "POISON-SERVER-INSTRUCTIONS"
+	findingPoisonPromptTemplate     = "POISON-PROMPT-TEMPLATE"
 )
 
 var findingCatalog = map[string]catalogEntry{
@@ -872,6 +875,28 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Unbounded HTTP/2 SETTINGS limits on stdio",
 		Summary:        "The peer's initial HTTP/2 SETTINGS frame omitted or exceeded bounded stream concurrency, header list size, frame size, or initial flow-control window limits, exposing clients to resource exhaustion.",
 		Remediation:    "Advertise bounded initial SETTINGS values: SETTINGS_MAX_CONCURRENT_STREAMS <= 1024, SETTINGS_MAX_HEADER_LIST_SIZE <= 65536, SETTINGS_MAX_FRAME_SIZE <= 1048576, and SETTINGS_INITIAL_WINDOW_SIZE <= 16777216.",
+	},
+	findingPoisonServerInstructions: {
+		CheckID:        "POI-01",
+		Severity:       model.High,
+		Family:         model.FamilyPoisoning,
+		CWE:            []string{"CWE-74", "CWE-116"},
+		OWASP:          []string{"MCP03", "MCP06"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Poisoned or manipulative MCP server instructions",
+		Summary:        "The MCP server's initialize or server/discover instructions contain hidden Unicode or directive language that can override or mislead the client model.",
+		Remediation:    "Remove hidden characters and manipulative directives from server instructions; describe server behavior plainly.",
+	},
+	findingPoisonPromptTemplate: {
+		CheckID:        "POI-01",
+		Severity:       model.High,
+		Family:         model.FamilyPoisoning,
+		CWE:            []string{"CWE-74", "CWE-116"},
+		OWASP:          []string{"MCP03", "MCP06"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Poisoned or manipulative MCP prompt template",
+		Summary:        "A live MCP prompt's name, title, description, argument metadata, or returned text message contains hidden Unicode or directive language that can override or mislead the client model.",
+		Remediation:    "Remove hidden characters and manipulative directives from prompt names, descriptions, arguments, and templates.",
 	},
 }
 

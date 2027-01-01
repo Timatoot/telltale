@@ -215,6 +215,12 @@ func DefaultChecks() []Check {
 			RequiresDiscovery: true,
 			Run:               CheckEventsAndWebhooks,
 		},
+		{
+			Name:              "prompt-instruction-poison",
+			CheckID:           "POI-01",
+			RequiresDiscovery: true,
+			Run:               CheckPromptAndInstructionPoison,
+		},
 	}
 }
 
