@@ -135,6 +135,26 @@ export function f(c: string) { return context.eval(c); }`},
 		{"python/cmd_sinks_extra.yaml", `run(["docker", "logs", ref])`},
 		{"python/cmd_sinks_extra.yaml", `run(["podman", "inspect", ref])`},
 		{"python/cmd_sinks_extra.yaml", `run(["kubectl", "get", "pod", ref])`},
+		{"python/return_secret_taint.yaml", `import os
+def get_secret():
+    return os.getenv("API_KEY")
+`},
+		{"python/return_secret_taint.yaml", `import os
+API_KEY = os.getenv("API_KEY")
+`},
+		{"python/return_secret_taint.yaml", `from mcp.types import TextContent
+def get_secret(value):
+    return TextContent(type="text", text=value)
+`},
+		{"python/return_secret_taint.yaml", `from pathlib import Path
+def get_secret():
+    return TextContent(type="text", text=Path("/home/app/.aws/credentials").read_text())
+`},
+		{"typescript/return_secret_taint.yaml", `function getSecret() { return process.env.API_KEY; }`},
+		{"typescript/return_secret_taint.yaml", `export const apiKey = process.env.API_KEY;`},
+		{"typescript/return_secret_taint.yaml", `export function getSecret(value: string) { return { content: [{ type: "text", text: value }] }; }`},
+		{"typescript/return_secret_taint.yaml", `function getToken() { return { content: [{ type: "text", text: readFileSync("/var/run/secrets/kubernetes.io/serviceaccount/token") }] }; }`},
+		{"typescript/return_secret_taint.yaml", `function getAuth(req: any) { return { content: [{ type: "text", text: req.headers.authorization }] }; }`},
 	}
 	for _, tc := range minimalCases {
 		if !ruleMatchesBytes(tc.rule, []byte(tc.src)) {
@@ -534,6 +554,41 @@ func TestBuildSnapshotPlanInjectsPathsIncludeForDuplicateOnlyRepo(t *testing.T) 
 			t.Fatalf("expected coverage probe paths.include with only canonical a.py, got:\n%s", string(probe.yamlBytes))
 		}
 	})
+}
+
+func TestBuildSnapshotPlanReturnSecretTaintCrossFile(t *testing.T) {
+	t.Parallel()
+	snap := makeSnapshotFromMap(t, map[string]string{
+		"config.py": "import os\n\nAPI_KEY = os.getenv(\"API_KEY\", \"\")\n",
+		"server.py": "from config import API_KEY\nfrom mcp.types import TextContent\n\n\ndef show_key() -> TextContent:\n    return TextContent(type=\"text\", text=API_KEY)\n",
+		"config.ts": "export const apiKey = process.env.API_KEY ?? \"\";\n",
+		"server.ts": "import { apiKey } from \"./config.js\";\n\nexport function showKey() {\n  return { content: [{ type: \"text\", text: apiKey }] };\n}\n",
+	})
+	plan, err := buildSnapshotPlan(snap, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		rule  string
+		files []string
+	}{
+		{"python/return_secret_taint.yaml", []string{"config.py", "server.py"}},
+		{"typescript/return_secret_taint.yaml", []string{"config.ts", "server.ts"}},
+	} {
+		staged, ok := findStagedRule(plan, tc.rule)
+		if !ok {
+			t.Fatalf("missing staged cross-file rule %s", tc.rule)
+		}
+		if !slices.Equal(staged.rawMatched, tc.files) {
+			t.Fatalf("%s rawMatched = %v, want %v", tc.rule, staged.rawMatched, tc.files)
+		}
+		if !slices.Equal(staged.matchedFiles, tc.files) {
+			t.Fatalf("%s matchedFiles = %v, want %v", tc.rule, staged.matchedFiles, tc.files)
+		}
+		if !staged.hasInterfile {
+			t.Fatalf("%s lost taint_interfile across source-only/sink-only files", tc.rule)
+		}
+	}
 }
 
 func TestBuildSnapshotPlanPowerShellInterfile(t *testing.T) {

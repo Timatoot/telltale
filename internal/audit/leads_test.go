@@ -50,6 +50,18 @@ func TestUnattributedLeadsSSRFRedirectBypassDeduplication(t *testing.T) {
 	}
 }
 
+func TestUnattributedLeadSecretReturnLeak(t *testing.T) {
+	m := opengrep.SinkMatch{
+		RuleID: "secret-return-leak",
+		Span:   model.Location{Path: "app.py", StartLine: 4, StartColumn: 12, EndLine: 4, EndColumn: 30},
+	}
+	got := collectUnattributedLeads([]opengrep.SinkMatch{m}, nil)
+	if len(got) != 1 || got[0].RuleID != "secret-return-leak" ||
+		got[0].Category != "secret_return_leak" || got[0].TaintedParameter != "" {
+		t.Fatalf("secret-return-leak lead = %+v, want one parameterless secret_return_leak entry", got)
+	}
+}
+
 func TestLeadParameterDisplay(t *testing.T) {
 	long := strings.Repeat("x", 2048)
 	for _, tc := range []struct{ path, raw, want string }{

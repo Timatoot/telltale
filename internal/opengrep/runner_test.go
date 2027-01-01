@@ -335,7 +335,7 @@ func TestCheckIDNormalization(t *testing.T) {
 			"fs-read": true, "cmd-exec": true, "cmd-arg-exec": true, "cmd-powershell-exec": true, "cmd-eval": true, "fs-write-taint": true,
 			"fs-delete-taint": true, "fs-weak-guard": true, "ssrf-url": true, "ssrf-redirect-bypass": true, "sql-query": true,
 			"oauth-open-redirect": true, "oauth-token-passthrough": true,
-			"env-dynamic-lookup": true, "env-exposure": true,
+			"env-dynamic-lookup": true, "env-exposure": true, "secret-return-leak": true,
 		} {
 			checkID := prefix + id
 			t.Run(checkID, func(t *testing.T) {
@@ -1166,6 +1166,7 @@ func TestParserHelpers(t *testing.T) {
 		{"oauth-token-passthrough", "oauth_token_passthrough", true, false, false},
 		{"env-dynamic-lookup", "env_dynamic_lookup", false, true, false},
 		{"env-exposure", "env_exposure", false, true, true},
+		{"secret-return-leak", "secret_return_leak", false, false, false},
 	} {
 		m := SinkMatch{RuleID: tc.rule}
 		if got := m.Category(); got != tc.category {

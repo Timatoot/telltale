@@ -525,6 +525,11 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 		) || containsWordAny(src, "eval", "Function", "fetch", "WebSocket", "axios", "got", "undici", "superagent", "ofetch", "ky")
 	case "typescript/env_leak.yaml":
 		return bytes.Contains(src, []byte("process.env"))
+	case "typescript/return_secret_taint.yaml":
+		source := containsAny(src, "process.env", ".aws/credentials", "serviceaccount/token", ".env", "id_rsa", "credentials.json") ||
+			(containsWord(src, "headers") && containsASCIIFold(src, "authorization"))
+		sink := containsWordAny(src, "return", "TextContent", "CallToolResult") || containsAny(src, "content:")
+		return source || sink
 	case "typescript/sql_taint.yaml":
 		return (containsWordAny(src, "query", "execute", "raw", "unsafe", "exec", "prepare") ||
 			containsAny(src, "RawUnsafe")) &&
@@ -600,6 +605,11 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 		return containsWordAny(src, "request", "execute", "executemany", "executescript")
 	case "python/env_leak.yaml":
 		return containsWordAny(src, "environ", "getenv")
+	case "python/return_secret_taint.yaml":
+		source := containsAny(src, "os.getenv", "os.environ", ".aws/credentials", "serviceaccount/token", ".env", "id_rsa", "credentials.json") ||
+			(containsWord(src, "headers") && containsASCIIFold(src, "authorization"))
+		sink := containsWordAny(src, "return", "TextContent", "CallToolResult")
+		return source || sink
 	case "python/sql_taint.yaml":
 		return containsWordAny(src, "execute", "executemany", "executescript", "scalars", "scalar", "raw", "text", "query") &&
 			containsAnySQLKeyword(src)
@@ -1873,7 +1883,7 @@ func findKeyBlockEnd(lines []string, start, keyIndent int) int {
 // cmd_powershell_taint.yaml (whose $BIN/$FLAG constants can live in another module)
 // return ok=false.
 func buildSinkProbeYAML(ruleRel string, prunedYAML []byte, matchedFiles []string) ([]byte, []string, bool) {
-	if strings.HasSuffix(ruleRel, "/env_leak.yaml") || ruleRel == "typescript/cmd_powershell_taint.yaml" {
+	if strings.HasSuffix(ruleRel, "/env_leak.yaml") || strings.HasSuffix(ruleRel, "/return_secret_taint.yaml") || ruleRel == "typescript/cmd_powershell_taint.yaml" {
 		return nil, nil, false
 	}
 	if !bytes.Contains(prunedYAML, []byte("taint_interfile: true")) {
@@ -1897,7 +1907,7 @@ func buildSinkProbeYAML(ruleRel string, prunedYAML []byte, matchedFiles []string
 		i = ruleEnd
 
 		rawID := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "- id:")), `"'`)
-		if rawID == "" || envExposureRuleIDs[rawID] {
+		if rawID == "" || envExposureRuleIDs[rawID] || secretReturnRuleIDs[rawID] {
 			continue
 		}
 

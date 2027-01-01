@@ -137,7 +137,8 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 		}
 		call := operand
 		expr := operand
-		envCall := m.IsEnvRule() && (kind(call) == "call_expression" || kind(call) == "new_expression")
+		envRule := m.IsEnvRule() || m.IsSecretReturnRule()
+		envCall := envRule && (kind(call) == "call_expression" || kind(call) == "new_expression")
 		if m.IsTaintRule() && call != nil && !envCall {
 			// Taint rules focus an input operand, which can be a call itself
 			// or sit inside an array/object argument. Walk up to the enclosing call.
@@ -169,7 +170,7 @@ func (f *sourceFile) indexHits(root *sitter.Node) {
 			}
 		}
 		if kind(call) != "call_expression" && kind(call) != "new_expression" {
-			if m.IsEnvRule() {
+			if envRule {
 				f.exprHits[operand.Id()] = append(f.exprHits[operand.Id()], indexedHit{m, operand, trace})
 				continue
 			}
@@ -325,7 +326,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 				callee: m.NormalizedCallee, callSpan: span, binaryHint: m.BinaryHint, followsRedirect: followsRedirect,
 			}
 		}
-		sourceCalls := m.IsTaintRule() && !m.IsEnvExposureRule() && len(m.TaintTrace) > 0 && len(m.SourceCalls) > 0 &&
+		sourceCalls := m.IsTaintRule() && !m.IsParameterlessEnvRule() && len(m.TaintTrace) > 0 && len(m.SourceCalls) > 0 &&
 			!f.tsTraceEnclosedByOwnerParam(m.TaintTrace[0], body.graph.Params) && f.tsSourceInCallLocal(m)
 		rebased := false
 		sourceCallsRejected := false
@@ -341,7 +342,7 @@ func (f *sourceFile) observeCall(n *sitter.Node, env *scope, owner *sitter.Node)
 			}
 		}
 		bound := boundHit{match: m}
-		if m.IsTaintRule() && !m.IsEnvExposureRule() {
+		if m.IsTaintRule() && !m.IsParameterlessEnvRule() {
 			if !rebased && !sourceCallsRejected {
 				slot, isURI = f.resolveTaintSlot(hit, owner, env)
 			}
@@ -408,7 +409,7 @@ func (f *sourceFile) observeExprHits(n *sitter.Node, env *scope, owner *sitter.N
 			}
 			f.enrichedSinks[sinkKey{m.RuleID, m.Span}] = enrichedSink{callee: m.NormalizedCallee, callSpan: span}
 		}
-		sourceCalls := m.IsTaintRule() && !m.IsEnvExposureRule() && len(m.TaintTrace) > 0 && len(m.SourceCalls) > 0 &&
+		sourceCalls := m.IsTaintRule() && !m.IsParameterlessEnvRule() && len(m.TaintTrace) > 0 && len(m.SourceCalls) > 0 &&
 			!f.tsTraceEnclosedByOwnerParam(m.TaintTrace[0], body.graph.Params) && f.tsSourceInCallLocal(m)
 		rebased := false
 		sourceCallsRejected := false
@@ -423,7 +424,7 @@ func (f *sourceFile) observeExprHits(n *sitter.Node, env *scope, owner *sitter.N
 			}
 		}
 		bound := boundHit{match: m}
-		if m.IsTaintRule() && !m.IsEnvExposureRule() {
+		if m.IsTaintRule() && !m.IsParameterlessEnvRule() {
 			if !rebased && !sourceCallsRejected {
 				slot, _ = f.resolveTaintSlot(hit, owner, env)
 			}
@@ -436,7 +437,7 @@ func (f *sourceFile) observeExprHits(n *sitter.Node, env *scope, owner *sitter.N
 		// Wholesale environment exposure is identified by the focused output
 		// expression, including zero-arg/helper-return flows whose trace starts
 		// in a local helper outside the handler body.
-		if !sourceCallsRejected && (m.IsEnvExposureRule() || len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0])) {
+		if !sourceCallsRejected && (m.IsParameterlessEnvRule() || len(m.TaintTrace) == 0 || facts.Encloses(*body.location, m.TaintTrace[0])) {
 			event.hits = append(event.hits, bound)
 		}
 		f.remaining -= 128 + len(m.NormalizedCallee)
@@ -625,7 +626,7 @@ func (f *sourceFile) resolveTaintSlot(hit indexedHit, owner *sitter.Node, env *s
 			}
 		}
 		if targetPos == 0 {
-			if hit.match.IsTaintRule() && !hit.match.IsEnvExposureRule() {
+			if hit.match.IsTaintRule() && !hit.match.IsParameterlessEnvRule() {
 				if idx, paramLoc, ok := tsSinkParamFormals(params, hit.match.SinkParams); ok {
 					targetPos = idx + 1
 					if key, ok := f.tsFormalPropertyKeyForLoc(owner, params, idx, paramLoc); ok {
@@ -860,7 +861,7 @@ func (m *moduleSummary) joinBodyPos(t *model.ToolFact, body *handlerBody, branch
 		}
 		for _, hit := range call.hits {
 			match := hit.match
-			if match.IsTaintRule() && !match.IsEnvExposureRule() {
+			if match.IsTaintRule() && !match.IsParameterlessEnvRule() {
 				if position < 0 {
 					continue
 				}

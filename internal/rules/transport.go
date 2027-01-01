@@ -424,6 +424,10 @@ var staticRuleV13Metadata = map[string]staticV13Metadata{
 		owasp:          []string{"MCP02", "MCP05"},
 		normativeLevel: model.NormativeMUST,
 	},
+	secretReturnLeak: {
+		owasp:          []string{"MCP01"},
+		normativeLevel: model.NormativeMUST,
+	},
 }
 
 func oauthLangForPath(file string) string {

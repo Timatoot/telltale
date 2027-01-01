@@ -46,6 +46,8 @@ func leadRulePriority(ruleID string) int {
 		return 11
 	case "env-exposure":
 		return 12
+	case "secret-return-leak":
+		return 13
 	default:
 		return 13
 	}

@@ -268,10 +268,15 @@ var knownRuleIDs = map[string]bool{
 	"env-dynamic-lookup":      true,
 	"env-exposure":            true,
 	"sampling-system-prompt":  true,
+	"secret-return-leak":      true,
 }
 
 var envExposureRuleIDs = map[string]bool{
 	"env-exposure": true,
+}
+
+var secretReturnRuleIDs = map[string]bool{
+	"secret-return-leak": true,
 }
 
 var oauthRuleIDs = map[string]bool{
@@ -330,6 +335,15 @@ func (m SinkMatch) IsEnvRule() bool {
 
 // IsEnvExposureRule reports whether the match is wholesale environment exposure.
 func (m SinkMatch) IsEnvExposureRule() bool { return envExposureRuleIDs[m.RuleID] }
+
+// IsSecretReturnRule reports whether the match is a return-side secret leak.
+func (m SinkMatch) IsSecretReturnRule() bool { return secretReturnRuleIDs[m.RuleID] }
+
+// IsParameterlessEnvRule reports whether the match is an environment-family
+// rule whose source is not a declared tool/resource parameter.
+func (m SinkMatch) IsParameterlessEnvRule() bool {
+	return m.IsEnvExposureRule() || m.IsSecretReturnRule()
+}
 
 func ruleSuffix(id string) string {
 	for _, prefix := range []string{"rules.python.", "rules.typescript.", "rules."} {

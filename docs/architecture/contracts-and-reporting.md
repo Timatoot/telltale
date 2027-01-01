@@ -55,7 +55,7 @@ Top-level object fields:
   * `mappings`: `cwe` (`[]string`), plus optional `1.3` `owasp`, `spec_refs`, `check_id`
 * **`unattributed_leads`** (`omitempty` array of `UnattributedLead`):
   * Populated **only** on zero-surface partial repositories (`tools_discovered == 0 && resources_discovered == 0 && prompts_discovered == 0 && !coverage_complete`) from high-severity Opengrep taint rules outside `scripts/`, deduplicated and deterministically capped at 256 entries.
-  * Fields: `rule_id` (`cmd-exec` | `cmd-powershell-exec` | `cmd-arg-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` | `ssrf-url` | `env-dynamic-lookup` | `env-exposure`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`; synthetic `"environment"` for `env-exposure` when no metavariable source exists; normalizes TS/JS shorthand `{url url}` → `{url}`).
+  * Fields: `rule_id` (`cmd-exec` | `cmd-powershell-exec` | `cmd-arg-exec` | `cmd-eval` | `sql-query` | `fs-write-taint` | `fs-delete-taint` | `fs-read` | `ssrf-redirect-bypass` | `ssrf-url` | `env-dynamic-lookup` | `env-exposure` | `secret-return-leak`), `category`, `span` (`Location`), `normalized_callee`, `tainted_parameter` (`omitempty`; synthetic `"environment"` for `env-exposure` when no metavariable source exists; empty for parameterless `secret-return-leak`; normalizes TS/JS shorthand `{url url}` → `{url}`).
   * Sorted by `(rule_id, span.path, span.start_line, span.start_column, span.end_line, span.end_column, category, normalized_callee, tainted_parameter)`. Strictly non-gating (never in `findings[]`, `summary`, exit `1`, or SARIF).
 * **`chain_candidates`** (`omitempty` array of `ChainCandidate`; omitted when empty):
   * Deterministic offline intra-server tool-chain reconnaissance/escalation seeds emitted by `rules.EvaluateToolChains` (capped at 512 entries total; the optional `lethal_trifecta` entry shares that cap). Fields: `kind` (`"shared_state_sink"` | `"write_exec"` | `"lethal_trifecta"`), sorted `producer_tools`, optional `consumer_tool`, `shared_symbol`, `literal_key`, `source_param`, `sink_rule_id`, `sink_callee`, sorted `trifecta_bits` (subset of `"external_egress"`, `"private_data"`, `"untrusted_input"`), and `taint_context`.
@@ -152,7 +152,7 @@ All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong
   * `POISON` static: declaration path; anchor = field path + matched content. Server-instruction poisoning uses `InstructionPoisonFingerprint` (anchor `instructions` + matched content); prompt template/metadata poisoning uses `PromptPoisonFingerprint` (anchor field + matched content; template literals use `template[i]`).
   * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text). `POISON-STATEFUL-RUG-PULL` uses the same runtime form with the changed field path(s) and canonical baseline/mutated diff hash as the anchor hash input (including `instructions` and prompt metadata fields). `POISON-BEHAVIORAL-EXFIL` uses `LivePoisonFingerprint(BehavioralExfil, targetSurface, trigger, promptID)`.
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
-  * `FS-*`, `CMD-*`, `SSRF-*`, `SQL-*`, `ENV-*`: sink file path; anchor = tainted parameter/source name (`"environment"` for `ENV-VARIABLE-EXPOSURE` without a metavariable source) + normalized callee + ordinal. Direct calls use positive ordinals; propagated helper calls use an independent counter with negative ordinals while preserving the sink file path.
+  * `FS-*`, `CMD-*`, `SSRF-*`, `SQL-*`, `ENV-*`, `SECRET-RETURN-LEAK`: sink file path; anchor = tainted parameter/source name (`"environment"` for `ENV-VARIABLE-EXPOSURE` without a metavariable source; empty for parameterless `SECRET-RETURN-LEAK`) + normalized callee + ordinal. Direct calls use positive ordinals; propagated helper calls use an independent counter with negative ordinals while preserving the sink file path.
   * `TRANSPORT-*`: transport declaration (or OAuth config/handler) path; anchor = transport kind (or `"oauth"`) + normalized trigger (`bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors=reflected`, `cors_credentials`, `missing_host_origin_check`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal.
   * `CHAIN-*`: consumer sink/tool declaration path (`ChainFingerprint` hashes `rule_id \x00 path \x00 producer_tool \x00 consumer_tool \x00 anchor`); `CHAIN-SHARED-STATE-SINK` anchor joins `symbol`, `literal_key`, `source_param`, `sink_rule_id`, and `sink_callee` with NUL separators; `CHAIN-WRITE-EXEC` anchor is `workspace_exec_kind\x00<kind>`. Line/column numbers are excluded.
 * **Live probe fingerprints:** Lowercase hex SHA-256 over `rule_id \x00 canonical_endpoint \x00 surface \x00 anchor` — never timestamps, request IDs, nonces, or bearer tokens. `POI-01` anchors include the field/trigger detail plus matched content for server instructions and prompt metadata/messages; surfaces are `live-instr:server` or `live-prompt:<name>`.
@@ -308,6 +308,14 @@ Additive Schema `1.3` Server Card/AI Catalog, Events/Webhooks, H2-over-stdio, DP
 | `AUTH-IDJAG-REFRESH-ISSUED` | `AUTH-07` | `high` | `error` | `CWE-287`, `CWE-613` | `MCP07` | `SEP-990` | `MUST` |
 | `AUTH-WIF-SPIFFE-INVALID` | `AUTH-08` | `medium` | `warning` | `CWE-20`, `CWE-287` | `MCP07` | `SEP-1933` | `MUST` |
 | `TRANSPORT-WIF-STATIC-SECRET` | `AUTH-08` | `high` | `error` | `CWE-798` | `MCP01`, `MCP07` | `SEP-1933` | `SHOULD` |
+
+### Return-Side Secret Leak Finding ID
+
+Additive Schema `1.3` static-only finding emitted from the `secret-return-leak` Opengrep taint rule. It is strictly separate from frozen Schema `1.2` `ENV-VARIABLE-EXPOSURE` and emits `origin: "static"`, `static_status: "suspected"`, `confidence: "medium"`, and `dynamic_status: "not_applicable"` under `--verify` (with no verification hypothesis).
+
+| Finding ID | Severity | SARIF level | Family | CWE | OWASP | Normative | Dynamic `--verify` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `SECRET-RETURN-LEAK` | `high` | `error` | `env_leak` | `CWE-200`, `CWE-532` | `MCP01` | `MUST` | `not_applicable` |
 
 ### Probe Hardening & Output-Schema Finding IDs
 

@@ -60,7 +60,8 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 			}
 		}
 		node := operand
-		envCall := m.IsEnvRule() && node.Kind() == "call"
+		envRule := m.IsEnvRule() || m.IsSecretReturnRule()
+		envCall := envRule && node.Kind() == "call"
 		if m.IsTaintRule() && !envCall {
 			for depth := 0; node != nil; depth++ {
 				if depth > maxDepth {
@@ -73,7 +74,7 @@ func (f *sourceFile) indexSinks(ctx context.Context, root *sitter.Node) string {
 			}
 		}
 		if node == nil || node.Kind() != "call" {
-			if m.IsEnvRule() {
+			if envRule {
 				if f.exprSinks == nil {
 					f.exprSinks = make(map[uintptr][]indexedSink)
 				}
@@ -167,7 +168,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 		rebased := false
 		sourceCallsRejected := false
 		var rebasedSlot facts.Slot
-		if g != nil && hit.IsTaintRule() && !hit.IsEnvExposureRule() && len(hit.TaintTrace) > 0 && len(hit.SourceCalls) > 0 &&
+		if g != nil && hit.IsTaintRule() && !hit.IsParameterlessEnvRule() && len(hit.TaintTrace) > 0 && len(hit.SourceCalls) > 0 &&
 			!pyTraceInOwnerParams(hit.TaintTrace[0], g.Params) && f.pySourceInCallLocal(hit) {
 			if ownerNode := f.pyOwnerFunctionForNode(call); ownerNode != nil {
 				if rb, slot, ok := f.pyRebaseSourceInCall(hit, ownerNode, g, env); ok {
@@ -186,7 +187,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 		}
 		if hit.IsTaintRule() && state.low.server != nil && !state.low.list && !state.low.resource {
 			// The dispatch selector cannot carry a schema parameter.
-			if !hit.IsEnvExposureRule() {
+			if !hit.IsParameterlessEnvRule() {
 				if hit.TaintedParameter == state.low.param {
 					continue
 				}
@@ -235,7 +236,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 						break
 					}
 				}
-				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
+				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsParameterlessEnvRule() {
 					// The source is upstream. Keep its trace for the graph join
 					// and bind only an operand we can identify in this helper.
 					switch {
@@ -257,7 +258,7 @@ func (f *sourceFile) observeSinks(call *sitter.Node, env *scope, state walkState
 			}
 			recordedSlot = slot
 			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot, FollowsRedirect: followsRedirect, Contract: contractRequirements})
-			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
+			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsParameterlessEnvRule() {
 				continue
 			}
 		}
@@ -282,7 +283,7 @@ func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkS
 		rebased := false
 		sourceCallsRejected := false
 		var rebasedSlot facts.Slot
-		if g != nil && hit.IsTaintRule() && !hit.IsEnvExposureRule() && len(hit.TaintTrace) > 0 && len(hit.SourceCalls) > 0 &&
+		if g != nil && hit.IsTaintRule() && !hit.IsParameterlessEnvRule() && len(hit.TaintTrace) > 0 && len(hit.SourceCalls) > 0 &&
 			!pyTraceInOwnerParams(hit.TaintTrace[0], g.Params) && f.pySourceInCallLocal(hit) {
 			if ownerNode := f.pyOwnerFunctionForNode(node); ownerNode != nil {
 				if rb, slot, ok := f.pyRebaseSourceInCall(hit, ownerNode, g, env); ok {
@@ -322,7 +323,7 @@ func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkS
 						break
 					}
 				}
-				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
+				if len(hit.TaintTrace) > 0 && !localSource && !hit.IsParameterlessEnvRule() {
 					switch {
 					case rebased:
 						slot = rebasedSlot
@@ -342,7 +343,7 @@ func (f *sourceFile) observeExprSinks(node *sitter.Node, env *scope, state walkS
 			}
 			recordedSlot = slot
 			g.Sinks = append(g.Sinks, facts.FunctionSink{Match: hit, Input: slot})
-			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsEnvExposureRule() {
+			if hit.IsTaintRule() && len(hit.TaintTrace) > 0 && !localSource && !hit.IsParameterlessEnvRule() {
 				continue
 			}
 		}
@@ -536,7 +537,7 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 		if ctx.Err() != nil || !f.allowExpansion(256+len(m.NormalizedCallee)+len(t.ToolID)+len(m.TaintTrace)*64) {
 			return false
 		}
-		if m.IsTaintRule() && !m.IsEnvExposureRule() && t.dispatchArgPos > 0 && i < len(t.body.sinkSlots) {
+		if m.IsTaintRule() && !m.IsParameterlessEnvRule() && t.dispatchArgPos > 0 && i < len(t.body.sinkSlots) {
 			slot := t.body.sinkSlots[i]
 			if slot.Position != 0 {
 				if slot.Position == t.dispatchArgPos {
@@ -547,7 +548,7 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 				}
 			}
 		}
-		if m.IsTaintRule() && !m.IsEnvExposureRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
+		if m.IsTaintRule() && !m.IsParameterlessEnvRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
 			if f.taintPaths == nil {
 				f.taintPaths = make(map[string]bool)
 			}

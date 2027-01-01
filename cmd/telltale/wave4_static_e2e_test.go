@@ -370,6 +370,7 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"ts:ts_applescript_jxa.ts:system_events|CMD-CODE-EVAL":                       2,
 			"ts:ts_browser_cdp_eval.ts:run_browser_script|CMD-CODE-EVAL":                 3,
 			"ts:ts_env_return_leak.ts:env-diagnostics|ENV-VARIABLE-EXPOSURE":             1,
+			"ts:ts_env_return_leak.ts:env-diagnostics|SECRET-RETURN-LEAK":                1,
 			"ts:ts_execasync_alias.ts:cat_file|CMD-INJECTION":                            1,
 			"ts:ts_execasync_alias.ts:list_dir|CMD-INJECTION":                            1,
 			"ts:ts_execasync_alias.ts:run_container|CMD-INJECTION":                       1,
@@ -381,8 +382,8 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"ts:ts_vscode_workspace_fs.ts:rename_workspace_file|FS-PATH-TRAVERSAL-WRITE": 2,
 			"ts:ts_vscode_workspace_fs.ts:write_workspace_file|FS-PATH-TRAVERSAL-WRITE":  1,
 		}
-		if len(vuln.Findings) != 49 {
-			t.Fatalf("wave4_fn_vuln findings count = %d, want 49", len(vuln.Findings))
+		if len(vuln.Findings) != 50 {
+			t.Fatalf("wave4_fn_vuln findings count = %d, want 50", len(vuln.Findings))
 		}
 		if len(vuln.ChainCandidates) != 5 {
 			t.Fatalf("wave4_fn_vuln chain candidates = %d, want 5", len(vuln.ChainCandidates))
@@ -394,7 +395,7 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 		if !maps.Equal(gotPairs, wantPairs) {
 			t.Fatalf("wave4_fn_vuln finding pair counts = %v, want %v", gotPairs, wantPairs)
 		}
-		// Ensure SARIF output includes every emitted finding including Wave 4 ENV-* rules.
+		// Ensure SARIF output includes every emitted finding including Wave 4 ENV-* and SECRET-RETURN-LEAK rules.
 		var sarif struct {
 			Version string `json:"version"`
 			Runs    []struct {
@@ -416,8 +417,8 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 		if sarif.Version != "2.1.0" || len(sarif.Runs) != 1 {
 			t.Fatalf("unexpected SARIF envelope: version=%q runs=%d", sarif.Version, len(sarif.Runs))
 		}
-		if len(sarif.Runs[0].Results) != 49 || len(sarif.Runs[0].Results) != len(vuln.Findings) {
-			t.Fatalf("unexpected SARIF result count: results=%d want=49 (json findings=%d)",
+		if len(sarif.Runs[0].Results) != 50 || len(sarif.Runs[0].Results) != len(vuln.Findings) {
+			t.Fatalf("unexpected SARIF result count: results=%d want=50 (json findings=%d)",
 				len(sarif.Runs[0].Results), len(vuln.Findings))
 		}
 		wantSarifRules := map[string]int{
@@ -428,6 +429,7 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"ENV-VARIABLE-EXPOSURE":   4,
 			"FS-PATH-TRAVERSAL":       3,
 			"FS-PATH-TRAVERSAL-WRITE": 4,
+			"SECRET-RETURN-LEAK":      1,
 			"SSRF-UNRESTRICTED-URL":   4,
 		}
 		gotSarifRules := make(map[string]int, len(wantSarifRules))
@@ -445,6 +447,7 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"ENV-VARIABLE-EXPOSURE",
 			"FS-PATH-TRAVERSAL",
 			"FS-PATH-TRAVERSAL-WRITE",
+			"SECRET-RETURN-LEAK",
 			"SSRF-UNRESTRICTED-URL",
 		}
 		gotDriverRules := make([]string, 0, len(sarif.Runs[0].Tool.Driver.Rules))

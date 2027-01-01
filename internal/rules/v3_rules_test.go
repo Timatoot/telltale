@@ -36,6 +36,7 @@ func TestSchema12RuleCatalog(t *testing.T) {
 		{"SQL-INJECTION", model.High, []string{"CWE-89"}},
 		{"ENV-DYNAMIC-LOOKUP", model.High, []string{"CWE-200"}},
 		{"ENV-VARIABLE-EXPOSURE", model.High, []string{"CWE-200"}},
+		{"SECRET-RETURN-LEAK", model.High, []string{"CWE-200", "CWE-532"}},
 		{"TRANSPORT-UNAUTH-EXPOSED", model.High, []string{"CWE-306", "CWE-284"}},
 		{"TRANSPORT-MISSING-AUTH", model.Medium, []string{"CWE-306"}},
 		{"TRANSPORT-DNS-REBINDING", model.Medium, []string{"CWE-350", "CWE-346"}},

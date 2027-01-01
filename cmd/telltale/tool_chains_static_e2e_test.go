@@ -92,14 +92,15 @@ func testToolChainsStaticE2E(t *testing.T, audit func(*testing.T, string, int, .
 	})
 
 	t.Run("lethal trifecta", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "tool_chains/lethal_trifecta"), 0, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "tool_chains/lethal_trifecta"), 0, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "tool_chains/lethal_trifecta"), 1, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "tool_chains/lethal_trifecta"), 1, "--strict")
 		if !bytes.Equal(first, second) {
 			t.Fatal("tool_chains/lethal_trifecta canonical JSON changed across checkout paths")
 		}
 		if !report.Summary.CoverageComplete || report.Coverage.ToolsDiscovered != 3 ||
-			len(report.Findings) != 0 || len(report.ChainCandidates) != 1 ||
-			report.Summary.GatingCount != 0 {
+			len(report.Findings) != 1 || report.Findings[0].ID != "SECRET-RETURN-LEAK" ||
+			report.Findings[0].SurfaceID != "py:server.py:read_private_config" ||
+			len(report.ChainCandidates) != 1 || report.Summary.GatingCount != 1 {
 			t.Fatalf("unexpected lethal_trifecta report: summary=%+v candidates=%+v findings=%+v",
 				report.Summary, report.ChainCandidates, report.Findings)
 		}

@@ -105,6 +105,7 @@ var catalog = map[string]rule{
 	sqlInjection:          queryRule,
 	envDynamicLookup:      envLookupRule,
 	envExposure:           envExposureRule,
+	secretReturnLeak:      secretReturnLeakRule,
 	schemaXMCPInvalid:     {model.FamilySchemaHygiene, model.Medium, "Invalid x-mcp-header schema annotation", "A tool inputSchema declares an x-mcp-header annotation that violates SEP-2243 or RFC 9110 header-name, uniqueness, reachability, or scalar-type constraints.", "Use a unique RFC 9110 tchar header name (max 128 bytes) on a directly reachable top-level property whose type is string, boolean, or integer.", []string{"CWE-113", "CWE-20"}},
 	schemaXMCPSensitive:   {model.FamilySchemaHygiene, model.High, "Sensitive data bound to an HTTP header via x-mcp-header", "A tool parameter whose name or x-mcp-header annotation indicates credentials, secrets, or PII is mirrored into an HTTP request header.", "Do not mirror credentials, secrets, or PII into HTTP headers; pass them only in the authorized request body or omit the x-mcp-header annotation.", []string{"CWE-532", "CWE-200"}},
 	schemaRemoteRef:       {model.FamilySchemaHygiene, model.High, "Remote JSON Schema reference", "A tool inputSchema uses a remote $ref or $dynamicRef, allowing schema loading from an external URI instead of a local reference.", "Use only local #/$defs or #/properties JSON Pointer references; inline or vendor external schemas into the tool inputSchema.", []string{"CWE-918", "CWE-611"}},
@@ -722,13 +723,14 @@ var taintFindingIDs = map[string]string{
 	"fs-weak-guard": weakPathGuard,
 	"cmd-exec":      cmdInjection, "cmd-eval": cmdEval, "ssrf-url": ssrf, "ssrf-redirect-bypass": ssrfRedirectBypass, "sql-query": sqlInjection,
 	"env-dynamic-lookup": envDynamicLookup, "env-exposure": envExposure,
+	"secret-return-leak":  secretReturnLeak,
 	"cmd-arg-exec":        cmdArgInjection,
 	"cmd-powershell-exec": cmdInjection,
 }
 
 func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact, paramType string, m opengrep.SinkMatch, ordinal int, verify bool, declaredLabel string) {
 	// An unresolved parameter is still an inferred sink in the inventory.
-	if m.TaintedParameter == "" && ruleID != envExposure {
+	if m.TaintedParameter == "" && ruleID != envExposure && ruleID != secretReturnLeak {
 		return
 	}
 	switch ruleID {
@@ -755,6 +757,9 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 		detail = weakGuardDetail(m.GuardReason)
 	case ruleID == envExposure:
 		declared = "Process environment"
+		declaredExcerpt = ""
+	case ruleID == secretReturnLeak:
+		declared = "Secret source"
 		declaredExcerpt = ""
 	}
 	f := staticFinding(ruleID, toolID, &m.Span, fp,
