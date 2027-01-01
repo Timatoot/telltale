@@ -511,6 +511,8 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 			"osascript", "executeJxa", "runJxa", "runAppleScript", "systemEvents",
 			"executeInElectron", "runFunctionSourceInAppService", "executeIPCCommand", "executeScript",
 			"sendCommand", "execPythonScript", "execNodeMethod",
+			"node-serialize", "unserialize", "ejs", "pug", "nunjucks", "renderString",
+			"pyodide", "runPython", "runPythonAsync", "vm2", "NodeVM", "isolated-vm", "compileScript",
 		) || containsAny(src, "import(", "require(", "Runtime.evaluate", ".call(\"execute\"", ".call('execute'") ||
 			containsASCIIFold(src, "applescript") || containsASCIIFold(src, "jxa") ||
 			(containsASCIIFold(src, "execute") && (containsASCIIFold(src, "script") || containsASCIIFold(src, "code") || containsASCIIFold(src, "python") || containsASCIIFold(src, "node") || containsASCIIFold(src, "js") || containsASCIIFold(src, "ipc") || containsASCIIFold(src, "electron") || containsASCIIFold(src, "function"))) ||
@@ -541,7 +543,7 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 		return containsWordAny(src,
 			"read_text", "read_bytes", "aiofiles", "open", "Open", "Path", "glob", "rglob", "listdir", "scandir", "walk",
 			"tarfile", "zipfile", "load", "load_workbook", "open_ifc", "from_file",
-			"read_csv", "read_json", "read_parquet", "read_excel", "read_table", "read_fwf", "read_pickle",
+			"read_csv", "read_json", "read_parquet", "read_excel", "read_table", "read_fwf",
 			"imread", "Image", "fitz", "pymupdf", "h5py", "File", "cv2",
 		)
 	case "python/fs_write_taint.yaml":
@@ -580,7 +582,8 @@ func ruleMatchesBytes(ruleRel string, src []byte) bool {
 			containsAny(src, "subprocess_shell", "subprocess_exec")
 	case "python/code_eval_bridge.yaml":
 		return containsWordAny(src,
-			"pickle", "dill", "cloudpickle", "marshal", "yaml", "jinja2", "Template", "from_string",
+			"pickle", "dill", "cloudpickle", "joblib", "marshal", "yaml", "unsafe_load_all", "full_load",
+			"read_pickle", "jinja2", "mako", "Template", "from_string",
 			"import_module", "importlib", "__import__", "jsonpickle", "torch", "subprocess",
 			"inject_script", "_safe_execute", "execute_cdp_cmd",
 		) || (containsASCIIFold(src, "execute") && (containsASCIIFold(src, "script") || containsASCIIFold(src, "code") || containsASCIIFold(src, "lua") || containsASCIIFold(src, "tcl") || containsASCIIFold(src, "js") || containsASCIIFold(src, "python") || containsASCIIFold(src, "node") || containsASCIIFold(src, "function"))) ||

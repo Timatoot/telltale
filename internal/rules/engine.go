@@ -113,6 +113,7 @@ type VerificationHypothesis struct {
 	TaintedParameter                       string // Present for tainted filesystem and command inputs.
 	GuardReason                            string // Comma-joined FS-WEAK-PATH-GUARD reasons when merged.
 	BinaryHint                             string // Present when argv taint resolves to a known binary or wrapper.
+	SinkHint                               string // Normalized callee for sink-aware dynamic payload ordering.
 }
 
 type Result struct {
@@ -152,11 +153,19 @@ func staticFinding(id string, toolID string, loc *model.Location, fingerprint st
 }
 
 func (r *Result) addHypothesis(f model.Finding, param, binaryHint string) {
-	r.addHypothesisWithReason(f, param, binaryHint, "")
+	r.addHypothesisWithHints(f, param, binaryHint, "", "")
+}
+
+func (r *Result) addHypothesisWithSinkHint(f model.Finding, param, sinkHint string) {
+	r.addHypothesisWithHints(f, param, "", sinkHint, "")
 }
 
 func (r *Result) addHypothesisWithReason(f model.Finding, param, binaryHint, guardReason string) {
-	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param, GuardReason: guardReason, BinaryHint: binaryHint})
+	r.addHypothesisWithHints(f, param, binaryHint, "", guardReason)
+}
+
+func (r *Result) addHypothesisWithHints(f model.Finding, param, binaryHint, sinkHint, guardReason string) {
+	r.Hypotheses = append(r.Hypotheses, VerificationHypothesis{RuleID: f.ID, SurfaceID: f.SurfaceID, ToolID: f.ToolID, Fingerprint: f.Fingerprint, TaintedParameter: param, GuardReason: guardReason, BinaryHint: binaryHint, SinkHint: sinkHint})
 }
 
 // Evaluate evaluates tool-only inventories.
@@ -381,7 +390,7 @@ func setSurfacePoisonStatus(f *model.Finding, matchRuleID string) {
 }
 
 func compareHypotheses(a, b VerificationHypothesis) int {
-	return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint))
+	return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint), cmp.Compare(a.SinkHint, b.SinkHint))
 }
 
 // Structural rules share the legacy contract ordinal. Each taint rule counts
@@ -739,7 +748,9 @@ func (r *Result) evalTaint(ruleID, surfaceID, name string, tool *model.ToolFact,
 	switch ruleID {
 	case cmdArgInjection:
 		r.addHypothesis(f, m.TaintedParameter, m.BinaryHint)
-	case traversal, traversalWrite, traversalDelete, cmdInjection, cmdEval:
+	case cmdEval:
+		r.addHypothesisWithSinkHint(f, m.TaintedParameter, m.NormalizedCallee)
+	case traversal, traversalWrite, traversalDelete, cmdInjection:
 		r.addHypothesis(f, m.TaintedParameter, "")
 	case weakPathGuard:
 		// Weak-guard hypotheses are emitted once per standalone finding after

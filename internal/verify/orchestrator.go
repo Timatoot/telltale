@@ -735,7 +735,7 @@ func (o Orchestrator) hypothesis(ctx context.Context, cfg config.Config, fixture
 		}
 		return (FSMutVerifier{}).Verify(s, cfg, fixtures, workspace, h.RuleID, tool, h.TaintedParameter)
 	case cmdInjection, cmdCodeEval, cmdArgInjection:
-		verifier := CMDVerifier{BinaryHint: h.BinaryHint}
+		verifier := CMDVerifier{BinaryHint: h.BinaryHint, SinkHint: h.SinkHint}
 		if uriTemplate != "" {
 			return verifier.VerifyResource(s, cfg, fixtures, workspace, h.RuleID, uriTemplate, h.TaintedParameter)
 		}

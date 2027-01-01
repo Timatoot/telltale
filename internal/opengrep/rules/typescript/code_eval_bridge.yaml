@@ -576,3 +576,134 @@ rules:
               metavariable: $METHOD
               regex: ^runIn(?:ThisContext|NewContext|Context)$
           - focus-metavariable: $SCRIPT
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.unserialize($INPUT, ...)
+              - pattern: unserialize($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: ejs.render($INPUT, ...)
+              - pattern: require("ejs").render($INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import $EJS from "ejs";
+                          ...
+                      - pattern-inside: |
+                          import * as $EJS from "ejs";
+                          ...
+                      - pattern-inside: |
+                          const $EJS = require("ejs");
+                          ...
+                      - pattern-inside: |
+                          let $EJS = require("ejs");
+                          ...
+                      - pattern-inside: |
+                          var $EJS = require("ejs");
+                          ...
+                  - pattern: $EJS.render($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: pug.render($INPUT, ...)
+              - pattern: require("pug").render($INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import $PUG from "pug";
+                          ...
+                      - pattern-inside: |
+                          import * as $PUG from "pug";
+                          ...
+                      - pattern-inside: |
+                          const $PUG = require("pug");
+                          ...
+                      - pattern-inside: |
+                          let $PUG = require("pug");
+                          ...
+                      - pattern-inside: |
+                          var $PUG = require("pug");
+                          ...
+                  - pattern: $PUG.render($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.renderString($INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import $NJ from "nunjucks";
+                          ...
+                      - pattern-inside: |
+                          import * as $NJ from "nunjucks";
+                          ...
+                      - pattern-inside: |
+                          const $NJ = require("nunjucks");
+                          ...
+                      - pattern-inside: |
+                          let $NJ = require("nunjucks");
+                          ...
+                      - pattern-inside: |
+                          var $NJ = require("nunjucks");
+                          ...
+                  - pattern: $NJ.renderString($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: pyodide.runPythonAsync($INPUT, ...)
+              - pattern: pyodide.runPython($INPUT, ...)
+              - pattern: $PYODIDE.runPythonAsync($INPUT, ...)
+              - pattern: $PYODIDE.runPython($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: new NodeVM(...).run($INPUT, ...)
+              - pattern: new VM(...).run($INPUT, ...)
+              - pattern: new vm2.NodeVM(...).run($INPUT, ...)
+              - pattern: new vm2.VM(...).run($INPUT, ...)
+              - pattern: |
+                  $VM = new NodeVM(...)
+                  ...
+                  $VM.run($INPUT, ...)
+              - pattern: |
+                  $VM = new VM(...)
+                  ...
+                  $VM.run($INPUT, ...)
+              - pattern: |
+                  $VM = new vm2.NodeVM(...)
+                  ...
+                  $VM.run($INPUT, ...)
+              - pattern: |
+                  $VM = new vm2.VM(...)
+                  ...
+                  $VM.run($INPUT, ...)
+          - focus-metavariable: $INPUT
+      - patterns:
+          - pattern-either:
+              - pattern: $OBJ.compileScript($INPUT, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          import $IVM from "isolated-vm";
+                          ...
+                      - pattern-inside: |
+                          import * as $IVM from "isolated-vm";
+                          ...
+                      - pattern-inside: |
+                          const $IVM = require("isolated-vm");
+                          ...
+                      - pattern-inside: |
+                          let $IVM = require("isolated-vm");
+                          ...
+                      - pattern-inside: |
+                          var $IVM = require("isolated-vm");
+                          ...
+                      - pattern-inside: |
+                          import { ..., $IMPORTED, ... } from "isolated-vm";
+                          ...
+                      - pattern-inside: |
+                          const { ..., $IMPORTED, ... } = require("isolated-vm");
+                          ...
+                  - pattern: $OBJ.eval($INPUT, ...)
+          - focus-metavariable: $INPUT

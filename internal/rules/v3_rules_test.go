@@ -157,7 +157,11 @@ func TestTaintSurfaceAttribution(t *testing.T) {
 					if tc.rule == weakPathGuard {
 						wantGuardReason = "lexical_only_no_realpath"
 					}
-					if h.RuleID != tc.rule || h.TaintedParameter != "path" || h.GuardReason != wantGuardReason || h.BinaryHint != hit.BinaryHint ||
+					wantSinkHint := ""
+					if tc.rule == cmdEval {
+						wantSinkHint = "sink"
+					}
+					if h.RuleID != tc.rule || h.TaintedParameter != "path" || h.GuardReason != wantGuardReason || h.BinaryHint != hit.BinaryHint || h.SinkHint != wantSinkHint ||
 						(h.SurfaceID != tool.ToolID && h.SurfaceID != resource.ResourceID) ||
 						(h.SurfaceID == tool.ToolID && h.ToolID != tool.ToolID) ||
 						(h.SurfaceID == resource.ResourceID && h.ToolID != "") {

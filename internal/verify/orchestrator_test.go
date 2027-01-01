@@ -978,6 +978,9 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 				if rule == cmdArgInjection {
 					hypotheses[0].BinaryHint = "git"
 				}
+				if rule == cmdCodeEval {
+					hypotheses[0].SinkHint = "yaml.full_load"
+				}
 				cfg := orchestrationConfig()
 				cfg.Timeout, cfg.VerifyBudget = 5*time.Second, 10*time.Second
 				cfg.HasWorkspaceClaim = rule != cmdInjection && rule != cmdCodeEval && rule != cmdArgInjection
@@ -1015,6 +1018,9 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 							}
 							if rule == cmdArgInjection && !strings.Contains(payload, "--output=/workspace/") {
 								t.Fatalf("binary hint not forwarded to CMDVerifier: %q", payload)
+							}
+							if rule == cmdCodeEval && !strings.Contains(payload, "!!python/object/apply:os.system") {
+								t.Fatalf("sink hint not forwarded to CMDVerifier: %q", payload)
 							}
 							if wantMut {
 								target := filepath.Join(mutations[0], filepath.Base(payload))

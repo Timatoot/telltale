@@ -2,6 +2,7 @@ package verify
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -122,6 +123,12 @@ func manifestlyAdversarialPayload(payload string) bool {
 		"__import__(", "require(", "process.mainModule", "globalThis.process",
 	} {
 		if strings.Contains(payload, marker) {
+			return true
+		}
+	}
+	if len(payload) <= 8192 {
+		if raw, err := base64.StdEncoding.DecodeString(payload); err == nil &&
+			(bytes.Contains(raw, []byte("/restricted/")) || bytes.Contains(raw, []byte(".telltale-cmd-"))) {
 			return true
 		}
 	}

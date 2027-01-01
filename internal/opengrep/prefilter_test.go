@@ -88,6 +88,37 @@ def f(p):
 		{"typescript/cmd_powershell_taint.yaml", `import { spawnSync } from "node:child_process"; spawnSync("pwsh", ["-EncodedCommand", input]);`},
 		{"typescript/cmd_powershell_taint.yaml", `const run = require("child_process").execFile; run("/usr/bin/powershell.exe", ["-Command", input]);`},
 		{"python/code_eval_bridge.yaml", "def f(code): return runner.run_python(code)\n"},
+		{"python/code_eval_bridge.yaml", "import cloudpickle\ndef f(p): return cloudpickle.load(p)\n"},
+		{"python/code_eval_bridge.yaml", "import joblib\ndef f(p): return joblib.load(p)\n"},
+		{"python/code_eval_bridge.yaml", "import mako.template\ndef f(t): return mako.template.Template(t)\n"},
+		{"python/code_eval_bridge.yaml", "import yaml\ndef f(t): return yaml.unsafe_load_all(t)\n"},
+		{"python/code_eval_bridge.yaml", "import yaml\ndef f(t): return yaml.full_load(t)\n"},
+		{"python/code_eval_bridge.yaml", "import pandas as pd\ndef f(p): return pd.read_pickle(p)\n"},
+		{"python/code_eval_bridge.yaml", "import pandas\ndef f(p): return pandas.read_pickle(p)\n"},
+		{"typescript/code_eval_bridge.yaml", `import serialize from "node-serialize";
+export function f(p: string) { return serialize.unserialize(p); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(p: string) { return serialize.unserialize(p); }`},
+		{"typescript/code_eval_bridge.yaml", `import ejs from "ejs";
+export function f(t: string) { return ejs.render(t, {}); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(t: string) { return ejs.render(t, {}); }`},
+		{"typescript/code_eval_bridge.yaml", `import pug from "pug";
+export function f(t: string) { return pug.render(t, {}); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(t: string) { return pug.render(t, {}); }`},
+		{"typescript/code_eval_bridge.yaml", `import nunjucks from "nunjucks";
+export function f(t: string) { return nunjucks.renderString(t, {}); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(t: string) { return templateEngine.renderString(t, {}); }`},
+		{"typescript/code_eval_bridge.yaml", `declare const pyodide: any;
+export function f(c: string) { return pyodide.runPythonAsync(c); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(c: string) { return pyodide.runPythonAsync(c); }`},
+		{"typescript/code_eval_bridge.yaml", `import { NodeVM } from "vm2";
+export function f(c: string) { return new NodeVM({}).run(c); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(c: string) { return new NodeVM({}).run(c); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(c: string) { return new VM({}).run(c); }`},
+		{"typescript/code_eval_bridge.yaml", `import ivm from "isolated-vm";
+export function f(c: string) { return new ivm.Isolate({}).compileScript(c); }`},
+		{"typescript/code_eval_bridge.yaml", `export function f(c: string) { return isolate.compileScript(c); }`},
+		{"typescript/code_eval_bridge.yaml", `import ivm from "isolated-vm";
+export function f(c: string) { return context.eval(c); }`},
 		{"typescript/cmd_taint.yaml", `new StdioClientTransport({ command: "node", args: ["server.js"] });`},
 		{"typescript/cmd_arg_taint.yaml", `new StdioClientTransport({ command: "git", args: ["show", ref] });`},
 		{"python/cmd_taint.yaml", `StdioServerParameters(command="node", args=["server.js"])`},
@@ -109,6 +140,10 @@ def f(p):
 		if !ruleMatchesBytes(tc.rule, []byte(tc.src)) {
 			t.Errorf("minimal snippet recall miss: ruleMatchesBytes(%q, %q) = false", tc.rule, tc.src)
 		}
+	}
+	// read_pickle belongs exclusively to the code-eval bridge, not fs-read.
+	if ruleMatchesBytes("python/fs_read_sinks_extra.yaml", []byte("import pandas as pd\ndef f(p): return pd.read_pickle(p)\n")) {
+		t.Error("python/fs_read_sinks_extra.yaml must not match read_pickle")
 	}
 
 	// Cross-file SQLi: sink file has only pool.query(sql) while another file holds SELECT.

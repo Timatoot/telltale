@@ -153,7 +153,7 @@ rules:
           - pattern: $ALIAS.$FUNC($PATH, ...)
           - metavariable-regex:
               metavariable: $FUNC
-              regex: ^(?:read_csv|read_excel|read_json|read_parquet|read_table|read_fwf|read_pickle|open|imread|File)$
+              regex: ^(?:read_csv|read_excel|read_json|read_parquet|read_table|read_fwf|open|imread|File)$
           - focus-metavariable: $PATH
       - patterns:
           - pattern-inside: |
@@ -165,7 +165,7 @@ rules:
           - pattern: $MOD.$FUNC($PATH, ...)
           - metavariable-regex:
               metavariable: $FUNC
-              regex: ^(?:read_csv|read_excel|read_json|read_parquet|read_table|read_fwf|read_pickle|open|imread|File)$
+              regex: ^(?:read_csv|read_excel|read_json|read_parquet|read_table|read_fwf|open|imread|File)$
           - focus-metavariable: $PATH
       - patterns:
           - pattern-inside: |
