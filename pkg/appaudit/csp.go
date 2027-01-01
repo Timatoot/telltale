@@ -2,10 +2,10 @@ package appaudit
 
 import (
 	"fmt"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/Timatoot/telltale/pkg/linttypes"
 )
@@ -110,47 +110,98 @@ func cspOriginIssue(raw string) string {
 	if trimmed == "*" {
 		return "wildcard origin is not allowed"
 	}
-	if strings.ContainsAny(trimmed, " \t\r\n") {
-		return "origin contains whitespace"
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "origin is malformed"
+		}
 	}
 	if strings.ContainsAny(trimmed, ";,") {
 		return "origin contains invalid CSP delimiter"
 	}
-	if strings.Contains(trimmed, "@") {
-		return "origin must not include userinfo"
-	}
-	if strings.Contains(trimmed, "?") {
-		return "origin must not include a query"
-	}
-	if strings.Contains(trimmed, "#") {
-		return "origin must not include a fragment"
-	}
 	if strings.Contains(trimmed, "\\") {
 		return "origin must not include a path"
 	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Opaque != "" {
-		return "origin is malformed"
-	}
-	if !strings.EqualFold(parsed.Scheme, "https") {
+	scheme, rest, ok := strings.Cut(trimmed, ":")
+	if !ok || !strings.EqualFold(scheme, "https") {
 		return "origin must use the https scheme"
 	}
-	if parsed.Host == "" {
+	if !strings.HasPrefix(rest, "//") {
+		if rest == "" || strings.HasPrefix(rest, "/") {
+			return "origin must include a host"
+		}
+		return "origin is malformed"
+	}
+
+	remainder := rest[2:]
+	hasFragment := false
+	if before, _, found := strings.Cut(remainder, "#"); found {
+		hasFragment = true
+		remainder = before
+	}
+	hasQuery := false
+	if before, _, found := strings.Cut(remainder, "?"); found {
+		hasQuery = true
+		remainder = before
+	}
+	hasPath := false
+	if before, _, found := strings.Cut(remainder, "/"); found {
+		hasPath = true
+		remainder = before
+	}
+	authority := remainder
+
+	hostport := authority
+	hasUserinfo := false
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		hasUserinfo = true
+		hostport = authority[at+1:]
+	}
+
+	var host, port string
+	if strings.HasPrefix(hostport, "[") {
+		end := strings.Index(hostport, "]")
+		if end < 0 {
+			return "origin is malformed"
+		}
+		host = hostport[1:end]
+		suffix := hostport[end+1:]
+		if suffix != "" {
+			if !strings.HasPrefix(suffix, ":") || strings.Contains(suffix[1:], ":") {
+				return "origin is malformed"
+			}
+			port = suffix[1:]
+		}
+	} else {
+		if strings.ContainsAny(hostport, "[]") || strings.Count(hostport, ":") > 1 {
+			return "origin is malformed"
+		}
+		var found bool
+		host, port, found = strings.Cut(hostport, ":")
+		if !found {
+			host, port = hostport, ""
+		}
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return "origin is malformed"
+		}
+	}
+	if host == "" {
 		return "origin must include a host"
 	}
-	if parsed.Host == "*" || parsed.Hostname() == "*" {
+	if host == "*" {
 		return "wildcard host is not allowed"
 	}
-	if parsed.User != nil {
+	if hasUserinfo {
 		return "origin must not include userinfo"
 	}
-	if parsed.RawQuery != "" || parsed.ForceQuery {
+	if hasQuery {
 		return "origin must not include a query"
 	}
-	if parsed.Fragment != "" {
+	if hasFragment {
 		return "origin must not include a fragment"
 	}
-	if parsed.Path != "" {
+	if hasPath {
 		return "origin must not include a path"
 	}
 	return ""

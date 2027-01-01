@@ -28,6 +28,7 @@
 - **Probe SARIF acceptance:** `go test -tags=staticacceptance -race -count=1 -run 'TestP[0123]ProbeSARIFSchema' ./internal/probe`
 - **Container integration (local Rootless Podman `≥ 5.0`, `crun`, cgroup v2, preloaded alpine images; see `testdata/fixtures/README.md#container-integration`):** `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...`
 - **Test diff check (`scripts/check-test-diff.sh`):** `exit 0` clean; `exit 2` suspicious test edits—review the test diff and flag it explicitly before finalizing.
+- **Documentation hygiene:** `bash scripts/check-docs.sh`
 
 ## Non-Inferable Guardrails
 - **Scope stop-rule:** Check `docs/SPEC.md §4` (Explicit Non-Goals) before adding scope; stop and ask rather than implementing anything out of scope.

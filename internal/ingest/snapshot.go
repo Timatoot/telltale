@@ -624,7 +624,7 @@ func (w *walker) openOrCopy(dir *os.File, name, rel string, info fs.FileInfo) (*
 	} else if reason := w.sizeReason(actual.Size()); !config && reason != "" {
 		return nil, reason, nil
 	}
-	file, err := os.OpenFile(fdPath(pin), os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: kernel link to the verified regular inode.
+	file, err := os.OpenFile(fdPath(pin), os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, "", fmt.Errorf("open pinned source %q: %w", rel, err)
 	}

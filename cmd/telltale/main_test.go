@@ -899,7 +899,7 @@ func TestVerifyCanaryRedactionInAllReports(t *testing.T) {
 		if err != nil || len(files) != 1 {
 			t.Fatal(files, err)
 		}
-		data, err := os.ReadFile(files[0]) //nolint:gosec // Private canary created under this test's scratch directory.
+		data, err := os.ReadFile(files[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1432,7 +1432,7 @@ func TestVerifyResourceCLI(t *testing.T) {
 					if err != nil || len(files) != 1 {
 						t.Fatal(files, err)
 					}
-					data, err := os.ReadFile(files[0]) //nolint:gosec // Synthetic fixture canary under the test scratch directory.
+					data, err := os.ReadFile(files[0])
 					token = string(data)
 					return mcpclient.ReadResourceResult{RawFrame: data}, err
 				}}, nil

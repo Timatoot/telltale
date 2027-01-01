@@ -106,6 +106,38 @@ func TestAuditResourceCSPOrigins(t *testing.T) {
 	})
 }
 
+func TestCSPOriginIssue(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "valid host port", raw: "https://example.com:8443", want: ""},
+		{name: "valid ipv6 port", raw: "https://[::1]:8443", want: ""},
+		{name: "userinfo rejected", raw: "https://user@example.com", want: "origin must not include userinfo"},
+		{name: "query rejected", raw: "https://example.com?foo=bar", want: "origin must not include a query"},
+		{name: "bare query marker rejected", raw: "https://example.com?", want: "origin must not include a query"},
+		{name: "fragment rejected", raw: "https://example.com#frag", want: "origin must not include a fragment"},
+		{name: "bare fragment marker rejected", raw: "https://example.com#", want: "origin must not include a fragment"},
+		{name: "path rejected", raw: "https://example.com/path", want: "origin must not include a path"},
+		{name: "wildcard host rejected", raw: "https://*:8443", want: "wildcard host is not allowed"},
+		{name: "embedded space rejected", raw: "https://exam ple.com", want: "origin is malformed"},
+		{name: "embedded tab rejected", raw: "https://exa\tmple.com", want: "origin is malformed"},
+		{name: "embedded control rejected", raw: "https://example.com/\x01", want: "origin is malformed"},
+		{name: "embedded delete rejected", raw: "https://example.com/\x7f", want: "origin is malformed"},
+		{name: "unclosed ipv6 bracket rejected", raw: "https://[::1", want: "origin is malformed"},
+		{name: "non-digit port rejected", raw: "https://example.com:abc", want: "origin is malformed"},
+		{name: "extra colon rejected", raw: "https://example.com:8443:9", want: "origin is malformed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cspOriginIssue(tc.raw); got != tc.want {
+				t.Fatalf("cspOriginIssue(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAuditResourceUnsafeInlineAndDOMXSS(t *testing.T) {
 	t.Run("default unsafe-inline paired with nonce strict csp", func(t *testing.T) {
 		htmlBody := []byte(`<html><body><div id="out"></div><script>document.getElementById("out").innerHTML = location.hash;</script></body></html>`)

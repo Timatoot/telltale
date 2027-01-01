@@ -76,7 +76,7 @@ func TestEmbeddedRulesValidAndSmokeScan(t *testing.T) {
 		}
 
 		scanArgs := []string{"scan", "--json", "--quiet", "--disable-nosem", "-j", "1"}
-		help, err := exec.CommandContext(ctx, "opengrep", "scan", "--help").Output() //nolint:gosec // G204: fixed local opengrep help probe.
+		help, err := exec.CommandContext(ctx, "opengrep", "scan", "--help").Output()
 		if err == nil && bytes.Contains(help, []byte("--metrics")) {
 			scanArgs = append(scanArgs, "--metrics=off")
 		}
@@ -87,7 +87,7 @@ func TestEmbeddedRulesValidAndSmokeScan(t *testing.T) {
 				t.Fatalf("relative rule path for %s: %v", ruleFile, err)
 			}
 			args := append(append([]string{}, scanArgs...), "--config", ruleFile, tinyPython, tinyTypeScript)
-			cmd := exec.CommandContext(ctx, "opengrep", args...) //nolint:gosec // G204: fixed opengrep scan over staged embedded rule path and private temp fixtures.
+			cmd := exec.CommandContext(ctx, "opengrep", args...)
 			cmd.Dir = stage
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr

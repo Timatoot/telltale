@@ -44,7 +44,6 @@ func readProcessVMReadv(pid uint32, remoteAddr uint64, dst []byte) (int, error) 
 	}
 	local := []unix.Iovec{{Base: &dst[0], Len: uint64(len(dst))}}
 	remote := []unix.RemoteIovec{{Base: uintptr(remoteAddr), Len: len(dst)}}
-	//nolint:gosec // Linux pid values fit in int on supported 64-bit architectures.
 	n, err := unix.ProcessVMReadv(int(pid), local, remote, 0)
 	if err != nil {
 		return 0, err

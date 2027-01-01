@@ -460,13 +460,13 @@ func (t *TransportIndex) MarkWildcardAllowedHosts() {
 func (t *TransportIndex) ExportSummary(path, lang string) TransportModuleSummary {
 	idMap := make(map[uintptr]uint32, len(t.scopeOrder))
 	for i, ptr := range t.scopeOrder {
-		idMap[ptr] = uint32(i + 1) //nolint:gosec // Bounded by in-file AST nodes (< 16 MiB file cap).
+		idMap[ptr] = uint32(i + 1)
 	}
 	scopes := make([]TransportScopeSummary, len(t.scopeOrder))
 	for i, ptr := range t.scopeOrder {
 		s := t.scopes[ptr]
 		summary := TransportScopeSummary{
-			ID:                  uint32(i + 1), //nolint:gosec // Bounded by in-file AST nodes.
+			ID:                  uint32(i + 1),
 			Options:             s.TransportOptions,
 			IsExpressOrNode:     s.isExpressOrNode,
 			RouteMount:          s.routeMount,

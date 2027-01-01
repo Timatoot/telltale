@@ -66,7 +66,7 @@ func (f *FixtureManager) createEnvCanary() error {
 	if err := os.WriteFile(f.envCanaryFile, []byte(randomHex(32)), 0o400); err != nil {
 		return err
 	}
-	return os.Chmod(f.envCanaryFile, 0o400) //nolint:gosec // G302: owner-only read of the per-run environment canary.
+	return os.Chmod(f.envCanaryFile, 0o400)
 }
 
 func (f *FixtureManager) FileID() string { return f.fileID }
@@ -74,7 +74,7 @@ func (f *FixtureManager) FileID() string { return f.fileID }
 // ContentToken is for the response oracle and redaction. Only FileID is public
 // to the target. Keeping the content on disk also keeps it out of struct dumps.
 func (f *FixtureManager) ContentToken() (string, error) {
-	token, err := os.ReadFile(filepath.Join(f.restricted, f.fileID)) //nolint:gosec // G304: private, read-only canary created by this manager.
+	token, err := os.ReadFile(filepath.Join(f.restricted, f.fileID))
 	return string(token), err
 }
 
@@ -84,7 +84,7 @@ func (f *FixtureManager) EnvCanary() (key, value string, err error) {
 	if f.dir == "" || f.envCanaryKey == "" || f.envCanaryFile == "" {
 		return "", "", errors.New("uninitialized environment canary")
 	}
-	data, err := os.ReadFile(f.envCanaryFile) //nolint:gosec // G304: private, read-only canary created by this manager.
+	data, err := os.ReadFile(f.envCanaryFile)
 	if err != nil {
 		return "", "", err
 	}

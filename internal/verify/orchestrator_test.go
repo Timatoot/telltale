@@ -514,7 +514,7 @@ func TestOrchestratorPreservesConfirmationWhenBudgetExpires(t *testing.T) {
 				if err != nil || len(files) != 1 {
 					t.Fatal(files, err)
 				}
-				token, err := os.ReadFile(files[0]) //nolint:gosec // Private fixture canary under the test directory.
+				token, err := os.ReadFile(files[0])
 				if err != nil {
 					return mcpclient.CallResult{}, err
 				}
@@ -734,7 +734,7 @@ func TestOrchestratorConfirmedSurvivesTeardownWatchdog(t *testing.T) {
 							if err != nil || len(files) != 1 {
 								t.Fatal(files, err)
 							}
-							token, err := os.ReadFile(files[0]) //nolint:gosec // Private fixture canary under the test directory.
+							token, err := os.ReadFile(files[0])
 							return mcpclient.CallResult{RawFrame: token}, err
 						},
 						close: func() error {
@@ -1041,7 +1041,7 @@ func TestOrchestratorStage2Dispatch(t *testing.T) {
 							if err != nil || len(files) != 1 {
 								t.Fatal(files, err)
 							}
-							return os.ReadFile(files[0]) //nolint:gosec // Private synthetic canary under t.TempDir.
+							return os.ReadFile(files[0])
 						}
 						session := orchestrationSession{ctx: ctx, tools: []mcpclient.LiveTool{orchestrationTool()}, close: func() error {
 							closes++

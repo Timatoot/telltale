@@ -172,7 +172,7 @@ func openPinned(base string, relParts []string, directory bool) (*os.File, error
 		if err != nil {
 			return nil, err
 		}
-		parent = os.NewFile(uintptr(fd), full) //nolint:gosec // Openat returned a non-negative descriptor.
+		parent = os.NewFile(uintptr(fd), full)
 	}
 	if !directory {
 		defer func() { _ = parent.Close() }()
@@ -183,7 +183,7 @@ func openPinned(base string, relParts []string, directory bool) (*os.File, error
 		if !info.IsDir() && !info.Mode().IsRegular() {
 			return nil, errors.New("expected a local directory or regular file")
 		}
-		return os.Open(fmt.Sprintf("/proc/self/fd/%d", parent.Fd())) //nolint:gosec // Kernel-owned reference to the pinned local inode.
+		return os.Open(fmt.Sprintf("/proc/self/fd/%d", parent.Fd()))
 	}
 	return parent, nil
 }

@@ -20,6 +20,7 @@ Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitt
 | **Stage 2 Evaluation Unit Suite** | `CGO_ENABLED=1 go test -race -count=1 ./internal/eval/...` | Hermetic loader, LLM wire/SSRF/budget, static-seeded escalation & `eval_summary`, decoy/honeytoken harness, and runner orchestration tests using mock providers and `httptest`. |
 | **Live Rootless Podman** | `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...` | Requires local Rootless Podman `≥ 5.0` (`crun`, cgroup v2) and preloaded `python:3.12-alpine` + `node:22-alpine`. Verifies container isolation, Stage 1 oracles, H2-over-stdio, Stage 2 `telltale eval` against local `httptest` mock LLMs, and zero leaked containers or temp dirs. |
 | **Test Diff Hygiene** | `bash scripts/check-test-diff.sh` | Verifies zero `t.Skip*`, non-canonical build tags, weakened assertions, or `//nolint` directives in test diffs. |
+| **Documentation Hygiene** | `bash scripts/check-docs.sh` | Verifies no stray archive/plan references and all relative Markdown links resolve. |
 
 ---
 

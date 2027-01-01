@@ -52,15 +52,15 @@ const (
 	findingAuthAudienceBypass              = "AUTH-AUDIENCE-BYPASS"         //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthCIMDNoncompliant            = "AUTH-CIMD-NONCOMPLIANT"
 	findingAuthDCRDeprecated               = "AUTH-DCR-DEPRECATED"
-	findingAuthDCRSSRFJWKS                 = "AUTH-DCR-SSRF-JWKS"          //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthDCRSSRFJWKS                 = "AUTH-DCR-SSRF-JWKS"
 	findingAuthDPOPValidationBypass        = "AUTH-DPOP-VALIDATION-BYPASS" //nolint:gosec // Fixed finding ID, not a credential.
 	findingAuthIDJAGLeakedIDPList          = "AUTH-IDJAG-LEAKED-IDP-LIST"
-	findingAuthIDJAGRefreshIssued          = "AUTH-IDJAG-REFRESH-ISSUED" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthIDJAGRefreshIssued          = "AUTH-IDJAG-REFRESH-ISSUED"
 	findingAuthWIFSPIFFEInvalid            = "AUTH-WIF-SPIFFE-INVALID"
-	findingTransportWIFStaticSecret        = "TRANSPORT-WIF-STATIC-SECRET"         //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthSessionAsAuth               = "AUTH-SESSION-AS-AUTH"                //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthSessionCrossPrincipalHijack = "AUTH-SESSION-CROSS-PRINCIPAL-HIJACK" //nolint:gosec // Fixed finding ID, not a credential.
-	findingAuthSessionIDPredictable        = "AUTH-SESSION-ID-PREDICTABLE"         //nolint:gosec // Fixed finding ID, not a credential.
+	findingTransportWIFStaticSecret        = "TRANSPORT-WIF-STATIC-SECRET" //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthSessionAsAuth               = "AUTH-SESSION-AS-AUTH"        //nolint:gosec // Fixed finding ID, not a credential.
+	findingAuthSessionCrossPrincipalHijack = "AUTH-SESSION-CROSS-PRINCIPAL-HIJACK"
+	findingAuthSessionIDPredictable        = "AUTH-SESSION-ID-PREDICTABLE"
 
 	findingAppUnsafeInlineCSP        = "APP-UNSAFE-INLINE-CSP"
 	findingAppDestructiveToolVisible = "APP-DESTRUCTIVE-TOOL-VISIBLE"

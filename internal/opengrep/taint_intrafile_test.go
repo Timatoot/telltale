@@ -38,14 +38,14 @@ func requireRealOpengrep(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	versionOut, err := exec.CommandContext(ctx, path, "--version").Output() //nolint:gosec // G204: fixed local opengrep version probe.
+	versionOut, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
 		t.Fatalf("opengrep --version failed: %v", err)
 	}
 	if version := strings.TrimSpace(string(versionOut)); !supported(version) {
 		t.Fatalf("unsupported opengrep version %q", version)
 	}
-	help, err := exec.CommandContext(ctx, path, "scan", "--help").Output() //nolint:gosec // G204: fixed local opengrep help probe.
+	help, err := exec.CommandContext(ctx, path, "scan", "--help").Output()
 	if err != nil || !bytes.Contains(help, []byte("--taint-intrafile")) {
 		t.Fatalf("opengrep lacks --taint-intrafile: %v", err)
 	}

@@ -721,7 +721,7 @@ func readRepoRegularManifestFile(repo *os.Root, rel string, limit int64) ([]byte
 			return nil, model.SizeCap, true, nil
 		}
 	}
-	file, err := repo.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: descriptor-relative path under pinned repository root.
+	file, err := repo.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, "", false, nil

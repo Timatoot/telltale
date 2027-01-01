@@ -54,7 +54,7 @@ func (a *Artifact) stage() error {
 		_, err = f.Write(a.Data)
 	} else {
 		var src *os.File
-		src, err = os.Open(a.SourcePath) //nolint:gosec // Private spool path supplied by the report producer.
+		src, err = os.Open(a.SourcePath)
 		if err == nil {
 			_, err = io.Copy(f, src)
 			err = errors.Join(err, src.Close())

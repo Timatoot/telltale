@@ -165,7 +165,7 @@ func NewFSWatcher(mounts map[string]string) (*FSWatcher, error) {
 			}
 			return nil, rangeErr
 		}
-		watchKey := uint32(wd) //nolint:gosec // G115: watch descriptor validated non-negative <= MaxInt32 above.
+		watchKey := uint32(wd)
 		if _, exists := w.watches[watchKey]; exists {
 			continue
 		}
@@ -265,7 +265,7 @@ func (w *FSWatcher) consumeInotifyEvents(data []byte) {
 			w.recordEvent(FSEventOverflow, "", "", now, true)
 			return
 		}
-		if int(nameLen) > len(data)-offset { //nolint:gosec // G115: nameLen bounded by maxInotifyNameBytes above.
+		if int(nameLen) > len(data)-offset {
 			w.recordEvent(FSEventOverflow, "", "", now, true)
 			return
 		}

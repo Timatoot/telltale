@@ -413,7 +413,6 @@ func pollNotifyFD(fd int, timeoutMillis int) (bool, error) {
 	if fd < 0 || fd > math.MaxInt32 {
 		return false, unix.EBADF
 	}
-	//nolint:gosec // fd is validated against the int32 range above.
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	for {
 		n, err := unix.Poll(fds, timeoutMillis)
