@@ -105,6 +105,7 @@ func cloneScanReport(in *model.ScanReport) *model.ScanReport {
 		tool.DeclaredDescription = cloneStringPtr(tool.DeclaredDescription)
 		tool.LiveDescription = cloneStringPtr(tool.LiveDescription)
 		tool.RawInputSchema = slices.Clone(tool.RawInputSchema)
+		tool.RawOutputSchema = slices.Clone(tool.RawOutputSchema)
 		tool.Parameters = slices.Clone(tool.Parameters)
 		for j := range tool.Parameters {
 			tool.Parameters[j].Description = cloneStringPtr(tool.Parameters[j].Description)

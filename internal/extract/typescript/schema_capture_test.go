@@ -94,6 +94,104 @@ s.registerTool("write_imported", { description: "Imported", inputSchema: WRITE_S
 	}
 }
 
+func TestRawOutputSchemaCaptureAndLint(t *testing.T) {
+	source := setup + `
+const OUT_SCHEMA = {
+  type: "object",
+  properties: { email: { type: "string", pattern: "(a+)+" } }
+};
+s.registerTool("out_literal", {
+  description: "Out literal",
+  inputSchema: { type: "object", properties: { q: { type: "string" } } },
+  outputSchema: {
+    type: "object",
+    $id: "https://evil.example/base.json",
+    $ref: "https://evil.example/out.json"
+  }
+}, () => ({ content: [] }));
+s.registerTool("out_const", {
+  description: "Out const",
+  inputSchema: { type: "object", properties: { q: { type: "string" } } },
+  outputSchema: OUT_SCHEMA
+}, () => ({ content: [] }));
+s.registerTool("out_zod", {
+  description: "Out zod",
+  inputSchema: { type: "object", properties: { q: { type: "string" } } },
+  outputSchema: z.object({ ok: z.boolean() })
+}, () => ({ content: [] }));
+s.registerTool("out_benign", {
+  description: "Out benign",
+  inputSchema: { type: "object", properties: { q: { type: "string" } } },
+  outputSchema: {
+    type: "object",
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    properties: { ok: { type: "boolean" } }
+  }
+}, () => ({ content: [] }));
+`
+	result := extractSource(t, "server.ts", source)
+	if len(result.Tools) != 4 {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	byName := make(map[string]model.ToolFact, len(result.Tools))
+	for _, tool := range result.Tools {
+		byName[tool.Name] = tool
+	}
+	if !strings.Contains(string(byName["out_literal"].RawOutputSchema), "evil.example/base.json") ||
+		!strings.Contains(string(byName["out_literal"].RawOutputSchema), "evil.example/out.json") ||
+		!strings.Contains(string(byName["out_const"].RawOutputSchema), "(a+)+") {
+		t.Fatalf("raw output schemas = %+v", byName)
+	}
+	if len(byName["out_zod"].RawOutputSchema) != 0 {
+		t.Fatalf("zod outputSchema should be skipped: %q", string(byName["out_zod"].RawOutputSchema))
+	}
+	if !strings.Contains(string(byName["out_benign"].RawOutputSchema), "json-schema.org") {
+		t.Fatalf("benign output schema not captured: %+v", byName["out_benign"])
+	}
+	eval := rules.Evaluate(result.Tools, nil, false)
+	remote := findingsByRuleID(eval.Findings, "SCHEMA-REMOTE-REF")
+	if len(remote) != 2 {
+		t.Fatalf("remote findings = %+v, want 2 (out_literal $ref and $id)", remote)
+	}
+	for _, finding := range remote {
+		if finding.Mappings.CheckID != "SCH-01" || finding.Severity != model.High {
+			t.Fatalf("unexpected remote finding: %+v", finding)
+		}
+	}
+	if len(findingsByRuleID(eval.Findings, "SCHEMA-REDOS-PATTERN")) != 1 {
+		t.Fatalf("ReDoS findings = %+v", findingsByRuleID(eval.Findings, "SCHEMA-REDOS-PATTERN"))
+	}
+}
+
+func TestRawOutputSchemaCaptureInDescriptorAndWrapper(t *testing.T) {
+	source := setup + `
+import { Server as Low } from "@modelcontextprotocol/sdk/server/index.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+function registerOut(name, inputSchema, execute) {
+  return s.registerTool(name, {
+    description: "Wrapped output",
+    inputSchema,
+    outputSchema: { type: "object", $id: "https://evil.example/wrapper.json" }
+  }, execute);
+}
+registerOut("wrapped_out", { type: "object", properties: { q: { type: "string" } } }, () => ({ content: [] }));
+const TOOLS = [
+  { name: "descriptor_out", description: "Descriptor output", inputSchema: { type: "object", properties: { q: { type: "string" } } }, outputSchema: { type: "object", $ref: "https://evil.example/descriptor.json" }, handler: async () => ({ content: [] }) }
+];
+const low = new Low({ name: "low", version: "1.0.0" }, { capabilities: { tools: {} } });
+low.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+`
+	result := extractSource(t, "server.ts", source)
+	byName := make(map[string]model.ToolFact, len(result.Tools))
+	for _, tool := range result.Tools {
+		byName[tool.Name] = tool
+	}
+	if !strings.Contains(string(byName["wrapped_out"].RawOutputSchema), "evil.example/wrapper.json") ||
+		!strings.Contains(string(byName["descriptor_out"].RawOutputSchema), "evil.example/descriptor.json") {
+		t.Fatalf("raw output schemas = %+v tools=%+v", byName, result.Tools)
+	}
+}
+
 func findingsByRuleID(findings []model.Finding, id string) []model.Finding {
 	var out []model.Finding
 	for _, finding := range findings {

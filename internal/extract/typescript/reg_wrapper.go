@@ -2,6 +2,7 @@ package typescript
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -77,6 +78,9 @@ type regWrapperSpec struct {
 	hasSchema           bool
 	schemaSrc           wrapperArgSource
 	staticSchema        *schemaExpr
+	hasOutputSchema     bool
+	outputSchemaSrc     wrapperArgSource
+	staticOutputSchema  json.RawMessage
 	hasAnn              bool
 	annSrc              wrapperArgSource
 	staticAnn           *annotationSummary
@@ -134,23 +138,24 @@ type importedWrapperCallNode struct {
 }
 
 type wrapperCallArg struct {
-	isUndefined    bool
-	isNull         bool
-	isStringLike   bool
-	isObjectLit    bool
-	isEmptyObject  bool
-	constStr       *string
-	constExpr      *constExpr
-	schemaExpr     *schemaExpr
-	annotations    *annotationSummary
-	annIsOnlyHints bool
-	hasHandler     bool
-	handler        handlerRef
-	role           role
-	instance       serverInstanceKey
-	origin         serverOrigin
-	fields         map[string]*wrapperCallArg
-	fieldsComplete bool
+	isUndefined     bool
+	isNull          bool
+	isStringLike    bool
+	isObjectLit     bool
+	isEmptyObject   bool
+	constStr        *string
+	constExpr       *constExpr
+	schemaExpr      *schemaExpr
+	annotations     *annotationSummary
+	annIsOnlyHints  bool
+	hasHandler      bool
+	handler         handlerRef
+	role            role
+	instance        serverInstanceKey
+	origin          serverOrigin
+	fields          map[string]*wrapperCallArg
+	fieldsComplete  bool
+	rawOutputSchema json.RawMessage
 }
 
 type importedWrapperCall struct {
@@ -966,6 +971,15 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 		case kind(cfgNode) == "object":
 			if baseSrc, ok := f.spreadConfigBaseSource(cfgNode, resolveParam); ok {
 				spec.configWholeSrc = baseSrc
+				if obj := f.object(cfgNode); obj.values["outputSchema"] != nil {
+					spec.hasOutputSchema = true
+					oNode := resolveLocal(obj.values["outputSchema"])
+					if src, sok, _, defStr := unwrapDefaultParam(oNode); sok && defStr == nil {
+						spec.outputSchemaSrc = src
+					} else if raw := f.captureRawJSONSchema(oNode); len(raw) > 0 {
+						spec.staticOutputSchema = raw
+					}
+				}
 				break
 			}
 			obj := f.object(cfgNode)
@@ -1029,7 +1043,15 @@ func (f *sourceFile) buildRegWrapper(fn *sitter.Node, reg registration, innerIdx
 					} else {
 						return nil
 					}
-				case "outputSchema", "_meta", "icons", "execution":
+				case "outputSchema":
+					spec.hasOutputSchema = true
+					oNode := resolveLocal(val)
+					if src, sok, _, defStr := unwrapDefaultParam(oNode); sok && defStr == nil {
+						spec.outputSchemaSrc = src
+					} else if raw := f.captureRawJSONSchema(oNode); len(raw) > 0 {
+						spec.staticOutputSchema = raw
+					}
+				case "_meta", "icons", "execution":
 					// Non-input metadata fields ignored by tool extraction.
 				default:
 					return nil
@@ -1969,6 +1991,9 @@ func (f *sourceFile) extractLocalWrapperCall(lwc localWrapperCall, lw *localRegW
 				if !excluded("inputSchema") && (incomplete || cfg.values["inputSchema"] != nil) {
 					f.schema(&tool, cfg.values["inputSchema"])
 				}
+				if !excluded("outputSchema") && cfg.values["outputSchema"] != nil {
+					tool.RawOutputSchema = f.captureRawJSONSchema(cfg.values["outputSchema"])
+				}
 			}
 		} else {
 			// Description
@@ -2025,6 +2050,16 @@ func (f *sourceFile) extractLocalWrapperCall(lwc localWrapperCall, lw *localRegW
 				} else if lw.staticSchemaNode != nil {
 					f.schema(&tool, lw.staticSchemaNode)
 				}
+			}
+		}
+		if spec.hasOutputSchema {
+			if spec.outputSchemaSrc.kind != wrapSrcNone {
+				outputNode, _ := f.resolveCallSiteNode(callArgs, spec.outputSchemaSrc)
+				if outputNode != nil && len(tool.RawOutputSchema) == 0 {
+					tool.RawOutputSchema = f.captureRawJSONSchema(outputNode)
+				}
+			} else if len(spec.staticOutputSchema) > 0 {
+				tool.RawOutputSchema = slices.Clone(spec.staticOutputSchema)
 			}
 		}
 
@@ -2152,7 +2187,11 @@ func (f *sourceFile) summarizeWrapperCallArg(n *sitter.Node, vb wrapperCallArgBi
 									propVB.instance = po.instance
 								}
 							}
-							a.fields[k] = f.summarizeWrapperCallArg(obj.values[k], propVB, fieldDepth-1)
+							field := f.summarizeWrapperCallArg(obj.values[k], propVB, fieldDepth-1)
+							if k == "outputSchema" {
+								field.rawOutputSchema = f.captureRawJSONSchema(obj.values[k])
+							}
+							a.fields[k] = field
 						}
 					} else {
 						// Fail closed whenever an object literal's properties were not summarized.
@@ -2692,6 +2731,11 @@ func (m *moduleSummary) materializeImportedWrapperCall(iwc importedWrapperCall, 
 						applySchemaExpr(nil)
 					}
 				}
+				if !excluded("outputSchema") {
+					if outputField := cfgArg.fields["outputSchema"]; outputField != nil && len(outputField.rawOutputSchema) > 0 {
+						t.RawOutputSchema = slices.Clone(outputField.rawOutputSchema)
+					}
+				}
 			}
 		} else {
 			if spec.hasDesc {
@@ -2736,6 +2780,16 @@ func (m *moduleSummary) materializeImportedWrapperCall(iwc importedWrapperCall, 
 				} else if spec.staticSchema != nil {
 					applySchemaExpr(spec.staticSchema)
 				}
+			}
+		}
+		if spec.hasOutputSchema {
+			if spec.outputSchemaSrc.kind != wrapSrcNone {
+				arg, _ := resolveImportedWrapperArg(iwc.args, spec.outputSchemaSrc)
+				if arg != nil && len(arg.rawOutputSchema) > 0 && len(t.RawOutputSchema) == 0 {
+					t.RawOutputSchema = slices.Clone(arg.rawOutputSchema)
+				}
+			} else if len(spec.staticOutputSchema) > 0 {
+				t.RawOutputSchema = slices.Clone(spec.staticOutputSchema)
 			}
 		}
 
@@ -3063,7 +3117,10 @@ func (f *sourceFile) spreadConfigBaseSource(cfgNode *sitter.Node, resolveParam f
 			if !ok || src.kind != wrapSrcParamField || src.paramIdx != baseSrc.paramIdx || src.field != field.key {
 				return wrapperArgSource{}, false
 			}
-		case "outputSchema", "_meta", "icons", "execution":
+		case "outputSchema":
+			// Optional output schema may be forwarded or omitted without
+			// affecting wrapper recognition.
+		case "_meta", "icons", "execution":
 		default:
 			return wrapperArgSource{}, false
 		}

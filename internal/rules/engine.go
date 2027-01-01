@@ -411,14 +411,14 @@ func (r *Result) evalSinks(id, name string, tool *model.ToolFact, paramTypes map
 
 func evalToolSchemas(t model.ToolFact, poisonFindings []model.Finding) []model.Finding {
 	raw := t.RawInputSchema
-	if len(raw) == 0 {
+	if len(raw) == 0 && len(t.RawOutputSchema) == 0 {
 		return nil
 	}
 	desc := ""
 	if t.DescriptionResolved && t.DeclaredDescription != nil {
 		desc = *t.DeclaredDescription
 	}
-	lintFindings := schemalint.LintTool(t.Name, desc, raw, schemalint.Options{})
+	lintFindings := schemalint.LintToolWithOutputSchema(t.Name, desc, raw, t.RawOutputSchema, schemalint.Options{})
 	if len(lintFindings) == 0 {
 		return nil
 	}

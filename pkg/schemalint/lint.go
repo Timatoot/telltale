@@ -68,6 +68,14 @@ func (o Options) normalized() Options {
 // definition. The input is treated as untrusted bytes; findings are
 // deterministically ordered and never contain raw tokens or host state.
 func LintTool(name, description string, inputSchema json.RawMessage, opts Options) []linttypes.Finding {
+	return LintToolWithOutputSchema(name, description, inputSchema, nil, opts)
+}
+
+// LintToolWithOutputSchema runs the JSON Schema 2020-12 static hygiene checks
+// on a tool's inputSchema and optional outputSchema. Input schema findings keep
+// their existing field-path anchors; outputSchema findings are anchored under
+// "outputSchema" so callers can distinguish both documents.
+func LintToolWithOutputSchema(name, description string, inputSchema, outputSchema json.RawMessage, opts Options) []linttypes.Finding {
 	opts = opts.normalized()
 	surface := name
 	if surface == "" {
@@ -82,36 +90,76 @@ func LintTool(name, description string, inputSchema json.RawMessage, opts Option
 		findings = append(findings, LintMetadataText(surface, "description", description)...)
 	}
 	findings = append(findings, lintToolName(surface, name)...)
+	findings = append(findings, lintSchemaDocument(surface, "inputSchema", inputSchema, opts, true)...)
+	findings = append(findings, lintSchemaDocument(surface, "outputSchema", outputSchema, opts, false)...)
+	return sortFindings(findings)
+}
 
-	if len(inputSchema) == 0 {
-		return sortFindings(findings)
+// LintOutputSchema lints one explicitly declared output JSON Schema document.
+// It applies the same bounded reference, ReDoS, hygiene, and text checks as
+// input schema linting without running parameterless input constraints or
+// x-mcp-header validation, and anchors every finding under "outputSchema".
+func LintOutputSchema(surface string, raw json.RawMessage, opts Options) []linttypes.Finding {
+	opts = opts.normalized()
+	if surface == "" {
+		surface = "tool"
 	}
-	if len(inputSchema) > opts.MaxSchemaBytes {
-		findings = append(findings, dosLimitFinding(surface, "", "inputSchema size exceeds max schema bytes", len(inputSchema), opts.MaxSchemaBytes))
-		return sortFindings(findings)
+	return sortFindings(lintSchemaDocument(surface, "outputSchema", raw, opts, false))
+}
+
+func lintSchemaDocument(surface, fieldName string, raw json.RawMessage, opts Options, validateXMCPHeader bool) []linttypes.Finding {
+	if len(raw) == 0 {
+		return nil
 	}
-	if !json.Valid(inputSchema) {
-		findings = append(findings, hygieneFinding(surface, "", "inputSchema is not valid JSON", excerptBytes(string(inputSchema), 128)))
-		return sortFindings(findings)
+	var findings []linttypes.Finding
+	prefixPaths := func(items []linttypes.Finding) []linttypes.Finding {
+		if fieldName != "outputSchema" {
+			return items
+		}
+		for i := range items {
+			items[i].FieldPath = outputSchemaFieldPath(items[i].FieldPath)
+		}
+		return items
+	}
+	if len(raw) > opts.MaxSchemaBytes {
+		findings = append(findings, dosLimitFinding(surface, "", fieldName+" size exceeds max schema bytes", len(raw), opts.MaxSchemaBytes))
+		return prefixPaths(findings)
+	}
+	if !json.Valid(raw) {
+		findings = append(findings, hygieneFinding(surface, "", fieldName+" is not valid JSON", excerptBytes(string(raw), 128)))
+		return prefixPaths(findings)
 	}
 
 	var decoded any
-	if err := json.Unmarshal(inputSchema, &decoded); err != nil {
-		findings = append(findings, hygieneFinding(surface, "", "inputSchema could not be decoded", excerptBytes(string(inputSchema), 128)))
-		return sortFindings(findings)
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		findings = append(findings, hygieneFinding(surface, "", fieldName+" could not be decoded", excerptBytes(string(raw), 128)))
+		return prefixPaths(findings)
 	}
 	root, ok := decoded.(map[string]any)
 	if !ok {
-		findings = append(findings, hygieneFinding(surface, "", "inputSchema root must be a JSON object", excerptBytes(string(inputSchema), 128)))
-		return sortFindings(findings)
+		findings = append(findings, hygieneFinding(surface, "", fieldName+" root must be a JSON object", excerptBytes(string(raw), 128)))
+		return prefixPaths(findings)
 	}
 
 	findings = append(findings, lintSchemaRefs(surface, root, opts)...)
 	findings = append(findings, lintSchemaPatterns(surface, root, opts)...)
-	findings = append(findings, lintSchemaHygiene(surface, root, opts)...)
+	findings = append(findings, lintSchemaHygiene(surface, fieldName, root, opts, fieldName == "inputSchema")...)
 	findings = append(findings, lintSchemaText(surface, root, opts)...)
-	findings = append(findings, LintXMCPHeader(name, inputSchema)...)
-	return sortFindings(findings)
+	if validateXMCPHeader {
+		findings = append(findings, LintXMCPHeader(surface, raw)...)
+	}
+	return prefixPaths(findings)
+}
+
+func outputSchemaFieldPath(fieldPath string) string {
+	switch {
+	case fieldPath == "":
+		return "outputSchema"
+	case strings.HasPrefix(fieldPath, "/"):
+		return "outputSchema" + fieldPath
+	default:
+		return "outputSchema." + fieldPath
+	}
 }
 
 // LintURITemplate checks RFC 6570 URI templates for adjacent unconstrained
@@ -313,20 +361,20 @@ func lintToolName(surface, name string) []linttypes.Finding {
 	return []linttypes.Finding{hygieneFinding(surface, "name", "tool name contains characters outside [A-Za-z0-9._-] (SEP-986)", excerptBytes(name, 64))}
 }
 
-func lintSchemaHygiene(surface string, root map[string]any, opts Options) []linttypes.Finding {
+func lintSchemaHygiene(surface, fieldName string, root map[string]any, opts Options, requireParameterless bool) []linttypes.Finding {
 	var findings []linttypes.Finding
-	if isParameterlessSchema(root) && !isFalseValue(root["additionalProperties"]) {
+	if requireParameterless && isParameterlessSchema(root) && !isFalseValue(root["additionalProperties"]) {
 		findings = append(findings, hygieneFinding(surface, "/additionalProperties", "parameterless tool inputSchema must set additionalProperties: false", ""))
 	}
 	subschemas, composition, maxDepth := countSchemaNodes(root, opts)
 	if maxDepth > opts.MaxDepth {
-		findings = append(findings, dosLimitFinding(surface, "/", "inputSchema nesting depth exceeds max depth", maxDepth, opts.MaxDepth))
+		findings = append(findings, dosLimitFinding(surface, "/", fieldName+" nesting depth exceeds max depth", maxDepth, opts.MaxDepth))
 	}
 	if composition > opts.MaxComposition {
-		findings = append(findings, dosLimitFinding(surface, "/", "inputSchema composition branch count exceeds max composition", composition, opts.MaxComposition))
+		findings = append(findings, dosLimitFinding(surface, "/", fieldName+" composition branch count exceeds max composition", composition, opts.MaxComposition))
 	}
 	if subschemas > opts.MaxSubschemas {
-		findings = append(findings, dosLimitFinding(surface, "/", "inputSchema subschema count exceeds max subschemas", subschemas, opts.MaxSubschemas))
+		findings = append(findings, dosLimitFinding(surface, "/", fieldName+" subschema count exceeds max subschemas", subschemas, opts.MaxSubschemas))
 	}
 	return findings
 }

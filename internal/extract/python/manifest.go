@@ -95,13 +95,14 @@ func manifestToolDescriptor(fact *model.ToolFact, manifest bool) *toolDescriptor
 		declaredTitle:       pyCloneStringPtr(fact.DeclaredTitle),
 		parameters:          slices.Clone(fact.Parameters),
 		rawInputSchema:      slices.Clone(fact.RawInputSchema),
+		rawOutputSchema:     slices.Clone(fact.RawOutputSchema),
 		location:            pyCloneLocation(fact.DeclarationLocation),
 		manifest:            manifest,
 	}
 	if desc.location == nil {
 		desc.location = &model.Location{Path: "", StartLine: 1, StartColumn: 1, EndLine: 1, EndColumn: 1}
 	}
-	desc.metadataBytes = 128 + len(fact.Name) + len(fact.RawInputSchema)
+	desc.metadataBytes = 128 + len(fact.Name) + len(fact.RawInputSchema) + len(fact.RawOutputSchema)
 	if desc.declaredDescription != nil {
 		desc.metadataBytes += len(*desc.declaredDescription)
 	}

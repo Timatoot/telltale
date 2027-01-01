@@ -143,9 +143,10 @@ func schemaProbeTools(cc *CheckContext, add func(linttypes.Finding, string)) (Ch
 		}
 		var result struct {
 			Tools []struct {
-				Name        string          `json:"name"`
-				Description string          `json:"description"`
-				InputSchema json.RawMessage `json:"inputSchema"`
+				Name         string          `json:"name"`
+				Description  string          `json:"description"`
+				InputSchema  json.RawMessage `json:"inputSchema"`
+				OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
 			} `json:"tools"`
 			NextCursor string `json:"nextCursor"`
 		}
@@ -153,7 +154,7 @@ func schemaProbeTools(cc *CheckContext, add func(linttypes.Finding, string)) (Ch
 			return CheckResult{Status: StatusInconclusive, Detail: "malformed schema hygiene tools/list result"}, true
 		}
 		for _, tool := range result.Tools {
-			for _, lintFinding := range schemalint.LintTool(tool.Name, tool.Description, tool.InputSchema, schemalint.Options{}) {
+			for _, lintFinding := range schemalint.LintToolWithOutputSchema(tool.Name, tool.Description, tool.InputSchema, tool.OutputSchema, schemalint.Options{}) {
 				add(lintFinding, "tools/list")
 			}
 		}

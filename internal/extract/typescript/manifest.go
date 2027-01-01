@@ -311,7 +311,7 @@ func manifestToolDesc(fact *model.ToolFact) *toolDescSummary {
 			fact.Annotations.IdempotentHint != nil,
 	}
 	desc.annotations = &annotationSummary{annotations: fact.Annotations}
-	desc.metadataBytes = len(fact.Name) + len(fact.RawInputSchema)
+	desc.metadataBytes = len(fact.Name) + len(fact.RawInputSchema) + len(fact.RawOutputSchema)
 	for _, p := range fact.Parameters {
 		desc.metadataBytes += 64 + len(p.Name) + len(p.DeclaredType)
 		if p.Description != nil {

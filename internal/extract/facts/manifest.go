@@ -196,6 +196,16 @@ func parseManifestTool(raw json.RawMessage, loc model.Location) (model.ToolFact,
 			hasSchema = true
 		}
 	}
+	var outputSchema []byte
+	if rawOutputSchema, exists := object["outputSchema"]; exists {
+		t := trimmedRaw(rawOutputSchema)
+		if len(t) > 0 && !bytes.Equal(t, []byte("null")) {
+			if t[0] != '{' || !json.Valid(t) {
+				return model.ToolFact{}, false
+			}
+			outputSchema = slices.Clone(t)
+		}
+	}
 	if !hasSchema && !hasDesc {
 		return model.ToolFact{}, false
 	}
@@ -290,6 +300,7 @@ func parseManifestTool(raw json.RawMessage, loc model.Location) (model.ToolFact,
 		Parameters:          parameters,
 		Annotations:         annotations,
 		RawInputSchema:      schema,
+		RawOutputSchema:     outputSchema,
 		DeclarationLocation: &locCopy,
 	}
 	return tool, true

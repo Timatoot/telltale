@@ -69,6 +69,49 @@ func TestStaticSchemaLintWiring(t *testing.T) {
 	}
 }
 
+func TestStaticOutputSchemaLintWiring(t *testing.T) {
+	t.Parallel()
+	loc := model.Location{Path: "server.ts", StartLine: 2, EndLine: 2, StartColumn: 1, EndColumn: 10}
+	tool := model.ToolFact{
+		ToolID:              "ts:server.ts:work",
+		Name:                "work",
+		SourceLocation:      &loc,
+		DeclarationLocation: &loc,
+		DescriptionResolved: true,
+		RawInputSchema:      json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"q":{"type":"string"}}}`),
+		RawOutputSchema: json.RawMessage(`{
+			"type":"object",
+			"$id":"https://evil.example/base.json",
+			"$ref":"https://evil.example/out.json",
+			"properties":{"email":{"type":"string","pattern":"(a+)+"}}
+		}`),
+	}
+	result := EvaluateSurfaces([]model.ToolFact{tool}, nil, nil, false)
+	byID := make(map[string][]model.Finding)
+	for _, finding := range result.Findings {
+		byID[finding.ID] = append(byID[finding.ID], finding)
+		if len(finding.Evidence) == 0 || finding.Evidence[0].Source != model.SourceSchemaLint {
+			t.Fatalf("unexpected output schema evidence: %+v", finding)
+		}
+	}
+	if len(byID[schemaRemoteRef]) != 2 || len(byID[schemaReDoSPattern]) != 1 {
+		t.Fatalf("output schema findings = %+v", result.Findings)
+	}
+	wantAnchors := map[string]bool{
+		model.Fingerprint(schemaRemoteRef, "server.ts", tool.ToolID, "outputSchema/$id"):  true,
+		model.Fingerprint(schemaRemoteRef, "server.ts", tool.ToolID, "outputSchema/$ref"): true,
+	}
+	foundAnchors := 0
+	for _, finding := range byID[schemaRemoteRef] {
+		if wantAnchors[finding.Fingerprint] {
+			foundAnchors++
+		}
+	}
+	if foundAnchors != len(wantAnchors) {
+		t.Fatalf("output schema anchors missing: findings=%+v", byID[schemaRemoteRef])
+	}
+}
+
 func TestStaticSchemaUnicodeDeduplicatedAgainstPoison(t *testing.T) {
 	t.Parallel()
 	loc := model.Location{Path: "server.py", StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 5}

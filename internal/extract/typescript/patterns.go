@@ -693,6 +693,9 @@ func (f *sourceFile) readConfig(t *model.ToolFact, config fields, schema string,
 	if schemaRequired || !config.complete || config.values[schema] != nil {
 		f.schema(t, config.values[schema])
 	}
+	if outputNode := config.values["outputSchema"]; outputNode != nil {
+		t.RawOutputSchema = f.captureRawJSONSchema(outputNode)
+	}
 }
 
 func (f *sourceFile) requestHandler(call *sitter.Node, callback binding, role role, instance serverInstanceKey) {

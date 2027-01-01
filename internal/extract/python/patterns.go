@@ -875,6 +875,11 @@ func (f *sourceFile) registerFunction(site, span *sitter.Node, fn *functionDef, 
 		name, pendingName, reason = nil, nil, "loop_registration"
 	}
 	tool := f.newTool(name, site, span, reason)
+	outputSchema := f.keyword(args, "output_schema")
+	if outputSchema == nil {
+		outputSchema = f.keyword(args, "outputSchema")
+	}
+	tool.RawOutputSchema = f.captureRawJSONSchema(outputSchema)
 	tool.pendingName = pendingName
 	tool.localHoisted = hoisted
 	if classTarget != nil {
@@ -1099,12 +1104,17 @@ func (f *sourceFile) parseToolCall(call *sitter.Node, env *scope) *toolDescripto
 		schema = keywordSplat(args)
 	}
 	tool.Parameters, tool.ParametersIncomplete = f.schemaParameters(&tool, schema, env)
+	outputSchema := f.keyword(args, "outputSchema")
+	if outputSchema == nil {
+		outputSchema = f.keyword(args, "output_schema")
+	}
 	d := &toolDescriptor{
 		name: tool.name, declaredDescription: tool.DeclaredDescription, descriptionResolved: tool.DescriptionResolved,
 		descriptionVisibleNUL: tool.DescriptionVisibleNUL,
 		annotations:           tool.Annotations, declaredTitle: tool.DeclaredTitle, titleOpaque: tool.TitleOpaque,
 		annotationTitleOpaque: tool.AnnotationTitleOpaque, parameters: tool.Parameters,
-		parametersIncomplete: tool.ParametersIncomplete, rawInputSchema: f.captureRawJSONSchema(schema), gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
+		parametersIncomplete: tool.ParametersIncomplete, rawInputSchema: f.captureRawJSONSchema(schema),
+		rawOutputSchema: f.captureRawJSONSchema(outputSchema), gaps: tool.gaps, schemaGap: tool.ParametersIncomplete,
 		location:    f.location(call),
 		pendingName: pendingName, pendingDesc: tool.pendingDesc, pendingTitle: tool.pendingTitle, pendingAnnTitle: tool.pendingAnnTitle,
 	}

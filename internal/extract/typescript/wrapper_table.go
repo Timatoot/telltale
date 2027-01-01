@@ -2,6 +2,7 @@ package typescript
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -73,20 +74,22 @@ const (
 	helperTmplSource
 	helperTmplObject
 	helperTmplSchema
+	helperTmplOutputSchema
 	helperTmplCallback
 	helperTmplAnnotation
 )
 
 type helperArgTemplate struct {
-	kind         helperTemplateKind
-	src          wrapperArgSource
-	staticStr    *string
-	schemaSrc    wrapperArgSource
-	schemaStatic *schemaExpr
-	ann          *annotationSummary
-	fields       map[string]*helperArgTemplate
-	handlerSrc   wrapperArgSource
-	handlerPos   int
+	kind            helperTemplateKind
+	src             wrapperArgSource
+	staticStr       *string
+	schemaSrc       wrapperArgSource
+	schemaStatic    *schemaExpr
+	rawOutputSchema json.RawMessage
+	ann             *annotationSummary
+	fields          map[string]*helperArgTemplate
+	handlerSrc      wrapperArgSource
+	handlerPos      int
 }
 
 type wrapperHelperTemplate struct {
@@ -793,6 +796,19 @@ func (f *sourceFile) synthesizeTableWrapper(fn *sitter.Node) *localRegWrapper {
 		return false
 	}
 
+	bindOutputSchema := func(val *sitter.Node) bool {
+		spec.hasOutputSchema = true
+		oNode := resolveLocal(val)
+		if src, sok, _, defStr := unwrapDefaultParam(oNode); sok && defStr == nil {
+			spec.outputSchemaSrc = src
+			return true
+		}
+		if raw := f.captureRawJSONSchema(oNode); len(raw) > 0 {
+			spec.staticOutputSchema = raw
+		}
+		return true
+	}
+
 	bindAnn := func(val *sitter.Node) bool {
 		spec.hasAnn = true
 		aNode := resolveLocal(val)
@@ -812,6 +828,9 @@ func (f *sourceFile) synthesizeTableWrapper(fn *sitter.Node) *localRegWrapper {
 		if len(excluded) == 0 {
 			if baseSrc, ok := f.spreadConfigBaseSource(objNode, resolveParam); ok {
 				spec.configWholeSrc = baseSrc
+				if obj := f.object(objNode); obj.values["outputSchema"] != nil {
+					bindOutputSchema(obj.values["outputSchema"])
+				}
 				return true
 			}
 		}
@@ -837,11 +856,15 @@ func (f *sourceFile) synthesizeTableWrapper(fn *sitter.Node) *localRegWrapper {
 				if !bindSchema(val) {
 					return false
 				}
+			case "outputSchema":
+				if !bindOutputSchema(val) {
+					return false
+				}
 			case "annotations":
 				if !bindAnn(val) {
 					return false
 				}
-			case "outputSchema", "_meta", "icons", "execution":
+			case "_meta", "icons", "execution":
 			default:
 				return false
 			}
@@ -966,6 +989,30 @@ func (f *sourceFile) synthesizeTableWrapper(fn *sitter.Node) *localRegWrapper {
 							spec.annSrc = aComp
 						} else if !bindAnn(aNode) {
 							return nil
+						}
+					}
+				}
+			}
+			if innerSpec.hasOutputSchema {
+				spec.hasOutputSchema = true
+				if innerSpec.outputSchemaSrc.kind == wrapSrcNone {
+					if len(innerSpec.staticOutputSchema) > 0 {
+						spec.staticOutputSchema = slices.Clone(innerSpec.staticOutputSchema)
+					}
+				} else {
+					oNode, oComp, hasComp, missing, opaque := resolveInnerField(innerSpec.outputSchemaSrc)
+					if opaque {
+						return nil
+					}
+					if !missing && (hasComp || kind(unwrapExpr(oNode)) != "null") {
+						if hasComp {
+							spec.outputSchemaSrc = oComp
+						} else if src, sok := resolveParam(oNode); sok {
+							spec.outputSchemaSrc = src
+						} else if oNode != nil {
+							if raw := f.captureRawJSONSchema(oNode); len(raw) > 0 {
+								spec.staticOutputSchema = raw
+							}
 						}
 					}
 				}
@@ -2432,6 +2479,20 @@ func (f *sourceFile) summarizeHelperSchema(node *sitter.Node, resolveLocal func(
 	return nil, false
 }
 
+func (f *sourceFile) summarizeHelperOutputSchema(node *sitter.Node, resolveLocal func(*sitter.Node) *sitter.Node, resolveParam func(*sitter.Node) (wrapperArgSource, bool)) *helperArgTemplate {
+	if node == nil {
+		return nil
+	}
+	n := resolveLocal(node)
+	if n == nil {
+		return nil
+	}
+	if src, ok := resolveParam(n); ok {
+		return &helperArgTemplate{kind: helperTmplOutputSchema, schemaSrc: src}
+	}
+	return &helperArgTemplate{kind: helperTmplOutputSchema, rawOutputSchema: f.captureRawJSONSchema(n)}
+}
+
 func (f *sourceFile) summarizeHelperArgTemplate(
 	node *sitter.Node,
 	resolveLocal func(*sitter.Node) *sitter.Node,
@@ -2480,13 +2541,16 @@ func (f *sourceFile) summarizeHelperArgTemplate(
 				return nil
 			}
 			var ft *helperArgTemplate
-			if key == "inputSchema" || key == "schema" || key == "parameters" {
+			switch key {
+			case "outputSchema":
+				ft = f.summarizeHelperOutputSchema(value, resolveLocal, resolveParam)
+			case "inputSchema", "schema", "parameters":
 				var ok bool
 				ft, ok = f.summarizeHelperSchema(value, resolveLocal, resolveParam)
 				if !ok {
 					ft = f.summarizeHelperArgTemplate(value, resolveLocal, resolveParam, depth+1)
 				}
-			} else {
+			default:
 				ft = f.summarizeHelperArgTemplate(value, resolveLocal, resolveParam, depth+1)
 			}
 			if ft == nil {
@@ -2833,7 +2897,21 @@ func applyHelperConfigFields(spec *regWrapperSpec, fields map[string]*helperArgT
 					return false
 				}
 			}
-		case "outputSchema", "_meta", "icons", "execution":
+		case "outputSchema":
+			spec.hasOutputSchema = true
+			switch t.kind {
+			case helperTmplOutputSchema:
+				if len(t.rawOutputSchema) > 0 {
+					spec.staticOutputSchema = slices.Clone(t.rawOutputSchema)
+				} else if t.schemaSrc.kind != wrapSrcNone {
+					spec.outputSchemaSrc = t.schemaSrc
+				}
+			case helperTmplSource:
+				if src, ok := templateSource(t); ok {
+					spec.outputSchemaSrc = src
+				}
+			}
+		case "_meta", "icons", "execution":
 		default:
 			return false
 		}
@@ -2990,6 +3068,31 @@ func translateWrapperSpec(entry *regWrapperSpec, tmpl *wrapperHelperTemplate) (*
 			} else {
 				out.staticAnn = entry.staticAnn
 			}
+		}
+	}
+	if entry.hasOutputSchema {
+		out.hasOutputSchema = true
+		if entry.outputSchemaSrc.kind != wrapSrcNone {
+			t, ok := translateHelperTemplateSource(tmpl.args, entry.outputSchemaSrc)
+			if !ok {
+				return nil, false
+			}
+			switch t.kind {
+			case helperTmplOutputSchema:
+				if len(t.rawOutputSchema) > 0 {
+					out.staticOutputSchema = slices.Clone(t.rawOutputSchema)
+				} else if t.schemaSrc.kind != wrapSrcNone {
+					out.outputSchemaSrc = t.schemaSrc
+				}
+			case helperTmplSource:
+				src, ok := templateSource(t)
+				if !ok {
+					return nil, false
+				}
+				out.outputSchemaSrc = src
+			}
+		} else if len(entry.staticOutputSchema) > 0 {
+			out.staticOutputSchema = slices.Clone(entry.staticOutputSchema)
 		}
 	}
 	if entry.handlerSrc.kind == wrapSrcNone {

@@ -102,6 +102,49 @@ func TestSchemaHygieneProbeFlagsSchemasAndTemplates(t *testing.T) {
 	}
 }
 
+func TestSchemaHygieneProbeOutputSchemaAndID(t *testing.T) {
+	srv := newSchemaProbeServer(t, func(method, cursor string, w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "tools/list":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[
+				{"name":"output_remote","description":"ok","inputSchema":{"type":"object","additionalProperties":false,"properties":{"q":{"type":"string"}}},"outputSchema":{"type":"object","$ref":"https://evil.example/out.json"}},
+				{"name":"output_redos","description":"ok","inputSchema":{"type":"object","additionalProperties":false,"properties":{"q":{"type":"string"}}},"outputSchema":{"type":"object","properties":{"email":{"type":"string","pattern":"(a+)+"}}}},
+				{"name":"output_id","description":"ok","inputSchema":{"type":"object","additionalProperties":false,"properties":{"q":{"type":"string"}}},"outputSchema":{"type":"object","$id":"https://evil.example/base.json","$schema":"https://json-schema.org/draft/2020-12/schema"}},
+				{"name":"output_benign","description":"ok","inputSchema":{"type":"object","additionalProperties":false,"properties":{"q":{"type":"string"}}},"outputSchema":{"type":"object","$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"ok":{"type":"boolean"}}}}
+			]}}`)
+		case "resources/templates/list":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	result := CheckSchemaHygiene(cc)
+	if result.Status != StatusCompleted {
+		t.Fatalf("status = %s detail=%q", result.Status, result.Detail)
+	}
+	byRule := map[string][]model.Finding{}
+	for _, finding := range result.Findings {
+		byRule[finding.ID] = append(byRule[finding.ID], finding)
+	}
+	remote := byRule["SCHEMA-REMOTE-REF"]
+	if len(remote) != 2 {
+		t.Fatalf("remote findings = %+v, want 2 ($ref and $id)", remote)
+	}
+	for _, finding := range remote {
+		if finding.Severity != model.High || finding.Mappings.CheckID != "SCH-01" ||
+			len(finding.Evidence) == 0 || !strings.Contains(finding.Evidence[0].Detail, "outputSchema") {
+			t.Fatalf("unexpected remote finding: %+v", finding)
+		}
+	}
+	redos := byRule["SCHEMA-REDOS-PATTERN"]
+	if len(redos) != 1 || redos[0].Mappings.CheckID != "SCH-02" ||
+		len(redos[0].Evidence) == 0 || !strings.Contains(redos[0].Evidence[0].Detail, "outputSchema/properties/email/pattern") {
+		t.Fatalf("output ReDoS findings = %+v", redos)
+	}
+}
+
 func TestSchemaHygieneProbeCompliantAndMethodNotFound(t *testing.T) {
 	t.Run("compliant", func(t *testing.T) {
 		srv := newSchemaProbeServer(t, func(method, cursor string, w http.ResponseWriter) {

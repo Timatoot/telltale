@@ -71,6 +71,79 @@ async def list_tools():
 	}
 }
 
+func TestRawOutputSchemaCapture(t *testing.T) {
+	result := extract(t, map[string]string{
+		"server.py": `from fastmcp import FastMCP
+mcp = FastMCP("demo")
+
+@mcp.tool(output_schema={
+    "type": "object",
+    "$id": "https://evil.example/base.json",
+    "properties": {"result": {"type": "string", "pattern": "(a+)+"}},
+})
+def decorated():
+    return {}
+
+@mcp.tool(outputSchema={"type": "object", "$ref": "https://evil.example/camel.json"})
+def decorated_camel():
+    return {}
+
+def helper():
+    return {}
+
+mcp.add_tool(helper, output_schema={"type": "object", "$ref": "https://evil.example/add.json"})
+
+@mcp.tool(output_schema=make_schema())
+def dynamic():
+    return {}
+`,
+	})
+	if len(result.Tools) != 4 {
+		t.Fatalf("tools = %+v", result.Tools)
+	}
+	byName := make(map[string]model.ToolFact, len(result.Tools))
+	for _, tool := range result.Tools {
+		byName[tool.Name] = tool
+	}
+	if !strings.Contains(string(byName["decorated"].RawOutputSchema), "evil.example/base.json") ||
+		!strings.Contains(string(byName["decorated_camel"].RawOutputSchema), "evil.example/camel.json") ||
+		!strings.Contains(string(byName["helper"].RawOutputSchema), "evil.example/add.json") {
+		t.Fatalf("raw output schemas = %+v", byName)
+	}
+	if len(byName["dynamic"].RawOutputSchema) != 0 {
+		t.Fatalf("dynamic output schema captured: %q", string(byName["dynamic"].RawOutputSchema))
+	}
+
+	eval := rules.Evaluate(result.Tools, nil, false)
+	remote := findingsByRuleID(eval.Findings, "SCHEMA-REMOTE-REF")
+	if len(remote) != 3 {
+		t.Fatalf("remote findings = %+v, want 3 (2 output $ref + 1 $id)", remote)
+	}
+	for _, finding := range remote {
+		if finding.Mappings.CheckID != "SCH-01" || finding.Severity != model.High {
+			t.Fatalf("unexpected remote finding: %+v", finding)
+		}
+	}
+	if len(findingsByRuleID(eval.Findings, "SCHEMA-REDOS-PATTERN")) != 1 {
+		t.Fatalf("ReDoS findings = %+v", findingsByRuleID(eval.Findings, "SCHEMA-REDOS-PATTERN"))
+	}
+}
+
+func TestRawOutputSchemaCaptureLowLevelTool(t *testing.T) {
+	result := extract(t, map[string]string{
+		"server.py": lowServerImports + `@srv.list_tools()
+async def list_tools():
+    return [T(name="out", description="Out", inputSchema={"type": "object"}, outputSchema={
+        "type": "object",
+        "$id": "https://evil.example/low.json",
+    })]
+`,
+	})
+	if len(result.Tools) != 1 || !strings.Contains(string(result.Tools[0].RawOutputSchema), "evil.example/low.json") {
+		t.Fatalf("low-level output schema = %+v", result.Tools)
+	}
+}
+
 func findingsByRuleID(findings []model.Finding, id string) []model.Finding {
 	var out []model.Finding
 	for _, finding := range findings {

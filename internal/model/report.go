@@ -299,6 +299,9 @@ type ToolFact struct {
 	// RawInputSchema holds a bounded, explicitly declared JSON Schema literal
 	// for offline schema hygiene linting. It is never serialized in reports.
 	RawInputSchema json.RawMessage `json:"-"`
+	// RawOutputSchema holds a bounded, explicitly declared output JSON Schema
+	// literal for offline schema hygiene linting. It is never serialized.
+	RawOutputSchema json.RawMessage `json:"-"`
 	// DescriptionVisibleNUL records that a resolved U+0000 in the declared
 	// Python docstring came from a visible source escape such as \x00.
 	DescriptionVisibleNUL bool `json:"-"`

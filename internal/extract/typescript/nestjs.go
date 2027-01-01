@@ -273,6 +273,9 @@ func (f *sourceFile) extractNestJSTool(methodNode, decNode, args *sitter.Node, e
 	if !obj.complete || obj.values["parameters"] != nil {
 		f.schema(&tool, obj.values["parameters"])
 	}
+	if outputNode := obj.values["outputSchema"]; outputNode != nil {
+		tool.RawOutputSchema = f.captureRawJSONSchema(outputNode)
+	}
 	idx := len(f.result.Tools)
 	f.targets[idx] = f.handlerReference(binding{handler: methodNode})
 	if pos := f.nestJSPayloadPosition(methodNode); pos > 0 {

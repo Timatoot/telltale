@@ -27,10 +27,10 @@ type schemaRefOccurrence struct {
 // with a three-color depth-first search. All traversal is bounded and works
 // on already-decoded JSON without panicking on malformed pointers.
 func lintSchemaRefs(surface string, root map[string]any, opts Options) []linttypes.Finding {
-	var findings []linttypes.Finding
+	findings := lintSchemaIDs(surface, root, opts)
 	occurrences := collectSchemaRefOccurrences(root, nil, 0, opts.MaxDepth+8)
 	if len(occurrences) == 0 {
-		return nil
+		return findings
 	}
 	anchors := collectSchemaAnchors(root, nil, 0, opts.MaxDepth+8)
 
@@ -120,6 +120,48 @@ func lintSchemaRefs(surface string, root map[string]any, opts Options) []linttyp
 		}
 	}
 	return findings
+}
+
+// lintSchemaIDs walks $id declarations at any schema depth and flags any
+// non-fragment identifier that changes the schema's base URI. $schema is a
+// dialect identifier and is intentionally never inspected.
+func lintSchemaIDs(surface string, root map[string]any, opts Options) []linttypes.Finding {
+	var findings []linttypes.Finding
+	var walk func(value any, path []string, depth int)
+	walk = func(value any, path []string, depth int) {
+		if depth > opts.MaxDepth+8 {
+			return
+		}
+		switch node := value.(type) {
+		case map[string]any:
+			for _, key := range sortedMapKeys(node) {
+				if key == "$schema" {
+					continue
+				}
+				childPath := appendPath(path, key)
+				if key == "$id" {
+					id, ok := node[key].(string)
+					if !ok || !altersSchemaBaseURI(id) {
+						continue
+					}
+					findings = append(findings, remoteRefFinding(surface, jsonPointer(childPath),
+						"remote $id URI \""+excerptBytes(id, 120)+"\" alters base-URI resolution", excerptBytes(id, 160)))
+					continue
+				}
+				walk(node[key], childPath, depth+1)
+			}
+		case []any:
+			for i, child := range node {
+				walk(child, appendPath(path, strconv.Itoa(i)), depth+1)
+			}
+		}
+	}
+	walk(root, nil, 0)
+	return findings
+}
+
+func altersSchemaBaseURI(id string) bool {
+	return strings.TrimSpace(id) != "" && !strings.HasPrefix(id, "#")
 }
 
 func collectContainmentEdges(value any, path []string, adjacency map[string][]schemaRefEdge, nodes map[string]bool, depth, maxDepth int) {

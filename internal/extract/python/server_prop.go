@@ -2036,6 +2036,7 @@ func applyServerMounts(modules map[string]*moduleSummary) {
 				nt.gaps = slices.Clone(t.gaps)
 				nt.Parameters = slices.Clone(t.Parameters)
 				nt.RawInputSchema = slices.Clone(t.RawInputSchema)
+				nt.RawOutputSchema = slices.Clone(t.RawOutputSchema)
 				if prefix != "" {
 					name := prefix + "_" + *t.name
 					if !mod.allowExpansion(64 + len(name)) {

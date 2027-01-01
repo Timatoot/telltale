@@ -1,6 +1,7 @@
 package typescript
 
 import (
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -16,27 +17,28 @@ const (
 )
 
 type toolDescSummary struct {
-	name           *string
-	nameExpr       *constExpr
-	desc           *string
-	descExpr       *constExpr
-	descPresent    bool
-	descUnresolved bool
-	title          *string
-	titleExpr      *constExpr
-	titleOpaque    bool
-	annotations    *annotationSummary
-	hasAnnotations bool
-	schemaExpr     *schemaExpr
-	hasSchemaField bool
-	configComplete bool
-	handlerRef     handlerRef
-	hasHandler     bool
-	identityRefs   []importRef
-	location       model.Location
-	metadataBytes  int
-	manifestFact   *model.ToolFact
-	manifestDecl   *model.Location
+	name            *string
+	nameExpr        *constExpr
+	desc            *string
+	descExpr        *constExpr
+	descPresent     bool
+	descUnresolved  bool
+	title           *string
+	titleExpr       *constExpr
+	titleOpaque     bool
+	annotations     *annotationSummary
+	hasAnnotations  bool
+	schemaExpr      *schemaExpr
+	hasSchemaField  bool
+	rawOutputSchema json.RawMessage
+	configComplete  bool
+	handlerRef      handlerRef
+	hasHandler      bool
+	identityRefs    []importRef
+	location        model.Location
+	metadataBytes   int
+	manifestFact    *model.ToolFact
+	manifestDecl    *model.Location
 }
 
 type toolListExprKind uint8
@@ -260,6 +262,8 @@ type loopRegSpec struct {
 	titleDefault        *string
 	staticAnn           *annotationSummary
 	staticSchema        *schemaExpr
+	hasOutputSchema     bool
+	staticOutputSchema  json.RawMessage
 
 	bindings                  []loopBinding
 	handlerPlan               loopHandlerPlan
@@ -385,6 +389,9 @@ func (f *sourceFile) buildToolDesc(n *sitter.Node, trail constTrail, depth int, 
 	if schemaNode != nil {
 		desc.hasSchemaField = true
 		desc.schemaExpr = f.buildSchemaExpr(schemaNode, trail, depth+1, false)
+	}
+	if outputNode := obj.values["outputSchema"]; outputNode != nil {
+		desc.rawOutputSchema = f.captureRawJSONSchema(outputNode)
 	}
 	if hr, ok := f.descriptorHandlerRef(obj, trail, depth); ok {
 		desc.handlerRef = hr
@@ -1270,6 +1277,7 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 		fact.SourceLocation = nil
 		fact.Parameters = slices.Clone(fact.Parameters)
 		fact.RawInputSchema = slices.Clone(fact.RawInputSchema)
+		fact.RawOutputSchema = slices.Clone(fact.RawOutputSchema)
 		fact.ToolID = model.ToolIDForLanguage(m.lang, m.path, &fact.Name, toolIdx+1)
 		if isListing {
 			if m.listings == nil {
@@ -1413,6 +1421,9 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 				Path: site.Path, Line: site.StartLine, Reason: "unresolved_input_schema",
 			})
 		}
+	}
+	if len(desc.rawOutputSchema) > 0 && !excluded("outputSchema") {
+		t.RawOutputSchema = slices.Clone(desc.rawOutputSchema)
 	}
 
 	if isListing {
@@ -1678,6 +1689,9 @@ func (m *moduleSummary) resolvePendingListingsAndLoops(index moduleIndex) {
 				}
 				desc.schemaExpr = se
 				desc.hasSchemaField = true
+			}
+			if len(spec.staticOutputSchema) > 0 {
+				desc.rawOutputSchema = slices.Clone(spec.staticOutputSchema)
 			}
 			plan := spec.handlerPlan
 			innerRef := desc.handlerRef
@@ -4004,7 +4018,12 @@ func (f *sourceFile) matchStaticWrapperLoopCall(call *sitter.Node) (*loopRegSpec
 						return nil, nil
 					}
 					spec.hasAnn = true
-				case "outputSchema", "_meta", "icons", "execution":
+				case "outputSchema":
+					spec.hasOutputSchema = true
+					if raw := f.captureRawJSONSchema(val); len(raw) > 0 {
+						spec.staticOutputSchema = raw
+					}
+				case "_meta", "icons", "execution":
 				default:
 					return nil, nil
 				}
@@ -4085,6 +4104,10 @@ func mergeWrapperLoopSpec(base *loopRegSpec, spec *regWrapperSpec) (loopRegSpec,
 			}
 			if slices.Contains(out.configWholeExcluded, "inputSchema") {
 				out.hasSchema = false
+			}
+			if slices.Contains(out.configWholeExcluded, "outputSchema") {
+				out.hasOutputSchema = false
+				out.staticOutputSchema = nil
 			}
 			return out, true
 		}
@@ -4178,6 +4201,12 @@ func mergeWrapperLoopSpec(base *loopRegSpec, spec *regWrapperSpec) (loopRegSpec,
 				}
 			default:
 				return loopRegSpec{}, false
+			}
+		}
+		if spec.hasOutputSchema {
+			out.hasOutputSchema = true
+			if spec.outputSchemaSrc.kind == wrapSrcNone && len(spec.staticOutputSchema) > 0 {
+				out.staticOutputSchema = slices.Clone(spec.staticOutputSchema)
 			}
 		}
 		return out, true
@@ -4347,7 +4376,12 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 					if !f.classifyLoopAnnotationsArg(v, ctx, spec) {
 						return nil, nil
 					}
-				case "outputSchema", "_meta", "icons", "execution":
+				case "outputSchema":
+					spec.hasOutputSchema = true
+					if raw := f.captureRawJSONSchema(v); len(raw) > 0 {
+						spec.staticOutputSchema = raw
+					}
+				case "_meta", "icons", "execution":
 				default:
 					return nil, nil
 				}
@@ -4396,7 +4430,12 @@ func (f *sourceFile) matchStaticLoopReg(call *sitter.Node, method string) (*loop
 					if !f.classifyLoopAnnotationsArg(v, ctx, spec) {
 						return nil, nil
 					}
-				case "outputSchema", "_meta", "icons", "execution":
+				case "outputSchema":
+					spec.hasOutputSchema = true
+					if raw := f.captureRawJSONSchema(v); len(raw) > 0 {
+						spec.staticOutputSchema = raw
+					}
+				case "_meta", "icons", "execution":
 				default:
 					return nil, nil
 				}

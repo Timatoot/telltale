@@ -226,6 +226,7 @@ type toolDescriptor struct {
 	parameters            []model.Parameter
 	parametersIncomplete  bool
 	rawInputSchema        json.RawMessage
+	rawOutputSchema       json.RawMessage
 	gaps                  []string
 	nameReason            string
 	schemaGap             bool
@@ -695,7 +696,7 @@ func (d *toolDescriptor) registration(site *model.Location, loop bool, gaps *[]m
 			DescriptionVisibleNUL: d.descriptionVisibleNUL,
 			Annotations:           d.annotations, DeclaredTitle: d.declaredTitle, TitleOpaque: d.titleOpaque,
 			AnnotationTitleOpaque: d.annotationTitleOpaque, Parameters: slices.Clone(d.parameters), ParametersIncomplete: d.parametersIncomplete,
-			RawInputSchema: slices.Clone(d.rawInputSchema),
+			RawInputSchema: slices.Clone(d.rawInputSchema), RawOutputSchema: slices.Clone(d.rawOutputSchema),
 		},
 		name: name, gaps: slices.Clone(d.gaps),
 		pendingName: pendingName, pendingDesc: d.pendingDesc, pendingTitle: d.pendingTitle, pendingAnnTitle: d.pendingAnnTitle,

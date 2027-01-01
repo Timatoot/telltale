@@ -427,3 +427,84 @@ func TestLintToolCombinesAndSortsDeterministically(t *testing.T) {
 		t.Fatalf("invalid JSON findings = %+v", invalid)
 	}
 }
+
+func TestLintOutputSchemaAndIDBaseURI(t *testing.T) {
+	t.Parallel()
+
+	t.Run("outputSchema remote ref and ReDoS anchored under outputSchema", func(t *testing.T) {
+		got := LintOutputSchema("tool", schemaMessages(t, `{
+			"type":"object",
+			"$ref":"https://evil.example/out.json",
+			"properties":{"email":{"type":"string","pattern":"(a+)+"}}
+		}`), Options{})
+		remote := findingsByRule(got, RuleRemoteRef)
+		if len(remote) != 1 || remote[0].CheckID != "SCH-01" || remote[0].Severity != linttypes.SeverityHigh ||
+			remote[0].FieldPath != "outputSchema/$ref" {
+			t.Fatalf("output remote findings = %+v", remote)
+		}
+		redos := findingsByRule(got, RuleReDoSPattern)
+		if len(redos) != 1 || redos[0].CheckID != "SCH-02" || redos[0].FieldPath != "outputSchema/properties/email/pattern" ||
+			!strings.Contains(redos[0].Detail, "nested_quantifier") {
+			t.Fatalf("output ReDoS findings = %+v", redos)
+		}
+	})
+
+	t.Run("LintToolWithOutputSchema keeps input anchors and prefixes output anchors", func(t *testing.T) {
+		input := schemaMessages(t, `{"type":"object","properties":{"q":{"type":"string","pattern":"(a+)+"}}}`)
+		output := schemaMessages(t, `{"type":"object","properties":{"q":{"type":"string","pattern":"(a+)+"}}}`)
+		got := LintToolWithOutputSchema("tool", "", input, output, Options{})
+		var fields []string
+		for _, finding := range findingsByRule(got, RuleReDoSPattern) {
+			fields = append(fields, finding.FieldPath)
+		}
+		slices.Sort(fields)
+		if !slices.Equal(fields, []string{"/properties/q/pattern", "outputSchema/properties/q/pattern"}) {
+			t.Fatalf("field paths = %v", fields)
+		}
+	})
+
+	t.Run("remote and relative $id flagged, fragment $id and $schema clean", func(t *testing.T) {
+		for _, id := range []string{"https://evil.example/base.json", "http://127.0.0.1/base.json", "file:///tmp/base.json", "//evil.example/base.json", "base.json"} {
+			schema := schemaMessages(t, `{"type":"object","$id":"`+id+`"}`)
+			for _, findings := range [][]linttypes.Finding{
+				LintTool("tool", "", schema, Options{}),
+				LintOutputSchema("tool", schema, Options{}),
+			} {
+				remote := findingsByRule(findings, RuleRemoteRef)
+				if len(remote) != 1 || remote[0].CheckID != "SCH-01" || remote[0].Severity != linttypes.SeverityHigh ||
+					!strings.HasSuffix(remote[0].FieldPath, "$id") || !strings.Contains(remote[0].Detail, "base-URI") ||
+					!slices.Equal(remote[0].CWE, []string{"CWE-918", "CWE-611"}) {
+					t.Fatalf("$id %q remote findings = %+v", id, remote)
+				}
+			}
+		}
+
+		clean := schemaMessages(t, `{
+			"type":"object",
+			"$schema":"https://json-schema.org/draft/2020-12/schema",
+			"$id":"#local-fragment",
+			"$defs":{"nested":{"$id":"#nested","type":"string"}},
+			"properties":{"ok":{"$ref":"#/$defs/nested"}}
+		}`)
+		for _, findings := range [][]linttypes.Finding{
+			LintTool("tool", "", clean, Options{}),
+			LintOutputSchema("tool", clean, Options{}),
+		} {
+			if remote := findingsByRule(findings, RuleRemoteRef); len(remote) != 0 {
+				t.Fatalf("benign $schema/local $id flagged: %+v", remote)
+			}
+		}
+	})
+
+	t.Run("outputSchema root anchor for invalid JSON and no parameterless input rule", func(t *testing.T) {
+		invalid := LintOutputSchema("tool", json.RawMessage(`{"type":`), Options{})
+		hygiene := findingsByRule(invalid, RuleHygieneViolation)
+		if len(hygiene) != 1 || hygiene[0].FieldPath != "outputSchema" {
+			t.Fatalf("invalid outputSchema findings = %+v", hygiene)
+		}
+		got := LintOutputSchema("tool", schemaMessages(t, `{"type":"object"}`), Options{})
+		if len(findingsByRule(got, RuleHygieneViolation)) != 0 {
+			t.Fatalf("outputSchema incorrectly enforced input parameterless rule: %+v", got)
+		}
+	})
+}
