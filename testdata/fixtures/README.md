@@ -1,6 +1,6 @@
 # Test Fixtures & Container Integration Prerequisites
 
-Synthetic Python, TypeScript, and JavaScript MCP fixtures used by `telltale`'s unit, static acceptance, and container integration suites. All static fixtures are source-only scanner inputs—no dependencies are installed and no target code, network request, or database call is executed (network literals use loopback, `.example.com`, or `.invalid` hosts).
+Synthetic Python, TypeScript, and JavaScript MCP fixtures used by `telltale`'s unit, static acceptance, and container integration suites. All static fixtures are source-only scanner inputs—no dependencies are installed and no target code, network request, or database call is executed (network literals use loopback, reserved example/test hosts such as `.example`, `.example.com`, `.example.test`, or `.invalid`, or non-fetched `$schema` URLs such as `json-schema.org`).
 
 ---
 

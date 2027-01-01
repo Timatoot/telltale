@@ -3,7 +3,7 @@
 A security scanner for [Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers written in Python, TypeScript, and JavaScript. It finds tool/prompt poisoning, command/code injection, path traversal, SSRF, SQL injection, secret leaks, unsafe HTTP/WebSocket transports, sampling flaws, intra-server tool chains, and annotation lies—and it executes no target code unless you ask it to.
 
 - **`telltale audit`**: offline static analysis of a server repo. It never runs `git`, never touches the network, and never executes code from the repo.
-- **`telltale audit --verify`**: optional Stage 1 offline exploit confirmation (`stdio` only). The server runs inside a locked-down `--network=none` Rootless Podman container, and independent kernel, filesystem, and canary oracles verify each hypothesis.
+- **`telltale audit --verify`**: optional Stage 1 offline exploit confirmation (`stdio` only). The server runs inside a locked-down `--network=none` Rootless Podman container, and independent kernel, filesystem, canary, and live MCP metadata checks verify each hypothesis.
 - **`telltale-sweep`**: parallel offline triage across a directory or manifest of local checkouts.
 - **`telltale probe`**: SSRF-hardened live HTTP/MCP (and HTTP/2-over-stdio) conformance and security checks, strictly read-only by default.
 - **`telltale eval`**: opt-in Stage 2 evaluation over a local OCI image for oracle-gated multi-step exploit escalation, zero-LLM stateful rug-pull fuzzing, and live cross-server honeytoken poisoning.
@@ -13,7 +13,7 @@ A security scanner for [Model Context Protocol](https://modelcontextprotocol.io)
 Requirements: Linux (amd64), Go 1.26+, a C compiler (Tree-sitter needs CGo), and [Opengrep](https://github.com/opengrep/opengrep) 2.x on `PATH`.
 
 ```bash
-git clone [https://github.com/Timatoot/telltale](https://github.com/Timatoot/telltale) && cd telltale
+git clone https://github.com/Timatoot/telltale && cd telltale
 CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale
 CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep
 
@@ -89,7 +89,7 @@ telltale audit ./server --verify \
 telltale-sweep ./repos --workers 4 --json sweep.json --out-dir per-repo/
 
 # Probe a live endpoint (read-only by default)
-telltale probe [https://mcp.example.com/mcp](https://mcp.example.com/mcp) --token-a-env MCP_TOKEN --json probe.json
+telltale probe https://mcp.example.com/mcp --token-a-env MCP_TOKEN --json probe.json
 
 # Run opt-in Stage 2 evaluation over an existing report and local OCI image
 telltale eval --report report.json \
@@ -123,7 +123,7 @@ When more than one applies, precedence is `2 > 1 > 3 > 0`. A crashing or misbeha
 
 `--verify` and `telltale eval` need local **Rootless Podman ≥ 5.0** with `crun` and cgroup v2 (`cpu`, `memory`, `pids` delegated), plus an image you have already built. Telltale never builds or pulls images.
 
-Before starting each container, telltale runs `podman inspect` to verify isolation settings: `--network=none`, `--cap-drop=ALL`, `no-new-privileges`, read-only rootfs, non-root user, exact mounts, and resource limits. Any mismatch aborts with exit `2`—it never falls back to host execution. Findings confirm only when an independent host-side oracle (a planted canary, a filesystem diff/`inotify` event, or kernel seccomp telemetry) fires.
+Before starting each container, telltale runs `podman inspect` to verify isolation settings: `--network=none`, `--cap-drop=ALL`, `no-new-privileges`, read-only rootfs, non-root user, exact mounts, and resource limits. Any mismatch aborts with exit `2`—it never falls back to host execution. Findings confirm only when an independent oracle fires: a host-side canary, filesystem diff/`inotify` event, or kernel seccomp telemetry for runtime probes, or live MCP metadata/text reconciliation for poisoning hypotheses.
 
 `--run-cmd` is tokenized without a shell, and shell metacharacters are rejected. `--target-env` takes only literal `KEY=VALUE` pairs, and secret values are redacted fail-closed from all output.
 
@@ -153,7 +153,7 @@ More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/architecture
 ## Development
 
 ```bash
-CGO_ENABLED=1 go test -race -count=1 ./...                     # unit tests (hermetic)
+CGO_ENABLED=1 go test -race -count=1 ./...                     # unit tests (race-enabled; see test-matrix.md for host tools)
 golangci-lint fmt ./... && golangci-lint run ./...             # lint
 opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules
 ```

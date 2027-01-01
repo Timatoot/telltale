@@ -11,7 +11,7 @@ Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitt
 | Gate | Command | Scope |
 | :--- | :--- | :--- |
 | **Build** | `CGO_ENABLED=1 go build -o bin/telltale ./cmd/telltale && CGO_ENABLED=1 go build -o bin/telltale-sweep ./cmd/telltale-sweep` | Both CLI binaries (`--version` / `--help` smoke checks). |
-| **Hermetic Unit Suite** | `CGO_ENABLED=1 go test -race -count=1 ./...` | 100% hermetic unit, mock-probe (`httptest`/`io.Pipe`), and compile-time import-isolation tests; zero external tools or network calls. |
+| **Unit Suite** | `CGO_ENABLED=1 go test -race -count=1 ./...` | Unit, mock-probe (`httptest`/`io.Pipe`), and compile-time import-isolation tests; some untagged tests invoke local host tools (`go`, `/bin/sh`, `cat`, `sleep`, `printf`), with zero external network calls. |
 | **Lint & Format** | `golangci-lint fmt ./... && golangci-lint run ./... && golangci-lint run --build-tags=staticacceptance ./...` | Zero lint issues across default and acceptance-tagged builds. |
 | **Opengrep Rules** | `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules` | Validates and tests every embedded Python and TS/JS YAML rule. |
 | **SARIF `2.1.0` Validation** | `bash scripts/check-acceptance.sh ./internal/report TestSARIFSchema && go test -tags=staticacceptance -race -count=1 -run 'TestP[0123]ProbeSARIFSchema' ./internal/probe` | Offline `check-jsonschema` validation against vendored `sarif-2.1.0.schema.json` across static, live-probe, and H2-stdio reports. |
@@ -19,7 +19,7 @@ Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitt
 | **Held-Out OSS Corpus** | `bash scripts/check-acceptance.sh ./cmd/telltale TestHeldOutCorpus` | Pinned real-world OSS MCP repos (`testdata/corpus/expectations.json`): zero parse errors, reviewed finding identities, zero `proven` false positives. |
 | **Stage 2 Evaluation Unit Suite** | `CGO_ENABLED=1 go test -race -count=1 ./internal/eval/...` | Hermetic loader, LLM wire/SSRF/budget, static-seeded escalation & `eval_summary`, decoy/honeytoken harness, and runner orchestration tests using mock providers and `httptest`. |
 | **Live Rootless Podman** | `go test -tags=integration -race -count=1 ./internal/h2stdio/... ./internal/sandbox/... ./internal/verify/... ./cmd/telltale/...` | Requires local Rootless Podman `≥ 5.0` (`crun`, cgroup v2) and preloaded `python:3.12-alpine` + `node:22-alpine`. Verifies container isolation, Stage 1 oracles, H2-over-stdio, Stage 2 `telltale eval` against local `httptest` mock LLMs, and zero leaked containers or temp dirs. |
-| **Test Diff Hygiene** | `bash scripts/check-test-diff.sh` | Verifies zero `t.Skip*`, non-canonical build tags, weakened assertions, or `//nolint` directives in test diffs. |
+| **Test Diff Hygiene** | `bash scripts/check-test-diff.sh` | Hard-fails on added `t.Skip*`/`//nolint`/non-canonical build tags or untracked violating test files; exits `2` with `REVIEW_NEEDED` when existing test lines are removed. |
 | **Documentation Hygiene** | `bash scripts/check-docs.sh` | Verifies no stray archive/plan references and all relative Markdown links resolve. |
 
 ---
@@ -42,6 +42,6 @@ Run these gates from the repository root (`CGO_ENABLED=1` required for Tree-sitt
 
 ## 3. Test Hygiene Invariants
 
-* **Hermetic by default:** `go test ./...` (without build tags) must pass with zero network access, zero Podman daemon, and zero external CLI binaries; all probe tests use `httptest` and `io.Pipe`.
+* **Offline by default:** `go test ./...` (without build tags) must pass with zero network access and zero Podman daemon; untagged probe/CLI tests invoke local host tools (`go`, `/bin/sh`, `cat`, `sleep`, `printf`) and mock probes use `httptest` and `io.Pipe`.
 * **No silent weakening:** `scripts/check-test-diff.sh` enforces zero `t.Skip*`, non-canonical build tags, or `//nolint` suppressions in test diffs.
 * **No leaked containers:** After `-tags=integration` runs, `podman --remote=false ps -a --filter label=telltale.run` must return zero containers.

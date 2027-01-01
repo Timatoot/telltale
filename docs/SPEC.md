@@ -94,7 +94,7 @@ A finding **gates** when `severity` ≥ `--fail-on` (default `high`) **and**:
 * **Precedence:** `2 > 1 > 3 > 0` across `telltale audit`, `telltale probe`, and `telltale eval`.
 * **Partial probe findings:** Inconclusive `telltale probe` checks preserve findings confirmed by earlier completed sub-probes; those findings still gate (exit `1`) ahead of strict incompleteness (exit `3`).
 * **Target misbehavior is not fatal:** Target crashes, handshake failures, timeouts, resource-limit kills, connection/TLS errors, and malformed/truncated wire responses map to `inconclusive`/`skipped`—never exit `2`.
-* **Atomic artifact publication:** Output paths must be distinct files in existing directories, staged and rolled back atomically so fatal runs publish zero new artifacts (sweep per-repo reports publish independently before aggregate publication).
+* **Atomic artifact publication:** Output paths must be distinct files; audit/probe/eval report paths require existing parent directories, while `telltale-sweep --out-dir` may create missing/nested directories. They are staged and rolled back atomically so fatal runs publish zero new artifacts (sweep per-repo reports publish independently before aggregate publication).
 
 ---
 

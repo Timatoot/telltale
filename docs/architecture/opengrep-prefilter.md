@@ -67,7 +67,7 @@ When triggered:
 
 ## 5. Preflight Staging Policy
 
-`SinkAnalyzer.Preflight` validates Opengrep version (`>= 2.0.0, < 3.0.0`) and runs embedded `.py`, `.ts`, and `.js` micro-fixtures (plus a two-file interfile micro-fixture when `--interfile` is enabled):
+`SinkAnalyzer.Preflight` validates Opengrep version (`>= 2.0.0, < 3.0.0`) and runs embedded `.py`, `.ts`, and `.js` micro-fixtures (plus a four-file interfile micro-fixture covering Python and TypeScript entry/helper pairs when `--interfile` is enabled):
 
 * `stagePreflight` stages **only** `python/fs_read.yaml` and `typescript/fs_read.yaml` (pruned with empty `scopeFlags{}`), avoiding full YAML parsing on every CLI invocation while verifying both language taint engines end-to-end.
 * Full validation of every embedded YAML rule runs in the static acceptance suite (`internal/opengrep/rules_validation_test.go`) and via `opengrep validate ./internal/opengrep/rules && opengrep test ./internal/opengrep/rules`.
