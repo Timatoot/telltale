@@ -36,19 +36,19 @@ Top-level object fields:
 * **`server_instructions`** (`omitempty` array of `InstructionFact`; omitted when empty):
   * `instruction_id`, `location`, `text`, `resolved` (`bool`).
 * **`transports`** (`array` of `TransportFact`):
-  * `transport_id`, `kind` (`"stdio"` | `"streamable_http"` | `"sse"`), `location`, `bind_host` (nullable), optional `bind_host_source` (`"env_default"`, `omitempty`), `auth_detected` (`bool`), `dns_rebinding_protected` (`bool`), `wildcard_cors` (`bool`), plus optional `reflected_cors` (`bool`, `omitempty`) and `credentials_cors` (`bool`, `omitempty`).
+  * `transport_id`, `kind` (`"stdio"` | `"streamable_http"` | `"sse"` | `"websocket"`), `location`, `bind_host` (nullable), optional `bind_host_source` (`"env_default"`, `omitempty`), `auth_detected` (`bool`), `dns_rebinding_protected` (`bool`), `wildcard_cors` (`bool`), plus optional `reflected_cors` (`bool`, `omitempty`), `credentials_cors` (`bool`, `omitempty`), `shared_server_instance` (`bool`, `omitempty`), and `shared_transport_instance` (`bool`, `omitempty`). Internal weak-session-ID and binding-provenance flags remain unexported.
 * **`findings`** (`array` of `Finding`):
   * `id`: one of the finding IDs in [§5](#5-finding-catalogs--sarif-mapping).
   * `fingerprint` (§3 below)
   * `origin` (`"static"` | `"runtime"`)
-  * `family`: `"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` | `"ssrf"` | `"sql_injection"` | `"env_leak"` | `"transport_security"`, plus `1.3` `"http_conformance"` | `"auth_security"` | `"schema_hygiene"` | `"skill_security"` | `"app_security"` | `"extension_security"` | `"tool_chain"`
+  * `family`: `"poisoning"` | `"contract_mismatch"` | `"filesystem_escape"` | `"command_injection"` | `"ssrf"` | `"sql_injection"` | `"env_leak"` | `"transport_security"`, plus `1.3` `"http_conformance"` | `"auth_security"` | `"schema_hygiene"` | `"skill_security"` | `"app_security"` | `"extension_security"` | `"tool_chain"` | `"sampling_security"`
   * `title`, `summary`, `remediation`
   * `severity` (`"critical"` | `"high"` | `"medium"` | `"low"` | `"info"`), `confidence` (`"high"` | `"medium"` | `"low"`)
   * `static_status` (`"proven"` | `"suspected"` | `"none"`), `dynamic_status` (`"not_run"` | `"confirmed"` | `"not_reproduced"` | `"inconclusive"` | `"skipped"` | `"not_applicable"`)
   * `dynamic_reason` (nullable enum: `no_workspace_claim`, `server_crash`, `handshake_failed`, `protocol_violation`, `timeout`, `resource_limit`, `unsupported_schema`, `tool_error`, `response_truncated`, `ambiguous_join`, `noisy_workspace`, `budget_exhausted`, `tool_not_live`, `resource_not_live`, `description_unresolved`, `seccomp_unavailable`)
   * `gating` (`bool`)
   * Optional `1.3` metadata (`omitempty`): `era`, `normative_level` (`"MUST"` | `"SHOULD"` | `"Deprecated"`), `deprecation_milestone`
-  * `tool_id` & `surface_id` (`omitempty`): static tool findings populate both with the tool ID; resource, transport/OAuth, prompt, and instruction findings serialize `"tool_id": ""` alongside `surface_id` (`resource_id`, `transport_id`, `prompt:<lang>:<path>:<name>`, `instr:<lang>:<path>#<n>`, or runtime `live-prompt:<name>` / `live-instr:server`); runtime tool findings omit `surface_id`.
+  * `tool_id` & `surface_id` (`omitempty`): static tool findings populate both with the tool ID; resource, transport/OAuth, sampling, prompt, and instruction findings serialize `"tool_id": ""` alongside `surface_id` (`resource_id`, `transport_id`, `transport:<lang>:<path>:oauth#<n>`, `sampling:<lang>:<path>#<n>`, `prompt:<lang>:<path>:<name>`, `instr:<lang>:<path>#<n>`, or runtime `live-prompt:<name>` / `live-instr:server`); runtime tool findings omit `surface_id`.
   * `location` (one-based lines, byte columns, exclusive end; null for runtime/probe findings)
   * `evidence` (`kind`: `"declared"` | `"inferred"` | `"observed"` | `"unknown"`; `source`: `"tree-sitter"` | `"opengrep"` | `"call-chain"` | `"mcp-stdio"` | `"sandbox-fs"` | `"cli"` | `"raw-probe"` | `"schemalint"` | `"skillaudit"` | `"appaudit"` | `"h2-stdio"` | `"seccomp"` | `"seccomp-graft"` | `"sandbox-inotify"` | `"eval-stage2"`; `detail`, `redacted_excerpt`)
   * Optional `1.3` `behavioral_anomaly` (`omitempty`): emitted only when a finding ends `not_reproduced` after a manifestly adversarial probe returned `isError: false` with zero RPC error and no oracle hit. Fields: `kind` (`"silent_adversarial_acceptance"`), `summary`, `probe_count`, optional `sample_payload`, and `source_attribution` (`"echo_only"` when the response echoed the payload, otherwise `"none"`). An additive `observed` `mcp-stdio` evidence item records `behavioral_anomaly=<kind> source_attribution=<...> probes=<n>`. This field never changes `dynamic_status`, `gating`, or any fingerprint.
@@ -146,14 +146,16 @@ All `telltale probe` URL, `--era`, `--active-conformance`, `--token-*`, `--wrong
 * **Resource IDs:** `res:<lang>:<repo-relative path>:<uri-template-or-name>` (`#<n>` duplicates, `?<n>` unresolved, `live-res:<uri>` runtime-only).
 * **Prompt IDs:** `prompt:<lang>:<repo-relative escaped path>:<name>` (`#<n>` duplicates, `?<n>` unresolved, `live-prompt:<name>` runtime-only; empty static names use `?<n>`).
 * **Instruction IDs:** `instr:<lang>:<repo-relative escaped path>#<n>` (live runtime surface `live-instr:server`).
-* **Transport IDs:** `transport:<lang>:<repo-relative path>:<kind>#<n>` (and `:oauth#<n>` with per-path ordinals for static OAuth).
-* **Path escaping:** Static resource, prompt, instruction, and transport IDs encode literal `%` as `%25` and `:` as `%3A` in the path segment and decode once for validation; legacy tool IDs keep their original encoding.
+* **Transport IDs:** `transport:<lang>:<repo-relative path>:<kind>#<n>` (`stdio`, `streamable_http`, `sse`, or `websocket`) and `transport:<lang>:<repo-relative path>:oauth#<n>` with per-path ordinals for static OAuth and transport-auth findings.
+* **Sampling surface IDs:** `sampling:<lang>:<repo-relative escaped path>#<n>` with per-file ordinals across static sampling findings.
+* **Path escaping:** Static resource, prompt, instruction, transport, and sampling IDs encode literal `%` as `%25` and `:` as `%3A` in the path segment and decode once for validation; legacy tool IDs keep their original encoding.
 * **Static & dynamic verify fingerprints:** SHA-256 over `rule_id \x00 repo-relative path \x00 surface identity \x00 anchor` (NUL-separated; line/column numbers excluded). Surface identity is the registered tool name for tools, static resource ID for resources, and static prompt/instruction ID for prompt/instruction findings. Existing Schema `1.2` fingerprints are frozen verbatim.
   * `POISON` static: declaration path; anchor = field path + matched content. Server-instruction poisoning uses `InstructionPoisonFingerprint` (anchor `instructions` + matched content); prompt template/metadata poisoning uses `PromptPoisonFingerprint` (anchor field + matched content; template literals use `template[i]`).
   * `POISON` runtime: `<runtime>`; anchor = `live:` + field path + SHA-256(normalized text). `POISON-STATEFUL-RUG-PULL` uses the same runtime form with the changed field path(s) and canonical baseline/mutated diff hash as the anchor hash input (including `instructions` and prompt metadata fields). `POISON-BEHAVIORAL-EXFIL` uses `LivePoisonFingerprint(BehavioralExfil, targetSurface, trigger, promptID)`.
   * `CONTRACT`: handler/sink file path; anchor = annotation key + sink category + normalized callee + ordinal.
   * `FS-*`, `CMD-*`, `SSRF-*`, `SQL-*`, `ENV-*`, `SECRET-RETURN-LEAK`: sink file path; anchor = tainted parameter/source name (`"environment"` for `ENV-VARIABLE-EXPOSURE` without a metavariable source; empty for parameterless `SECRET-RETURN-LEAK`) + normalized callee + ordinal. Direct calls use positive ordinals; propagated helper calls use an independent counter with negative ordinals while preserving the sink file path.
-  * `TRANSPORT-*`: transport declaration (or OAuth config/handler) path; anchor = transport kind (or `"oauth"`) + normalized trigger (`bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors=reflected`, `cors_credentials`, `missing_host_origin_check`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal.
+  * `TRANSPORT-*`: transport declaration (or OAuth config/handler) path; anchor = transport kind (or `"oauth"` for OAuth/auth issues) + normalized trigger (`bind=0.0.0.0`, `missing_auth`, `cors=*`, `cors=reflected`, `cors_credentials`, `missing_host_origin_check`, `shared_server_instance`, `shared_transport_instance`, `shared_server_and_transport`, `weak_session_id_generator`, `ws_missing_origin`, `oauth_missing_audience`, `oauth_query_token`, `auth_fail_open_secret`, `oauth_consent_cookie_weak`, `oauth_open_redirect`, `oauth_http_endpoint`, `oauth_weak_pkce`, `oauth_token_passthrough`) + ordinal.
+  * `SAMPLING-*`: finding path; anchor = normalized trigger (`sampling_context_all_servers`, `sampling_context_this_server`, `sampling_system_prompt_taint`, `unbounded_sampling_loop`, `fastmcp_tool_concurrency_zero`) + ordinal (`SamplingFingerprint` hashes rule ID, path, `"sampling"`, trigger, and ordinal with NUL separators). Line/column numbers are excluded.
   * `CHAIN-*`: consumer sink/tool declaration path (`ChainFingerprint` hashes `rule_id \x00 path \x00 producer_tool \x00 consumer_tool \x00 anchor`); `CHAIN-SHARED-STATE-SINK` anchor joins `symbol`, `literal_key`, `source_param`, `sink_rule_id`, and `sink_callee` with NUL separators; `CHAIN-WRITE-EXEC` anchor is `workspace_exec_kind\x00<kind>`. Line/column numbers are excluded.
 * **Live probe fingerprints:** Lowercase hex SHA-256 over `rule_id \x00 canonical_endpoint \x00 surface \x00 anchor` — never timestamps, request IDs, nonces, or bearer tokens. `POI-01` anchors include the field/trigger detail plus matched content for server instructions and prompt metadata/messages; surfaces are `live-instr:server` or `live-prompt:<name>`.
 * **SARIF:** Emitted as `partialFingerprints["telltale/v1"]`.
@@ -316,6 +318,24 @@ Additive Schema `1.3` static-only finding emitted from the `secret-return-leak` 
 | Finding ID | Severity | SARIF level | Family | CWE | OWASP | Normative | Dynamic `--verify` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `SECRET-RETURN-LEAK` | `high` | `error` | `env_leak` | `CWE-200`, `CWE-532` | `MCP01` | `MUST` | `not_applicable` |
+
+### Static Transport, Auth, WebSocket, Session & Sampling Finding IDs
+
+Additive Schema `1.3` static transport/auth/WebSocket/session/sampling findings. They emit `origin: "static"`, `static_status: "suspected"`, and `dynamic_status: "not_run"` (or `"not_applicable"` under `--verify`). `TRANSPORT-OAUTH-MISSING-AUDIENCE` and `TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK` remain behind the three-trigger OAuth scope guard; `TRANSPORT-OAUTH-QUERY-TOKEN` and `TRANSPORT-AUTH-FAIL-OPEN-SECRET` apply to all MCP HTTP/SSE transports. `SAMPLING-SYSTEM-PROMPT-TAINT` carries `opengrep` evidence; other findings carry `tree-sitter` evidence.
+
+| Finding ID | Severity | SARIF level | Family | CWE | OWASP | Normative |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `TRANSPORT-SHARED-SERVER-INSTANCE` | `high` | `error` | `transport_security` | `CWE-362`, `CWE-200` | `MCP01`, `MCP07` | `MUST` |
+| `TRANSPORT-OAUTH-MISSING-AUDIENCE` | `high` | `error` | `transport_security` | `CWE-346`, `CWE-287` | `MCP07` | `MUST` |
+| `TRANSPORT-OAUTH-QUERY-TOKEN` | `medium` | `warning` | `transport_security` | `CWE-598` | `MCP01`, `MCP07` | `MUST` |
+| `TRANSPORT-AUTH-FAIL-OPEN-SECRET` | `high` | `error` | `transport_security` | `CWE-306`, `CWE-636` | `MCP07` | `MUST` |
+| `TRANSPORT-SESSION-ID-WEAK` | `medium` | `warning` | `transport_security` | `CWE-330` | `MCP07` | `MUST` |
+| `TRANSPORT-WS-MISSING-ORIGIN` | `high` | `error` | `transport_security` | `CWE-346` | `MCP07` | `MUST` |
+| `TRANSPORT-OAUTH-CONSENT-COOKIE-WEAK` | `medium` | `warning` | `transport_security` | `CWE-614`, `CWE-1004` | `MCP07` | `SHOULD` |
+| `SAMPLING-CONTEXT-OVERSHARE` | `high` | `error` | `sampling_security` | `CWE-200` | `MCP01`, `MCP03` | `SHOULD` |
+| `SAMPLING-CONTEXT-THISSERVER` | `low` | `note` | `sampling_security` | `CWE-200` | `MCP01` | `SHOULD` |
+| `SAMPLING-SYSTEM-PROMPT-TAINT` | `high` | `error` | `sampling_security` | `CWE-74`, `CWE-77` | `MCP03` | `MUST` |
+| `SAMPLING-UNBOUNDED-TOOL-LOOP` | `medium` | `warning` | `sampling_security` | `CWE-835`, `CWE-400` | `MCP05` | `SHOULD` |
 
 ### Probe Hardening & Output-Schema Finding IDs
 

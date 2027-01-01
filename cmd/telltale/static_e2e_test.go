@@ -151,6 +151,8 @@ func TestStaticE2E(t *testing.T) {
 		})
 	}
 
+	t.Run("transport oauth sampling fixtures", func(t *testing.T) { testTransportOAuthSamplingE2E(t, audit) })
+
 	t.Run("prompts instructions fixtures", func(t *testing.T) {
 		vuln, _ := audit(t, filepath.Join(staticFixtures, "prompts_instructions", "vuln"), 1)
 		if !vuln.Summary.CoverageComplete || vuln.Coverage.FilesScanned != 3 ||
