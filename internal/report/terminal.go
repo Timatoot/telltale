@@ -103,6 +103,17 @@ func RenderTerminalWithSecrets(input *model.ScanReport, secrets RedactionSecrets
 		fmt.Fprintf(&out, "  Leads: %d", len(r.UnattributedLeads))
 	}
 	fmt.Fprintln(&out)
+	if e := r.EvalSummary; e != nil {
+		fmt.Fprintf(&out, "Eval summary: candidates_selected=%d candidates_attempted=%d confirmed_count=%d exhausted_count=%d skipped_count=%d",
+			e.CandidatesSelected, e.CandidatesAttempted, e.ConfirmedCount, e.ExhaustedCount, e.SkippedCount)
+		if e.TokensUsed != 0 {
+			fmt.Fprintf(&out, " tokens_used=%d", e.TokensUsed)
+		}
+		if len(e.DependencyEdges) > 0 {
+			fmt.Fprintf(&out, " dependency_edges=%d", len(e.DependencyEdges))
+		}
+		fmt.Fprintln(&out)
+	}
 	for _, f := range r.Findings {
 		fmt.Fprintf(&out, "\n[%s] %s  %s\n  %s", f.Severity, f.ID, f.Title, f.Surface())
 		if loc := f.Location; loc != nil {

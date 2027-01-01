@@ -159,6 +159,12 @@ func ContractFingerprint(ruleID, path, toolName, key, category, callee string, o
 	return Fingerprint(ruleID, path, toolName, strings.Join([]string{key, category, callee, strconv.Itoa(ordinal)}, "\x00"))
 }
 
+// ChainFingerprint identifies an intra-server cross-tool chain finding by its
+// producer, consumer, and chain anchor independent of source spans.
+func ChainFingerprint(ruleID, path, producerID, consumerID, anchor string) string {
+	return digest(strings.Join([]string{ruleID, path, producerID, consumerID, anchor}, "\x00"))
+}
+
 func FSFingerprint(ruleID, path, toolName, param, callee string, ordinal int) string {
 	return TaintSinkFingerprint(ruleID, path, toolName, param, callee, ordinal)
 }

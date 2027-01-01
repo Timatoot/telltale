@@ -66,6 +66,7 @@ const (
 	FamilySkillSecurity     Family = "skill_security"
 	FamilyAppSecurity       Family = "app_security"
 	FamilyExtensionSec      Family = "extension_security"
+	FamilyToolChain         Family = "tool_chain"
 )
 
 type Confidence string
@@ -184,6 +185,8 @@ type ScanReport struct {
 	ServerInstructions []InstructionFact  `json:"server_instructions,omitempty"`
 	Findings           []Finding          `json:"findings"`
 	UnattributedLeads  []UnattributedLead `json:"unattributed_leads,omitempty"`
+	ChainCandidates    []ChainCandidate   `json:"chain_candidates,omitempty"`
+	EvalSummary        *EvalSummary       `json:"eval_summary,omitempty"`
 	Summary            Summary            `json:"summary"`
 }
 
@@ -410,6 +413,38 @@ type UnattributedLead struct {
 	TaintedParameter string   `json:"tainted_parameter,omitempty"`
 }
 
+// ChainCandidate is a non-gating intra-server tool-chain signal consumed by
+// Stage 2 escalation. It is never emitted as a finding or into SARIF.
+type ChainCandidate struct {
+	Kind          string   `json:"kind"` // "shared_state_sink" | "write_exec" | "lethal_trifecta"
+	ProducerTools []string `json:"producer_tools"`
+	ConsumerTool  string   `json:"consumer_tool,omitempty"`
+	SharedSymbol  string   `json:"shared_symbol,omitempty"`
+	LiteralKey    string   `json:"literal_key,omitempty"`
+	SourceParam   string   `json:"source_param,omitempty"`
+	SinkRuleID    string   `json:"sink_rule_id,omitempty"`
+	SinkCallee    string   `json:"sink_callee,omitempty"`
+	TrifectaBits  []string `json:"trifecta_bits,omitempty"` // sorted subset of "private_data", "untrusted_input", "external_egress"
+	TaintContext  string   `json:"taint_context,omitempty"`
+}
+
+type EvalDependencyEdge struct {
+	ProducerTool string `json:"producer_tool"`
+	ConsumerTool string `json:"consumer_tool"`
+	Reason       string `json:"reason"`
+	Source       string `json:"source"` // "static_chain" | "llm"
+}
+
+type EvalSummary struct {
+	CandidatesSelected  int                  `json:"candidates_selected"`
+	CandidatesAttempted int                  `json:"candidates_attempted"`
+	ConfirmedCount      int                  `json:"confirmed_count"`
+	ExhaustedCount      int                  `json:"exhausted_count"`
+	SkippedCount        int                  `json:"skipped_count"`
+	TokensUsed          int                  `json:"tokens_used,omitempty"`
+	DependencyEdges     []EvalDependencyEdge `json:"dependency_edges,omitempty"`
+}
+
 type Finding struct {
 	ID                   string             `json:"id"`
 	Fingerprint          string             `json:"fingerprint"`
@@ -515,6 +550,34 @@ func (r *ScanReport) Sort() {
 		return cmp.Or(cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Fingerprint, b.Fingerprint))
 	})
 	SortUnattributedLeads(r.UnattributedLeads)
+	for i := range r.ChainCandidates {
+		slices.Sort(r.ChainCandidates[i].ProducerTools)
+		slices.Sort(r.ChainCandidates[i].TrifectaBits)
+	}
+	order(r.ChainCandidates, func(a, b ChainCandidate) int {
+		return cmp.Or(
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.ConsumerTool, b.ConsumerTool),
+			cmp.Compare(a.SharedSymbol, b.SharedSymbol),
+			cmp.Compare(a.LiteralKey, b.LiteralKey),
+			cmp.Compare(a.SourceParam, b.SourceParam),
+			cmp.Compare(a.SinkRuleID, b.SinkRuleID),
+			cmp.Compare(a.SinkCallee, b.SinkCallee),
+			slices.Compare(a.ProducerTools, b.ProducerTools),
+			slices.Compare(a.TrifectaBits, b.TrifectaBits),
+			cmp.Compare(a.TaintContext, b.TaintContext),
+		)
+	})
+	if r.EvalSummary != nil {
+		slices.SortFunc(r.EvalSummary.DependencyEdges, func(a, b EvalDependencyEdge) int {
+			return cmp.Or(
+				cmp.Compare(a.ProducerTool, b.ProducerTool),
+				cmp.Compare(a.ConsumerTool, b.ConsumerTool),
+				cmp.Compare(a.Source, b.Source),
+				cmp.Compare(a.Reason, b.Reason),
+			)
+		})
+	}
 }
 
 // SortUnattributedLeads orders an owned slice of unattributed leads deterministically.

@@ -103,6 +103,16 @@ func (p *presentation) report(input *model.ScanReport) (*model.ScanReport, error
 	} else {
 		r.UnattributedLeads = nil
 	}
+	if len(r.ChainCandidates) > 0 {
+		r.ChainCandidates = project(r.ChainCandidates, p.chainCandidate)
+	} else {
+		r.ChainCandidates = nil
+	}
+	if r.Target.Mode == "eval" && r.EvalSummary != nil {
+		r.EvalSummary = p.evalSummary(*r.EvalSummary)
+	} else {
+		r.EvalSummary = nil
+	}
 	if p.err != nil {
 		return nil, p.err
 	}
@@ -429,4 +439,44 @@ func (p *presentation) lead(l model.UnattributedLead) model.UnattributedLead {
 	l.NormalizedCallee = p.text(l.NormalizedCallee)
 	l.TaintedParameter = p.text(l.TaintedParameter)
 	return l
+}
+
+func (p *presentation) chainCandidate(c model.ChainCandidate) model.ChainCandidate {
+	c.Kind = p.ident(c.Kind)
+	if c.ProducerTools != nil {
+		c.ProducerTools = project(c.ProducerTools, p.id)
+	}
+	c.ConsumerTool = p.id(c.ConsumerTool)
+	c.SharedSymbol = p.text(c.SharedSymbol)
+	c.LiteralKey = p.text(c.LiteralKey)
+	c.SourceParam = p.text(c.SourceParam)
+	c.SinkRuleID = p.ident(c.SinkRuleID)
+	c.SinkCallee = p.text(c.SinkCallee)
+	if c.TrifectaBits != nil {
+		c.TrifectaBits = project(c.TrifectaBits, p.ident)
+	}
+	c.TaintContext = p.text(c.TaintContext)
+	return c
+}
+
+func (p *presentation) evalSummary(e model.EvalSummary) *model.EvalSummary {
+	out := e
+	if len(e.DependencyEdges) > 0 {
+		out.DependencyEdges = project(e.DependencyEdges, p.evalDependencyEdge)
+	} else {
+		out.DependencyEdges = nil
+	}
+	if out.CandidatesSelected == 0 && out.CandidatesAttempted == 0 && out.ConfirmedCount == 0 &&
+		out.ExhaustedCount == 0 && out.SkippedCount == 0 && out.TokensUsed == 0 && len(out.DependencyEdges) == 0 {
+		return nil
+	}
+	return &out
+}
+
+func (p *presentation) evalDependencyEdge(e model.EvalDependencyEdge) model.EvalDependencyEdge {
+	e.ProducerTool = p.id(e.ProducerTool)
+	e.ConsumerTool = p.id(e.ConsumerTool)
+	e.Reason = p.text(e.Reason)
+	e.Source = p.ident(e.Source)
+	return e
 }
