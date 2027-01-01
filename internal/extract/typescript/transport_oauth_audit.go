@@ -104,8 +104,52 @@ func (f *sourceFile) tsIsProcessEnvRead(n *sitter.Node) bool {
 	return f.isProcessEnvExpr(n)
 }
 
-// tsEmptyEnvSecret reports whether an expression is a process.env read whose
-// missing-value fallback is an empty string.
+func isTSAuthSecretEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return false
+	}
+	for _, nonSecretSuffix := range []string{
+		"_URL", "_URI", "_ENDPOINT", "_HOST", "_PORT", "_DIR", "_PATH", "_ROOT", "_FILE",
+		"_ENABLED", "_DISABLED", "_FLAG", "_TIMEOUT", "_TTL", "_HEADER", "_NAME",
+		"_ISSUER", "_AUDIENCE", "_SCOPE", "_SCOPES", "_MODE", "_TYPE", "_FORMAT",
+		"_REGION", "_BUCKET", "_PIPE", "_ENV", "_IGNORE",
+	} {
+		if strings.HasSuffix(upper, nonSecretSuffix) {
+			return false
+		}
+	}
+	segments := strings.FieldsFunc(upper, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	})
+	for _, seg := range segments {
+		switch seg {
+		case "TOKEN", "SECRET", "APIKEY", "PASSWORD", "PASSWD", "BEARER",
+			"JWT", "HMAC", "SIGNING", "CREDENTIAL", "CREDENTIALS", "PASSPHRASE", "KEY", "AUTH":
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsProcessEnvAuthSecretKey(n *sitter.Node, env *scope) bool {
+	n = unwrapExpr(n)
+	if n == nil || !f.tsIsProcessEnvRead(n) {
+		return false
+	}
+	switch kind(n) {
+	case "member_expression":
+		return isTSAuthSecretEnvKey(f.text(n.ChildByFieldName("property")))
+	case "subscript_expression":
+		if lit := f.tsLiteralString(n.ChildByFieldName("index"), env); lit != nil {
+			return isTSAuthSecretEnvKey(*lit)
+		}
+	}
+	return false
+}
+
+// tsEmptyEnvSecret reports whether an expression is an auth-secret-shaped
+// process.env read whose missing-value fallback is an empty string.
 func (f *sourceFile) tsEmptyEnvSecret(n *sitter.Node, env *scope, depth int) bool {
 	if n == nil || depth > 12 || env == nil {
 		return false
@@ -124,16 +168,19 @@ func (f *sourceFile) tsEmptyEnvSecret(n *sitter.Node, env *scope, depth int) boo
 			return false
 		}
 		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
-		if f.tsIsProcessEnvRead(left) && f.tsIsEmptyStringLiteral(right, env) {
+		if f.tsProcessEnvAuthSecretKey(left, env) && f.tsIsEmptyStringLiteral(right, env) {
 			return true
 		}
-		return (f.tsEmptyEnvSecret(left, env, depth+1) || f.tsIsProcessEnvRead(left)) && f.tsIsEmptyStringLiteral(right, env)
+		return (f.tsEmptyEnvSecret(left, env, depth+1) || f.tsProcessEnvAuthSecretKey(left, env)) && f.tsIsEmptyStringLiteral(right, env)
 	case "call_expression":
 		fn := unwrapExpr(n.ChildByFieldName("function"))
-		if kind(fn) == "identifier" {
-			switch f.text(fn) {
-			case "String", "Number", "Boolean":
-				return f.tsEmptyEnvSecret(first(n.ChildByFieldName("arguments")), env, depth+1)
+		if kind(fn) == "identifier" && f.text(fn) == "String" {
+			return f.tsEmptyEnvSecret(first(n.ChildByFieldName("arguments")), env, depth+1)
+		}
+		if kind(fn) == "member_expression" {
+			switch f.text(fn.ChildByFieldName("property")) {
+			case "trim", "trimStart", "trimEnd", "toString":
+				return f.tsEmptyEnvSecret(fn.ChildByFieldName("object"), env, depth+1)
 			}
 		}
 	}
@@ -345,11 +392,15 @@ func (f *sourceFile) tsNodeMentionsWeak(n, weak *sitter.Node, env *scope) bool {
 		}
 		if kind(cur) == "identifier" {
 			if b, ok := env.lookup(f.text(cur)); ok && b.emptyEnvSecret {
-				// Only a different weak env variable counts as a mention when the
-				// expression itself has no shared text with the target.
 				if strings.Contains(target, f.text(cur)) || strings.Contains(f.text(cur), target) {
 					found = true
 					return true
+				}
+				for _, cand := range f.tsWeakSecretCandidates(cur, env) {
+					if f.tsSameSecretExpr(cand, weak) {
+						found = true
+						return true
+					}
 				}
 			}
 		}
@@ -387,6 +438,78 @@ func (f *sourceFile) tsNodeMentionsHeader(n *sitter.Node, env *scope) bool {
 	return found
 }
 
+func (f *sourceFile) tsIsLiteralOperand(n *sitter.Node) bool {
+	n = unwrapExpr(n)
+	if n == nil {
+		return true
+	}
+	switch kind(n) {
+	case "string", "template_string", "number", "bigint", "true", "false", "null", "undefined", "array", "regex":
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) tsOperandIsSuppliedCredential(n, weak *sitter.Node, env *scope) bool {
+	n = unwrapExpr(n)
+	if n == nil || f.tsIsLiteralOperand(n) {
+		return false
+	}
+	if f.tsNodeMentionsWeak(n, weak, env) || f.tsEmptyEnvSecret(n, env, 0) {
+		return false
+	}
+	return true
+}
+
+func (f *sourceFile) tsExprIsWeakTruthyCheck(n, weak *sitter.Node) bool {
+	n = unwrapExpr(n)
+	if n == nil || weak == nil {
+		return false
+	}
+	if f.tsSameSecretExpr(n, weak) {
+		return true
+	}
+	switch kind(n) {
+	case "call_expression":
+		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if kind(fn) == "identifier" && f.text(fn) == "Boolean" {
+			return f.tsSameSecretExpr(first(n.ChildByFieldName("arguments")), weak)
+		}
+	case "binary_expression":
+		op := f.text(n.ChildByFieldName("operator"))
+		left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+		switch op {
+		case "!==", "!=":
+			if f.tsSameSecretExpr(left, weak) && f.tsIsAbsentValue(right) {
+				return true
+			}
+			if f.tsSameSecretExpr(right, weak) && f.tsIsAbsentValue(left) {
+				return true
+			}
+		case ">":
+			if kind(unwrapExpr(left)) == "member_expression" && f.text(unwrapExpr(left).ChildByFieldName("property")) == "length" &&
+				f.tsSameSecretExpr(unwrapExpr(left).ChildByFieldName("object"), weak) &&
+				f.text(unwrapExpr(right)) == "0" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsCollectAndConjuncts(cond *sitter.Node, out *[]*sitter.Node) {
+	cond = unwrapExpr(cond)
+	if cond == nil {
+		return
+	}
+	if kind(cond) == "binary_expression" && f.text(cond.ChildByFieldName("operator")) == "&&" {
+		f.tsCollectAndConjuncts(cond.ChildByFieldName("left"), out)
+		f.tsCollectAndConjuncts(cond.ChildByFieldName("right"), out)
+		return
+	}
+	*out = append(*out, cond)
+}
+
 func (f *sourceFile) tsConditionHasAuthComparison(cond, weak *sitter.Node, env *scope) bool {
 	if cond == nil || weak == nil {
 		return false
@@ -396,29 +519,133 @@ func (f *sourceFile) tsConditionHasAuthComparison(cond, weak *sitter.Node, env *
 		switch kind(n) {
 		case "binary_expression":
 			switch f.text(n.ChildByFieldName("operator")) {
-			case "===", "!==", "==", "!=", "<", ">", "<=", ">=":
-				for _, operand := range []*sitter.Node{n.ChildByFieldName("left"), n.ChildByFieldName("right")} {
-					if f.tsNodeMentionsWeak(operand, weak, env) || f.tsNodeMentionsHeader(operand, env) {
-						hasAuthComparison = true
-						return true
-					}
+			case "===", "!==", "==", "!=":
+				left, right := n.ChildByFieldName("left"), n.ChildByFieldName("right")
+				if f.tsNodeMentionsWeak(left, weak, env) && f.tsOperandIsSuppliedCredential(right, weak, env) {
+					hasAuthComparison = true
+					return true
+				}
+				if f.tsNodeMentionsWeak(right, weak, env) && f.tsOperandIsSuppliedCredential(left, weak, env) {
+					hasAuthComparison = true
+					return true
 				}
 			}
 		case "call_expression":
 			callee := f.tsResolvedName(unwrapExpr(n.ChildByFieldName("function")), env)
 			lower := strings.ToLower(callee)
 			if strings.Contains(lower, "compare") || strings.Contains(lower, "equal") || tsAuthCallName(callee) {
+				hasWeak, hasSupplied := false, false
 				for arg := range children(n.ChildByFieldName("arguments")) {
-					if f.tsNodeMentionsWeak(arg, weak, env) || f.tsNodeMentionsHeader(arg, env) {
-						hasAuthComparison = true
-						return true
+					if f.tsNodeMentionsWeak(arg, weak, env) {
+						hasWeak = true
+					} else if f.tsOperandIsSuppliedCredential(arg, weak, env) {
+						hasSupplied = true
 					}
+				}
+				if hasWeak && hasSupplied {
+					hasAuthComparison = true
+					return true
 				}
 			}
 		}
 		return false
 	})
 	return hasAuthComparison
+}
+
+func (f *sourceFile) tsConditionGatesRejectionOnWeak(cond, weak *sitter.Node, env *scope) bool {
+	var conjuncts []*sitter.Node
+	f.tsCollectAndConjuncts(cond, &conjuncts)
+	if len(conjuncts) < 2 {
+		return false
+	}
+	hasWeakTruthy := false
+	hasAuthCheck := false
+	for _, part := range conjuncts {
+		if f.tsExprIsWeakTruthyCheck(part, weak) {
+			hasWeakTruthy = true
+			continue
+		}
+		if f.tsConditionHasAuthComparison(part, weak, env) {
+			hasAuthCheck = true
+		}
+	}
+	return hasWeakTruthy && hasAuthCheck
+}
+
+func (f *sourceFile) tsEnclosingIfGuardsWeakTruthy(ifStmt, weak, owner *sitter.Node, env *scope) bool {
+	for p := ifStmt.Parent(); p != nil; p = p.Parent() {
+		if isFunction(p) || kind(p) == "class_declaration" || kind(p) == "class" {
+			return false
+		}
+		if kind(p) == "if_statement" {
+			consequence := p.ChildByFieldName("consequence")
+			if consequence == nil || ifStmt.StartByte() < consequence.StartByte() || ifStmt.EndByte() > consequence.EndByte() {
+				continue
+			}
+			var conjuncts []*sitter.Node
+			f.tsCollectAndConjuncts(p.ChildByFieldName("condition"), &conjuncts)
+			guardsWeak := false
+			for _, part := range conjuncts {
+				if f.tsExprIsWeakTruthyCheck(part, weak) {
+					guardsWeak = true
+					break
+				}
+			}
+			if !guardsWeak {
+				continue
+			}
+			// If the enclosing `if (secret)` has a fail-closed `else` branch,
+			// the empty-secret path rejects instead of failing open.
+			if alt := p.ChildByFieldName("alternative"); alt != nil {
+				if kind(alt) == "else_clause" {
+					alt = first(alt)
+				}
+				if f.tsBlockRejectsEmptySecret(alt, owner, env) || f.rejectsAuthentication(alt, owner, env) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsIsAuthGuardFunction(fn *sitter.Node, env *scope) bool {
+	if fn == nil || !isFunction(fn) {
+		return false
+	}
+	name := strings.ToLower(f.tsAuthFunctionName(fn))
+	for _, marker := range []string{
+		"auth", "verify", "checktoken", "requiretoken", "validatetoken",
+		"gate", "guard", "middleware", "bearer", "apikey", "protect",
+	} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	names := make(map[string]bool)
+	if params := fn.ChildByFieldName("parameters"); params != nil {
+		for p := range children(params) {
+			f.tsAddPatternNames(p, names)
+		}
+	}
+	if single := fn.ChildByFieldName("parameter"); single != nil {
+		f.tsAddPatternNames(single, names)
+	}
+	for param := range names {
+		switch strings.ToLower(param) {
+		case "req", "request", "res", "response", "reply", "next", "headers",
+			"authorization", "token", "accesstoken", "apikey", "bearer", "auth", "credentials", "ctx", "c":
+			return true
+		}
+	}
+	if body := fn.ChildByFieldName("body"); body != nil {
+		if f.tsNodeMentionsHeader(body, env) || f.rejectsAuthentication(body, fn, env) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *sourceFile) tsConditionFalsyWeakSecret(cond *sitter.Node, env *scope) *sitter.Node {
@@ -494,7 +721,7 @@ func (f *sourceFile) inspectTSFailOpenGuard(ifStmt, owner *sitter.Node, env *sco
 	if owner == nil {
 		owner = f.tsEnclosingFunction(ifStmt)
 	}
-	if owner == nil {
+	if !f.tsIsAuthGuardFunction(owner, env) {
 		return
 	}
 	if weak := f.tsConditionFalsyWeakSecret(cond, env); weak != nil && f.tsBlockFailOpenAllows(consequence) {
@@ -507,7 +734,12 @@ func (f *sourceFile) inspectTSFailOpenGuard(ifStmt, owner *sitter.Node, env *sco
 		return
 	}
 	weak := f.tsWeakSecretNodeIn(cond, env)
-	if weak == nil || !f.tsConditionHasAuthComparison(cond, weak, env) {
+	if weak == nil {
+		return
+	}
+	gated := f.tsConditionGatesRejectionOnWeak(cond, weak, env) ||
+		(f.tsConditionHasAuthComparison(cond, weak, env) && f.tsEnclosingIfGuardsWeakTruthy(ifStmt, weak, owner, env))
+	if !gated {
 		return
 	}
 	if f.tsWeakConditionGuarded(cond, weak, env) || f.tsWeakSecretGuarded(ifStmt, weak, owner, env) {
@@ -770,8 +1002,10 @@ func (f *sourceFile) tsAuthUseContext(node *sitter.Node, env *scope) bool {
 			cur = parent
 			continue
 		case "if_statement", "ternary_expression":
-			cond := parent.ChildByFieldName("condition")
-			return cond != nil && node.StartByte() >= cond.StartByte() && node.EndByte() <= cond.EndByte()
+			// A bare presence/falsiness check (`if (!rawToken) return ...`) is
+			// not itself an authorization check; comparisons and verifier calls
+			// inside the condition return true above.
+			return false
 		case "return_statement":
 			for anc := parent.Parent(); anc != nil; anc = anc.Parent() {
 				if isFunction(anc) {
@@ -819,9 +1053,174 @@ func (f *sourceFile) tsAuthUseContext(node *sitter.Node, env *scope) bool {
 	return false
 }
 
+func tsIsCallbackOrMagicLinkPath(route string) bool {
+	lower := strings.ToLower(strings.TrimSpace(route))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"/auth/callback", "/oauth/callback", "/login/callback", "/signin/callback",
+		"/magic-link", "/magic_link", "/verify-email", "/verify_email",
+		"/confirm-email", "/confirm_email", "/reset-password", "/reset_password",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return lower == "/callback" || strings.HasSuffix(lower, "/callback")
+}
+
+func tsIsCallbackOrMagicLinkName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"callback", "magiclink", "magic_link", "signinlink", "sign_in_link",
+		"loginlink", "login_link", "emaillink", "email_link",
+		"verifyemail", "verify_email", "confirmemail", "confirm_email",
+		"resetpassword", "reset_password", "redeemlink", "redeem_link",
+		"onetimelink", "one_time_link",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsConditionMatchesRouteLiteral(cond *sitter.Node, env *scope, match func(string) bool) bool {
+	cond = unwrapExpr(cond)
+	if cond == nil {
+		return false
+	}
+	// Do not treat negated path checks (`url.pathname !== "/auth/callback"` or
+	// `!url.pathname.startsWith("/auth/callback")`) as matching the route.
+	if kind(cond) == "unary_expression" && f.text(cond.ChildByFieldName("operator")) == "!" {
+		return false
+	}
+	matched := false
+	f.tsSubtree(cond, func(cur *sitter.Node) bool {
+		if kind(cur) == "binary_expression" {
+			op := f.text(cur.ChildByFieldName("operator"))
+			if op == "!==" || op == "!=" {
+				return false
+			}
+			if op == "===" || op == "==" {
+				for _, side := range []*sitter.Node{cur.ChildByFieldName("left"), cur.ChildByFieldName("right")} {
+					if lit := f.tsLiteralString(side, env); lit != nil && match(*lit) {
+						matched = true
+						return true
+					}
+				}
+			}
+			return false
+		}
+		if kind(cur) == "call_expression" {
+			// Skip negated calls like `!url.pathname.startsWith(...)`.
+			if p := cur.Parent(); p != nil && kind(p) == "unary_expression" && f.text(p.ChildByFieldName("operator")) == "!" {
+				return false
+			}
+			fn := unwrapExpr(cur.ChildByFieldName("function"))
+			if kind(fn) == "member_expression" {
+				switch f.text(fn.ChildByFieldName("property")) {
+				case "startsWith", "endsWith", "includes":
+					if lit := f.tsLiteralString(first(cur.ChildByFieldName("arguments")), env); lit != nil && match(*lit) {
+						matched = true
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	return matched
+}
+
+func (f *sourceFile) tsBlockHasMagicLinkRedemption(block *sitter.Node) bool {
+	if block == nil {
+		return false
+	}
+	redemption := false
+	f.tsSubtree(block, func(cur *sitter.Node) bool {
+		switch kind(cur) {
+		case "call_expression":
+			callee := strings.ToLower(f.text(cur.ChildByFieldName("function")))
+			for _, marker := range []string{"linktoken", "magiclink", "pendinglink", "signinlink", "loginlink", "verifyemail", "resettoken"} {
+				if strings.Contains(callee, marker) {
+					redemption = true
+					return true
+				}
+			}
+		case "string", "template_string":
+			if lit := f.literal(cur); lit != nil {
+				lower := strings.ToLower(*lit)
+				for _, phrase := range []string{"sign-in link", "signin link", "magic link", "login link", "verification link", "reset link", "one-time link"} {
+					if strings.Contains(lower, phrase) {
+						redemption = true
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	return redemption
+}
+
+func (f *sourceFile) tsInMagicLinkOrAuthCallback(n *sitter.Node, env *scope) bool {
+	var routeBlock *sitter.Node
+	for p := n; p != nil; p = p.Parent() {
+		if kind(p) == "if_statement" {
+			consequence := p.ChildByFieldName("consequence")
+			if consequence != nil && n.StartByte() >= consequence.StartByte() && n.EndByte() <= consequence.EndByte() {
+				cond := p.ChildByFieldName("condition")
+				if f.tsConditionMatchesRouteLiteral(cond, env, tsIsCallbackOrMagicLinkPath) {
+					return true
+				}
+				if routeBlock == nil && f.tsConditionMatchesRouteLiteral(cond, env, func(s string) bool {
+					return strings.HasPrefix(strings.TrimSpace(s), "/")
+				}) {
+					routeBlock = consequence
+				}
+			}
+		}
+		if isFunction(p) {
+			break
+		}
+	}
+	fn := f.tsEnclosingFunction(n)
+	if fn != nil {
+		if tsIsCallbackOrMagicLinkName(f.tsAuthFunctionName(fn)) {
+			return true
+		}
+		// Check enclosing route registration call such as app.get("/auth/callback", async (req) => ...).
+		if args := fn.Parent(); args != nil && kind(args) == "arguments" {
+			if call := args.Parent(); call != nil && kind(call) == "call_expression" {
+				if firstArg := first(args); firstArg != nil {
+					if lit := f.tsLiteralString(firstArg, env); lit != nil && tsIsCallbackOrMagicLinkPath(*lit) {
+						return true
+					}
+				}
+			}
+		}
+		scanScope := routeBlock
+		if scanScope == nil {
+			scanScope = fn.ChildByFieldName("body")
+		}
+		if f.tsBlockHasMagicLinkRedemption(scanScope) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *sourceFile) inspectTSQueryTokenExtraction(n *sitter.Node, env *scope) {
 	key, loc := f.tsQueryTokenExpr(n, env, 0)
 	if loc == nil || loc.Id() != n.Id() {
+		return
+	}
+	if f.tsInMagicLinkOrAuthCallback(n, env) {
 		return
 	}
 	if !f.tsAuthUseContext(n, env) {
@@ -834,6 +1233,9 @@ func (f *sourceFile) inspectTSQueryTokenExtraction(n *sitter.Node, env *scope) {
 
 func (f *sourceFile) inspectTSQueryTokenReference(n *sitter.Node, b binding, env *scope) {
 	if b.queryTokenKey == "" || b.queryTokenLoc == nil {
+		return
+	}
+	if f.tsInMagicLinkOrAuthCallback(n, env) {
 		return
 	}
 	if !f.tsAuthUseContext(n, env) {
@@ -883,12 +1285,29 @@ func tsConfigLikeText(text string) bool {
 	return false
 }
 
+func tsHasUntrustedContainerSegment(text string) bool {
+	for _, seg := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		switch seg {
+		case "claims", "claim", "payload", "token", "decoded", "request", "req", "headers", "header", "body", "params", "query":
+			return true
+		}
+	}
+	return false
+}
+
 func (f *sourceFile) tsIsConfigLikeExpr(n *sitter.Node) bool {
 	n = unwrapExpr(n)
 	if n == nil {
 		return false
 	}
+	if tsHasUntrustedContainerSegment(f.text(n)) {
+		return false
+	}
 	switch kind(n) {
+	case "this":
+		return true
 	case "member_expression", "subscript_expression":
 		return f.tsIsConfigLikeExpr(n.ChildByFieldName("object")) || tsConfigLikeText(f.text(n))
 	case "call_expression":
@@ -1080,6 +1499,60 @@ func (f *sourceFile) tsObjectHasAudienceOption(obj fields, env *scope) bool {
 	return false
 }
 
+// tsObjectNodeHasAudienceOption inspects an object literal for configured
+// audience/resource options, including conditional object spreads such as
+// `...(configuredAudience !== undefined && { audience: configuredAudience })`.
+func (f *sourceFile) tsObjectNodeHasAudienceOption(objNode *sitter.Node, env *scope, depth int) bool {
+	if objNode == nil || depth > 4 {
+		return false
+	}
+	objNode = unwrapExpr(f.tsConstNode(objNode, env))
+	if objNode == nil || kind(objNode) != "object" {
+		return false
+	}
+	if f.tsObjectHasAudienceOption(f.object(objNode), env) {
+		return true
+	}
+	for item := range children(objNode) {
+		if item.Kind() != "spread_element" {
+			continue
+		}
+		if f.tsSpreadExprHasAudienceOption(first(item), env, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsSpreadExprHasAudienceOption(expr *sitter.Node, env *scope, depth int) bool {
+	if expr == nil || depth > 6 {
+		return false
+	}
+	expr = unwrapExpr(expr)
+	if expr == nil {
+		return false
+	}
+	switch kind(expr) {
+	case "object":
+		return f.tsObjectNodeHasAudienceOption(expr, env, depth+1)
+	case "identifier":
+		resolved := f.tsConstNode(expr, env)
+		if resolved != nil && resolved.Id() != expr.Id() {
+			return f.tsSpreadExprHasAudienceOption(resolved, env, depth+1)
+		}
+	case "binary_expression":
+		op := f.text(expr.ChildByFieldName("operator"))
+		if op == "&&" || op == "||" || op == "??" {
+			return f.tsSpreadExprHasAudienceOption(expr.ChildByFieldName("right"), env, depth+1) ||
+				f.tsSpreadExprHasAudienceOption(expr.ChildByFieldName("left"), env, depth+1)
+		}
+	case "ternary_expression":
+		return f.tsSpreadExprHasAudienceOption(expr.ChildByFieldName("consequence"), env, depth+1) ||
+			f.tsSpreadExprHasAudienceOption(expr.ChildByFieldName("alternative"), env, depth+1)
+	}
+	return false
+}
+
 func (f *sourceFile) tsCallHasAudienceOption(n *sitter.Node, env *scope) bool {
 	if n == nil || kind(n) != "call_expression" {
 		return false
@@ -1096,8 +1569,7 @@ func (f *sourceFile) tsCallHasAudienceOption(n *sitter.Node, env *scope) bool {
 				if resolved == nil || kind(unwrapExpr(resolved)) != "object" {
 					continue
 				}
-				opts := f.object(resolved)
-				if f.tsObjectHasAudienceOption(opts, env) {
+				if f.tsObjectNodeHasAudienceOption(resolved, env, 0) {
 					return true
 				}
 			}
@@ -1585,11 +2057,14 @@ func (f *sourceFile) inspectTSJWTCall(n *sitter.Node, env *scope) {
 	if optionArg != nil {
 		resolved := f.tsConstNode(optionArg, env)
 		if resolved != nil && kind(unwrapExpr(resolved)) == "object" {
-			opts := f.object(resolved)
-			if !opts.complete {
-				return
+			if f.tsObjectNodeHasAudienceOption(resolved, env, 0) {
+				hasAudience = true
+			} else {
+				opts := f.object(resolved)
+				if !opts.complete {
+					return
+				}
 			}
-			hasAudience = f.tsObjectHasAudienceOption(opts, env)
 		} else if kind(unwrapExpr(resolved)) == "identifier" {
 			// Unknown external options object: do not guess its keys.
 			return
@@ -1771,6 +2246,39 @@ func (f *sourceFile) tsAuthFunctionName(fn *sitter.Node) string {
 	return f.tsAuthFnNames[fn.Id()]
 }
 
+func (f *sourceFile) tsVerifyAccessTokenDelegatesOrStaticSecret(body *sitter.Node, env *scope) bool {
+	if body == nil {
+		return false
+	}
+	delegates := false
+	hasTimingSafe := false
+	hasJWTOrIntrospect := f.tsBodyHasIntrospectionCall(body, env)
+	f.tsSubtree(body, func(n *sitter.Node) bool {
+		if kind(n) != "call_expression" {
+			return false
+		}
+		if f.tsJWTKind(n, env) != "" {
+			hasJWTOrIntrospect = true
+			return false
+		}
+		fn := unwrapExpr(n.ChildByFieldName("function"))
+		if kind(fn) == "member_expression" {
+			prop := f.text(fn.ChildByFieldName("property"))
+			if prop == "verifyAccessToken" || prop == "verifyToken" {
+				delegates = true
+				return true
+			}
+			if prop == "timingSafeEqual" {
+				hasTimingSafe = true
+			}
+		} else if kind(fn) == "identifier" && f.text(fn) == "timingSafeEqual" {
+			hasTimingSafe = true
+		}
+		return false
+	})
+	return delegates || (hasTimingSafe && !hasJWTOrIntrospect)
+}
+
 func (f *sourceFile) inspectTSVerifyAccessTokenFunction(fn *sitter.Node, env *scope) {
 	if fn == nil || f.tsAuthFunctionName(fn) != "verifyAccessToken" {
 		return
@@ -1780,6 +2288,9 @@ func (f *sourceFile) inspectTSVerifyAccessTokenFunction(fn *sitter.Node, env *sc
 		return
 	}
 	if f.tsReportedJWTFns != nil && f.tsReportedJWTFns[fn.Id()] {
+		return
+	}
+	if f.tsVerifyAccessTokenDelegatesOrStaticSecret(body, env) {
 		return
 	}
 	if f.tsBodyChecksAudience(body, env) || f.tsBodyIntrospectsAndChecks(body, env) {

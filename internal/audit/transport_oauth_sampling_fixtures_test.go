@@ -41,7 +41,7 @@ func TestTransportOAuthSamplingFixtures(t *testing.T) {
 		len(report.Coverage.ParseErrors) != 0 ||
 		len(report.Coverage.UnresolvedRegistrations) != 0 ||
 		report.Coverage.FilesScanned != 26 ||
-		report.Coverage.ToolsDiscovered != 3 ||
+		report.Coverage.ToolsDiscovered != 5 ||
 		report.Coverage.TransportsDiscovered != 9 {
 		t.Fatalf("unexpected vuln coverage: summary=%+v coverage=%+v", report.Summary, report.Coverage)
 	}

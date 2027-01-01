@@ -324,6 +324,24 @@ func (f *sourceFile) moduleBindingWithIndicator(source *sitter.Node, record bool
 	return b
 }
 
+func isMCPServerSDKImport(spec string) bool {
+	if strings.HasPrefix(spec, "@modelcontextprotocol/sdk/") {
+		return strings.HasPrefix(spec, "@modelcontextprotocol/sdk/server/") ||
+			spec == "@modelcontextprotocol/sdk/server"
+	}
+	if spec == "@modelcontextprotocol/server" || strings.HasPrefix(spec, "@modelcontextprotocol/server/") ||
+		spec == "@modelcontextprotocol/node" || strings.HasPrefix(spec, "@modelcontextprotocol/node/") ||
+		spec == "@modelcontextprotocol/express" || strings.HasPrefix(spec, "@modelcontextprotocol/express/") ||
+		spec == "@modelcontextprotocol/core" || strings.HasPrefix(spec, "@modelcontextprotocol/core/") {
+		return true
+	}
+	return spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") ||
+		spec == "tmcp" || strings.HasPrefix(spec, "tmcp/") ||
+		spec == "@remote-mcp/server" || strings.HasPrefix(spec, "@remote-mcp/server/") ||
+		spec == "agents/mcp" || strings.HasPrefix(spec, "agents/mcp/") ||
+		isNestJSPackage(spec)
+}
+
 func (f *sourceFile) recordMCPImport(spec string, line int) {
 	if strings.HasPrefix(spec, "@modelcontextprotocol/") ||
 		spec == "fastmcp" || strings.HasPrefix(spec, "fastmcp/") ||
@@ -333,6 +351,9 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 		isNestJSPackage(spec) {
 		if f.sdkLine == 0 || line < f.sdkLine {
 			f.sdkLine = line
+		}
+		if isMCPServerSDKImport(spec) {
+			f.mcpServerSDK = true
 		}
 		return
 	}
@@ -384,7 +405,7 @@ func (f *sourceFile) recordMCPImport(spec string, line int) {
 
 func (f *sourceFile) recordDispatchLiteral(n *sitter.Node) {
 	if value := f.literal(n); value != nil {
-		if *value == "tools/list" || *value == "tools/call" || strings.EqualFold(*value, "jsonrpc") {
+		if *value == "tools/list" || *value == "tools/call" {
 			f.mcpJSONRPC = true
 		}
 		if f.listLine == 0 || f.callLine == 0 {

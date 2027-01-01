@@ -145,18 +145,32 @@ func (f *sourceFile) promptStringValueInEnv(n *sitter.Node, env *scope) (*string
 // extractAllTemplateLiterals captures bounded static return/template strings
 // while the file's CST is still open so cross-file summaries stay CST-free.
 func (f *sourceFile) extractAllTemplateLiterals() {
+	if f.remaining < 0 {
+		return
+	}
 	if f.fnTemplateFragments == nil {
 		f.fnTemplateFragments = make(map[uintptr][]promptTemplateFragment)
 	}
+	saved := f.remaining
+	// Template pre-capture runs across every function in case it is imported as
+	// a prompt handler elsewhere. Isolate its work under a dedicated cap so
+	// large documentation strings in non-prompt helpers cannot exhaust the
+	// file's primary parse budget and drop exports with resource_limit.
+	totalLimit := max(saved, maxPromptTemplates*maxPromptTemplateBytes)
+	totalSpent := 0
 	for _, fn := range f.functionNodes {
-		if f.remaining < 0 {
-			return
+		if totalSpent >= totalLimit {
+			break
 		}
+		fnBudget := min(totalLimit-totalSpent, maxFunctionTemplateFragments*maxPromptTemplateBytes)
+		f.remaining = fnBudget
 		fragments := f.extractTemplateFragmentsFromFunction(fn)
+		totalSpent += fnBudget - max(f.remaining, 0)
 		if len(fragments) > 0 {
 			f.fnTemplateFragments[fn.Id()] = fragments
 		}
 	}
+	f.remaining = saved
 	for id, body := range f.bodies {
 		if fragments, ok := f.fnTemplateFragments[id]; ok {
 			body.templateLiterals = fragments

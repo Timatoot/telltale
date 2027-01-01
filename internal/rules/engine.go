@@ -199,6 +199,9 @@ func EvaluateSurfaces(tools []model.ToolFact, resources []model.ResourceFact, ma
 	}
 	byHandler := make(map[handler][]opengrep.SinkMatch)
 	for _, m := range matches {
+		if m.IsSamplingRule() {
+			continue
+		}
 		key := handler{cmp.Or(m.SurfaceID, m.ToolID), m.HandlerSpan}
 		byHandler[key] = append(byHandler[key], m)
 	}
@@ -266,6 +269,9 @@ func EvaluatePromptsAndInstructions(prompts []model.PromptFact, instructions []m
 	byHandler := make(map[handler][]opengrep.SinkMatch)
 	bySurface := make(map[string][]opengrep.SinkMatch)
 	for _, m := range matches {
+		if m.IsSamplingRule() {
+			continue
+		}
 		surfaceID := cmp.Or(m.SurfaceID, m.ToolID)
 		if m.HandlerSpan == (model.Location{}) && surfaceID != "" {
 			bySurface[surfaceID] = append(bySurface[surfaceID], m)

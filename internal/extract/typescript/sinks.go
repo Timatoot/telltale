@@ -880,6 +880,9 @@ func (m *moduleSummary) joinBodyPos(t *model.ToolFact, body *handlerBody, branch
 					}
 				}
 				if match.TaintedParameter == "" || !params[match.TaintedParameter] {
+					if match.IsSamplingRule() {
+						continue
+					}
 					match.TaintedParameter = ""
 					if m.taintGaps == nil {
 						m.taintGaps = make(map[string]bool)

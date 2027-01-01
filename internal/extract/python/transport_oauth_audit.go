@@ -95,6 +95,52 @@ func (f *sourceFile) isPyEnvLookupCall(n *sitter.Node, env *scope) (*sitter.Node
 	return nil, false
 }
 
+func isPyAuthSecretEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return false
+	}
+	for _, nonSecretSuffix := range []string{
+		"_URL", "_URI", "_ENDPOINT", "_HOST", "_PORT", "_DIR", "_PATH", "_ROOT", "_FILE",
+		"_ENABLED", "_DISABLED", "_FLAG", "_TIMEOUT", "_TTL", "_HEADER", "_NAME",
+		"_ISSUER", "_AUDIENCE", "_SCOPE", "_SCOPES", "_MODE", "_TYPE", "_FORMAT",
+		"_REGION", "_BUCKET", "_PIPE", "_ENV", "_IGNORE",
+	} {
+		if strings.HasSuffix(upper, nonSecretSuffix) {
+			return false
+		}
+	}
+	segments := strings.FieldsFunc(upper, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.'
+	})
+	for _, seg := range segments {
+		switch seg {
+		case "TOKEN", "SECRET", "APIKEY", "PASSWORD", "PASSWD", "BEARER",
+			"JWT", "HMAC", "SIGNING", "CREDENTIAL", "CREDENTIALS", "PASSPHRASE", "KEY", "AUTH":
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyEnvLookupIsAuthSecret(args *sitter.Node, env *scope) bool {
+	if args == nil {
+		return false
+	}
+	keyArg := f.keyword(args, "key")
+	if keyArg == nil {
+		keyArg = firstChild(args)
+		if keyArg != nil && (keyArg.Kind() == "keyword_argument" || keyArg.Kind() == "list_splat" || keyArg.Kind() == "dictionary_splat") {
+			return false
+		}
+	}
+	lit := f.metadataLiteral(keyArg, env)
+	if lit == nil {
+		return false
+	}
+	return isPyAuthSecretEnvKey(*lit)
+}
+
 func (f *sourceFile) pyEnvLookupHasEmptyDefault(args *sitter.Node, env *scope) bool {
 	if args == nil {
 		return true
@@ -124,7 +170,8 @@ func (f *sourceFile) pyEnvLookupHasEmptyDefault(args *sitter.Node, env *scope) b
 }
 
 // pyEmptyEnvSecret reports whether an expression originates from an
-// environment lookup whose missing-value fallback is empty or absent.
+// auth-secret-shaped environment lookup whose missing-value fallback is empty
+// or absent.
 func (f *sourceFile) pyEmptyEnvSecret(n *sitter.Node, env *scope, depth int) bool {
 	if n == nil || depth > 12 || env == nil {
 		return false
@@ -138,22 +185,18 @@ func (f *sourceFile) pyEmptyEnvSecret(n *sitter.Node, env *scope, depth int) boo
 		return env.lookup(f.text(n)).emptyEnvSecret
 	case "call":
 		if args, ok := f.isPyEnvLookupCall(n, env); ok {
-			return f.pyEnvLookupHasEmptyDefault(args, env)
+			return f.pyEnvLookupIsAuthSecret(args, env) && f.pyEnvLookupHasEmptyDefault(args, env)
 		}
 		fn := n.ChildByFieldName("function")
 		if fn != nil && fn.Kind() == "identifier" {
 			switch f.text(fn) {
-			case "str", "bytes", "bool":
+			case "str", "bytes":
 				return f.pyEmptyEnvSecret(firstChild(n.ChildByFieldName("arguments")), env, depth+1)
 			}
 		}
-		// A formatted/concatenated string or transform wrapping an env lookup.
-		for arg := range children(n.ChildByFieldName("arguments")) {
-			if arg.Kind() == "keyword_argument" {
-				arg = arg.ChildByFieldName("value")
-			}
-			if f.pyEmptyEnvSecret(arg, env, depth+1) {
-				return true
+		if fn != nil && fn.Kind() == "attribute" {
+			if isAuthScalarTransform(f.text(fn.ChildByFieldName("attribute"))) {
+				return f.pyEmptyEnvSecret(fn.ChildByFieldName("object"), env, depth+1)
 			}
 		}
 		return false
@@ -165,20 +208,13 @@ func (f *sourceFile) pyEmptyEnvSecret(n *sitter.Node, env *scope, depth int) boo
 		return f.pyEmptyEnvSecret(n.ChildByFieldName("left"), env, depth+1) ||
 			f.pyEmptyEnvSecret(n.ChildByFieldName("right"), env, depth+1)
 	case "binary_operator":
+		op := n.ChildByFieldName("operator")
+		if op == nil || f.text(op) != "+" {
+			return false
+		}
 		return f.pyEmptyEnvSecret(n.ChildByFieldName("left"), env, depth+1) ||
 			f.pyEmptyEnvSecret(n.ChildByFieldName("right"), env, depth+1)
 	case "string", "concatenated_string", "interpolation":
-		for child := range children(n) {
-			if child.Kind() == "interpolation" || child.Kind() == "expression" || child.Kind() == "call" ||
-				child.Kind() == "identifier" || child.Kind() == "attribute" || child.Kind() == "binary_operator" ||
-				child.Kind() == "boolean_operator" || child.Kind() == "concatenated_string" || child.Kind() == "string" {
-				if f.pyEmptyEnvSecret(child, env, depth+1) {
-					return true
-				}
-			}
-		}
-		// An interpolation may wrap its expression in an unnamed child; scan all
-		// named children through the interpolation node.
 		for child := range children(n) {
 			if child.Kind() == "interpolation" {
 				for inner := range children(child) {
@@ -186,12 +222,27 @@ func (f *sourceFile) pyEmptyEnvSecret(n *sitter.Node, env *scope, depth int) boo
 						return true
 					}
 				}
+				continue
+			}
+			if child.Kind() == "expression" || child.Kind() == "call" ||
+				child.Kind() == "identifier" || child.Kind() == "attribute" || child.Kind() == "binary_operator" ||
+				child.Kind() == "boolean_operator" || child.Kind() == "concatenated_string" || child.Kind() == "string" {
+				if f.pyEmptyEnvSecret(child, env, depth+1) {
+					return true
+				}
 			}
 		}
 		return false
 	case "conditional_expression":
-		return f.pyEmptyEnvSecret(nthChild(n, 0), env, depth+1) ||
-			f.pyEmptyEnvSecret(nthChild(n, 2), env, depth+1)
+		// Only propagate when the conditional is a direct empty-fallback
+		// expression (e.g. `TOKEN if TOKEN else ""`), never arbitrary
+		// path/config selection.
+		body := nthChild(n, 0)
+		alt := nthChild(n, 2)
+		if f.pyEmptyEnvSecret(body, env, depth+1) && f.isAbsentAuthLiteral(alt) {
+			return true
+		}
+		return f.pyEmptyEnvSecret(alt, env, depth+1) && f.isAbsentAuthLiteral(body)
 	}
 	return false
 }
@@ -394,7 +445,7 @@ func (f *sourceFile) pyWeakSecretNodeIn(n *sitter.Node, env *scope) *sitter.Node
 			return true
 		}
 		if cur.Kind() == "call" {
-			if args, ok := f.isPyEnvLookupCall(cur, env); ok && f.pyEnvLookupHasEmptyDefault(args, env) {
+			if args, ok := f.isPyEnvLookupCall(cur, env); ok && f.pyEnvLookupIsAuthSecret(args, env) && f.pyEnvLookupHasEmptyDefault(args, env) {
 				found = cur
 				return true
 			}
@@ -414,6 +465,16 @@ func (f *sourceFile) pyNodeMentionsWeak(n, weak *sitter.Node, env *scope) bool {
 		if cur.Id() == weak.Id() || strings.TrimSpace(f.text(cur)) == target || f.pySameSecretExpr(cur, weak, env) {
 			found = true
 			return true
+		}
+		if cur.Kind() == "identifier" && env != nil {
+			if b := env.lookup(f.text(cur)); b.emptyEnvSecret && b.emptyEnvSecretNode != nil {
+				for _, cand := range f.pyWeakSecretCandidates(cur, env) {
+					if f.pySameSecretExpr(cand, weak, env) {
+						found = true
+						return true
+					}
+				}
+			}
 		}
 		return false
 	})
@@ -446,6 +507,88 @@ func (f *sourceFile) pyNodeMentionsHeader(n *sitter.Node, env *scope) bool {
 	return found
 }
 
+func (f *sourceFile) pyIsLiteralOrConstantOperand(n *sitter.Node) bool {
+	n = unwrapPyExpr(n)
+	if n == nil {
+		return true
+	}
+	switch n.Kind() {
+	case "string", "concatenated_string", "integer", "float", "true", "false", "none", "tuple", "list", "set":
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) pyExprIsWeakTruthyCheck(n, weak *sitter.Node, env *scope) bool {
+	n = unwrapPyExpr(n)
+	if n == nil || weak == nil {
+		return false
+	}
+	if f.pySameSecretExpr(n, weak, env) {
+		return true
+	}
+	switch n.Kind() {
+	case "call":
+		fn := n.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "identifier" && f.text(fn) == "bool" {
+			return f.pySameSecretExpr(firstChild(n.ChildByFieldName("arguments")), weak, env)
+		}
+	case "comparison_operator":
+		op := n.ChildByFieldName("operators")
+		left, right := firstChild(n), nthChild(n, 1)
+		if op == nil || left == nil || right == nil || nthChild(n, 2) != nil {
+			return false
+		}
+		switch op.Kind() {
+		case "!=", "is not":
+			if f.pySameSecretExpr(left, weak, env) && f.isAbsentAuthLiteral(right) {
+				return true
+			}
+			if f.pySameSecretExpr(right, weak, env) && f.isAbsentAuthLiteral(left) {
+				return true
+			}
+		case ">":
+			if left.Kind() == "call" && f.text(left.ChildByFieldName("function")) == "len" &&
+				f.pySameSecretExpr(firstChild(left.ChildByFieldName("arguments")), weak, env) &&
+				f.text(unwrapPyExpr(right)) == "0" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyCollectAndConjuncts(cond *sitter.Node, out *[]*sitter.Node) {
+	cond = unwrapPyExpr(cond)
+	if cond == nil {
+		return
+	}
+	if cond.Kind() == "boolean_operator" {
+		if op := cond.ChildByFieldName("operator"); op != nil && op.Kind() == "and" {
+			f.pyCollectAndConjuncts(cond.ChildByFieldName("left"), out)
+			f.pyCollectAndConjuncts(cond.ChildByFieldName("right"), out)
+			return
+		}
+	}
+	*out = append(*out, cond)
+}
+
+func (f *sourceFile) pyOperandIsSuppliedCredential(n, weak *sitter.Node, env *scope) bool {
+	n = unwrapPyExpr(n)
+	if n == nil || f.pyIsLiteralOrConstantOperand(n) {
+		return false
+	}
+	if f.pyNodeMentionsWeak(n, weak, env) || f.pyEmptyEnvSecret(n, env, 0) {
+		return false
+	}
+	if f.pyNodeMentionsHeader(n, env) {
+		return true
+	}
+	// Accept non-env runtime values (e.g. a supplied header/token parameter or
+	// derived local variable such as `supplied = (x_token or "").encode()`).
+	return true
+}
+
 func (f *sourceFile) pyConditionHasAuthComparison(cond, weak *sitter.Node, env *scope) bool {
 	if cond == nil || weak == nil {
 		return false
@@ -454,11 +597,22 @@ func (f *sourceFile) pyConditionHasAuthComparison(cond, weak *sitter.Node, env *
 	f.pythonSubtree(cond, func(n *sitter.Node) bool {
 		switch n.Kind() {
 		case "comparison_operator":
-			for operand := range children(n) {
-				if f.pyNodeMentionsWeak(operand, weak, env) || f.pyNodeMentionsHeader(operand, env) {
-					hasAuthComparison = true
-					return true
-				}
+			op := n.ChildByFieldName("operators")
+			left, right := firstChild(n), nthChild(n, 1)
+			if op == nil || left == nil || right == nil || nthChild(n, 2) != nil {
+				return false
+			}
+			opKind := op.Kind()
+			if opKind != "==" && opKind != "!=" {
+				return false
+			}
+			if f.pyNodeMentionsWeak(left, weak, env) && f.pyOperandIsSuppliedCredential(right, weak, env) {
+				hasAuthComparison = true
+				return true
+			}
+			if f.pyNodeMentionsWeak(right, weak, env) && f.pyOperandIsSuppliedCredential(left, weak, env) {
+				hasAuthComparison = true
+				return true
 			}
 		case "call":
 			fn := n.ChildByFieldName("function")
@@ -469,11 +623,20 @@ func (f *sourceFile) pyConditionHasAuthComparison(cond, weak *sitter.Node, env *
 				}
 				lower := strings.ToLower(resolved)
 				if strings.Contains(lower, "compare") || strings.Contains(lower, "equal") || pyAuthCallName(resolved) {
+					hasWeak, hasSupplied := false, false
 					for arg := range children(n.ChildByFieldName("arguments")) {
-						if f.pyNodeMentionsWeak(arg, weak, env) || f.pyNodeMentionsHeader(arg, env) {
-							hasAuthComparison = true
-							return true
+						if arg.Kind() == "keyword_argument" {
+							arg = arg.ChildByFieldName("value")
 						}
+						if f.pyNodeMentionsWeak(arg, weak, env) {
+							hasWeak = true
+						} else if f.pyOperandIsSuppliedCredential(arg, weak, env) {
+							hasSupplied = true
+						}
+					}
+					if hasWeak && hasSupplied {
+						hasAuthComparison = true
+						return true
 					}
 				}
 			}
@@ -481,6 +644,183 @@ func (f *sourceFile) pyConditionHasAuthComparison(cond, weak *sitter.Node, env *
 		return false
 	})
 	return hasAuthComparison
+}
+
+func (f *sourceFile) pyConditionGatesRejectionOnWeak(cond, weak *sitter.Node, env *scope) bool {
+	var conjuncts []*sitter.Node
+	f.pyCollectAndConjuncts(cond, &conjuncts)
+	if len(conjuncts) < 2 {
+		return false
+	}
+	hasWeakTruthy := false
+	hasAuthCheck := false
+	for _, part := range conjuncts {
+		if f.pyExprIsWeakTruthyCheck(part, weak, env) {
+			hasWeakTruthy = true
+			continue
+		}
+		if f.pyConditionHasAuthComparison(part, weak, env) {
+			hasAuthCheck = true
+		}
+	}
+	return hasWeakTruthy && hasAuthCheck
+}
+
+func (f *sourceFile) pyEnclosingIfGuardsWeakTruthy(ifStmt, weak *sitter.Node, env *scope) bool {
+	for p := ifStmt.Parent(); p != nil; p = p.Parent() {
+		if p.Kind() == "function_definition" || p.Kind() == "class_definition" || p.Kind() == "lambda" {
+			return false
+		}
+		if p.Kind() == "if_statement" || p.Kind() == "elif_clause" {
+			consequence := p.ChildByFieldName("consequence")
+			if consequence == nil || ifStmt.StartByte() < consequence.StartByte() || ifStmt.EndByte() > consequence.EndByte() {
+				continue
+			}
+			var conjuncts []*sitter.Node
+			f.pyCollectAndConjuncts(p.ChildByFieldName("condition"), &conjuncts)
+			guardsWeak := false
+			for _, part := range conjuncts {
+				if f.pyExprIsWeakTruthyCheck(part, weak, env) {
+					guardsWeak = true
+					break
+				}
+			}
+			if !guardsWeak {
+				continue
+			}
+			// If the enclosing `if secret:` has an `else:` branch that rejects
+			// auth, the empty-secret path is fail-closed, not fail-open.
+			if alt := p.ChildByFieldName("alternative"); alt != nil && alt.Kind() == "else_clause" {
+				if f.pyBlockRejectsAuth(alt.ChildByFieldName("body"), env) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyIsSystemExitRaise(stmt *sitter.Node) bool {
+	if stmt == nil || stmt.Kind() != "raise_statement" {
+		return false
+	}
+	exc := unwrapPyExpr(firstChild(stmt))
+	if exc == nil {
+		return false
+	}
+	if exc.Kind() == "call" {
+		exc = unwrapPyExpr(exc.ChildByFieldName("function"))
+	}
+	return exc != nil && strings.TrimSpace(f.text(exc)) == "SystemExit"
+}
+
+func (f *sourceFile) pyBlockRejectsAuth(block *sitter.Node, env *scope) bool {
+	if block == nil {
+		return false
+	}
+	for stmt := range children(block) {
+		switch stmt.Kind() {
+		case "raise_statement":
+			if f.pyIsSystemExitRaise(stmt) {
+				return false
+			}
+			return true
+		case "return_statement":
+			if f.rejectsReturnStmt(stmt, env) {
+				return true
+			}
+			if first := firstChild(stmt); first != nil && first.Kind() == "false" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyBlockRejectsWithHTTPStatus(block *sitter.Node, env *scope) bool {
+	if block == nil {
+		return false
+	}
+	found := false
+	f.pythonSubtree(block, func(n *sitter.Node) bool {
+		switch n.Kind() {
+		case "return_statement":
+			if f.rejectsReturnStmt(n, env) {
+				found = true
+				return true
+			}
+		case "raise_statement":
+			if f.pyIsSystemExitRaise(n) {
+				return false
+			}
+			exc := unwrapPyExpr(firstChild(n))
+			if exc != nil && exc.Kind() == "call" {
+				fn := f.text(exc.ChildByFieldName("function"))
+				lower := strings.ToLower(fn)
+				if strings.Contains(lower, "httpexception") || strings.Contains(lower, "authenticationerror") ||
+					strings.Contains(lower, "unauthorized") || strings.Contains(lower, "forbidden") ||
+					strings.Contains(lower, "permissiondenied") {
+					found = true
+					return true
+				}
+				args := exc.ChildByFieldName("arguments")
+				if code := f.keyword(args, "status_code"); code != nil {
+					t := strings.TrimSpace(f.text(code))
+					if t == "401" || t == "403" || strings.Contains(t, "401") || strings.Contains(t, "403") {
+						found = true
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func (f *sourceFile) pyIsAuthGuardFunction(fn *sitter.Node, env *scope) bool {
+	if fn == nil || fn.Kind() != "function_definition" {
+		return false
+	}
+	name := strings.ToLower(f.text(fn.ChildByFieldName("name")))
+	for _, marker := range []string{
+		"auth", "verify", "check_token", "require_token", "validate_token",
+		"gate", "guard", "middleware", "dispatch", "__call__", "bearer", "api_key", "protect",
+	} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	if params := fn.ChildByFieldName("parameters"); params != nil {
+		for param := range children(params) {
+			if ident := parameterName(param); ident != nil {
+				pname := strings.ToLower(f.text(ident))
+				switch pname {
+				case "request", "req", "headers", "authorization", "auth_header",
+					"x_token", "x_api_key", "api_key", "token", "access_token",
+					"bearer", "credentials", "creds", "auth", "scope", "call_next", "next", "websocket":
+					return true
+				}
+			}
+			raw := f.text(param)
+			for _, marker := range []string{
+				"Header(", "Security(", "Depends(", "HTTPBearer", "HTTPAuthorizationCredentials",
+				"APIKeyHeader", "Request", "HTTPConnection", "WebSocket",
+			} {
+				if strings.Contains(raw, marker) {
+					return true
+				}
+			}
+		}
+	}
+	body := fn.ChildByFieldName("body")
+	if body != nil {
+		if f.pyBlockRejectsWithHTTPStatus(body, env) || f.pyNodeMentionsHeader(body, env) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *sourceFile) pyConditionFalsyWeakSecret(cond *sitter.Node, env *scope) *sitter.Node {
@@ -553,6 +893,10 @@ func (f *sourceFile) inspectPyFailOpenGuard(ifStmt *sitter.Node, env *scope) {
 	if cond == nil || consequence == nil {
 		return
 	}
+	fn := pyEnclosingFunction(ifStmt)
+	if !f.pyIsAuthGuardFunction(fn, env) {
+		return
+	}
 	// if not secret: return True / call_next()
 	if weak := f.pyConditionFalsyWeakSecret(cond, env); weak != nil && f.pyBlockFailOpenAllows(consequence, env) {
 		f.recordTransportAuthIssue(ruleAuthFailOpenSecret, "auth_fail_open_secret", ifStmt,
@@ -560,13 +904,19 @@ func (f *sourceFile) inspectPyFailOpenGuard(ifStmt *sitter.Node, env *scope) {
 			strings.TrimSpace(f.text(weak)))
 		return
 	}
-	// if secret and ... / mismatch check: reject branch is skipped when the
-	// secret falls back to empty, unless a non-empty guard protects it.
-	if !f.pyBlockRejectsEmptySecret(consequence, env) {
+	// if secret and <auth mismatch>: reject (or nested inside `if secret:`).
+	// Reject branch is skipped when the secret falls back to empty, unless a
+	// non-empty guard protects it.
+	if !f.pyBlockRejectsAuth(consequence, env) {
 		return
 	}
 	weak := f.pyWeakSecretNodeIn(cond, env)
-	if weak == nil || !f.pyConditionHasAuthComparison(cond, weak, env) {
+	if weak == nil {
+		return
+	}
+	gated := f.pyConditionGatesRejectionOnWeak(cond, weak, env) ||
+		(f.pyConditionHasAuthComparison(cond, weak, env) && f.pyEnclosingIfGuardsWeakTruthy(ifStmt, weak, env))
+	if !gated {
 		return
 	}
 	if f.pyWeakConditionGuarded(cond, weak, env) || f.pyWeakSecretGuarded(ifStmt, weak, env) {
@@ -790,8 +1140,10 @@ func (f *sourceFile) pyAuthUseContext(node *sitter.Node, env *scope) bool {
 			cur = parent
 			continue
 		case "if_statement", "elif_clause":
-			cond := parent.ChildByFieldName("condition")
-			return cond != nil && node.StartByte() >= cond.StartByte() && node.EndByte() <= cond.EndByte()
+			// A bare presence/falsiness check (`if not raw_token:`) is not
+			// itself an authorization check; comparisons and verifier calls
+			// inside the condition return true above.
+			return false
 		case "return_statement":
 			// Returning a token from an auth-named helper counts as an auth use.
 			for anc := parent.Parent(); anc != nil; anc = anc.Parent() {
@@ -841,9 +1193,104 @@ func (f *sourceFile) pyAuthUseContext(node *sitter.Node, env *scope) bool {
 	return false
 }
 
+func pyIsCallbackOrMagicLinkPath(route string) bool {
+	lower := strings.ToLower(strings.TrimSpace(route))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"/auth/callback", "/oauth/callback", "/login/callback", "/signin/callback",
+		"/magic-link", "/magic_link", "/verify-email", "/verify_email",
+		"/confirm-email", "/confirm_email", "/reset-password", "/reset_password",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return lower == "/callback" || strings.HasSuffix(lower, "/callback")
+}
+
+func pyIsCallbackOrMagicLinkName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"callback", "magiclink", "magic_link", "signinlink", "sign_in_link",
+		"loginlink", "login_link", "emaillink", "email_link",
+		"verifyemail", "verify_email", "confirmemail", "confirm_email",
+		"resetpassword", "reset_password", "redeemlink", "redeem_link",
+		"onetimelink", "one_time_link",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyInMagicLinkOrAuthCallback(n *sitter.Node, env *scope) bool {
+	fn := pyEnclosingFunction(n)
+	if fn == nil {
+		return false
+	}
+	if pyIsCallbackOrMagicLinkName(f.text(fn.ChildByFieldName("name"))) {
+		return true
+	}
+	if dec := fn.Parent(); dec != nil && dec.Kind() == "decorated_definition" {
+		for child := range children(dec) {
+			if child.Kind() != "decorator" {
+				continue
+			}
+			call := unwrapPyExpr(firstChild(child))
+			if call == nil || call.Kind() != "call" {
+				continue
+			}
+			if firstArg := firstChild(call.ChildByFieldName("arguments")); firstArg != nil {
+				if lit := f.metadataLiteral(firstArg, env); lit != nil && pyIsCallbackOrMagicLinkPath(*lit) {
+					return true
+				}
+			}
+		}
+	}
+	if body := fn.ChildByFieldName("body"); body != nil {
+		redemption := false
+		f.pythonSubtree(body, func(cur *sitter.Node) bool {
+			switch cur.Kind() {
+			case "call":
+				callee := strings.ToLower(f.text(cur.ChildByFieldName("function")))
+				for _, marker := range []string{"link_token", "linktoken", "magic_link", "magiclink", "pending_link", "signin_link", "login_link", "verify_email", "reset_token"} {
+					if strings.Contains(callee, marker) {
+						redemption = true
+						return true
+					}
+				}
+			case "string", "concatenated_string":
+				if lit := f.metadataLiteral(cur, env); lit != nil {
+					lower := strings.ToLower(*lit)
+					for _, phrase := range []string{"sign-in link", "signin link", "magic link", "login link", "verification link", "reset link", "one-time link"} {
+						if strings.Contains(lower, phrase) {
+							redemption = true
+							return true
+						}
+					}
+				}
+			}
+			return false
+		})
+		if redemption {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *sourceFile) inspectPyQueryTokenExtraction(n *sitter.Node, env *scope) {
 	_, loc := f.pyQueryTokenExpr(n, env, 0)
 	if loc == nil || loc.Id() != n.Id() {
+		return
+	}
+	if f.pyInMagicLinkOrAuthCallback(n, env) {
 		return
 	}
 	if !f.pyAuthUseContext(n, env) {
@@ -857,6 +1304,9 @@ func (f *sourceFile) inspectPyQueryTokenExtraction(n *sitter.Node, env *scope) {
 
 func (f *sourceFile) inspectPyQueryTokenReference(n *sitter.Node, b binding, env *scope) {
 	if b.queryTokenKey == "" || b.queryTokenLoc == nil {
+		return
+	}
+	if f.pyInMagicLinkOrAuthCallback(n, env) {
 		return
 	}
 	if !f.pyAuthUseContext(n, env) {
@@ -885,6 +1335,124 @@ func (f *sourceFile) isPyJWTDecode(n *sitter.Node, fn *sitter.Node, env *scope) 
 	return false
 }
 
+func (f *sourceFile) pyOptionsDictDisablesAudience(opts *sitter.Node, env *scope) bool {
+	opts = unwrapPyExpr(opts)
+	if opts == nil || opts.Kind() != "dictionary" {
+		return false
+	}
+	for pair := range children(opts) {
+		if pair.Kind() != "pair" {
+			continue
+		}
+		key := f.metadataLiteral(pair.ChildByFieldName("key"), env)
+		if key == nil || *key != "verify_aud" {
+			continue
+		}
+		val := unwrapPyExpr(pair.ChildByFieldName("value"))
+		if val != nil && val.Kind() == "false" {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyKwargsDictDisablesAudience(dict *sitter.Node, env *scope) bool {
+	dict = unwrapPyExpr(dict)
+	if dict == nil || dict.Kind() != "dictionary" {
+		return false
+	}
+	for pair := range children(dict) {
+		if pair.Kind() != "pair" {
+			continue
+		}
+		key := f.metadataLiteral(pair.ChildByFieldName("key"), env)
+		if key != nil && *key == "options" && f.pyOptionsDictDisablesAudience(pair.ChildByFieldName("value"), env) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyKwargsSplatDisablesAudience(splatExpr, call *sitter.Node, env *scope) bool {
+	splatExpr = unwrapPyExpr(splatExpr)
+	if splatExpr == nil {
+		return false
+	}
+	if splatExpr.Kind() == "dictionary" {
+		return f.pyKwargsDictDisablesAudience(splatExpr, env)
+	}
+	if splatExpr.Kind() != "identifier" {
+		return false
+	}
+	varName := f.text(splatExpr)
+	body := f.pyEnclosingBody(call)
+	if body == nil {
+		return false
+	}
+	disabled := false
+	f.pythonSubtree(body, func(n *sitter.Node) bool {
+		if call != nil && n.StartByte() >= call.StartByte() {
+			return false
+		}
+		switch n.Kind() {
+		case "assignment":
+			left := unwrapPyExpr(n.ChildByFieldName("left"))
+			right := n.ChildByFieldName("right")
+			if left == nil || right == nil {
+				return false
+			}
+			if left.Kind() == "identifier" && f.text(left) == varName {
+				if f.pyKwargsDictDisablesAudience(right, env) {
+					disabled = true
+					return true
+				}
+			}
+			if left.Kind() == "subscript" {
+				base := unwrapPyExpr(left.ChildByFieldName("value"))
+				if base != nil && base.Kind() == "identifier" && f.text(base) == varName {
+					if key := f.metadataLiteral(left.ChildByFieldName("subscript"), env); key != nil && *key == "options" {
+						if f.pyOptionsDictDisablesAudience(right, env) {
+							disabled = true
+							return true
+						}
+					}
+				}
+				if base != nil && base.Kind() == "subscript" {
+					outer := unwrapPyExpr(base.ChildByFieldName("value"))
+					outerKey := f.metadataLiteral(base.ChildByFieldName("subscript"), env)
+					innerKey := f.metadataLiteral(left.ChildByFieldName("subscript"), env)
+					val := unwrapPyExpr(right)
+					if outer != nil && outer.Kind() == "identifier" && f.text(outer) == varName &&
+						outerKey != nil && *outerKey == "options" &&
+						innerKey != nil && *innerKey == "verify_aud" &&
+						val != nil && val.Kind() == "false" {
+						disabled = true
+						return true
+					}
+				}
+			}
+		case "call":
+			fn := n.ChildByFieldName("function")
+			if fn != nil && fn.Kind() == "attribute" {
+				base := unwrapPyExpr(fn.ChildByFieldName("object"))
+				if base != nil && base.Kind() == "identifier" && f.text(base) == varName && f.text(fn.ChildByFieldName("attribute")) == "update" {
+					cargs := n.ChildByFieldName("arguments")
+					if f.pyKwargsDictDisablesAudience(firstChild(cargs), env) {
+						disabled = true
+						return true
+					}
+					if opts := f.keyword(cargs, "options"); opts != nil && f.pyOptionsDictDisablesAudience(opts, env) {
+						disabled = true
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	return disabled
+}
+
 func (f *sourceFile) pyOptionsDisablesAudience(args *sitter.Node, env *scope) bool {
 	if args == nil {
 		return false
@@ -897,22 +1465,15 @@ func (f *sourceFile) pyOptionsDisablesAudience(args *sitter.Node, env *scope) bo
 			opts = nil
 		}
 	}
-	opts = unwrapPyExpr(opts)
-	if opts == nil || opts.Kind() != "dictionary" {
-		return false
+	if f.pyOptionsDictDisablesAudience(opts, env) {
+		return true
 	}
-	for pair := range children(opts) {
-		if pair.Kind() != "pair" {
-			continue
-		}
-		keyNode := pair.ChildByFieldName("key")
-		key := f.metadataLiteral(keyNode, env)
-		if key == nil || *key != "verify_aud" {
-			continue
-		}
-		val := unwrapPyExpr(pair.ChildByFieldName("value"))
-		if val != nil && val.Kind() == "false" {
-			return true
+	call := args.Parent()
+	for arg := range children(args) {
+		if arg.Kind() == "dictionary_splat" {
+			if f.pyKwargsSplatDisablesAudience(firstChild(arg), call, env) {
+				return true
+			}
 		}
 	}
 	return false
@@ -928,9 +1489,24 @@ func pyConfigLikeText(text string) bool {
 	return false
 }
 
+func pyHasUntrustedContainerSegment(text string) bool {
+	for _, seg := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		switch seg {
+		case "claims", "claim", "payload", "token", "decoded", "request", "req", "headers", "header", "body", "params", "query":
+			return true
+		}
+	}
+	return false
+}
+
 func (f *sourceFile) pyIsConfigLikeBase(n *sitter.Node) bool {
 	n = unwrapPyExpr(n)
 	if n == nil {
+		return false
+	}
+	if pyHasUntrustedContainerSegment(f.text(n)) {
 		return false
 	}
 	switch n.Kind() {
@@ -941,7 +1517,11 @@ func (f *sourceFile) pyIsConfigLikeBase(n *sitter.Node) bool {
 	case "call":
 		return f.pyIsConfigLikeBase(n.ChildByFieldName("function")) || pyConfigLikeText(f.text(n))
 	case "identifier":
-		return pyConfigLikeText(f.text(n))
+		name := f.text(n)
+		if name == "self" || name == "cls" {
+			return true
+		}
+		return pyConfigLikeText(name)
 	}
 	return pyConfigLikeText(f.text(n))
 }
@@ -1159,15 +1739,119 @@ func (f *sourceFile) pyKwargAudienceValue(n *sitter.Node, env *scope, depth int)
 	return false
 }
 
+func (f *sourceFile) pyDictHasAudienceKey(dict *sitter.Node, env *scope) bool {
+	dict = unwrapPyExpr(dict)
+	if dict == nil || dict.Kind() != "dictionary" {
+		return false
+	}
+	for pair := range children(dict) {
+		if pair.Kind() != "pair" {
+			continue
+		}
+		key := f.metadataLiteral(pair.ChildByFieldName("key"), env)
+		if key != nil && *key == "audience" {
+			if f.pyKwargAudienceValue(pair.ChildByFieldName("value"), env, 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyKwargsSplatHasAudience(splatExpr, call *sitter.Node, env *scope) bool {
+	splatExpr = unwrapPyExpr(splatExpr)
+	if splatExpr == nil {
+		return false
+	}
+	if splatExpr.Kind() == "dictionary" {
+		return f.pyDictHasAudienceKey(splatExpr, env)
+	}
+	if splatExpr.Kind() != "identifier" {
+		return false
+	}
+	varName := f.text(splatExpr)
+	body := f.pyEnclosingBody(call)
+	if body == nil {
+		return false
+	}
+	found := false
+	f.pythonSubtree(body, func(n *sitter.Node) bool {
+		if call != nil && n.StartByte() >= call.StartByte() {
+			return false
+		}
+		switch n.Kind() {
+		case "assignment":
+			left := unwrapPyExpr(n.ChildByFieldName("left"))
+			right := n.ChildByFieldName("right")
+			if left == nil || right == nil {
+				return false
+			}
+			if left.Kind() == "identifier" && f.text(left) == varName {
+				if f.pyDictHasAudienceKey(right, env) {
+					found = true
+					return true
+				}
+			}
+			if left.Kind() == "subscript" {
+				base := unwrapPyExpr(left.ChildByFieldName("value"))
+				if base != nil && base.Kind() == "identifier" && f.text(base) == varName {
+					if key := f.metadataLiteral(left.ChildByFieldName("subscript"), env); key != nil && *key == "audience" {
+						if f.pyKwargAudienceValue(right, env, 0) {
+							found = true
+							return true
+						}
+					}
+				}
+			}
+		case "call":
+			fn := n.ChildByFieldName("function")
+			if fn != nil && fn.Kind() == "attribute" {
+				base := unwrapPyExpr(fn.ChildByFieldName("object"))
+				if base != nil && base.Kind() == "identifier" && f.text(base) == varName {
+					method := f.text(fn.ChildByFieldName("attribute"))
+					cargs := n.ChildByFieldName("arguments")
+					switch method {
+					case "setdefault":
+						if key := f.metadataLiteral(nthChild(cargs, 0), env); key != nil && *key == "audience" {
+							if f.pyKwargAudienceValue(nthChild(cargs, 1), env, 0) {
+								found = true
+								return true
+							}
+						}
+					case "update":
+						if f.pyDictHasAudienceKey(firstChild(cargs), env) {
+							found = true
+							return true
+						}
+						if aud := f.keyword(cargs, "audience"); aud != nil && f.pyKwargAudienceValue(aud, env, 0) {
+							found = true
+							return true
+						}
+					}
+				}
+			}
+		}
+		return false
+	})
+	return found
+}
+
 func (f *sourceFile) pyHasAudienceKwarg(args *sitter.Node, env *scope) bool {
 	if args == nil {
 		return false
 	}
-	aud := f.keyword(args, "audience")
-	if aud == nil {
-		return false
+	if aud := f.keyword(args, "audience"); aud != nil {
+		return f.pyKwargAudienceValue(aud, env, 0)
 	}
-	return f.pyKwargAudienceValue(aud, env, 0)
+	call := args.Parent()
+	for arg := range children(args) {
+		if arg.Kind() == "dictionary_splat" {
+			if f.pyKwargsSplatHasAudience(firstChild(arg), call, env) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var pyAudienceKeySet = map[string]bool{
@@ -1268,9 +1952,12 @@ func (f *sourceFile) pyRHSProducesClaims(n *sitter.Node, holders map[string]bool
 		fn := n.ChildByFieldName("function")
 		if fn != nil && fn.Kind() == "attribute" {
 			attr := strings.ToLower(f.text(fn.ChildByFieldName("attribute")))
-			if attr == "json" || attr == "get_json" {
+			if attr == "json" || attr == "get_json" || attr == "get" {
 				return f.pyRHSProducesClaims(fn.ChildByFieldName("object"), holders, env, depth+1)
 			}
+		}
+		if fn != nil && f.text(fn) == "getattr" {
+			return f.pyRHSProducesClaims(firstChild(n.ChildByFieldName("arguments")), holders, env, depth+1)
 		}
 	case "attribute":
 		return f.pyRHSProducesClaims(n.ChildByFieldName("object"), holders, env, depth+1)
@@ -1367,8 +2054,13 @@ func pyImplicitClaimHolderName(name string) bool {
 
 func (f *sourceFile) pyCollectClaimHolders(root *sitter.Node, env *scope) map[string]bool {
 	holders := make(map[string]bool)
-	if root == nil || env == nil {
-		return holders
+	f.pyCollectClaimHoldersInto(root, env, holders)
+	return holders
+}
+
+func (f *sourceFile) pyCollectClaimHoldersInto(root *sitter.Node, env *scope, holders map[string]bool) {
+	if root == nil || env == nil || holders == nil {
+		return
 	}
 	for p := root; p != nil; p = p.Parent() {
 		if p.Kind() != "function_definition" {
@@ -1396,7 +2088,6 @@ func (f *sourceFile) pyCollectClaimHolders(root *sitter.Node, env *scope) map[st
 		}
 		return false
 	})
-	return holders
 }
 
 func (f *sourceFile) pyConfiguredAudienceValue(n *sitter.Node, holders map[string]bool, env *scope, depth int) bool {
@@ -1498,7 +2189,8 @@ func (f *sourceFile) pyCallBindsAudience(n *sitter.Node, env *scope) bool {
 	if !matched {
 		return false
 	}
-	return f.pyHasAudienceKwarg(n.ChildByFieldName("arguments"), env)
+	args := n.ChildByFieldName("arguments")
+	return f.pyHasAudienceKwarg(args, env) && !f.pyOptionsDisablesAudience(args, env)
 }
 
 func (f *sourceFile) pyBodyChecksAudienceWithHolders(root *sitter.Node, holders map[string]bool, env *scope) bool {
@@ -1556,11 +2248,160 @@ func (f *sourceFile) pyBodyChecksAudienceWithHolders(root *sitter.Node, holders 
 	return checked
 }
 
+func (f *sourceFile) findPyLocalHelperFunction(anchor *sitter.Node, methodOnSelf bool, name string) *sitter.Node {
+	if name == "" {
+		return nil
+	}
+	if methodOnSelf {
+		for p := anchor; p != nil; p = p.Parent() {
+			if p.Kind() != "class_definition" {
+				continue
+			}
+			body := p.ChildByFieldName("body")
+			if body == nil {
+				return nil
+			}
+			for stmt := range children(body) {
+				fn := stmt
+				if fn.Kind() == "decorated_definition" {
+					fn = fn.ChildByFieldName("definition")
+				}
+				if fn != nil && fn.Kind() == "function_definition" && f.text(fn.ChildByFieldName("name")) == name {
+					return fn
+				}
+			}
+			return nil
+		}
+		return nil
+	}
+	if f.rootNode == nil {
+		return nil
+	}
+	for stmt := range children(f.rootNode) {
+		fn := stmt
+		if fn.Kind() == "decorated_definition" {
+			fn = fn.ChildByFieldName("definition")
+		}
+		if fn != nil && fn.Kind() == "function_definition" && f.text(fn.ChildByFieldName("name")) == name {
+			return fn
+		}
+	}
+	return nil
+}
+
+func (f *sourceFile) pyHelperCallChecksAudience(call *sitter.Node, holders map[string]bool, env *scope, depth int, seen map[uintptr]bool) bool {
+	if call == nil || depth >= 2 || call.Kind() != "call" {
+		return false
+	}
+	fnExpr := call.ChildByFieldName("function")
+	if fnExpr == nil {
+		return false
+	}
+	var helper *sitter.Node
+	switch fnExpr.Kind() {
+	case "attribute":
+		obj := unwrapPyExpr(fnExpr.ChildByFieldName("object"))
+		if obj != nil && obj.Kind() == "identifier" {
+			switch f.text(obj) {
+			case "self", "cls":
+				helper = f.findPyLocalHelperFunction(call, true, f.text(fnExpr.ChildByFieldName("attribute")))
+			}
+		}
+	case "identifier":
+		helper = f.findPyLocalHelperFunction(call, false, f.text(fnExpr))
+	}
+	if helper == nil || seen[helper.Id()] {
+		return false
+	}
+	// Collect which arguments pass a claim holder (or direct jwt.decode result).
+	var claimArgPositions []int
+	var claimArgKeywords []string
+	pos := 0
+	for arg := range children(call.ChildByFieldName("arguments")) {
+		if arg.Kind() == "keyword_argument" {
+			k := f.text(arg.ChildByFieldName("name"))
+			v := arg.ChildByFieldName("value")
+			if f.pyExprRootedInClaimSource(v, holders, env, 0) {
+				claimArgKeywords = append(claimArgKeywords, k)
+			}
+			continue
+		}
+		if arg.Kind() == "list_splat" || arg.Kind() == "dictionary_splat" {
+			continue
+		}
+		if f.pyExprRootedInClaimSource(arg, holders, env, 0) {
+			claimArgPositions = append(claimArgPositions, pos)
+		}
+		pos++
+	}
+	if len(claimArgPositions) == 0 && len(claimArgKeywords) == 0 {
+		return false
+	}
+	body := helper.ChildByFieldName("body")
+	if body == nil {
+		return false
+	}
+	seen[helper.Id()] = true
+	helperHolders := make(map[string]bool)
+	// Seed mapped claim argument parameter names before scanning assignments so
+	// derived locals (e.g. `aud = data.get("aud")`) inherit claim-holder status.
+	if params := helper.ChildByFieldName("parameters"); params != nil {
+		paramIdx := 0
+		isMethod := fnExpr.Kind() == "attribute"
+		for param := range children(params) {
+			ident := parameterName(param)
+			if ident == nil {
+				continue
+			}
+			pname := f.text(ident)
+			if isMethod && paramIdx == 0 && (pname == "self" || pname == "cls") {
+				isMethod = false
+				continue
+			}
+			for _, p := range claimArgPositions {
+				if p == paramIdx {
+					helperHolders[pname] = true
+				}
+			}
+			for _, kw := range claimArgKeywords {
+				if kw == pname {
+					helperHolders[pname] = true
+				}
+			}
+			paramIdx++
+		}
+	}
+	f.pyCollectClaimHoldersInto(body, env, helperHolders)
+	return f.pyBodyChecksAudienceDepth(body, helperHolders, env, depth+1, seen)
+}
+
+func (f *sourceFile) pyBodyChecksAudienceDepth(root *sitter.Node, holders map[string]bool, env *scope, depth int, seen map[uintptr]bool) bool {
+	if root == nil || depth > 2 {
+		return false
+	}
+	if f.pyBodyChecksAudienceWithHolders(root, holders, env) {
+		return true
+	}
+	checked := false
+	f.pythonSubtree(root, func(n *sitter.Node) bool {
+		if n.Kind() == "call" && f.pyHelperCallChecksAudience(n, holders, env, depth, seen) {
+			checked = true
+			return true
+		}
+		return false
+	})
+	return checked
+}
+
 func (f *sourceFile) pyBodyChecksAudience(root *sitter.Node, env *scope) bool {
 	if root == nil {
 		return false
 	}
-	return f.pyBodyChecksAudienceWithHolders(root, f.pyCollectClaimHolders(root, env), env)
+	seen := make(map[uintptr]bool)
+	if fn := pyEnclosingFunction(root); fn != nil {
+		seen[fn.Id()] = true
+	}
+	return f.pyBodyChecksAudienceDepth(root, f.pyCollectClaimHolders(root, env), env, 0, seen)
 }
 
 func (f *sourceFile) pyBodyHasIntrospectionCall(root *sitter.Node, env *scope) bool {
@@ -1672,8 +2513,107 @@ func (f *sourceFile) pyBodyHasJWTCall(root *sitter.Node, env *scope) bool {
 	return found
 }
 
+func (f *sourceFile) pyJWTDecodeIsNonBearer(n, args *sitter.Node, env *scope) bool {
+	if args == nil {
+		return false
+	}
+	tokenArg := f.keyword(args, "jwt")
+	if tokenArg == nil {
+		tokenArg = firstChild(args)
+		if tokenArg != nil && (tokenArg.Kind() == "keyword_argument" || tokenArg.Kind() == "list_splat" || tokenArg.Kind() == "dictionary_splat") {
+			tokenArg = nil
+		}
+	}
+	tokenArg = unwrapPyExpr(tokenArg)
+	if tokenArg != nil {
+		lowerArg := strings.ToLower(strings.TrimSpace(f.text(tokenArg)))
+		// Client-side / OIDC id_token decode (not an MCP Bearer access token).
+		if strings.Contains(lowerArg, "id_token") || strings.Contains(lowerArg, "idtoken") {
+			return true
+		}
+		// Internal OIDC state / CSRF / nonce / session cookie JWT.
+		for _, marker := range []string{"state", "csrf", "nonce", "cookie"} {
+			if lowerArg == marker || strings.HasSuffix(lowerArg, "_"+marker) || strings.HasPrefix(lowerArg, marker+"_") || strings.HasSuffix(lowerArg, "."+marker) {
+				return true
+			}
+		}
+	}
+	// Check enclosing function name for internal OIDC state/CSRF/nonce/cookie verification
+	// using whole-segment matching so identifiers like `verify_stateless_jwt` stay audited.
+	if fn := pyEnclosingFunction(n); fn != nil {
+		fnName := strings.ToLower(f.text(fn.ChildByFieldName("name")))
+		if !strings.Contains(fnName, "access_token") && !strings.Contains(fnName, "bearer") {
+			for _, seg := range strings.FieldsFunc(fnName, func(r rune) bool {
+				return r == '_' || r == '-' || r == '.'
+			}) {
+				switch seg {
+				case "state", "csrf", "nonce", "cookie", "pkce":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyVerifyTokenDelegatesToWrapped(body *sitter.Node) bool {
+	if body == nil {
+		return false
+	}
+	delegates := false
+	f.pythonSubtree(body, func(n *sitter.Node) bool {
+		if n.Kind() != "call" {
+			return false
+		}
+		fn := n.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" {
+			attr := f.text(fn.ChildByFieldName("attribute"))
+			if attr == "verify_token" || attr == "verify_access_token" {
+				delegates = true
+				return true
+			}
+		}
+		return false
+	})
+	return delegates
+}
+
+func (f *sourceFile) pyVerifyTokenUsesStaticSecretCompare(body *sitter.Node, env *scope) bool {
+	if body == nil {
+		return false
+	}
+	hasCompareDigest := false
+	hasIntrospect := f.pyBodyHasIntrospectionCall(body, env)
+	if hasIntrospect {
+		return false
+	}
+	f.pythonSubtree(body, func(n *sitter.Node) bool {
+		if n.Kind() != "call" {
+			return false
+		}
+		fn := n.ChildByFieldName("function")
+		if fn == nil {
+			return false
+		}
+		resolved := env.resolve(f.text(fn))
+		if resolved == "" {
+			resolved = f.text(fn)
+		}
+		if resolved == "hmac.compare_digest" || resolved == "secrets.compare_digest" ||
+			strings.HasSuffix(resolved, ".compare_digest") || f.text(fn) == "compare_digest" {
+			hasCompareDigest = true
+			return true
+		}
+		return false
+	})
+	return hasCompareDigest
+}
+
 func (f *sourceFile) inspectPythonJWTDecode(n, fn, args *sitter.Node, env *scope) {
 	if !f.isPyJWTDecode(n, fn, env) {
+		return
+	}
+	if f.pyJWTDecodeIsNonBearer(n, args, env) {
 		return
 	}
 	disabled := f.pyOptionsDisablesAudience(args, env)
@@ -1702,6 +2642,9 @@ func (f *sourceFile) inspectPythonVerifyTokenFunction(fn *sitter.Node, env *scop
 	}
 	body := fn.ChildByFieldName("body")
 	if body == nil || f.pyBodyHasJWTCall(body, env) {
+		return
+	}
+	if f.pyVerifyTokenDelegatesToWrapped(body) || f.pyVerifyTokenUsesStaticSecretCompare(body, env) {
 		return
 	}
 	if f.pyBodyChecksAudience(body, env) || f.pyBodyIntrospectsAndChecks(body, env) {

@@ -11,3 +11,7 @@ export async function sampleBoundedLoop(server: any) {
     await server.server.createMessage({ messages: [] });
   }
 }
+
+export async function sampleWrapper(session: any, messages: any[], systemPrompt?: string) {
+  return session.createMessage({ messages, systemPrompt });
+}

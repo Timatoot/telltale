@@ -549,6 +549,9 @@ func (f *moduleSummary) joinSinks(ctx context.Context, result *Result, t *regist
 			}
 		}
 		if m.IsTaintRule() && !m.IsParameterlessEnvRule() && (m.TaintedParameter == "" || !params[m.TaintedParameter]) {
+			if m.IsSamplingRule() {
+				continue
+			}
 			if f.taintPaths == nil {
 				f.taintPaths = make(map[string]bool)
 			}

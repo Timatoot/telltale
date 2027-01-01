@@ -316,6 +316,79 @@ export function verify(token: string) {
 `,
 			count: 1,
 		},
+		{
+			name: "fp6_jose_jwt_verify_conditional_spread_audience",
+			src: `import { jwtVerify, type JWTVerifyGetKey } from "jose";
+const verifier = {
+  verifyAccessToken: async (token: string) => {
+    const { payload } = await jwtVerify(token, key as JWTVerifyGetKey, {
+      issuer: options.issuer,
+      ...(configuredAudience !== undefined && {
+        audience: configuredAudience,
+      }),
+    });
+    return { token, clientId: String(payload.sub), scopes: [] };
+  },
+};
+export default verifier;
+`,
+			count: 0,
+		},
+		{
+			name: "fp6_standalone_jwt_verify_conditional_spread_audience",
+			src: `import { jwtVerify, type JWTVerifyGetKey } from "jose";
+export async function verify(token: string, options: any, configuredAudience?: string) {
+  const { payload } = await jwtVerify(token, key as JWTVerifyGetKey, {
+    issuer: options.issuer,
+    ...(configuredAudience !== undefined && {
+      audience: configuredAudience,
+    }),
+  });
+  return payload;
+}
+`,
+			count: 0,
+		},
+		{
+			name: "delegating_verify_access_token_wrapper_clean",
+			src: `const verifier = {
+  verifyAccessToken: async (token: string) => {
+    const info = await wrapped.verifyAccessToken(token);
+    return info;
+  },
+};
+export default verifier;
+`,
+			count: 0,
+		},
+		{
+			name: "static_secret_timing_safe_equal_verify_access_token_clean",
+			src: `import { timingSafeEqual } from "node:crypto";
+const verifier = {
+  verifyAccessToken: async (token: string) => {
+    if (timingSafeEqual(Buffer.from(token), staticSecretBuf)) {
+      return { token, clientId: "static", scopes: [] };
+    }
+    throw new Error("unauthorized");
+  },
+};
+export default verifier;
+`,
+			count: 0,
+		},
+		{
+			name: "this_claims_aud_does_not_suppress",
+			src: `import jwt from "jsonwebtoken";
+class Verifier {
+  claims: any;
+  verify(token: string) {
+    return jwt.verify(token, SECRET, { audience: this.claims.aud });
+  }
+}
+export default Verifier;
+`,
+			count: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := scan(t, map[string]string{"server.ts": tsAuditBase + tc.src})
@@ -404,6 +477,47 @@ func TestTSTransportAuthQueryToken(t *testing.T) {
 }
 `,
 		},
+		{
+			name: "magic_link_auth_callback_excluded",
+			src: `// GET /auth/callback
+async function handleCallback(request: Request, env: any): Promise<Response> {
+  const rawToken = new URL(request.url).searchParams.get('token');
+  if (!rawToken) return renderErrorPage('This sign-in link is missing its token.');
+
+  const tokenHash = await hashLinkToken(rawToken);
+  const key = pendingLinkKey(tokenHash);
+  return env.KV.get(key);
+}
+`,
+		},
+		{
+			name: "express_auth_callback_route_excluded",
+			src: `app.get("/auth/callback", async (req: any, res: any) => {
+  const rawToken = req.query.token;
+  if (!rawToken) return res.status(400).send("missing");
+  const tokenHash = await hashLinkToken(rawToken);
+  return res.json({ ok: Boolean(tokenHash) });
+});
+`,
+		},
+		{
+			name: "fetch_router_else_if_mcp_route_still_detected",
+			src: `export async function fetchHandler(request: Request) {
+  const url = new URL(request.url);
+  if (url.pathname === "/auth/callback") {
+    const rawToken = url.searchParams.get("token");
+    if (!rawToken) return new Response("This sign-in link is missing its token.", { status: 400 });
+    return redeem(await hashLinkToken(rawToken));
+  } else if (url.pathname === "/mcp") {
+    const accessToken = url.searchParams.get("access_token");
+    if (accessToken !== EXPECTED) return new Response("unauthorized", { status: 401 });
+    return new Response("ok");
+  }
+  return new Response("not found", { status: 404 });
+}
+`,
+			issue: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := scan(t, map[string]string{"server.ts": tsAuditBase + tc.src})
@@ -485,6 +599,37 @@ func TestTSTransportAuthFailOpenSecret(t *testing.T) {
   if (!secret) return true;
   return next();
 `,
+		},
+		{
+			name: "non_auth_env_toggle_clean",
+			body: `  const flag = process.env.APP_OWNER_PIPE ?? "";
+  if (flag !== "1") return false;
+  return next();
+`,
+		},
+		{
+			name: "fail_closed_nested_if_else_rejects_clean",
+			body: `  const secret = process.env.SECRET ?? "";
+  if (secret) {
+    if (req.headers.authorization !== secret) {
+      return res.status(401).end();
+    }
+  } else {
+    return res.status(401).end();
+  }
+  return next();
+`,
+		},
+		{
+			name: "derived_trimmed_secret_still_fires",
+			body: `  const secret = process.env.SECRET ?? "";
+  const expected = secret.trim();
+  if (secret && req.headers.authorization !== expected) {
+    return res.status(401).end();
+  }
+  return next();
+`,
+			issue: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

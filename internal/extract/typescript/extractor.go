@@ -628,6 +628,7 @@ type sourceFile struct {
 	authRouteHandlers        map[uintptr]bool
 	wsCandidates             map[uintptr]*tsWebSocketCandidate
 	wsCandidateOrder         []uintptr
+	mcpServerSDK             bool
 	mcpConnectCalls          bool
 	mcpJSONRPC               bool
 	cliWildcardAllowedHosts  bool

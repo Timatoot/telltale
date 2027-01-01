@@ -208,6 +208,63 @@ wss.on("connection", (ws, req) => {
 `,
 			wantTransports: 1, wantProtected: true,
 		},
+		{
+			name: "outbound_ws_default_client_excluded",
+			src: `import WebSocket from "ws";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+const server = new Server({ name: "demo", version: "1" }, { capabilities: {} });
+void server;
+const ws = new WebSocket(
+  "ws://127.0.0.1:9000/client?token=abc",
+  { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 },
+);
+void ws;
+`,
+			wantTransports: 0,
+		},
+		{
+			name: "outbound_ws_named_client_excluded",
+			src: `import { WebSocket } from "ws";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+const server = new Server({ name: "demo", version: "1" }, { capabilities: {} });
+void server;
+const ws = new WebSocket("ws://127.0.0.1:9000/relay");
+void ws;
+`,
+			wantTransports: 0,
+		},
+		{
+			name: "ws_namespace_server_still_detected",
+			src: `import * as ws from "ws";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+const server = new Server({ name: "demo", version: "1" }, { capabilities: {} });
+const wss = new ws.Server({ port: 8765, host: "127.0.0.1" });
+wss.on("connection", (sock) => { server.connect(createTransport(sock)); });
+`,
+			wantTransports: 1, wantFinding: true,
+		},
+		{
+			name: "client_sdk_only_local_ws_server_excluded",
+			src: `import { WebSocketServer } from "ws";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+void Client;
+const wss = new WebSocketServer({ port: 8765, host: "127.0.0.1" });
+wss.on("connection", (sock) => { sock.send("0.1.x"); });
+`,
+			wantTransports: 0,
+		},
+		{
+			name: "fake_test_helper_ws_server_excluded",
+			src: header + `import http from "node:http";
+async function startFakeLegacyServer() {
+  const httpServer = http.createServer((_req, res) => res.end("0.1.x"));
+  const wss = new WebSocketServer({ server: httpServer });
+  void wss;
+}
+void startFakeLegacyServer;
+`,
+			wantTransports: 0,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := scan(t, map[string]string{"server.ts": tc.src})
@@ -243,4 +300,20 @@ wss.on("connection", (ws, req) => {
 			}
 		})
 	}
+
+	t.Run("smoke_script_path_excluded", func(t *testing.T) {
+		src := header + `import http from "node:http";
+const httpServer = http.createServer((_req, res) => res.end("0.1.x"));
+const wss = new WebSocketServer({ server: httpServer });
+wss.on("connection", (ws) => { server.connect(createTransport(ws)); });
+`
+		r := scan(t, map[string]string{"apps/extension/scripts/smoke-browser-control.ts": src})
+		clean(t, r)
+		if len(r.Transports) != 0 {
+			t.Fatalf("expected smoke script websocket transport to be excluded, got %+v", r.Transports)
+		}
+		if findings := rules.EvaluateTransports(r.Transports, false); len(findings) != 0 {
+			t.Fatalf("unexpected findings: %+v", findings)
+		}
+	})
 }

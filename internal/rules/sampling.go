@@ -19,6 +19,7 @@ type samplingFindingItem struct {
 	excerpt   string
 	surfaceID string
 	trace     []model.Location
+	callChain []string
 }
 
 // EvaluateSamplingIssues emits static MCP sampling security findings from
@@ -48,7 +49,7 @@ func EvaluateSamplingIssues(issues []model.SamplingIssue, matches []opengrep.Sin
 		})
 	}
 	for _, m := range matches {
-		if m.RuleID != "sampling-system-prompt" {
+		if m.RuleID != "sampling-system-prompt" || m.TaintedParameter == "" {
 			continue
 		}
 		lang := oauthLangForPath(m.Span.Path)
@@ -56,14 +57,15 @@ func EvaluateSamplingIssues(issues []model.SamplingIssue, matches []opengrep.Sin
 			continue
 		}
 		items = append(items, samplingFindingItem{
-			lang:    lang,
-			ruleID:  samplingPromptTaint,
-			trigger: "sampling_system_prompt_taint",
-			loc:     m.Span,
-			source:  model.SourceOpengrep,
-			detail:  "sampling_system_prompt_taint",
-			excerpt: m.TaintedParameter,
-			trace:   m.TaintTrace,
+			lang:      lang,
+			ruleID:    samplingPromptTaint,
+			trigger:   "sampling_system_prompt_taint",
+			loc:       m.Span,
+			source:    model.SourceOpengrep,
+			detail:    "sampling_system_prompt_taint",
+			excerpt:   m.TaintedParameter,
+			trace:     m.TaintTrace,
+			callChain: m.CallChain,
 		})
 	}
 	return evaluateSamplingItems(items, verify)
@@ -91,6 +93,7 @@ func evaluateSamplingItems(items []samplingFindingItem, verify bool) []model.Fin
 			cmp.Compare(a.detail, b.detail),
 			cmp.Compare(a.excerpt, b.excerpt),
 			cmp.Compare(a.surfaceID, b.surfaceID),
+			slices.Compare(a.callChain, b.callChain),
 		)
 	})
 	items = slices.CompactFunc(items, func(a, b samplingFindingItem) bool {
@@ -124,7 +127,14 @@ func evaluateSamplingItems(items []samplingFindingItem, verify bool) []model.Fin
 			Detail:          detail,
 			RedactedExcerpt: item.excerpt,
 		}}
-		if len(item.trace) > 0 && item.trace[0].Path != locCopy.Path {
+		if len(item.callChain) > 0 {
+			evidence = append(evidence, model.EvidenceItem{
+				Kind:            model.EvidenceInferred,
+				Source:          model.SourceCallChain,
+				Detail:          "call_chain",
+				RedactedExcerpt: strings.Join(item.callChain, " -> "),
+			})
+		} else if len(item.trace) > 0 && item.trace[0].Path != locCopy.Path {
 			chain := make([]string, 0, len(item.trace)+1)
 			for _, step := range item.trace {
 				chain = append(chain, tracePosition(step))

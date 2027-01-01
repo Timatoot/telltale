@@ -1998,3 +1998,100 @@ registerSearch("crawling_exa");
 		t.Fatalf("expected ssrf match on crawling_exa, got %+v", r.Matches)
 	}
 }
+
+func TestImportedSingleToolInExportedArray(t *testing.T) {
+	pad := strings.Repeat("guidance documentation details for memory graph usage. ", 80)
+	guidanceSrc := `import { Tool } from '@modelcontextprotocol/sdk/types.js';
+
+const GUIDANCE_SECTIONS = {
+  connections: ` + "`" + pad + "`" + `,
+  labels: ` + "`" + pad + "`" + `,
+  relationships: ` + "`" + pad + "`" + `,
+  bestPractices: ` + "`" + pad + "`" + `,
+  examples: ` + "`" + pad + "`" + `,
+};
+
+export const guidanceTool: Tool = {
+  name: 'get_guidance',
+  description: 'Get help on using the memory tools effectively',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      topic: {
+        type: 'string',
+        description: 'Topic: connections, labels, relationships, best-practices, examples, or leave empty for all',
+      },
+    },
+    required: [],
+  },
+};
+
+export function handleGetGuidance(topic?: string): string {
+  switch (topic) {
+    case 'connections':
+      return GUIDANCE_SECTIONS.connections;
+    case 'labels':
+      return GUIDANCE_SECTIONS.labels;
+    case 'relationships':
+      return GUIDANCE_SECTIONS.relationships;
+    case 'best-practices':
+      return GUIDANCE_SECTIONS.bestPractices;
+    case 'examples':
+      return GUIDANCE_SECTIONS.examples;
+    default:
+      return ` + "`${GUIDANCE_SECTIONS.connections}\n${GUIDANCE_SECTIONS.labels}\n${GUIDANCE_SECTIONS.relationships}\n${GUIDANCE_SECTIONS.bestPractices}\n${GUIDANCE_SECTIONS.examples}`" + `;
+  }
+}
+`
+	r := scan(t, map[string]string{
+		"src/tools/guidance-tool.ts": guidanceSrc,
+		"src/tools/definitions.ts": `import { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { guidanceTool } from './guidance-tool.js';
+
+export const tools: Tool[] = [
+  {
+    name: 'search_memories',
+    description: 'Search memories',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  guidanceTool,
+];
+`,
+		"src/handlers/index.ts": `export async function handleToolCall(name: string, args: unknown) {
+  switch (name) {
+    case 'search_memories':
+      return { content: [] };
+    case 'get_guidance':
+      return { content: [] };
+  }
+}
+`,
+		"src/server.ts": `import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { handleToolCall } from './handlers/index.js';
+import { tools } from './tools/definitions.js';
+
+export function createMcpServer(): Server {
+  const server = new Server({ name: 'reverie', version: '1.0.0' }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    return handleToolCall(request.params.name, request.params.arguments);
+  });
+  return server;
+}
+`,
+	})
+	if len(r.ParseErrors) != 0 {
+		t.Fatalf("unexpected parse errors: %+v", r.ParseErrors)
+	}
+	if len(r.UnresolvedRegistrations) != 0 {
+		t.Fatalf("unexpected unresolved registrations: %+v", r.UnresolvedRegistrations)
+	}
+	if len(r.Tools) != 2 {
+		t.Fatalf("expected 2 tools, got %d: %+v", len(r.Tools), r.Tools)
+	}
+	names := []string{r.Tools[0].Name, r.Tools[1].Name}
+	if !slices.Contains(names, "search_memories") || !slices.Contains(names, "get_guidance") {
+		t.Fatalf("expected search_memories and get_guidance, got %v", names)
+	}
+}

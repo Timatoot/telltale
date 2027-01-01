@@ -20,7 +20,7 @@ func testTransportOAuthSamplingE2E(t *testing.T, audit func(*testing.T, string, 
 		}
 		if !report.Summary.CoverageComplete ||
 			report.Coverage.FilesScanned != 26 ||
-			report.Coverage.ToolsDiscovered != 3 ||
+			report.Coverage.ToolsDiscovered != 5 ||
 			report.Coverage.TransportsDiscovered != 9 ||
 			!slices.Equal(report.Target.Languages, []string{model.LangPython, model.LangTypeScript}) {
 			t.Fatalf("unexpected vuln fixture coverage: langs=%v coverage=%+v",

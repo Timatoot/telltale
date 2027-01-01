@@ -74,7 +74,7 @@ This document specifies the offline static stages of `telltale` (Stages 1–4 of
 ### 2.6 MCP Sampling Security Extraction
 * **Context sharing:** `create_message`/`createMessage`/`ctx.sample` calls with literal `include_context`/`includeContext` emit `SAMPLING-CONTEXT-OVERSHARE` (`high`) for `"allServers"` and `SAMPLING-CONTEXT-THISSERVER` (`low`) for unguarded `"thisServer"`. Nearby approval/consent guards (`approved`/`consent` checks, `elicit`/`elicitInput`, approval calls) suppress `"thisServer"`; comments, strings, and literal `false` flags do not guard. `"none"`/omitted values and unrelated receivers (`camera.sample`, `sensor.create_message`, `random.sample`) stay clean.
 * **Unbounded loops & `tool_concurrency=0`:** Python `while True`/`while cond` and TS/JS `while (true)`/`for (;;)` loops invoking sampling APIs without a bounded counter or exit check emit `SAMPLING-UNBOUNDED-TOOL-LOOP` (`medium`); bounded `range(N)` / `for (let i = 0; i < MAX; i++)` / header-bounded / counter-capped loops are exempt. Python FastMCP `tool_concurrency=0` constructor/settings attributes flag the same rule; finite nonzero values stay clean.
-* **System-prompt taint:** Opengrep taint rule `sampling-system-prompt` maps tool/resource/prompt inputs flowing into `system_prompt`/`systemPrompt` to `SAMPLING-SYSTEM-PROMPT-TAINT` (`high`); hardcoded prompts stay clean.
+* **System-prompt taint:** Opengrep taint rule `sampling-system-prompt` passes through Python and TS/JS MCP surface attribution so only extracted tool, resource, or prompt parameters flowing into `system_prompt`/`systemPrompt` emit `SAMPLING-SYSTEM-PROMPT-TAINT` (`high`); hardcoded prompts and arbitrary non-surface helper/SDK methods stay clean.
 * Sampling findings use family `sampling_security`, surface IDs `sampling:<lang>:<path>#<n>`, and remain static-only (`dynamic_status: not_applicable` under `--verify`).
 
 ---
@@ -116,7 +116,7 @@ Pure Go over CST-free per-file summaries connecting thin MCP handlers to helper 
   * Structural/contract sinks: `fs-write`, `fs-delete`, `fs-overwrite`, `exec`, `network`, `network-mutating`, `db-mutating`.
   * Taint sinks: `fs-read`, `fs-write-taint`, `fs-delete-taint`, `fs-weak-guard` (closed-enum `GuardReason`), `cmd-exec`, `cmd-eval`, `cmd-arg-exec` (optional `BinaryHint`), `cmd-powershell-exec`, `ssrf-url`, `ssrf-redirect-bypass`, `sql-query`, `env-dynamic-lookup`, `env-exposure`, `secret-return-leak`, `oauth-open-redirect`, `oauth-token-passthrough`, `sampling-system-prompt`.
   * Prefix normalization strips `rules.python.`, `rules.typescript.`, and `rules.`, maps split-file aliases and weak-guard subrules to canonical IDs, ignores `telltale-coverage-probe-*`, and fails fatally (exit `2`) on any unknown check ID.
-  * `oauth-open-redirect`, `oauth-token-passthrough`, and `sampling-system-prompt` are dropped before normal Tree-sitter attribution, routed solely to `EvaluateOAuth` / `EvaluateSamplingIssues`, and excluded from zero-surface `unattributed_leads`.
+  * `oauth-open-redirect` and `oauth-token-passthrough` are dropped before normal Tree-sitter attribution and routed solely to `EvaluateOAuth`. `sampling-system-prompt` passes through Tree-sitter MCP surface attribution (tools, resources, prompts) and is routed solely to `EvaluateSamplingIssues`. All three are excluded from zero-surface `unattributed_leads`.
 
 ---
 

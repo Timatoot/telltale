@@ -1,6 +1,7 @@
 package typescript
 
 import (
+	"path"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -14,15 +15,46 @@ type tsWebSocketCandidate struct {
 	optionsNode *sitter.Node
 	env         *scope
 	protected   bool
+	fakeHelper  bool
 }
 
 func (f *sourceFile) isTSWebSocketServerRef(ref binding) bool {
 	q := ref.qualified
-	if q == "ws" || q == "ws.WebSocketServer" || q == "ws.Server" {
+	if q == "ws.WebSocketServer" || q == "ws.Server" {
 		return true
 	}
 	if strings.HasPrefix(q, "ws.") && strings.HasSuffix(q, ".WebSocketServer") {
 		return true
+	}
+	return false
+}
+
+func isTSSmokeTestScriptPath(rel string) bool {
+	slash := strings.ReplaceAll(rel, "\\", "/")
+	base := strings.ToLower(path.Base(slash))
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	if strings.HasSuffix(stem, ".smoke") || strings.HasPrefix(stem, "smoke-") || strings.HasPrefix(stem, "smoke_") {
+		return true
+	}
+	inScripts := strings.HasPrefix(slash, "scripts/") || strings.Contains(slash, "/scripts/")
+	if inScripts && (strings.Contains(stem, "smoke") || strings.HasPrefix(stem, "fake-") || strings.HasPrefix(stem, "fake_") || strings.HasPrefix(stem, "mock-") || strings.HasPrefix(stem, "mock_")) {
+		return true
+	}
+	return false
+}
+
+func (f *sourceFile) isFakeOrMockWSServerHelper(n *sitter.Node) bool {
+	for p := n; p != nil; p = p.Parent() {
+		if !isFunction(p) {
+			continue
+		}
+		name := strings.ToLower(f.tsAuthFunctionName(p))
+		for _, prefix := range []string{"startfake", "createfake", "makefake", "fake", "startmock", "createmock", "makemock"} {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
 	}
 	return false
 }
@@ -45,6 +77,7 @@ func (f *sourceFile) tsRegisterWebSocketServer(n *sitter.Node, env *scope) {
 		loc:         *f.location(n),
 		optionsNode: first(n.ChildByFieldName("arguments")),
 		env:         env,
+		fakeHelper:  f.isFakeOrMockWSServerHelper(n),
 	}
 	f.wsCandidates[id] = cand
 	f.wsCandidateOrder = append(f.wsCandidateOrder, id)
@@ -54,7 +87,7 @@ func (f *sourceFile) tsRegisterWebSocketServer(n *sitter.Node, env *scope) {
 }
 
 func (f *sourceFile) finalizeTSWebSocketServer(cand *tsWebSocketCandidate) {
-	if cand == nil || !f.hasMCPWebSocketBinding() {
+	if cand == nil || cand.fakeHelper || isTSSmokeTestScriptPath(f.path) || !f.hasMCPWebSocketBinding() {
 		return
 	}
 	resolved := f.constantValue(cand.optionsNode)
@@ -85,7 +118,7 @@ func (f *sourceFile) finalizeTSWebSocketServer(cand *tsWebSocketCandidate) {
 }
 
 func (f *sourceFile) hasMCPWebSocketBinding() bool {
-	return f.sdkLine != 0 || len(f.wrapperLines) > 0 || f.mcpConnectCalls || f.mcpJSONRPC
+	return f.mcpServerSDK || len(f.wrapperLines) > 0 || f.mcpConnectCalls || f.mcpJSONRPC
 }
 
 func (f *sourceFile) tsWebSocketEventArgsProtected(args *sitter.Node, env *scope) bool {

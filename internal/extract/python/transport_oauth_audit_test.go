@@ -204,6 +204,128 @@ def verify(token):
 `,
 			issue: true,
 		},
+		{
+			name: "fp1_multiline_self_audience_kwarg",
+			src: `class Verifier:
+    def verify(self, token, signing_key):
+        decoded = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=SIGNING_ALGORITHMS,
+            audience=self.audience,
+        )
+        return decoded
+`,
+		},
+		{
+			name: "fp2_decode_kwargs_splat_with_audience",
+			src: `def verify(token, signing_key, config):
+    decode_kwargs = {"algorithms": ["RS256"], "audience": config.expected_audience}
+    if config.gateway_identity_issuer:
+        decode_kwargs["issuer"] = config.gateway_identity_issuer
+    return jwt.decode(token, signing_key.key, **decode_kwargs)
+`,
+		},
+		{
+			name: "fp3_verify_aud_false_validated_by_helper_method",
+			src: `class Verifier:
+    def verify(self, token, key):
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            options={
+                "verify_aud": False,
+                "verify_exp": False,
+                "verify_iss": False,
+                "require": [],
+            },
+        )
+        return self._validate_claims(claims)
+
+    def _validate_claims(self, claims: object):
+        if claims.get("iss") != self.settings.issuer:
+            raise OAuthVerificationError("issuer")
+        if claims.get("aud") != self.settings.resource:
+            raise OAuthVerificationError("audience")
+        return claims
+`,
+		},
+		{
+			name: "fp4a_delegating_verify_token_wrapper",
+			src: `class WrappingVerifier:
+    async def verify_token(self, token: str):
+        access_token = await self._wrapped.verify_token(token)
+        if access_token is None:
+            return None
+        return access_token
+`,
+		},
+		{
+			name: "fp4b_static_preshared_secret_verify_token",
+			src: `import hmac
+
+class StaticVerifier:
+    async def verify_token(self, token: str):
+        if hmac.compare_digest(token.encode(), self._static_token):
+            return AccessToken(token=token)
+        return None
+`,
+		},
+		{
+			name: "fp5a_internal_oidc_state_cookie_jwt",
+			src: `def _verify_oidc_state(state: str, csrf_cookie: str | None) -> dict | None:
+    claims = jwt.decode(
+        state, _signing_secret(), algorithms=["HS256"], options={"require": ["exp"]}
+    )
+    return claims
+`,
+		},
+		{
+			name: "fp5b_client_id_token_decode_email",
+			src: `def get_email(credentials):
+    return jwt.decode(
+        credentials.id_token, options={"verify_signature": False}
+    ).get("email")
+`,
+		},
+		{
+			name: "stateless_jwt_function_still_audited",
+			src: `def verify_stateless_jwt(token: str):
+    return jwt.decode(token, SECRET, algorithms=["HS256"])
+`,
+			issue: true,
+		},
+		{
+			name: "decode_kwargs_with_verify_aud_false_still_audited",
+			src: `def verify(token, signing_key, config):
+    decode_kwargs = {"algorithms": ["RS256"], "audience": config.expected_audience, "options": {"verify_aud": False}}
+    return jwt.decode(token, signing_key.key, **decode_kwargs)
+`,
+			issue: true,
+		},
+		{
+			name: "self_claims_aud_does_not_suppress",
+			src: `class Verifier:
+    def verify(self, token):
+        return jwt.decode(token, SECRET, algorithms=["HS256"], audience=self.claims["aud"])
+`,
+			issue: true,
+		},
+		{
+			name: "helper_with_non_implicit_param_and_derived_local_suppresses",
+			src: `class Verifier:
+    def verify(self, token, key):
+        decoded = jwt.decode(token, key, algorithms=["RS256"], options={"verify_aud": False})
+        return self._check_data(decoded)
+
+    def _check_data(self, data):
+        aud = data.get("aud")
+        if aud != self.settings.resource:
+            raise ValueError("audience")
+        return data
+`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := extract(t, map[string]string{"server.py": base + tc.src})
@@ -396,6 +518,17 @@ app = mcp.streamable_http_app()
 `,
 			issue: true,
 		},
+		{
+			name: "magic_link_auth_callback_excluded",
+			src: `@app.get("/auth/callback")
+async def handle_callback(request: Request):
+    raw_token = request.query_params.get("token")
+    if not raw_token:
+        return render_error_page("This sign-in link is missing its token.")
+    token_hash = hash_link_token(raw_token)
+    return redeem_pending_link(token_hash)
+`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := extract(t, map[string]string{"server.py": base + tc.src})
@@ -496,6 +629,131 @@ app = mcp.streamable_http_app()
 						t.Fatalf("transport auth issue must not require oauth scope: %+v", issue)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestPythonTransportAuthFailOpenSecretPrecision(t *testing.T) {
+	base := `import hmac
+import os
+import requests
+from fastapi import Header, HTTPException
+from mcp.server.fastmcp import FastMCP
+mcp = FastMCP("fail-open-precision")
+app = mcp.streamable_http_app()
+`
+	for _, tc := range []struct {
+		name  string
+		src   string
+		issue bool
+	}{
+		{
+			name: "tp_module_token_authorize_compare_digest",
+			src: `TOKEN = os.getenv("SERVICE_TOKEN", "")
+
+def authorize(x_token: str | None = Header(default=None)) -> None:
+    supplied = (x_token or "").encode()
+    if TOKEN and not hmac.compare_digest(supplied, TOKEN.encode()):
+        raise HTTPException(status_code=401, detail="invalid token")
+`,
+			issue: true,
+		},
+		{
+			name: "fp1_non_auth_env_flag_fail_closed",
+			src: `def check_pipe() -> bool:
+    if os.getenv("APP_OWNER_PIPE") != "1":
+        return False
+    return True
+`,
+		},
+		{
+			name: "fp2_config_toggle_with_empty_default",
+			src: `def should_load_env() -> bool:
+    if os.getenv("APP_IGNORE_PROJECT_ENV", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    return True
+`,
+		},
+		{
+			name: "fp3_outbound_http_status_check",
+			src: `def send_event(payload):
+    url = os.getenv("GATEWAY_URL", "")
+    res = requests.post(url, json=payload, timeout=30)
+    if res.status_code != 200:
+        raise RuntimeError(f"API error {res.status_code}: {res.text}")
+`,
+		},
+		{
+			name: "fp4_filesystem_root_confinement",
+			src: `_ALLOWED_ROOT = os.getenv("ALLOWED_ROOT", "")
+
+def resolve_path(path: str) -> str:
+    root = os.path.realpath(_ALLOWED_ROOT) if _ALLOWED_ROOT else os.path.realpath(os.getcwd())
+    resolved = os.path.realpath(path)
+    if root != os.sep and not (resolved == root or resolved.startswith(root + os.sep)):
+        raise ValueError(f'Path "{path}" outside root "{root}"')
+    return resolved
+`,
+		},
+		{
+			name: "fp5_cli_partial_s3_credentials_system_exit",
+			src: `def configure_cache():
+    access = os.environ.get("CACHE_S3_ACCESS_KEY", "")
+    secret = os.environ.get("CACHE_S3_SECRET_KEY", "")
+    if bool(access) != bool(secret):
+        raise SystemExit("partial credentials forbidden")
+`,
+		},
+		{
+			name: "fp6_client_side_response_field_comparison",
+			src: `class GatewayReadError(Exception):
+    pass
+
+def read_gateway(identity: str):
+    token = os.getenv("API_TOKEN", "")
+    response = requests.get("https://gw.example", headers={"Authorization": token}).json()
+    status = response.get("status")
+    if status == "context_changed" or response.get("identity") != identity:
+        raise GatewayReadError("context changed")
+`,
+		},
+		{
+			name: "tp_derived_expected_bytes_still_fires",
+			src: `TOKEN = os.getenv("SERVICE_TOKEN", "")
+
+def authorize(x_token: str | None = Header(default=None)) -> None:
+    expected = TOKEN.encode()
+    supplied = (x_token or "").encode()
+    if TOKEN and not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="invalid token")
+`,
+			issue: true,
+		},
+		{
+			name: "fail_closed_nested_if_else_rejects_clean",
+			src: `TOKEN = os.getenv("SERVICE_TOKEN", "")
+
+def authorize(x_token: str | None = Header(default=None)) -> None:
+    if TOKEN:
+        if x_token != TOKEN:
+            raise HTTPException(status_code=401, detail="invalid token")
+    else:
+        raise HTTPException(status_code=401, detail="token not configured")
+`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := extract(t, map[string]string{"server.py": base + tc.src})
+			if len(r.ParseErrors) != 0 {
+				t.Fatalf("parse errors: %+v", r.ParseErrors)
+			}
+			got := countIssues(r.TransportAuthIssues, ruleAuthFailOpenSecret)
+			if tc.issue && got == 0 {
+				t.Fatalf("expected fail-open secret issue, got %+v", r.TransportAuthIssues)
+			}
+			if !tc.issue && got != 0 {
+				t.Fatalf("unexpected fail-open secret issue: %+v", r.TransportAuthIssues)
 			}
 		})
 	}
