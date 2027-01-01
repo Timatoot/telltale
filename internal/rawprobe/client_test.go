@@ -1439,3 +1439,165 @@ func TestClientDoSkipBodyHandlesOpenSSEStream(t *testing.T) {
 		t.Fatalf("unexpected SSE response: status=%d ct=%q body=%q", resp.StatusCode, resp.Headers.Get("Content-Type"), resp.Body)
 	}
 }
+
+func TestClientDoParallelSynchronizedDispatchAndOrder(t *testing.T) {
+	var arrived atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if arrived.Add(1) == 2 {
+			close(release)
+		}
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		_, _ = w.Write([]byte("reply:" + string(body)))
+	}))
+	t.Cleanup(srv.Close)
+
+	c := mustNewTestClient(t, Config{TargetURL: srv.URL, AllowPrivateTarget: true})
+	responses, errs := c.DoParallel(context.Background(), []Request{
+		{Method: http.MethodPost, Body: []byte("first")},
+		{Method: http.MethodPost, Body: []byte("second")},
+	})
+	if len(responses) != 2 || len(errs) != 2 {
+		t.Fatalf("DoParallel lengths = (%d, %d), want (2, 2)", len(responses), len(errs))
+	}
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("DoParallel error[%d] = %v", i, err)
+		}
+	}
+	if responses[0] == nil || responses[1] == nil {
+		t.Fatalf("DoParallel responses = %v", responses)
+	}
+	if got := string(responses[0].Body); got != "reply:first" {
+		t.Fatalf("response[0].Body = %q, want reply:first", got)
+	}
+	if got := string(responses[1].Body); got != "reply:second" {
+		t.Fatalf("response[1].Body = %q, want reply:second", got)
+	}
+}
+
+func TestClientDoParallelBoundedConcurrencyAndDeterministicOrder(t *testing.T) {
+	var active, maxActive atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		body, _ := io.ReadAll(r.Body)
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte("reply:" + string(body)))
+	}))
+	t.Cleanup(srv.Close)
+
+	const requestCount = 20
+	reqs := make([]Request, requestCount)
+	for i := range reqs {
+		reqs[i] = Request{Method: http.MethodPost, Body: []byte(fmt.Sprintf("%02d", i))}
+	}
+	c := mustNewTestClient(t, Config{TargetURL: srv.URL, AllowPrivateTarget: true})
+	responses, errs := c.DoParallel(context.Background(), reqs)
+	if len(responses) != requestCount || len(errs) != requestCount {
+		t.Fatalf("DoParallel lengths = (%d, %d), want %d", len(responses), len(errs), requestCount)
+	}
+	for i := range reqs {
+		if errs[i] != nil {
+			t.Fatalf("DoParallel error[%d] = %v", i, errs[i])
+		}
+		if responses[i] == nil {
+			t.Fatalf("DoParallel response[%d] is nil", i)
+		}
+		if want := fmt.Sprintf("reply:%02d", i); string(responses[i].Body) != want {
+			t.Fatalf("response[%d].Body = %q, want %q", i, responses[i].Body, want)
+		}
+	}
+	if got := maxActive.Load(); got > maxParallelRequests {
+		t.Fatalf("max active requests = %d, want <= %d", got, maxParallelRequests)
+	}
+	if got := maxActive.Load(); got < 2 {
+		t.Fatalf("max active requests = %d, want concurrent execution", got)
+	}
+}
+
+func TestClientDoParallelCancellation(t *testing.T) {
+	t.Run("pre-canceled", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+
+		c := mustNewTestClient(t, Config{TargetURL: srv.URL, AllowPrivateTarget: true})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		responses, errs := c.DoParallel(ctx, []Request{{}, {}})
+		if len(responses) != 2 || len(errs) != 2 {
+			t.Fatalf("DoParallel lengths = (%d, %d), want (2, 2)", len(responses), len(errs))
+		}
+		for i := range responses {
+			if responses[i] != nil {
+				t.Fatalf("response[%d] = %+v, want nil", i, responses[i])
+			}
+			if !errors.Is(errs[i], context.Canceled) {
+				t.Fatalf("error[%d] = %v, want context.Canceled", i, errs[i])
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("pre-canceled DoParallel sent %d requests", hits.Load())
+		}
+	})
+
+	t.Run("in-flight", func(t *testing.T) {
+		started := make(chan struct{}, 4)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started <- struct{}{}
+			<-r.Context().Done()
+		}))
+		t.Cleanup(srv.Close)
+
+		c := mustNewTestClient(t, Config{
+			TargetURL:          srv.URL,
+			AllowPrivateTarget: true,
+			RequestTimeout:     5 * time.Second,
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(2 * time.Second):
+					return
+				}
+			}
+			cancel()
+		}()
+
+		begin := time.Now()
+		responses, errs := c.DoParallel(ctx, []Request{{}, {}})
+		if elapsed := time.Since(begin); elapsed > 2*time.Second {
+			t.Fatalf("DoParallel cancellation took %v, want prompt return", elapsed)
+		}
+		if len(responses) != 2 || len(errs) != 2 {
+			t.Fatalf("DoParallel lengths = (%d, %d), want (2, 2)", len(responses), len(errs))
+		}
+		for i := range responses {
+			if responses[i] != nil {
+				t.Fatalf("response[%d] = %+v, want nil", i, responses[i])
+			}
+			if !errors.Is(errs[i], context.Canceled) {
+				t.Fatalf("error[%d] = %v, want context.Canceled", i, errs[i])
+			}
+		}
+	})
+}

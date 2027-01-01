@@ -32,6 +32,7 @@ const (
 	findingHTTPStatelessMethodDrift     = "HTTP-STATELESS-METHOD-DRIFT"
 	findingHTTPStatelessSessionHonored  = "HTTP-STATELESS-SESSION-HONORED"
 	findingHTTPLegacyEndpointDrift      = "HTTP-LEGACY-ENDPOINT-DRIFT"
+	findingHTTPCrossClientLeak          = "HTTP-CROSS-CLIENT-LEAK"
 	findingHTTPHeaderBodySmuggling      = "HTTP-HEADER-BODY-SMUGGLING"
 	findingHTTPStaleDraftErrorCode      = "HTTP-STALE-DRAFT-ERROR-CODE"
 	findingHTTPCacheContractInvalid     = "HTTP-CACHE-CONTRACT-INVALID"
@@ -174,6 +175,18 @@ var findingCatalog = map[string]catalogEntry{
 		Title:          "Legacy SSE endpoint exposed without matching protections",
 		Summary:        "A legacy /sse or /messages endpoint remains reachable without the authentication or Origin protections enforced on the primary MCP endpoint.",
 		Remediation:    "Remove legacy SSE endpoints or enforce the same authentication and Origin/Host validation as the primary MCP endpoint.",
+	},
+	findingHTTPCrossClientLeak: {
+		CheckID:        "HTTP-08",
+		Severity:       model.Critical,
+		Family:         model.FamilyHTTPConformance,
+		CWE:            []string{"CWE-362", "CWE-200"},
+		OWASP:          []string{"MCP01", "MCP07"},
+		SpecRefs:       []string{"2025-11-25", "2026-07-28"},
+		NormativeLevel: model.NormativeMUST,
+		Title:          "Concurrent JSON-RPC streams leaked cross-client responses",
+		Summary:        "The MCP HTTP endpoint returned a sibling concurrent JSON-RPC stream's characteristic result payload for a request sharing JSON-RPC id 1 instead of isolating responses per request and session.",
+		Remediation:    "Isolate every concurrent JSON-RPC response by request and authenticated session instead of dispatching or correlating responses by a shared JSON-RPC id.",
 	},
 	findingHTTPHeaderBodySmuggling: {
 		CheckID:        "HTTP-04",

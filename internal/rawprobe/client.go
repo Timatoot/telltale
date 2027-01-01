@@ -22,6 +22,7 @@ const (
 	defaultRequestTimeout = 10 * time.Second
 	defaultMaxBodyBytes   = 2 << 20 // 2 MiB
 	maxResponseHeaderSize = 64 << 10
+	maxParallelRequests   = 16
 )
 
 // Config configures a rawprobe Client. TargetURL is the user-supplied primary
@@ -208,6 +209,59 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 // addresses are always blocked regardless of AllowPrivateTarget.
 func (c *Client) DoSecondary(ctx context.Context, req Request) (*Response, error) {
 	return c.do(ctx, req, true)
+}
+
+// DoParallel executes requests concurrently against the user-supplied primary
+// target using the primary transport, bounded to at most maxParallelRequests in
+// flight. All worker goroutines wait on a shared start barrier that is released
+// once every worker is ready, so paired requests are dispatched together.
+// Results and per-request errors are returned in input index order without
+// sharing mutable state between workers.
+func (c *Client) DoParallel(ctx context.Context, reqs []Request) ([]*Response, []error) {
+	responses := make([]*Response, len(reqs))
+	errs := make([]error, len(reqs))
+	if len(reqs) == 0 {
+		return responses, errs
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		for i := range errs {
+			errs[i] = fmt.Errorf("rawprobe: parallel request canceled: %w", err)
+		}
+		return responses, errs
+	}
+
+	workers := len(reqs)
+	if workers > maxParallelRequests {
+		workers = maxParallelRequests
+	}
+	jobs := make(chan int, len(reqs))
+	for i := range reqs {
+		jobs <- i
+	}
+	close(jobs)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			<-start
+			for idx := range jobs {
+				resp, err := c.Do(ctx, reqs[idx])
+				responses[idx] = resp
+				if err != nil {
+					errs[idx] = err
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	return responses, errs
 }
 
 func (c *Client) do(ctx context.Context, req Request, secondary bool) (*Response, error) {

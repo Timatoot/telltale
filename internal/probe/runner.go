@@ -110,6 +110,13 @@ func DefaultChecks() []Check {
 			Run:     CheckDualEraDrift,
 		},
 		{
+			Name:              "http-concurrent-isolation",
+			CheckID:           "HTTP-08",
+			RequiresOptIn:     true,
+			RequiresDiscovery: true,
+			Run:               CheckConcurrentIsolation,
+		},
+		{
 			Name:    "oauth-prm",
 			CheckID: "AUTH-01",
 			Run:     CheckOAuthPRM,

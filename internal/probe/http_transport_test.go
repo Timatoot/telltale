@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -264,11 +266,11 @@ func TestHTTPDNSRebindingCompliantServer(t *testing.T) {
 		result.Report.Target.ProtocolEra != model.Era20260728 {
 		t.Fatalf("unexpected report summary/target: %+v %+v", result.Report.Summary, result.Report.Target)
 	}
-	if len(result.Checks) != 23 {
-		t.Fatalf("checks = %d, want 23", len(result.Checks))
+	if len(result.Checks) != 24 {
+		t.Fatalf("checks = %d, want 24", len(result.Checks))
 	}
 	for _, check := range result.Checks {
-		if (check.CheckID == "EXT-02" || check.CheckID == "AUTH-06") && check.Status == StatusSkippedOptIn {
+		if (check.CheckID == "EXT-02" || check.CheckID == "AUTH-06" || check.CheckID == "HTTP-08") && check.Status == StatusSkippedOptIn {
 			continue
 		}
 		if check.Status != StatusCompleted {
@@ -640,7 +642,7 @@ func TestHTTPDualEraDriftLegacy2025Server(t *testing.T) {
 		t.Fatalf("unexpected legacy report: target=%+v summary=%+v", result.Report.Target, result.Report.Summary)
 	}
 	for _, check := range result.Checks {
-		if (check.CheckID == "EXT-02" || check.CheckID == "AUTH-06") && check.Status == StatusSkippedOptIn {
+		if (check.CheckID == "EXT-02" || check.CheckID == "AUTH-06" || check.CheckID == "HTTP-08") && check.Status == StatusSkippedOptIn {
 			continue
 		}
 		if check.Status != StatusCompleted {
@@ -760,5 +762,368 @@ func TestHTTPDualEraDriftSSEAuthProtectedMissingOrigin(t *testing.T) {
 	}
 	if !strings.Contains(findings[0].Evidence[0].Detail, "missing Origin protection") {
 		t.Fatalf("unexpected finding detail: %+v", findings[0].Evidence[0])
+	}
+}
+
+func TestHTTPConcurrentIsolationCatalogDefaultCheckAndSkippedOptIn(t *testing.T) {
+	entry, ok := findingCatalog[findingHTTPCrossClientLeak]
+	if !ok {
+		t.Fatalf("findingCatalog missing %s", findingHTTPCrossClientLeak)
+	}
+	if findingHTTPCrossClientLeak != "HTTP-CROSS-CLIENT-LEAK" ||
+		entry.CheckID != "HTTP-08" ||
+		entry.Severity != model.Critical ||
+		entry.Family != model.FamilyHTTPConformance ||
+		!slices.Equal(entry.CWE, []string{"CWE-362", "CWE-200"}) ||
+		!slices.Equal(entry.OWASP, []string{"MCP01", "MCP07"}) ||
+		!slices.Equal(entry.SpecRefs, []string{"2025-11-25", "2026-07-28"}) ||
+		entry.NormativeLevel != model.NormativeMUST {
+		t.Fatalf("unexpected HTTP-08 catalog entry: %+v", entry)
+	}
+
+	var scheduled *Check
+	for _, candidate := range DefaultChecks() {
+		if candidate.CheckID == "HTTP-08" {
+			c := candidate
+			scheduled = &c
+		}
+	}
+	if scheduled == nil {
+		t.Fatal("DefaultChecks missing HTTP-08")
+	}
+	if scheduled.Name != "http-concurrent-isolation" || !scheduled.RequiresOptIn ||
+		!scheduled.RequiresDiscovery || scheduled.Run == nil {
+		t.Fatalf("unexpected HTTP-08 schedule entry: %+v", scheduled)
+	}
+
+	var extraRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var env struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &env)
+		if env.Method != "server/discover" {
+			extraRequests.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","capabilities":{}}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+	direct := CheckConcurrentIsolation(cc)
+	if direct.Status != StatusSkippedOptIn || !strings.Contains(direct.Detail, "--active-conformance") || len(direct.Findings) != 0 {
+		t.Fatalf("direct disabled HTTP-08 result = %+v", direct)
+	}
+
+	result, err := Run(context.Background(), Config{
+		TargetURL:          srv.URL + "/mcp",
+		Endpoint:           srv.URL + "/mcp",
+		Era:                "auto",
+		AllowPrivateTarget: true,
+		RequestTimeout:     2 * time.Second,
+		ProbeBudget:        5 * time.Second,
+		Checks:             []Check{*scheduled},
+		Policy:             model.Policy{FailOn: "high", Strict: true},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(result.Checks) != 1 || result.Checks[0].Status != StatusSkippedOptIn ||
+		!strings.Contains(result.Checks[0].Detail, "--active-conformance") ||
+		len(result.Report.Findings) != 0 {
+		t.Fatalf("disabled HTTP-08 scheduled result = %+v", result.Checks)
+	}
+	if extraRequests.Load() != 0 {
+		t.Fatalf("disabled HTTP-08 sent %d non-discovery requests", extraRequests.Load())
+	}
+}
+
+func TestHTTPConcurrentIsolationCompliantServer(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		negotiation rawprobe.EraNegotiation
+		promptsPair bool
+	}{
+		{name: "ping_pair"},
+		{
+			name: "prompts_pair_when_advertised",
+			negotiation: rawprobe.EraNegotiation{
+				DiscoverResult: json.RawMessage(`{"protocolVersion":"2026-07-28","capabilities":{"prompts":{}}}`),
+			},
+			promptsPair: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var toolsCalls, pingCalls, promptsCalls, badRequests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var env struct {
+					JSONRPC string `json:"jsonrpc"`
+					ID      int    `json:"id"`
+					Method  string `json:"method"`
+				}
+				if err := json.Unmarshal(body, &env); err != nil || env.JSONRPC != "2.0" || env.ID != 1 {
+					badRequests.Add(1)
+				}
+				if r.Header.Get("MCP-Protocol-Version") != "2026-07-28" ||
+					r.Header.Get("Mcp-Method") != env.Method {
+					badRequests.Add(1)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch env.Method {
+				case "tools/list":
+					toolsCalls.Add(1)
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+				case "prompts/list":
+					promptsCalls.Add(1)
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"prompts":[]}}`)
+				case "ping":
+					pingCalls.Add(1)
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+				default:
+					badRequests.Add(1)
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+			cc.ActiveConformance = true
+			cc.Negotiation = tc.negotiation
+			result := CheckConcurrentIsolation(cc)
+			if result.Status != StatusCompleted || len(result.Findings) != 0 {
+				t.Fatalf("compliant concurrent isolation result = %+v", result)
+			}
+			if badRequests.Load() != 0 {
+				t.Fatalf("malformed HTTP-08 probe requests = %d", badRequests.Load())
+			}
+			if toolsCalls.Load() != 4 {
+				t.Fatalf("tools/list calls = %d, want 4", toolsCalls.Load())
+			}
+			if tc.promptsPair {
+				if promptsCalls.Load() != 4 || pingCalls.Load() != 0 {
+					t.Fatalf("method calls: prompts=%d ping=%d, want prompts=4 ping=0", promptsCalls.Load(), pingCalls.Load())
+				}
+			} else if pingCalls.Load() != 4 || promptsCalls.Load() != 0 {
+				t.Fatalf("method calls: ping=%d prompts=%d, want ping=4 prompts=0", pingCalls.Load(), promptsCalls.Load())
+			}
+		})
+	}
+}
+
+func TestHTTPConcurrentIsolationDetectsCrossClientLeak(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		negotiation  rawprobe.EraNegotiation
+		otherMethod  string
+		otherPayload string
+		toolsPayload string
+	}{
+		{
+			name:         "ping_pair",
+			otherMethod:  "ping",
+			otherPayload: `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"leaked"}]}}`,
+			toolsPayload: `{"jsonrpc":"2.0","id":1,"result":{}}`,
+		},
+		{
+			name: "prompts_pair",
+			negotiation: rawprobe.EraNegotiation{
+				DiscoverResult: json.RawMessage(`{"protocolVersion":"2026-07-28","capabilities":{"prompts":{}}}`),
+			},
+			otherMethod:  "prompts/list",
+			otherPayload: `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"leaked"}]}}`,
+			toolsPayload: `{"jsonrpc":"2.0","id":1,"result":{"prompts":[{"name":"leaked"}]}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				time.Sleep(15 * time.Millisecond)
+				body, _ := io.ReadAll(r.Body)
+				var env struct {
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(body, &env)
+				w.Header().Set("Content-Type", "application/json")
+				switch env.Method {
+				case "tools/list":
+					_, _ = io.WriteString(w, tc.toolsPayload)
+				case tc.otherMethod:
+					_, _ = io.WriteString(w, tc.otherPayload)
+				default:
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+			cc.ActiveConformance = true
+			cc.Negotiation = tc.negotiation
+			result := CheckConcurrentIsolation(cc)
+			if result.Status != StatusCompleted {
+				t.Fatalf("status = %s detail=%q, want completed", result.Status, result.Detail)
+			}
+			if requests.Load() != 8 {
+				t.Fatalf("concurrent isolation requests = %d, want 8", requests.Load())
+			}
+			leaks := findingsByID(result.Findings, findingHTTPCrossClientLeak)
+			if len(leaks) != 1 {
+				t.Fatalf("cross-client leak findings = %+v, want 1", leaks)
+			}
+			finding := leaks[0]
+			if finding.ID != "HTTP-CROSS-CLIENT-LEAK" || finding.Severity != model.Critical ||
+				finding.Family != model.FamilyHTTPConformance || finding.Mappings.CheckID != "HTTP-08" ||
+				!slices.Equal(finding.Mappings.CWE, []string{"CWE-362", "CWE-200"}) ||
+				!slices.Equal(finding.Mappings.OWASP, []string{"MCP01", "MCP07"}) ||
+				!slices.Equal(finding.Mappings.SpecRefs, []string{"2025-11-25", "2026-07-28"}) ||
+				finding.NormativeLevel != model.NormativeMUST {
+				t.Fatalf("unexpected cross-client leak metadata: %+v", finding)
+			}
+			if len(finding.Evidence) != 1 || finding.Evidence[0].Source != model.SourceRawProbe {
+				t.Fatalf("unexpected cross-client leak evidence: %+v", finding.Evidence)
+			}
+			detail := finding.Evidence[0].Detail
+			if !strings.Contains(detail, "tools/list received sibling "+tc.otherMethod) ||
+				!strings.Contains(detail, tc.otherMethod+" received sibling tools/list") {
+				t.Fatalf("cross-client leak detail = %q", detail)
+			}
+			if want := model.ProbeFingerprint(findingHTTPCrossClientLeak, cc.Endpoint, concurrentIsolationSurface, concurrentIsolationAnchor); finding.Fingerprint != want {
+				t.Fatalf("fingerprint = %q, want %q", finding.Fingerprint, want)
+			}
+		})
+	}
+}
+
+func TestHTTPConcurrentIsolationTransientErrorsNeverLeak(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{name: "rate_limited", status: http.StatusTooManyRequests},
+		{name: "server_error", status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var env struct {
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(body, &env)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				switch env.Method {
+				case "tools/list":
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+				case "ping":
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20260728, "")
+			cc.ActiveConformance = true
+			result := CheckConcurrentIsolation(cc)
+			if got := findingsByID(result.Findings, findingHTTPCrossClientLeak); len(got) != 0 {
+				t.Fatalf("transient HTTP %d produced leak findings: %+v", tc.status, got)
+			}
+			if result.Status != StatusInconclusive {
+				t.Fatalf("status = %s detail=%q, want inconclusive", result.Status, result.Detail)
+			}
+		})
+	}
+}
+
+func TestHTTPConcurrentIsolationStateful2025Sessions(t *testing.T) {
+	var initCount, deleteCount, badRequests atomic.Int32
+	var nextSession atomic.Int32
+	var mu sync.Mutex
+	toolsSessions := map[string]int{}
+	pingSessions := map[string]int{}
+	deletedSessions := map[string]int{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodDelete {
+			deleteCount.Add(1)
+			mu.Lock()
+			deletedSessions[r.Header.Get("Mcp-Session-Id")]++
+			mu.Unlock()
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method != http.MethodPost {
+			badRequests.Add(1)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		var env struct {
+			JSONRPC string `json:"jsonrpc"`
+			ID      int    `json:"id"`
+			Method  string `json:"method"`
+		}
+		if err := json.Unmarshal(body, &env); err != nil || env.JSONRPC != "2.0" || env.ID != 1 {
+			badRequests.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if env.Method == "initialize" {
+			initCount.Add(1)
+			sessionID := fmt.Sprintf("session-%d", nextSession.Add(1))
+			w.Header().Set("Mcp-Session-Id", sessionID)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{}}}`)
+			return
+		}
+		sessionID := r.Header.Get("Mcp-Session-Id")
+		if sessionID == "" {
+			badRequests.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"missing session"}}`)
+			return
+		}
+		mu.Lock()
+		switch env.Method {
+		case "tools/list":
+			toolsSessions[sessionID]++
+		case "ping":
+			pingSessions[sessionID]++
+		default:
+			badRequests.Add(1)
+		}
+		mu.Unlock()
+		switch env.Method {
+		case "tools/list":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+		case "ping":
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, "")
+	cc.ActiveConformance = true
+	result := CheckConcurrentIsolation(cc)
+	if result.Status != StatusCompleted || len(result.Findings) != 0 {
+		t.Fatalf("stateful concurrent isolation result = %+v", result)
+	}
+	if initCount.Load() != 2 || deleteCount.Load() != 2 || badRequests.Load() != 0 {
+		t.Fatalf("session traffic: init=%d delete=%d bad=%d", initCount.Load(), deleteCount.Load(), badRequests.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(toolsSessions) != 1 || toolsSessions["session-1"] != 4 {
+		t.Fatalf("tools/list sessions = %v, want session-1 x4", toolsSessions)
+	}
+	if len(pingSessions) != 1 || pingSessions["session-2"] != 4 {
+		t.Fatalf("ping sessions = %v, want session-2 x4", pingSessions)
+	}
+	if deletedSessions["session-1"] != 1 || deletedSessions["session-2"] != 1 {
+		t.Fatalf("deleted sessions = %v, want both sessions cleaned up", deletedSessions)
 	}
 }

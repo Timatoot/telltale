@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -641,6 +642,336 @@ func CheckDualEraDrift(cc *CheckContext) CheckResult {
 		))
 	}
 	return CheckResult{Status: StatusCompleted, Findings: findings}
+}
+
+const (
+	concurrentIsolationPairCount    = 4
+	concurrentIsolationResponseSize = 1 << 20
+	concurrentIsolationSurface      = "concurrent_isolation"
+	concurrentIsolationAnchor       = "concurrent_isolation:cross_stream_payload"
+)
+
+// CheckConcurrentIsolation implements HTTP-08: it sends concurrent pairs of
+// two mutually disjoint read-only MCP methods (tools/list vs. ping, or
+// prompts/list when advertised) with identical JSON-RPC id 1 and flags
+// HTTP-CROSS-CLIENT-LEAK only when one stream receives the sibling stream's
+// characteristic result payload. On stateful 2025-11-25 targets, two
+// independent sessions are initialized and torn down best-effort with DELETE.
+// Transport errors, non-2xx responses, malformed envelopes, and unknown result
+// shapes are never classified as leaks.
+func CheckConcurrentIsolation(cc *CheckContext) CheckResult {
+	if cc == nil || cc.Client == nil {
+		return CheckResult{Status: StatusInconclusive, Detail: "missing probe context"}
+	}
+	if !cc.ActiveConformance {
+		return CheckResult{Status: StatusSkippedOptIn, Detail: "requires --active-conformance"}
+	}
+
+	const methodA = "tools/list"
+	promptsPair := concurrentIsolationPromptsAdvertised(cc)
+	methodB := "ping"
+	if promptsPair {
+		methodB = "prompts/list"
+	}
+
+	sessionA := ""
+	sessionB := ""
+	if cc.Era == model.Era20251125 {
+		var ok bool
+		sessionA, ok = concurrentIsolationInitializeSession(cc)
+		if !ok {
+			return CheckResult{Status: StatusInconclusive, Detail: "concurrent isolation initialize probe failed"}
+		}
+		defer concurrentIsolationDeleteSession(cc, sessionA)
+		sessionB, ok = concurrentIsolationInitializeSession(cc)
+		if !ok {
+			return CheckResult{Status: StatusInconclusive, Detail: "concurrent isolation second session initialize probe failed"}
+		}
+		defer concurrentIsolationDeleteSession(cc, sessionB)
+	}
+
+	reqs := make([]rawprobe.Request, 0, concurrentIsolationPairCount*2)
+	for range concurrentIsolationPairCount {
+		reqA, err := concurrentIsolationRequest(cc, methodA, sessionA)
+		if err != nil {
+			return CheckResult{Status: StatusInconclusive, Detail: "concurrent isolation request encoding failed"}
+		}
+		reqB, err := concurrentIsolationRequest(cc, methodB, sessionB)
+		if err != nil {
+			return CheckResult{Status: StatusInconclusive, Detail: "concurrent isolation request encoding failed"}
+		}
+		reqs = append(reqs, reqA, reqB)
+	}
+
+	responses, errs := cc.Client.DoParallel(checkContext(cc), reqs)
+
+	type crossStreamMismatch struct {
+		pair     int
+		receiver string
+		sibling  string
+		shape    string
+	}
+	var mismatches []crossStreamMismatch
+	evaluated := 0
+	for pair := range concurrentIsolationPairCount {
+		idxA := pair * 2
+		idxB := idxA + 1
+		if errs[idxA] != nil || errs[idxB] != nil {
+			continue
+		}
+		shapeA, okA := concurrentIsolationResultShape(responses[idxA])
+		shapeB, okB := concurrentIsolationResultShape(responses[idxB])
+		if !okA || !okB {
+			continue
+		}
+		if !shapeA.recognizedToolsList(methodB) || !shapeB.recognizedSibling(methodB) {
+			continue
+		}
+		evaluated++
+		if shapeA.matchesSibling(methodB) {
+			mismatches = append(mismatches, crossStreamMismatch{
+				pair:     pair + 1,
+				receiver: methodA,
+				sibling:  methodB,
+				shape:    shapeA.label(),
+			})
+		}
+		if shapeB.hasTools {
+			mismatches = append(mismatches, crossStreamMismatch{
+				pair:     pair + 1,
+				receiver: methodB,
+				sibling:  methodA,
+				shape:    shapeB.label(),
+			})
+		}
+	}
+	if len(mismatches) > 0 {
+		parts := make([]string, 0, len(mismatches))
+		for _, mismatch := range mismatches {
+			parts = append(parts, fmt.Sprintf(
+				"pair %d: %s received sibling %s payload shape (%s)",
+				mismatch.pair, mismatch.receiver, mismatch.sibling, mismatch.shape,
+			))
+		}
+		detail := fmt.Sprintf(
+			"Concurrent JSON-RPC id:1 streams crossed across %d pairs: %s.",
+			concurrentIsolationPairCount, strings.Join(parts, "; "),
+		)
+		finding := cc.probeFinding(
+			findingHTTPCrossClientLeak,
+			concurrentIsolationSurface,
+			concurrentIsolationAnchor,
+			detail,
+		)
+		return CheckResult{Status: StatusCompleted, Findings: []model.Finding{finding}}
+	}
+	if evaluated == 0 {
+		return CheckResult{Status: StatusInconclusive, Detail: "concurrent isolation probes returned no evaluable JSON-RPC responses"}
+	}
+	return CheckResult{
+		Status: StatusCompleted,
+		Detail: fmt.Sprintf(
+			"evaluated %d concurrent JSON-RPC id:1 pairs with disjoint %s/%s payloads without cross-stream leakage",
+			evaluated, methodA, methodB,
+		),
+	}
+}
+
+type concurrentResultShape struct {
+	hasTools   bool
+	hasPrompts bool
+	empty      bool
+}
+
+func (s concurrentResultShape) recognizedToolsList(siblingMethod string) bool {
+	return s.hasTools || s.matchesSibling(siblingMethod)
+}
+
+func (s concurrentResultShape) recognizedSibling(siblingMethod string) bool {
+	if s.hasTools {
+		return true
+	}
+	if siblingMethod == "prompts/list" {
+		return s.hasPrompts
+	}
+	return true
+}
+
+func (s concurrentResultShape) matchesSibling(siblingMethod string) bool {
+	if siblingMethod == "prompts/list" {
+		return s.hasPrompts
+	}
+	return s.empty
+}
+
+func (s concurrentResultShape) label() string {
+	parts := make([]string, 0, 3)
+	if s.hasTools {
+		parts = append(parts, `"tools" array`)
+	}
+	if s.hasPrompts {
+		parts = append(parts, `"prompts" array`)
+	}
+	if s.empty {
+		parts = append(parts, "empty result object {}")
+	}
+	if len(parts) == 0 {
+		return "unrecognized result object"
+	}
+	return strings.Join(parts, " and ")
+}
+
+func concurrentIsolationRequest(cc *CheckContext, method, sessionID string) (rawprobe.Request, error) {
+	body, err := json.Marshal(rawprobe.RPCRequest{JSONRPC: "2.0", ID: 1, Method: method})
+	if err != nil {
+		return rawprobe.Request{}, fmt.Errorf("probe: encode concurrent isolation request: %w", err)
+	}
+	headers := http.Header{
+		"Content-Type": []string{"application/json"},
+		"Accept":       []string{"application/json"},
+	}
+	if cc.TokenA != "" {
+		headers.Set("Authorization", "Bearer "+cc.TokenA)
+	}
+	rawHeaders := make([][2]string, 0, 3)
+	if cc.Era == model.Era20251125 {
+		rawHeaders = append(rawHeaders, [2]string{"MCP-Protocol-Version", string(model.Era20251125)})
+		if sessionID != "" {
+			rawHeaders = append(rawHeaders, [2]string{"Mcp-Session-Id", sessionID})
+		}
+	} else {
+		rawHeaders = append(rawHeaders,
+			[2]string{"MCP-Protocol-Version", effectiveHeaderProtocolVersion(cc.Era)},
+			[2]string{"Mcp-Method", method},
+		)
+	}
+	return rawprobe.Request{
+		Method:           http.MethodPost,
+		Headers:          headers,
+		RawHeaders:       rawHeaders,
+		Body:             body,
+		MaxResponseBytes: concurrentIsolationResponseSize,
+	}, nil
+}
+
+func concurrentIsolationInitializeSession(cc *CheckContext) (string, bool) {
+	spec := httpProbeRPCForEra(model.Era20251125)
+	resp, err := cc.doHTTPProbe(spec, httpProbeOptions{
+		auth:     true,
+		maxBytes: concurrentIsolationResponseSize,
+	})
+	if err != nil || resp == nil || resp.Truncated {
+		return "", false
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", false
+	}
+	rpcResp, err := rawprobe.DecodeRPCResponse(resp.Body)
+	if err != nil || !rpcResp.IsSuccess() {
+		return "", false
+	}
+	sessionID := strings.TrimSpace(resp.Headers.Get("Mcp-Session-Id"))
+	if sessionID == "" {
+		return "", false
+	}
+	return sessionID, true
+}
+
+func concurrentIsolationDeleteSession(cc *CheckContext, sessionID string) {
+	if cc == nil || cc.Client == nil || sessionID == "" {
+		return
+	}
+	headers := http.Header{"Accept": []string{"application/json"}}
+	if cc.TokenA != "" {
+		headers.Set("Authorization", "Bearer "+cc.TokenA)
+	}
+	_, _ = cc.Client.Do(checkContext(cc), rawprobe.Request{
+		Method:  http.MethodDelete,
+		Headers: headers,
+		RawHeaders: [][2]string{
+			{"MCP-Protocol-Version", string(model.Era20251125)},
+			{"Mcp-Session-Id", sessionID},
+		},
+		SkipBody: true,
+	})
+}
+
+func concurrentIsolationResultShape(resp *rawprobe.Response) (concurrentResultShape, bool) {
+	if resp == nil || resp.Truncated || resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return concurrentResultShape{}, false
+	}
+	rpcResp, err := rawprobe.DecodeRPCResponse(resp.Body)
+	if err != nil || !rpcResp.IsSuccess() {
+		return concurrentResultShape{}, false
+	}
+	trimmed := bytes.TrimSpace(rpcResp.Result)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return concurrentResultShape{}, false
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &object); err != nil || object == nil {
+		return concurrentResultShape{}, false
+	}
+	shape := concurrentResultShape{empty: len(object) == 0}
+	if raw, ok := object["tools"]; ok && concurrentIsolationJSONArray(raw) {
+		shape.hasTools = true
+	}
+	if raw, ok := object["prompts"]; ok && concurrentIsolationJSONArray(raw) {
+		shape.hasPrompts = true
+	}
+	return shape, true
+}
+
+func concurrentIsolationJSONArray(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return false
+	}
+	var items []json.RawMessage
+	return json.Unmarshal(trimmed, &items) == nil
+}
+
+func concurrentIsolationPromptsAdvertised(cc *CheckContext) bool {
+	if cc == nil {
+		return false
+	}
+	for _, raw := range []json.RawMessage{cc.Negotiation.DiscoverResult, cc.Negotiation.InitializeResult} {
+		if concurrentIsolationResultAdvertisesPrompts(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func concurrentIsolationResultAdvertisesPrompts(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	type capabilities struct {
+		Prompts json.RawMessage `json:"prompts"`
+	}
+	var parsed struct {
+		Capabilities *capabilities `json:"capabilities"`
+		Result       *struct {
+			Capabilities *capabilities `json:"capabilities"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return false
+	}
+	caps := parsed.Capabilities
+	if caps == nil && parsed.Result != nil {
+		caps = parsed.Result.Capabilities
+	}
+	if caps == nil {
+		return false
+	}
+	value := bytes.TrimSpace(caps.Prompts)
+	if len(value) == 0 {
+		return false
+	}
+	return !bytes.Equal(value, []byte("null")) && !bytes.Equal(value, []byte("false"))
 }
 
 func legacySiblingAbsent(resp *rawprobe.Response) bool {
