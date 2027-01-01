@@ -129,13 +129,17 @@ func CheckEventsAndWebhooks(cc *CheckContext) CheckResult {
 	ec := &eventsRPCClient{cc: cc}
 	var details []string
 	var redactionSecrets []string
+	withFindings := func(result CheckResult) CheckResult {
+		result.Findings = sortedProbeFindings(collector.findings)
+		return result
+	}
 
 	events, failure := eventsFetchList(ctx, ec, collector)
 	if failure != nil {
-		return *failure
+		return withFindings(*failure)
 	}
 	if failure := eventsCheckHeaderMismatch(ctx, ec, collector); failure != nil {
-		return *failure
+		return withFindings(*failure)
 	}
 
 	webhookEvent := eventsSelectWebhookEvent(events)
@@ -146,7 +150,7 @@ func CheckEventsAndWebhooks(cc *CheckContext) CheckResult {
 		details = append(details, "active webhook probes not applicable: no event type advertises webhook delivery")
 	default:
 		if failure := eventsRunActiveRejectionProbes(ctx, ec, collector, webhookEvent); failure != nil {
-			return *failure
+			return withFindings(*failure)
 		}
 		if cc.WebhookListen == "" || cc.WebhookCallbackURL == "" {
 			details = append(details, "webhook callback harness skipped_opt_in: requires --webhook-listen and --webhook-callback-url")
@@ -154,11 +158,11 @@ func CheckEventsAndWebhooks(cc *CheckContext) CheckResult {
 			outcome := eventsRunWebhookHarness(ctx, cc, ec, collector, webhookEvent)
 			redactionSecrets = append(redactionSecrets, outcome.secrets...)
 			if outcome.inconclusive != "" {
-				return CheckResult{
+				return withFindings(CheckResult{
 					Status:           StatusInconclusive,
 					Detail:           outcome.inconclusive,
 					RedactionSecrets: dedupeStrings(redactionSecrets),
-				}
+				})
 			}
 			if outcome.detail != "" {
 				details = append(details, outcome.detail)

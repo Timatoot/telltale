@@ -43,17 +43,17 @@ func CheckSessionSecurity(cc *CheckContext) CheckResult {
 
 	var findings []model.Finding
 	if finding, detail := sessionCheckAsAuth(cc, sessionA); detail != "" {
-		return CheckResult{Status: StatusInconclusive, Detail: detail}
+		return inconclusiveProbeResult(detail, findings)
 	} else if finding != nil {
 		findings = append(findings, *finding)
 	}
 	if finding, detail := sessionCheckCrossPrincipal(cc, sessionA); detail != "" {
-		return CheckResult{Status: StatusInconclusive, Detail: detail}
+		return inconclusiveProbeResult(detail, findings)
 	} else if finding != nil {
 		findings = append(findings, *finding)
 	}
 	if finding, detail := sessionCheckIDPredictability(cc); detail != "" {
-		return CheckResult{Status: StatusInconclusive, Detail: detail}
+		return inconclusiveProbeResult(detail, findings)
 	} else if finding != nil {
 		findings = append(findings, *finding)
 	}
@@ -170,7 +170,7 @@ func sessionCheckIDPredictability(cc *CheckContext) (*model.Finding, string) {
 	if len(ids) == 0 {
 		return nil, ""
 	}
-	reason, predictable := analyzeIDPredictability(ids, time.Now())
+	reason, predictable := analyzeIDPredictabilityFor(ids, time.Now(), "sessionId")
 	if !predictable {
 		return nil, ""
 	}

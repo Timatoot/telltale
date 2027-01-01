@@ -623,6 +623,7 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			}
 			if name != nil || nameExpr != nil {
 				t := f.newToolExpr(call, nameNode, name)
+				t.ServerID = tsServerGroupID(reg.instance, f.path)
 				t.ParametersIncomplete = true
 				f.annotations(&t, nil, true)
 				t.DeclaredDescription, t.DescriptionResolved = f.description(&t, "description", nil, true)
@@ -672,6 +673,7 @@ func (f *sourceFile) extractRegistration(reg registration) {
 			obj := f.object(f.constantValue(first(args)))
 			nameNode := obj.values["name"]
 			t := f.newToolExpr(call, nameNode, f.constString(nameNode))
+			t.ServerID = tsServerGroupID(reg.instance, f.path)
 			f.readConfig(&t, obj, "parameters", false)
 			f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
 			f.result.Tools = append(f.result.Tools, t)
@@ -857,6 +859,7 @@ func (f *sourceFile) listing(expr, call *sitter.Node, instance serverInstanceKey
 		nameNode := obj.values["name"]
 		name := f.constString(nameNode)
 		t := f.newToolExpr(orig, nameNode, name)
+		t.ServerID = tsServerGroupID(instance, f.path)
 		f.readConfig(&t, obj, "inputSchema", true)
 		if name != nil || f.pendingToolNames[len(f.result.Tools)] != nil {
 			f.listings[len(f.result.Tools)] = dispatchKey{instance, t.Name}

@@ -464,6 +464,85 @@ func TestOAuthWrongAudienceTokenProbe(t *testing.T) {
 	})
 }
 
+func TestOAuthTokenValidationInconclusivePreservesEarlierFindings(t *testing.T) {
+	t.Run("truncated bearer probe preserves accepted token finding", func(t *testing.T) {
+		var mu sync.Mutex
+		requests := 0
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp":
+				auth := r.Header.Get("Authorization")
+				if auth == "" && r.URL.Query().Get("access_token") == "" {
+					w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				mu.Lock()
+				requests++
+				index := requests
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				if index == 1 {
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true,"padding":"`)
+				_, _ = w.Write([]byte(strings.Repeat("a", oauthTokenMaxResponseBytes+128)))
+				_, _ = io.WriteString(w, `"}}`)
+			case "/.well-known/oauth-protected-resource":
+				writeOAuthJSON(w, http.StatusOK, compliantOAuthPRM(srv.URL, "/mcp"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		result := CheckOAuthTokenValidation(cc)
+		if result.Status != StatusInconclusive || !strings.Contains(result.Detail, "truncated") ||
+			len(findingsByID(result.Findings, findingAuthTokenValidationBypass)) != 1 {
+			t.Fatalf("truncated bearer probe result = %+v", result)
+		}
+	})
+
+	t.Run("truncated wrong-audience probe preserves token findings", func(t *testing.T) {
+		const wrongAud = "configured-wrong-audience-token"
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/mcp":
+				auth := r.Header.Get("Authorization")
+				query := r.URL.Query().Get("access_token")
+				if auth == "" && query == "" {
+					w.Header().Set("WWW-Authenticate", oauthBearerChallenge(srv.URL+"/.well-known/oauth-protected-resource"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if auth == "Bearer "+wrongAud {
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true,"padding":"`)
+					_, _ = w.Write([]byte(strings.Repeat("a", oauthTokenMaxResponseBytes+128)))
+					_, _ = io.WriteString(w, `"}}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"accepted":true}}`)
+			case "/.well-known/oauth-protected-resource":
+				writeOAuthJSON(w, http.StatusOK, compliantOAuthPRM(srv.URL, "/mcp"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		cc := newOAuthTestContext(t, srv.URL+"/mcp", model.Era20260728, "", true)
+		cc.WrongAudToken = wrongAud
+		result := CheckOAuthTokenValidation(cc)
+		if result.Status != StatusInconclusive || !strings.Contains(result.Detail, "truncated") ||
+			len(findingsByID(result.Findings, findingAuthTokenValidationBypass)) != 5 {
+			t.Fatalf("truncated wrong-audience probe result = %+v", result)
+		}
+	})
+}
+
 func TestOAuthCIMDNegativeClientIDsExpanded(t *testing.T) {
 	want := []string{
 		"https://127.0.0.1/client.json",

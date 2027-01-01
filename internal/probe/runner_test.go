@@ -299,7 +299,7 @@ func TestRunProbeStrictSemantics(t *testing.T) {
 		})
 	}
 
-	t.Run("inconclusive strict exit 3 and drops findings", func(t *testing.T) {
+	t.Run("inconclusive preserves earlier findings and strict precedence", func(t *testing.T) {
 		check := Check{
 			Name:    "inconclusive",
 			CheckID: "INC-01",
@@ -308,7 +308,7 @@ func TestRunProbeStrictSemantics(t *testing.T) {
 					Status: StatusInconclusive,
 					Detail: "malformed response",
 					Findings: []model.Finding{{
-						ID: "SHOULD-DROP", Severity: model.Critical, Title: "drop", Summary: "drop", Remediation: "drop",
+						ID: "PRESERVED", Severity: model.Critical, Title: "preserve", Summary: "preserve", Remediation: "preserve",
 					}},
 				}
 			},
@@ -321,16 +321,13 @@ func TestRunProbeStrictSemantics(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Run(strict=%t): %v", strict, err)
 			}
-			want := 0
-			if strict {
-				want = 3
+			if result.Report.Summary.AnalysisExitCode != 1 || len(result.Report.Findings) != 1 ||
+				result.Report.Findings[0].ID != "PRESERVED" || result.Report.Summary.CoverageComplete {
+				t.Fatalf("strict=%t: code=%d findings=%+v complete=%t", strict,
+					result.Report.Summary.AnalysisExitCode, result.Report.Findings, result.Report.Summary.CoverageComplete)
 			}
-			if result.Report.Summary.AnalysisExitCode != want || len(result.Report.Findings) != 0 ||
-				result.Report.Summary.CoverageComplete {
-				t.Fatalf("strict=%t: code=%d findings=%d complete=%t", strict,
-					result.Report.Summary.AnalysisExitCode, len(result.Report.Findings), result.Report.Summary.CoverageComplete)
-			}
-			if result.Checks[0].Status != StatusInconclusive || len(result.Checks[0].Findings) != 0 {
+			if result.Checks[0].Status != StatusInconclusive || len(result.Checks[0].Findings) != 1 ||
+				result.Checks[0].Findings[0].ID != "PRESERVED" {
 				t.Fatalf("unexpected result: %+v", result.Checks[0])
 			}
 		}

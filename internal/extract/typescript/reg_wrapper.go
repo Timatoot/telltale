@@ -1977,6 +1977,14 @@ func (f *sourceFile) extractLocalWrapperCall(lwc localWrapperCall, lw *localRegW
 
 	nameNode, _ := f.resolveCallSiteNode(callArgs, spec.nameSrc)
 	tool := f.newToolExpr(lwc.call, nameNode, f.constString(nameNode))
+	serverInstance := serverInstanceKey{}
+	if spec.receiverSrc.kind != wrapSrcNone && spec.receiverSrc.paramIdx < len(lwc.argValues) {
+		av := lwc.argValues[spec.receiverSrc.paramIdx]
+		if av.role == server || av.instance != (serverInstanceKey{}) {
+			serverInstance = av.instance
+		}
+	}
+	tool.ServerID = tsServerGroupID(serverInstance, f.path)
 	toolIdx := len(f.result.Tools)
 
 	handlerNode, _ := f.resolveCallSiteNode(callArgs, spec.handlerSrc)
@@ -2588,6 +2596,17 @@ func (m *moduleSummary) materializeImportedWrapperCall(iwc importedWrapperCall, 
 		SourceLocation:      &site,
 		DescriptionResolved: true,
 	}
+	serverInstance := serverInstanceKey{}
+	if spec.receiverSrc.kind != wrapSrcNone {
+		if arg, _ := resolveImportedWrapperArg(iwc.args, spec.receiverSrc); arg != nil {
+			if arg.role == server || arg.instance != (serverInstanceKey{}) {
+				serverInstance = arg.instance
+			}
+		}
+	} else if spec.receiverOrigin.kind == originConcrete {
+		serverInstance = spec.receiverOrigin.instance
+	}
+	t.ServerID = tsServerGroupID(serverInstance, m.path)
 
 	nameArg, _ := resolveImportedWrapperArg(iwc.args, spec.nameSrc)
 	var namePtr *string

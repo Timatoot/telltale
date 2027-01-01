@@ -26,6 +26,7 @@ import (
 	"github.com/Timatoot/telltale/internal/mcpclient"
 	"github.com/Timatoot/telltale/internal/model"
 	"github.com/Timatoot/telltale/internal/report"
+	"github.com/Timatoot/telltale/internal/rules"
 	"github.com/Timatoot/telltale/internal/sandbox"
 	"github.com/Timatoot/telltale/internal/sandbox/seccomp"
 	"github.com/Timatoot/telltale/internal/verify"
@@ -170,43 +171,54 @@ type SandboxRunner interface {
 }
 
 type chainSelectionIndex struct {
-	consumers       map[string]bool
-	sharedStateRule map[string]string
-	writeExecRule   map[string]string
+	consumers        map[string]bool
+	sharedStateRule  map[string]string
+	sharedStateParam map[string]string
+	writeExecRule    map[string]string
+	writeExecSource  map[string]string
 }
 
 func buildChainSelectionIndex(scan *model.ScanReport) chainSelectionIndex {
 	index := chainSelectionIndex{
-		consumers:       make(map[string]bool),
-		sharedStateRule: make(map[string]string),
-		writeExecRule:   make(map[string]string),
+		consumers:        make(map[string]bool),
+		sharedStateRule:  make(map[string]string),
+		sharedStateParam: make(map[string]string),
+		writeExecRule:    make(map[string]string),
+		writeExecSource:  make(map[string]string),
 	}
 	if scan == nil {
 		return index
 	}
-	for _, candidate := range scan.ChainCandidates {
+	candidates := slices.Clone(scan.ChainCandidates)
+	slices.SortStableFunc(candidates, compareChainCandidates)
+	for _, candidate := range candidates {
 		consumer := strings.TrimSpace(candidate.ConsumerTool)
 		if consumer == "" {
 			continue
 		}
 		index.consumers[consumer] = true
-		sinkRule := strings.TrimSpace(candidate.SinkRuleID)
+		sinkRule := rules.CanonicalChainSinkRuleID(candidate.SinkRuleID)
 		if !supportedStage1OracleRuleID(sinkRule) {
 			continue
 		}
 		switch candidate.Kind {
 		case "shared_state_sink":
-			recordChainOracleRule(index.sharedStateRule, consumer, sinkRule)
+			recordChainOracleRule(index.sharedStateRule, index.sharedStateParam, consumer, sinkRule, candidate.SourceParam)
 		case "write_exec":
-			recordChainOracleRule(index.writeExecRule, consumer, sinkRule)
+			recordChainOracleRule(index.writeExecRule, index.writeExecSource, consumer, sinkRule, candidate.SourceParam)
 		}
 	}
 	return index
 }
 
-func recordChainOracleRule(rules map[string]string, consumer, ruleID string) {
-	if current, ok := rules[consumer]; !ok || ruleID < current {
-		rules[consumer] = ruleID
+func recordChainOracleRule(ruleMap, paramMap map[string]string, consumer, ruleID, sourceParam string) {
+	current, ok := ruleMap[consumer]
+	if !ok || ruleID < current || (ruleID == current && sourceParam != "" &&
+		(paramMap[consumer] == "" || sourceParam < paramMap[consumer])) {
+		ruleMap[consumer] = ruleID
+		if paramMap != nil {
+			paramMap[consumer] = sourceParam
+		}
 	}
 }
 
@@ -216,12 +228,12 @@ func (index chainSelectionIndex) findingConsumer(finding model.Finding) bool {
 }
 
 func (index chainSelectionIndex) chainRuleOracle(finding model.Finding) (string, bool) {
-	var rules map[string]string
+	var ruleMap map[string]string
 	switch finding.ID {
 	case chainSharedStateSink:
-		rules = index.sharedStateRule
+		ruleMap = index.sharedStateRule
 	case chainWriteExec:
-		rules = index.writeExecRule
+		ruleMap = index.writeExecRule
 	default:
 		return "", false
 	}
@@ -230,7 +242,7 @@ func (index chainSelectionIndex) chainRuleOracle(finding model.Finding) (string,
 		if key == "" {
 			continue
 		}
-		rule, ok := rules[key]
+		rule, ok := ruleMap[key]
 		if !ok {
 			continue
 		}
@@ -239,6 +251,34 @@ func (index chainSelectionIndex) chainRuleOracle(finding model.Finding) (string,
 		}
 	}
 	return oracle, oracle != ""
+}
+
+func (index chainSelectionIndex) chainSourceParam(finding model.Finding) string {
+	var ruleMap, paramMap map[string]string
+	switch finding.ID {
+	case chainSharedStateSink:
+		ruleMap, paramMap = index.sharedStateRule, index.sharedStateParam
+	case chainWriteExec:
+		ruleMap, paramMap = index.writeExecRule, index.writeExecSource
+	default:
+		return ""
+	}
+	oracle, param := "", ""
+	for _, key := range []string{finding.ToolID, finding.SurfaceID} {
+		if key == "" {
+			continue
+		}
+		rule, ok := ruleMap[key]
+		if !ok {
+			continue
+		}
+		candidateParam := paramMap[key]
+		if oracle == "" || rule < oracle || (rule == oracle && candidateParam != "" &&
+			(param == "" || candidateParam < param)) {
+			oracle, param = rule, candidateParam
+		}
+	}
+	return param
 }
 
 func isChainRuleID(id string) bool {
@@ -298,12 +338,16 @@ func SelectCandidates(scan *model.ScanReport, maxCandidates int) []Candidate {
 			continue
 		}
 		toolName := resolveCandidateToolName(scan, finding)
+		taintedParameter := findingTaintedParameter(finding)
+		if taintedParameter == "" && isChainRuleID(finding.ID) {
+			taintedParameter = chainIndex.chainSourceParam(finding)
+		}
 		priority[i] = candidateChainPriority(finding, chainIndex.findingConsumer(finding))
 		candidates = append(candidates, Candidate{
 			FindingIndex:     i,
 			Finding:          finding,
 			ToolName:         toolName,
-			TaintedParameter: findingTaintedParameter(finding),
+			TaintedParameter: taintedParameter,
 			GuardReason:      findingGuardReason(finding),
 			BinaryHint:       findingBinaryHint(scan, finding),
 			OracleRuleID:     oracleRuleID,

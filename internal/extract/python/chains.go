@@ -2,6 +2,7 @@ package python
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -39,6 +40,16 @@ type pyFunctionParams struct {
 	scalar    map[string]bool
 	receiver  string
 	className string
+}
+
+func pyServerGroupID(key serverInstanceKey, fallbackPath string) string {
+	if key.file != "" && key.id != 0 {
+		return key.file + "#" + strconv.FormatUint(key.id, 10)
+	}
+	if fallbackPath != "" {
+		return "source:" + fallbackPath
+	}
+	return ""
 }
 
 func (f *sourceFile) ensureChainBody(id uintptr) *chainBodySummary {
@@ -760,56 +771,298 @@ func (f *sourceFile) recordPyChainMethodWrite(n *sitter.Node, env *scope, state 
 	})
 }
 
-func (f *sourceFile) pyLiteralStrings(n *sitter.Node, env *scope, depth int, out *[]string) {
-	if n == nil || depth > 32 || len(*out) >= 16 {
-		return
+func commandKindFromExecutable(executable string) string {
+	token := strings.TrimSpace(strings.Trim(executable, `"'`+"`"+`;,()[]{}`))
+	if token == "" {
+		return ""
+	}
+	if i := strings.LastIndexAny(token, `/\`); i >= 0 {
+		token = token[i+1:]
+	}
+	lower := strings.ToLower(token)
+	switch lower {
+	case "git":
+		return "git"
+	case "python", "python2", "python3", "py", "sh", "bash", "zsh", "dash",
+		"node", "nodejs", "deno", "bun":
+		return "script"
+	}
+	for _, suffix := range []string{".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash"} {
+		if strings.HasSuffix(lower, suffix) {
+			return "script"
+		}
+	}
+	if strings.HasPrefix(lower, "python3.") {
+		return "script"
+	}
+	return ""
+}
+
+func firstCommandField(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+func (f *sourceFile) pyStringLiteralNode(n *sitter.Node, env *scope, depth int) *string {
+	if n == nil || depth > 8 {
+		return nil
+	}
+	for n.Kind() == "parenthesized_expression" {
+		n = firstChild(n)
+		if n == nil {
+			return nil
+		}
 	}
 	if lit := f.literal(n); lit != nil {
-		if len(*lit) <= 256 {
-			*out = append(*out, *lit)
-		}
-		return
+		return lit
 	}
 	if n.Kind() == "identifier" {
-		if b := env.lookup(f.text(n)); b.constant != nil && len(*b.constant) <= 256 {
-			*out = append(*out, *b.constant)
+		if b := env.lookup(f.text(n)); b.constant != nil {
+			return b.constant
 		}
-		return
 	}
-	for child := range children(n) {
-		f.pyLiteralStrings(child, env, depth+1, out)
-		if len(*out) >= 16 {
-			return
+	return nil
+}
+
+func (f *sourceFile) pyCallCommandExecutable(call *sitter.Node, env *scope) string {
+	if call == nil {
+		return ""
+	}
+	args := call.ChildByFieldName("arguments")
+	var first *sitter.Node
+	for arg := range children(args) {
+		if arg.Kind() == "keyword_argument" {
+			name := arg.ChildByFieldName("name")
+			if name != nil && f.text(name) == "args" {
+				first = arg.ChildByFieldName("value")
+				break
+			}
+			continue
 		}
+		if first == nil {
+			first = arg
+		}
+	}
+	if first == nil {
+		return ""
+	}
+	for first.Kind() == "parenthesized_expression" {
+		first = firstChild(first)
+		if first == nil {
+			return ""
+		}
+	}
+	switch first.Kind() {
+	case "list", "tuple":
+		elem := firstChild(first)
+		if elem == nil {
+			return ""
+		}
+		if lit := f.pyStringLiteralNode(elem, env, 0); lit != nil {
+			return firstCommandField(*lit)
+		}
+		return ""
+	case "attribute":
+		if strings.HasSuffix(f.text(first), "sys.executable") {
+			return "python3"
+		}
+		return ""
+	default:
+		if lit := f.pyStringLiteralNode(first, env, 0); lit != nil {
+			return firstCommandField(*lit)
+		}
+		return ""
 	}
 }
 
-func pyCommandKind(literals []string) string {
-	for _, lit := range literals {
-		for _, field := range strings.Fields(lit) {
-			token := strings.Trim(field, `"'`+"`"+`;,()[]{}`)
-			if token == "" {
-				continue
+func (f *sourceFile) pyCallCommandKind(call *sitter.Node, env *scope) string {
+	return commandKindFromExecutable(f.pyCallCommandExecutable(call, env))
+}
+
+func (f *sourceFile) pyExprFixedTempPath(expr *sitter.Node, env *scope, depth int) bool {
+	if expr == nil || depth > 16 {
+		return false
+	}
+	for expr.Kind() == "parenthesized_expression" || expr.Kind() == "keyword_argument" {
+		if expr.Kind() == "keyword_argument" {
+			expr = expr.ChildByFieldName("value")
+		} else {
+			expr = firstChild(expr)
+		}
+		if expr == nil {
+			return false
+		}
+	}
+	if lit := f.literal(expr); lit != nil {
+		lower := strings.ToLower(strings.TrimSpace(*lit))
+		return strings.HasPrefix(lower, "/tmp") || strings.HasPrefix(lower, "/var/tmp") ||
+			strings.HasPrefix(lower, `/tmp\`) || strings.HasPrefix(lower, `\temp`)
+	}
+	switch expr.Kind() {
+	case "identifier":
+		if b := env.lookup(f.text(expr)); b.constant != nil {
+			lower := strings.ToLower(strings.TrimSpace(*b.constant))
+			return strings.HasPrefix(lower, "/tmp") || strings.HasPrefix(lower, "/var/tmp") ||
+				strings.HasPrefix(lower, `\temp`)
+		}
+	case "attribute":
+		raw := strings.ToLower(f.text(expr))
+		return raw == "tempfile.gettempdir" || raw == "tempfile.gettempprefix"
+	case "call":
+		callee := ""
+		fn := expr.ChildByFieldName("function")
+		if fn != nil {
+			callee = strings.ToLower(f.calleeName(fn, env, 0))
+			if callee == "" {
+				callee = strings.ToLower(f.text(fn))
 			}
-			if i := strings.LastIndexAny(token, `/\`); i >= 0 {
-				token = token[i+1:]
+		}
+		last := callee
+		if i := strings.LastIndexByte(last, '.'); i >= 0 {
+			last = last[i+1:]
+		}
+		switch last {
+		case "mkstemp", "mkdtemp", "mktemp", "namedtemporaryfile", "temporaryfile",
+			"temporarydirectory", "spooledtemporaryfile", "gettempdir":
+			return true
+		}
+		for arg := range children(expr.ChildByFieldName("arguments")) {
+			if f.pyExprFixedTempPath(arg, env, depth+1) {
+				return true
 			}
-			lower := strings.ToLower(token)
-			switch lower {
-			case "git":
-				return "git"
-			case "python", "python2", "python3", "py", "sh", "bash", "zsh", "dash",
-				"node", "nodejs", "deno", "bun":
-				return "script"
+		}
+	case "binary_operator", "boolean_operator", "conditional_expression", "interpolation":
+		for child := range children(expr) {
+			if f.pyExprFixedTempPath(child, env, depth+1) {
+				return true
 			}
-			for _, suffix := range []string{".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash"} {
-				if strings.HasSuffix(lower, suffix) {
-					return "script"
-				}
+		}
+	case "string", "concatenated_string":
+		for child := range children(expr) {
+			if child.Kind() == "interpolation" && f.pyExprFixedTempPath(child, env, depth+1) {
+				return true
 			}
 		}
 	}
-	return ""
+	return false
+}
+
+func (f *sourceFile) pyWritePathTainted(expr *sitter.Node, env *scope, params pyFunctionParams, depth int) bool {
+	if expr == nil || depth > 32 {
+		return false
+	}
+	for expr.Kind() == "parenthesized_expression" {
+		expr = firstChild(expr)
+		if expr == nil {
+			return false
+		}
+	}
+	if f.pyExprFixedTempPath(expr, env, 0) {
+		return false
+	}
+	switch expr.Kind() {
+	case "identifier":
+		name := f.text(expr)
+		if name == "" || name == params.receiver || name == "self" || name == "cls" {
+			return false
+		}
+		if params.names[name] {
+			return true
+		}
+		if b := env.lookup(name); b.chainParam != "" && params.names[b.chainParam] {
+			return true
+		}
+		return false
+	case "subscript":
+		base := expr.ChildByFieldName("value")
+		for base != nil && base.Kind() == "parenthesized_expression" {
+			base = firstChild(base)
+		}
+		if base != nil && base.Kind() == "identifier" {
+			name := f.text(base)
+			if params.names[name] && name != params.receiver {
+				return true
+			}
+		}
+		return f.pyWritePathTainted(base, env, params, depth+1)
+	case "call":
+		for arg := range children(expr.ChildByFieldName("arguments")) {
+			if arg.Kind() == "keyword_argument" {
+				arg = arg.ChildByFieldName("value")
+			}
+			if f.pyWritePathTainted(arg, env, params, depth+1) {
+				return true
+			}
+		}
+		return false
+	case "binary_operator", "boolean_operator", "conditional_expression":
+		for child := range children(expr) {
+			if f.pyWritePathTainted(child, env, params, depth+1) {
+				return true
+			}
+		}
+	case "interpolation":
+		if inner := firstChild(expr); inner != nil {
+			return f.pyWritePathTainted(inner, env, params, depth+1)
+		}
+	case "string", "concatenated_string":
+		for child := range children(expr) {
+			if child.Kind() == "interpolation" && f.pyWritePathTainted(child, env, params, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) pyCallPathArg(call *sitter.Node, env *scope, positional int, keywords ...string) *sitter.Node {
+	_ = env
+	args := call.ChildByFieldName("arguments")
+	index := 0
+	for arg := range children(args) {
+		if arg.Kind() == "keyword_argument" {
+			name := arg.ChildByFieldName("name")
+			if name != nil {
+				for _, keyword := range keywords {
+					if f.text(name) == keyword {
+						return arg.ChildByFieldName("value")
+					}
+				}
+			}
+			continue
+		}
+		if index == positional {
+			return arg
+		}
+		index++
+	}
+	return nil
+}
+
+func (f *sourceFile) pyOpenPathArg(call, fnNode *sitter.Node, openKind string, env *scope) *sitter.Node {
+	if openKind == "path_method" && fnNode != nil && fnNode.Kind() == "attribute" {
+		return fnNode.ChildByFieldName("object")
+	}
+	return f.pyWritePathArg(call, env, "open")
+}
+
+func (f *sourceFile) pyWritePathArg(call *sitter.Node, env *scope, method string) *sitter.Node {
+	method = strings.ReplaceAll(strings.ToLower(method), "_", "")
+	switch method {
+	case "writetext", "writebytes", "touch", "writelines":
+		fn := call.ChildByFieldName("function")
+		if fn != nil && fn.Kind() == "attribute" {
+			return fn.ChildByFieldName("object")
+		}
+		return nil
+	case "copy", "copyfile", "copy2", "copytree", "move", "rename", "replace":
+		return f.pyCallPathArg(call, env, 1, "dst", "dest")
+	default:
+		return f.pyCallPathArg(call, env, 0, "file", "path", "filename", "name")
+	}
 }
 
 func (f *sourceFile) pyOpenCallKind(callee string) string {
@@ -874,7 +1127,20 @@ type pyCallSummary struct {
 	egress       bool
 }
 
-func (f *sourceFile) pyClassifyCall(call *sitter.Node, env *scope) pyCallSummary {
+func (f *sourceFile) pyDynamicImportIsWorkspace(call *sitter.Node, env *scope) bool {
+	arg := f.pyCallPathArg(call, env, 0, "name", "path", "module")
+	if arg == nil {
+		return false
+	}
+	if lit := f.pyStringLiteralNode(arg, env, 0); lit != nil {
+		trimmed := strings.TrimSpace(*lit)
+		return strings.HasPrefix(trimmed, ".") || strings.HasPrefix(trimmed, "/") ||
+			strings.HasPrefix(trimmed, `\`) || strings.Contains(trimmed, "/")
+	}
+	return true
+}
+
+func (f *sourceFile) pyClassifyCall(call *sitter.Node, env *scope, params pyFunctionParams) pyCallSummary {
 	var out pyCallSummary
 	if call == nil {
 		return out
@@ -897,11 +1163,7 @@ func (f *sourceFile) pyClassifyCall(call *sitter.Node, env *scope) pyCallSummary
 			out.rules = append(out.rules, rule)
 		}
 	}
-	var literals []string
 	args := call.ChildByFieldName("arguments")
-	if args != nil {
-		f.pyLiteralStrings(args, env, 0, &literals)
-	}
 	openKind := f.pyOpenCallKind(callee)
 	switch {
 	case openKind == "os":
@@ -911,15 +1173,19 @@ func (f *sourceFile) pyClassifyCall(call *sitter.Node, env *scope) pyCallSummary
 	case openKind == "function" || openKind == "path_method":
 		write, _ := f.pyCallOpenMode(call, env, openKind)
 		if write {
-			out.writesFile = true
 			addRule("fs-write-taint")
+			if f.pyWritePathTainted(f.pyOpenPathArg(call, fnNode, openKind, env), env, params, 0) {
+				out.writesFile = true
+			}
 		} else {
 			out.readsPrivate = true
 			addRule("fs-read")
 		}
-	case last == "write_text" || last == "write_bytes" || last == "touch":
-		out.writesFile = true
+	case last == "write_text" || last == "write_bytes" || last == "touch" || last == "writelines":
 		addRule("fs-write-taint")
+		if f.pyWritePathTainted(f.pyWritePathArg(call, env, last), env, params, 0) {
+			out.writesFile = true
+		}
 	case last == "read_text" || last == "read_bytes" || last == "read" || last == "readline" || last == "readlines":
 		out.readsPrivate = true
 		addRule("fs-read")
@@ -931,8 +1197,10 @@ func (f *sourceFile) pyClassifyCall(call *sitter.Node, env *scope) pyCallSummary
 	case lower == "shutil.copy" || lower == "shutil.copyfile" || lower == "shutil.copy2" ||
 		lower == "shutil.copytree" || lower == "shutil.move" ||
 		lower == "os.rename" || lower == "os.replace":
-		out.writesFile = true
 		addRule("fs-write-taint")
+		if f.pyWritePathTainted(f.pyWritePathArg(call, env, last), env, params, 0) {
+			out.writesFile = true
+		}
 	case lower == "os.remove" || lower == "os.unlink" || lower == "os.rmdir" ||
 		lower == "shutil.rmtree" || lower == "os.removedirs":
 		addRule("fs-delete-taint")
@@ -949,13 +1217,15 @@ func (f *sourceFile) pyClassifyCall(call *sitter.Node, env *scope) pyCallSummary
 		strings.HasPrefix(lower, "subprocess.") || strings.HasPrefix(lower, "asyncio.create_subprocess_") ||
 		strings.HasPrefix(lower, "os.exec") || strings.HasPrefix(lower, "os.spawn"):
 		addRule("cmd-exec")
-		if kind := pyCommandKind(literals); kind != "" {
+		if kind := f.pyCallCommandKind(call, env); kind != "" {
 			out.executesKind = kind
 		}
 	case lower == "importlib.import_module" || lower == "__import__" ||
 		lower == "runpy.run_path" || lower == "runpy.run_module" || lower == "imp.load_source":
 		addRule("cmd-eval")
-		out.executesKind = "dynamic_import"
+		if f.pyDynamicImportIsWorkspace(call, env) {
+			out.executesKind = "dynamic_import"
+		}
 	case strings.HasPrefix(lower, "requests.") || strings.HasPrefix(lower, "httpx.") ||
 		strings.HasPrefix(lower, "urllib.request.") || lower == "urllib.urlopen" ||
 		strings.HasPrefix(lower, "urllib3.") || strings.HasPrefix(lower, "aiohttp.") ||
@@ -1021,8 +1291,14 @@ func (f *sourceFile) pyCallContainsFunc(n *sitter.Node, name string) bool {
 }
 
 func isChainReadSinkRule(rule string) bool {
-	return strings.HasPrefix(rule, "fs-") || strings.HasPrefix(rule, "cmd-") ||
-		strings.HasPrefix(rule, "ssrf-") || strings.HasPrefix(rule, "sql-")
+	switch rule {
+	case "fs-read", "fs-write-taint", "fs-delete-taint", "fs-weak-guard",
+		"cmd-exec", "cmd-arg-exec", "cmd-powershell-exec", "cmd-eval",
+		"ssrf-url", "ssrf-redirect-bypass", "sql-query":
+		return true
+	default:
+		return false
+	}
 }
 
 func (f *sourceFile) recordPyChainCall(n *sitter.Node, env *scope, state walkState) {
@@ -1043,7 +1319,7 @@ func (f *sourceFile) recordPyChainCall(n *sitter.Node, env *scope, state walkSta
 			callee = f.text(fnNode)
 		}
 	}
-	info := f.pyClassifyCall(n, env)
+	info := f.pyClassifyCall(n, env, params)
 
 	// Method-call writes (STATE.append(param), self.cache.setdefault("k", param)).
 	f.recordPyChainMethodWrite(n, env, state)
@@ -1052,7 +1328,7 @@ func (f *sourceFile) recordPyChainCall(n *sitter.Node, env *scope, state walkSta
 	var rules []string
 	for _, hit := range f.callSinks[n.Id()] {
 		rule := hit.match.RuleID
-		if strings.HasPrefix(rule, "fs-write") || rule == "fs-overwrite" {
+		if rule == "fs-write-taint" {
 			info.writesFile = true
 		}
 		if rule == "fs-read" {
@@ -1060,9 +1336,7 @@ func (f *sourceFile) recordPyChainCall(n *sitter.Node, env *scope, state walkSta
 		}
 		if strings.HasPrefix(rule, "cmd-") {
 			if info.executesKind == "" {
-				var literals []string
-				f.pyLiteralStrings(n.ChildByFieldName("arguments"), env, 0, &literals)
-				info.executesKind = pyCommandKind(literals)
+				info.executesKind = f.pyCallCommandKind(n, env)
 			}
 		}
 		if rule == "sql-query" || strings.HasPrefix(rule, "env-") {

@@ -112,6 +112,7 @@ A finding **gates** when `severity` ≥ `--fail-on` (default `high`) **and**:
 ### Sweep Exit Codes & Shared Rules
 * **`telltale-sweep`:** Publishes the summary and exits `2` if any target repo fails or times out (even if others have gating findings); otherwise exits `1` on gating findings and `0` if clean. Under `--interfile=auto`, pass-2 timeout/error falls back to pass 1 (`interfile_fallback`) without forcing exit `2`; startup preflight failure and `SIGINT`/`SIGTERM` still exit `2`.
 * **Precedence:** `2 > 1 > 3 > 0` across `telltale audit`, `telltale probe`, and opt-in Stage 2 evaluation.
+* **Partial probe findings:** Inconclusive `telltale probe` checks preserve findings confirmed by earlier completed sub-probes; those findings still gate (exit `1`) ahead of strict incompleteness (exit `3`).
 * **Target misbehavior is not fatal:** Target crashes, handshakes, timeouts, resource-limit kills, connection/TLS errors, and malformed/truncated wire responses map to `inconclusive`/`skipped`—never exit `2`.
 * **Atomic artifact publication:** All output paths must be distinct files in existing directories, staged and rolled back atomically so fatal runs publish zero new artifacts (sweep per-repo reports publish independently before aggregate publication).
 

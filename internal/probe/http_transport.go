@@ -217,6 +217,10 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 
 	var findings []model.Finding
 	leaks := &allowlistLeakCollector{probes: map[string]string{}}
+	fail := func(detail string) CheckResult {
+		all := append(slices.Clone(findings), leaks.findings(cc, spec.surface)...)
+		return inconclusiveProbeResult(detail, all)
+	}
 
 	baselineOrigin := origin
 	baselineResp, err := cc.doHTTPProbe(spec, httpProbeOptions{
@@ -225,7 +229,7 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 		maxBytes: dnsProbeMaxResponseBytes,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding baseline probe failed"}
+		return fail("DNS rebinding baseline probe failed")
 	}
 	baselineOK := probeExecuted(baselineResp)
 
@@ -245,7 +249,7 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 			maxBytes: dnsProbeMaxResponseBytes,
 		})
 		if probeErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding Origin probe failed"}
+			return fail("DNS rebinding Origin probe failed")
 		}
 		if probeExecuted(resp) {
 			originViolations++
@@ -284,7 +288,7 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 			maxBytes:    dnsProbeMaxResponseBytes,
 		})
 		if probeErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding content-type probe failed"}
+			return fail("DNS rebinding content-type probe failed")
 		}
 		if (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) && probeExecuted(resp) {
 			findings = append(findings, cc.probeFinding(
@@ -302,7 +306,7 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 		maxBytes: dnsProbeMaxResponseBytes,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding omitted-Origin probe failed"}
+		return fail("DNS rebinding omitted-Origin probe failed")
 	}
 	if omittedResp.StatusCode == http.StatusForbidden && baselineOK {
 		findings = append(findings, cc.probeFinding(
@@ -320,7 +324,7 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 		maxBytes:     dnsProbeMaxResponseBytes,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding Host probe failed"}
+		return fail("DNS rebinding Host probe failed")
 	}
 	if probeExecuted(hostNoOriginResp) {
 		findings = append(findings, cc.probeFinding(
@@ -340,7 +344,7 @@ func CheckDNSRebinding(cc *CheckContext) CheckResult {
 		maxBytes:     dnsProbeMaxResponseBytes,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "DNS rebinding Host+Origin probe failed"}
+		return fail("DNS rebinding Host+Origin probe failed")
 	}
 	if probeExecuted(hostWithOriginResp) {
 		detail := fmt.Sprintf("The endpoint accepted spoofed Host %q with matching Origin %q (HTTP %d).", dnsRebindHost, dnsRebindOrigin, hostWithOriginResp.StatusCode)
@@ -457,6 +461,9 @@ func CheckStatelessHygiene(cc *CheckContext) CheckResult {
 	}
 	ctx := checkContext(cc)
 	var findings []model.Finding
+	fail := func(detail string) CheckResult {
+		return inconclusiveProbeResult(detail, findings)
+	}
 
 	sendMethod := func(method string) (*rawprobe.Response, error) {
 		headers := http.Header{
@@ -475,7 +482,7 @@ func CheckStatelessHygiene(cc *CheckContext) CheckResult {
 
 	getResp, err := sendMethod(http.MethodGet)
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "stateless GET probe failed"}
+		return fail("stateless GET probe failed")
 	}
 	if statelessGETDrift(getResp) {
 		findings = append(findings, cc.probeFinding(
@@ -488,7 +495,7 @@ func CheckStatelessHygiene(cc *CheckContext) CheckResult {
 
 	deleteResp, err := sendMethod(http.MethodDelete)
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "stateless DELETE probe failed"}
+		return fail("stateless DELETE probe failed")
 	}
 	if deleteResp.StatusCode == http.StatusOK || deleteResp.StatusCode == http.StatusNoContent {
 		findings = append(findings, cc.probeFinding(
@@ -506,7 +513,7 @@ func CheckStatelessHygiene(cc *CheckContext) CheckResult {
 		maxBytes:   statelessProbeResponseSize,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "stateless session probe failed"}
+		return fail("stateless session probe failed")
 	}
 	echoed := hasNonEmptyHeader(sessionResp.Headers, "Mcp-Session-Id")
 	sessionRejected := statelessSessionRejected(sessionResp)
@@ -527,7 +534,7 @@ func CheckStatelessHygiene(cc *CheckContext) CheckResult {
 			detail,
 		))
 	} else if sessionResp.Truncated {
-		return CheckResult{Status: StatusInconclusive, Detail: "truncated stateless session probe response"}
+		return fail("truncated stateless session probe response")
 	}
 
 	return CheckResult{Status: StatusCompleted, Findings: findings}
@@ -648,13 +655,16 @@ func CheckDualEraDrift(cc *CheckContext) CheckResult {
 	}
 
 	var findings []model.Finding
+	fail := func(detail string) CheckResult {
+		return inconclusiveProbeResult(detail, findings)
+	}
 	for _, siblingPath := range legacySiblingPaths(target.Path) {
 		reasons := []string{}
 		absent := false
 		if primaryAuthRequired {
 			resp, probeErr := probeSibling(siblingPath, primaryOrigin, false)
 			if probeErr != nil {
-				return CheckResult{Status: StatusInconclusive, Detail: "legacy drift unauthenticated sibling probe failed"}
+				return fail("legacy drift unauthenticated sibling probe failed")
 			}
 			absent = legacySiblingAbsent(resp)
 			if !absent && legacySiblingActive(resp) {
@@ -664,7 +674,7 @@ func CheckDualEraDrift(cc *CheckContext) CheckResult {
 		if primaryOriginProtected && !absent {
 			resp, probeErr := probeSibling(siblingPath, badProbeOrigin, true)
 			if probeErr != nil {
-				return CheckResult{Status: StatusInconclusive, Detail: "legacy drift sibling Origin probe failed"}
+				return fail("legacy drift sibling Origin probe failed")
 			}
 			if !legacySiblingAbsent(resp) && legacySiblingActive(resp) {
 				reasons = append(reasons, "missing Origin protection")

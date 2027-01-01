@@ -2,6 +2,7 @@ package typescript
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -23,6 +24,16 @@ type tsChainStateRef struct {
 type tsChainCapEvent struct {
 	Location model.Location
 	Caps     facts.ToolCapabilitySummary
+}
+
+func tsServerGroupID(key serverInstanceKey, fallbackPath string) string {
+	if key.file != "" && key.id != 0 {
+		return key.file + "#" + strconv.FormatUint(key.id, 10)
+	}
+	if fallbackPath != "" {
+		return "source:" + fallbackPath
+	}
+	return ""
 }
 
 func (f *sourceFile) tsChainBody(owner *sitter.Node) *handlerBody {
@@ -803,74 +814,274 @@ func (f *sourceFile) recordTSChainMapSet(n *sitter.Node, env *scope, owner *sitt
 	})
 }
 
-func (f *sourceFile) tsLiteralStrings(n *sitter.Node, env *scope, depth int, out *[]string) {
-	if n == nil || depth > 32 || len(*out) >= 16 {
-		return
+func tsCommandKindFromExecutable(executable string) string {
+	token := strings.TrimSpace(strings.Trim(executable, `"'`+"`"+`;,()[]{}`))
+	if token == "" {
+		return ""
 	}
-	if lit := f.literal(n); lit != nil {
-		if len(*lit) <= 256 {
-			*out = append(*out, *lit)
-		}
-		return
+	if i := strings.LastIndexAny(token, `/\`); i >= 0 {
+		token = token[i+1:]
 	}
-	n = unwrapExpr(n)
-	if kind(n) == "template_string" {
-		for child := range children(n) {
-			if child.Kind() == "string_fragment" {
-				if frag := f.text(child); len(frag) <= 256 {
-					*out = append(*out, frag)
-				}
-			} else {
-				f.tsLiteralStrings(child, env, depth+1, out)
-			}
-			if len(*out) >= 16 {
-				return
-			}
-		}
-		return
+	lower := strings.ToLower(token)
+	switch lower {
+	case "git":
+		return "git"
+	case "python", "python2", "python3", "py", "sh", "bash", "zsh", "dash",
+		"node", "nodejs", "deno", "bun":
+		return "script"
 	}
-	if kind(n) == "identifier" {
-		if b, ok := env.lookup(f.text(n)); ok && b.constant != nil {
-			if lit := f.literal(unwrapExpr(b.constant)); lit != nil && len(*lit) <= 256 {
-				*out = append(*out, *lit)
-			}
-		}
-		return
-	}
-	for child := range children(n) {
-		f.tsLiteralStrings(child, env, depth+1, out)
-		if len(*out) >= 16 {
-			return
+	for _, suffix := range []string{".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash"} {
+		if strings.HasSuffix(lower, suffix) {
+			return "script"
 		}
 	}
+	if strings.HasPrefix(lower, "python3.") {
+		return "script"
+	}
+	return ""
 }
 
-func tsCommandKind(literals []string) string {
-	for _, lit := range literals {
-		for _, field := range strings.Fields(lit) {
-			token := strings.Trim(field, `"'`+"`"+`;,()[]{}`)
-			if token == "" {
-				continue
+func tsFirstCommandToken(text string) string {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+func tsPositionalArg(call *sitter.Node, index int) *sitter.Node {
+	if call == nil {
+		return nil
+	}
+	position := 0
+	for arg := range children(call.ChildByFieldName("arguments")) {
+		if arg.Kind() == "spread_element" {
+			return nil
+		}
+		if position == index {
+			return arg
+		}
+		position++
+	}
+	return nil
+}
+
+func (f *sourceFile) tsCommandToken(node *sitter.Node, env *scope, depth int) string {
+	if node == nil || depth > 8 {
+		return ""
+	}
+	node = unwrapExpr(node)
+	if node == nil {
+		return ""
+	}
+	if lit := f.literal(node); lit != nil {
+		return tsFirstCommandToken(*lit)
+	}
+	switch kind(node) {
+	case "template_string":
+		for child := range children(node) {
+			if child.Kind() == "template_substitution" {
+				return ""
 			}
-			if i := strings.LastIndexAny(token, `/\`); i >= 0 {
-				token = token[i+1:]
-			}
-			lower := strings.ToLower(token)
-			switch lower {
-			case "git":
-				return "git"
-			case "python", "python2", "python3", "py", "sh", "bash", "zsh", "dash",
-				"node", "nodejs", "deno", "bun":
-				return "script"
-			}
-			for _, suffix := range []string{".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash"} {
-				if strings.HasSuffix(lower, suffix) {
-					return "script"
+			if child.Kind() == "string_fragment" {
+				if token := tsFirstCommandToken(f.text(child)); token != "" {
+					return token
 				}
 			}
+		}
+	case "identifier":
+		if b, ok := env.lookup(f.text(node)); ok && b.constant != nil {
+			return f.tsCommandToken(b.constant, env, depth+1)
+		}
+	case "array":
+		if elem := first(node); elem != nil {
+			return f.tsCommandToken(elem, env, depth+1)
 		}
 	}
 	return ""
+}
+
+func (f *sourceFile) tsCallCommandKind(call *sitter.Node, env *scope) string {
+	return tsCommandKindFromExecutable(f.tsCommandToken(tsPositionalArg(call, 0), env, 0))
+}
+
+func (f *sourceFile) tsExprFixedTempPath(expr *sitter.Node, env *scope, depth int) bool {
+	if expr == nil || depth > 16 {
+		return false
+	}
+	expr = unwrapExpr(expr)
+	if expr == nil {
+		return false
+	}
+	if lit := f.literal(expr); lit != nil {
+		lower := strings.ToLower(strings.TrimSpace(*lit))
+		return strings.HasPrefix(lower, "/tmp") || strings.HasPrefix(lower, "/var/tmp") ||
+			strings.HasPrefix(lower, `\temp`) || strings.HasPrefix(lower, `c:\temp`)
+	}
+	switch kind(expr) {
+	case "identifier":
+		if b, ok := env.lookup(f.text(expr)); ok && b.constant != nil {
+			return f.tsExprFixedTempPath(b.constant, env, depth+1)
+		}
+	case "member_expression":
+		raw := strings.ToLower(f.text(expr))
+		return raw == "os.tmpdir" || raw == "tmpdir" || raw == "process.env.tmpdir"
+	case "call_expression":
+		fn := unwrapExpr(expr.ChildByFieldName("function"))
+		callee := ""
+		if fn != nil {
+			callee = strings.ToLower(f.calleeName(fn, env, 0))
+			if callee == "" {
+				callee = strings.ToLower(f.text(fn))
+			}
+		}
+		last := callee
+		if i := strings.LastIndexByte(last, '.'); i >= 0 {
+			last = last[i+1:]
+		}
+		switch last {
+		case "tmpdir", "mkdtemp", "mkdtempsync", "tmpname", "tmpnamesync":
+			return true
+		}
+		for arg := range children(expr.ChildByFieldName("arguments")) {
+			if f.tsExprFixedTempPath(arg, env, depth+1) {
+				return true
+			}
+		}
+	case "binary_expression":
+		return f.tsExprFixedTempPath(expr.ChildByFieldName("left"), env, depth+1) ||
+			f.tsExprFixedTempPath(expr.ChildByFieldName("right"), env, depth+1)
+	case "template_string":
+		for child := range children(expr) {
+			if child.Kind() == "string_fragment" {
+				lower := strings.ToLower(strings.TrimSpace(f.text(child)))
+				if strings.HasPrefix(lower, "/tmp") || strings.HasPrefix(lower, "/var/tmp") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsExprRequestArgsAccess(expr *sitter.Node, env *scope, owner *sitter.Node) bool {
+	if owner == nil {
+		return false
+	}
+	seenField := false
+	for depth := 0; expr != nil && depth < 16; depth++ {
+		expr = unwrapExpr(expr)
+		switch kind(expr) {
+		case "member_expression":
+			seenField = true
+			expr = expr.ChildByFieldName("object")
+		case "subscript_expression":
+			seenField = true
+			expr = expr.ChildByFieldName("object")
+		case "identifier":
+			if !seenField {
+				return false
+			}
+			b, ok := env.lookup(f.text(expr))
+			if !ok {
+				return false
+			}
+			if b.reqArgsOwner == owner.Id() {
+				return true
+			}
+			if b.graphOwner == owner.Id() && b.graphSlot.Request {
+				return true
+			}
+			return b.reqParamsOwner == owner.Id()
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsWritePathTainted(expr *sitter.Node, env *scope, owner *sitter.Node, depth int) bool {
+	if expr == nil || depth > 32 {
+		return false
+	}
+	expr = unwrapExpr(expr)
+	if expr == nil {
+		return false
+	}
+	if f.tsExprFixedTempPath(expr, env, 0) {
+		return false
+	}
+	switch kind(expr) {
+	case "identifier":
+		name := f.text(expr)
+		if name == "" {
+			return false
+		}
+		b, ok := env.lookup(name)
+		if !ok {
+			return false
+		}
+		if owner != nil && b.paramOwner == owner.Id() && b.public != "" {
+			return true
+		}
+		if owner != nil && b.graphOwner == owner.Id() && b.graphSlot.Position > 0 && !b.graphSlot.Request {
+			return true
+		}
+		if b.chainParam == name {
+			return true
+		}
+		return false
+	case "member_expression", "subscript_expression":
+		if f.tsExprRequestArgsAccess(expr, env, owner) {
+			return true
+		}
+		b := f.value(expr, env)
+		if owner == nil {
+			return false
+		}
+		if b.reqArgsOwner == owner.Id() {
+			return true
+		}
+		return b.graphOwner == owner.Id() && b.graphSlot.Position > 0 && b.graphSlot.Field != ""
+	case "call_expression":
+		for arg := range children(expr.ChildByFieldName("arguments")) {
+			if f.tsWritePathTainted(arg, env, owner, depth+1) {
+				return true
+			}
+		}
+		return false
+	case "binary_expression":
+		return f.tsWritePathTainted(expr.ChildByFieldName("left"), env, owner, depth+1) ||
+			f.tsWritePathTainted(expr.ChildByFieldName("right"), env, owner, depth+1)
+	case "template_string":
+		for child := range children(expr) {
+			if child.Kind() == "template_substitution" {
+				if inner := first(child); inner != nil && f.tsWritePathTainted(inner, env, owner, depth+1) {
+					return true
+				}
+			}
+		}
+	case "ternary_expression", "conditional_expression":
+		for child := range children(expr) {
+			if f.tsWritePathTainted(child, env, owner, depth+1) {
+				return true
+			}
+		}
+	case "await_expression":
+		if inner := first(expr); inner != nil {
+			return f.tsWritePathTainted(inner, env, owner, depth+1)
+		}
+	}
+	return false
+}
+
+func (f *sourceFile) tsWritePathArg(call *sitter.Node, method string) *sitter.Node {
+	switch method {
+	case "copyfile", "copyfilesync", "cp", "cpsync", "rename", "renamesync":
+		return tsPositionalArg(call, 1)
+	default:
+		return tsPositionalArg(call, 0)
+	}
 }
 
 type tsCallSummary struct {
@@ -946,9 +1157,9 @@ func (f *sourceFile) tsClassifyCall(call *sitter.Node, env *scope, owner *sitter
 	if len(parts) > 1 {
 		module = strings.Join(parts[:len(parts)-1], ".")
 	}
-	var literals []string
-	if args := call.ChildByFieldName("arguments"); args != nil {
-		f.tsLiteralStrings(args, env, 0, &literals)
+	writeTainted := func() bool {
+		pathArg := f.tsWritePathArg(call, method)
+		return f.tsWritePathTainted(pathArg, env, owner, 0)
 	}
 	isFS := module == "fs" || strings.HasPrefix(module, "fs.") || module == "fs/promises" ||
 		strings.HasPrefix(module, "fs/promises.")
@@ -961,13 +1172,17 @@ func (f *sourceFile) tsClassifyCall(call *sitter.Node, env *scope, owner *sitter
 		method == "copyfilesync" || method == "cp" || method == "cpsync" || method == "rename" ||
 		method == "renamesync" || method == "truncate" || method == "truncatesync" ||
 		method == "write" || method == "writesync" || method == "writev"):
-		out.writesFile = true
 		addRule("fs-write-taint")
+		if writeTainted() {
+			out.writesFile = true
+		}
 	case method == "writefile" || method == "writefilesync" || method == "appendfile" ||
 		method == "appendfilesync" || method == "createwritestream" || method == "copyfilesync" ||
 		method == "renamesync":
-		out.writesFile = true
 		addRule("fs-write-taint")
+		if writeTainted() {
+			out.writesFile = true
+		}
 	case isFS && (method == "unlink" || method == "unlinksync" || method == "rm" || method == "rmsync" ||
 		method == "rmdir" || method == "rmdirsync"):
 		addRule("fs-delete-taint")
@@ -988,12 +1203,12 @@ func (f *sourceFile) tsClassifyCall(call *sitter.Node, env *scope, owner *sitter
 		addRule("cmd-exec")
 		if method == "fork" {
 			out.executesKind = "script"
-		} else if kind := tsCommandKind(literals); kind != "" {
+		} else if kind := f.tsCallCommandKind(call, env); kind != "" {
 			out.executesKind = kind
 		}
 	case lower == "execa" || strings.HasPrefix(lower, "execa.") || lower == "shelljs.exec":
 		addRule("cmd-exec")
-		if kind := tsCommandKind(literals); kind != "" {
+		if kind := f.tsCallCommandKind(call, env); kind != "" {
 			out.executesKind = kind
 		}
 	case lower == "eval" || lower == "new function" || strings.HasPrefix(lower, "vm.run"):
@@ -1027,8 +1242,14 @@ func (f *sourceFile) tsClassifyCall(call *sitter.Node, env *scope, owner *sitter
 }
 
 func isTSChainReadSinkRule(rule string) bool {
-	return strings.HasPrefix(rule, "fs-") || strings.HasPrefix(rule, "cmd-") ||
-		strings.HasPrefix(rule, "ssrf-") || strings.HasPrefix(rule, "sql-")
+	switch rule {
+	case "fs-read", "fs-write-taint", "fs-delete-taint", "fs-weak-guard",
+		"cmd-exec", "cmd-arg-exec", "cmd-powershell-exec", "cmd-eval",
+		"ssrf-url", "ssrf-redirect-bypass", "sql-query":
+		return true
+	default:
+		return false
+	}
 }
 
 func (f *sourceFile) recordTSChainCall(n *sitter.Node, env *scope, owner *sitter.Node) {
@@ -1055,7 +1276,7 @@ func (f *sourceFile) recordTSChainCall(n *sitter.Node, env *scope, owner *sitter
 	var rules []string
 	for _, hit := range f.hits[n.Id()] {
 		rule := hit.match.RuleID
-		if strings.HasPrefix(rule, "fs-write") || rule == "fs-overwrite" {
+		if rule == "fs-write-taint" {
 			info.writesFile = true
 		}
 		if rule == "fs-read" {
@@ -1063,9 +1284,7 @@ func (f *sourceFile) recordTSChainCall(n *sitter.Node, env *scope, owner *sitter
 		}
 		if strings.HasPrefix(rule, "cmd-") {
 			if info.executesKind == "" {
-				var literals []string
-				f.tsLiteralStrings(n.ChildByFieldName("arguments"), env, 0, &literals)
-				info.executesKind = tsCommandKind(literals)
+				info.executesKind = f.tsCallCommandKind(n, env)
 			}
 		}
 		if rule == "sql-query" || strings.HasPrefix(rule, "env-") {

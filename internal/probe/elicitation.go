@@ -541,6 +541,9 @@ func CheckElicitationAndMRTR(cc *CheckContext) CheckResult {
 	}
 	collector := newElicitationCollector(cc)
 	ec := &elicitationClient{cc: cc}
+	inconclusive := func(detail string) CheckResult {
+		return inconclusiveProbeResult(detail, collector.findings)
+	}
 
 	if len(bytes.TrimSpace(cc.Negotiation.DiscoverResult)) > 0 {
 		collector.observeBodyJSON(cc.Negotiation.DiscoverResult, "server/discover", "server_discover")
@@ -549,7 +552,7 @@ func CheckElicitationAndMRTR(cc *CheckContext) CheckResult {
 
 	tools, toolsNotApplicable, failed := probeElicitationTools(collector, ec, cc.TokenA)
 	if failed {
-		return CheckResult{Status: StatusInconclusive, Detail: "elicitation tools/list probe failed"}
+		return inconclusive("elicitation tools/list probe failed")
 	}
 
 	toolAdvertised := false
@@ -569,11 +572,11 @@ func CheckElicitationAndMRTR(cc *CheckContext) CheckResult {
 		}
 		resp, postErr := ec.post("tools/call", params, cc.TokenA, gatingTool)
 		if postErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "elicitation capability gate tool probe failed"}
+			return inconclusive("elicitation capability gate tool probe failed")
 		}
 		collector.observeBody(resp, gatingTool, "capability_gate")
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated elicitation capability gate response"}
+			return inconclusive("truncated elicitation capability gate response")
 		}
 		lintToolCallResultPayloads(collector, gatingTool, resp)
 		checkElicitationCapabilityGate(collector, gatingTool, resp)
@@ -586,7 +589,7 @@ func CheckElicitationAndMRTR(cc *CheckContext) CheckResult {
 	if cc.ActiveConformance {
 		activeDetail, activeInconclusive := runActiveMRTRProbes(collector, ec, cc, tools)
 		if activeInconclusive {
-			return CheckResult{Status: StatusInconclusive, Detail: "active MRTR probe failed"}
+			return inconclusive("active MRTR probe failed")
 		}
 		if activeDetail != "" {
 			details = append(details, activeDetail)

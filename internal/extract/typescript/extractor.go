@@ -3105,7 +3105,7 @@ func (f *sourceFile) description(tool *model.ToolFact, field string, n *sitter.N
 	return value, true
 }
 
-func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
+func (f *sourceFile) register(n *sitter.Node, method string, handler binding, instance serverInstanceKey) {
 	// At most five arguments belong to any official overload.
 	var args []*sitter.Node
 	for arg := range children(n.ChildByFieldName("arguments")) {
@@ -3121,6 +3121,7 @@ func (f *sourceFile) register(n *sitter.Node, method string, handler binding) {
 		name = f.constString(nameNode)
 	}
 	tool := f.newToolExpr(n, nameNode, name)
+	tool.ServerID = tsServerGroupID(instance, f.path)
 	if len(args) < 2 || len(args) > 5 {
 		f.ambiguous(&tool, true)
 	} else {

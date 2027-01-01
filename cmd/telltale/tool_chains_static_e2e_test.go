@@ -72,20 +72,20 @@ func testToolChainsStaticE2E(t *testing.T, audit func(*testing.T, string, int, .
 				vuln.Target.Languages, vuln.Coverage)
 		}
 		wantCounts := map[string]int{
-			"CHAIN-WRITE-EXEC":        12,
+			"CHAIN-WRITE-EXEC":        6,
 			"CMD-CODE-EVAL":           2,
 			"FS-PATH-TRAVERSAL-WRITE": 2,
 		}
 		if counts := toolChainFindingCounts(vuln); !maps.Equal(counts, wantCounts) {
 			t.Fatalf("write_exec_vuln findings = %v, want %v: %+v", counts, wantCounts, vuln.Findings)
 		}
-		if len(vuln.ChainCandidates) != 12 || vuln.Summary.GatingCount != 16 {
+		if len(vuln.ChainCandidates) != 6 || vuln.Summary.GatingCount != 10 {
 			t.Fatalf("unexpected write_exec_vuln candidates/gating: candidates=%+v summary=%+v",
 				vuln.ChainCandidates, vuln.Summary)
 		}
 		for _, candidate := range vuln.ChainCandidates {
 			if candidate.Kind != "write_exec" || candidate.ConsumerTool == "" ||
-				len(candidate.ProducerTools) != 1 || candidate.TaintContext == "" {
+				len(candidate.ProducerTools) != 1 || candidate.SinkRuleID == "" || candidate.TaintContext == "" {
 				t.Fatalf("unexpected write_exec_vuln candidate: %+v", candidate)
 			}
 		}

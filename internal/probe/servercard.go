@@ -130,6 +130,9 @@ func CheckServerCards(cc *CheckContext) CheckResult {
 		seen[key] = true
 		findings = append(findings, cc.probeFinding(id, surface, anchor, detail))
 	}
+	fail := func(detail string) CheckResult {
+		return inconclusiveProbeResult(detail, findings)
+	}
 
 	// Finalized Server Card endpoint: GET <endpoint>/server-card via the
 	// primary client. Only HTTP 200 with the SEP-2127 media type is valid;
@@ -141,10 +144,10 @@ func CheckServerCards(cc *CheckContext) CheckResult {
 		MaxResponseBytes: serverCardMaxResponseBytes,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "server card probe failed"}
+		return fail("server card probe failed")
 	}
 	if cardResp.Truncated && cardResp.StatusCode == http.StatusOK {
-		return CheckResult{Status: StatusInconclusive, Detail: "truncated server card response"}
+		return fail("truncated server card response")
 	}
 
 	var cardRefs []serverCardReference
@@ -248,12 +251,12 @@ func CheckServerCards(cc *CheckContext) CheckResult {
 		MaxResponseBytes: aiCatalogMaxResponseBytes,
 	})
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "AI catalog probe failed"}
+		return fail("AI catalog probe failed")
 	}
 	switch {
 	case catalogResp.StatusCode == http.StatusOK:
 		if catalogResp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated AI catalog response"}
+			return fail("truncated AI catalog response")
 		}
 		var catalogValue any
 		if decodeErr := decodeServerCardJSON(catalogResp.Body, &catalogValue); decodeErr != nil {
@@ -269,7 +272,7 @@ func CheckServerCards(cc *CheckContext) CheckResult {
 				ctx, hops, entries, originURL, originKey, verifiedCatalog, addFinding,
 			)
 			if inconclusive {
-				return CheckResult{Status: StatusInconclusive, Detail: detail}
+				return fail(detail)
 			}
 		}
 	case catalogResp.StatusCode >= 300 && catalogResp.StatusCode < 400:
@@ -295,7 +298,7 @@ func CheckServerCards(cc *CheckContext) CheckResult {
 	}
 
 	if inconclusive, detail := auditServerCardReferences(hops, cardRefs, verifiedCatalog, addFinding); inconclusive {
-		return CheckResult{Status: StatusInconclusive, Detail: detail}
+		return fail(detail)
 	}
 
 	// Stale draft draft-discovery paths under the target origin. Any 200 JSON
@@ -308,13 +311,13 @@ func CheckServerCards(cc *CheckContext) CheckResult {
 			MaxResponseBytes: serverCardStaleMaxResponseBytes,
 		})
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "stale well-known path probe failed"}
+			return fail("stale well-known path probe failed")
 		}
 		if resp.StatusCode != http.StatusOK {
 			continue
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated stale well-known path response"}
+			return fail("truncated stale well-known path response")
 		}
 		if !isServerCardJSONBody(resp.Body) {
 			continue

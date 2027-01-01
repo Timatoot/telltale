@@ -96,7 +96,7 @@ func CheckPromptAndInstructionPoison(cc *CheckContext) CheckResult {
 
 	prompts, notApplicable, listDetail, inconclusive := probePromptsList(cc)
 	if inconclusive {
-		return CheckResult{Status: StatusInconclusive, Detail: listDetail}
+		return inconclusiveProbeResult(listDetail, findings)
 	}
 	if notApplicable {
 		sortProbeFindings(findings)
@@ -159,7 +159,7 @@ func CheckPromptAndInstructionPoison(cc *CheckContext) CheckResult {
 		calls++
 		result, found, detail, getInconclusive := probePromptGet(cc, prompt.Name)
 		if getInconclusive {
-			return CheckResult{Status: StatusInconclusive, Detail: detail}
+			return inconclusiveProbeResult(detail, findings)
 		}
 		if !found {
 			continue

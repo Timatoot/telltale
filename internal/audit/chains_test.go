@@ -91,13 +91,14 @@ func TestStaticToolChainsFindingsAndCandidates(t *testing.T) {
 	if !ok || !slices.Equal(shared.ProducerTools, []string{"py:server.py:set_target"}) ||
 		shared.ConsumerTool != "py:server.py:run_target" ||
 		shared.SharedSymbol != "server.py:STATE" || shared.LiteralKey != "target" ||
-		shared.SourceParam != "target" || shared.SinkRuleID != "cmd-exec" ||
+		shared.SourceParam != "target" || shared.SinkRuleID != "CMD-INJECTION" ||
 		shared.SinkCallee != "subprocess.run" || shared.TaintContext == "" {
 		t.Fatalf("shared_state_sink candidate = %+v (all=%+v)", shared, report.ChainCandidates)
 	}
 	writeExec, ok := kinds["write_exec"]
 	if !ok || !slices.Equal(writeExec.ProducerTools, []string{"py:server.py:write_workspace"}) ||
-		writeExec.ConsumerTool != "py:server.py:run_script" || writeExec.TaintContext == "" {
+		writeExec.ConsumerTool != "py:server.py:run_script" || writeExec.SinkRuleID != "CMD-INJECTION" ||
+		writeExec.TaintContext == "" {
 		t.Fatalf("write_exec candidate = %+v (all=%+v)", writeExec, report.ChainCandidates)
 	}
 	again := scan()

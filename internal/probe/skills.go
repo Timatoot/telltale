@@ -105,11 +105,11 @@ func CheckSkills(cc *CheckContext) CheckResult {
 
 	for _, rawEntry := range entries {
 		entryFindings, entryDetail, entryInconclusive := auditSkillEntry(cc, rawEntry)
-		if entryInconclusive {
-			return CheckResult{Status: StatusInconclusive, Detail: entryDetail}
-		}
 		for _, finding := range entryFindings {
 			add(finding)
+		}
+		if entryInconclusive {
+			return inconclusiveProbeResult(entryDetail, findings)
 		}
 	}
 	sortProbeFindings(findings)
@@ -226,10 +226,10 @@ func auditSkillEntry(cc *CheckContext, rawEntry json.RawMessage) ([]model.Findin
 
 	content, detail, inconclusive := fetchSkillDocument(cc, skillURI)
 	if inconclusive {
-		return nil, detail, true
+		return findings, detail, true
 	}
 	if len(content) > skillsMaxContentBytes {
-		return nil, "skills resources/read content exceeds 512 KiB bound", true
+		return findings, "skills resources/read content exceeds 512 KiB bound", true
 	}
 
 	sum := sha256.Sum256(content)

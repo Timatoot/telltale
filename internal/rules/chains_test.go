@@ -52,7 +52,7 @@ func TestEvaluateToolChainsSharedStateSink(t *testing.T) {
 		ToolID: consumer, SymbolID: "server.py:STATE", LiteralKey: "target",
 		SinkRuleID: "cmd-exec", SinkCallee: "subprocess.run", Location: loc,
 	}}
-	anchor := strings.Join([]string{"server.py:STATE", "target", "target", "cmd-exec", "subprocess.run"}, "\x00")
+	anchor := strings.Join([]string{"server.py:STATE", "target", "target", "CMD-INJECTION", "subprocess.run"}, "\x00")
 	wantFP := model.ChainFingerprint(chainSharedStateSink, loc.Path, producer, consumer, anchor)
 	for _, verify := range []bool{false, true} {
 		findings, candidates := EvaluateToolChains(tools, writes, reads, nil, verify)
@@ -75,7 +75,7 @@ func TestEvaluateToolChainsSharedStateSink(t *testing.T) {
 			t.Fatalf("verify=%v finding = %+v", verify, f)
 		}
 		evidence := chainEvidenceText(f)
-		for _, want := range []string{producer, "source_param=target", "symbol=server.py:STATE", "literal_key=target", "sink_rule=cmd-exec", "sink_callee=subprocess.run"} {
+		for _, want := range []string{producer, "source_param=target", "symbol=server.py:STATE", "literal_key=target", "sink_rule=CMD-INJECTION", "sink_callee=subprocess.run"} {
 			if !strings.Contains(evidence, want) {
 				t.Fatalf("evidence missing %q: %q", want, evidence)
 			}
@@ -84,7 +84,7 @@ func TestEvaluateToolChainsSharedStateSink(t *testing.T) {
 		if candidate.Kind != "shared_state_sink" || !slices.Equal(candidate.ProducerTools, []string{producer}) ||
 			candidate.ConsumerTool != consumer || candidate.SharedSymbol != "server.py:STATE" ||
 			candidate.LiteralKey != "target" || candidate.SourceParam != "target" ||
-			candidate.SinkRuleID != "cmd-exec" || candidate.SinkCallee != "subprocess.run" ||
+			candidate.SinkRuleID != "CMD-INJECTION" || candidate.SinkCallee != "subprocess.run" ||
 			candidate.TaintContext == "" ||
 			!strings.Contains(candidate.TaintContext, "target") ||
 			!strings.Contains(candidate.TaintContext, "subprocess.run") {
@@ -142,6 +142,15 @@ func TestEvaluateToolChainsSharedStateNegatives(t *testing.T) {
 			r.SymbolID = ""
 			return []facts.StateReadToSink{r}
 		}()},
+		{name: "no source param", tools: tools, writes: func() []facts.StateWrite {
+			w := baseWrite
+			w.SourceParam = ""
+			return []facts.StateWrite{w}
+		}(), reads: []facts.StateReadToSink{baseRead}},
+		{name: "different server instances", tools: []model.ToolFact{
+			{ToolID: producer, ServerID: "server:a"},
+			{ToolID: consumer, ServerID: "server:b"},
+		}, writes: []facts.StateWrite{baseWrite}, reads: []facts.StateReadToSink{baseRead}},
 		{name: "unanalyzed tools", tools: []model.ToolFact{{ToolID: "py:server.py:other"}}, writes: []facts.StateWrite{baseWrite}, reads: []facts.StateReadToSink{baseRead}},
 	}
 	for _, tc := range cases {
@@ -201,7 +210,8 @@ func TestEvaluateToolChainsWriteExec(t *testing.T) {
 		}
 		candidate := candidates[0]
 		if candidate.Kind != "write_exec" || !slices.Equal(candidate.ProducerTools, []string{writer}) ||
-			candidate.ConsumerTool != executor || !strings.Contains(candidate.TaintContext, "git") {
+			candidate.ConsumerTool != executor || candidate.SinkRuleID != "CMD-INJECTION" ||
+			!strings.Contains(candidate.TaintContext, "git") {
 			t.Fatalf("candidate = %+v", candidate)
 		}
 	}
@@ -221,6 +231,17 @@ func TestEvaluateToolChainsWriteExecNegativesAndDedup(t *testing.T) {
 	onlyWriter := []facts.ToolCapabilitySummary{{ToolID: writer, WritesWorkspaceFile: true}}
 	if findings, candidates := EvaluateToolChains(tools, nil, nil, onlyWriter, false); len(findings) != 0 || len(candidates) != 0 {
 		t.Fatalf("writer-only emitted findings=%+v candidates=%+v", findings, candidates)
+	}
+	crossServerTools := []model.ToolFact{
+		{ToolID: writer, ServerID: "server:a"},
+		{ToolID: other, ServerID: "server:b"},
+	}
+	crossServerCaps := []facts.ToolCapabilitySummary{
+		{ToolID: writer, WritesWorkspaceFile: true},
+		{ToolID: other, ExecutesWorkspaceArtifact: true, WorkspaceExecKind: "script"},
+	}
+	if findings, candidates := EvaluateToolChains(crossServerTools, nil, nil, crossServerCaps, false); len(findings) != 0 || len(candidates) != 0 {
+		t.Fatalf("cross-server write/exec emitted findings=%+v candidates=%+v", findings, candidates)
 	}
 	duplicated := []facts.ToolCapabilitySummary{
 		{ToolID: writer, WritesWorkspaceFile: true},
@@ -275,6 +296,18 @@ func TestEvaluateToolChainsTrifectaNonGating(t *testing.T) {
 	if findings, candidates := EvaluateToolChains(tools, nil, nil, allBits, false); len(findings) != 0 ||
 		len(candidates) != 1 || !slices.Equal(candidates[0].ProducerTools, []string{readTool}) {
 		t.Fatalf("single-tool trifecta findings=%+v candidates=%+v", findings, candidates)
+	}
+	crossServerBits := []model.ToolFact{
+		{ToolID: readTool, ServerID: "server:a"},
+		{ToolID: fetchTool, ServerID: "server:b"},
+		{ToolID: sendTool, ServerID: "server:c"},
+	}
+	if findings, candidates := EvaluateToolChains(crossServerBits, nil, nil, []facts.ToolCapabilitySummary{
+		{ToolID: readTool, ReadsPrivateData: true},
+		{ToolID: fetchTool, IngestsUntrustedInput: true},
+		{ToolID: sendTool, ExternalEgress: true},
+	}, false); len(findings) != 0 || len(candidates) != 0 {
+		t.Fatalf("cross-server trifecta findings=%+v candidates=%+v", findings, candidates)
 	}
 }
 

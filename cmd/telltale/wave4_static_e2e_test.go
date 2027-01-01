@@ -8,7 +8,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/Timatoot/telltale/internal/model"
@@ -220,36 +219,16 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 	})
 
 	t.Run("fp_benign", func(t *testing.T) {
-		report, first := audit(t, copyStaticFixture(t, "wave4_fp_benign"), 1, "--strict")
-		_, second := audit(t, copyStaticFixture(t, "wave4_fp_benign"), 1, "--strict")
+		report, first := audit(t, copyStaticFixture(t, "wave4_fp_benign"), 0, "--strict")
+		_, second := audit(t, copyStaticFixture(t, "wave4_fp_benign"), 0, "--strict")
 		if !bytes.Equal(first, second) {
 			t.Fatal("wave4_fp_benign canonical JSON changed across checkout paths")
 		}
-		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 35 || report.Coverage.ToolsDiscovered != 41 {
-			t.Fatalf("unexpected wave4_fp_benign report: coverage=%+v findings=%+v", report.Coverage, report.Findings)
-		}
-		// Existing CMD/CONTRACT/FS/POISON/SQL/SSRF precision controls stay clean;
-		// cross-tool chain rules now find workspace write-to-exec and shared-state
-		// joins across otherwise benign tools.
-		gotFindings := make(map[string]int)
-		for _, finding := range report.Findings {
-			if !strings.HasPrefix(finding.ID, "CHAIN-") || finding.Family != model.FamilyToolChain ||
-				finding.Severity != model.High || !finding.Gating {
-				t.Fatalf("unexpected non-chain or malformed wave4_fp_benign finding: %+v", finding)
-			}
-			gotFindings[finding.ID]++
-		}
-		wantFindings := map[string]int{"CHAIN-SHARED-STATE-SINK": 2, "CHAIN-WRITE-EXEC": 25}
-		if !maps.Equal(gotFindings, wantFindings) {
-			t.Fatalf("wave4_fp_benign chain findings = %v, want %v", gotFindings, wantFindings)
-		}
-		gotCandidates := make(map[string]int)
-		for _, candidate := range report.ChainCandidates {
-			gotCandidates[candidate.Kind]++
-		}
-		wantCandidates := map[string]int{"lethal_trifecta": 1, "shared_state_sink": 2, "write_exec": 25}
-		if !maps.Equal(gotCandidates, wantCandidates) {
-			t.Fatalf("wave4_fp_benign chain candidates = %v, want %v", gotCandidates, wantCandidates)
+		if !report.Summary.CoverageComplete || report.Coverage.FilesScanned != 35 || report.Coverage.ToolsDiscovered != 41 ||
+			len(report.Findings) != 0 || len(report.ChainCandidates) != 0 ||
+			!report.Summary.PolicyPassed || report.Summary.AnalysisExitCode != 0 {
+			t.Fatalf("unexpected wave4_fp_benign report: coverage=%+v summary=%+v findings=%+v candidates=%+v",
+				report.Coverage, report.Summary, report.Findings, report.ChainCandidates)
 		}
 	})
 
@@ -346,7 +325,6 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"py:py_browser_cdp_eval.py:execute_js|CMD-CODE-EVAL":                         1,
 			"py:py_browser_cdp_eval.py:run_js_tool|CMD-CODE-EVAL":                        1,
 			"py:py_domain_model_b64.py:load_domain_model|CMD-CODE-EVAL":                  1,
-			"py:py_env_copy_log.py:run_skill|CHAIN-WRITE-EXEC":                           4,
 			"py:py_env_copy_log.py:run_skill|ENV-VARIABLE-EXPOSURE":                      2,
 			"py:py_env_dynamic_lookup.py:debug_env|ENV-DYNAMIC-LOOKUP":                   2,
 			"py:py_env_dynamic_lookup.py:get_config_env|ENV-DYNAMIC-LOOKUP":              1,
@@ -382,11 +360,11 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			"ts:ts_vscode_workspace_fs.ts:rename_workspace_file|FS-PATH-TRAVERSAL-WRITE": 2,
 			"ts:ts_vscode_workspace_fs.ts:write_workspace_file|FS-PATH-TRAVERSAL-WRITE":  1,
 		}
-		if len(vuln.Findings) != 50 {
-			t.Fatalf("wave4_fn_vuln findings count = %d, want 50", len(vuln.Findings))
+		if len(vuln.Findings) != 46 {
+			t.Fatalf("wave4_fn_vuln findings count = %d, want 46", len(vuln.Findings))
 		}
-		if len(vuln.ChainCandidates) != 5 {
-			t.Fatalf("wave4_fn_vuln chain candidates = %d, want 5", len(vuln.ChainCandidates))
+		if len(vuln.ChainCandidates) != 0 {
+			t.Fatalf("wave4_fn_vuln chain candidates = %d, want 0", len(vuln.ChainCandidates))
 		}
 		gotPairs := make(map[string]int, len(wantPairs))
 		for _, f := range vuln.Findings {
@@ -417,12 +395,11 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 		if sarif.Version != "2.1.0" || len(sarif.Runs) != 1 {
 			t.Fatalf("unexpected SARIF envelope: version=%q runs=%d", sarif.Version, len(sarif.Runs))
 		}
-		if len(sarif.Runs[0].Results) != 50 || len(sarif.Runs[0].Results) != len(vuln.Findings) {
-			t.Fatalf("unexpected SARIF result count: results=%d want=50 (json findings=%d)",
+		if len(sarif.Runs[0].Results) != 46 || len(sarif.Runs[0].Results) != len(vuln.Findings) {
+			t.Fatalf("unexpected SARIF result count: results=%d want=46 (json findings=%d)",
 				len(sarif.Runs[0].Results), len(vuln.Findings))
 		}
 		wantSarifRules := map[string]int{
-			"CHAIN-WRITE-EXEC":        4,
 			"CMD-CODE-EVAL":           22,
 			"CMD-INJECTION":           3,
 			"ENV-DYNAMIC-LOOKUP":      5,
@@ -440,7 +417,6 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			t.Fatalf("SARIF rule counts = %v, want %v", gotSarifRules, wantSarifRules)
 		}
 		wantDriverRules := []string{
-			"CHAIN-WRITE-EXEC",
 			"CMD-CODE-EVAL",
 			"CMD-INJECTION",
 			"ENV-DYNAMIC-LOOKUP",
@@ -458,18 +434,21 @@ func testWave4StaticE2E(t *testing.T, audit func(*testing.T, string, int, ...str
 			t.Fatalf("SARIF driver rules = %v, want %v", gotDriverRules, wantDriverRules)
 		}
 
-		benign, bFirst := audit(t, copyStaticFixture(t, "wave4_fn_benign"), 1, "--strict")
-		_, bSecond := audit(t, copyStaticFixture(t, "wave4_fn_benign"), 1, "--strict")
+		benign, bFirst := audit(t, copyStaticFixture(t, "wave4_fn_benign"), 0, "--strict")
+		_, bSecond := audit(t, copyStaticFixture(t, "wave4_fn_benign"), 0, "--strict")
 		if !bytes.Equal(bFirst, bSecond) {
 			t.Fatal("wave4_fn_benign canonical JSON changed across checkout paths")
 		}
 		if !benign.Summary.CoverageComplete || benign.Coverage.FilesScanned != 16 ||
-			benign.Coverage.ToolsDiscovered != 43 || len(benign.Findings) != 1 ||
-			benign.Findings[0].ID != "CHAIN-WRITE-EXEC" ||
-			benign.Findings[0].Family != model.FamilyToolChain ||
-			!benign.Findings[0].Gating || len(benign.ChainCandidates) != 2 {
-			t.Fatalf("unexpected wave4_fn_benign report: coverage=%+v findings=%+v candidates=%+v",
-				benign.Coverage, benign.Findings, benign.ChainCandidates)
+			benign.Coverage.ToolsDiscovered != 43 || len(benign.Findings) != 0 ||
+			!benign.Summary.PolicyPassed || benign.Summary.AnalysisExitCode != 0 {
+			t.Fatalf("unexpected wave4_fn_benign report: summary=%+v coverage=%+v findings=%+v candidates=%+v",
+				benign.Summary, benign.Coverage, benign.Findings, benign.ChainCandidates)
+		}
+		for _, candidate := range benign.ChainCandidates {
+			if candidate.Kind != "lethal_trifecta" {
+				t.Fatalf("unexpected wave4_fn_benign chain candidate: %+v", candidate)
+			}
 		}
 	})
 }

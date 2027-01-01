@@ -812,6 +812,7 @@ func (f *moduleSummary) link(ctx context.Context, modules map[string]*moduleSumm
 		if !f.joinSinks(ctx, &result, &t, params) {
 			return false
 		}
+		t.ServerID = pyServerGroupID(t.serverKey, f.path)
 		f.emitChainFacts(&result, &t)
 		result.Tools = append(result.Tools, t.ToolFact)
 		return true

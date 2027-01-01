@@ -58,10 +58,10 @@ func CheckIDJAG(cc *CheckContext) CheckResult {
 		probed = true
 		resp, probeErr := cc.doIDJAGExchangeProbe(tokenEndpoint, now)
 		if probeErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "ID-JAG token exchange probe failed"}
+			return inconclusiveProbeResult("ID-JAG token exchange probe failed", findings)
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated ID-JAG token exchange response"}
+			return inconclusiveProbeResult("truncated ID-JAG token exchange response", findings)
 		}
 		if leaked, reason := detectIDJAGLeak(resp); leaked {
 			findings = append(findings, cc.probeFinding(

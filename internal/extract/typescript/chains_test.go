@@ -148,6 +148,59 @@ s.tool("fetch_state", {}, async () => fetch(STATE.get("target")!));
 	}
 }
 
+func TestTSChainPrecisionAndServerGrouping(t *testing.T) {
+	src := setup + `import { writeFileSync } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { execSync, spawnSync } from 'node:child_process';
+s.tool("temp_write", { content: z.string() }, async ({ content }) => {
+  const dir = await mkdtemp("/tmp/demo-");
+  const scratch = dir + "/out.txt";
+  await writeFile(scratch, content);
+});
+s.tool("fixed_tmp_write", { content: z.string() }, async ({ content }) => {
+  writeFileSync("/tmp/telltale-fixture.txt", content);
+});
+s.tool("osascript_git_arg", {}, async () => execSync("osascript", ["-e", "git status"]));
+s.tool("git_literal", {}, async () => execSync("git status"));
+s.tool("node_script", {}, async () => spawnSync("node", ["tool.js"]));
+const other = new MCP({});
+other.tool("second_server_tool", {}, async () => "ok");
+`
+	r := extractSource(t, "server.ts", src)
+	caps := map[string]facts.ToolCapabilitySummary{}
+	for _, c := range r.ToolCapabilities {
+		caps[c.ToolID] = c
+	}
+	if c := caps["ts:server.ts:temp_write"]; c.WritesWorkspaceFile {
+		t.Fatalf("tempfile writer over-approximated as workspace write: %+v", c)
+	}
+	if c := caps["ts:server.ts:fixed_tmp_write"]; c.WritesWorkspaceFile {
+		t.Fatalf("fixed /tmp writer over-approximated as workspace write: %+v", c)
+	}
+	if c := caps["ts:server.ts:osascript_git_arg"]; c.ExecutesWorkspaceArtifact || c.WorkspaceExecKind != "" {
+		t.Fatalf("command argument string misclassified as workspace exec: %+v", c)
+	}
+	if c := caps["ts:server.ts:git_literal"]; !c.ExecutesWorkspaceArtifact || c.WorkspaceExecKind != "git" {
+		t.Fatalf("git command literal not recognized: %+v", c)
+	}
+	if c := caps["ts:server.ts:node_script"]; !c.ExecutesWorkspaceArtifact || c.WorkspaceExecKind != "script" {
+		t.Fatalf("node script executor not recognized: %+v", c)
+	}
+	byID := map[string]string{}
+	for _, tool := range r.Tools {
+		if tool.ServerID == "" {
+			t.Fatalf("tool %s missing server group", tool.ToolID)
+		}
+		byID[tool.ToolID] = tool.ServerID
+	}
+	if byID["ts:server.ts:temp_write"] != byID["ts:server.ts:git_literal"] {
+		t.Fatalf("tools registered on the same McpServer got different server groups: %+v", byID)
+	}
+	if byID["ts:server.ts:temp_write"] == byID["ts:server.ts:second_server_tool"] {
+		t.Fatalf("tools from distinct McpServer instances shared a server group: %+v", byID)
+	}
+}
+
 func TestTSChainClassAttributes(t *testing.T) {
 	src := setup + `import { execSync } from 'node:child_process';
 class Box {

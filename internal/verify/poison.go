@@ -108,7 +108,13 @@ func captureLivePoisonSurfaces(ctx context.Context, session Session) (livePoison
 			surfaces.promptsNotApplicable = true
 			return surfaces, nil
 		}
-		return surfaces, err
+		if ctx != nil && ctx.Err() != nil {
+			return surfaces, ctx.Err()
+		}
+		// Target-side prompt inventory failures leave prompt state unknown
+		// instead of invalidating the whole verification inventory.
+		surfaces.promptsKnown = false
+		return surfaces, nil
 	}
 	surfaces.promptsKnown = true
 	surfaces.prompts = prompts
@@ -144,7 +150,10 @@ func captureLivePoisonSurfaces(ctx context.Context, session Session) (livePoison
 			if errors.Is(err, mcpclient.ErrMethodNotSupported) || errors.As(err, &rpcErr) {
 				continue
 			}
-			return surfaces, err
+			if ctx != nil && ctx.Err() != nil {
+				return surfaces, ctx.Err()
+			}
+			continue
 		}
 		surfaces.promptResults = append(surfaces.promptResults, livePromptResult{prompt: prompt, result: result})
 	}

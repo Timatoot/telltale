@@ -461,12 +461,12 @@ func normalizeCheckResult(result CheckResult, check Check) CheckResult {
 		result.Status = StatusCompleted
 	}
 	switch result.Status {
-	case StatusCompleted, StatusSkippedOptIn, StatusInconclusive:
+	case StatusCompleted, StatusInconclusive:
+	case StatusSkippedOptIn:
+		result.Findings = nil
 	default:
 		result.Status = StatusInconclusive
 		result.Detail = "invalid check status"
-	}
-	if result.Status != StatusCompleted {
 		result.Findings = nil
 	}
 	return result

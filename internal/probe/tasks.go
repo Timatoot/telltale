@@ -112,12 +112,18 @@ func CheckTasks(cc *CheckContext) CheckResult {
 	if tasksAdvertised {
 		capabilityResult := taskCheckTasksGetCapability(cc, headers)
 		if capabilityResult.Status != "" {
+			if capabilityResult.Status == StatusInconclusive {
+				return inconclusiveProbeResult(capabilityResult.Detail, append(findings, capabilityResult.Findings...))
+			}
 			return capabilityResult
 		}
 		findings = append(findings, capabilityResult.Findings...)
 
 		headerResult := taskCheckTasksGetHeaderMismatch(cc, headers)
 		if headerResult.Status != "" {
+			if headerResult.Status == StatusInconclusive {
+				return inconclusiveProbeResult(headerResult.Detail, append(findings, headerResult.Findings...))
+			}
 			return headerResult
 		}
 		findings = append(findings, headerResult.Findings...)
@@ -706,21 +712,24 @@ func taskNormalizeOracleMessage(message, existingID, nonexistentID string) strin
 	return strings.Join(strings.Fields(normalized), " ")
 }
 
-// analyzeIDPredictability evaluates sampled identifiers for sequential
-// counters, timestamp-prefixed formats, and low effective entropy. It is shared
-// by EXT-02 task ID sampling and AUTH-09 session ID sampling.
+// analyzeIDPredictability evaluates sampled task identifiers for sequential
+// counters, timestamp-prefixed formats, and low effective entropy for EXT-02.
 func analyzeIDPredictability(ids []string, now time.Time) (string, bool) {
+	return analyzeIDPredictabilityFor(ids, now, "taskId")
+}
+
+func analyzeIDPredictabilityFor(ids []string, now time.Time, label string) (string, bool) {
 	if len(ids) == 0 {
 		return "", false
 	}
 	if taskIDsSequentialCounter(ids) {
-		return "sequential counter taskId", true
+		return "sequential counter " + label, true
 	}
 	if taskIDsTimestampPrefixed(ids, now) {
-		return "timestamp-prefixed taskId", true
+		return "timestamp-prefixed " + label, true
 	}
 	if taskIDsLowEntropy(ids) {
-		return "low-entropy taskId (<128 bits effective)", true
+		return "low-entropy " + label + " (<128 bits effective)", true
 	}
 	return "", false
 }

@@ -1258,6 +1258,36 @@ func TestChainCandidateResolvesOracleStrategy(t *testing.T) {
 	}
 }
 
+func TestChainCandidateNormalizesRawSinkRuleAndPropagatesSourceParam(t *testing.T) {
+	scan := &model.ScanReport{
+		Inventory: []model.ToolFact{{
+			ToolID: "tool-cmd", Name: "run_cmd",
+			SourceLocation: &model.Location{Path: "server.py", StartLine: 1},
+		}},
+		Findings: []model.Finding{
+			testFinding("CHAIN-SHARED-STATE-SINK", "tool-cmd", "fp-chain-raw", model.NotRun, ""),
+		},
+		ChainCandidates: []model.ChainCandidate{{
+			Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+			ConsumerTool: "tool-cmd", SharedSymbol: "server:STATE", LiteralKey: "target",
+			SourceParam: "target", SinkRuleID: "cmd-exec", SinkCallee: "subprocess.run",
+		}},
+	}
+	candidates := SelectCandidates(scan, 1)
+	if len(candidates) != 1 || candidates[0].OracleRuleID != "CMD-INJECTION" ||
+		candidates[0].TaintedParameter != "target" {
+		t.Fatalf("raw chain candidate = %+v", candidates)
+	}
+	unknown := *scan
+	unknown.ChainCandidates = []model.ChainCandidate{{
+		Kind: "shared_state_sink", ProducerTools: []string{"tool-producer"},
+		ConsumerTool: "tool-cmd", SinkRuleID: "custom-unmapped-rule",
+	}}
+	if got := SelectCandidates(&unknown, 10); len(got) != 0 {
+		t.Fatalf("unknown sink rule fabricated an oracle candidate: %+v", got)
+	}
+}
+
 func TestRunEscalationReturnsResolvedDependencyEdges(t *testing.T) {
 	newScan := func() *model.ScanReport {
 		return &model.ScanReport{

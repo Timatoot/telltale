@@ -191,12 +191,12 @@ func CheckCache(cc *CheckContext) CheckResult {
 
 	discoverA, discoverB, err := runMethod("server/discover", false, noParams, nil)
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "cache server/discover probe failed"}
+		return inconclusiveProbeResult("cache server/discover probe failed", findings)
 	}
 
 	toolsA, _, err := runMethod("tools/list", true, cursorParams, nil)
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "cache tools/list probe failed"}
+		return inconclusiveProbeResult("cache tools/list probe failed", findings)
 	}
 	readOnlyTool := ""
 	for _, page := range toolsA {
@@ -207,12 +207,12 @@ func CheckCache(cc *CheckContext) CheckResult {
 	}
 
 	if _, _, err := runMethod("prompts/list", true, cursorParams, nil); err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "cache prompts/list probe failed"}
+		return inconclusiveProbeResult("cache prompts/list probe failed", findings)
 	}
 
 	resourcesA, _, err := runMethod("resources/list", true, cursorParams, nil)
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "cache resources/list probe failed"}
+		return inconclusiveProbeResult("cache resources/list probe failed", findings)
 	}
 	resourceURI := ""
 	for _, page := range resourcesA {
@@ -223,7 +223,7 @@ func CheckCache(cc *CheckContext) CheckResult {
 	}
 
 	if _, _, err := runMethod("resources/templates/list", true, cursorParams, nil); err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "cache resources/templates/list probe failed"}
+		return inconclusiveProbeResult("cache resources/templates/list probe failed", findings)
 	}
 
 	if resourceURI != "" {
@@ -231,14 +231,14 @@ func CheckCache(cc *CheckContext) CheckResult {
 			return map[string]any{"uri": resourceURI}
 		}
 		if _, _, err := runMethod("resources/read", false, readParams, nil); err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "cache resources/read probe failed"}
+			return inconclusiveProbeResult("cache resources/read probe failed", findings)
 		}
 	}
 
 	skillsAdvertised := discoveryAdvertisesSkills(discoverA, discoverB)
 	if skillsAdvertised {
 		if _, _, err := runMethod("skills/list", true, cursorParams, nil); err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "cache skills/list probe failed"}
+			return inconclusiveProbeResult("cache skills/list probe failed", findings)
 		}
 	}
 
@@ -251,7 +251,7 @@ func CheckCache(cc *CheckContext) CheckResult {
 		}
 		pages, err := walkCacheMethod(ctx, cc, cc.TokenA, "tools/call", false, callParams, [][2]string{{"Mcp-Name", readOnlyTool}})
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "cache tools/call probe failed"}
+			return inconclusiveProbeResult("cache tools/call probe failed", findings)
 		}
 		for _, page := range pages {
 			if !page.meta.present {

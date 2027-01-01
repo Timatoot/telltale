@@ -696,6 +696,32 @@ func TestJSONPromptInstructionIDValidation(t *testing.T) {
 	}
 }
 
+func TestJSONSamplingIDValidation(t *testing.T) {
+	for _, id := range []string{
+		"sampling:ts:../escape#1", "sampling:py:/etc/passwd#1", "sampling:js:src/%2e%2e/c.js#1",
+		"sampling:js:bad%.js#1", "sampling:ts:src/a%3Ab.ts:", "sampling:go:a.go#1",
+		"sampling:ts:src/a.ts", "sampling:ts:src/a.ts#", "sampling:ts:src/a.ts#x",
+		`sampling:ts:C:\a.ts#1`, "sampling:ts:src/../c.ts#1",
+	} {
+		r := emptyReport()
+		r.Findings = []model.Finding{{SurfaceID: id}}
+		if data, err := RenderJSON(&r, ""); err == nil || data != nil {
+			t.Errorf("rendered unsafe sampling surface %q", id)
+		}
+	}
+	for _, valid := range []string{
+		"sampling:ts:src/a%253Ab.ts#2",
+		"sampling:py:server.py#1",
+		"sampling:js:app.js#10",
+	} {
+		r := emptyReport()
+		r.Findings = []model.Finding{{SurfaceID: valid}}
+		if data, err := RenderJSON(&r, ""); err != nil || !bytes.Contains(data, []byte(valid)) {
+			t.Errorf("expected sampling surface %q in report: %v", valid, err)
+		}
+	}
+}
+
 func TestJSONTransportV7FieldsAndOmitEmpty(t *testing.T) {
 	r := emptyReport()
 	r.Transports = []model.TransportFact{

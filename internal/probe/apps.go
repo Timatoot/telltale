@@ -70,10 +70,10 @@ func CheckMCPApps(cc *CheckContext) CheckResult {
 		}
 		uiResources++
 		findings, detail, inconclusive := auditAppResource(cc, resource)
-		if inconclusive {
-			return CheckResult{Status: StatusInconclusive, Detail: detail}
-		}
 		lintFindings = append(lintFindings, findings...)
+		if inconclusive {
+			return inconclusiveProbeResult(detail, adaptAppFindings(cc, lintFindings))
+		}
 	}
 
 	appsContext := uiResources > 0
@@ -265,12 +265,12 @@ func auditAppResource(cc *CheckContext, resource appsResource) ([]linttypes.Find
 	for _, content := range result.Contents {
 		contentMeta, err := uiMetaFromRawMeta(content.Meta)
 		if err != nil {
-			return nil, "malformed MCP Apps resources/read _meta.ui", true
+			return findings, "malformed MCP Apps resources/read _meta.ui", true
 		}
 		effective := mergeUIMeta(resource.ListMeta, contentMeta)
 		htmlBody, err := appsContentHTML(content)
 		if err != nil {
-			return nil, "invalid MCP Apps resources/read content", true
+			return findings, "invalid MCP Apps resources/read content", true
 		}
 		if len(htmlBody) > appsMaxHTMLBytes {
 			htmlBody = htmlBody[:appsMaxHTMLBytes]

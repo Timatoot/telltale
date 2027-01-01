@@ -164,7 +164,7 @@ func (p Pipeline) ScanSnapshot(ctx context.Context, snap *ingest.Snapshot, repoN
 	}
 	hypotheses := slices.Concat(eval.Hypotheses, promptHypotheses)
 	slices.SortFunc(hypotheses, func(a, b rules.VerificationHypothesis) int {
-		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint))
+		return cmp.Or(cmp.Compare(a.SurfaceID, b.SurfaceID), cmp.Compare(a.RuleID, b.RuleID), cmp.Compare(a.Fingerprint, b.Fingerprint), cmp.Compare(a.GuardReason, b.GuardReason), cmp.Compare(a.BinaryHint, b.BinaryHint), cmp.Compare(a.SinkHint, b.SinkHint))
 	})
 	return Result{Report: scan, Snapshot: snap, Hypotheses: hypotheses}, nil
 }

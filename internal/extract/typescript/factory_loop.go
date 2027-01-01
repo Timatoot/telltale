@@ -76,6 +76,7 @@ func (f *sourceFile) ftRegisterToolCall(reg registration) {
 			if nameNode, has := obj.values["name"]; has && nameNode != nil {
 				if name := f.constString(nameNode); name != nil && *name != "" {
 					t := f.newToolExpr(call, nameNode, name)
+					t.ServerID = tsServerGroupID(reg.instance, f.path)
 					f.readConfig(&t, obj, ftSchemaField(obj), false)
 					hb := reg.handler
 					if hb.handler == nil && hb.ref.file == "" && hb.handlerObj == nil {
@@ -99,7 +100,7 @@ func (f *sourceFile) ftRegisterToolCall(reg registration) {
 			}
 		}
 	}
-	f.register(call, reg.method, reg.handler)
+	f.register(call, reg.method, reg.handler, reg.instance)
 }
 
 func (f *sourceFile) ftRegisterAddTool(reg registration) bool {
@@ -112,6 +113,7 @@ func (f *sourceFile) ftRegisterAddTool(reg registration) bool {
 	if len(args) >= 2 {
 		if name := f.constString(args[0]); name != nil && *name != "" {
 			t := f.newToolExpr(call, args[0], name)
+			t.ServerID = tsServerGroupID(reg.instance, f.path)
 			cfg := f.object(f.constantValue(args[1]))
 			f.readConfig(&t, cfg, ftSchemaField(cfg), false)
 			hb := reg.handler
@@ -132,6 +134,7 @@ func (f *sourceFile) ftRegisterAddTool(reg registration) bool {
 		nameNode := obj.values["name"]
 		if name := f.constString(nameNode); name != nil && *name != "" {
 			t := f.newToolExpr(call, nameNode, name)
+			t.ServerID = tsServerGroupID(reg.instance, f.path)
 			f.readConfig(&t, obj, ftSchemaField(obj), false)
 			f.targets[len(f.result.Tools)] = f.handlerReference(reg.handler)
 			f.result.Tools = append(f.result.Tools, t)

@@ -263,6 +263,77 @@ class Handler:
 	}
 }
 
+func TestPyChainPrecisionAndServerGrouping(t *testing.T) {
+	src := server + `import importlib
+import os
+import subprocess
+import tempfile
+
+OTHER = FastMCP("other")
+
+
+@app.tool()
+def write_temp(content: str):
+    fd, path = tempfile.mkstemp(prefix="demo-")
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    finally:
+        os.close(fd)
+
+
+@app.tool()
+def write_fixed_tmp(content: str):
+    with open("/tmp/telltale-fixture.txt", "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+
+@app.tool()
+def osascript_git_argument():
+    return subprocess.run(["osascript", "-e", "git status"])
+
+
+@app.tool()
+def fixed_stdlib_import():
+    return importlib.import_module("json")
+
+
+@OTHER.tool()
+def second_server_tool():
+    return "ok"
+`
+	r := extract(t, map[string]string{"server.py": src})
+	caps := map[string]facts.ToolCapabilitySummary{}
+	for _, c := range r.ToolCapabilities {
+		caps[c.ToolID] = c
+	}
+	if c := caps["py:server.py:write_temp"]; c.WritesWorkspaceFile {
+		t.Fatalf("tempfile writer over-approximated as workspace write: %+v", c)
+	}
+	if c := caps["py:server.py:write_fixed_tmp"]; c.WritesWorkspaceFile {
+		t.Fatalf("fixed /tmp writer over-approximated as workspace write: %+v", c)
+	}
+	if c := caps["py:server.py:osascript_git_argument"]; c.ExecutesWorkspaceArtifact || c.WorkspaceExecKind != "" {
+		t.Fatalf("command argument string misclassified as workspace exec: %+v", c)
+	}
+	if c := caps["py:server.py:fixed_stdlib_import"]; c.ExecutesWorkspaceArtifact {
+		t.Fatalf("standard-library import misclassified as workspace exec: %+v", c)
+	}
+	byID := map[string]string{}
+	for _, tool := range r.Tools {
+		if tool.ServerID == "" {
+			t.Fatalf("tool %s missing server group", tool.ToolID)
+		}
+		byID[tool.ToolID] = tool.ServerID
+	}
+	if byID["py:server.py:write_temp"] != byID["py:server.py:write_fixed_tmp"] {
+		t.Fatalf("tools registered on the same FastMCP instance got different server groups: %+v", byID)
+	}
+	if byID["py:server.py:write_temp"] == byID["py:server.py:second_server_tool"] {
+		t.Fatalf("tools from distinct FastMCP instances shared a server group: %+v", byID)
+	}
+}
+
 func TestPyChainScalarOperatorsAndLiterals(t *testing.T) {
 	src := server + `STATE = {}
 @app.tool()

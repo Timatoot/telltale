@@ -53,17 +53,17 @@ func TestToolChainSharedStateFixtures(t *testing.T) {
 		"py:server.py:store_target->py:server.py:run_target": {
 			producer: "py:server.py:store_target", consumer: "py:server.py:run_target",
 			symbol: "server.py:STATE", key: "target", param: "target",
-			sinkRule: "cmd-exec", sinkCallee: "subprocess.run",
+			sinkRule: "CMD-INJECTION", sinkCallee: "subprocess.run",
 		},
 		"py:server.py:store_command->py:server.py:run_command": {
 			producer: "py:server.py:store_command", consumer: "py:server.py:run_command",
 			symbol: "class:server.py:Handler.cmd", key: "", param: "payload",
-			sinkRule: "cmd-exec", sinkCallee: "subprocess.run",
+			sinkRule: "CMD-INJECTION", sinkCallee: "subprocess.run",
 		},
 		"ts:server.ts:store_command->ts:server.ts:run_command": {
 			producer: "ts:server.ts:store_command", consumer: "ts:server.ts:run_command",
 			symbol: "class:server.ts:Handler.cmd", key: "", param: "payload",
-			sinkRule: "fs-read", sinkCallee: "readFileSync",
+			sinkRule: "FS-PATH-TRAVERSAL", sinkCallee: "readFileSync",
 		},
 	}
 	seenPairs := make(map[string]bool)
@@ -129,8 +129,8 @@ func TestToolChainSharedStateFixtures(t *testing.T) {
 
 func TestToolChainWriteExecFixture(t *testing.T) {
 	report := scanToolChainFixture(t, "write_exec_vuln").Report
-	if !report.Summary.CoverageComplete || len(report.Inventory) != 8 || len(report.Findings) != 12 ||
-		len(report.ChainCandidates) != 12 {
+	if !report.Summary.CoverageComplete || len(report.Inventory) != 8 || len(report.Findings) != 6 ||
+		len(report.ChainCandidates) != 6 {
 		t.Fatalf("write_exec_vuln coverage=%+v inventory=%d findings=%+v candidates=%+v",
 			report.Coverage, len(report.Inventory), report.Findings, report.ChainCandidates)
 	}
@@ -143,11 +143,13 @@ func TestToolChainWriteExecFixture(t *testing.T) {
 		"ts:server.ts:run_git":     "git",
 		"ts:server.ts:load_plugin": "dynamic_import",
 	}
-	wantPairs := make(map[string]bool, len(writers)*len(wantExecutors))
-	for _, writer := range writers {
-		for executor := range wantExecutors {
-			wantPairs[writer+"->"+executor] = true
-		}
+	wantPairs := map[string]bool{
+		"py:server.py:save_artifact->py:server.py:run_script":  true,
+		"py:server.py:save_artifact->py:server.py:run_git":     true,
+		"py:server.py:save_artifact->py:server.py:load_plugin": true,
+		"ts:server.ts:save_artifact->ts:server.ts:run_script":  true,
+		"ts:server.ts:save_artifact->ts:server.ts:run_git":     true,
+		"ts:server.ts:save_artifact->ts:server.ts:load_plugin": true,
 	}
 	seenFindings := make(map[string]bool)
 	for _, finding := range report.Findings {
@@ -193,7 +195,9 @@ func TestToolChainWriteExecFixture(t *testing.T) {
 		}
 		key := candidate.ProducerTools[0] + "->" + candidate.ConsumerTool
 		kind, ok := wantExecutors[candidate.ConsumerTool]
-		if !wantPairs[key] || !ok || !strings.Contains(candidate.TaintContext, "workspace_exec_kind="+kind) {
+		wantRule := map[string]string{"script": "CMD-INJECTION", "git": "CMD-INJECTION", "dynamic_import": "CMD-CODE-EVAL"}[kind]
+		if !wantPairs[key] || !ok || candidate.SinkRuleID != wantRule ||
+			!strings.Contains(candidate.TaintContext, "workspace_exec_kind="+kind) {
 			t.Fatalf("unexpected write-exec candidate: %+v", candidate)
 		}
 		seenCandidates[key] = true
@@ -201,7 +205,7 @@ func TestToolChainWriteExecFixture(t *testing.T) {
 	if len(seenCandidates) != len(wantPairs) {
 		t.Fatalf("write-exec candidate pairs = %v, want %v", seenCandidates, wantPairs)
 	}
-	if report.Summary.GatingCount != 12 || report.Summary.PolicyPassed || report.Summary.AnalysisExitCode != 1 {
+	if report.Summary.GatingCount != 6 || report.Summary.PolicyPassed || report.Summary.AnalysisExitCode != 1 {
 		t.Fatalf("write_exec_vuln summary = %+v", report.Summary)
 	}
 }

@@ -1278,6 +1278,7 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 		fact.Parameters = slices.Clone(fact.Parameters)
 		fact.RawInputSchema = slices.Clone(fact.RawInputSchema)
 		fact.RawOutputSchema = slices.Clone(fact.RawOutputSchema)
+		fact.ServerID = tsServerGroupID(instance, m.path)
 		fact.ToolID = model.ToolIDForLanguage(m.lang, m.path, &fact.Name, toolIdx+1)
 		if isListing {
 			if m.listings == nil {
@@ -1299,6 +1300,7 @@ func (m *moduleSummary) materializeToolFromDesc(desc *toolDescSummary, site mode
 		DeclarationLocation: &siteCopy,
 		SourceLocation:      &siteCopy,
 		DescriptionResolved: true,
+		ServerID:            tsServerGroupID(instance, m.path),
 	}
 	switch {
 	case desc.name != nil:

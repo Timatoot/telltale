@@ -296,10 +296,10 @@ func CheckDPoP(cc *CheckContext) CheckResult {
 	for _, probe := range probes {
 		resp, probeErr := cc.doDPoPProbe(spec, probe)
 		if probeErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "oauth DPoP negative probe failed"}
+			return inconclusiveProbeResult("oauth DPoP negative probe failed", findings)
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated oauth DPoP negative probe response"}
+			return inconclusiveProbeResult("truncated oauth DPoP negative probe response", findings)
 		}
 		if !dpopRequestAccepted(resp) {
 			continue

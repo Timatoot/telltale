@@ -866,6 +866,9 @@ func (m *moduleSummary) link(ctx context.Context, index moduleIndex, globalDispa
 			return false
 		}
 		t := &m.result.Tools[i]
+		if t.ServerID == "" {
+			t.ServerID = tsServerGroupID(serverInstanceKey{}, m.path)
+		}
 		if pending, ok := m.pendingSchemas[i]; ok {
 			m.resolvePendingSchema(index, t, pending)
 			if m.remaining < 0 {

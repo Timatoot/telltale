@@ -54,6 +54,61 @@ type chainEdge struct {
 	candidate model.ChainCandidate
 }
 
+var canonicalChainSinkRuleIDs = map[string]bool{
+	traversal:          true,
+	traversalWrite:     true,
+	traversalDelete:    true,
+	weakPathGuard:      true,
+	cmdInjection:       true,
+	cmdEval:            true,
+	cmdArgInjection:    true,
+	ssrf:               true,
+	ssrfRedirectBypass: true,
+	sqlInjection:       true,
+	envDynamicLookup:   true,
+	envExposure:        true,
+	secretReturnLeak:   true,
+}
+
+// CanonicalChainSinkRuleID maps raw Opengrep taint rule IDs and canonical
+// Schema 1.3 finding IDs to the canonical finding ID used at the static chain
+// and Stage 2 escalation boundary. Unknown IDs return "" rather than a
+// fabricated oracle finding ID.
+func CanonicalChainSinkRuleID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if mapped, ok := taintFindingIDs[id]; ok {
+		return mapped
+	}
+	if canonicalChainSinkRuleIDs[id] {
+		return id
+	}
+	return ""
+}
+
+func chainWriteExecSinkRule(kind string) string {
+	switch kind {
+	case "script", "git":
+		return cmdInjection
+	case "dynamic_import":
+		return cmdEval
+	default:
+		return ""
+	}
+}
+
+func chainServerKey(tool model.ToolFact) string {
+	if tool.ServerID != "" {
+		return "server:" + tool.ServerID
+	}
+	if loc := tool.MetadataLocation(); loc != nil && loc.Path != "" {
+		return "source:" + loc.Path
+	}
+	return ""
+}
+
 // EvaluateToolChains joins bounded per-tool state and capability summaries
 // across distinct tools in the same server. It returns gating CHAIN-* findings
 // plus strictly non-gating chain candidates, including the intra-server 3-bit
@@ -69,29 +124,31 @@ func EvaluateToolChains(
 	if len(analyzedTools) == 0 {
 		return nil, nil
 	}
+	serverByTool := make(map[string]string, len(toolByID))
+	for toolID, tool := range toolByID {
+		serverByTool[toolID] = chainServerKey(tool)
+	}
 	capabilities := mergeChainCapabilities(caps, toolByID)
 
 	writeBuckets := indexChainWrites(writes, toolByID)
 	readBuckets := indexChainReads(reads, toolByID, writeBuckets)
-	trifecta, hasTrifecta := buildTrifectaCandidate(capabilities)
-	edgeLimit := maxChainEdges
-	if hasTrifecta {
-		edgeLimit--
+	trifectas := buildTrifectaCandidates(capabilities, serverByTool)
+	if len(trifectas) > maxChainEdges {
+		trifectas = trifectas[:maxChainEdges]
 	}
+	edgeLimit := maxChainEdges - len(trifectas)
 
 	edges := make([]chainEdge, 0, edgeLimit)
-	edges = appendSharedStateEdges(edges, writeBuckets, readBuckets, verify, edgeLimit)
-	edges = appendWriteExecEdges(edges, capabilities, toolByID, verify, edgeLimit)
+	edges = appendSharedStateEdges(edges, writeBuckets, readBuckets, serverByTool, verify, edgeLimit)
+	edges = appendWriteExecEdges(edges, capabilities, toolByID, serverByTool, verify, edgeLimit)
 
 	findings := make([]model.Finding, 0, len(edges))
-	candidates := make([]model.ChainCandidate, 0, len(edges)+1)
+	candidates := make([]model.ChainCandidate, 0, len(edges)+len(trifectas))
 	for _, edge := range edges {
 		findings = append(findings, edge.finding)
 		candidates = append(candidates, edge.candidate)
 	}
-	if hasTrifecta {
-		candidates = append(candidates, trifecta)
-	}
+	candidates = append(candidates, trifectas...)
 	if len(findings) > 0 {
 		findings = sortChainFindings(findings)
 	} else {
@@ -158,7 +215,7 @@ func mergeChainCapabilities(caps []facts.ToolCapabilitySummary, tools map[string
 func indexChainWrites(writes []facts.StateWrite, tools map[string]model.ToolFact) map[chainStateKey]*chainWriteBucket {
 	raw := make(map[chainStateKey]map[string][]facts.StateWrite)
 	for _, write := range writes {
-		if write.IsScalar || write.SymbolID == "" {
+		if write.IsScalar || write.SymbolID == "" || write.SourceParam == "" {
 			continue
 		}
 		if _, ok := tools[write.ToolID]; !ok {
@@ -227,7 +284,7 @@ func indexChainReads(reads []facts.StateReadToSink, tools map[string]model.ToolF
 	return buckets
 }
 
-func appendSharedStateEdges(edges []chainEdge, writes map[chainStateKey]*chainWriteBucket, reads map[chainStateKey][]facts.StateReadToSink, verify bool, edgeLimit int) []chainEdge {
+func appendSharedStateEdges(edges []chainEdge, writes map[chainStateKey]*chainWriteBucket, reads map[chainStateKey][]facts.StateReadToSink, serverByTool map[string]string, verify bool, edgeLimit int) []chainEdge {
 	keys := make([]chainStateKey, 0, len(writes))
 	for key := range writes {
 		keys = append(keys, key)
@@ -246,7 +303,7 @@ func appendSharedStateEdges(edges []chainEdge, writes map[chainStateKey]*chainWr
 		}
 		for _, read := range keyReads {
 			for _, toolID := range bucket.tools {
-				if toolID == read.ToolID {
+				if toolID == read.ToolID || serverByTool[toolID] != serverByTool[read.ToolID] {
 					continue
 				}
 				for _, write := range bucket.byTool[toolID] {
@@ -261,7 +318,7 @@ func appendSharedStateEdges(edges []chainEdge, writes map[chainStateKey]*chainWr
 	return edges
 }
 
-func appendWriteExecEdges(edges []chainEdge, caps map[string]facts.ToolCapabilitySummary, tools map[string]model.ToolFact, verify bool, edgeLimit int) []chainEdge {
+func appendWriteExecEdges(edges []chainEdge, caps map[string]facts.ToolCapabilitySummary, tools map[string]model.ToolFact, serverByTool map[string]string, verify bool, edgeLimit int) []chainEdge {
 	var writers, executors []string
 	for toolID, capability := range caps {
 		if capability.WritesWorkspaceFile {
@@ -275,7 +332,7 @@ func appendWriteExecEdges(edges []chainEdge, caps map[string]facts.ToolCapabilit
 	slices.Sort(executors)
 	for _, writerID := range writers {
 		for _, executorID := range executors {
-			if writerID == executorID {
+			if writerID == executorID || serverByTool[writerID] != serverByTool[executorID] {
 				continue
 			}
 			if len(edges) >= edgeLimit {
@@ -288,11 +345,15 @@ func appendWriteExecEdges(edges []chainEdge, caps map[string]facts.ToolCapabilit
 }
 
 func buildSharedStateEdge(write facts.StateWrite, read facts.StateReadToSink, verify bool) chainEdge {
+	sinkRuleID := CanonicalChainSinkRuleID(read.SinkRuleID)
+	if sinkRuleID == "" {
+		sinkRuleID = strings.TrimSpace(read.SinkRuleID)
+	}
 	anchor := strings.Join([]string{
 		write.SymbolID,
 		write.LiteralKey,
 		write.SourceParam,
-		read.SinkRuleID,
+		sinkRuleID,
 		read.SinkCallee,
 	}, "\x00")
 	fingerprint := model.ChainFingerprint(chainSharedStateSink, read.Location.Path, write.ToolID, read.ToolID, anchor)
@@ -309,7 +370,7 @@ func buildSharedStateEdge(write facts.StateWrite, read facts.StateReadToSink, ve
 			RedactedExcerpt: fmt.Sprintf(
 				"producer=%s source_param=%s symbol=%s literal_key=%s consumer=%s sink_rule=%s sink_callee=%s",
 				write.ToolID, write.SourceParam, write.SymbolID, write.LiteralKey,
-				read.ToolID, read.SinkRuleID, read.SinkCallee,
+				read.ToolID, sinkRuleID, read.SinkCallee,
 			),
 		},
 	)
@@ -323,11 +384,11 @@ func buildSharedStateEdge(write facts.StateWrite, read facts.StateReadToSink, ve
 		SharedSymbol:  write.SymbolID,
 		LiteralKey:    write.LiteralKey,
 		SourceParam:   write.SourceParam,
-		SinkRuleID:    read.SinkRuleID,
+		SinkRuleID:    sinkRuleID,
 		SinkCallee:    read.SinkCallee,
 		TaintContext: fmt.Sprintf(
 			"source_param=%s symbol=%s literal_key=%s sink_rule=%s sink_callee=%s",
-			write.SourceParam, write.SymbolID, write.LiteralKey, read.SinkRuleID, read.SinkCallee,
+			write.SourceParam, write.SymbolID, write.LiteralKey, sinkRuleID, read.SinkCallee,
 		),
 	}
 	return chainEdge{finding: finding, candidate: candidate}
@@ -365,6 +426,7 @@ func buildWriteExecEdge(writerID, executorID string, executorCap facts.ToolCapab
 		Kind:          "write_exec",
 		ProducerTools: []string{writerID},
 		ConsumerTool:  executorID,
+		SinkRuleID:    chainWriteExecSinkRule(executorCap.WorkspaceExecKind),
 		TaintContext: fmt.Sprintf(
 			"writer=%s executor=%s workspace_exec_kind=%s",
 			writerID, executorID, executorCap.WorkspaceExecKind,
@@ -373,42 +435,56 @@ func buildWriteExecEdge(writerID, executorID string, executorCap facts.ToolCapab
 	return chainEdge{finding: finding, candidate: candidate}
 }
 
-func buildTrifectaCandidate(caps map[string]facts.ToolCapabilitySummary) (model.ChainCandidate, bool) {
-	toolIDs := make([]string, 0, len(caps))
-	for toolID := range caps {
-		toolIDs = append(toolIDs, toolID)
-	}
-	slices.Sort(toolIDs)
-	var participants []string
-	var hasPrivate, hasUntrusted, hasEgress bool
-	for _, toolID := range toolIDs {
-		cap := caps[toolID]
-		if !cap.ReadsPrivateData && !cap.IngestsUntrustedInput && !cap.ExternalEgress {
+func buildTrifectaCandidates(caps map[string]facts.ToolCapabilitySummary, serverByTool map[string]string) []model.ChainCandidate {
+	grouped := make(map[string][]string)
+	for toolID, capability := range caps {
+		if !capability.ReadsPrivateData && !capability.IngestsUntrustedInput && !capability.ExternalEgress {
 			continue
 		}
-		participants = append(participants, toolID)
-		hasPrivate = hasPrivate || cap.ReadsPrivateData
-		hasUntrusted = hasUntrusted || cap.IngestsUntrustedInput
-		hasEgress = hasEgress || cap.ExternalEgress
+		key := serverByTool[toolID]
+		grouped[key] = append(grouped[key], toolID)
 	}
-	if !hasPrivate || !hasUntrusted || !hasEgress {
-		return model.ChainCandidate{}, false
+	keys := make([]string, 0, len(grouped))
+	for key := range grouped {
+		keys = append(keys, key)
 	}
-	bits := make([]string, 0, 3)
-	if hasEgress {
-		bits = append(bits, "external_egress")
+	slices.Sort(keys)
+	var candidates []model.ChainCandidate
+	for _, key := range keys {
+		toolIDs := grouped[key]
+		slices.Sort(toolIDs)
+		var participants []string
+		var hasPrivate, hasUntrusted, hasEgress bool
+		for _, toolID := range toolIDs {
+			cap := caps[toolID]
+			if !cap.ReadsPrivateData && !cap.IngestsUntrustedInput && !cap.ExternalEgress {
+				continue
+			}
+			participants = append(participants, toolID)
+			hasPrivate = hasPrivate || cap.ReadsPrivateData
+			hasUntrusted = hasUntrusted || cap.IngestsUntrustedInput
+			hasEgress = hasEgress || cap.ExternalEgress
+		}
+		if !hasPrivate || !hasUntrusted || !hasEgress {
+			continue
+		}
+		bits := make([]string, 0, 3)
+		if hasEgress {
+			bits = append(bits, "external_egress")
+		}
+		if hasPrivate {
+			bits = append(bits, "private_data")
+		}
+		if hasUntrusted {
+			bits = append(bits, "untrusted_input")
+		}
+		candidates = append(candidates, model.ChainCandidate{
+			Kind:          "lethal_trifecta",
+			ProducerTools: participants,
+			TrifectaBits:  bits,
+		})
 	}
-	if hasPrivate {
-		bits = append(bits, "private_data")
-	}
-	if hasUntrusted {
-		bits = append(bits, "untrusted_input")
-	}
-	return model.ChainCandidate{
-		Kind:          "lethal_trifecta",
-		ProducerTools: participants,
-		TrifectaBits:  bits,
-	}, true
+	return candidates
 }
 
 func sortChainFindings(findings []model.Finding) []model.Finding {

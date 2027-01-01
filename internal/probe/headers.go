@@ -214,10 +214,10 @@ func CheckHeaderSmuggling(cc *CheckContext) CheckResult {
 		},
 	)
 	if err != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "header name case probe failed"}
+		return inconclusiveProbeResult("header name case probe failed", findings)
 	}
 	if lowerResp.Truncated {
-		return CheckResult{Status: StatusInconclusive, Detail: "truncated header name case probe response"}
+		return inconclusiveProbeResult("truncated header name case probe response", findings)
 	}
 	lowerVerdict, lowerCode := classifyHeaderProbe(lowerResp)
 	lowerRejected := lowerCode == rawprobe.ErrCodeHeaderMismatch ||
@@ -274,7 +274,7 @@ func CheckXMCPHeader(cc *CheckContext) CheckResult {
 		}
 		body, err := json.Marshal(rpcReq)
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "encode tools/list request failed"}
+			return inconclusiveProbeResult("encode tools/list request failed", findings)
 		}
 		headers := http.Header{
 			"Content-Type": []string{"application/json"},
@@ -294,10 +294,10 @@ func CheckXMCPHeader(cc *CheckContext) CheckResult {
 			MaxResponseBytes: xmcpHeaderMaxResponse,
 		})
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "x-mcp-header tools/list probe failed"}
+			return inconclusiveProbeResult("x-mcp-header tools/list probe failed", findings)
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated x-mcp-header tools/list response"}
+			return inconclusiveProbeResult("truncated x-mcp-header tools/list response", findings)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			if len(findings) > 0 {
@@ -307,7 +307,7 @@ func CheckXMCPHeader(cc *CheckContext) CheckResult {
 		}
 		rpcResp, err := rawprobe.DecodeRPCResponse(resp.Body)
 		if err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "malformed x-mcp-header tools/list response"}
+			return inconclusiveProbeResult("malformed x-mcp-header tools/list response", findings)
 		}
 		if rpcResp.Error != nil {
 			if rpcResp.Error.Code == rawprobe.ErrCodeMethodNotFound {
@@ -326,7 +326,7 @@ func CheckXMCPHeader(cc *CheckContext) CheckResult {
 			NextCursor string `json:"nextCursor"`
 		}
 		if err := json.Unmarshal(rpcResp.Result, &pageResult); err != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "malformed x-mcp-header tools/list result"}
+			return inconclusiveProbeResult("malformed x-mcp-header tools/list result", findings)
 		}
 		for _, tool := range pageResult.Tools {
 			for _, lintFinding := range schemalint.LintXMCPHeader(tool.Name, tool.InputSchema) {
@@ -369,4 +369,16 @@ func sortProbeFindings(findings []model.Finding) {
 			cmp.Compare(a.Fingerprint, b.Fingerprint),
 		)
 	})
+}
+
+func sortedProbeFindings(findings []model.Finding) []model.Finding {
+	if len(findings) == 0 {
+		return nil
+	}
+	sortProbeFindings(findings)
+	return findings
+}
+
+func inconclusiveProbeResult(detail string, findings []model.Finding) CheckResult {
+	return CheckResult{Status: StatusInconclusive, Detail: detail, Findings: sortedProbeFindings(findings)}
 }

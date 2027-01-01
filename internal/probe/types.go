@@ -64,7 +64,8 @@ func (c *CheckContext) HasTokenA() bool { return c != nil && c.TokenA != "" }
 func (c *CheckContext) HasTokenB() bool { return c != nil && c.TokenB != "" }
 
 // CheckResult carries one scheduled check's status, optional observation, and
-// findings. Findings are only emitted for completed checks.
+// findings. Findings confirmed before a later sub-probe is inconclusive are
+// preserved.
 type CheckResult struct {
 	Name             string
 	CheckID          string
@@ -128,7 +129,7 @@ func (b *ProbeReportBuilder) Build(policy model.Policy) *model.ScanReport {
 	}
 
 	for _, result := range b.Results {
-		if result.Status != StatusCompleted {
+		if result.Status != StatusCompleted && result.Status != StatusInconclusive {
 			continue
 		}
 		for _, input := range result.Findings {

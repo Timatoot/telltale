@@ -309,6 +309,9 @@ type ToolFact struct {
 	// DescriptionVisibleNUL records that a resolved U+0000 in the declared
 	// Python docstring came from a visible source escape such as \x00.
 	DescriptionVisibleNUL bool `json:"-"`
+	// ServerID groups tools extracted into the same MCP server instance for
+	// intra-server chain analysis. It is never serialized.
+	ServerID string `json:"-"`
 }
 type Parameter struct {
 	// DeclaredType is still available for reporting if validation can change the type.

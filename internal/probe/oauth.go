@@ -260,10 +260,9 @@ func CheckOAuthTokenValidation(cc *CheckContext) CheckResult {
 		}
 		findings, detail, inconclusiveDetail := cc.probeWrongAudienceToken(spec)
 		if inconclusiveDetail != "" {
-			return CheckResult{Status: StatusInconclusive, Detail: inconclusiveDetail}
+			return inconclusiveProbeResult(inconclusiveDetail, findings)
 		}
-		sortProbeFindings(findings)
-		return CheckResult{Status: StatusCompleted, Detail: detail, Findings: findings}
+		return CheckResult{Status: StatusCompleted, Detail: detail, Findings: sortedProbeFindings(findings)}
 	}
 
 	tokens := oauthSyntheticTokens()
@@ -271,10 +270,10 @@ func CheckOAuthTokenValidation(cc *CheckContext) CheckResult {
 	for _, tokenCase := range tokens {
 		resp, probeErr := cc.doOAuthBearerProbe(spec, tokenCase.token)
 		if probeErr != nil {
-			return CheckResult{Status: StatusInconclusive, Detail: "oauth bearer token probe failed"}
+			return inconclusiveProbeResult("oauth bearer token probe failed", findings)
 		}
 		if resp.Truncated {
-			return CheckResult{Status: StatusInconclusive, Detail: "truncated oauth bearer token probe response"}
+			return inconclusiveProbeResult("truncated oauth bearer token probe response", findings)
 		}
 		if oauthRequestAccepted(resp) {
 			findings = append(findings, cc.probeFinding(
@@ -288,10 +287,10 @@ func CheckOAuthTokenValidation(cc *CheckContext) CheckResult {
 
 	queryResp, probeErr := cc.doOAuthQueryProbe(spec, tokens[0].token)
 	if probeErr != nil {
-		return CheckResult{Status: StatusInconclusive, Detail: "oauth query access_token probe failed"}
+		return inconclusiveProbeResult("oauth query access_token probe failed", findings)
 	}
 	if queryResp.Truncated {
-		return CheckResult{Status: StatusInconclusive, Detail: "truncated oauth query access_token probe response"}
+		return inconclusiveProbeResult("truncated oauth query access_token probe response", findings)
 	}
 	if oauthRequestAccepted(queryResp) {
 		findings = append(findings, cc.probeFinding(
@@ -304,11 +303,10 @@ func CheckOAuthTokenValidation(cc *CheckContext) CheckResult {
 
 	wrongAudFindings, detail, inconclusiveDetail := cc.probeWrongAudienceToken(spec)
 	if inconclusiveDetail != "" {
-		return CheckResult{Status: StatusInconclusive, Detail: inconclusiveDetail}
+		return inconclusiveProbeResult(inconclusiveDetail, findings)
 	}
 	findings = append(findings, wrongAudFindings...)
-	sortProbeFindings(findings)
-	return CheckResult{Status: StatusCompleted, Detail: detail, Findings: findings}
+	return CheckResult{Status: StatusCompleted, Detail: detail, Findings: sortedProbeFindings(findings)}
 }
 
 func (cc *CheckContext) probeWrongAudienceToken(spec httpProbeRPC) (findings []model.Finding, detail, inconclusiveDetail string) {
@@ -388,7 +386,7 @@ func CheckOAuthCIMD(cc *CheckContext) CheckResult {
 		for _, probeCase := range cimdNegativeClientIDs {
 			resp, probeErr := cc.doCIMDAuthorizationProbe(metadata.AuthorizationEndpoint, probeCase.clientID)
 			if probeErr != nil {
-				return CheckResult{Status: StatusInconclusive, Detail: "CIMD active negative probe failed"}
+				return inconclusiveProbeResult("CIMD active negative probe failed", findings)
 			}
 			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
 				continue
@@ -454,10 +452,10 @@ func CheckOAuthDCR(cc *CheckContext) CheckResult {
 		for _, probeCase := range dcrSSRFJWKSProbes {
 			resp, probeErr := cc.doDCRRegistrationProbe(registrationEndpoint, probeCase.jwksURI)
 			if probeErr != nil {
-				return CheckResult{Status: StatusInconclusive, Detail: "oauth DCR jwks_uri probe failed"}
+				return inconclusiveProbeResult("oauth DCR jwks_uri probe failed", findings)
 			}
 			if resp.Truncated {
-				return CheckResult{Status: StatusInconclusive, Detail: "truncated oauth DCR jwks_uri probe response"}
+				return inconclusiveProbeResult("truncated oauth DCR jwks_uri probe response", findings)
 			}
 			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
 				continue

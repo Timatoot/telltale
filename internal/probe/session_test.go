@@ -427,8 +427,8 @@ func TestSessionSecurityPredictableIDAndDelete405(t *testing.T) {
 		t.Fatalf("unexpected AUTH-SESSION-ID-PREDICTABLE finding: %+v", finding)
 	}
 	detail := finding.Evidence[0].Detail
-	if !strings.Contains(detail, "sequential") || strings.Contains(detail, "sess-") ||
-		strings.Contains(detail, tokenA) || strings.Contains(detail, sessionA) {
+	if !strings.Contains(detail, "sequential counter sessionId") || strings.Contains(detail, "taskId") ||
+		strings.Contains(detail, "sess-") || strings.Contains(detail, tokenA) || strings.Contains(detail, sessionA) {
 		t.Fatalf("unexpected predictable session detail: %q", detail)
 	}
 	if initCalls.Load() != sessionSampleCount || deleteCalls.Load() != sessionSampleCount {
@@ -639,6 +639,109 @@ func TestSessionSecurityCrossPrincipalRequiresIndependentPrincipalB(t *testing.T
 		}
 		if hijackCalls.Load() != 0 {
 			t.Fatalf("cross-principal replay ran with identical tokens: %d calls", hijackCalls.Load())
+		}
+	})
+}
+
+func TestSessionSecurityInconclusivePreservesEarlierFindings(t *testing.T) {
+	tokenA := sessionTestCredential("session", "preserve", "principal", "a")
+	tokenB := sessionTestCredential("session", "preserve", "principal", "b")
+	const sessionA = "session-preserve-owner"
+
+	t.Run("later predictability failure preserves as-auth finding", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			method, ok := sessionTestDecodeRPC(t, w, r)
+			if !ok {
+				return
+			}
+			switch method {
+			case "initialize":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, "not-json")
+			case "tools/list":
+				if r.Header.Get("Authorization") == "" && r.Header.Get("Mcp-Session-Id") == sessionA {
+					sessionTestWriteRPCResult(t, w, http.StatusOK, map[string]any{"tools": []any{}})
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, tokenA)
+		cc.ActiveConformance = true
+		cc.Negotiation = rawprobe.EraNegotiation{
+			Era:          model.Era20251125,
+			SessionID:    sessionA,
+			AuthRequired: true,
+		}
+		result := CheckSessionSecurity(cc)
+		if result.Status != StatusInconclusive ||
+			!strings.Contains(result.Detail, "predictability") ||
+			len(result.Findings) != 1 || result.Findings[0].ID != findingAuthSessionAsAuth {
+			t.Fatalf("later predictability failure result = %+v", result)
+		}
+	})
+
+	t.Run("later cross-principal truncation preserves as-auth finding", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			method, ok := sessionTestDecodeRPC(t, w, r)
+			if !ok {
+				return
+			}
+			auth := r.Header.Get("Authorization")
+			switch method {
+			case "initialize":
+				if auth != "Bearer "+tokenB {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				sessionTestWriteRPCResult(t, w, http.StatusOK, map[string]any{
+					"protocolVersion": "2025-11-25",
+					"capabilities":    map[string]any{},
+				})
+			case "tools/list":
+				if auth == "" && r.Header.Get("Mcp-Session-Id") == sessionA {
+					sessionTestWriteRPCResult(t, w, http.StatusOK, map[string]any{"tools": []any{}})
+					return
+				}
+				if auth == "Bearer "+tokenB && r.Header.Get("Mcp-Session-Id") == sessionA {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[`)
+					_, _ = w.Write([]byte(strings.Repeat("a", sessionCheckMaxResponseBytes+128)))
+					_, _ = io.WriteString(w, `]}}`)
+					return
+				}
+				w.WriteHeader(http.StatusUnauthorized)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		cc := newHTTPTransportContext(t, srv.URL+"/mcp", model.Era20251125, tokenA)
+		cc.TokenB = tokenB
+		cc.ActiveConformance = true
+		cc.Negotiation = rawprobe.EraNegotiation{
+			Era:          model.Era20251125,
+			SessionID:    sessionA,
+			AuthRequired: true,
+		}
+		result := CheckSessionSecurity(cc)
+		if result.Status != StatusInconclusive ||
+			!strings.Contains(result.Detail, "truncated session cross-principal") ||
+			len(result.Findings) != 1 || result.Findings[0].ID != findingAuthSessionAsAuth {
+			t.Fatalf("later cross-principal truncation result = %+v", result)
 		}
 	})
 }

@@ -201,6 +201,8 @@ func (p *presentation) id(id string) string {
 			return p.staticSurfaceID(prefix, body)
 		case "instr":
 			return p.staticInstructionID(body)
+		case "sampling":
+			return p.staticSamplingID(body)
 		case "live-res":
 			return "live-res:" + sanitize(body, p.scrub, maxFieldBytes-len("live-res:"), true, false)
 		case "live-prompt":
@@ -271,6 +273,37 @@ func (p *presentation) staticInstructionID(body string) string {
 		encoded = model.EncodeSurfaceIDPath(p.scrub.Replace(path))
 	}
 	return p.ident("instr:"+lang+":"+encoded+"#") + ordinal
+}
+
+func (p *presentation) staticSamplingID(body string) string {
+	lang, rest, _ := strings.Cut(body, ":")
+	index := strings.LastIndexByte(rest, '#')
+	if index < 0 || (lang != "py" && lang != "ts" && lang != "js") {
+		p.err = errors.New("invalid static sampling surface ID")
+		return ""
+	}
+	encoded, ordinal := rest[:index], rest[index+1:]
+	headLen := len("sampling:") + len(lang) + 1 + len(encoded) + 1 + len(ordinal)
+	validOrdinal := ordinal != ""
+	for _, r := range ordinal {
+		if r < '0' || r > '9' {
+			validOrdinal = false
+			break
+		}
+	}
+	if !validOrdinal || headLen > maxFieldBytes {
+		p.err = errors.New("invalid static sampling surface ID")
+		return ""
+	}
+	path, canonical := model.DecodeSurfaceIDPath(encoded)
+	if !canonical || !fs.ValidPath(strings.ReplaceAll(path, `\`, "/")) || path == "." || windowsAbsolute(path) || windowsAbsolute(rest) {
+		p.err = errors.New("expected a repository-relative path in sampling surface ID")
+		return ""
+	}
+	if p.scrub != nil {
+		encoded = model.EncodeSurfaceIDPath(p.scrub.Replace(path))
+	}
+	return p.ident("sampling:"+lang+":"+encoded+"#") + ordinal
 }
 
 func (p *presentation) location(loc *model.Location) *model.Location {
